@@ -20,6 +20,7 @@ WORDS = (
     (r"login refused: network password is for emergencies", "Login refused", "The network password is for emergencies"),
     (r"unlocked the control page", "Page unlocked", ""),
     # an emergency login, by whom and why the network password was taken (emergencylogin.py)
+    (r"the recovery key was right: asked for a name", "Emergency login begun", "The recovery key was accepted."),
     (r"the network password was right: asked for a name", "Emergency login begun", "Asked for a name"),
     *((r"emergency login: %s%s%s" % (why, mark, on), "Emergency login", mark[2:].capitalize() or word, " ".join(x for x in (word + "." if mark else "", "On {0}." if on else "") if x))
       for why, word in (("the store was closed", "Store closed"), ("the accounts were down", "Accounts down"), ("no admin with an account", "No admin account"),

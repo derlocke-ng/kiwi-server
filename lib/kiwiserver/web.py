@@ -847,17 +847,17 @@ backups, not the backup passphrase.</p>{% endif %}
 {% if restored %}<p class="muted">Next, on the page that follows: are these your machines?</p>{% else %}
 <p class="muted">Next, set up the machines one after the other.{% if not alone %} Start with the master.
 Put your phone or computer on the VPN before you set up the first node.{% endif %}</p>{% endif %}{% endblock %}""",
-    "recover.html": """{% extends "base.html" %}{% set bar = {"title": "A new password with the recovery key", "back": "/login", "to": "Log in"} %}{% block main %}
+    "recover.html": """{% extends "base.html" %}{% set bar = {"title": "Log in with the recovery key" if key_only else "A new password with the recovery key", "back": "/login/help" if key_only else "/login", "to": "Log in"} %}{% block main %}
 <form method="post" action="/recover" class="card" autocomplete="off">
 <label for="rk">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
 <input id="rk" name="recovery" autocomplete="off">
-<label for="pw">New password</label><p class="muted" style="margin:0 0 4px">12 characters at least.</p>
+{% if not key_only %}<label for="pw">New password</label><p class="muted" style="margin:0 0 4px">12 characters at least.</p>
 <input id="pw" type="password" name="password" autocomplete="new-password">
-<label for="pw2">The password again</label><input id="pw2" type="password" name="again" autocomplete="new-password">
+<label for="pw2">The password again</label><input id="pw2" type="password" name="again" autocomplete="new-password">{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button class="primary">Set password</button></div></form>
-<div class="card"><h2>Recovery key lost?</h2><p>A controller asks for a credential reset: Kiwi Server, <em>Controllers</em>.
-After 24 hours it sets a new network password and recovery key. A second admin controller can confirm it at once.</p></div>{% endblock %}""",
+<div class="actions"><button class="primary">{{ "Continue" if key_only else "Set password" }}</button></div></form>
+{% if not key_only %}<div class="card"><h2>Recovery key lost?</h2><p>A controller asks for a credential reset: Kiwi Server, <em>Controllers</em>.
+After 24 hours it sets a new network password and recovery key. A second admin controller can confirm it at once.</p></div>{% endif %}{% endblock %}""",
     "index.html": """{% extends "base.html" %}{% set bar = {"title": "Overview", "sub": checked_line(looked, looking),
 "tip": ("Checked " ~ ago(looked) ~ " ago. A status check runs every ten minutes by itself.") if looked else ""} %}{% block main %}
 {% set bad = machines|selectattr("state", "in", ["bad", "down"])|list %}{% set warn = machines|selectattr("state", "equalto", "warn")|list %}
@@ -1755,7 +1755,7 @@ the secrets it saw: <a href="/controllers/lost">Rotate keys</a>.</p>{% endif %}
 <p class="muted small">It works once, for fifteen minutes. The controller must be on your VPN.</p></div>{% endif %}
 <div class="card list">{% for name, key in ways %}<div class="li"><span><b>{{ name }}</b><small>{{ controller_words(name, kinds.get(name)) }}</small></span>
 {% if name not in ("control", "recovery", "emergency") %}{% call dots("More for " ~ name, "controller") %}<form method="post" action="/controllers/remove"
-onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.')">{{ tok }}
+onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.' + {{ remove_device.get(name, '') | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="name" value="{{ name }}"><button class="mi" role="menuitem">{{ item("Remove…", "It can no longer open the secret store") }}</button></form>{% endcall %}
 {% else %}<span class="pmgap"></span>{% endif %}</div>{% endfor %}
 <div class="li"><span><b>Controller keys</b><small>{{ "Hybrid: classical and post-quantum combined" if keys_pq else "Classic" }}</small></span>
@@ -2065,12 +2065,13 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <input type="hidden" name="note" value="{{ 'off' if p.games else 'on' }}"><button title="Members of {{ play_group }} start and stop the game servers at the game page">{{ "In · Revoke" if p.games else "Grant" }}</button></form></td>{% endif %}
 <td><form class="inline" method="post" action="/accounts/computers">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}">
 <input type="hidden" name="note" value="{{ 'off' if p.computers else 'on' }}"><button title="Logs in to the network's managed desktops with this account and its password">{{ "Desktop login · Revoke" if p.computers else "Grant" }}</button></form></td>
-<td><form class="inline" method="post" action="/accounts/admins"{% if not p.admin %} onsubmit="return confirm('Make {{ p.name }} an admin of Forgejo, Nextcloud and Immich? It takes effect at the next login there.')"{% endif %}>{{ tok }}
+<td><form class="inline" method="post" action="/accounts/admins"{% if not p.admin %} onsubmit="return confirm('Make {{ p.name }} an admin of Forgejo, Nextcloud and Immich? It takes effect at the next login there.')"{% elif remove_admin.get(p.name) %}
+onsubmit="return confirm({{ ('Remove ' ~ p.name ~ ' from admins?' ~ remove_admin[p.name]) | tojson | forceescape }})"{% endif %}>{{ tok }}
 <input type="hidden" name="name" value="{{ p.name }}"><input type="hidden" name="note" value="{{ 'off' if p.admin else 'on' }}">
 <button title="An admin of Forgejo, Nextcloud and Immich, from the next login there">{{ "Admin · Revoke" if p.admin else "Make admin" }}</button></form></td>
 <td style="white-space:nowrap"><form class="inline" method="post" action="/accounts/link">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Reset link</button></form>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="export"><input type="hidden" name="at" value="{{ p.name }}"><button>Download their data</button></form>
-<form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere. Their public links close, and what they shared in Nextcloud stops for colleagues too.')">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
+<form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere. Their public links close, and what they shared in Nextcloud stops for colleagues too.' + {{ remove_admin.get(p.name, '') | tojson | forceescape }})">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
 <form class="inline" method="post" action="/accounts/erase/list">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Erase everywhere…</button></form></td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="muted">No accounts yet.</p>{% endif %}
 <form class="row" method="post" action="/accounts/erase/list" style="justify-content:flex-start;align-items:flex-end">{{ tok }}
@@ -2105,7 +2106,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <p class="sub">What the apps keep of the account {{ name }}. The ticked apps delete it, then the account goes. Where nothing was asked, a person does it.</p>
 {% if error %}<div class="banner bad">{{ error }}</div>{% endif %}
 {% if not anything and not error %}<div class="card"><p>No app knows {{ name }}.</p></div>{% endif %}
-{% if rows %}<form method="post" action="/accounts/erase" onsubmit="return confirm('Erase {{ name }} in the ticked apps and delete the account? This cannot be undone.')">{{ tok }}
+{% if rows %}<form method="post" action="/accounts/erase" onsubmit="return confirm('Erase {{ name }} in the ticked apps and delete the account? This cannot be undone.' + {{ (warning or '') | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="name" value="{{ name }}">
 <div class="scroll"><table class="tbl"><thead><tr><th></th><th>App</th><th>Machine</th><th>What it keeps of them</th></tr></thead><tbody>
 {% for r in rows %}<tr><td>{% if r.found and r.part != "accounts" %}<input type="checkbox" name="part" value="{{ r.key }}"{% if r.tick %} checked{% endif %} aria-label="Erase in {{ r.label }} on {{ r.machine }}">{% endif %}</td>
@@ -3224,7 +3225,7 @@ def make_app(control: Control):
         if not who or (script and state != "open"):
             return {}
         account = who.startswith("account:")
-        return {"name": who[8:] if account else who, "account": account, "mark": control.page_mark(tok), "back": back,
+        return {"name": who[8:] if account else who, "account": account, "help": account or control.account_login(), "mark": control.page_mark(tok), "back": back,
                 "js": {"after": control.lock_after() * 60, "left": math.floor(left), "csrf": control.csrf(tok)} if script else None}
 
     def own_place(where):
@@ -4922,19 +4923,25 @@ def make_app(control: Control):
         return page("recovery.html", recovery=key, restored=restored == "1", alone=alone == "1", csrf=csrf,
                     error="Those are not its last 8 characters. Compare what you wrote down.")
 
+    def accounts_out():
+        at = urllib.parse.urlsplit((control.admin_client() or {}).get("issuer") or "")
+        return "https://%s/ui/logout" % at.netloc if at.scheme == "https" and at.netloc else ""
+
     def login_view(request, error=None, account=None, out=False):
-        """The login page. The network password only while Control.login would take it: nothing is hidden that would let somebody in.
-        `out`: somebody just logged out here: the sign-in at the accounts ends too. Its own cookie goes there from a page of the same
-        site only (id.home.example and control.home.example); else the page has a link for it."""
-        c = control.admin_client()
-        at = urllib.parse.urlsplit((c or {}).get("issuer") or "")
-        account = bool(c and control.admin_back() and control.back_here()) if account is None else account
-        here = (request.url.hostname or "").split(".")
+        """After logout, end the accounts' sign-in too. Its cookie goes only to the same site."""
+        if account is None:
+            account = control.account_login() or (control.locked() and control.recovery_login())
+        here, there = (request.url.hostname or "").split("."), accounts_out()
         return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged(), account_login=account,
-                    emergency=control.password_emergency(), password=not account or control.password_shown(), error=error, out=out,
-                    accounts_out="https://%s/ui/logout" % at.netloc if at.scheme == "https" and at.netloc else "",
-                    same_site=len(here) > 2 and here[1:] == (at.hostname or "").split(".")[1:],
+                    error=error, out=out, accounts_out=there,
+                    same_site=len(here) > 2 and here[1:] == (urllib.parse.urlsplit(there).hostname or "").split(".")[1:],
                     domain=(control.fleet_info() or {}).get("domain") or "")
+
+    @app.get("/login/help")
+    def login_help():
+        if control.fresh():
+            return RedirectResponse("/setup", status_code=303)
+        return page("login-help.html", password=control.password_shown(), key_only=control.recovery_login(), accounts_out=accounts_out())
 
     @app.get("/login")
     def login_form(request: Request, out: str = ""):
@@ -4956,7 +4963,7 @@ def make_app(control: Control):
         return r
 
     def who_view(token, error=""):
-        """The password was right, in an emergency: the page asks who it is. The admins' names are shown to nobody before."""
+        """Only after the right password or recovery key may the page show the admins' names."""
         ones = control.emergency_logins
         r = page("who.html", mark=token, names=ones.known(), why=ones.why_of(token), error=error)
         r.headers["Cache-Control"] = "no-store"
@@ -5041,7 +5048,7 @@ def make_app(control: Control):
         try:
             where, state = playmod.begin(control._session_key, c["client"], control.play_conf(c["issuer"]), home, fresh=True, about=about)
         except KiwiError as e:
-            return login_view(request, str(e), account=False)
+            return login_view(request, str(e))
         r = RedirectResponse(where, status_code=303)
         r.set_cookie(ACCOUNT_STATE, state, httponly=True, samesite="lax", secure=True, max_age=600)
         return r
@@ -5082,26 +5089,29 @@ def make_app(control: Control):
     def recover_form():
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
-        return page("recover.html")
+        return page("recover.html", key_only=control.recovery_login())
 
     @app.post("/recover")
     def recover(request: Request, recovery: str = Form(""), password: str = Form(""), again: str = Form("")):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
-        if len(password.strip()) < 12:
-            return page("recover.html", error="The password needs 12 characters at least.")
-        if password.strip() != again.strip():
-            return page("recover.html", error="The two passwords are not the same.")
+        key_only = control.recovery_login()
+        if key_only:
+            password = None
+        elif len(password.strip()) < 12:
+            return page("recover.html", key_only=key_only, error="The password needs 12 characters at least.")
+        elif password.strip() != again.strip():
+            return page("recover.html", key_only=key_only, error="The two passwords are not the same.")
         try:
             token = control.reset_password(recovery, password, address(request))
         except KiwiError as e:
-            return page("recover.html", error=str(e))
+            return page("recover.html", key_only=key_only, error=str(e))
         if not token:
             time.sleep(1)
-            return page("recover.html", error="That is not this network's recovery key. After five wrong tries, wait ten minutes.")
+            return page("recover.html", key_only=key_only, error="That is not this network's recovery key. After five wrong tries, wait ten minutes.")
         control.look()
-        if control.password_emergency():        # (this login belongs to a person as well)
-            return who_view(control.emergency_logins.begin("recovery-key", address(request)))
+        if key_only or control.password_emergency():        # (this login belongs to a person as well)
+            return who_view(control.emergency_logins.begin("recovery-key", address(request), key_only=key_only))
         r = went(request, "/", "The new password is set: log in with it from now on.", who=(control.session(token), ""))
         secure = request.url.scheme == "https"
         logged_in(r, token, secure)
@@ -8467,7 +8477,7 @@ def make_app(control: Control):
         return {"available": available, "people": sorted(people, key=lambda p: p["name"]), "invites": invites,
                 "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "public": public, "error": error,
                 "offboarding": control.offboarding().under_way(), "waits": waits, "access": control.people_access(),
-                "emergency_only": control.password_emergency()}
+                "emergency_only": control.password_emergency(), **control.recovery_warnings(people)}
 
     def accounts_page(request, **kw):
         shown = kw.get("shown") or {}
@@ -8500,7 +8510,7 @@ def make_app(control: Control):
                 resp.headers["Cache-Control"] = "no-store"
             return resp
         return page("accounts.html", request, "/accounts", available=v["available"], connectable=connectable, jabber=v["jabber"],
-                    people=v["people"], play_group=PLAY_GROUP if PLAY_HOST else "",
+                    people=v["people"], remove_admin=v.get("remove_admin", {}), play_group=PLAY_GROUP if PLAY_HOST else "",
                     invites=v["invites"], live=[i for i in v["invites"] if i.get("live")], waiting=v["waiting"],
                     id_host=id_host, now=now, error=wrong or v["error"], **kw)
 
@@ -8719,7 +8729,8 @@ def make_app(control: Control):
         name stays out of the proxy's log and the browser's history; asking takes a while (a thread)."""
         if not posted(request, csrf):
             return login_page()
-        return page("erase.html", request, "/accounts", **erase_view(name))
+        warning = control.admins().get("remove_admin", {}).get(name.strip().lower(), "") if control.account_login() else ""
+        return page("erase.html", request, "/accounts", warning=warning, **erase_view(name))
 
     @app.post("/accounts/erase")
     @in_a_thread
@@ -10284,6 +10295,7 @@ def make_app(control: Control):
         if not classic(request):
             return shared_controllers(request, **kw)
         return page("controllers.html", request, "/controllers", ways=control.controllers(), kinds=control.controller_kinds(), rot=control.rotation(),
+                    remove_device=control.admins().get("remove_device", {}) if control.account_login() else {},
                     ca=control.sshca(), keys_pq=control.store.exists() and control.store.pq(),
                     old_store=bool(control.store.old_files()), invites=control.invites_out(), **kw)
 
@@ -10818,6 +10830,7 @@ def make_app(control: Control):
         links_shown(request, net.get("admins"))
         me = bearer(request)            # (Kiwi draws this place too: its phone is in with its own key, not the password)
         net["session"] = control.session(request.cookies.get(COOKIE)) or ""
+        net["key_only"] = not me and control.recovery_login()
         if me:
             net["viewer"] = me
             # what this Kiwi has a screen of its own for: words, separated by commas

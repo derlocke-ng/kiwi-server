@@ -83,6 +83,13 @@ class LoginTest(WebBase):
             raw = r.read()
             return r.status, json.loads(raw) if raw[:1] == b"{" else raw.decode(), r.headers
 
+    def test_login_help_has_the_same_reach_as_recover(self):
+        for headers in ({}, {"X-Real-IP": "192.168.2.42"}, {"X-Real-IP": "192.168.2.42", "Authorization": "Bearer invalid"}):
+            self.assertEqual(self.send("/login/help", **headers)[0], self.send("/recover", **headers)[0])
+        self.assertEqual(self.send("/login/help", form={})[0], 405)
+        with mock.patch.object(self.c, "fresh", return_value=True):
+            self.assertEqual(self.send("/login/help")[2]["location"], "/setup")
+
     def test_controller_lan(self):
         lan = {"X-Real-IP": "192.168.2.42"}
         self.assertEqual(self.send("/login", **lan)[0], 403)

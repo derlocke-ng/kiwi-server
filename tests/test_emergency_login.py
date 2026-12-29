@@ -108,7 +108,7 @@ class EmergencyLoginTest(EmergencyBase):
             status, body, headers = self.send("/login/who", form={"mark": mark, "person": "mira"})
             self.assertEqual(status, 200, mark)
             self.assertIn("That took too long. Log in again.", body)
-            self.assertIn('name="password"', body)
+            self.assertIn("Can't log in?", body)
             self.assertFalse(self.took(headers), mark)
             self.assertNotIn('value="mira"', body)
 
@@ -184,6 +184,42 @@ class EmergencyLoginTest(EmergencyBase):
             self.assertEqual(self.ones.seen_by(admin=True), [])
             roles.assert_not_called()
             self.assertEqual(self.ones.known(), [])
+
+    def test_the_key_opens_the_store_for_one_named_login_without_changing_the_password(self):
+        self.c.set_password_emergency(False)
+        key, public = store.keygen(self.c.store.pq())
+        with self.c.lock:
+            self.c.store.take_recovery(public, store.copy_key_from(key))
+        ways = self.c.store.ways()
+        self.assertNotIn('name="password"', self.send("/recover")[1])
+        self.c.lock_store()
+        self.c.admin_client = lambda: None
+        self.assertIn("Can't log in?", self.send("/login")[1])
+        for bad in range(5):
+            body = self.send("/recover", form={"recovery": "wrong"})[1]
+            self.assertIn("five wrong tries", body)
+            self.assertNotIn('name="password"', body)
+            self.assertNotIn("mira", body)
+        self.assertIn("five wrong tries", self.send("/recover", form={"recovery": key})[1])
+        self.assertTrue(self.c.locked())
+        self.later(10)
+        status, body, headers = self.send("/recover", form={"recovery": key.lower(), "password": "ignored", "again": "different"})
+        self.assertFalse(self.took(headers))
+        self.assertFalse(self.c.locked() or self.c._held_closed)
+        self.assertEqual(self.c.store.ways(), ways)
+        self.assertIsNone(self.c._identity)
+        self.assertIn("Who are you?", body)
+        mark = re.search(r'name="mark" value="([^"]+)"', body).group(1)
+        self.assertTrue(self.took(self.send("/login/who", form={"mark": mark, "person": "mira"})[2]))
+        self.settled()
+        self.assertEqual(self.me(), "emergency (mira)")
+        self.assertIsNone(self.ones.enter(mark, "mira", "?"))
+        self.assertEqual(self.told, [emergencylogin.TOLD])
+        log = [e["what"] for e in self.c.audit_tail(20)]
+        self.assertIn("the recovery key was right: asked for a name", log)
+        self.assertIn("emergency login: with the recovery key", log)
+        self.assertEqual(log.count("recovery failed"), 5)
+        self.assertTrue(self.c.login(self.PW))
 
     def test_the_recovery_keys_login_is_somebodys_too(self):
         self.c.look = mock.Mock()

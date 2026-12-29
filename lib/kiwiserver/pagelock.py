@@ -47,7 +47,9 @@ CSS = """<style>.lk{min-height:92vh;display:flex;flex-direction:column;justify-c
 .lk .actions.ends{justify-content:space-between;align-items:center}.lk button.link{border:0;background:none;padding:0;font-weight:400;color:var(--accent);text-decoration:underline}
 .lk details{text-align:center;margin-top:.6em}.lk details .card{text-align:left}.lk .wide{width:100%;text-align:center}</style>"""
 
-# `lock`: {name, account, mark, back, js: {after, left, csrf}}. The page itself (423, nothing underneath), or in a <template> of every
+HELP_LINK = """<p class="lk-h small"><a href="/login/help">Can't log in?</a></p>"""
+
+# `lock`: {name, account, help, mark, back, js: {after, left, csrf}}. The page itself (423, nothing underneath), or in a <template> of every
 # page for the script. The forms work without a script as well.
 SCREEN = """{% macro screen(lock, tok, error="") %}<div class="lk" id="kiwi-lock"><div class="lk-h">""" + LOCK_ICON + """<h1>Locked</h1>
 <p class="muted">Logged in as <b>{{ lock.name }}</b></p></div>
@@ -59,7 +61,8 @@ SCREEN = """{% macro screen(lock, tok, error="") %}<div class="lk" id="kiwi-lock
 <label for="kiwi-pw">Network password</label><input id="kiwi-pw" type="password" name="password" autocomplete="current-password" required autofocus></form>
 <p class="muted" data-kept hidden>Unsaved input is kept</p><p class="bad" role="alert"{% if not error %} hidden{% endif %}>{{ error }}</p>
 <div class="actions ends"><form class="inline" method="post" action="/logout">{{ tok }}<button class="link">Switch user</button></form>
-<button class="primary" form="kiwi-unlock">Unlock</button></div></div>{% endif %}</div>{% endmacro %}"""
+<button class="primary" form="kiwi-unlock">Unlock</button></div></div>{% endif %}
+{% if lock.help %}""" + HELP_LINK + """{% endif %}</div>{% endmacro %}"""
 
 # before anything of the page is shown: a page out of the browser's history (Back) that belongs to another login, to a locked one or to
 # none is asked for anew. And every fetch of the page's scripts waits while the page is locked, and goes on after it.
@@ -136,29 +139,39 @@ LOGIN = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="
 <div class="card"><p><strong>Restore it.</strong> From a controller: the Kiwi Server app offers
 <em>Send this controller's data</em> at its next sync.</p>
 <p>Without a controller: start the control page anew, <em>Restore network…</em>, recovery key.</p></div>{% endif %}
-{% set folded = account_login and not locked %}{% set ask_out = out and accounts_out and not same_site %}
+{% set ask_out = out and accounts_out and not same_site %}
 {% set other_account %}<p class="muted">Asked for another account? <a href="{{ accounts_out }}" target="_blank" rel="noopener">Log out there</a>.</p>{% endset %}
-{% if folded %}<div class="card"><a class="btn primary wide" href="/login/account">Log in with account</a>
-{% if error %}<p class="bad">{{ error }}</p>{% endif %}{% if ask_out %}{{ other_account }}{% endif %}</div>{% endif %}
-{% if password %}{% if folded %}<details><summary>Network password</summary>{% endif %}
-<form method="post" action="/login" class="card">
-{% if locked %}<p class="warn"><strong>Secret store closed.</strong>{{ info("After a restart. No automation until it is open.") }}</p>
-{% if auto and auto.disk %}<p class="muted">Locked by hand, or the key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}
-{% if account_login %}<p class="muted">Account login once the store is open.</p>{% endif %}{% endif %}
-{% if folded and emergency %}<p class="muted">Emergency only: while the accounts are down.</p>{% endif %}
-<label for="pw">Network password</label><input id="pw" type="password" name="password" autocomplete="current-password"{% if not folded %} autofocus{% endif %}>
-{% if error and not folded %}<p class="bad">{{ error }}</p>{% endif %}
-<div class="actions"><button{% if not folded %} class="primary"{% endif %}>{{ "Open and log in" if locked else "Log in" }}</button></div></form>
-{% if folded %}</details>{% endif %}{% endif %}
-<details><summary>{{ "Forgot the password?" if password else "Trouble logging in?" }}</summary>
-{% if folded and accounts_out and not ask_out %}{{ other_account }}{% endif %}
-{% if not password %}<p class="muted">Network password: for an emergency only.</p>{% endif %}
+{% set closed %}{% if locked %}<p class="warn"><strong>Secret store closed.</strong>{{ info("After a restart. No automation until it is open.") }}</p>
+{% if auto and auto.disk %}<p class="muted">Locked by hand, or the key is an older password's.</p>{% elif auto %}<p class="muted">Waiting for the Tang server on {{ auto.server }}.</p>{% endif %}{% endif %}{% endset %}
+{% if account_login %}<div class="card">
+{% if locked %}{{ closed }}<p>Open the store to log in with your account.</p>
+{% else %}<a class="btn primary wide" href="/login/account">Log in with account</a>{% endif %}
+{% if error %}<p class="bad">{{ error }}</p>{% endif %}{% if ask_out %}{{ other_account }}{% endif %}</div>
+""" + HELP_LINK + """{% else %}
+<form method="post" action="/login" class="card">{{ closed }}
+<label for="pw">Network password</label><input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
+{% if error %}<p class="bad">{{ error }}</p>{% endif %}
+<div class="actions"><button class="primary">{{ "Open and log in" if locked else "Log in" }}</button></div></form>
+<details><summary>Forgot the password?</summary>
 <p><a href="/recover">Reset with the recovery key</a>.</p>
 <p class="muted">Or in Kiwi Server: <em>Controllers</em>, <em>Network password</em>.</p>
-<p class="muted">Recovery key lost too: <em>Controllers</em>, <em>Credential reset</em>, in Kiwi Server.</p></details>
+<p class="muted">Recovery key lost too: <em>Controllers</em>, <em>Credential reset</em>, in Kiwi Server.</p></details>{% endif %}
 {% if reset %}<p class="warn"><strong>Credential reset under way.</strong> Any controller can stop it.</p>{% endif %}</div>
 {% if out %}<script>(function(){if(window.BroadcastChannel)new BroadcastChannel('kiwi-page').postMessage({t:'out'});
 {% if accounts_out %}fetch({{ accounts_out | tojson }},{mode:'no-cors',credentials:'include',cache:'no-store'}).catch(function(){}){% endif %}})()</script>{% endif %}{% endblock %}"""
+
+HELP = """{% extends "base.html" %}{% set bar = {"title": "Can't log in?", "back": "/login", "to": "Log in"} %}{% block main %}
+<div class="card list">
+<div class="li"><b>Another admin</b>{{ info("Ask another admin to open Accounts and choose Reset link beside your name. They can send you the link.") }}</div>
+<div class="li"><b>Your phone or computer</b>{{ info("Open Kiwi or Kiwi Server on your own device. In Accounts, choose Reset link beside your name.") }}</div>
+<div class="li"><span><a href="/recover">Recovery key</a>
+<small>{{ "It logs you in once. All admins are told." if key_only else "You can set a new network password." }}</small></span></div>
+{% if password %}<details class="lf"><summary class="li">Network password<span class="go">›</span></summary>
+<form method="post" action="/login" class="lb">
+<label for="pw">Network password</label><input id="pw" type="password" name="password" autocomplete="current-password">
+<div class="actions"><button class="primary">Log in</button></div></form></details>{% endif %}</div>
+{% if accounts_out %}<p class="muted">Asked for another account? <a href="{{ accounts_out }}" target="_blank" rel="noopener">Log out there</a>.</p>{% endif %}
+{% endblock %}"""
 
 # after the right network password, with Emergency only on: whose login it is (emergencylogin.py)
 WHO = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="lk-h">""" + PERSON_ICON + """<h1>Who are you?</h1><p class="muted">Emergency login · {{ why }}</p></div>
@@ -170,7 +183,7 @@ WHO = """{% extends "base.html" %}{% block main %}<div class="lk"><div class="lk
 <div class="actions"><button class="primary">Log in</button></div></form></div></div>{% endblock %}"""
 
 LOCKED = """{% extends "base.html" %}{% from "lock-screen.html" import screen with context %}{% block main %}{{ screen(lock, tok, error or "") }}{% endblock %}"""
-TEMPLATES = {"lock-screen.html": SCREEN, "locked.html": LOCKED, "unlocked.html": UNLOCKED, "arrived.html": ARRIVED, "who.html": WHO, "login.html": LOGIN}
+TEMPLATES = {"lock-screen.html": SCREEN, "locked.html": LOCKED, "unlocked.html": UNLOCKED, "arrived.html": ARRIVED, "who.html": WHO, "login.html": LOGIN, "login-help.html": HELP}
 IN_BODY = ("""{% if lock is defined and lock.js %}{% from "lock-screen.html" import screen with context %}<template id="kiwi-lock-t">{{ screen(lock, tok) }}</template>"""
            + JS + """{% endif %}""")
 IN_HEAD = CSS + """{% if lock is defined and lock.js %}""" + HEAD_JS + """{% endif %}"""

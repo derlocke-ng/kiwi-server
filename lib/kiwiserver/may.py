@@ -134,7 +134,7 @@ ROUTES = {}
 ROUTES.update(_routes(
     OPEN,
     # the login, the first run, a network brought back
-    "GET:/login POST:/login GET:/login/account GET:/login/back GET:/recover POST:/recover",
+    "GET:/login POST:/login GET:/login/account GET:/login/back GET:/login/help GET:/recover POST:/recover",
     # the lock screen: the login itself is looked at, also a locked one (pagelock.py)
     "GET:/page-lock POST:/page-used POST:/lock-page POST:/unlock-page",
     # who logs in with the network password in an emergency (emergencylogin.py): the page that was answered to the right password

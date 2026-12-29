@@ -2166,7 +2166,8 @@ class Control:
 
     def reset_password(self, recovery, new, address="?", user=None):
         """The recovery key in place of a forgotten password: it opens the store, and the page
-        gets a new password. A session token for the page, True for a controller, None when the key is not the store's."""
+        gets a new password. With new=None the page asks for a name instead. True then and for a controller,
+        a session token for a new password on the page, None when the key is not the store's."""
         page = user is None                  # a controller itself may be called admin
         if page:
             user = "admin"
@@ -2182,11 +2183,16 @@ class Control:
             self._failed(address)
             self.audit(user, "recovery failed", address=address)
             return None
-        if len((new or "").strip()) < MIN_PASSWORD:
+        once = page and new is None
+        if not once and len((new or "").strip()) < MIN_PASSWORD:
             raise KiwiError("the password needs %d characters at least" % MIN_PASSWORD)
         with self.lock.anyway():
             if self.locked() or self._pushed():
                 self._open(recovery)
+            if once:
+                self._held_closed = False
+                self.cred_reset().proved(user)
+                return True
             util.write_text(self._keys_note, "", 0o600)
             self.set_password(new)
             key = self._password_key(new)
@@ -8262,10 +8268,36 @@ class Control:
             return None
         return got if got.get("client") and got.get("secret") and got.get("issuer") else None
 
+    def account_login(self):
+        return bool(self.admin_client() and self.admin_back() and self.back_here())
+
+    def recovery_login(self):
+        """The client itself is in the store. While closed, go by the connection at the last account login."""
+        if self.locked():
+            connected = self._password_kept().get("connected", True)
+        else:
+            connected = self.account_login()
+        admins = self.admin_accounts() if connected else []
+        return bool(admins and set(admins) & self.accounts_been())
+
     def admin_back(self):
         """Where the accounts send an admin back to: the control page's own address."""
         at = next((h.get("control_url") for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("control_url")), "")
         return at + "/login/back" if at else ""
+
+    def recovery_warnings(self, people):
+        """What removing an admin or a controller leaves the other admins to recover with."""
+        from . import config, fleetstate, recovery, ui
+        if not people or not self.account_login():
+            return {}
+        barred, leaving = self.barred()
+        admins = {p["name"] for p in people if p["admin"] and not p.get("off")} - leaving
+        own = {n: person for n, person in self.controller_persons().items()
+               if person in admins and n not in barred and n not in storemod.OWN_WAYS}
+        tried = False
+        with contextlib.suppress(KiwiError, OSError, ValueError):
+            tried = recovery.key_tried(config.Fleet.load(self.fleet_path), fleetstate.read(self.fleet_dir))
+        return ui.recovery_warnings(admins, own, tried)
 
     def admins(self):
         """Controllers' Admins (ui.admins_group): the accounts in the control page's admin group with their last login here,
@@ -8281,13 +8313,15 @@ class Control:
         try:
             people = uimod.account_people(self.accounts_read("list"))
         except KiwiError as e:
-            return dict(more, state="down", why=str(e).splitlines()[-1])
+            known = [{"name": n, "admin": True} for n in self.admin_accounts()]
+            return dict(more, state="down", why=str(e).splitlines()[-1], **self.recovery_warnings(known))
         last = self.last_logins()
         admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]
         first = self.first_admin()
         for p in admins:            # (first-run's admin: its password link until its first login)
             if first and p["name"] == first["name"]:
                 p["link"] = first["link"]
+        more.update(self.recovery_warnings(people))
         return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins, "all": people,
                 "control_host": os.environ.get("KIWI_CONTROL_HOST") or "", **more}
 
@@ -8386,6 +8420,8 @@ class Control:
             kept = dict(self._password_kept())
             kept["been"] = self.accounts_been()
             change(kept, kept["been"])
+            if kept["been"] and not self.locked():
+                kept["connected"] = bool(self.admin_client() and self.admin_back())
             util.write_text(os.path.join(self.dir, "password.json"), json.dumps(dict(kept, been=sorted(kept["been"]))) + "\n", 0o600)
 
     def password_emergency(self):

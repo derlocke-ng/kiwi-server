@@ -343,6 +343,22 @@ class AccountLockTest(LockBase):
                 self.assertEqual((self.by_account(path)[0], self.new), (200, False))
                 self.assertEqual(self.send("/", cookie=locked)[0], 423)
 
+    def test_help_before_and_after_the_page_locks(self):
+        for status in (200, 423):
+            code, body = self.get("/")
+            self.assertEqual(code, status)
+            self.assertEqual(body.count('href="/login/help">Can\'t log in?'), 1)
+            self.later(6)
+        for cookie in ("", self.cookie):
+            code, body, headers = self.send("/login/help", cookie=cookie)
+            self.assertEqual(code, 200)
+            self.assertNotIn("set-cookie", headers)
+            self.assertNotIn("mira", body)
+            for words in ("Another admin", "Your phone or computer", 'href="/recover">Recovery key', "All admins are told."):
+                self.assertIn(words, body)
+            self.assertGreaterEqual(body.count('class="info"'), 2)
+        self.assertEqual(self.c.page_state(self.token)[0], "locked")
+
     def test_the_same_login_goes_on(self):
         csrf, locked = self.c.csrf(self.token), self.cookie
         self.later(6)
@@ -376,7 +392,7 @@ class AccountLockTest(LockBase):
         self.assertEqual(self.get("/")[0], 423)
         # accounts that are down shut nobody out: Switch user, then the password
         self.assertEqual(self.form("/logout")[0], 303)
-        self.assertIn('name="password"', self.send("/login")[1])
+        self.assertIn('name="password"', self.send("/login/help")[1])
 
     def test_an_account_that_may_no_longer_log_in_stays_out(self):
         self.later(6)
@@ -419,29 +435,37 @@ class AccountLockTest(LockBase):
 class LoginPageTest(LockBase):
     def shown(self):
         body = self.send("/login")[1]
-        return "Log in with account" in body, 'name="password"' in body, "Trouble logging in?" in body
+        account = "Log in with account" in body
+        if account or "Can't log in?" in body:
+            self.assertNotIn('name="password"', body)
+            self.assertNotIn("Forgot the password?", body)
+            self.assertEqual(body.count('href="/login/help">Can\'t log in?'), 1)
+            body = self.send("/login/help")[1]
+        else:
+            self.assertIn("Forgot the password?", body)
+        return account, 'name="password"' in body
 
     def test_the_network_password_is_there_while_it_would_be_taken(self):
-        self.assertEqual(self.shown(), (False, True, False))            # (no accounts)
+        self.assertEqual(self.shown(), (False, True))            # (no accounts)
         self.accounts()
-        self.assertEqual(self.shown(), (True, True, False))
+        self.assertEqual(self.shown(), (True, True))
         self.c.set_password_emergency(True)
         self.c.accounts_answer = lambda: self.answers
         self.answers = True
-        self.assertEqual(self.shown(), (True, True, False))             # (no admin logged in with an account yet: the login takes it)
+        self.assertEqual(self.shown(), (True, True))             # (no admin logged in with an account yet: the login takes it)
         self.assertTrue(self.c.login(self.PW))
         with mock.patch.object(self.c, "_admin_now", lambda: True), mock.patch.object(self.c, "admin_accounts", lambda: ["mira"]), \
                 mock.patch.object(self.c, "accounts_been", lambda: {"mira"}):
             self.later(0.6)                                             # (an answer counts for half a minute)
-            self.assertEqual(self.shown(), (True, False, True))
+            self.assertEqual(self.shown(), (True, False))
             self.assertIsNone(self.c.login(self.PW))
             self.answers = False                                        # (they went down: half a minute at most)
             self.later(0.6)
-            self.assertEqual(self.shown(), (True, True, False))
+            self.assertEqual(self.shown(), (True, True))
             self.assertTrue(self.c.login(self.PW))
             self.answers = True
             self.c.lock_store()
-            self.assertEqual(self.shown()[1:], (True, False))           # (a closed store opens with it only)
+            self.assertEqual(self.shown(), (False, True))
 
     def test_a_no_is_not_asked_of_the_accounts_at_every_look(self):
         self.c.set_password_emergency(True)

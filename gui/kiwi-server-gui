@@ -3689,7 +3689,9 @@ class AccountsDialog(Area):
                 got["offboarding"] = None
             rc, out, _err = run_cli(self.win.cli, ["control", "admins", path, "--porcelain"], timeout=60)
             try:
-                got["emergency_only"] = bool((json.loads(out).get("admins") or {}).get("emergency_only")) if rc == 0 else False
+                admins = (json.loads(out).get("admins") or {}) if rc == 0 else {}
+                got["emergency_only"] = bool(admins.get("emergency_only"))
+                got["remove_admin"] = admins.get("remove_admin", {})
             except (ValueError, AttributeError):
                 got["emergency_only"] = False
             GLib.idle_add(lambda: self.build(got) and False)
@@ -3721,6 +3723,7 @@ class AccountsDialog(Area):
         self.load()
 
     def build(self, got):
+        self.remove_admin = got.get("remove_admin", {})
         if CLASSIC_UI:
             return self.build_classic(got)
         people, perr = got["people"]
@@ -3739,7 +3742,7 @@ class AccountsDialog(Area):
                 "public": self.public_view(got, titles, secrets_dir),
                 "offboards": got.get("offboarding") is not None, "offboarding": got.get("offboarding") or [],
                 "access": peoplemod.everybody(fleetstate.read(self.win.doc.dir), has, "public" in got),
-                "emergency_only": got.get("emergency_only"),
+                "emergency_only": got.get("emergency_only"), "remove_admin": self.remove_admin,
                 "connectable": [{"host": h["name"], "module": m, "label": label if m in ("control", "control-page") else titles.get(m) or label,
                                  "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
                                 for h in hosts for m, label in self.CONNECTABLE
@@ -4085,10 +4088,12 @@ class AccountsDialog(Area):
                 boss = any(str(x).startswith("admins@") for x in p_.get("memberof") or [])
                 sw2 = Gtk.Switch(active=boss, valign=Gtk.Align.CENTER,
                                  tooltip_text="An admin of Forgejo, Nextcloud and Immich, from the next login there")
-                sw2.connect("notify::active", lambda s, _p, n=name: self.act(
-                    ["member", "admins", n, "on" if s.get_active() else "off"],
-                    "%s %s" % (n, "is an admin from the next login" if s.get_active() else "is no admin from the next login "
-                                  "(Immich keeps it: revoke it there)")))
+                if boss and self.remove_admin.get(name):
+                    ask = ["Remove %s from admins?" % name, "The account stays." + self.remove_admin[name], "Remove"]
+                    sw2.connect("notify::active", lambda s, _p, n=name, q=ask: not s.get_active() and self.win.ui_ask(
+                        q, lambda: self.right("admins:off:" + n)).connect("response", lambda _d, r: r != "go" and s.set_active(True)))
+                else:
+                    sw2.connect("notify::active", lambda s, _p, n=name: self.right("admins:%s:%s" % ("on" if s.get_active() else "off", n)))
                 row.add_suffix(Gtk.Label(label="Admin", css_classes=["dim-label"]))
                 row.add_suffix(sw2)
                 row.add_suffix(link)
@@ -4156,7 +4161,8 @@ class AccountsDialog(Area):
 
     def confirm_delete(self, name):
         d = Adw.AlertDialog(heading="Delete the account %s?" % name,
-                            body="Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay. " + uimod.LOSES)
+                            body="Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay. " + uimod.LOSES
+                                 + self.remove_admin.get(name, ""))
         d.add_response("cancel", "Cancel")
         d.add_response("delete", "Delete")
         d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -4254,7 +4260,8 @@ class EraseDialog(Adw.Dialog):
 
     def confirm(self):
         d = Adw.AlertDialog(heading="Erase %s?" % self.name,
-                            body="The ticked apps delete what they keep of %s, then the account goes. This cannot be undone." % self.name)
+                            body="The ticked apps delete what they keep of %s, then the account goes. This cannot be undone." % self.name
+                                 + self.area.remove_admin.get(self.name, ""))
         d.add_response("cancel", "Cancel")
         d.add_response("erase", "Erase")
         d.set_response_appearance("erase", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -11556,10 +11563,10 @@ class Window(Adw.ApplicationWindow):
                         invites = []
 
                 def done():
-                    was = (getattr(self, "_controllers", None), getattr(self, "_spare", None))
+                    was = (getattr(self, "_controllers", None), getattr(self, "_spare", None), getattr(self, "_admins", None))
                     self._admins, self._spare = (path, admins), (path, spare)
                     self._controllers = (path, rows, said, invites)
-                    if was != (self._controllers, self._spare) and self.doc.path == path and self.area_of(self.current_scope) == "controllers":
+                    if was != (self._controllers, self._spare, self._admins) and self.doc.path == path and self.area_of(self.current_scope) == "controllers":
                         self.render_area("controllers")
                     return False
                 GLib.idle_add(done)
@@ -11724,7 +11731,9 @@ class Window(Adw.ApplicationWindow):
     def ask_remove_controller(self, name):
         """Remove a controller at the control node, as its page's Remove: asked first with the page's words."""
         path = self.doc.path
-        dlg = Adw.AlertDialog(heading="Remove %s?" % name, body="It can no longer open the secret store.")
+        where, admins = getattr(self, "_admins", None) or ("", {})
+        warning = (admins or {}).get("remove_device", {}).get(name, "") if where == path else ""
+        dlg = Adw.AlertDialog(heading="Remove %s?" % name, body="It can no longer open the secret store." + warning)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("remove", "Remove")
         dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)

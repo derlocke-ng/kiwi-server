@@ -173,14 +173,15 @@ class EmergencyLogins:
         return sorted(admins & c.accounts_been() or admins) if admins else []
 
     # ---- the page: first the password, then the name ----
-    def begin(self, why, address):
-        """The network password was right: what the page sends along with the name."""
+    def begin(self, why, address, key_only=False):
+        """The password or recovery key was right. The page sends this along with the name."""
         c, now = self.control, self.control.clock()
         with self._lock:
             self._pending = {k: p for k, p in self._pending.items() if p["until"] > now}
             mark = secrets.token_hex(16)
             self._pending[mark] = {"until": now + PENDING_SECONDS, "why": why, "ends": c._login_ends("admin")}
-        c.audit("admin", "the network password was right: asked for a name", address=address)
+        c.audit("admin", "the recovery key was right: asked for a name" if key_only else
+                "the network password was right: asked for a name", address=address)
         return PENDING + mark
 
     def waits(self, token):

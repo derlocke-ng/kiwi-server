@@ -100,12 +100,26 @@ if [ -s "$d/current" ] && opens "$dev" "$d/current"; then echo "current $dev"; e
 echo none
 '''
 
-# stdin: the disk's key, the device. cryptsetup can resume from a LUKS2 header. A lost reply after success can start another run.
-REENCRYPT_SCRIPT = _PRELUDE + r'''
+# stdin: the disk's key, the device. A unit of the machine does it, so a connection that breaks or a killed apply does not end it: cryptsetup
+# cannot go on with a disk that is open after its process died ("still in use", cryptsetup 2.8.8; the lab, 29 Dec 2026), only after a
+# restart. The next run waits for the one that runs, and takes its result when it was over before.
+REENCRYPT_SCRIPT = r'''
+set -u
+umask 077
 IFS= read -r key; IFS= read -r dev
-printf %s "$key" > "$d/key"
-cryptsetup reencrypt --batch-mode --progress-frequency 30 --key-file="$d/key" "$dev"
-'''                          # not `exec`: the shell has to live on to run the trap that removes the key
+unit=kiwi-reencrypt done=/run/kiwi-reencrypt.done
+if ! systemctl is-active --quiet $unit && [ "$(cat $done 2>/dev/null)" != "$dev" ]; then
+    d=$(mktemp -d /run/kiwi-luks.XXXXXX) || exit 1
+    printf %s "$key" > "$d/key"
+    systemctl reset-failed $unit 2>/dev/null
+    systemd-run --quiet --unit=$unit sh -c 'cryptsetup reencrypt --batch-mode --progress-frequency 30 --key-file="$1/key" "$2"; rc=$?
+        rm -rf "$1"; [ $rc = 0 ] && echo "$2" > "$3"; exit $rc' sh "$d" "$dev" $done || { rm -rf "$d"; exit 1; }
+fi
+while systemctl is-active --quiet $unit; do sleep 2; echo .; done
+if [ "$(cat $done 2>/dev/null)" = "$dev" ]; then rm -f $done; exit 0; fi
+echo "$dev: its new volume key is not done: $(journalctl _SYSTEMD_UNIT=$unit.service -n 1 -o cat 2>/dev/null)" >&2
+exit 3
+'''
 
 
 BOOT_KEY = "kiwi-install.key"       # on the boot partition of such a CoreOS machine, until its first apply

@@ -348,7 +348,7 @@ def drill(company, port, work, more):
         r = ssh("ps -C cryptsetup -o args=; sudo cryptsetup luksDump /dev/disk/by-partlabel/root | grep -iE 'reencrypt|requirements'; sudo ls /boot/kiwi-install.key")
         print("    " + r.stdout.replace("\n", "\n    "), flush=True)
         check("reencrypt" in r.stdout, "the disk is in the middle of it")
-        check(killed_at(work, "the one-time LUKS password is replaced", 0, *set_up), "killed again, right after the password")
+        check(killed_at(work, "the one-time LUKS password is replaced", 0, *set_up), "the next run takes it to its end; killed again, right after the password")
         r = ssh("sudo ls /boot/kiwi-install.key; rpm-ostree kargs")
         check("kiwi-install.key" in r.stdout.split("\n")[0] and "rd.luks.key=" in r.stdout and os.path.exists(secrets + "first-login/quince"),
               "the clean-up is still to do, and the record says so")

@@ -10211,10 +10211,18 @@ def _enroll_one(args):
     if own and any(x.get("publicKey") == own and x.get("name") != client_name for x in peers.clients()):
         raise KiwiError("something else on the VPN of %s has this WireGuard key: a phone makes a key of its own" % master.name)
     made = c is None
+    apart = False                       # a new device whose address a person chose (--address), in no subnet of its group
+    if host is None and made and master is every[0] and args.address:
+        at, reaches = accessmod.its_groups(groups, {}, name, args.address, closed)
+        if not args.group and reaches == "everything":
+            raise KiwiError("%s is in no group's VPN subnet: --group says what %s may reach, --group none: nothing" % (args.address, name))
+        apart = bool(args.group) and (at != wanted or reaches == "everything")
+        if apart and reaches != "nothing":
+            util.warn("%s: %s until the next apply of the masters: the access of its address" % (name, ", ".join(at) or reaches))
     if host is None and master is every[0] and not getattr(args, "ends", None) and (made or args.existing) and (made or args.group or args.address):
         # its groups before its place on the VPN: a cut in between leaves nothing that gives too much
         named = fleet.member_of()
-        several = {name: wanted} if args.group and len(wanted) != 1 else {}
+        several = {name: wanted} if args.group and (len(wanted) != 1 or apart) else {}
         if name in named or several:
             if name in named and c is not None:
                 hold_address(fleet, c.get("address"))       # (it gets another one)

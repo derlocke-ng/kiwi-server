@@ -129,6 +129,18 @@ class TestTheModel(unittest.TestCase):
         self.assertIn("(none)", addone.manage_refused(choices, []))
 
 
+class TestADesktopsMedia(unittest.TestCase):
+    def test_its_one_time_key_never_gives_more_than_its_groups(self):
+        """The key on a desktop's install media is an address of its own in a group's range: whoever finds it has that group."""
+        from kiwiserver import access as accessmod, join
+        groups = dict(GROUPS, **{accessmod.JOIN_GROUP: {"subnet": "10.8.9.0/24", "reach": ["control.papaya"]}})
+        for mine, at, all_groups in ((None, "10.8.5.0/24", groups), ([], "", groups), (["staff", "family"], "10.8.6.0/24", groups),
+                                     (["staff", "careful"], "10.8.9.0/24", groups), (["staff", "careful"], "", GROUPS)):
+            fleet = mock.Mock(member_of=lambda mine=mine: {} if mine is None else {"desk": mine})
+            master = mock.Mock(module_settings={"vpn-server": {"groups": all_groups}})
+            self.assertEqual(join.desk_subnet(fleet, master, "desk", "10.8.5.7"), at, mine)
+
+
 class Device(server.Base):
     """The commands, on a network with one master and no server that is asked."""
     def setUp(self):
@@ -210,6 +222,18 @@ class Device(server.Base):
         # without a word the usual group, as before
         self.run_cli("enroll", path, "tablet")
         self.assertEqual(self.groups_of(path, "tablet")["groups"], ["family"])
+
+    def test_an_address_by_hand_never_gives_everything(self):
+        """`device add NAME --address`: an address outside every group's subnet reached everything on the VPN."""
+        path = self.network()
+        self.assertIn("10.8.0.77 is in no group's VPN subnet", self.run_cli("enroll", path, "a1", "--address", "10.8.0.77", ok=False))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "secrets", "devices", "a1.conf")))
+        for name, address, group, entry in (("a2", "10.8.0.77", "none", []), ("a3", "10.8.0.78", "family", ["family"]), ("a4", "10.8.6.40", "family", ["family"]),
+                                            ("a5", "10.8.5.40", "family", None), ("a6", "10.8.5.41", "", None)):
+            said = self.run_cli("enroll", path, name, "--address", address, *(["--group", group] if group else []))
+            self.assertEqual(access.device_address(self.conf(name)), address)
+            self.assertEqual(config.Fleet.load(path).member_of().get(name), entry, name)
+            self.assertEqual("until the next apply of the masters" in said, name in ("a2", "a3", "a4"), said)
 
     def test_it_stays_closed_when_someone_makes_a_group_at_its_range(self):
         path = self.network()

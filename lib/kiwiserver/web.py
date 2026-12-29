@@ -8532,6 +8532,7 @@ def make_app(control: Control):
                                                                                 (control.fleet_info() or {}).get("group_exits")))
 
     @app.post("/devices/{name}/group")
+    @in_a_thread
     async def device_groups_do(request: Request, name: str):
         """Its VPN groups, as ticked there: back to that page with what was done and what waits for an Apply (a desktop: to its Settings)."""
         form = await request.form()

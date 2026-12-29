@@ -31,7 +31,7 @@ kiwi-server device list fleet.yaml                       # the devices: VPN grou
   By default, in your VPN subnet 10.X.0.0/16: 10.X.1.0/24 guests, 10.X.2.0/24 pentest,
   10.X.3.0/24 devices, 10.X.4.0/24 routers, 10.X.5.0/24 family. The master's
   firewall rules go by these.
-- `--address` sets the VPN address by hand.
+- `--address` sets the VPN address by hand. Outside every group's subnet it needs `--group` (or `--group none`).
 - A machine's name on the VPN is its host name in the fleet file.
 - Nodes send everything through the VPN (full tunnel); `--split` is for devices that should
   reach the network but keep their own Internet connection (split tunnel). Such a config carries

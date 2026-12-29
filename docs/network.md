@@ -44,6 +44,10 @@ and press *Save*. The machines fetch the change within a minute or the page offe
 Turn on *Admin services* for the group or select individual admin services on nodes.
 On the master, use the switch for the admin pages.
 
+A device can be in several groups: what they allow is added up, and what one of them blocks (*Blocked*) stays blocked. A new device without
+a group reaches nothing. Choose them under **Devices**, ⋮, **VPN groups…**
+([details](network-reference.md#several-groups-for-a-device)).
+
 ## A machine at another site
 
 A machine can stand at a branch office, in a data centre or in a home office. Add it like any other: it connects to the master automatically,

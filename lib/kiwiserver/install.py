@@ -34,8 +34,9 @@ def disks(h):
 
 
 def matches(h, image):
+    from . import reinstall
     # (a record from before these two were noted: nothing was said about them)
-    return all((image.get(k) or [] if k in ("erase", "mirror") else image.get(k)) == v for k, v in disks(h).items())
+    return (image.get("first") or {}) == reinstall.carries(h) and all((image.get(k) or [] if k in ("erase", "mirror") else image.get(k)) == v for k, v in disks(h).items())
 
 
 def media_id(iso):
@@ -50,7 +51,9 @@ def made(h, iso):
     path = thin.find(iso)
     if systems.get(h.target).IN_RAM:           # no installer to make one; never inherit a disk installer's id
         util.write_text(iso + ".id", os.urandom(8).hex() + "\n")
-    record = dict(disks(h), id=media_id(iso), bare=os.path.isfile(iso + ".bare"), sha256=thin.sha256(path) or util.sha256_file(path))
+    from . import reinstall
+    first = reinstall.carries(h)
+    record = dict(disks(h), **({"first": first} if first else {}), id=media_id(iso), bare=os.path.isfile(iso + ".bare"), sha256=thin.sha256(path) or util.sha256_file(path))
     keep(iso, record)
 
 
@@ -276,6 +279,7 @@ def question(p, loud=False):
         disk += " Mirroring the system disk erases %s." % ", ".join(media_settings["mirror"])
     if media_settings["data"]:
         disk += " Data disks: %s." % ", ".join(media_settings["data"])
+    disk = " ".join(x for x in (disk, providers.reinstall_words(p["provider"])) if x)
     return (previous(p) + " %s %s on %s server %s with %s (%s)? %s" % (
         "Restart" if systems.get(target).IN_RAM else "Install", p["name"], providers.called(p["provider"]), server, media, target, disk)).strip()
 

@@ -514,10 +514,11 @@ def master_target(provider):
 
 
 @_adding
-def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False, modules=None):
+def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False, modules=None, provider=""):
     """A new host block at the end of `hosts:`, written as text so the file's comments stay.
     `address`: a master's public address or name (its vpn-server.wg_host). `more`: further lines
-    of its block, at four spaces. `modules`: a node's parts, written in place of its preset's."""
+    of its block, at four spaces. `modules`: a node's parts, written in place of its preset's. `provider`: where a master is rented."""
+    target = target or master_target(provider)
     text = util.read_text(path)
     import yaml
     data = yaml.safe_load(text) or {}
@@ -536,9 +537,11 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         lines.append("    target: %s" % target)
     if role == "master":
         address = str(address or "").strip()     # one YAML string, even a name like yes or 123
-        if not target or systems.get(target).MEDIA == "preseed":        # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
+        debian = not target or systems.get(target).MEDIA == "preseed"
+        if debian or master_target(provider):   # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
             rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
-            lines += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (
+            lines += ["    debian: { encrypt: true }"] if debian else []
+            lines += ["    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (
                 ", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)) if rings else "")]
         lines += ["" if target else "    target: debian", "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",

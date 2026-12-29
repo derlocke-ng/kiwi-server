@@ -333,7 +333,7 @@ def build_butane(host, role_script):
 
     once = getattr(host, "unlock_once", None)
     if once:
-        from .. import reinstall
+        from ... import reinstall
         more, unit = reinstall.first_login_files(once["number"])
         for path, (text, mode) in more.items():
             files.append(_file(path, text, mode=mode))

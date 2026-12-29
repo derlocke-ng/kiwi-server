@@ -134,9 +134,13 @@ class Provider:
     def rescue_off(self, sid):
         raise NotImplementedError
 
-    def reinstall(self, sid, start):
+    def reinstall_ready(self, sid):
+        """An error that says why, where a reinstall is not possible. Changes nothing."""
+        raise NotImplementedError
+
+    def reinstall(self, sid, start, made=lambda what: None):
         """The server anew with one of the provider's stock systems, which erases it. `start`: the start configuration by its form
-        (reinstall.start_config). Back when the new system runs."""
+        (reinstall.start_config). `made` hears of something new that costs money. Back when the new system runs."""
         raise NotImplementedError
 
     def offers(self):
@@ -311,6 +315,7 @@ class Plugin(Provider):
         self.can = tuple(g for g in GROUPS if g in about["can"])
         self.fields = tuple(dict(f) for f in about["fields"])
         self.untested = about["status"] != "ready"
+        self.reinstall_words = str(about.get("reinstall") or "")
         self.iso = {k: str(about["iso"][k]) for k in ("way", "how", "cost")} if about["iso"] else None
         self._ids = re.compile(about["ids"])
         self._program = os.path.join(folder, "provider.py")
@@ -385,11 +390,11 @@ class Plugin(Provider):
                     raise self._error("busy", "Another request is still under way. Try again when it is done.") from None
                 time.sleep(0.2)
 
-    def _ask(self, do, **args):
+    def _ask(self, do, *, _made=None, **args):
         with self._turn():
-            return self._run({"do": do, "args": args, "token": {} if do == "sign_in" else self._login()})
+            return self._run({"do": do, "args": args, "token": {} if do == "sign_in" else self._login()}, _made)
 
-    def _run(self, question):
+    def _run(self, question, made=None):
         if self.base:
             question["api"] = self.base
         with tempfile.TemporaryDirectory(prefix="kiwi-provider-") as work:
@@ -418,6 +423,9 @@ class Plugin(Provider):
                         continue
                     if isinstance(said.get("token"), dict):
                         self._keep(said["token"])
+                    elif isinstance(said.get("made"), str):
+                        if made:
+                            made(self.public(said["made"])[:200])
                     elif isinstance(said.get("say"), str):
                         self._say("%s: %s" % (self.name, self.public(said["say"])))
                     elif "ok" in said or "error" in said:
@@ -531,8 +539,11 @@ class Plugin(Provider):
     def rescue_off(self, sid):
         self._ask("rescue_off", id=sid)
 
-    def reinstall(self, sid, start):
-        self._ask("reinstall", id=sid, start=dict(start))
+    def reinstall_ready(self, sid):
+        self._ask("reinstall_ready", id=sid)
+
+    def reinstall(self, sid, start, made=lambda what: None):
+        self._ask("reinstall", id=sid, start=dict(start), _made=made)
 
     def offers(self):
         return self._rows(self._ask("offers"))
@@ -641,6 +652,11 @@ def called(name):
 def reinstalls(name):
     """Where the install starts from a stock system of the provider: there is no drive for the install media, and no TPM."""
     return supports(name, *REINSTALL) and not supports(name, *INSTALL)
+
+
+def reinstall_words(name):
+    """What the question before an install says besides, such as a cost."""
+    return PROVIDERS[name].reinstall_words if name in PROVIDERS and reinstalls(name) else ""
 
 
 def session(who, token_path, base=None):

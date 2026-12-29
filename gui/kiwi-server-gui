@@ -5622,6 +5622,7 @@ class AddMachineDialog(Adw.Dialog):
                 from kiwiserver import setup as setupmod
                 if setupmod.master_target(at.id):
                     win.doc.set(name, ("target",), setupmod.master_target(at.id))
+                    win.doc.set(name, ("debian",), None)
                 win.mark_dirty()
             if form != "router":
                 win.select_scope(name)

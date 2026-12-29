@@ -2756,6 +2756,7 @@ def _initramfs_ssh_argv(host, address, options=(), command=(), via=None):
     counts. Before the first apply nothing can have vouched for the host key, and what goes
     over that session is a key that dies at that apply. `via`: its boot name, through a master (backlog 209), where only
     the key on record counts."""
+    remote._guard(host)
     strict = "accept-new" if luks.at_first_boot(host) and not via else "yes"
     opts = list(options or ["-p", str(ssh_port(host))])
     port = opts[opts.index("-p") + 1] if "-p" in opts[:-1] else str(ssh_port(host))
@@ -2985,6 +2986,7 @@ def _as_new_installation(host, address, port, runner):
     """Only a one-time password may go to an unknown boot system. A supplied password stays on the new disk,
     so its boot system must prove it holds the key the person accepted for that install.
     (its answer, the password it got, whether that was the installed disk's own: once the disk is open, that key counts)"""
+    remote._guard(host)
     once, supplied = luks.on_media(host)
     key = once or supplied or luks.one_time_key(host)
     if not key:

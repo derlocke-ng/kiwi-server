@@ -2177,7 +2177,7 @@ def file_without(fleet, name, unlocks, roles=None):
 # its SSH keys as an opener, as a voter for a standby and as the one that keeps an app ready
 OF_A_MACHINE = ("secrets/ai/%s.key", "secrets/riseup/%s.ovpn", "secrets/openers/%s_ed25519", "secrets/openers/%s_ed25519.pub",
                 "secrets/lease/%s_ed25519", "secrets/lease/%s_ed25519.pub", "secrets/standby/%s_ed25519", "secrets/standby/%s_ed25519.pub",
-                "secrets/standby/%s.hostkey", "secrets/standby/%s.volumes")
+                "secrets/standby/%s.hostkey", "secrets/standby/%s.volumes", "secrets/first-login/%s", "secrets/first-login/%s.media")
 
 
 def cmd_remove(args):
@@ -2375,6 +2375,9 @@ def cmd_remove(args):
                 state[key].pop(name, None)
         for key in ("backup_last", "standby_kept"):
             (state.get(key) or {}).pop(name, None)
+        for r in (state.get("server_installs") or {}).values():
+            if r.get("name") == name:
+                r.pop("first", None)            # (its record went with its secrets)
         partmove.forget_moves(state, name)
         partstandby.forget_machine(state, name)
         if erased and after.get("provider"):          # (its provider formatted that disk; one its erase deleted is off the record: wipe.run)
@@ -3135,6 +3138,8 @@ def cmd_next(args):
         who = providers.get(where)
 
         def by_hand():
+            if providers.reinstalls(where):
+                return "Kiwi installs it there only with the login. " + util.do("Its next step asks for it.", "Run this again to log in.")
             image = installmod.saved_media(path, h.name, o.iso)
             if not image or image != plan["image"] or plan["build"]:
                 return installmod.MAKE_AGAIN
@@ -3144,7 +3149,7 @@ def cmd_next(args):
         if not plan["build"] and installmod.manual(h, o.iso):
             util.say("the install media for %s: %s" % (h.name, iso))
         if not os.path.isfile(fleet.resolve_path(who.token_file())):
-            if not go("Log in to %s (it opens a page in your browser)?" % who.name):
+            if not go("Log in to %s%s?" % (who.name, "" if who.fields else " (it opens a page in your browser)")):
                 util.say("without it: " + by_hand())
                 return
             try:
@@ -3159,6 +3164,11 @@ def cmd_next(args):
         plan = now
         if not anew:
             _first_install(fleet, h, plan)
+        if providers.reinstalls(where) and before_the_question(path, h.name, plan["sid"]):
+            now = current()             # (its settings have a static address now, and media made before do not)
+            if args.confirmed is not None:
+                installmod.check(now, installmod.confirmed(plan))
+            plan = now
         if phase == "build" and not make_media():
             return
         question = installmod.question(plan, loud=True)
@@ -3197,6 +3207,27 @@ def cmd_next(args):
     if not tgt:
         util.say("it gets its address from your router: kiwi-server apply %s %s --ssh %s@<its address> sets it up"
                  % (path, h.name, h.admin["user"]))
+
+
+def before_the_question(path, name, sid):
+    """At a provider without a drive: what would stop the install is found before a person is asked and before the media are made. A
+    fixed address that the provider names goes into the machine's settings: True then."""
+    import yaml
+    h = config.Fleet.load(path).select([name])[0]
+    client = providers.for_host(h)
+    server = providers.before(h, client, sid)
+    net, own = server.get("network"), h.static_network()
+    reinstallmod.ready(h, client, server if own else dict(server, network=None))
+    if own or not net:
+        return False
+    value = {"dhcp": False, "address": net["address"], "gateway": net["gateway"], "dns": list(net.get("dns") or [])}
+    data = yaml.safe_load(util.read_text(path))
+    block = dict(data["hosts"][name].get("network") or {}, **value)
+    data["hosts"][name]["network"] = block
+    text = fleettext.put(util.read_text(path), ["hosts", name, "network"], block)
+    util.write_text(path, text if text is not None else yaml.safe_dump(data, sort_keys=False, default_flow_style=False), 0o600)
+    util.say("%s: %s has no DHCP, so its settings have its address %s and the gateway %s now" % (name, client.name, net["address"], net["gateway"]))
+    return True
 
 
 def _state_dir(fleet):
@@ -4711,9 +4742,9 @@ def vps_install(args, fleet, client, server):
     ram = systems.get(h.target).IN_RAM
     anew = providers.reinstalls(client.id)
     if anew:
-        reinstallmod.refuse(h, client)
+        reinstallmod.ready(h, client, server)
     memory = server.get("memory_mb") or 0
-    if systems.get(h.target).MEDIA != "preseed" and (unlock.wanted(h) or luks.opens_itself_once(h)) and memory and memory < COREOS_LUKS_MIB:
+    if systems.get(h.target).MEDIA != "preseed" and unlock.wanted(h) and memory and memory < COREOS_LUKS_MIB:
         raise KiwiError("%s has %d MiB of memory, and encrypting a CoreOS root copies the whole root into memory at the first boot: "
                         "it runs out and stops in emergency mode, with nothing to see from here. Give it about 4 GiB, or target: debian"
                         % (h.name, memory))
@@ -4793,6 +4824,11 @@ def vps_install(args, fleet, client, server):
             # (the provider names them in any order)
             if disks is not None and sorted(repr(d["key"]) for d in client.disks(sid)) != sorted(repr(d["key"]) for d in disks):
                 raise KiwiError("The disks of server %s changed. Check them and ask again." % sid)
+            if anew:                    # (the settings may have changed too)
+                newest = config.Fleet.load(fleet.path).select([h.name])[0]
+                reinstallmod.ready(newest, client, current)
+                if not installmod.matches(newest, p["image"]):
+                    raise KiwiError(installmod.MAKE_AGAIN)
             return current
 
         current = check_provider()
@@ -4834,6 +4870,19 @@ def vps_install(args, fleet, client, server):
             now = installmod.saved(fleet.path, h.name, folder, sid=sid, override=args.server)
             installmod.check(now, installmod.confirmed(dict(p, before=expected, build=not ram)))
 
+        def begun():
+            def note(state):
+                check_record(state, expected)
+                state["server_installs"][providers.server_key(client.id, sid)]["first"] = True
+
+            def noted():
+                statemod.change(fleet.dir, note, strict=True)
+                started["first"] = True
+            try:
+                reinstallmod.begin(h, providers.server_key(client.id, sid), p["image"]["first"]["once"], noted)
+            except OSError as e:
+                raise KiwiError("Could not record the installation of %s (%s). Nothing was erased." % (h.name, e)) from e
+
         def finish(state):
             check_record(state, expected)
             done = state["server_installs"][providers.server_key(client.id, sid)]
@@ -4848,9 +4897,12 @@ def vps_install(args, fleet, client, server):
         except OSError as e:
             raise KiwiError("Could not record the installation of %s (%s). The installer did not start." % (h.name, e)) from e
         say = lambda m: util.say("%s: %s" % (h.name, m))    # noqa: E731
-        if anew:
-            reinstallmod.install(client, h, current, media, digest, say, check_start, check_provider)
-        elif ram:
+        if anew:            # it is done once the installed system has proven its SSH host key
+            at = reinstallmod.install(client, h, current, media, digest, say, begun, check_start, check_provider)
+            say("its SSH host key is proven and on record")
+            util.say("%s: next: kiwi-server apply %s %s --ssh %s@%s" % (h.name, typed_path(fleet.path), h.name, h.admin["user"], at))
+            return
+        if ram:
             installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
         else:
             installmod.install(client, current, media, key, say, check_start, digest, check_provider)
@@ -4872,26 +4924,15 @@ def vps_install(args, fleet, client, server):
                 renewal.clean([], force=True)
             util.say("%s: next: kiwi-server ram-watch %s applies its role once it answers" % (h.name, typed_path(fleet.path)))
             return
-        if anew:
-            _forget_known(fleet, h, current)
-            say("waiting until the installed system answers over SSH")
-            at = reinstallmod.first_login(h, lambda: reinstallmod.reachable(client.server(sid), client), reinstallmod.SYSTEM_WAIT)
-            say("its SSH host key is proven and on record")
-            util.say("%s: next: kiwi-server apply %s %s --ssh %s@%s" % (h.name, typed_path(fleet.path), h.name, h.admin["user"], at))
-            return
         _installed(fleet, h, current)
-
-
-def _forget_known(fleet, h, server):
-    known = fleet.resolve_path("secrets/known_hosts")
-    if os.path.isfile(known):                          # the reinstall made new host keys, and this is why
-        for a in server["addresses"] + [h.hostname]:
-            subprocess.run(["ssh-keygen", "-q", "-R", a, "-f", known], capture_output=True)
 
 
 def _installed(fleet, h, server):
     addresses = server["addresses"]
-    _forget_known(fleet, h, server)
+    known = fleet.resolve_path("secrets/known_hosts")
+    if os.path.isfile(known):                          # the reinstall made new host keys, and this is why
+        for a in addresses + [h.hostname]:
+            subprocess.run(["ssh-keygen", "-q", "-R", a, "-f", known], capture_output=True)
     if luks.uses_one_time_key(h):
         if h.cfg["unlock"].get("ssh"):
             util.say("%s: the disk waits for its LUKS password: kiwi-server unlock %s %s --manual" % (h.name, typed_path(fleet.path), h.name))
@@ -6879,6 +6920,16 @@ def newer_secrets(args, fleet, hosts):
             pass                    # not reachable, or older still: its apply says so
 
 
+def proven_first(args, h):
+    """Before an apply sends anything: a machine that was installed at a provider without a drive proves its SSH host key, and the
+    proven one counts at the address given here too."""
+    if not reinstallmod.record(h):
+        return
+    if args.no_run:
+        raise KiwiError("%s was just installed: its first apply also puts its LUKS password in place and has to run whole, without --no-run" % h.name)
+    reinstallmod.first_login(h, lambda: remote.address_of(args.ssh) if args.ssh else remote.public_address(h) or h.hostname)
+
+
 def own_keys_heard(args, fleet, names):
     """The applied machines whose master heard their next WireGuard key: the one before goes."""
     from . import machinekey
@@ -6978,12 +7029,21 @@ def cmd_apply(args):
                                "kiwi-server control pull %s" % typed_path(fleet.path) if to_control_node(fleet.dir) else
                                "kiwi-server switchover %s %s --gone --yes goes on with it" % (typed_path(fleet.path), part)))
     check(fleet, roles, ms, hosts)
+    failed = []
+    for h in list(hosts):
+        try:
+            proven_first(args, h)
+        except (KiwiError, OSError) as e:
+            if len(hosts) == 1:
+                raise
+            failed.append(h.name)
+            util.error(e, h.name + ": ")
+            hosts = [x for x in hosts if x is not h]
     if not args.no_run:
         own_keys_again(args, fleet, hosts, roles, ms)
     newer_secrets(args, fleet, hosts)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     refuse_names_left_out(fleet, r, hosts)
-    failed = []
     waiting = set()
     os_held = set()        # a release that failed before: no automatic retry at every status check
     r.pending_images, images_held = {}, set()
@@ -7092,8 +7152,9 @@ def cmd_apply(args):
         from . import rings as ringsmod
         pending = after_boot and renewmod.record(fleet_state(fleet), h.name).get("images_left")
         update = r.updating or h.name in catch_up or pending
-        if getattr(args, "new_host_key", False) and args.ssh:
-            adoptmod.forget_host_key(args.ssh)      # installed anew: the key it showed before is not its key
+        # installed anew: the key it showed before is not its key. (After an install that proved its key, that one stays: proven_first)
+        if getattr(args, "new_host_key", False) and args.ssh and not reinstallmod.record(h):
+            adoptmod.forget_host_key(args.ssh)
         tgt = remote.reach(h, args.ssh)
         from . import connect as connectmod
         if not args.ssh and tgt == remote.target(h) and not connectmod.resolves(h.hostname, 5):
@@ -7107,8 +7168,6 @@ def cmd_apply(args):
                               "%s: its name %s resolves on the VPN only, and no other address of it is on record here: give "
                               "it one with Apply over IP address" % (h.name, h.hostname))
         try:
-            if reinstallmod.number_of(h):       # installed at a provider without a drive: nothing goes there before its host key is proven
-                reinstallmod.first_login(h, lambda: remote.address_of(tgt))
             if not args.no_run and systems.get(h.target).SWITCHES:
                 coreos_t.wait_for_ucore(h.name, tgt)    # a fresh one restarts twice by itself first
             refuse_older_page(h, tgt)       # before anything changes there
@@ -7118,6 +7177,7 @@ def cmd_apply(args):
                 st = store.Store.for_fleet(args.fleet)
                 # before the role script: its secrets must not land on a disk the old key opens
                 luks.swap(h, tgt, keep=lambda: st.exists() and st.sync())
+                reinstallmod.finish(h, tgt)
                 if systems.get(h.target).MEDIA == "board" and systems.get(h.target).encrypted(h.cfg):
                     unlock.grow(h, tgt)     # before the role: its images do not fit the image's 2 GB root
             elif luks.uses_one_time_key(h) and luks.one_time_key(h):

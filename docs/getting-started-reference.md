@@ -361,8 +361,8 @@ stands beside their names until somebody has.
 | `--provider` | Log in with | What Kiwi can do there | What an install needs there |
 |---|---|---|---|
 | `hetzner` (Hetzner Cloud) | a project token | install, list servers, restart, server snapshots, rescue system | no rebuild protection and no attached ISO |
-| `contabo` (Contabo) | client ID, client secret, API user, API password | install, list servers, restart, server snapshots, rescue system | nothing more |
-| `ionos` (IONOS Cloud) | an API token, or user and password | install, list servers, restart | a vCPU or Dedicated Core server with one volume and a reserved IP address, not a Cube |
+| `contabo` (Contabo) | client ID, client secret, API user, API password | install, list servers, restart, server snapshots, rescue system | nothing more: its fixed address goes into the machine's settings |
+| `ionos` (IONOS Cloud) | an API token, or user and password | install, list servers, restart | a vCPU or Dedicated Core server with one volume, a public IP address and no CD-ROM as its boot device, not a Cube |
 | `aws` (Amazon EC2) | an access key, its secret, a region | install, list servers, restart, server snapshots | an Elastic IP address and the shutdown behavior *Stop* |
 | `digitalocean` (DigitalOcean) | an access token | list servers, restart, server snapshots | no install yet: the start configuration of a Droplet that exists cannot be changed |
 
@@ -372,8 +372,8 @@ kiwi-server vps list fleet.yaml --provider hetzner
 kiwi-server vps offers fleet.yaml --provider hetzner   # what it rents, as its API names it
 ```
 
-Rent the server at the provider, with 4 GB of memory or more. Kiwi does not order
-one. Then pick it in the list and choose *Install*, as at netcup. **Everything on
+Rent the server at the provider, with an x86-64 processor, a public IP address and
+4 GB of memory or more. Kiwi does not order one. Then pick it in the list and choose *Install*, as at netcup. **Everything on
 that server is erased.** Kiwi installs CoreOS or uCore there, with an encrypted disk.
 A new master gets CoreOS. Debian and a master in RAM are not possible there yet.
 
@@ -381,7 +381,25 @@ These providers have no drive for Kiwi's install media. So the provider first pu
 one of its own Linux systems on the server, Kiwi copies the install media there over
 SSH, and they start in RAM. If an install stops in the middle, Kiwi names the server.
 It costs money until you delete it at the provider. *Install* again starts from the
-beginning. The server has to accept SSH (port 22) in the provider's firewall.
+beginning. The server has to accept SSH (port 22) in the provider's firewall. At IONOS
+the install makes a new volume and then deletes the old one, and for some minutes both
+cost money.
+
+Until the installed server has proven its SSH host key, Kiwi sends nothing there.
+*Set up* asks for the proof again.
+
+You can also install by hand where the provider takes an ISO of your own. Make the
+install media, bring the ISO there and start the server from it. This is what the
+providers' own documentation said on 29 December 2026:
+
+- **Hetzner Cloud**: send its support a direct link, and they add the ISO to your project.
+- **Contabo**: an ISO from a web address. It needs the add-on Custom Image Storage, which costs extra every month.
+- **IONOS Cloud**: upload it by FTP over TLS to the server of your data center's location.
+- **DigitalOcean and Amazon EC2** take no ISO of a Linux system.
+
+An ISO that Kiwi makes holds secrets of that machine. For Hetzner and Contabo it has
+to lie at a web address for a while: use an address that nobody can guess, and take
+the file away as soon as the provider has it.
 
 [How it works and what it protects against](design/provider-install.md).
 

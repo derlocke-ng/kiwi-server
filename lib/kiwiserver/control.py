@@ -10388,19 +10388,17 @@ class Control:
             if not setupmod.alone(data):
                 raise KiwiError("this network has a master already")
             name = (name or "").strip().lower() or setupmod.free_name("master", set(data.get("hosts") or {}))
-            setupmod.add_host(path, name, "master", address=str(address).strip())
+            setupmod.add_host(path, name, "master", address=str(address).strip(), provider=picked[0] if picked else "",
+                             more=["    disk: auto"])       # (its one disk, as the first run writes it: without, no install media)
             if picked:              # the install knows where and which, and has the login
                 provider, row, login = picked
-                more = {"vps": {"provider": provider, "server": row["id"]}}
-                if setupmod.master_target(provider):
-                    more["target"] = setupmod.master_target(provider)
-                for key, value in more.items():
-                    text = fleettext.put(util.read_text(path), ["hosts", name, key], value)
-                    if text is None:
-                        data = yaml.safe_load(util.read_text(path))
-                        data["hosts"][name][key] = value
-                        text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
-                    util.write_text(path, text, 0o600)
+                value = {"provider": provider, "server": row["id"]}
+                text = fleettext.put(util.read_text(path), ["hosts", name, "vps"], value)
+                if text is None:
+                    data = yaml.safe_load(util.read_text(path))
+                    data["hosts"][name]["vps"] = value
+                    text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
+                util.write_text(path, text, 0o600)
                 keep = os.path.join(self.fleet_dir, providers.get(provider).token_file())
                 util.make_folder(os.path.dirname(keep))
                 util.write_bytes(keep, util.read_bytes(login), 0o600)

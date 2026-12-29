@@ -31,6 +31,7 @@
 #              makes it the node off the VPN: nginx, Pi-hole and the control part, no VPN client;
 #              the names answer with its home address, the control page opens from the local network;
 #              then a hard reset. Touches no server
+#   start      the disk of `install` (or an overlay of it), started again without the stick; serial-install.log begins anew
 #   up         the VM of `install`, still running: the page and screen checks again (after `code`;
 #              LOG=serial-again.log for the VM of `again`)
 #   handshake  the VM of `install`, still running: taken in as a network would, with a wrong code,
@@ -43,6 +44,8 @@
 # machine needs QEMU, swtpm, python3, curl and openssl, nothing of kiwi-server's. When it cannot make a
 # Windows disk (sgdisk, mkfs.ntfs), the one for `windows` and `typed` is made here and sent;
 # `first-node` runs on this computer only (it needs the hoster's token).
+#
+# P443=PORT: the machine's 443 on this loopback port too, for a browser at https://control.<name>.<domain> (three-networks.sh).
 #
 # WORKDIR (default ~/kiwi-vm/starter) keeps the ISO, the disks, serial-*.log and qemu.pid.
 # Base ISO: $KIWI_STARTER_BASE, else the newest Fedora CoreOS live ISO in ~/.cache/kiwi-server.
@@ -147,7 +150,7 @@ vm() {
     local disks=() i=0 d stick_idx=1 disk_idx=0
     [ "$first" = stick ] && { stick_idx=0; disk_idx=1; }
     for d in "$@"; do
-        disks+=(-drive "if=none,id=d$i,format=$([[ $d == *.img ]] && echo raw || echo qcow2),file=$d" -device "virtio-blk-pci,drive=d$i,bootindex=$((disk_idx + i * 2))")
+        disks+=(-drive "if=none,id=d$i,format=$([[ $d == *.img ]] && echo raw || echo qcow2),discard=unmap,file=$d" -device "virtio-blk-pci,drive=d$i,bootindex=$((disk_idx + i * 2))")
         i=$((i + 1))
     done
     stop
@@ -171,7 +174,7 @@ vm() {
         -drive if=none,id=stick,format=raw,readonly=on,file="$iso" -device usb-storage,bus=xhci.0,drive=stick,bootindex=$stick_idx \
         -drive if=none,id=usbdisk,format=raw,file=usb-blank.img -device usb-storage,bus=xhci.0,drive=usbdisk \
         "${disks[@]}" \
-        -netdev user,id=n0,hostfwd=tcp:127.0.0.1:"$P8740"-:8740,hostfwd=tcp:127.0.0.1:"$P80"-:80,hostfwd=tcp:127.0.0.1:"$P8743"-:8743 -device virtio-net-pci,netdev=n0 \
+        -netdev user,id=n0,hostfwd=tcp:127.0.0.1:"$P8740"-:8740,hostfwd=tcp:127.0.0.1:"$P80"-:80,hostfwd=tcp:127.0.0.1:"$P8743"-:8743"${P443:+,hostfwd=tcp:127.0.0.1:$P443-:443}" -device virtio-net-pci,netdev=n0 \
         -display none -chardev socket,id=s0,path=serial0.sock,server=on,wait=off,logfile="$log" -serial chardev:s0 -chardev socket,id=dbg,path=debug.sock,server=on,wait=off -serial chardev:dbg \
         -monitor unix:monitor.sock,server=on,wait=off -daemonize -pidfile qemu.pid
 }
@@ -436,6 +439,12 @@ code)
     kill "$srv" 2>/dev/null; rm -f code.tgz
     say "$out"
     [[ $out == "$(sed -n 's/^VERSION=//p' "$here/kiwi.manifest") /opt/kiwi-server/"* ]]; check $? "the VM's control part runs this checkout's code"
+    ;;
+start)
+    [ -f disk.qcow2 ] || { say "FAIL run install first"; exit 1; }
+    [ -f "$iso" ] || truncate -s 1M "$iso"          # (the stick is long out; the drive only wants a file)
+    vm serial-install.log disk disk.qcow2
+    wait_log serial-install.log 'login:' 300; check $? "it started"
     ;;
 up)     # the VM of `install`, still running (after `code`, say): its page and screen checked again
     up_checks "${LOG:-serial-install.log}"

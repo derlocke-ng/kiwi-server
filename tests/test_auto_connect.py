@@ -1200,6 +1200,27 @@ class TestTheAgent(Harness):
         self.assertIn("Endpoint = 203.0.113.20:51820", self.read("imported.kiwi-home"))
         self.assertIn("[wireguard-peer.%s]" % new, self.read("nmfiles/kiwi-home"))
 
+    def test_a_key_the_network_forgot_goes_with_its_announcement(self):
+        """The key switch in the lab, 29 Dec 2026: the switch was cut off, wg_next turned the connection to the new key, and the network
+        went back and forgot that key. The profile's config was the one of before, so the connection stayed on the forgotten key."""
+        new, last, both, start = "N" * 43 + "=", "L" * 43 + "=", ("kiwi-home", "kiwi-home-b"), 3800
+        self.named(a="vpn.test", b="vpn-b.test")
+        self.w("ip.vpn.test", "203.0.113.9\n"), self.w("ip.vpn-b.test", "198.51.100.4\n"), self.lan("10.79.0.9")
+        says = lambda key: "".join("vpn_next %s y %s\n" % (at, key) for at in ("a 10.10.0.1", "b 10.11.0.2")).encode()
+        keys = lambda: [self.read("nmfiles/" + c).split("[wireguard-peer.")[1].split("]")[0] for c in both]
+        before = self.body
+        for then in (before, before + says(last)):                              # forgotten; and another new key announced since
+            self.give(before + says(new)), self.apply()
+            self.w("active", "kiwi-home\nkiwi-home-b\n"), self.w("silent", "10.10.0.1\n10.11.0.2\n")
+            for now in (start, start + 160):                                    # (150 s without an answer: wg_next turns them)
+                self.w("now", "%d\n" % now), self.quiet_run()
+            self.assertEqual(keys(), [new, new])
+            self.w("silent", ""), self.apply(fresh=True)
+            self.assertEqual(keys(), [new, new])                                # its announcement stands: turned stays turned
+            self.give(then), self.apply()
+            self.assertEqual(keys(), ["y", "y"])
+            start += 1000
+
     def test_own_and_off_leave_the_connections_alone(self):
         """Review of #1233, 11: in own and off the connections are its person's: no master's new address changes them."""
         self.named(a="vpn.test", b="vpn-b.test")

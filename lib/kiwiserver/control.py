@@ -4042,7 +4042,9 @@ class Control:
             started.append(self.start("rotate-ca", [], user="control", at="finish",
                                       why="finished by the control node: every machine and desktop had the new CA for %s"
                                       % _hours(self.finish_after)))
-        for master, row in sorted((steps.get("wireguard") or {}).items()):
+        # (a person's change that runs now is not one that was cut off: a step beside it counted as the try of this half hour)
+        busy = any(j.get("action") == "rotate-wireguard" and j.get("state") in ("waiting", "running") for j in self.jobs(40))
+        for master, row in sorted((steps.get("wireguard") or {}).items() if not busy else ()):
             key = "wireguard:" + master
             if row.get("switches") is not None and now >= row["switches"] and due(key):
                 if row.get("runs_new"):

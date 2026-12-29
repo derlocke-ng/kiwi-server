@@ -1703,6 +1703,10 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         st["wireguard"]["gate"]["put"] = {"to": "new", "number": 1, "at": "2026-12-13T03:31:00"}
         rotate._save(self.f, st)
         self.now += 6 * 3600
+        jobs, self.c.jobs = self.c.jobs, lambda n=40: [{"id": "j", "action": "rotate-wireguard", "state": "running"}]
+        self.assertEqual(self.c.rotation_tick(), [])                    # a person's Switch now runs at this moment: nothing was cut off
+        self.assertNotIn("goes on with the switch", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
+        self.c.jobs = jobs                                              # (cut off now: at once, that look was no try)
         self.assertEqual(self.c.rotation_tick(), ["job"])
         self.assertEqual(self.started[-1][4], "the switch was cut off: the control node goes on with it")       # (no window is open now)
         self.assertIn("gate goes on with the switch to its new WireGuard key that was cut off", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))

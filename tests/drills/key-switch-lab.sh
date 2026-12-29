@@ -74,7 +74,7 @@ vm() {          # NAME KEYS-FILE: a Debian 13 VM with its fixed address; the key
     vh "$V dominfo $N-$n" >/dev/null 2>&1 && return 0
     room "$n"
     [ "$n" != ctl ] || { m2="  home:\n    match: {macaddress: \"52:54:00:70:04:99\"}\n    addresses: [10.88.1.5/24]\n"; x2="--network network=$N-home,model=virtio,mac=52:54:00:70:04:99"; }
-    vh "set -e; cd $D; cp $IMAGES/debian-13.qcow2 $n.qcow2; qemu-img resize -q $n.qcow2 24G; rm -rf seed-$n; mkdir seed-$n; cd seed-$n
+    vh "set -e; cd $D; qemu-img create -q -f qcow2 -b $IMAGES/debian-13.qcow2 -F qcow2 $n.qcow2 24G; rm -rf seed-$n; mkdir seed-$n; cd seed-$n
         printf 'instance-id: $N-$n\nlocal-hostname: $n\n' > meta-data
         { printf '#cloud-config\ndisable_root: false\nssh_pwauth: false\nssh_authorized_keys:\n'; sed 's/^/  - /'; } > user-data
         printf 'version: 2\nethernets:\n  lan:\n    match: {macaddress: \"$mac\"}\n    addresses: [$a/24]\n    routes: [{to: default, via: ${a%.*}.1}]\n    nameservers: {addresses: [${a%.*}.1]}\n$m2' > network-config

@@ -7312,7 +7312,7 @@ def make_app(control: Control):
             control.skip_updates(machine, on == "1", who)
         except (KiwiError, OSError) as e:
             return went(request, back, error=str(e))
-        return RedirectResponse(back, status_code=303)
+        return went(request, back, ("The next update of %s is skipped." if on == "1" else "%s updates in its next window again.") % machine)
 
     @app.post("/api/updates/skip")
     async def api_updates_skip(request: Request):

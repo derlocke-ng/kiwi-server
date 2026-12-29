@@ -160,16 +160,52 @@ def _holding(net, address):
         return False
 
 
+def _prefix(value):
+    """Keep the supplied address. Only a contiguous netmask, never an inverse mask, becomes a prefix."""
+    if not isinstance(value, str) or "/" not in value:
+        return value
+
+    def replace(match):
+        address, mask = match.groups()
+        net = _network(match[0])
+        if net and str(net.netmask) == mask:
+            return "%s/%d" % (address, net.prefixlen)
+        return match[0]
+
+    return re.sub(r"(?<!\S)([0-9.]+)/((?:[0-9]{1,3}\.){3}[0-9]{1,3})(?=[:\s]|$)", replace, value)
+
+
+def _vpn_prefixes(value):
+    if isinstance(value, list):
+        return [_vpn_prefixes(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _vpn_prefixes(v) for k, v in value.items()}
+    return _prefix(value)
+
+
 def _ipv4(value, bits=False):
-    """An IPv4 address or range as every command here takes it: a prefix length, never a mask (10.8.6.0/0.0.0.255) nor one
-    with a zero in front (ip reads /08 as octal), and a range without host bits (10.10.0.1/16 is no route). bits: host bits allowed (a partner's mesh as its card gives it; the
-    routes to it are made from its network address)."""
+    """Reject inverse masks and leading zeros (ip reads /08 as octal). Only allow host bits where requested."""
+    value = _prefix(value)
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}(/(0|[1-9][0-9]?))?", value):
         return False
     try:
         return ipaddress.ip_network(value, strict=not bits).version == 4
     except ValueError:
         return False
+
+
+def _lan_rule(rule):
+    w = str(rule).split()
+    if not w or not _ipv4(w[0], bits=True):
+        return False
+    if len(w) == 2:
+        return w[1] in ("all", "drop")
+    if len(w) != 4 or w[1] != "to" or not _ipv4(w[2], bits=True):
+        return False
+    for part in w[3].split(","):
+        if part != "any" and not (re.fullmatch(r"(tcp|udp):[0-9]{1,5}", part) and 1 <= int(part.split(":")[1]) <= 65535):
+            return False
+    return True
 
 
 def _vpn_targets(entries, share=False):
@@ -218,6 +254,16 @@ def _vpn_names(records, domain):
         return ip, False
 
     return lookup
+
+
+def _vpn_sums(rules):
+    """Checksum each source's rules in order, including grants before the group blocks."""
+    sums = {}
+    for line in rules.splitlines():
+        if line.startswith("-A "):
+            side, address = line.split()[2:4]
+            sums.setdefault(address if side == "-s" else "answers", hashlib.sha256()).update((line + "\n").encode())
+    return {net: value.hexdigest() for net, value in sums.items()}
 
 
 def _vpn_group(group):
@@ -297,7 +343,14 @@ def _socks_port(value):
     """Tor takes options after the listener. Only its first word names the port."""
     listener = (str(value).split() or [""])[0]
     port = listener.rpartition(":")[2]
-    return jinja2.filters.do_int(port, default=9050)
+    if not listener:
+        return 9050
+    if port.lower() == "auto" or listener.startswith("unix:"):
+        return 0
+    try:
+        return int(port) if port.isdecimal() else -1
+    except ValueError:
+        return -1
 
 
 def _vpn_socks(config, server_ip, mesh_subnet="10.8.0.0/16", node_type="master", at_home=False, vpn_ip=""):
@@ -334,17 +387,23 @@ def _jinja():
                         "pip install --user jinja2  (or rpm-ostree install python3-jinja2)")
     if _ENV is not None:
         return _ENV
-    env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(modules_dir()), trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
     # what a VPN client's forwards and a list of masters take: settings that reach iptables and WireGuard (vpn-client, mesh)
     env.tests.update(host=_host, dnat_rule=_dnat_rule, standby_endpoint=_standby_endpoint)
     env.filters["wg_key"] = wg_key
+    # kiwi-server can fill a list setting after the settings were read, with just one address.
+    env.filters["as_list"] = lambda value: value if isinstance(value, list) else [value] if value else []
     env.filters["parallel"] = parallel
     env.filters["boot_address"] = boot_address
     env.filters["boot_range"] = boot_range
     env.filters["names_address"] = names_address
+    # A small image without bash or Python: Linux lists listening sockets with the port in hex and state 0A.
+    env.filters["listening"] = lambda port: "grep -qsE '^[[:space:]]*[0-9]+: [[:xdigit:]]+:%04X [^ ]+ 0A ' /proc/net/tcp /proc/net/tcp6" % int(port)
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
+    env.filters["shdouble"] = lambda value: re.sub(r'["$`\\]', lambda m: "\\" + m[0], str(value))
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
+    env.filters["vpn_sums"] = _vpn_sums
     env.filters["bad_brackets"] = _bad_brackets
     env.filters["socks_port"] = _socks_port
     env.filters["vpn_socks"] = _vpn_socks
@@ -355,11 +414,14 @@ def _jinja():
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
     env.tests["holding"] = _holding
+    env.tests["overlapping"] = lambda a, b: _ipv4(a) and _ipv4(b) and _network(a).overlaps(_network(b))
+    env.tests["outside"] = lambda a, b: _ipv4(a) and _ipv4(b) and not _network(a).subnet_of(_network(b))
     # an address or a range, as nginx's allow and deny take it
     env.tests["network"] = lambda value: isinstance(value, str) and "%" not in value and _network(value) is not None
     env.tests["dns_address"] = lambda value: isinstance(value, str) and "%" not in value and (_address(value, 4) or _address(value, 6))
+    env.tests["ipv4_address"] = lambda value: isinstance(value, str) and _address(value, 4)
     # what a VPN server's rules take: settings that reach iptables (vpn-server)
-    env.tests.update(ipv4=_ipv4, vpn_group=_vpn_group, vpn_targets=_vpn_targets, vpn_links=_vpn_links)
+    env.tests.update(ipv4=_ipv4, lan_rule=_lan_rule, vpn_group=_vpn_group, vpn_targets=_vpn_targets, vpn_links=_vpn_links)
     _ENV = env
     return env
 
@@ -383,8 +445,8 @@ def _expression(env, text):
 
 
 def mesh_subnets(spec, ordered):
-    """The ranges this machine is reached from over the VPN: the network's VPN subnet, and with the mesh app the second
-    master's range for phones with the plain WireGuard app (mesh.mesh_b): that master translates it to the VPN subnet,
+    """The network's VPN subnet and the second master's range for phones with the plain WireGuard app
+    (mesh.mesh_b on a node, vpn-server.phones_subnet on that master). That master translates it to the VPN subnet,
     and a phone that came through it has its address at the same place there (docs/design/one-address.md). An allow
     line that names the first names each (kiwi2, 18 Dec 2026: the control page answered 403 to everyone who came
     through the second master)."""
@@ -394,6 +456,9 @@ def mesh_subnets(spec, ordered):
     if "mesh" in ordered and mesh.get("mesh_b"):
         a, b = str(mesh.get("mesh_a") or first).strip(), str(mesh["mesh_b"]).strip()
         out = [x for x in dict.fromkeys([a or first, b]) if x]
+    phones = (spec.module_config.get("vpn-server") or {}).get("phones_subnet")
+    if "vpn-server" in ordered and phones and phones not in out:
+        out.append(phones)
     return out
 
 
@@ -483,8 +548,7 @@ def wg_key(secret):
 # the generic setting of a module that publishes ports (Module.settings adds it)
 LISTEN_SETTING = {
     "key": "listen", "group": "Advanced", "label": "Listen address",
-    "help": "One address of this machine its ports answer at, and no other: a VLAN's (network.vlans), the LAN's, "
-            "or 127.0.0.1. Empty: every address, as usual. Not for an app on the machine's own network.",
+    "help": "Bind published ports to this address. Empty means all addresses. Proxy and VPN forwarding rules still apply.",
     "default": "", "pattern": r"([0-9]{1,3}\.){3}[0-9]{1,3}",
 }
 THROUGH_VPN_SETTING = {
@@ -787,12 +851,13 @@ class StackSpec:
                  variables=None, module_config=None, files=None, dns_records=None, lan_addresses=None, mesh_only=None,
                  service_user="user", master_ip="", mesh_subnet="10.8.0.0/16", domain="", runtime="podman",
                  ca_cert=None, auto_update="registry", wg_mtu=None, bridge_mtu=None, without=(), at_home=False,
-                 ready=(), moving=(), leased=(), name_servers=(), secrets=None):
+                 ready=(), moving=(), leased=(), name_servers=(), secrets=None, warnings=None, linked=()):
         if node_type not in ("master", "node"):
             raise KiwiError("node_type must be master or node")
         self.node_type = node_type
         self.hostname = hostname
         self.modules = list(modules)
+        self.warnings = warnings if warnings is not None else []
         self.without = tuple(without or ())     # requirements left out: ("vpn-client",) on a machine with no VPN
         # parts kept ready for another machine (a standby): their containers made and their images
         # here, not started; no site, backup, port or unit of theirs. A switch starts them (READY)
@@ -826,6 +891,12 @@ class StackSpec:
         self.pub_iface = pub_iface or ""
         self.variables = dict(variables or {})
         self.module_config = {k: dict(v or {}) for k, v in (module_config or {}).items()}
+        for name, keys in (("vpn-server", ("wg_subnet", "phones_subnet", "isolated_subnet", "isolated_allow", "groups", "federation")),
+                           ("mesh", ("mesh_a", "mesh_b")), ("gateway", ("lan_groups",))):
+            settings = self.module_config.get(name, {})
+            for key in keys:
+                if key in settings:
+                    settings[key] = _vpn_prefixes(settings[key])
         self.files = dict(files or {})        # "module/key" -> bytes (embedded file settings)
         self.vpn_records = name_records(dns_records)
         self.dns_records = [(r[0], r[1]) for r in self.vpn_records]       # DNS itself only needs the address and name
@@ -835,7 +906,7 @@ class StackSpec:
         self.mesh_only = set(mesh_only or [])
         self.service_user = service_user
         self.master_ip = master_ip or ""        # the master's mesh address: the nodes' DNS upstream
-        self.mesh_subnet = mesh_subnet or "10.8.0.0/16"
+        self.mesh_subnet = _prefix(mesh_subnet) or "10.8.0.0/16"
         self.domain = domain or ""              # the fleet's domain: forwarded to the master, never upstream
         if runtime not in ("podman", "docker"):
             raise KiwiError("runtime must be podman or docker, not %r" % runtime)
@@ -848,6 +919,9 @@ class StackSpec:
         # containers ask them too, instead of the names a copy of /etc/hosts gave them. Empty: as before
         self.name_servers = [str(x) for x in (name_servers or ()) if str(x).strip()]
         self.secrets = secrets      # the host's: what a generated secret was before the seeds since (held)
+        # the linked networks, for what asks another network's service from here (Nextcloud's shares between two clouds):
+        # {name, mesh: the VPN subnet it is reached at, cas: its CA certificates that sign its own names only}
+        self.linked = [dict(x) for x in linked or ()]
 
     def held(self, module, key, value):
         """A secret that an app keeps in its own data, for backup.sh: ["SUM:VALUE"], the one in force first, then the ones it was
@@ -991,16 +1065,17 @@ class Renderer:
     @staticmethod
     def proxy_on_host(spec, ordered, base):
         """Where the machine itself reaches its own reverse proxy (the research of 13 Dec 2026: a master's names led
-        to 127.0.0.1, where nothing answers): the address it listens at when one is set, the container whose
-        network it shares (a master's WireGuard server publishes 443 only for public names), else 127.0.0.1."""
+        to 127.0.0.1, where nothing answers): the container whose network it shares (a proxy publishes no ports of its own
+        there), else its own listen address or 127.0.0.1. On Docker always straight to the container. A connection through
+        the published port can look like an IPv6 visitor."""
         if "reverse-proxy" not in ordered:
             return "127.0.0.1"
         cfg = spec.module_config.get("reverse-proxy") or {}
+        if spec.runtime == "docker" or cfg.get("network_mode"):
+            return base.get("proxy_netns_ip") or "127.0.0.1"
         listen = str(cfg.get("listen") or "").strip()
         if listen and listen != "0.0.0.0":
             return listen
-        if cfg.get("network_mode"):
-            return base.get("proxy_netns_ip") or "127.0.0.1"
         return "127.0.0.1"
 
     @staticmethod
@@ -1033,6 +1108,7 @@ class Renderer:
             # address of the container whose namespace it shares (the master)
             "dns_container_ip": self._netns_ip(spec, ips, "dns"),
             "ca_cert_dir": (spec.docker_dir + "/kiwi/ca") if spec.ca_cert else "",
+            "linked_subnets": [str(_network(_prefix(x["mesh"])) or x["mesh"]) for x in spec.linked if x.get("mesh")],
             "module_config": {m: dict(v) for m, v in spec.module_config.items()},
             "mesh_ips": sorted({ip for ip, _n in spec.dns_records}),
             "dns_records": list(spec.dns_records),
@@ -1046,7 +1122,7 @@ class Renderer:
             "runtime": spec.runtime,
             # the mesh is behind the WireGuard server on a master, behind the VPN client on a node;
             # a machine off the mesh (vpn: false) has none, even with a commercial VPN as its exit
-            "mesh_via": "" if "vpn-client" in spec.without else
+            "mesh_via": "" if "vpn-client" in spec.without or "mesh" in ordered else
                         ips.get("vpn-server" if spec.node_type == "master" else "vpn-client", ""),
         }
         for n in ordered:
@@ -1057,6 +1133,8 @@ class Renderer:
         ctx["tor_via"], ctx["socks"], ctx["tor_taken"] = _vpn_socks(running, running.get("vpn-server", {}).get("server_ip", "10.8.0.1"),
                                                                    spec.mesh_subnet, spec.node_type, spec.at_home, spec.vpn_ip)
         ctx.update(_lower_keys(spec.variables))
+        # which masters hand public connections on to this node (also for Jabber and fail2ban)
+        ctx["via"] = (spec.module_config.get("reverse-proxy") or {}).get("via") or []
         return ctx
 
     def module_context(self, spec, ordered, base, name):
@@ -1133,7 +1211,9 @@ class Renderer:
         values = self.values_of
 
         def mounts(block, ctx, where):
-            return (["%s:/source%s" % (p, p) for p in values(block.get("paths"), ctx, where)]
+            # restic lists a folder without extra slashes. had() looks for that name followed by one slash.
+            paths = [re.sub("/+", "/", p).rstrip("/") or "/" for p in values(block.get("paths"), ctx, where)]
+            return (["%s:/source%s" % (p, p) for p in paths]
                     + ["%s:/volume/%s" % (v, v) for v in values(block.get("volumes"), ctx, where)])
 
         sources = []
@@ -1248,7 +1328,7 @@ class Renderer:
                 if svc in services:
                     raise KiwiError("%s: %s and %s are not for one machine: both run %s" % (spec.hostname, owners[svc], name, svc))
                 services[svc], owners[svc] = body, name
-                if name in ready:               # made, not started: `up` leaves a service of a profile alone
+                if name in ready or READY in ((body or {}).get("profiles") or []):
                     body = services[svc] = dict(body or {}, profiles=[READY])
                     bundle.ready_services.append(svc)
                     module_services.setdefault(name, []).append(svc)
@@ -1274,7 +1354,7 @@ class Renderer:
             for net, body in (nets.get("networks") or {}).items():
                 networks.setdefault(net, body)
         bundle.module_services = module_services
-        on_stub = self.check_ports(services)
+        on_stub = self.check_ports(services, self.host_ports(spec, ordered, base, services, owners), spec.warnings)
         bundle.no_resolved_stub = any(svc not in bundle.ready_services and self.ms.get(owners[svc]).host.get("disable_resolved_stub")
                                       for svc in on_stub)
         self.check_listen_ports(spec, ordered, base, services, module_services)
@@ -1307,7 +1387,19 @@ class Renderer:
             for s in self.ms.get(name).settings:
                 if s.type == "secret" and cfg.get(s.key):
                     out.add(str(cfg[s.key]))
-        return out
+                if s.generate_each and not s.generate_hash_of:
+                    out.update(str(v) for v in (cfg.get(s.key) or {}).values() if v)
+            if name == "vpn-client":
+                env = cfg.get("extra_env") or {}
+                out.update(str(env[k]) for k in ("OPENVPN_USER", "OPENVPN_PASSWORD") if env.get(k))
+            if name == "games":
+                # A password can be given with the server, or directly in the game's environment.
+                for server in (cfg.get("servers") or {}).values():
+                    if server.get("password"):
+                        out.add(str(server["password"]))
+                    out.update(str(v) for k, v in (server.get("env") or {}).items() if str(k).lower().endswith(("pass", "password")) and v)
+        # Compose doubles dollar signs before the quadlet writer sees them.
+        return out | {_compose_safe(v) for v in out if "$" in v}
 
     def through_vpn(self, spec, ordered, base, services, module_services):
         """The apps with through_vpn: every container of theirs gets a fixed address, and the machine sends what comes from
@@ -1320,6 +1412,21 @@ class Renderer:
         on = lambda body: isinstance(body.get("networks"), dict) and network in body["networks"]
         taken |= {str((b["networks"][network] or {}).get("ipv4_address")) for b in services.values() if on(b or {})}
         free = [str(ip) for ip in list(net.subnets(prefixlen_diff=2))[3]] if net.prefixlen < 29 else []    # above the dynamic range
+
+        def address(svc):
+            # by its name, so that another app moves no address
+            if not any(ip not in taken for ip in free):
+                raise KiwiError("docker_subnet %s has no room for a fixed address of %s — use a /24" % (net, svc))
+            at = zlib.crc32(svc.encode()) % len(free)
+            ip = next(ip for ip in free[at:] + free[:at] if ip not in taken)
+            taken.add(ip)
+            return ip
+
+        # Only the sign-up page may ask ejabberd to make an account. A second server has the module's own address.
+        join = prefix + "-xmpp-join"
+        if join in services:
+            base["xmpp_join_ip"] = address(join) if prefix + "-xmpp-public" in services else base["container_ips"]["xmpp"]
+            services[join]["networks"][network]["ipv4_address"] = base["xmpp_join_ip"]
         out = []
         for name in ordered:
             if not self.module_context(spec, ordered, base, name).get("through_vpn"):
@@ -1336,13 +1443,7 @@ class Renderer:
                                     "through the VPN client" % (spec.hostname, name, svc))
                 cfg = body["networks"][network] = dict(body["networks"][network] or {})
                 if not cfg.get("ipv4_address"):
-                    # by its name, so that another app moves no address
-                    left = [ip for ip in free if ip not in taken]
-                    if not left:
-                        raise KiwiError("docker_subnet %s has no room for a fixed address of %s (through_vpn) — use a /24" % (net, svc))
-                    at = zlib.crc32(svc.encode()) % len(free)
-                    cfg["ipv4_address"] = next(ip for ip in free[at:] + free[:at] if ip not in taken)
-                    taken.add(cfg["ipv4_address"])
+                    cfg["ipv4_address"] = address(svc)
                 out.append(cfg["ipv4_address"])
                 body["x-kiwi-after"] = ["%s-through-vpn.service" % prefix]
                 # and not without its rule: podman asks at each start of the container, docker's kiwi-stack before each `compose up`
@@ -1374,6 +1475,19 @@ class Renderer:
                     ask = "/usr/local/bin/kiwi-stack mounted " + " ".join(shlex.quote(b) for b in binds)
                     body["x-kiwi-check"] = " && ".join(x for x in (body.get("x-kiwi-check"), ask) if x)
 
+    def host_ports(self, spec, ordered, base, services, owners):
+        """Host network services bind directly. Their ports are absent from Compose ports."""
+        for svc, body in services.items():
+            name = owners[svc]
+            if name not in ("turn", "netboot", "dhcp-relay") or body.get("network_mode") != "host":
+                continue
+            ctx = self.module_context(spec, ordered, base, name)
+            for raw in self.ms.get(name).open_ports:
+                entry = self.expand(raw, ctx, "modules/%s/module.yaml network.open_ports" % name)
+                if name == "netboot" and entry in ("67/udp", "4011/udp") and body["environment"].get("NETBOOT_DHCP") == "pihole":
+                    continue
+                yield svc, entry
+
     def check_listen_ports(self, spec, ordered, base, services, module_services):
         """Containers that share one network namespace (network_mode:
         service:X) share its port space: two modules declaring the same
@@ -1396,11 +1510,29 @@ class Renderer:
                         continue
                     port, _, proto = p.partition("/")
                     key = (ns, port, proto or "tcp")
-                    other = seen.get(key)
-                    if other and other != name:
+                    names = seen.setdefault(key, [])
+                    if name in names:
+                        continue
+                    for other in names:
+                        # Tor can bind another address, and downloaders can change their ports.
+                        if {other, name} & {"tor", "downloader"}:
+                            msg = "%s and %s may both use %s/%s inside %s." % (other, name, port, proto or "tcp", ns)
+                            if msg not in spec.warnings:
+                                spec.warnings.append(msg)
+                            continue
                         raise KiwiError("%s: %s and %s both listen on %s/%s inside %s's network namespace — "
                                         "give one another port" % (spec.hostname, other, name, port, proto or "tcp", ns))
-                    seen[key] = name
+                    names.append(name)
+        # A master's Tang rings each listen in the VPN server's namespace.
+        if "tang" in ordered and spec.node_type == "master":
+            ctx = self.module_context(spec, ordered, base, "tang")
+            ns = base["container_prefix"] + "-vpn-server"
+            for ring, port in ctx["rings"].items():
+                names = seen.setdefault((ns, str(port).lstrip("0"), "tcp"), [])
+                name = "tang.rings." + ring
+                for other in names:
+                    spec.warnings.append("%s and %s both listen on %s/tcp inside %s." % (other, name, port, ns))
+                names.append(name)
 
     def add_host_names(self, spec, base, services):
         """Inside the containers the host's own service names must reach the
@@ -1431,7 +1563,7 @@ class Renderer:
                 body["dns"] = list(servers)      # one that answers every name last (Quad9 left some out)
 
     @staticmethod
-    def check_ports(services):
+    def check_ports(services, host_ports=(), warnings=None):
         """Two services publishing the same host port fail at the second
         `up`, not at render — so it is an error here, naming both. Return
         the services that publish on systemd-resolved's loopback addresses."""
@@ -1456,6 +1588,17 @@ class Renderer:
                         raise KiwiError("host port %s/%s is published by both %s and %s — change one "
                                         "(the modules' *_port / *_bind settings)" % (host_port, proto, other, svc))
                 seen.append((proto, lo, hi, bind, svc))
+        # A host daemon may bind a different address, so an overlap is only a warning.
+        for svc, entry in host_ports:
+            port, _, proto = entry.partition("/")
+            try:
+                lo, hi = _port_range(port)
+            except KiwiError:
+                continue    # a setting outside the port range has its own warning
+            for other_proto, start, end, bind, other in seen:
+                if warnings is not None and svc != other and proto == other_proto and start <= hi and lo <= end:
+                    warnings.append("Host port %s/%s may be used by both %s and %s." % (max(start, lo), proto, other, svc))
+            seen.append((proto, lo, hi, "", svc))
         return on_stub
 
     # ---- nginx aggregation ---------------------------------------------------------
@@ -1497,8 +1640,11 @@ class Renderer:
                 try:
                     s = {"module": name, "site": str(e.get("site") or ""),     # (for logins)
                          "admin": bool(e.get("admin", False)),                # an admin page: see admin_names
+                         "admin_page": bool(e.get("admin_page")),            # Internet access, independent of VPN groups
+                         "public_admin": ctx.get("public_admin") is True,
                          # usable as a hidden service (tried through Tor): kiwi-server makes no other one
                          "onion": bool(e.get("onion", False)),
+                         "private_errors": bool(e.get("private_errors")),
                          # never on the Internet and never over Tor, whatever the settings say
                          "internal": bool(e.get("internal", False)),
                          # answers at the machine's mesh address only: see mesh_only_names
@@ -1543,6 +1689,10 @@ class Renderer:
                     servers.append(dict(s, server_name="%s.%s" % (near, spec.hostname), site=near, alias="", onion=False, same_as=s["server_name"],
                                         comment=s["comment"] + ", on the VPN without the way through the master",
                                         cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
+        # A public name still needs its certificate when its admin page is closed.
+        public = bool((spec.module_config.get("reverse-proxy") or {}).get("public"))
+        for s in servers:
+            s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
         return upstreams, servers
 
     @staticmethod
@@ -1711,12 +1861,13 @@ class Renderer:
         names = []
         if (spec.module_config.get("reverse-proxy") or {}).get("public"):      # web sites: only with a public proxy
             _up, servers = self.nginx_blocks(spec, ordered, base)
-            names = [s["server_name"] for s in servers if not (s["server_name"] + ".").endswith(".%s." % spec.domain)]
-        base["via"] = str((spec.module_config.get("reverse-proxy") or {}).get("via") or "")
+            names = [s["server_name"] for s in servers if s["public"]]
         ports = []
         for name in ordered:
             mod = self.ms.get(name)
             ctx = self.module_context(spec, ordered, base, name)
+            if name == "games":
+                self.check_module(spec, ordered, base, name, about="game_ports")
             for entry in mod.expose_ports:
                 for word in self.expand(str(entry), ctx, "modules/%s expose.ports" % name).split():
                     where, _, flag = word.partition("/")
@@ -1730,9 +1881,11 @@ class Renderer:
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
         # Only what these ways are made from: a node's tunnel may not be here yet (it is not enrolled).
-        for name, about in (("vpn-server", ""), ("vpn-client", "dnat_rule")):
+        for name, about in (("vpn-server", ""), ("vpn-client", "dnat_rule"), ("games", "game_ports")):
             if name in ordered:
                 self.check_module(spec, ordered, base, name, about=about)
+        if base["via"]:
+            base["public_names"] = self.exposure(spec)[0]
         base["enable_vpn_dnat"] = self.proxy_on_vpn(spec, ordered, base)
         return [{k: w[k] for k in ("app", "proto", "ports", "source")} for w in self.vpn_ways(spec, ordered, base)]
 
@@ -1795,11 +1948,7 @@ class Renderer:
         # cross-module facts first: the compose fragments read them too
         upstreams, servers = self.nginx_blocks(spec, own, base)
         base["upstreams"], base["servers"] = upstreams, servers
-        # with a public reverse proxy, a site is public when its name is outside the
-        # fleet's domain; every other site then answers the mesh only
-        public = bool((spec.module_config.get("reverse-proxy") or {}).get("public"))
         for s in servers:
-            s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
             self.check_names(spec, s)
             self.stays_inside(spec, s)
         base["public_names"] = [s["server_name"] for s in servers if s["public"]]
@@ -1809,14 +1958,10 @@ class Renderer:
         if ready:
             r_up, r_servers = self.nginx_blocks(spec, ordered, base)
             for s in r_servers:
-                s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
                 self.check_names(spec, s)
                 self.stays_inside(spec, s)
             ready_proxy = {"upstreams": r_up, "servers": r_servers}
         rp = spec.module_config.get("reverse-proxy") or {}
-        # a node's public names come through the master (via: its mesh address); the master
-        # knows which names and ports to hand on (exposed)
-        base["via"] = str(rp.get("via") or "")
         base["exposed"] = rp.get("exposed") or {}
         base["f2b_jails"] = self.login_jails(spec, own, base)
         base["module_rules"] = self.vpn_rules(spec, own, base)
@@ -1847,6 +1992,9 @@ class Renderer:
         bundle.images = sorted(images)
         if spec.ca_cert:
             bundle.add_file("kiwi/ca/kiwiCA.crt", spec.ca_cert if spec.ca_cert.endswith("\n") else spec.ca_cert + "\n", 0o644)
+            for x in spec.linked:       # beside the network's own, for the containers that trust this folder
+                for i, pem in enumerate(x.get("cas") or ()):
+                    bundle.add_file("kiwi/ca/linked-%s%s.crt" % (x["name"], ".%d" % (i + 1) if i else ""), pem.rstrip("\n") + "\n", 0o644)
         if spec.runtime == "podman":
             secrets = self.secret_values(spec, ordered)
             bundle.quadlets, envs = quadlet.from_compose_with_env(

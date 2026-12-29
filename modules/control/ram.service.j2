@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep the control node's open store private
+# Docker starts the container itself at boot and would make this folder with the usual permissions.
+Before=docker.service kiwi-stack.service
+
+[Service]
+Type=oneshot
+StandardInputText=d /dev/shm/{{ container_prefix }}-control 0700 root root -
+ExecStart=/usr/bin/systemd-tmpfiles --create -
+
+[Install]
+WantedBy=multi-user.target

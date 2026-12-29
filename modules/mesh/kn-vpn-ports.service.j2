@@ -6,7 +6,7 @@ RequiresMountsFor=/var/lib/kiwi-mesh
 Wants=network-pre.target
 Before=network-pre.target kn-mesh.service kiwi-stack.service
 {% else %}
-After=firewalld.service
+After=firewalld.service ufw.service kiwi-stack.service
 {% endif %}
 # (rules that do not load are tried several times in one apply: the next apply, with the right ones, starts it all the same)
 StartLimitIntervalSec=0
@@ -32,5 +32,5 @@ WantedBy=multi-user.target
 {% if module != 'vpn-client' %}
 Needed=yes
 {% endif %}
-# The bundle may already be gone. Keep any rule firewalld refused to remove for the next try.
-Gone=s=/var/lib/kiwi-mesh/vpn-ports.firewalld; if [ -s "$s" ]; then /bin/bash "$s.sh" gone "$s"; fi
+# The bundle may already be gone. Keep any rule we could not remove for the next try.
+Gone=for f in firewalld ufw; do s=/var/lib/kiwi-mesh/vpn-ports.$f; if [ -s "$s" ]; then /bin/bash "$s.sh" gone "$s"; fi; done

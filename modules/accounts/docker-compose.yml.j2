@@ -49,9 +49,9 @@ services:
 {% if name_page %}
       - KIWI_NAME_CLIENT=kiwi-display-name
 {% endif %}
-{% if proxy_ip %}
+{% if proxy_netns_ip %}
       # the reverse proxy in front: the only one whose X-Real-IP the sign-up believes (its limits are per address)
-      - KIWI_PROXY={{ proxy_ip }}
+      - KIWI_PROXY={{ proxy_netns_ip }}
 {% endif %}
     networks:
       {{ network_name }}: {}

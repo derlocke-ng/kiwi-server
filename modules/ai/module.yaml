@@ -68,6 +68,8 @@ validate:
     error: "ai.card_free_mb: 0 to 65536 MiB"
   - when: "not allow"
     error: "ai.allow: nobody may reach it; kiwi-server fills it in from ai.listen (lan, vpn)"
+  - when: "allow | map('trim') | reject('network') | reject('in', ['all', 'unix:']) | list"
+    error: "ai.allow: use an address or network: {{ allow | map('trim') | reject('network') | reject('in', ['all', 'unix:']) | join(', ') }}"
   - when: "listen | reject('in', ['lan', 'vpn']) | list"
     error: "ai.listen: lan, vpn or both"
   - when: "top_k < 0 or top_k > 100"
@@ -125,7 +127,7 @@ settings:
   - key: gpu
     type: enum
     label: Graphics card
-    help: "amd: a Radeon (Studio: the ROCm image, /dev/kfd and /dev/dri go into the container; RX 6000 to 9000, ROCm 7.2). nvidia: the CUDA image (the NVIDIA container toolkit on the machine). For llama only: vulkan, any graphics chip with a Vulkan driver, such as the one inside a processor (/dev/dri goes into the container); none, the processor alone."
+    help: "amd: a Radeon (Studio: the ROCm image, /dev/kfd and /dev/dri go into the container; RX 6000 to 9000, ROCm 7.2). nvidia: the CUDA image (the NVIDIA Container Toolkit with a generated nvidia.com/gpu CDI specification and CDI enabled in Docker or Podman). For llama only: vulkan, any graphics chip with a Vulkan driver, such as the one inside a processor (/dev/dri goes into the container); none, the processor alone."
     options: [amd, nvidia, vulkan, none]
     default: amd
   - key: listen

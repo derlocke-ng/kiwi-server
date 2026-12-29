@@ -8,9 +8,9 @@ bantime.maxtime = {{ bantime_max }}
 findtime = {{ findtime }}
 maxretry = {{ maxretry }}
 banaction = iptables-multiport
-# never: this machine, the mesh (with a second master its range for phones too), the docker network, {% if ignore_home and node_type != 'master' %}home networks (private
+# never: this machine, the mesh (with a second master its range for phones too), the docker network, {% if ignore_home and (node_type != 'master' or at_home) %}home networks (private
 # addresses on a machine at home: who is inside a home is a person of it), {% endif %}and what the fleet names
-ignoreip = 127.0.0.1/8 ::1 {{ (mesh_subnets or [mesh_subnet]) | join(' ') }} {{ docker_subnet }}{% if ignore_home and node_type != 'master' %} 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7{% endif %} {{ ignore | join(' ') }}
+ignoreip = 127.0.0.1/8 ::1 {{ (mesh_subnets or [mesh_subnet]) | join(' ') }} {{ docker_subnet }}{% if ignore_home and (node_type != 'master' or at_home) %} 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7{% endif %} {{ ignore | join(' ') }}
 
 [sshd]
 enabled  = true
@@ -22,6 +22,9 @@ backend  = polling
 # The logins are by key only; the rate limit and sshd's own penalties slow the bots
 mode     = normal
 {% if f2b_web %}
+{# FORWARD sees the destination after Docker has translated the published port. #}
+{% set docker_web = runtime == 'docker' and not f2b_behind and (not (module_config.get('reverse-proxy') or {}).get('network_mode') or public_names or exposed.names) %}
+{% set web = 'http,https,10080,10443' if docker_web else 'http,https' %}
 
 # the public sites.{% if f2b_behind %} They come through the master, which hands each connection on with
 # the visitor's address in front: only nginx knows that address here, so a ban is a line in
@@ -35,7 +38,7 @@ mode     = normal
 # close frame, an empty connection a browser opens ahead. No one else turns it on by default)
 [nginx-http-auth]
 enabled  = true
-port     = http,https
+port     = {{ web }}
 {{ ban }}
 logpath  = /var/log/nginx/error.log
 backend  = polling
@@ -43,7 +46,7 @@ backend  = polling
 # scanners asking for what is not here: WordPress, PHP admin pages, dotfiles, CGI
 [kiwi-nginx-probe]
 enabled  = true
-port     = http,https
+port     = {{ web }}
 {{ ban }}
 filter   = kiwi-nginx-probe
 logpath  = /var/log/nginx/access.log
@@ -55,7 +58,7 @@ maxretry = 3
 # five minutes is banned
 [nginx-limit-req]
 enabled  = true
-port     = http,https
+port     = {{ web }}
 {{ ban }}
 logpath  = /var/log/nginx/error.log
 backend  = polling
@@ -67,7 +70,7 @@ maxretry = 600
 # the apps' own paths (WebDAV, their APIs) are left to the apps' jails
 [kiwi-nginx-refused]
 enabled  = true
-port     = http,https
+port     = {{ web }}
 {{ ban }}
 filter   = kiwi-nginx-refused
 logpath  = /var/log/nginx/access.log
@@ -79,8 +82,24 @@ maxretry = 40
 # where nginx says it refused one; generous, as a busy household behind one address opens many
 [kiwi-nginx-door]
 enabled  = true
-port     = http,https
+{% set tcp, udp = ['http', 'https'], [] %}
+{% for p in exposed.ports or [] if not f2b_behind %}
+{% set _ = (udp if p.proto == 'udp' else tcp).append(p.port | string) %}
+{% endfor %}
+{% if docker_web %}
+{% set _ = tcp.extend(['10080', '10443']) %}
+{% endif %}
+port     = {{ tcp[:15] | join(',') }}
+{% if udp or tcp | length > 15 %}
+# iptables multiport takes up to 15 ports per rule.
+{% for proto, ports in [('tcp', tcp), ('udp', udp)] %}
+{% for batch in ports | batch(15) %}
+{{ 'action   = ' if proto == 'tcp' and loop.first else '           ' }}iptables-multiport[name=door-{{ proto }}-{{ loop.index }}, actname=door-{{ proto }}-{{ loop.index }}, chain=FORWARD, protocol={{ proto }}, port="{{ batch | join(',') }}"]
+{% endfor %}
+{% endfor %}
+{% else %}
 {{ ban }}
+{% endif %}
 filter   = nginx-limit-req
 failregex = ^\s*\[[a-z]+\] \d+#\d+: \*\d+ limiting connections by zone "kiwi_door", client: <HOST>,
 logpath  = /var/log/nginx/error.log
@@ -92,7 +111,7 @@ maxretry = 300
 # {{ j.name }}: wrong logins, as its own log tells them (kn-f2b-tap copies those lines out)
 [kiwi-{{ j.name }}]
 enabled  = true
-port     = http,https
+port     = {{ web }}
 {{ ban }}
 filter   = kiwi-app
 failregex = {{ j.failregex }}

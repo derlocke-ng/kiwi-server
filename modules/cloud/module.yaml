@@ -4,7 +4,7 @@ module:
   name: cloud
   title: Files (Nextcloud)
   summary: "Files, calendar and contacts (Nextcloud)"
-  version: 2.8.3
+  version: 2.8.4
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -86,6 +86,10 @@ storage:
     - { each: read_only_folders, type: dir }
 
 validate:
+  - when: "apache_port < 1 or apache_port > 65535"
+    error: "Use 1 to 65535 for cloud.apache_port."
+  - when: "talk and (talk_port < 1 or talk_port > 65535)"
+    error: "Use 1 to 65535 for cloud.talk_port."
   - when: "collabora and onlyoffice"
     error: "collabora and onlyoffice cannot both be on — Nextcloud takes one office server"
   - when: "talk_recording and not talk"
@@ -197,7 +201,7 @@ settings:
     default: ""
   - key: nextcloud_mount
     label: External storage directory
-    help: "For external storage inside Nextcloud, e.g. /mnt/. Must not be the data directory. Empty: none."
+    help: "Use a separate folder for external storage. On SELinux, allow container access to it first. Leave empty for none."
     default: ""
   - key: shared_folders
     type: map
@@ -304,7 +308,7 @@ settings:
     default: 11000
   - key: upload_limit
     label: Upload limit
-    help: "The largest file one upload may be, e.g. 50G or 512M. Also the largest file ClamAV scans."
+    help: "Sets PHP and ClamAV limits, e.g. 50G or 512M. Apache uses the larger of this size and 1 GiB per request."
     default: 50G
   - key: max_time
     label: Request time limit (seconds)
@@ -352,7 +356,7 @@ settings:
   - key: talk_port
     type: int
     group: Advanced
-    help: "The port of Talk's TURN server, published on the machine for TCP and UDP while talk is on. Callers outside the network must be able to reach it."
+    help: "Talk publishes this TCP and UDP port on the machine. The VPN and the public web proxy do not forward it automatically."
     default: 3478
   - key: collabora_dictionaries
     group: Advanced
@@ -382,13 +386,13 @@ settings:
       - name: nextcloud-aio-nextcloud
         run: |-
           su-exec www-data php -r '$f = "/var/www/html/config/config.php"; $t = file_get_contents($f); $m = fileperms($f) & 0777;
-            $n = preg_replace("/^(\s*.dbpassword.\s*=>\s*).*$/m", "\${1}" . var_export(getenv("NEW"), true) . ",", $t, -1, $c);
+            $n = preg_replace_callback("/^(\s*.dbpassword.\s*=>\s*).*$/m", fn($v) => $v[1] . var_export(getenv("NEW"), true) . ",", $t, -1, $c);
             $o = fopen("$f.kiwi", "w");
-            if ($c !== 1 || !$o || !chmod("$f.kiwi", $m) || fwrite($o, $n) !== strlen($n) || !fsync($o) || !fclose($o) || !rename("$f.kiwi", $f)) exit(1);
-            include $f; exit($CONFIG["dbpassword"] === getenv("NEW") ? 0 : 1);'
+            if ($c !== 1 || !$o || !chmod("$f.kiwi", $m) || fwrite($o, $n) !== strlen($n) || !fsync($o) || !fclose($o)) exit(1);
+            include "$f.kiwi"; if ($CONFIG["dbpassword"] !== getenv("NEW") || !rename("$f.kiwi", $f)) exit(1);'
       - name: nextcloud-aio-database
         run: |-
-          printf "ALTER USER oc_nextcloud WITH PASSWORD '%s'; ALTER USER nextcloud WITH PASSWORD '%s';\n" "$NEW" "$NEW" | psql -v ON_ERROR_STOP=1 -U nextcloud -d nextcloud_database
+          printf '%s\n' '\set pw `printf %s "$NEW"`' "ALTER USER oc_nextcloud WITH PASSWORD :'pw'; ALTER USER nextcloud WITH PASSWORD :'pw';" | psql -v ON_ERROR_STOP=1 -U nextcloud -d nextcloud_database
     group: Generated
     help: "Empty: generated from the network's seed, the same at every render."
   - key: redis_password

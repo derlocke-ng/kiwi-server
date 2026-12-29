@@ -50,7 +50,7 @@ services:
       - HEALTH_RESTART_VPN=off
 {% endif %}
 {% for k, v in extra_env.items() %}
-      - {{ k }}={{ v }}
+      - {{ (k ~ "=" ~ v) | tojson }}
 {% endfor %}
 {% if vpn_provider != 'custom' %}
       - UPDATER_PERIOD=24h

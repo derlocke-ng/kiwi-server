@@ -11,6 +11,8 @@ import re
 from .facts import listed
 
 WORDS = (
+    (r"skipped a maintenance window", "Update skipped", "{host} skips one more window."),
+    (r"undid the update skip", "Skip undone", "{host} takes the next window."),
     # the control page, its logins and the secret store
     (r"changed the control password", "Network password changed", ""),
     (r"the recovery key set a new control password", "Network password changed", "With the recovery key"),
@@ -51,6 +53,12 @@ WORDS = (
     (r"deleted the secret store as it was .*", "Old store deleted", "From before the rekey"),
     (r"secrets kept in the store", "Secrets stored", "{name}"),
     (r"logins shown", "Logins shown", "{host}"),
+    (r"list of backups opened", "Backups opened", "{host}"),
+    (r"folder of a backup opened: (.+?)(?: on (.+))?", "Backup files opened", "{0} of {host}"),
+    (r"files of a backup downloaded: (.+?)(?: on (.+))?", "Backup files downloaded", "{0} of {host}"),
+    (r"backup not opened", "Backup not opened", "{host}"),
+    (r"download from a backup broke off", "Download broken off", "Backup of {host}"),
+    (r"download from a backup stopped: the backups are being pruned", "Download stopped", "Backups of {host} being pruned"),
     (r"a person's data downloaded", "Data export downloaded", ""),
     (r"LUKS password shown", "LUKS password shown", "{host}"),
     (r"own LUKS password set", "LUKS password chosen", "{host}"),

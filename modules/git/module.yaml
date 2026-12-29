@@ -4,7 +4,7 @@ module:
   name: git
   title: Git (Forgejo)
   summary: "A home for your code, like GitHub"
-  version: 1.3.1
+  version: 1.3.2
   description: "Forgejo, git hosting with a web page, behind the reverse proxy at git.<hostname>; git over SSH on a port of its own"
   category: productivity
   node_types: [node]
@@ -40,6 +40,10 @@ derived:
   admin_address: "{{ admin_email or 'admin@' ~ hostname }}"
 
 validate:
+  - when: "ssh_port < 0 or ssh_port > 65535"
+    error: "Use 1 to 65535 for git.ssh_port or 0 to turn SSH off."
+  - when: "user_id < 1"
+    error: "Choose a user and group ID above zero."
   - when: "admin_user | lower in ['admin', 'api', 'user', 'ghost', 'explore', 'login', 'org', 'repo', 'v2']"
     error: "git.admin_user: Forgejo keeps the name {{ admin_user }} for itself; take another one, e.g. kiwi"
   - when: "ssh_port == 22"
@@ -128,13 +132,19 @@ settings:
   - key: ssh_port
     type: int
     label: SSH port
-    help: "The machine's port for git over SSH: git clone ssh://git@git.<hostname>:2223/<user>/<repository>.git. 0: no SSH, only HTTPS. Not 22, which the machine's own SSH server uses, and not 2224, sftp's."
+    help: "SSH port on this machine. A public web name does not forward SSH. Use the machine's VPN name for SSH. Set 0 for HTTPS only."
     default: 2223
   - key: secret_key
     type: secret
     generate: true
     group: Generated
     help: "Encrypts what Forgejo keeps for its users, such as their two-factor keys. With a new one those stop working, so it keeps its value when the seed is replaced. Empty: generated from the network's seed."
+  - key: user_id
+    type: int
+    group: Advanced
+    label: User and group ID
+    help: "Run as this user and group. Both IDs must match the owner of the app's folders."
+    default: 1000
   - key: extra_env
     type: map
     group: Advanced

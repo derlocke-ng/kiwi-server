@@ -9,16 +9,21 @@ mkdir -p "$D"
 # a service that is no longer one leaves with its key
 for old in "$D"/*; do
     [ -d "$old" ] || continue
-    case " {% for name in keys %}{{ name }} {% endfor %}" in *" $(basename "$old") "*) ;; *) rm -rf "$old" ;; esac
+    case "${old##*/}" in
+{% for name in keys %}
+        "{{ name | shdouble }}") continue ;;
+{% endfor %}
+    esac
+    rm -rf "$old"
 done
 {% for name, k in keys.items() %}
-mkdir -p "$D/{{ name }}/authorized_clients"
-printf '%s' '{{ k.secret }}' | base64 -d > "$D/{{ name }}/hs_ed25519_secret_key"
-printf '%s' '{{ k.public }}' | base64 -d > "$D/{{ name }}/hs_ed25519_public_key"
-printf '%s\n' '{{ k.address }}' > "$D/{{ name }}/hostname"
-rm -f "$D/{{ name }}"/authorized_clients/*.auth
+mkdir -p "$D/{{ name | shdouble }}/authorized_clients"
+printf '%s' {{ k.secret | shquote }} | base64 -d > "$D/{{ name | shdouble }}/hs_ed25519_secret_key"
+printf '%s' {{ k.public | shquote }} | base64 -d > "$D/{{ name | shdouble }}/hs_ed25519_public_key"
+printf '%s\n' {{ k.address | shquote }} > "$D/{{ name | shdouble }}/hostname"
+rm -f "$D/{{ name | shdouble }}"/authorized_clients/*.auth
 {% for client, key in (k.clients or {}).items() %}
-printf '%s\n' 'descriptor:x25519:{{ key }}' > "$D/{{ name }}/authorized_clients/{{ client }}.auth"
+printf '%s\n' {{ ('descriptor:x25519:' ~ key) | shquote }} > "$D/{{ name | shdouble }}/authorized_clients/{{ client | shdouble }}.auth"
 {% endfor %}
 {% endfor %}
 chown -R tor:tor /var/lib/tor
@@ -33,23 +38,24 @@ trap 'kill "$tor" 2>/dev/null; wait "$tor"; exit 0' TERM INT
 # Tor itself (the first two minutes after a start); three rounds in a row with one that answers
 # nothing, and Tor ends: the container starts anew.
 # What it found is written down for the status pages (kiwi-check: name, address, answer, when).
-ADDRESSES="{% for name, k in keys.items() if not k.clients %}{{ name }}={{ k.address }} {% endfor %}"
 CHECK=${KIWI_CHECK:-/var/lib/tor/kiwi-check}
 (
-    [ -n "${ADDRESSES% }" ] || exit 0
+    set --{% for name, k in keys.items() if not k.clients %} {{ (name ~ '=' ~ k.address) | shquote }}{% endfor %}
+
+    [ "$#" -gt 0 ] || exit 0
     sleep "${KIWI_FIRST:-120}"           # the first look soon after a start: a new address takes a minute to be found
     misses=0
     while kill -0 "$tor" 2>/dev/null; do
         gone=""
         : > "$CHECK.new"
-        for na in $ADDRESSES; do
-            a=${na#*=}
+        for na do
+            a=${na##*=}
             # (curl fails when nothing answers, and this runs under set -e: `|| true`, or the
             # first address that does not answer would end the check, as it did until 0.79.1)
             code=$(su-exec tor curl -s -o /dev/null -m 120 -w '%{http_code}' \
                    -x "socks5h://localhost/var/lib/tor/self-check.sock" "http://$a/" 2>/dev/null) || true
             [ "${code:-000}" = 000 ] && gone="$gone $a"
-            printf '%s %s %s %s\n' "${na%%=*}" "$a" "${code:-000}" "$(date +%s)" >> "$CHECK.new"
+            printf '%s %s %s %s\n' "${na%=*}" "$a" "${code:-000}" "$(date +%s)" >> "$CHECK.new"
         done
         mv -f "$CHECK.new" "$CHECK"
         if [ -n "$gone" ]; then misses=$((misses + 1)); else misses=0; fi

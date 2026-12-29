@@ -115,11 +115,18 @@ ks_has_file() { # KEY
     [[ -n ${KS_FILES[$1]+there} ]] && return 0
     [[ -n ${KS_BUNDLE_DIR:-} && -f $(ks_bundle_path "$1") ]]
 }
+ks_sync() {
+    # Some filesystems reject fsync. Only a reported write failure should stop an apply.
+    local error
+    error=$(LC_ALL=C sync -- "$1" 2>&1) && return 0
+    case $error in
+        *"No space left"*|*"Input/output error"*|*"I/O error"*|*"Disk quota exceeded"*|*"write error"*|*ENOSPC*|*EIO*)
+            echo "$error" >&2; return 1 ;;
+    esac
+}
 ks_replace() { # TMP DEST   — TMP takes DEST's place, on the disk first: a power cut in the middle of
     # an apply leaves the old file or the new one, never an empty one (XFS keeps no data back for a rename)
-    sync -- "$1" 2>/dev/null || true
-    mv -f -- "$1" "$2"
-    sync -- "$(dirname -- "$2")" 2>/dev/null || true
+    ks_sync "$1" && mv -f -- "$1" "$2" && ks_sync "$(dirname -- "$2")"
 }
 
 ks_beside() { # DEST   — the name of the file that becomes DEST: beside it, and hidden
@@ -132,10 +139,10 @@ ks_beside() { # DEST   — the name of the file that becomes DEST: beside it, an
 KS_WROTE=0
 ks_in_place() { # TMP DEST MODE OWNER   — TMP's content into DEST, which keeps its inode. The whole file lies beside it
     # as DEST.whole while DEST is written: after a power cut in the middle, kiwi-stack's proxy_whole puts it there at the start
-    chmod "$3" "$1" "$2"; chown "$4" "$1" "$2"      # (first: a private key is never readable by others, not even for a moment)
-    ks_replace "$1" "$2.whole"
-    cat -- "$2.whole" > "$2"
-    sync -- "$2" 2>/dev/null || true
+    chmod "$3" "$1" "$2" && chown "$4" "$1" "$2" || return 1      # (first: a private key is never readable by others, not even for a moment)
+    ks_replace "$1" "$2.whole" || return 1
+    cat -- "$2.whole" > "$2" || return 1
+    ks_sync "$2" || return 1
     rm -f -- "$2.whole"
 }
 ks_put() { # TMP DEST MODE OWNER   — TMP becomes DEST; KS_WROTE: 1 when DEST was not there like this already
@@ -151,12 +158,11 @@ ks_put() { # TMP DEST MODE OWNER   — TMP becomes DEST; KS_WROTE: 1 when DEST w
         if ks_proxy_conf "$dest"; then ks_conf_keep "$dest"; fi
         # in place: the running proxy mounts this very file, and a bind mount keeps the inode it had
         # (a rename would leave it the old certificate until its restart)
-        ks_in_place "$tmp" "$dest" "$mode" "$owner"
+        ks_in_place "$tmp" "$dest" "$mode" "$owner" || return 1
         KS_WROTE=1; return 0
     fi
-    chmod "$mode" "$tmp"
-    chown "$owner" "$tmp"
-    ks_replace "$tmp" "$dest"
+    chmod "$mode" "$tmp" && chown "$owner" "$tmp" || return 1
+    ks_replace "$tmp" "$dest" || return 1
     KS_WROTE=1
     case $dest in       # a unit, a drop-in or a quadlet: systemd has to read its units again (ks_reload)
         "${KS_SYSTEMD_DIR:-/etc/systemd/system}"/*|/etc/systemd/system/*|/etc/containers/systemd/*) KS_RELOAD_DUE=1 ;;
@@ -184,7 +190,7 @@ ks_write() { # DEST [MODE] [OWNER]   — content on stdin
     local dest=$1 mode=${2:-0644} owner=${3:-root:root} tmp
     ks_parent_dir "$dest"
     tmp=$(ks_beside "$dest")
-    (umask 077; cat > "$tmp")
+    (umask 077; cat > "$tmp") || return 1
     ks_put "$tmp" "$dest" "$mode" "$owner"
 }
 
@@ -352,7 +358,13 @@ ks_retire_docker() {
     fi
     ks_say "docker runs nothing here: switching it off, its firewall policy would hide the published ports"
     systemctl disable --now docker.socket docker.service 2>/dev/null || true
-    iptables -P FORWARD ACCEPT 2>/dev/null || true
+    # Restore the owner's forwarding policy after Docker's DROP.
+    local status='Status: inactive'
+    if command -v ufw >/dev/null; then status=$(LC_ALL=C ufw status 2>/dev/null) || return 0; fi
+    case ${status%%$'\n'*} in
+        'Status: active') ufw reload || ks_warn "ufw could not restore its forwarding policy" ;;
+        'Status: inactive') iptables -P FORWARD ACCEPT 2>/dev/null || true ;;
+    esac
 }
 ks_docker_ce() {
     ks_say "installing Docker CE from download.docker.com"
@@ -556,19 +568,29 @@ ks_firewall_ports() { # ufw|firewalld PORT...: numbers, one per line
     done
 }
 ks_ufw_ports() {
-    local file=$KS_STATE_DIR/ufw-id tag ports=()
+    local file=$KS_STATE_DIR/ufw-id tag ports=() quadlets=() dns=53
     mapfile -t ports < <(ks_firewall_ports ufw "$@")
-    if [[ ! -s $file ]]; then
-        (( ${#ports[@]} )) || return 0
-        mkdir -p "$KS_STATE_DIR"
-        cat /proc/sys/kernel/random/uuid > "$file.tmp"
-        ks_replace "$file.tmp" "$file"
+    if [[ ${KS_STACK_RUNTIME:-} == podman ]]; then
+        quadlets=("${KS_STACK_QUADLETS[@]}")
+        # ks_stack_host_prep moves aardvark when the stack publishes DNS. The redirect happens before INPUT.
+        [[ ! -f $KS_CONTAINERS_DIR/containers.conf.d/50-kiwi-dns.conf ]] || dns=5533
     fi
-    read -r tag < "$file" || return 1
+    if [[ ! -s $file ]]; then
+        (( ${#ports[@]} )) || [[ " ${quadlets[*]} " == *".network "* ]] || return 0
+        mkdir -p "$KS_STATE_DIR" && cat /proc/sys/kernel/random/uuid > "$file.tmp" && ks_replace "$file.tmp" "$file" || return 1
+    fi
+    read -r tag < "$file" && [[ -n $tag ]] || return 1
     # Use ufw's own reader under its lock. It gives both families and the ports behind profiles.
     # A separate "ufw allow" after looking could replace a deny that arrived in between.
-    LC_ALL=C /usr/bin/python3 -I - "kiwi-stack $tag" "${ports[@]}" <<'KIWI_UFW'
+    LC_ALL=C /usr/bin/python3 -I - "kiwi-stack $tag" "${ports[*]}" "$dns" "$KS_QUADLET_DIR" "${quadlets[@]}" <<'KIWI_UFW'
+from collections import defaultdict
+from hashlib import sha256
 import gettext
+from ipaddress import ip_address, ip_network
+from itertools import groupby
+import json
+from pathlib import Path
+import subprocess
 import sys
 from ufw.common import UFWRule
 from ufw.frontend import UFWFrontend
@@ -577,57 +599,412 @@ from ufw.util import create_lock, hex_encode
 gettext.install("ufw")
 sys.argv[0] = sys.executable  # ufw checks the caller's file permissions. The script here comes from stdin.
 tag = hex_encode(sys.argv[1])
-lock = create_lock()
-ufw = UFWFrontend(False)
+entries, dns, folder = sys.argv[2:5]
+warnings = set()
+incomplete = False
+anywhere = ("0.0.0.0/0", "::/0")
 
-def allow(port, proto):
-    return UFWRule("allow", proto, port, comment=tag)
+def failed(what, error):
+    global incomplete
+    incomplete = True
+    warnings.add(f"{what} ({error})")
 
-def spans(ports):
-    for part in ports.split(","):
-        if part != "any":
-            ends = part.split(":")
-            yield int(ends[0]), int(ends[-1])
+def values(file, key):
+    return [s.split("=", 1)[1].strip() for s in file.read_text().splitlines() if s.startswith(key + "=")]
 
-ours = {}
-other = []
-families = {False, True} if ufw.backend.use_ipv6() else {False}
-for rule in ufw.backend.get_rules():
-    if rule.direction != "in" or rule.forward:
-        continue            # what goes out or through says nothing about a port of this machine
-    key = rule.dport, rule.protocol
-    if rule.comment == tag and rule.dport != "any" and "," not in rule.dport:
-        plain = allow(*key)
-        plain.set_v6(rule.v6)
-        if plain.match(rule) == 0:
-            ours.setdefault(key, set()).add(rule.v6)
-            continue
-    other.extend((lo, hi, rule.protocol) for lo, hi in spans(rule.dport))
+def inspect(file, name):
+    command = ["podman", "network", "inspect", name]
+    result = subprocess.run(command, capture_output=True)
+    if result.returncode:
+        # A new network does not exist until its unit runs.
+        subprocess.run(["systemctl", "start", file.stem + "-network.service"], capture_output=True, check=True)
+        result = subprocess.run(command, capture_output=True, check=True)
+    found = {}
+    for item in json.loads(result.stdout)[0]["subnets"]:
+        net = ip_network(item["subnet"])
+        gateway = ip_address(item["gateway"])
+        if not net.prefixlen or gateway not in net:
+            raise ValueError("invalid subnet or gateway")
+        found[net] = str(gateway)
+    if not found:
+        raise ValueError("no subnets")
+    return found
 
-wanted = set()
-for p in sys.argv[2:]:
+files = [Path(folder, q) for q in sys.argv[5:]]
+networks = {}
+gateways = {}
+for file in files:
+    if file.suffix == ".network":
+        try:
+            name = (values(file, "NetworkName") or ["systemd-" + file.stem])[-1]
+            found = inspect(file, name)
+            networks[name] = networks[file.name] = found
+            gateways.update(found)
+        except Exception as e:
+            failed(file.name, e)
+
+def span(text):
+    ends = text.replace("-", ":").split(":")
+    lo, hi = int(ends[0]), int(ends[-1])
+    if not 1 <= lo <= hi <= 65535 or len(ends) > 2:
+        raise ValueError(text)
+    return range(lo, hi + 1)
+
+# Quadlets keep the mapping even for a sleeping app. After DNAT ufw sees only the inside port.
+requested = {}
+for p in entries.split():
     port, _, proto = p.partition("/")
-    key = port, proto or "any"
-    if key in wanted:
+    requested[p] = span(port), (proto,) if proto else ("tcp", "udp")
+bare = {int(p) for p in requested if "/" not in p}
+published = defaultdict(set)
+unknown_bindings = False
+for file in files:
+    if file.suffix != ".container":
         continue
-    wanted.add(key)
-    start, end = next(spans(port))
-    if any(start <= hi and end >= lo and (not proto or protocol in ("any", proto))
-           for lo, hi, protocol in other):
-        print(":: ufw already has your own rule for %s, leaving that port to you" % p)
-    elif ours.get(key, set()) != families:      # (IPv6 turned on in ufw later: only that half is missing)
-        ufw.set_rule(allow(*key), "both")
+    try:
+        nets = {n for ref in values(file, "Network") for n in networks.get(ref.split(":")[0], [])}
+        specs = values(file, "PublishPort")
+    except Exception as e:
+        failed(file.name, e)
+        unknown_bindings = True
+        continue
+    for spec in specs:
+        try:
+            mapping, _, proto = spec.partition("/")
+            outside, _, inside = mapping.rpartition(":")
+            address, _, host = outside.rpartition(":")
+            bind = ip_address(address.strip("[]")) if address else None
+            outer, inner = span(host), span(inside)
+            if len(outer) != len(inner) or proto not in ("", "tcp", "udp"):
+                raise ValueError("unsupported port mapping")
+        except Exception as e:
+            failed(file.name + " PublishPort=" + spec, e)
+            unknown_bindings = True
+            continue
+        public = not bind or bind.is_unspecified
+        targets = [net for net in nets if not bind or bind.version == net.version]
+        if not targets:
+            if any((proto or "tcp") in protocols and outer.start < numbers.stop and numbers.start < outer.stop
+                   for numbers, protocols in requested.values()):
+                warnings.add("cannot match PublishPort=" + spec + " to a stack network")
+            if public:
+                continue
+        # An empty set still records a private bind without a matching network.
+        for src, dst in zip(outer, inner):
+            published[src, proto or "tcp"].update((net, dst, public) for net in targets)
 
-for key in ours:
-    if key not in wanted:
-        # Debian ufw matches a nonempty comment on delete, separately for each family.
-        rule = allow(*key)
-        rule.remove = True
-        ufw.set_rule(rule, "both")
+try:
+    lock = create_lock()
+    backend = UFWFrontend(False).backend
+    enabled = families = (False, True) if backend.use_ipv6() else (False,)
+    rules = backend.get_rules()
+except Exception as e:
+    print(f"warning: ufw: cannot read the firewall ({e})", file=sys.stderr)
+    sys.exit(0)
+
+# ufw matches all these fields. Include them in the mark so an edit, even to another
+# perfectly ordinary port or to a copied ban, hands the rule over to the owner.
+def mark(r):
+    fields = (r.v6, r.direction, r.forward, r.action, r.protocol, r.src, r.sport, r.dst, r.dport,
+              r.interface_in, r.interface_out, r.sapp, r.dapp, r.logtype)
+    return tag + hex_encode(" " + sha256(repr(fields).encode()).hexdigest()[:16])
+
+def managed(r):
+    if r.comment != tag:
+        return r.comment == mark(r)
+    # Older rules have only a machine id. Recognise just the original plain allows.
+    if (r.action != "allow" or r.direction != "in" or r.sport != "any" or "," in r.dport or r.interface_in or r.interface_out
+            or r.sapp or r.dapp or r.logtype or r.protocol not in ("tcp", "udp", "any")):
+        return False
+    if r.forward:
+        return (r.src in anywhere and "/" in r.dst and r.dst not in anywhere and r.dport != "any"
+                or r.dst in anywhere and "/" in r.src and r.src not in anywhere and r.dport == "any")
+    return (r.src in anywhere and r.dst in anywhere and r.dport != "any"
+            or r.dport in ("53", "5533") and "/" in r.src and r.src not in anywhere
+            and "/" not in r.dst and r.src == str(sources[id(r)]) and ip_address(r.dst) in sources[id(r)])
+
+ours, other = [], []
+ranges = {}
+sources = {}
+# ufw skips malformed tuples on read but rewrites the entire family on any
+# change. Do not let a subsequent write erase a rule its reader skipped.
+for v6 in families:
+    try:
+        if hasattr(backend, "files"):
+            with open(backend.files["rules6" if v6 else "rules"]) as stream:
+                count = sum(line.startswith("### tuple ###") for line in stream)
+            if count != sum(r.v6 == v6 for r in rules):
+                raise ValueError("ufw skipped a rule")
+    except Exception as e:
+        failed("cannot safely rewrite IPv6" if v6 else "cannot safely rewrite IPv4", e)
+        families = tuple(f for f in families if f != v6)
+
+for r in rules:
+    try:
+        # A family unsafe to rewrite can still contain the owner's policy for the other one.
+        if r.v6 in enabled:
+            ranges[id(r)] = [] if r.dport == "any" else list(map(span, r.dport.split(",")))
+            sources[id(r)] = ip_network(r.src, strict=False)
+            (ours if managed(r) else other).append(r)
+    except Exception as e:
+        failed("cannot read a rule", e)
+        families = ()
+
+def covers(r, number, proto):
+    return r.protocol in ("any", proto) and (r.dport == "any" or any(number in s for s in ranges[id(r)]))
+
+def ban(r):
+    return r.action in ("deny", "reject") and r.src not in anywhere
+
+def closes(r, number, v6):
+    return (r.v6 == v6 and r.action in ("deny", "reject") and r.dport == str(number)
+            and r.src in anywhere and r.dst in anywhere and r.sport == "any" and not r.interface_in
+            and not r.interface_out and (r.protocol == "any" or number not in bare))
+
+def change(rule):
+    global backend
+    if rule.remove:
+        family = [r for r in backend.get_rules() if r.v6 == rule.v6]
+        position = next((i for i, r in enumerate(family, 1) if rule.match(r) == 0), 0)
+        if not position:
+            return
+    try:
+        backend.set_rule(rule)
+    except Exception:
+        # set_rule updates its in-memory list before writing, and the file
+        # before reloading. Reopen under the same lock before doing more work.
+        backend = UFWFrontend(False).backend
+        if rule.remove:
+            family = [r for r in backend.get_rules() if r.v6 == rule.v6]
+            if not any(rule.match(r) <= 0 for r in family):
+                rule.remove = False
+                rule.position = position if position <= len(family) else 0
+                backend.set_rule(rule)
+        raise
+
+keep = set()
+def ensure(v6, proto, port, action="allow", interface="", **kwargs):
+    try:
+        rule = UFWRule(action, proto, port, **kwargs)
+        rule.set_v6(v6)
+        rule.interface_in = interface
+        rule.comment = mark(rule)
+        # Match even a different comment or action. ufw would replace that rule.
+        for old in ours:
+            if rule.match(old) <= 0 and old.action == action:
+                keep.add(id(old))
+                return True
+        current = [r for r in backend.get_rules() if r.v6 == v6]
+        for r in current:
+            if rule.match(r) <= 0:
+                if action == "allow" or action == r.action:
+                    return True
+                if not managed(r):
+                    raise ValueError("conflicting route rule")
+                break  # With no position ufw replaces our old ban in place.
+        else:
+            if action != "allow":
+                rule.position = next((i for i, r in enumerate(current, 1)
+                                      if r.forward and r.action == "allow" and managed(r)), 0)
+        change(rule)
+        if not any(rule.match(r) == 0 for r in backend.get_rules()):
+            raise ValueError("ufw skipped the rule")
+        return True
+    except Exception as e:
+        failed(f"cannot {action} {port}/{proto} on {kwargs.get('dst', anywhere[v6])}", e)
+        return False
+
+# Aardvark reads containers.conf when it starts. Keep both ports during a
+# transition and retire the old one only after seeing the new listener.
+listeners = defaultdict(set)
+if gateways:
+    try:
+        for line in subprocess.check_output(["ss", "-Hlunp"], text=True, stderr=subprocess.PIPE).splitlines():
+            if "aardvark-dns" in line:
+                address, _, port = line.split()[3].rpartition(":")
+                if port in ("53", "5533"):
+                    listeners[address.split("%")[0].strip("[]")].add(port)
+    except Exception as e:
+        failed("cannot check aardvark-dns", e)
+
+for net, gateway in gateways.items():
+    v6 = net.version == 6
+    if v6 not in families:
+        continue
+    live = listeners[gateway]
+    for r in ours:
+        if not r.forward and r.src == str(net) and r.dst == gateway and (dns not in live or r.dport in live):
+            keep.add(id(r))
+    for proto in ("udp", "tcp"):
+        for port in sorted(live | {dns}):
+            if not any(not r.forward and r.direction == "in" and r.v6 == v6 and r.dst == gateway
+                       and covers(r, int(port), proto) for r in other):
+                ensure(v6, proto, port, src=str(net), dst=gateway)
+    if any(r.forward and r.dport == "any" and r.src not in anywhere
+           and sources[id(r)].overlaps(net) for r in other):
+        keep.update(id(r) for r in ours if r.forward and r.src == str(net) and r.dport == "any")
+    else:
+        ensure(v6, "any", "any", src=str(net), forward=True)
+
+def runs(numbers):
+    for _, run in groupby(enumerate(sorted(numbers)), lambda pair: pair[1] - pair[0]):
+        ports = [n for i, n in run]
+        yield str(ports[0]) if len(ports) == 1 else "%d:%d" % (ports[0], ports[-1])
+
+# A bare port means both protocols. A private UDP binding says nothing about TCP,
+# and a binding for one number in a range says nothing about its neighbours.
+opened = set()
+incoming = [r for r in other if not r.forward and r.direction == "in"]
+def owners(n, proto):
+    return [r for r in incoming if covers(r, n, proto) and (r.dport != "any" or r.action != "allow")]
+
+for p, (numbers, protocols) in requested.items():
+    allowed = defaultdict(set)
+    owned = False
+    for n in numbers:
+        policies = {proto: owners(n, proto) for proto in protocols}
+        private = any(not ban(r) for policy in policies.values() for r in policy)
+        owned |= private
+        for proto in protocols:
+            key = n, proto
+            bindings = published.get(key, () if unknown_bindings else None)
+            if bindings:
+                opened.add(key)
+                if any(not public for _, _, public in bindings):
+                    warnings.add(f"check the specific host address for {n}/{proto}")
+            policy = policies[proto]
+            for v6 in families:
+                old = [r for r in ours if not r.forward and r.v6 == v6 and r.src in anywhere and covers(r, n, proto)]
+                if private:
+                    if not any(closes(r, n, v6) for r in policy):
+                        keep.update(map(id, old))
+                    continue
+                if bindings is not None and not any(public and (net.version == 6) == v6 for net, _, public in bindings):
+                    continue
+                if old and any(r.v6 == v6 and rules.index(r) > rules.index(old[0]) for r in policy):
+                    warnings.add(f"put your ban before the existing allow for {n}/{proto}")
+                allowed[v6, proto].add(n)
+    if owned:
+        print(":: ufw already has your own rule for %s, leaving that port to you" % p)
+    for v6 in families:
+        if allowed[v6, "tcp"] and allowed[v6, "udp"]:
+            ensure(v6, "any", p)
+        else:
+            for proto in ("tcp", "udp"):
+                for part in runs(allowed[v6, proto]):
+                    ensure(v6, proto, part)
+
+# Several host ports can become the same port on the bridge. Only copy a decision that holds for all of them.
+routes = defaultdict(set)
+for key, targets in published.items():
+    number, proto = key
+    for net, inside, public in targets:
+        if (net.version == 6) in families:
+            routes[net, proto, inside].add(number if public and key in opened else None)
+
+# A held restart can leave the quadlet ahead of the running container for several applies.
+# Keep serving its old port under the same host policy, without opening anything from ps alone.
+previous = [r for r in ours if r.v6 in families and r.forward and r.action == "allow" and r.dport != "any"]
+if networks and previous:
+    try:
+        services = {f.stem for f in files if f.suffix == ".container"}
+        for app in json.loads(subprocess.check_output(["podman", "ps", "--format", "json"], stderr=subprocess.PIPE)):
+            if services.isdisjoint(app["Names"]):
+                continue
+            nets = {n for name in app.get("Networks") or [] for n in networks.get(name, ())}
+            for port in app.get("Ports") or []:
+                if port["host_ip"] and not ip_address(port["host_ip"]).is_unspecified:
+                    continue
+                proto = port["protocol"]
+                for offset in range(port["range"]):
+                    inside = port["container_port"] + offset
+                    for net in nets:
+                        if any(r.dst == str(net) and covers(r, inside, proto) for r in previous):
+                            routes[net, proto, inside].add(port["host_port"] + offset)
+    except Exception as e:
+        failed("cannot check running ports", e)
+
+def route_policy(net, proto, inside, hosts):
+    if None in hosts:
+        return "private and public ports share a destination"
+    v6 = net.version == 6
+    for r in other:
+        if not r.forward or not covers(r, inside, proto):
+            continue
+        dst = ip_network(r.dst, strict=False)
+        if r.v6 != v6 and r.dport != "any" and (r.dst in anywhere or any(
+                dst.overlaps(peer) for subnets in networks.values() if net in subnets for peer in subnets)):
+            return "your route rule is for the other address family"
+        if dst.overlaps(net):
+            return "your route rule already covers it"
+    bans = {}
+    for n in hosts:
+        policy = owners(n, proto)
+        if any(r.action == "limit" for r in policy):
+            return "set the rate limit by hand"
+        local = [r for r in policy if r.v6 == v6]
+        if any(not ban(r) for r in policy) and all(ban(r) for r in local):
+            return "your rule is for the other address family"
+        for r in local:
+            if r.dst not in anywhere or not all(covers(r, h, proto) for h in hosts):
+                return "cannot distinguish original destinations"
+            if ban(r):
+                if any(a.action == "allow" and a.dport == "any" and covers(a, n, proto)
+                       and sources[id(a)].overlaps(sources[id(r)]) for a in incoming[:incoming.index(r)]):
+                    return "an earlier allow may override your ban"
+                bans.setdefault((r.src, r.sport, r.interface_in), r.action)
+            elif r.action != "allow" or r.src not in anywhere or r.interface_in or r.sport != "any":
+                return "your incoming rule restricts it"
+    return {(action, *key) for key, action in bans.items()}
+
+groups = defaultdict(set)
+for (net, proto, inside), hosts in routes.items():
+    if hosts == {None}:
+        continue
+    try:
+        v6 = net.version == 6
+        if None not in hosts and all(any(closes(r, n, v6) for r in owners(n, proto)) for n in hosts):
+            continue
+        policy = route_policy(net, proto, inside, hosts)
+        if isinstance(policy, str):
+            ports = ", ".join(map(str, sorted(hosts - {None})))
+            warnings.add(f"host port {ports}: allow only the intended traffic to {inside}/{proto} on {net} by hand ({policy})")
+            keep.update(id(r) for r in ours if r.forward and r.dst == str(net) and covers(r, inside, proto))
+            continue
+        for ban_spec in policy | {None}:
+            groups[net, proto, ban_spec].add(inside)
+    except Exception as e:
+        failed(f"{inside}/{proto} on {net}", e)
+
+# Install bans first. If one fails, no new allow depending on it may follow.
+for (net, proto, spec), numbers in groups.items():
+    if spec:
+        action, src, sport, interface = spec
+        for part in runs(numbers):
+            if not ensure(net.version == 6, proto, part, action, interface, forward=True, src=src, dst=str(net), sport=sport):
+                groups[net, proto, None].difference_update(span(part))
+for (net, proto, spec), numbers in groups.items():
+    if not spec:
+        for part in runs(numbers):
+            ensure(net.version == 6, proto, part, forward=True, dst=str(net))
+
+# Never delete to move an allow. If any input or replacement was missing
+# we cannot safely tell which of the previous rules have become obsolete.
+if not incomplete:
+    for old in sorted(ours, key=lambda r: r.action != "allow"):
+        try:
+            if id(old) not in keep and (old.action == "allow" or not incomplete):
+                old.remove = True
+                change(old)
+        except Exception as e:
+            failed("cannot remove an obsolete rule", e)
+if warnings:
+    print("warning: ufw: " + ", ".join(sorted(warnings)) + ". Check the rules with ufw show added.", file=sys.stderr)
 KIWI_UFW
 }
 ks_firewall_open() { # PORT/PROTO...
     if systemctl is-active -q firewalld 2>/dev/null; then
+        (( ! ${KS_STACK_ONLY:-0} )) || return 0
         local ports=()
         mapfile -t ports < <(ks_firewall_ports firewalld "$@")
         (( ${#ports[@]} )) || return 0
@@ -646,8 +1023,15 @@ ks_firewall_open() { # PORT/PROTO...
             [[ $kept == *" $p "* ]] || firewall-cmd -q --permanent --add-port="$p"
             [[ $now == *" $p "* ]] || firewall-cmd -q --add-port="$p"
         done
-    elif command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | LC_ALL=C grep '^Status: active' >/dev/null; then
-        ks_ufw_ports "$@"
+    elif command -v ufw >/dev/null 2>&1; then
+        local status
+        if ! status=$(LC_ALL=C ufw status 2>/dev/null); then
+            ks_warn "ufw did not answer: the stack's firewall rules could not be checked"
+        elif LC_ALL=C grep -Eq '^Status:[[:space:]]+active[[:space:]]*$' <<<"$status"; then
+            ks_ufw_ports "$@" || ks_warn "ufw could not set the stack's rules: check the ports and apply again"
+        elif ! LC_ALL=C grep -Eq '^Status:[[:space:]]+inactive[[:space:]]*$' <<<"$status"; then
+            ks_warn "ufw did not say whether it is active: the stack's firewall rules could not be checked"
+        fi
     fi
 }
 
@@ -696,9 +1080,11 @@ ks_firewall_trust_mesh() { # the mesh is as trusted as the stack network itself
     ks_fw_trust_mesh_source
 }
 ks_fw_trust_mesh_source() {
+    if [[ " $(ks_fw_list sources trusted permanent | tr '\n' ' ') " != *" $KS_STACK_MESH_SUBNET "* ]]; then
+        firewall-cmd -q --permanent --zone=trusted --add-source="$KS_STACK_MESH_SUBNET"
+    fi
     if [[ " $(ks_fw_list sources trusted runtime | tr '\n' ' ') " != *" $KS_STACK_MESH_SUBNET "* ]]; then
         ks_say "firewalld: the mesh $KS_STACK_MESH_SUBNET is trusted like the stack network"
-        firewall-cmd -q --permanent --zone=trusted --add-source="$KS_STACK_MESH_SUBNET"
         firewall-cmd -q --zone=trusted --add-source="$KS_STACK_MESH_SUBNET"
     fi
 }
@@ -728,7 +1114,7 @@ ks_fw_trust_mesh_source() {
 # input hook; over IPv6 it does not, so `pre` drops it, told apart by the path back (fib saddr . iif: the kernel
 # answers it for a datagram it loops back itself, and not for one with a local source that came in).
 ks_lan_nft() { # the nftables ruleset on stdout: replaces the table kiwi_lan in one transaction
-    local r net ports p mine six='' kept limited=0 claimed='' rules=()
+    local port subnet forward=() r net ports p mine six='' kept limited=0 claimed='' rules=()
     rules=('    iifname "lo" accept' \
         '    ct state established,related accept' \
         '    meta l4proto { icmp, ipv6-icmp, 2, 112 } accept' \
@@ -737,13 +1123,21 @@ ks_lan_nft() { # the nftables ruleset on stdout: replaces the table kiwi_lan in 
         '    meta nfproto ipv6 udp dport { 546, 547 } accept')
     for r in "${KS_STACK_LAN_RULES[@]}"; do
         net=${r%% *}; ports=${r#* }
-        [[ $net =~ ^[0-9.]+/[0-9]+$ ]] || { ks_warn "lan rule $r: not a subnet, left out"; continue; }
+        if ! [[ $net =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || (( 10#${net#*/} > 32 )); then
+            ks_warn "The LAN subnet $net is invalid. Its rule was skipped."; continue
+        fi
+        for p in ${net//[.\/]/ }; do (( 10#$p <= 255 )) || { ks_warn "The LAN subnet $net is invalid. Its rule was skipped."; continue 2; }; done
+        if [[ $ports == all ]]; then forward+=("    ip saddr $net accept")
+        else forward+=("    ip saddr $net drop"); fi
         mine=' '
         case $ports in
             all) rules+=("    ip saddr $net accept"); continue ;;
             none) rules+=("    ip saddr $net drop") ;;
             *)  for p in ${ports//,/ }; do
-                    [[ $p =~ ^(tcp|udp):[0-9]+(-[0-9]+)?$ ]] || { ks_warn "lan rule $r: $p left out"; continue; }
+                    if [[ ! $p =~ ^(tcp|udp):[0-9]+(-[0-9]+)?$ ]]; then ks_warn "The LAN port $p is invalid. It was skipped."; continue; fi
+                    port=$(ks_firewall_ports firewalld "${p#*:}/${p%%:*}")
+                    [[ -n $port ]] || continue
+                    p=${p%%:*}:${port%/*}
                     rules+=("    ip saddr $net ${p%%:*} dport ${p#*:} accept")
                     mine+="$p "
                 done
@@ -771,7 +1165,28 @@ ks_lan_nft() { # the nftables ruleset on stdout: replaces the table kiwi_lan in 
         '    type filter hook input priority -160; policy accept;' \
         '    fib daddr type != { broadcast, multicast, anycast } accept' \
         '    fib saddr type local accept' \
-        "${rules[@]}" '  }' '}'
+        "${rules[@]}" '  }'
+    # Direct routes to a bridge bypass both input and the host's published ports. Keep the first matching group.
+    if (( limited )) && [[ ${KS_STACK_RUNTIME:-} == podman ]]; then
+        printf '%s\n' '  chain groups {' "${forward[@]}" '  }'
+        printf '%s\n' '  chain routed {' '    type filter hook forward priority -10; policy accept;'
+        # VPN and linked networks can enter through a stack bridge with their original source address.
+        # Exempt all stack sources before testing any destination, including across bridges.
+        printf '%s\n' '    iifname "podman*" accept' '    iifname "knet*" accept' '    iifname "kiwi-mesh-*" accept' \
+            '    ct direction reply accept'
+        local subnets
+        mapfile -t subnets < <(ks_stack_subnets)
+        for subnet in "${subnets[@]}" ${KS_STACK_MESH_SUBNET:-}; do
+            [[ $subnet != *.*/* ]] || echo "    ip saddr $subnet accept"
+        done
+        for subnet in "${subnets[@]}"; do
+            [[ $subnet == *.*/* ]] || continue
+            # (a test of the bit: a connection to a published port has more of them set)
+            printf '    ct state new ct status and dnat == 0 ip daddr %s jump groups\n' "$subnet"
+        done
+        echo '  }'
+    fi
+    echo '}'
 }
 
 ks_lan_loaded() { # NFT: the sum of the table kiwi_lan as the kernel has it now, without its counters; 1: it has none
@@ -800,14 +1215,15 @@ ks_firewall_lan() { # the table kiwi_lan, kept across reboots by kiwi-lan.servic
     if cmp -s "$f.new" "$f" && sum=$(ks_lan_loaded "$nft") && [[ $sum == "$(cat "$f.loaded" 2>/dev/null)" ]]; then
         rm -f "$f.new"
     else
-        if ! "$nft" -c -f "$f.new"; then
+        # (on the disk first: with a full one the kernel would have rules that the next start does not)
+        if ! ks_sync "$f.new"; then rm -f "$f.new"; ks_die "The LAN rules could not be written to $f. The previous rules are unchanged."; fi
+        if ! "$nft" -c -f "$f.new" || ! "$nft" -f "$f.new"; then
             rm -f "$f.new"
-            ks_warn "the rules for the groups of the home network do not load: left as they were"
+            ks_warn "nft rejected the LAN rules. The previous rules are unchanged."
             return 0
         fi
         rm -f "$f.loaded"                # (a run cut off between the file and its load leaves none: the next one loads)
-        ks_replace "$f.new" "$f"         # (on the disk before it counts: a power cut left the home's group rules empty)
-        "$nft" -f "$f"
+        ks_replace "$f.new" "$f"
         if sum=$(ks_lan_loaded "$nft"); then printf '%s\n' "$sum" > "$f.loaded"; fi
         ks_say "the groups of the home network: ${#KS_STACK_LAN_RULES[@]} kept on this machine (nftables kiwi_lan)"
     fi
@@ -980,18 +1396,21 @@ ks_firewall_ra() { # the table kiwi_ra, kept across reboots by kiwi-ra.service; 
     ks_ra_nft > "$f.new"
     # (the same rule, and the kernel has it as it was loaded: nothing to do. A running machine keeps what it learnt
     # before the rule until that advertisement runs out; from its next start it learns nothing)
-    if cmp -s "$f.new" "$f" && sum=$(ks_ra_loaded "$nft") && [[ $sum == "$(cat "$f.loaded" 2>/dev/null)" ]]; then rm -f "$f.new"; return 0; fi
-    if ! "$nft" -c -f "$f.new"; then
+    if cmp -s "$f.new" "$f" && sum=$(ks_ra_loaded "$nft") && [[ $sum == "$(cat "$f.loaded" 2>/dev/null)" ]]; then
         rm -f "$f.new"
-        ks_warn "the rule for router advertisements does not load: left as it was"
-        return 0
+    else
+        if ! "$nft" -c -f "$f.new"; then
+            rm -f "$f.new"
+            ks_warn "the rule for router advertisements does not load: left as it was"
+            return 0
+        fi
+        rm -f "$f.loaded"
+        ks_replace "$f.new" "$f"
+        "$nft" -f "$f"
+        if sum=$(ks_ra_loaded "$nft"); then printf '%s\n' "$sum" > "$f.loaded"; fi
+        if (( ${#macs[@]} )); then ks_say "router advertisements: taken from ${macs[*]} only (nftables kiwi_ra)"
+        else ks_say "router advertisements: none taken on this machine (nftables kiwi_ra)"; fi
     fi
-    rm -f "$f.loaded"
-    ks_replace "$f.new" "$f"
-    "$nft" -f "$f"
-    if sum=$(ks_ra_loaded "$nft"); then printf '%s\n' "$sum" > "$f.loaded"; fi
-    if (( ${#macs[@]} )); then ks_say "router advertisements: taken from ${macs[*]} only (nftables kiwi_ra)"
-    else ks_say "router advertisements: none taken on this machine (nftables kiwi_ra)"; fi
     ks_unit kiwi-ra.service <<UNIT
 [Unit]
 Description=kiwi-server: whose router advertisements this machine takes
@@ -1067,7 +1486,7 @@ ks_stack_host_prep() {
     local nd=${KS_NETWORKD_CONF:-/etc/systemd/networkd.conf.d/50-kiwi-stack.conf} up=0 new=0 want
     local again=${KS_NETWORKD_AGAIN:-/run/kiwi-stack/networkd-restart}
     if systemctl is-active -q systemd-networkd 2>/dev/null; then up=1; fi
-    if (( up )) || [[ -e ${KS_JOIN_CONF:-/etc/wireguard/kiwi-join.conf} ]]; then
+    if (( up )) || [[ -e ${KS_JOIN_CONF:-/etc/wireguard/kiwi-join.conf} || " ${KS_STACK_MODULES[*]:-} " == *" mesh "* ]]; then
         want=$(printf '%s\n' '# kiwi-server stack: the routes and rules of the stack are not networkd'"'"'s to remove' \
             '[Network]' 'ManageForeignRoutingPolicyRules=no' 'ManageForeignRoutes=no')
         if [[ "$(cat "$nd" 2>/dev/null)" != "$want" ]]; then
@@ -1128,6 +1547,30 @@ ks_resolved_setup() {
         systemctl restart systemd-resolved
     fi
 }
+
+# Only after the removed Pi-hole has released port 53 (on Docker this takes compose up).
+ks_resolved_restore() {
+    [[ -z ${KS_STACK_DNS_IP:-} && ${KS_STACK_NO_RESOLVED_STUB:-0} == 0 ]] || return 0
+    rm -f /etc/containers/containers.conf.d/50-kiwi-dns.conf
+    [[ -f $KS_RESOLVED_OWN || -f /run/systemd/resolved.conf.d/91-kiwi-stack-dns.conf ]] || return 0
+    rm -f "$KS_RESOLVED_OWN" /run/systemd/resolved.conf.d/91-kiwi-stack-dns.conf
+    if systemctl is-active -q systemd-resolved; then systemctl restart systemd-resolved; KS_STUB_BACK=1; fi
+    ks_stub_back
+}
+# The host asks the stub listener again once it listens. A Pi-hole that moved to another machine holds port 53 until
+# ks_stack_ready stops it: until then the file with the resolvers themselves stays, and it is looked at again after that.
+KS_STUB_BACK=0
+ks_stub_back() {
+    (( KS_STUB_BACK )) || return 0
+    [[ -e $KS_RESOLVED_STUB && $(readlink "$KS_RESOLV_CONF") == */run/systemd/resolve/resolv.conf ]] || return 0
+    if ! ks_stub_listens; then
+        ss -Hlun 2>/dev/null | grep -E ':53[[:space:]]' >/dev/null && return 0      # (somebody else has the port still)
+        systemctl restart systemd-resolved
+        ks_stub_listens || return 0
+    fi
+    ln -sf "$KS_RESOLVED_STUB" "$KS_RESOLV_CONF"
+}
+ks_stub_listens() { ss -Hlun 2>/dev/null | grep -E '(^|[[:space:]])127\.0\.0\.53(%[^:[:space:]]+)?:53[[:space:]]' >/dev/null; }
 
 ks_stack_dir_is_data() { # DIR   — true when no rendered file lives under it
     local entry
@@ -1209,7 +1652,7 @@ ks_names_in_path() { # programs here ask systemd-resolved: /etc/resolv.conf is i
     local target link
     target=$(readlink -f "$KS_RESOLV_CONF" 2>/dev/null || true)
     link=$(readlink "$KS_RESOLV_CONF" 2>/dev/null || true)
-    [[ $target == /run/systemd/resolve/* || $link == */run/systemd/resolve/* ]] && return 0
+    [[ $target == "$KS_RESOLVED_STUB" || $link == */run/systemd/resolve/stub-resolv.conf ]] && return 0
     grep -qsE '^[[:space:]]*nameserver[[:space:]]+127\.0\.0\.53([[:space:]]|$)' "$KS_RESOLV_CONF" && return 0
     grep -qsE '^[[:space:]]*hosts:.*[[:space:]]resolve([[:space:]]|$)' "$KS_NSSWITCH"
 }
@@ -1225,6 +1668,7 @@ ks_names_upstream() { # SERVER...: the DNS servers /etc/resolv.conf named before
         echo '#!/bin/sh'
         echo "# kiwi-stack: this machine's DNS servers from before systemd-resolved, for the names outside the network"
         cat <<'SH'
+[ ! -f /run/systemd/resolved.conf.d/91-kiwi-stack-dns.conf ] || exit 0
 i=$(ip -o route show default | awk '{print $5; exit}')
 [ -n "$i" ] || exit 0
 SH
@@ -1236,6 +1680,7 @@ SH
         '[Install]' 'WantedBy=systemd-resolved.service' | ks_write "$KS_SYSTEMD_DIR/$KS_NAMES_UPSTREAM_UNIT" 0644
     systemctl daemon-reload
     ks_enable "$KS_NAMES_UPSTREAM_UNIT" || true
+    [[ ! -f /run/systemd/resolved.conf.d/91-kiwi-stack-dns.conf ]] || return 0
     local ifc
     ifc=$(ip -o route show default 2>/dev/null | awk '{print $5; exit}')      # (now, as the unit does at each start)
     if [[ -n $ifc ]] && resolvectl dns "$ifc" "$@" && resolvectl domain "$ifc" '~.' && resolvectl default-route "$ifc" yes; then
@@ -1253,7 +1698,7 @@ ks_names_resolved() { # systemd-resolved runs here, and programs ask it; install
         mapfile -t upstream < <(awk '$1 == "nameserver" && $2 !~ /^127\./ && $2 != "::1" {print $2}' "$KS_RESOLV_CONF" 2>/dev/null)
         ks_say "the network's names: installing systemd-resolved, which asks the network's DNS servers for them"
         if ! { (( KS_APT_UPDATED )) || apt-get -o DPkg::Lock::Timeout=600 -q update; } \
-                || ! apt-get -o DPkg::Lock::Timeout=600 -q -y --no-install-recommends install systemd-resolved; then
+                || ! apt-get -o DPkg::Lock::Timeout=600 -q -y --no-install-recommends install systemd-resolved libnss-resolve; then
             ks_warn "the network's names: systemd-resolved could not be installed"
             return 1
         fi
@@ -1264,9 +1709,15 @@ ks_names_resolved() { # systemd-resolved runs here, and programs ask it; install
     if (( installed || fresh )); then
         ks_resolved_setup               # (a Pi-hole here: the stub listener off, as every apply has it)
     fi
-    if (( installed )); then ks_names_upstream "${upstream[@]}"; fi
+    if (( installed )); then ks_names_upstream "${upstream[@]}"
+    elif [[ -f $KS_NAMES_UPSTREAM ]] && ! grep -q '91-kiwi-stack-dns' "$KS_NAMES_UPSTREAM"; then
+        sed '2i[ ! -f /run/systemd/resolved.conf.d/91-kiwi-stack-dns.conf ] || exit 0' "$KS_NAMES_UPSTREAM" | ks_write "$KS_NAMES_UPSTREAM" 0755
+    fi
+    if ks_is_debian && (( ${KS_STACK_NO_RESOLVED_STUB:-0} )) && ! ks_names_in_path; then
+        ( ks_apt libnss-resolve ) || return 1       # (its ks_die ends this subshell alone: the names stay in /etc/hosts)
+    fi
     if ! ks_names_in_path; then
-        if [[ -e $KS_RESOLVED_STUB ]] && ! grep -qs '^DNSStubListener=no' /etc/systemd/resolved.conf.d/*.conf; then
+        if (( ! ${KS_STACK_NO_RESOLVED_STUB:-0} )) && [[ -e $KS_RESOLVED_STUB ]] && ! grep -qs '^DNSStubListener=no' /etc/systemd/resolved.conf.d/*.conf; then
             ln -sf ../run/systemd/resolve/stub-resolv.conf "$KS_RESOLV_CONF"
         else
             ln -sf ../run/systemd/resolve/resolv.conf "$KS_RESOLV_CONF"
@@ -1285,9 +1736,12 @@ ks_names_ask() { # systemd-resolved asks the servers of KS_STACK_NAMES_ASK for t
     fi
     ks_names_resolved || return 1
     if [[ -f $KS_NAMES_CONF && $(< "$KS_NAMES_CONF") == "$conf" ]]; then return 0; fi
-    printf '%s\n' "$conf" | ks_write "$KS_NAMES_CONF" 0644
+    local old=''
+    if [[ -f $KS_NAMES_CONF ]]; then old=$(cat "$KS_NAMES_CONF") || return 1; fi
+    ks_write "$KS_NAMES_CONF" 0644 <<<"$conf" || return 1
     if ! systemctl restart systemd-resolved || ! systemctl is-active -q systemd-resolved; then
-        rm -f "$KS_NAMES_CONF"
+        if [[ -n $old ]]; then ks_write "$KS_NAMES_CONF" 0644 <<<"$old" || return 1
+        else rm -f "$KS_NAMES_CONF"; fi
         systemctl restart systemd-resolved 2>/dev/null || true
         ks_warn "the network's names: systemd-resolved did not take them"
         return 1
@@ -1306,14 +1760,23 @@ ks_names_unask() { # a machine that no longer asks: the network's names are in i
     ks_say "the network's names: in /etc/hosts again, no longer asked of the network's DNS servers"
 }
 
+ks_cache_addresses() { # APT [only]: last known addresses, before this machine has its VPN
+    local at
+    [[ -z $1 ]] || echo "# cache $1"
+    for at in "${KS_ROLE_CACHE_AT[@]}"; do
+        [[ ${2:-} != only || $at == "$1 "* ]] || continue
+        [[ ! $at =~ ^cache\.[A-Za-z0-9.-]+\ [0-9.]+$ ]] || echo "# cache $at"
+    done
+}
 ks_local_cache() {
     # What the cache node on this LAN keeps is asked there first (kiwi-server's cache module,
     # docs/design/local-first.md): podman's registry mirrors, which fall back to the registry
     # by themselves, and apt's proxy through a script that says DIRECT when the cache is away.
     # Every mirror stands in KS_MIRRORS_FULL; the file podman reads is made of it by `kiwi-stack cache-near`, which leaves a
     # cache out that is not on this machine's LAN now (ks_cache_near, and before every update).
-    local conf=/etc/containers/registries.conf.d/50-kiwi-mirrors.conf reg at
-    local sigs=/etc/containers/registries.d/50-kiwi-mirrors.yaml
+    local conf=/etc/containers/registries.conf.d/50-kiwi-mirrors.conf reg m
+    local sigs=/etc/containers/registries.d/50-kiwi-mirrors.yaml apt=''
+    if [[ ${KS_ROLE_APT_PROXY:-} =~ ^http://(cache\.[A-Za-z0-9.-]+): ]]; then apt=${BASH_REMATCH[1]}; fi
     if [[ $KS_STACK_RUNTIME == podman ]] && declare -p KS_ROLE_REGISTRY_MIRRORS >/dev/null 2>&1 \
        && (( ${#KS_ROLE_REGISTRY_MIRRORS[@]} )); then
         install -d -m 0755 /etc/containers/registries.conf.d
@@ -1321,9 +1784,7 @@ ks_local_cache() {
             # (several mirrors of one registry, space-separated, asked in that order: the LAN's cache, then the network's
             # copy of the image elsewhere; the registry itself last)
             echo "# kiwi-server: the cache on this LAN first, then a copy elsewhere, the registry itself when none answers"
-            # (where kiwi-server saw the cache last, "NAME ADDRESS": for a machine whose VPN is not there yet)
-            for at in "${KS_ROLE_CACHE_AT[@]}"; do [[ ! $at =~ ^cache\.[A-Za-z0-9.-]+\ [0-9.]+$ ]] || echo "# cache $at"; done
-            local m
+            ks_cache_addresses "$apt"
             while IFS= read -r reg; do
                 printf '\n[[registry]]\nprefix = "%s"\nlocation = "%s"\n' "$reg" "$reg"
                 for m in ${KS_ROLE_REGISTRY_MIRRORS[$reg]}; do
@@ -1346,15 +1807,31 @@ ks_local_cache() {
         fi
         ks_say "images come from a mirror first (${!KS_ROLE_REGISTRY_MIRRORS[*]})"
     else
-        rm -f "$conf" "$sigs" "$KS_MIRRORS_FULL"
+        rm -f "$conf" "$sigs"
+        if [[ $KS_STACK_RUNTIME == docker ]] && declare -p KS_ROLE_REGISTRY_MIRRORS >/dev/null 2>&1 && (( ${#KS_ROLE_REGISTRY_MIRRORS[@]} )); then
+            # Docker asks a mirror for the same repository name. Dropping a prefix would ask for a different image.
+            {
+                echo "# docker"
+                ks_cache_addresses "$apt"
+                for reg in "${!KS_ROLE_REGISTRY_MIRRORS[@]}"; do
+                    [[ $reg == docker.io ]] || { ks_warn "Docker only mirrors docker.io. Skipping $reg."; continue; }
+                    for m in ${KS_ROLE_REGISTRY_MIRRORS[$reg]}; do
+                        m=${m#https://}; m=${m%/}
+                        if [[ $m =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then echo "# docker.io $m"
+                        else ks_warn "Docker cannot use $m. Give the docker.io mirror an HTTPS address without a path."; fi
+                    done
+                done
+            } | ks_write "$KS_MIRRORS_FULL" 0644
+        elif [[ -n $apt ]]; then ks_cache_addresses "$apt" only | ks_write "$KS_MIRRORS_FULL" 0644
+        else rm -f "$KS_MIRRORS_FULL"; fi
     fi
     # the system's own updates come through it too: where it is now is looked at before each of them
     local unit drop
     for unit in rpm-ostreed-automatic apt-daily apt-daily-upgrade; do
         drop=$KS_UNIT_DIR/$unit.service.d/60-kiwi-cache.conf
-        if [[ " ${KS_ROLE_REGISTRY_MIRRORS[*]:-} " == *" cache."* ]]; then
+        if [[ " ${KS_ROLE_REGISTRY_MIRRORS[*]:-} " == *" cache."* || ( -n $apt && $unit == apt-* ) ]]; then
             printf '# kiwi-stack: is the cache on this LAN there now?\n[Service]\nExecStartPre=-/usr/local/bin/kiwi-stack cache-near\n' | ks_write "$drop" 0644
-        else rm -f "$drop"; fi
+        elif [[ -f $drop ]]; then rm -f "$drop"; KS_RELOAD_DUE=1; fi
     done
     ks_apt_proxy
 }
@@ -1362,7 +1839,6 @@ KS_UNIT_DIR=/etc/systemd/system
 KS_MIRRORS_FULL=/etc/kiwi-server/mirrors.conf
 declare -p KS_ROLE_CACHE_AT >/dev/null 2>&1 || KS_ROLE_CACHE_AT=()
 ks_cache_near() { # (once this run's kiwi-stack is there)
-    [[ $KS_STACK_RUNTIME == podman ]] || return 0
     /usr/local/bin/kiwi-stack cache-near || ks_warn "whether the cache is on this LAN could not be looked at"
 }
 
@@ -1410,7 +1886,7 @@ ks_stack_drop_units() {
             # stopped with the stack before (kiwi-stack stop, a move to another runtime), when it was to come back: what it
             # does once it goes for good, it does now
             systemctl disable --now "$unit" 2>/dev/null || true
-            while read -r cmd; do bash -c "$cmd" >/dev/null 2>&1 || true; done \
+            while read -r cmd; do bash -c "$cmd" </dev/null >/dev/null 2>&1 || true; done \
                 < <(sed -n 's/^ExecStopPost=-\{0,1\}//p' "$KS_SYSTEMD_DIR/$unit" 2>/dev/null)
         fi
         # what it leaves on the machine at every stop goes now, when it leaves for good (`Gone=` in its [X-Kiwi] section)
@@ -1429,7 +1905,7 @@ ks_stack_drop_files() { # DIR
     local dd=$1 old='' old_dir='' rel entry keep
     if [[ -f $KS_STACK_ENV ]]; then
         old=$(sed -n 's/^STACK_FILES="\(.*\)"$/\1/p' "$KS_STACK_ENV")
-        old_dir=$(sed -n 's/^STACK_DIR=//p' "$KS_STACK_ENV")
+        old_dir=$(ks_env_read STACK_DIR)
     fi
     [[ $old_dir == "$dd" ]] || return 0
     for rel in $old; do
@@ -1468,8 +1944,8 @@ ks_took() { # LABEL: the time since the last call
 KS_LOG_KEEP=${KS_LOG_KEEP:-5000}      # lines of the log kept from the runs before, once it passes 5 MB
 ks_log_open() {
     case $- in *x*) set +x; echo "kiwi-server: no trace of this script (it carries the stack's secrets): switched off" >&2 ;; esac
-    touch "$KS_LOG" 2>/dev/null || true
-    chmod 0600 "$KS_LOG" 2>/dev/null || true
+    (umask 077; : >> "$KS_LOG")
+    chmod 0600 "$KS_LOG"
     # it grew with every apply, for ever (the research of 13 Dec 2026; a RAM master keeps it in memory): its last lines
     local size
     size=$(stat -c %s "$KS_LOG" 2>/dev/null || echo 0)
@@ -1508,7 +1984,7 @@ ks_imageless() { sed -e '/^Image=/d' -e '/^AddHost=/d' -e '/^\[Install\]$/,$d' -
 ks_quadlet_path() { # NAME: where the stack's quadlet list entry lies (its target is a plain unit)
     case $1 in *.target) echo "${KS_SYSTEMD_DIR:-/etc/systemd/system}/$1" ;; *) echo "$KS_QUADLET_DIR/$1" ;; esac
 }
-ks_names_of() { sed -n 's/^AddHost=\(.*\):[^:]*$/\1/p' -- "$1" | tr '\n' ' '; }
+ks_names_of() { sed -n 's/^AddHost=\([^:]*\):.*$/\1/p' -- "$1" | tr '\n' ' '; }
 
 ks_compose_networks() { # docker: the networks the compose file on this machine makes
     [[ ${KS_STACK_RUNTIME:-} == docker && -f $KS_STACK_DIR/docker-compose.yml ]] || return 0
@@ -1747,7 +2223,7 @@ ks_stack_names_live() {     # QUADLET: its running container takes the names the
     { awk -v drop="${KS_BEFORE_NAMES[$q]:-} $(ks_names_of "$q")" '
           BEGIN { n = split(drop, a, " "); for (i = 1; i <= n; i++) d[a[i]] = 1 }
           { for (i = 2; i <= NF; i++) if ($i in d) next; print }' "$hp"
-      sed -n 's/^AddHost=\(.*\):\([^:]*\)$/\2\t\1/p' -- "$q"
+      sed -n 's/^AddHost=\([^:]*\):\(.*\)$/\2\t\1/p' -- "$q"
     } > "$tmp" && cat "$tmp" > "$hp"
     rc=$?; rm -f "$tmp"; return $rc
 }
@@ -2124,35 +2600,81 @@ ks_fetch() { # KEY DEST   — the generator's file as a plain copy: nothing repl
         cp -- "$(ks_bundle_path "$1")" "$2"
     fi
 }
+# The two lists as kiwi-modules writes them, in the same form the check reads from a quadlet.
+# The installed compose file and a running container still have the old mounts and names.
+ks_compose_check() {
+    awk '
+        function item(v) {
+            sub(/^ +/, "", v); sub(/ +$/, "", v)
+            if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
+            if (key == "AddHost") sub(/: +/, ":", v)
+            if (v != "") print key "=" v
+        }
+        /^    [^ #-]/ { key = "" }
+        /^    (volumes|extra_hosts):/ {
+            key = ($1 == "volumes:" ? "Volume" : "AddHost")
+            if (sub(/^[^[]*\[/, "")) { sub(/\] *$/, ""); n = split($0, a, /, +/); for (i = 1; i <= n; i++) item(a[i]) }
+            next
+        }
+        key && /^ +- / { sub(/^ +- /, ""); item($0); next }
+        key == "AddHost" && /^      [^ #]/ { item($0) }'
+}
 ks_preflight_one() { # SERVICE COMMAND   — 0: it takes them, or was not asked; 1: it says no (KS_PREFLIGHT_SAID)
-    local svc=$1 cmd=$2 dd=$KS_STACK_DIR qdir=${KS_QUADLET_DIR:-/etc/containers/systemd}
-    local tmp q image line src dst rel d args=() same=1 out rc=0
+    local svc=$1 cmd=$2 dd=$KS_STACK_DIR KS_STACK_RUNTIME=${KS_STACK_RUNTIME:-podman}
+    local tmp q image line src dst rel d args=() same=1 out rc=0 part file dir_mode=O
     KS_PREFLIGHT_SAID=''
-    ks_has_file "quadlet/$svc.container" || return 0
+    part=$(ks_app_unit bundle "$KS_STACK_RUNTIME" "$dd" "$svc")
+    image=$(ks_unit_image <<<"$part")
+    # A first apply or a new image: we can only ask an image that is here already.
+    [[ -n $image ]] && ks_image_here "$image" || return 0
     tmp=$(mktemp -d "${KS_PREFLIGHT_DIR:-/run}/kiwi-preflight.XXXXXX")
     q=$tmp/quadlet
-    ks_fetch "quadlet/$svc.container" "$q"
-    image=$(sed -n 's/^Image=//p' "$q" | head -n 1)
-    # its image is not here yet (a first apply, a new image): nothing runs that a refused file could stop
-    if [[ -z $image ]] || ! podman image exists "$image" 2>/dev/null; then rm -rf "$tmp"; return 0; fi
-    cmp -s "$q" "$qdir/$svc.container" || same=0
+    if [[ $KS_STACK_RUNTIME == docker ]]; then
+        dir_mode=ro      # docker has no disposable overlay for a bind mount
+        ks_compose_check <<<"$part" > "$q"
+        [[ -f $dd/docker-compose.yml && $part == "$(ks_app_unit here docker "$dd" "$svc")" ]] || same=0
+    else
+        ks_fetch "quadlet/$svc.container" "$q"
+        cmp -s "$q" "$KS_QUADLET_DIR/$svc.container" || same=0
+    fi
     while IFS= read -r line; do
         src=${line%%:*}; dst=${line#*:}; dst=${dst%%:*}
+        if [[ $KS_STACK_RUNTIME == docker && $src == ./* ]]; then src=$dd/${src#./}; fi
         [[ $src == /* && $dst == /* ]] || continue      # a named volume is the service's data: not asked
         rel=${src#"$dd"/}
-        if [[ $src == "$dd"/* ]] && ks_has_file "stack/$rel"; then
+        # nginx -t opens its logs for writing. Docker cannot give it a writable overlay of the host's logs.
+        if [[ $KS_STACK_RUNTIME == docker && $dst == /var/log/nginx ]]; then
+            args+=(--tmpfs "$dst")
+        elif [[ $KS_STACK_RUNTIME == docker && $dst == /etc/nginx/acme ]]; then
+            # start.sh puts a stand-in there for a public name without a certificate: in a copy
+            if ! { mkdir -p "$tmp/acme" && { [[ ! -d $src ]] || cp -a "$src/." "$tmp/acme/"; }; }; then
+                rm -rf "$tmp"; ks_warn "$svc could not be asked about its new settings: no room for a copy of its certificates"; return 0
+            fi
+            args+=(-v "$tmp/acme:$dst")
+        elif [[ $src == "$dd"/* ]] && ks_has_file "stack/$rel"; then
             mkdir -p "$tmp/new/$(dirname "$rel")"
             ks_fetch "stack/$rel" "$tmp/new/$rel"
             cmp -s "$tmp/new/$rel" "$src" || same=0
             args+=(-v "$tmp/new/$rel:$dst:ro")
+        elif [[ $src == "$dd"/* ]] && ! ks_stack_dir_is_data "$rel"; then
+            # Keep the existing directory mount and overlay only the rendered children.
+            mkdir -p "$tmp/new/$rel" || return 1
+            if [[ -d $src ]]; then args+=(-v "$src:$dst:$dir_mode"); else args+=(-v "$tmp/new/$rel:$dst:ro"); fi
+            for file in "${KS_STACK_FILES[@]}"; do
+                file=${file%:*}
+                [[ $file == "$rel"/* ]] || continue
+                mkdir -p "$tmp/new/${file%/*}" && ks_fetch "stack/$file" "$tmp/new/$file" || return 1
+                cmp -s "$tmp/new/$file" "$dd/$file" || same=0
+                [[ ! -d $src ]] || args+=(-v "$tmp/new/$file:$dst/${file#"$rel"/}:ro")
+            done
         elif [[ -d $src ]]; then
-            args+=(-v "$src:$dst:O")                    # read from the machine, written nowhere
+            args+=(-v "$src:$dst:$dir_mode")                    # read from the machine, written nowhere
         elif [[ -e $src ]]; then
             args+=(-v "$src:$dst:ro")
         else
             for d in "${KS_STACK_DIRS[@]}"; do          # a folder this apply makes: empty for now
                 [[ $d == "$rel" || $d == "$src" ]] || continue
-                mkdir -p "$tmp/empty/$rel"; args+=(-v "$tmp/empty/$rel:$dst:O"); break
+                mkdir -p "$tmp/empty/$rel"; args+=(-v "$tmp/empty/$rel:$dst:$dir_mode"); break
             done
         fi
     done < <(sed -n 's/^Volume=//p' "$q")
@@ -2162,16 +2684,16 @@ ks_preflight_one() { # SERVICE COMMAND   — 0: it takes them, or was not asked;
     if [[ $cmd == "exec "* ]]; then     # an image without a shell: the program itself, its words as they stand
         local direct=()
         read -r -a direct <<<"${cmd#exec }"
-        out=$(timeout "${KS_PREFLIGHT_TIMEOUT:-90}" podman run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 \
+        out=$(timeout "${KS_PREFLIGHT_TIMEOUT:-90}" "$KS_STACK_RUNTIME" run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 \
                 --security-opt label=disable -e KIWI_CHECK=1 "${args[@]}" --entrypoint "${direct[0]}" "$image" "${direct[@]:1}" 2>&1) || rc=$?
     else
-        out=$(timeout "${KS_PREFLIGHT_TIMEOUT:-90}" podman run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 \
+        out=$(timeout "${KS_PREFLIGHT_TIMEOUT:-90}" "$KS_STACK_RUNTIME" run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 \
                 --security-opt label=disable -e KIWI_CHECK=1 "${args[@]}" --entrypoint sh "$image" -c "$cmd" 2>&1) || rc=$?
     fi
     rm -rf "$tmp"
     case $rc in
         0) return 0 ;;
-        124|125|126|127)    # the question itself failed (time, podman, no sh in the image): not the part's no
+        124|125|126|127)    # the question itself failed (time, runtime, no sh in the image): not the part's no
             ks_warn "$svc could not be asked about its new settings (exit $rc): $(tail -n 1 <<<"$out")"
             return 0 ;;
     esac
@@ -2286,7 +2808,12 @@ in_use() {      # TRIAL: does the tunnel run with the config in place (0), or wa
     dest=$(cat "$1/dest"); name=$(name_of "$dest")
     if [ "$name" = vpn-client ]; then
         if [ -e "$1/used" ]; then return 0; fi      # (once in use: a container that does not start with it is silence too)
-        started=$(ctr container inspect -f '{{.State.StartedAt}}' "$STACK_VPN_CONTAINER" 2>/dev/null) || return 1
+        if ! started=$(ctr container inspect -f '{{.State.StartedAt}}' "$STACK_VPN_CONTAINER" 2>/dev/null); then
+            [ "$STACK_RUNTIME" = podman ] || return 1
+            started=$(systemctl show -p ExecMainStartTimestamp --value "$STACK_VPN_CONTAINER.service" 2>/dev/null) || return 1
+            [ -n "$started" ] || return 1
+            started=$(date -d "$started" '+%F %T %z') || return 1
+        fi
         # (podman writes "2026-12-22 10:11:12.123456789 +0100 CET": date takes it without the zone's name)
         started=$(date -d "$(awk '{print $1, $2, $3}' <<< "$started")" +%s 2>/dev/null) || return 1
         [ "$started" -ge "$(cat "$1/since")" ] && : > "$1/used"; return
@@ -2448,7 +2975,7 @@ ks_wg_put() { # REL MODE   — a tunnel's config: its own key filled in; the one
 
 ks_stack_preflight() {
     ks_wg_preflight
-    [[ ${KS_STACK_RUNTIME:-} == podman && -n ${KS_STACK_CHECKS[*]:-} && -z ${KS_NO_PREFLIGHT:-} ]] || return 0
+    [[ -n ${KS_STACK_CHECKS[*]:-} && -z ${KS_NO_PREFLIGHT:-} ]] || return 0
     local entry svc
     rm -rf "${KS_PREFLIGHT_DIR:-/run}"/kiwi-preflight.* 2>/dev/null || true      # of a run that was cut off
     for entry in "${KS_STACK_CHECKS[@]}"; do
@@ -2513,13 +3040,14 @@ ks_ask_newer() { # IMAGE
 }
 ks_gets_newer() { # RUNTIME DIR SERVICE: does this container come back on another image? KS_RAN: the one it runs now
     local rt=$1 svc=$3 unit want id name now
-    unit=$(ks_app_unit here "$@"); [[ -n $unit ]] || return 1               # not on this machine yet
+    unit=$(ks_app_unit here "$1" "$2" "$3"); [[ -n $unit ]] || return 1               # not on this machine yet
     ! grep -Eq "kiwi\.update\.go-back[=:] ?[\"']?true" <<<"$unit" || return 1    # it keeps nothing a new version would change
     want=$(ks_app_unit bundle "$KS_STACK_RUNTIME" "$KS_STACK_DIR" "$svc" | ks_unit_image)
     name=$(ks_unit_image <<<"$unit")
     id=$("$rt" container inspect --format '{{.Image}} {{.Config.Image}}' "$svc" 2>/dev/null | head -n 1) || true
     if [[ -n ${id// } ]]; then name=${id#* }; id=${id%% *}; id=${id#sha256:}; else id=$(ks_image_id "$rt" "$name"); fi
     KS_RAN[$svc]="${id:--} $name"
+    [[ -z ${4:-} ]] || return 1      # another container already needs a backup
     [[ -n $want ]] || { ks_say "$svc goes with the new version of its app"; return 0; }
     # another runtime takes every image anew, the newest its name stands for
     [[ $rt == "$KS_STACK_RUNTIME" ]] || { ks_say "$svc moves to $KS_STACK_RUNTIME, which takes its image anew"; return 0; }
@@ -2537,28 +3065,32 @@ ks_stack_backup_first() { # [RUNTIME DIR]: what the stack moves away from (nothi
     local rt=${1:-$KS_STACK_RUNTIME} dir=${2:-$KS_STACK_DIR} note=${KS_PENDING%/*}/backup-pending script app list svc out why due=()
     local -A of=()
     script=$dir/kiwi/backup.sh
-    rm -f "$note"
-    [[ -x $script && ${KIWI_UPDATE_NO_BACKUP:-} != 1 ]] || { rm -f "$KS_WAITING"; return 0; }
+    if [[ ! -x $script && ${KIWI_UPDATE_NO_BACKUP:-} != 1 ]] && \
+       { [[ -s $note || -f $dir/kiwi/backup/last-success ]] || grep -qsE '^STACK_UNITS="[^"]*-backup\.timer( |")' "$KS_STACK_ENV"; }; then
+        ks_warn "The backup script $script is missing. There will be no backup before the new versions."
+    fi
+    [[ -x $script && ${KIWI_UPDATE_NO_BACKUP:-} != 1 ]] || { rm -f "$note" "$KS_WAITING"; return 0; }
     while read -r app list; do
         [[ " ${KS_STACK_MODULES[*]} " == *" $app "* ]] || continue          # it leaves the machine: its data stays as it is
         for svc in $list; do
-            if [[ " ${KS_STACK_READY[*]:-} " != *" $svc "* ]] && ks_gets_newer "$rt" "$dir" "$svc"; then due+=("$app"); of[$app]=$list; break; fi
+            if [[ " ${KS_STACK_READY[*]:-} " != *" $svc "* ]] && ks_gets_newer "$rt" "$dir" "$svc" "${of[$app]:-}"; then due+=("$app"); of[$app]=$list; fi
         done
     done < <(sed -n 's/^SERVICES\[\([a-z0-9-]*\)\]="\(.*\)"$/\1 \2/p' "$script")
-    (( ${#due[@]} )) || { rm -f "$KS_WAITING"; return 0; }
+    (( ${#due[@]} )) || { rm -f "$note" "$KS_WAITING"; return 0; }
     if [[ ! -f $dir/kiwi/backup/last-success ]]; then
         ks_warn "no backup has worked on this machine yet: no backup before the new version of ${due[*]}"
         rm -f "$KS_WAITING"; return 0
     fi
     KS_KEEP_TMP=$(mktemp -d); out=$KS_KEEP_TMP/said         # (root's alone: what is worked on there holds the stack's secrets)
     install -d -m 0755 "${note%/*}"
+    : > "$note.new"
     for app in "${due[@]}"; do
         if [[ " ${KIWI_NO_BACKUP_FOR:-} " == *" $app "* ]]; then ks_warn "$app gets its new version without a backup, as asked"; continue; fi
         ks_say "a backup of $app first"
         if "$script" backup "$app" </dev/null 2>&1 | tee "$out"; then
             # restarted in the update window (KS_HOLD_RESTARTS): `kiwi-stack held` makes another one right before. This one is
             # for a machine that restarts by itself until then: the app starts with its new version there
-            [[ ${KS_HOLD_RESTARTS:-0} != 1 ]] || echo "$app ${of[$app]}" >> "$note"
+            [[ ${KS_HOLD_RESTARTS:-0} != 1 ]] || echo "$app ${of[$app]}" >> "$note.new"
             continue
         fi
         why=$(grep . "$out" | tail -n 1 | tr -d '\r|' | cut -c1-200) || true
@@ -2574,9 +3106,10 @@ ks_stack_backup_first() { # [RUNTIME DIR]: what the stack moves away from (nothi
         fi
         KS_WAITS+=("$app|${why:-it gave no reason}")
         # (its restart is due since an earlier apply: `kiwi-stack held` still makes a backup before it)
-        for svc in ${of[$app]}; do if [[ " ${KS_KEPT_DUE[*]} " == *" $svc "* ]]; then echo "$app ${of[$app]}" >> "$note"; break; fi; done
+        for svc in ${of[$app]}; do if [[ " ${KS_KEPT_DUE[*]} " == *" $svc "* ]]; then echo "$app ${of[$app]}" >> "$note.new"; break; fi; done
         ks_warn "$app stays on the version it runs: the backup before its new one failed. The rest goes on"
     done
+    if [[ -s $note.new ]]; then ks_replace "$note.new" "$note"; else rm -f "$note.new" "$note"; fi
     rm -rf "$KS_KEEP_TMP"
     ks_waits_noted
 }
@@ -2715,7 +3248,14 @@ ks_backup_keep() { # APP OLD
 }
 
 ks_stack_folders() { # DIR USER   — the stack's folders in DIR: the rendered files' are root's, the data's are USER's
-    local dd=$1 u=$2 d rc
+    local dd=$1 u=$2 d rc path
+    for path in "${KS_STACK_FILES[@]}"; do
+        path=${path%:*}
+        while [[ $path == */* ]]; do
+            path=${path%/*}
+            [[ ! -L $dd/$path || $(stat -c %u -- "$dd/$path") == 0 ]] || ks_die "$dd/$path is a symbolic link not owned by root. No files were written through it."
+        done
+    done
     for d in "${KS_STACK_DIRS[@]}"; do
         if [[ $d == /* ]]; then
             rc=0; timeout -k 1 10 test -d "$d" || rc=$?       # (on a server that does not answer, a look at it waits for ever)
@@ -2729,7 +3269,7 @@ ks_stack_folders() { # DIR USER   — the stack's folders in DIR: the rendered f
                 # that is root and may write beside it could have any folder of the machine handed to the stack's user
                 [[ -L $dd/$d || $(stat -c %u "$dd/$d") != 0 ]] || chown -h "$u:$u" "$dd/$d"
             else   # rendered files live here: root's, writable by nobody else (the Mullvad refresh insists)
-                chown root:root "$dd/$d"; chmod go-w "$dd/$d"
+                chown -h root:root "$dd/$d"; chmod go-w "$dd/$d"
             fi
         elif ks_stack_dir_is_data "$d"; then
             install -d -m 0755 -o "$u" -g "$u" "$dd/$d"
@@ -2750,7 +3290,7 @@ ks_seed_ours() { # [WHAT IS SAID FIRST]   — are the secrets of this role those
     # are secrets the containers read at every start (the fleet keeps the others as they were), and the containers that read
     # them restart later on
     local had
-    had=$(sed -n 's/^STACK_SEED_ID=//p' "$KS_STACK_ENV" 2>/dev/null) || true
+    had=$(ks_env_read STACK_SEED_ID 2>/dev/null) || true
     [[ -n $had && -n ${KS_SEED_ID:-} && $had != "$KS_SEED_ID" ]] || return 0
     ks_seed_before "$had" && return 0
     ks_die "the service secrets of this machine are of another seed ($had) than this network's ($KS_SEED_ID): its databases" \
@@ -2761,6 +3301,12 @@ ks_seed_ours() { # [WHAT IS SAID FIRST]   — are the secrets of this role those
            "the data directories first"
 }
 
+ks_env_read() { sed -n "s/^$1=//p" "$KS_STACK_ENV" | tr -d '"'; }
+# Keep simple values bare for older readers. Quote paths and address lists as one assignment.
+ks_env_scalar() {
+    if [[ $2 =~ ^[[:alnum:]_./:@%+=,-]*$ ]]; then printf '%s=%s\n' "$1" "$2"
+    else printf '%s="%s"\n' "$1" "$2"; fi
+}
 ks_stack_unpack() {
     # Everything the generator rendered (compose file, module configs, gw.sh)
     # is root's: root runs the stack and the host units execute some of these
@@ -2768,7 +3314,15 @@ ks_stack_unpack() {
     # user, whose uid the containers that drop privileges (PUID, sftp) use.
     # An absolute directory that already exists (a mounted data disk) is left
     # exactly as it is.
-    local dd=$KS_STACK_DIR u=$KS_STACK_USER d entry rel mode unit old_rt='' old_dir='' old_services='' svc keep moved=0 gone
+    local dd=$KS_STACK_DIR u=$KS_STACK_USER d entry rel mode unit old_rt='' old_dir='' old_services='' svc keep moved=0 gone q
+    # Keep stack.env readable by both bash and the older line-oriented readers.
+    [[ ${KS_VERSION:-} != *$'\n'* ]] || ks_die "The bundle version must be one line."
+    for entry in "$dd" "$u" "$KS_STACK_RUNTIME" "${KS_STACK_PREFIX:-}" "${KS_STACK_VPN_CONTAINER:-}" "${KS_STACK_MESH_SUBNET:-}" \
+            "${KS_STACK_MESH_VIA:-}" "${KS_STACK_DNS_IP:-}" "${KS_SEED_ID:-}" "${KS_STACK_AUTO_UPDATE:-}" \
+            "${KS_STACK_SERVICES[@]}" "${KS_STACK_READY[@]}" "${KS_STACK_LEASED[@]}" "${KS_STACK_VPN_DEPENDENTS[@]}" \
+            "${KS_STACK_UNITS[@]}" "${KS_STACK_FILES[@]}" "${KS_STACK_MODULES[@]}"; do
+        [[ $entry != *[\"\$\`\\$'\n']* ]] || ks_die "A stack setting cannot be written safely to stack.env."
+    done
     # the disk the stack's own folder lies on, when it is not mounted: what is written there now is hidden once it is, and the
     # machine says it has what it has not. This release's own look at the disks, the installed one may be older
     # (the rest of the text is read too: a reader that stops early makes base64 say "Broken pipe" in the log)
@@ -2777,12 +3331,12 @@ ks_stack_unpack() {
     fi
     if [[ -f $KS_STACK_ENV ]]; then
         local old_seed
-        old_seed=$(sed -n 's/^STACK_SEED_ID=//p' "$KS_STACK_ENV")
+        old_seed=$(ks_env_read STACK_SEED_ID)
         ks_seed_ours
         [[ -z $old_seed || -z ${KS_SEED_ID:-} || $old_seed == "$KS_SEED_ID" ]] \
             || ks_say "the fleet's seed was replaced ($old_seed -> $KS_SEED_ID): the secrets that follow it change now"
-        old_rt=$(sed -n 's/^STACK_RUNTIME=//p' "$KS_STACK_ENV")
-        old_dir=$(sed -n 's/^STACK_DIR=//p' "$KS_STACK_ENV")
+        old_rt=$(ks_env_read STACK_RUNTIME)
+        old_dir=$(ks_env_read STACK_DIR)
         old_services=$(sed -n 's/^STACK_SERVICES="\(.*\)"$/\1/p' "$KS_STACK_ENV")
         # and those of parts it kept ready (one started by a switch runs until it goes here)
         old_services+=" $(sed -n 's/^STACK_READY="\(.*\)"$/\1/p' "$KS_STACK_ENV")"
@@ -2835,7 +3389,7 @@ ks_stack_unpack() {
     if [[ $KS_STACK_RUNTIME == podman ]]; then
         # the quadlets: every unit this tool wrote before goes first, so a module
         # that left the stack takes its container with it
-        local q netname
+        local netname
         declare -A old_net=()
         install -d -m 0755 /etc/containers/systemd
         # a .network quadlet only creates its network when it is missing: remember what
@@ -2877,7 +3431,15 @@ ks_stack_unpack() {
                 systemctl stop "${q%.network}-network.service" 2>/dev/null || true
             fi
         done
+    elif [[ $old_rt == podman ]]; then
+        for q in "$KS_QUADLET_DIR"/*.container "$KS_QUADLET_DIR"/*.network; do
+            grep -qsF '# kiwi-server stack' "$q" || continue
+            rm -f -- "$q"
+        done
+        rm -f -- "$KS_SYSTEMD_DIR/kiwi-stack.target"
+        KS_RELOAD_DUE=1
     fi
+    if [[ $KS_STACK_RUNTIME == podman ]]; then ks_resolved_restore; fi
     ks_stack_compare
     ks_stack_note_pending
     local files=() entry
@@ -2885,24 +3447,24 @@ ks_stack_unpack() {
     install -d -m 0755 /etc/kiwi-server
     {
         echo "# written by kiwi-server $KS_VERSION — read by /usr/local/bin/kiwi-stack"
-        echo "STACK_DIR=$dd"
-        echo "STACK_USER=$u"
-        echo "STACK_RUNTIME=$KS_STACK_RUNTIME"
+        ks_env_scalar STACK_DIR "$dd"
+        ks_env_scalar STACK_USER "$u"
+        ks_env_scalar STACK_RUNTIME "$KS_STACK_RUNTIME"
         echo "STACK_SERVICES=\"${KS_STACK_SERVICES[*]}\""
         echo "STACK_READY=\"${KS_STACK_READY[*]:-}\""
         echo "STACK_LEASED=\"${KS_STACK_LEASED[*]:-}\""
-        echo "STACK_PREFIX=$KS_STACK_PREFIX"
-        echo "STACK_VPN_CONTAINER=$KS_STACK_VPN_CONTAINER"
+        ks_env_scalar STACK_PREFIX "$KS_STACK_PREFIX"
+        ks_env_scalar STACK_VPN_CONTAINER "$KS_STACK_VPN_CONTAINER"
         echo "STACK_VPN_DEPENDENTS=\"${KS_STACK_VPN_DEPENDENTS[*]}\""
-        echo "STACK_MESH_SUBNET=$KS_STACK_MESH_SUBNET"
-        echo "STACK_MESH_VIA=$KS_STACK_MESH_VIA"
-        echo "STACK_DNS_IP=${KS_STACK_DNS_IP:-}"
+        ks_env_scalar STACK_MESH_SUBNET "$KS_STACK_MESH_SUBNET"
+        ks_env_scalar STACK_MESH_VIA "$KS_STACK_MESH_VIA"
+        ks_env_scalar STACK_DNS_IP "${KS_STACK_DNS_IP:-}"
         echo "STACK_UNITS=\"${KS_STACK_UNITS[*]}\""
         echo "STACK_FILES=\"${files[*]}\""
         echo "STACK_MODULES=\"${KS_STACK_MODULES[*]}\""
         echo "STACK_APPS=\"$(ks_stack_app_lists)\""
-        echo "STACK_SEED_ID=${KS_SEED_ID:-}"
-        echo "STACK_AUTO_UPDATE=${KS_STACK_AUTO_UPDATE:-registry}"
+        ks_env_scalar STACK_SEED_ID "${KS_SEED_ID:-}"
+        ks_env_scalar STACK_AUTO_UPDATE "${KS_STACK_AUTO_UPDATE:-registry}"
         echo "STACK_IMAGES=\"$(ks_stack_image_names)\""
         echo "STACK_NAMES_VIEW=\"$(ks_stack_names_view)\""
         if [[ -n ${KS_STACK_NAMES_ASK:-} ]]; then echo "STACK_NAMES_ASK=\"$(ks_stack_names_ask)\""; fi
@@ -3029,8 +3591,8 @@ ks_names_reread() {
     p=${p%/*}
     for f in "$p"/names/* "$p"/moving/*; do
         [[ -f $f && ! -L $f && $f != "$1" ]] || continue
-        tmp=$(ks_beside "$f")
-        if cp -p -- "$f" "$tmp" 2>/dev/null; then mv -f -- "$tmp" "$f"; else rm -f -- "$tmp"; fi
+        tmp=$(mktemp "${f%/*}/.${f##*/}.XXXXXX") || return 1
+        cp -p -- "$f" "$tmp" && ks_replace "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
     done
 }
 # ---- a master that stops on purpose says so first ---------------------------------------------------------------------
@@ -3590,12 +4152,12 @@ ks_time_sync_at_boot() {
     # tunnel opened before NTP steps a fast clock back shuts the machine out until real time
     # catches up. A stack with a VPN client waits for the clock at boot, bounded so a machine
     # without NTP still comes up.
-    [[ -n ${KS_STACK_VPN_CONTAINER:-} ]] || return 0
+    [[ -n ${KS_STACK_VPN_CONTAINER:-} || " ${KS_STACK_MODULES[*]:-} " == *" mesh "* ]] || return 0
     local wait=systemd-time-wait-sync.service
     # systemd's waiter only wakes when the clock is stepped or timesyncd says so. chrony
     # trims a clock that is already close, so behind chrony it sits out its whole timeout
     # and fails, at every boot. chrony brings its own waiter.
-    if systemctl is-enabled -q chronyd.service 2>/dev/null && systemctl cat chrony-wait.service >/dev/null 2>&1; then
+    if { systemctl is-enabled -q chronyd.service 2>/dev/null || systemctl is-enabled -q chrony.service 2>/dev/null; } && systemctl cat chrony-wait.service >/dev/null 2>&1; then
         ks_disable "$wait"
         systemctl reset-failed "$wait" 2>/dev/null || true
         wait=chrony-wait.service
@@ -3658,8 +4220,7 @@ ks_time_servers() { # KS_STACK_NTP: the time servers this machine asks first (it
             local drop
             drop=$(printf '%s\n' "# kiwi-server: the network's time servers first, then the public pool" '[Time]' "NTP=${servers[*]} $pool")
             if [[ $(cat "$conf" 2>/dev/null) != "$drop" ]]; then
-                mkdir -p "${conf%/*}"
-                printf '%s\n' "$drop" > "$conf"
+                ks_write "$conf" 0644 <<<"$drop"
                 changed=timesyncd
             fi
         elif [[ -f $conf ]]; then
@@ -3830,6 +4391,7 @@ UNIT
 [Unit]
 Description=Kiwi Server: restart the VPN client (new exit address)
 After=$rt_unit kiwi-stack.service
+ConditionPathExists=!/run/kiwi-stack/stopped
 $rt_requires
 
 [Service]
@@ -3890,6 +4452,7 @@ UNIT
 [Unit]
 Description=Kiwi Server: pull new images and restart the stack
 After=$rt_unit kiwi-stack.service
+ConditionPathExists=!/run/kiwi-stack/stopped
 $rt_requires
 
 [Service]
@@ -3924,6 +4487,13 @@ UNIT
         fi
         systemctl stop 'kiwi-stack-update-again*.timer' >/dev/null 2>&1 || true
     fi
+    ks_reload
+}
+
+ks_stack_firewall() {
+    if [[ -n ${KS_STACK_PORTS[*]:-} || -s $KS_STATE_DIR/ufw-id || " ${KS_STACK_QUADLETS[*]:-} " == *".network "* ]]; then
+        ks_firewall_open "${KS_STACK_PORTS[@]}"
+    fi
 }
 
 ks_stack_apply() {
@@ -3937,7 +4507,7 @@ ks_stack_apply() {
     else
         ks_ensure_docker "${KS_ROLE_DOCKER_SOURCE:-ce}"
         ks_add_to_group "$u" docker
-        ks_add_to_group "$KS_ADMIN_USER" docker
+        [[ -z ${KS_ADMIN_USER:-} ]] || ks_add_to_group "$KS_ADMIN_USER" docker
     fi
     ks_took "the user and the container runtime"
     ks_app_tools; ks_took ks_app_tools
@@ -3945,12 +4515,10 @@ ks_stack_apply() {
                 ks_firewall_trust_stack ks_firewall_trust_mesh ks_firewall_lan ks_firewall_ra ks_vlans ks_time_service ks_time_sync_at_boot ks_time_servers; do
         "$step"; ks_took "$step"
     done
-    if [[ ${#KS_STACK_PORTS[@]} -gt 0 || -s $KS_STATE_DIR/ufw-id ]]; then
-        ks_firewall_open "${KS_STACK_PORTS[@]}"; ks_took ks_firewall_open
-    fi
     ks_reload all; ks_took "systemctl daemon-reload"
     ks_stack_units_before; ks_took ks_stack_units_before
     ks_stack_pull; ks_pull_waits; ks_took ks_stack_pull
+    ks_stack_firewall; ks_took ks_firewall_open
     ks_say "starting the stack (${KS_STACK_MODULES[*]})"
     ks_stack_units; ks_took ks_stack_units
     ks_enable kiwi-stack.service
@@ -3968,6 +4536,8 @@ ks_stack_apply() {
         if ks_stack_hold "${changed[@]}"; then failed=1; else touched=("${changed[@]}"); fi      # (held: the list of what waits stays)
         (( failed )) || ks_stack_leave "${changed[@]}"
         (( failed )) || for svc in "${changed[@]}"; do
+            [[ -e ${KS_SLEEPING:-/run/kiwi-stack/sleeping}/$svc ]] && continue
+            [[ $svc == *-tang-* && -e ${KS_RINGS_STOPPED:-/etc/kiwi/rings-stopped}/${svc#*-tang-} ]] && continue
             if [[ " ${KS_STACK_LEASED[*]:-} " == *" $svc "* ]]; then    # only if it runs: it runs by its permission
                 systemctl try-restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
                 continue
@@ -3977,20 +4547,26 @@ ks_stack_apply() {
         if (( ${#changed[@]} )); then ks_mesh_route_again; fi
         ks_stack_tls_reload "${changed[@]}" || failed=1      # new certificates, a new configuration: at once, held restarts or not
         (( failed )) || ks_stack_restarted
-    elif ks_docker_runs && ks_docker_up; then
+    elif ks_docker_runs; then
+        ks_docker_up
         touched=("${KS_TOUCHED[@]}")
+        restarted=$KS_DOCKER_WHOLE
     else
+        restarted=1
+    fi
+    if (( restarted )); then
         # the first apply, a stopped stack or a recreated network: everything from the start
         systemctl restart kiwi-stack.service || ks_or_missing "kiwi-stack.service did not start — journalctl -u kiwi-stack"
         rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)" "$(ks_pending_images)" "$(ks_pending_whole)" "$(ks_conf_before)"
-        restarted=1
     fi
     ks_took "up, and the restarts of what changed"
+    if [[ $KS_STACK_RUNTIME == docker ]]; then ks_resolved_restore; fi
     ks_say "checking that every container is running, and healthy where it has a check"
     if (( restarted )); then ks_stack_verify all; else ks_stack_verify "${touched[@]}"; fi
     ks_stack_stay
     ks_took "kiwi-stack verify"
     ks_stack_ready; ks_took ks_stack_ready
+    ks_stub_back
     ks_stack_leased "$restarted" "${touched[@]}"; ks_took ks_stack_leased
     # (held restarts: a part's own script waits with its container; `kiwi-stack held` runs them after it)
     ks_stack_units_after "$restarted"
@@ -4043,7 +4619,8 @@ ks_docker_restart() { # SERVICE: docker's restart starts one that is stopped, to
     } 7>"$f"
     return "$rc"
 }
-ks_docker_up() { # 0: only what changed, KS_TOUCHED names it; 1: the whole stack has to start
+ks_docker_up() { # KS_TOUCHED names what changed, unless the whole stack has to start
+    KS_DOCKER_WHOLE=0
     local s id net run due=() first=() then=() gone=" " failed=0 left=''
     declare -A was=()
     KS_TOUCHED=()
@@ -4058,8 +4635,9 @@ ks_docker_up() { # 0: only what changed, KS_TOUCHED names it; 1: the whole stack
     done
     ks_say "the stack is running: making anew what has other settings or another image, restarting what reads a changed file (${due[*]:-nothing}), starting what is new"
     if ! KS_LEFT=$left /usr/local/bin/kiwi-stack up; then
-        if [[ -n ${KS_PULL_MISSING[*]:-} ]]; then ks_or_missing "not all of the stack started"
-        else ks_warn "docker compose up did not end well: the whole stack stops and starts"; return 1; fi
+        if [[ ${1:-} == held ]]; then ks_warn "docker compose up failed. Check the log and run kiwi-stack held again."; return 1
+        elif [[ -n ${KS_PULL_MISSING[*]:-} ]]; then ks_or_missing "not all of the stack started"
+        else ks_warn "docker compose up did not end well: the whole stack stops and starts"; KS_DOCKER_WHOLE=1; return 0; fi
     fi
     for s in "${KS_STACK_SERVICES[@]}"; do
         read -r id net run < <(ks_docker_look "$s")
@@ -4085,28 +4663,42 @@ ks_docker_up() { # 0: only what changed, KS_TOUCHED names it; 1: the whole stack
     (( failed )) || { ks_stack_restarted; rm -f "$(ks_pending_names)" "$(ks_pending_images)"; }
     return 0
 }
+ks_docker_held() { # kiwi-stack held: the stack as stack.env names it, and the files an apply left due
+    KS_STACK_RUNTIME=docker KS_STACK_DIR=$STACK_DIR KS_STACK_PREFIX=$STACK_PREFIX KS_STACK_NAMES_VIEW=${STACK_NAMES_VIEW:-}
+    read -r -a KS_STACK_SERVICES <<<"$STACK_SERVICES"
+    read -r -a KS_STACK_LEASED <<<"${STACK_LEASED:-}"
+    KS_LEASED_BEFORE=${STACK_LEASED:-}
+    local rc=0
+    ks_docker_up held || rc=1
+    ks_stack_stay
+    (( ! rc )) && [[ ! -s $KS_PENDING ]] || return 1
+    ks_stack_leased 0 "${KS_TOUCHED[@]}"
+    host_units restart --no-block
+    rm -f "$(ks_pending_units)"
+}
 ks_docker_runs() { # is this a docker stack that runs, and nothing asks for a start of the whole?
     [[ $KS_STACK_RUNTIME == docker && ! -e $(ks_pending_whole) ]] && (( ! ${KS_STACK_FROM_THE_START:-0} )) \
         && systemctl -q is-active kiwi-stack.service
 }
 
 # Only the stack changed (kiwi-server compared the rest of the role script with the one the last
-# apply sent, `--stack-only`): the fleet's names in /etc/hosts, the stack's files and quadlets, and
-# what changed restarts. The machine's own steps (packages, users, firewall, units, the pull of new
+# apply sent, `--stack-only`): the fleet's names in /etc/hosts, the stack's files and quadlets, the ufw
+# rules that follow them, and what changed restarts. The machine's own steps (packages, users, units, the pull of new
 # images) are the same as before and are left out: seconds instead of minutes.
-ks_stack_parts() {
+ks_stack_parts_ready() {
     [[ -x /usr/local/bin/kiwi-stack && -f $KS_STACK_ENV ]] || { ks_say "no stack here yet: the whole role instead"; return 1; }
-    local restarted=0 touched=() img
-    # This path pulls nothing. If an image went away, let the full apply fetch it before any restart.
-    if [[ $KS_STACK_RUNTIME == podman ]]; then
-        for img in "${KS_STACK_IMAGES[@]}"; do ks_image_here "$img" || { ks_say "$img is missing: the whole role instead"; return 1; }; done
-    fi
+    local img
+    for img in "${KS_STACK_IMAGES[@]}"; do ks_image_here "$img" || { ks_say "$img is missing. The whole role will run."; return 1; }; done
+}
+ks_stack_parts() {
+    local restarted=0 touched=()
     KS_STACK_ONLY=1         # (no image is asked for: ks_ask_newer)
     ks_stack_snapshot
     ks_say "only the stack changed: its names and files, and what changed restarts"
     ks_stack_hosts
     ks_stack_unpack
     ks_reload all
+    ks_stack_firewall
     ks_stack_units_before
     if [[ $KS_STACK_RUNTIME == podman ]] && systemctl -q is-active kiwi-stack.service; then
         local changed=() svc failed=0
@@ -4118,6 +4710,8 @@ ks_stack_parts() {
         if ks_stack_hold "${changed[@]}"; then failed=1; else touched=("${changed[@]}"); fi      # (held: the list of what waits stays)
         (( failed )) || ks_stack_leave "${changed[@]}"
         (( failed )) || for svc in "${changed[@]}"; do
+            [[ -e ${KS_SLEEPING:-/run/kiwi-stack/sleeping}/$svc ]] && continue
+            [[ $svc == *-tang-* && -e ${KS_RINGS_STOPPED:-/etc/kiwi/rings-stopped}/${svc#*-tang-} ]] && continue
             if [[ " ${KS_STACK_LEASED[*]:-} " == *" $svc "* ]]; then
                 systemctl try-restart "$svc.service" || { ks_warn "$svc did not restart — kiwi-stack logs $svc"; failed=1; }
                 continue
@@ -4127,17 +4721,23 @@ ks_stack_parts() {
         if (( ${#changed[@]} )); then ks_mesh_route_again; fi
         ks_stack_tls_reload "${changed[@]}" || failed=1      # new certificates, a new configuration: at once, held restarts or not
         (( failed )) || ks_stack_restarted
-    elif ks_docker_runs && ks_docker_up; then
+    elif ks_docker_runs; then
+        ks_docker_up
         touched=("${KS_TOUCHED[@]}")
+        restarted=$KS_DOCKER_WHOLE
     else
-        systemctl restart kiwi-stack.service || ks_or_missing "kiwi-stack.service did not start — journalctl -u kiwi-stack"
-        rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)" "$(ks_pending_images)" "$(ks_pending_whole)" "$(ks_conf_before)"
         restarted=1
     fi
+    if (( restarted )); then
+        systemctl restart kiwi-stack.service || ks_or_missing "kiwi-stack.service did not start — journalctl -u kiwi-stack"
+        rm -f "$KS_PENDING" "$(ks_pending_names)" "$(ks_pending_reloads)" "$(ks_pending_images)" "$(ks_pending_whole)" "$(ks_conf_before)"
+    fi
+    if [[ $KS_STACK_RUNTIME == docker ]]; then ks_resolved_restore; fi
     ks_say "checking that every container is running, and healthy where it has a check"
     if (( restarted )); then ks_stack_verify all; else ks_stack_verify "${touched[@]}"; fi
     ks_stack_stay
     ks_stack_ready
+    ks_stub_back
     ks_stack_leased "$restarted" "${touched[@]}"
     # a part's own script on the machine (its sign-in set-up, its shared folders, a gateway's routes)
     # runs again when something of the stack changed: until 0.9.37 this path left them, and a
@@ -4176,11 +4776,15 @@ ks_apply_locked() { # FILE
 }
 
 ks_stack_standalone() { # DIR   — `kiwi-stack apply DIR`: a bundle without a role script
-    local dir=$1 lock=${KS_APPLY_LOCK:-/run/kiwi-apply.lock}
+    local dir=$1
     [[ $EUID -eq 0 ]] || ks_die "this must run as root"
     [[ -f $dir/stack.sh ]] || ks_die "$dir is not a stack bundle (no stack.sh) — kiwi-modules render writes one"
     KS_BUNDLE_DIR=$(readlink -f "$dir")
     ks_bundle_known "$KS_BUNDLE_DIR/stack.sh"
+    ks_with_lock ks_apply_bundle "$dir"
+}
+ks_with_lock() {
+    local lock=${KS_APPLY_LOCK:-/run/kiwi-apply.lock}
     if command -v flock >/dev/null 2>&1 && ! ks_apply_locked "$lock"; then
         mkdir -p -- "$(dirname -- "$lock")"
         {
@@ -4189,10 +4793,10 @@ ks_stack_standalone() { # DIR   — `kiwi-stack apply DIR`: a bundle without a r
                 flock -w "${KS_APPLY_LOCK_WAIT:-900}" 8 || { echo "kiwi-stack: try again when it is done" >&2; exit 75; }
             fi
             # Only this shell keeps the lock. A hook or even the log's tee can outlive the apply.
-            ( exec 8>&-; ks_apply_bundle "$dir" )
+            ( exec 8>&-; "$@" )
         } 8>>"$lock"
     else
-        ks_apply_bundle "$dir"
+        "$@" 8>&-
     fi
 }
 ks_apply_bundle() { # DIR
@@ -4206,6 +4810,7 @@ ks_apply_bundle() { # DIR
     ks_seed_ours "Nothing changed here."
     trap 'ks_fail $? $LINENO "$BASH_COMMAND"' ERR
     set -E
+    ks_apt_proxy quiet
     ks_trust_ca
     ks_silence || ks_warn "log: the known noise could not be checked"
     ks_stack_apply
@@ -4268,6 +4873,10 @@ ks_wait_dns() {
 
 ks_main() {
     [[ $EUID -eq 0 ]] || ks_die "this script must run as root (sudo bash $0)"
+    if [[ -f $0 && $0 -ef ${BASH_SOURCE[-1]} ]]; then chmod 0600 "$0"; fi
+    ks_with_lock ks_role_locked "$@"
+}
+ks_role_locked() {
     KS_OS=$(ks_detect_os)
     install -d -m 0700 "$KS_STATE_DIR" "$KS_STATE_DIR/backups"   # backups/: kiwi-server backup
     ks_log_open
@@ -4285,12 +4894,13 @@ ks_main() {
     ks_silence || ks_warn "log: the known noise could not be checked"
     local a stack_only=0
     for a in "$@"; do [[ $a == --stack-only ]] && stack_only=1; done
-    if (( stack_only )) && (( ${KS_STACK:-0} )) && [[ ! -s ${KS_PENDING%/*}/pull-pending ]] && ks_stack_parts; then
-        :
+    if (( stack_only )) && (( ${KS_STACK:-0} )) && [[ ! -s ${KS_PENDING%/*}/pull-pending ]] && ks_stack_parts_ready; then
+        ks_stack_parts
     else
         ks_wait_dns
         ks_base
         ks_role_apply
+        if [[ ${KS_STACK:-0} == 0 && -s $KS_STATE_DIR/ufw-id ]]; then KS_STACK_RUNTIME=none ks_firewall_open; fi
         ks_post_script
     fi
     trap - ERR

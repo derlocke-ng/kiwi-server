@@ -39,7 +39,7 @@ Environment=AIO_LOG_LEVEL=warn
 Environment=ONLYOFFICE_HOST=nextcloud-aio-onlyoffice
 Environment=EUROOFFICE_HOST=nextcloud-aio-eurooffice
 Environment=TZ=Europe/Berlin
-Environment=APACHE_MAX_SIZE=1073741824
+Environment=APACHE_MAX_SIZE=53687091200
 Environment=APACHE_MAX_TIME=360000
 Environment=NOTIFY_PUSH_HOST=nextcloud-aio-notify-push
 Environment=WHITEBOARD_HOST=nextcloud-aio-whiteboard

@@ -317,9 +317,32 @@ own install media.
 
 ## Updates
 
-Updates are fetched continuously on every operating system; the *reboot*
-happens in your maintenance window (the hours in which updates may reboot
-machines).
+The machine fetches updates throughout the week. It reboots for them
+in its maintenance window.
+
+**Not this time** beside *Next update* under *System* leaves out one
+maintenance window on this machine. A window that is still open counts.
+Press it again for one more window. The button goes away if the next
+update would then be more than 14 days from the first press.
+**Undo** takes back all the windows you left out.
+
+The machine takes the change with its next report, even if it is off now.
+Once it reports the change back, its page says *Update skipped*. Until the
+start of the next window shown, it installs no automatic OS update, stages
+none for a reboot, leaves its apps’ images alone and restarts neither the
+machine nor services waiting for that window. The control node leaves it
+out of automatic updates too. A new OS image for a master in RAM and a
+switch to a new VPN key in its window wait as well.
+
+**Update**, **Update network**, **Restart** and **Apply** still work when
+you ask for them. The window comes back on its own. There is nothing to
+apply. An operator or admin can do this on the control page, in Kiwi Server
+or from a computer joined to the control node.
+
+```sh
+kiwi-server updates fleet.yaml lime --skip
+kiwi-server updates fleet.yaml lime --undo
+```
 
 | operating system | installs updates | reboots |
 |---|---|---|

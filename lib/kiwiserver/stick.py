@@ -169,10 +169,11 @@ def _runs_the_system(objects, drive):
 
 def which(objects, path):
     """What tells the drive of this block object from the next one plugged in under its name, a stick of the same make without a
-    serial number too: its drive, its size, and since when it (its card, in a reader) is there."""
+    serial number too: its drive, its size, and since when it (its card, in a reader) is there. And what is on it: a drive that was
+    empty when a person was asked is not written once its partitions show (udev was not through yet), or got some meanwhile."""
     b = (objects.get(path) or {}).get(BLOCK) or {}
     drive = (objects.get(b.get("Drive")) or {}).get(DRIVE) or {}
-    said = [b.get("Drive"), b.get("Size"), drive.get("TimeDetected"), drive.get("TimeMediaDetected")]
+    said = [b.get("Drive"), b.get("Size"), drive.get("TimeDetected"), drive.get("TimeMediaDetected")] + _named(_content(objects, path))
     return hashlib.sha256(repr(said).encode()).hexdigest()[:16]
 
 
@@ -194,9 +195,29 @@ def not_removable(objects, device):
     return "%d GB %s" % (round(int(b.get("Size") or 0) / 10 ** 9), model)
 
 
+def _content(objects, path):
+    """The blocks of a drive that hold something: its partitions, else the whole of it when that is one file system."""
+    b = (objects.get(path) or {}).get(BLOCK) or {}
+    same = b.get("Drive") or "/"
+    found = [i[BLOCK] for p, i in sorted(objects.items()) if BLOCK in i and p != path
+             and ((i.get(PART) or {}).get("Table") == path or same != "/" and i[BLOCK].get("Drive") == same)]
+    return found or ([b] if b.get("IdUsage") or b.get("IdType") else [])
+
+
+def _named(blocks):
+    return ["%s (%s)" % (x.get("IdLabel") or os.path.basename(_text(x.get("Device"))), x.get("IdType") or "no file system") for x in blocks]
+
+
+def on_it(objects, device):
+    """What is on the drive, ["KIWI (vfat)", "sdb2 (ext4)", …]: its partitions, or a file system on the whole of it (also a mounted one
+    whose kind nobody knows). [] is empty."""
+    path, b, _drive = _drive_of(objects, device)
+    return _named(_content(objects, path) or ([b] if mounted_on(objects, path) else []))
+
+
 def about(devices, bus=None):
-    """{/dev/sdX: (its stable name, its not_removable line, which drive it is)} of these devices, as UDisks2 has them now;
-    {} where it cannot say."""
+    """{/dev/sdX: (its stable name, its not_removable line, which drive it is, what is on it)} of these devices, as UDisks2 has
+    them now; {} where it cannot say."""
     try:
         objects = (bus or Bus()).objects()
     except KiwiError:
@@ -205,7 +226,7 @@ def about(devices, bus=None):
     for d in devices:
         try:
             drive, stable, _shown = pin(objects, d)
-            out[d] = (stable, not_removable(objects, d), drive)
+            out[d] = (stable, not_removable(objects, d), drive, on_it(objects, d))
         except KiwiError:
             pass
     return out
@@ -232,12 +253,20 @@ def _source(image, sha256=None):
         raise
 
 
+RECORDS = (((".iso",), ".install"), ((".img", ".img.xz"), ".sha256"))        # which files have one, and what it is called (verify)
+
+
+def recorded(image):
+    """Whether a build left the sum of this file beside it."""
+    return any(image.endswith(kinds) and os.path.lexists(image + beside) for kinds, beside in RECORDS)
+
+
 def verify(src, sha256=None):
     """The open file is what its build record, or `sha256`, says: read once, and back at its start."""
     from . import install
     image = src.name
     # A starter stick or a file downloaded on its own has no build record. Never lose the sum the app sent.
-    if image.endswith(".iso") and os.path.exists(image + ".install"):
+    if image.endswith(".iso") and os.path.lexists(image + ".install"):
         rec = install.built(image)
         if not rec or sha256 is not None and sha256 != rec["sha256"]:
             raise KiwiError(install.MAKE_AGAIN)
@@ -274,7 +303,7 @@ def write_open(src, device, bus=None, progress=None, drive=None):
     objects = bus.objects()
     path = check(objects, device, total)
     drive = which(objects, path) if drive is None else drive
-    changed = KiwiError("%s is another drive now than the one asked about (a stick was changed): nothing written" % device)
+    changed = KiwiError("%s is another drive now than the one asked about (a stick was changed, or what is on it): nothing written" % device)
     if which(objects, path) != drive:
         raise changed
     for fs in mounted_on(objects, path):

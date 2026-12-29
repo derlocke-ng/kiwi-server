@@ -4,6 +4,7 @@ Documentation=https://github.com/derlocke-ng/kiwi-server
 # podman: the containers are systemd units themselves; kiwi-stack.service starts their target
 After=kiwi-stack.service network-online.target
 Wants=kiwi-stack.service
+Requires=kn-gateway-guard.service
 
 [Service]
 # sets the routing up, then watches it: a network manager may drop the rule and the routes
@@ -17,7 +18,9 @@ TimeoutStartSec=300
 
 [Install]
 WantedBy=multi-user.target
+Also=kn-gateway-guard.service
 
 # an apply in which this unit does not start ends with an error (kiwi-stack): the LAN has no way out without it
 [X-Kiwi]
 Needed=yes
+Gone=f=/var/lib/kiwi-gateway/remove.sh; if [ -s "$f" ]; then /bin/bash "$f" gone; fi; nft delete table inet kiwi_gateway 2>/dev/null || true; iptables -t mangle -D FORWARD -j KIWI_GW_GUARD 2>/dev/null || true; iptables -t mangle -F KIWI_GW_GUARD 2>/dev/null || true; iptables -t mangle -X KIWI_GW_GUARD 2>/dev/null || true

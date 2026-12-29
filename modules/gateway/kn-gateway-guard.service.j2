@@ -1,0 +1,25 @@
+[Unit]
+Description=Keep LAN traffic on the VPN during boot
+DefaultDependencies=no
+After=local-fs.target nftables.service ufw.service
+Wants=network-pre.target
+Before=network-pre.target kn-gateway.service
+PartOf=kn-gateway.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment={{ ('PUB_IFACE=' ~ pub_iface) | replace('%', '%%') | tojson }}
+Environment="DOCKER_SUBNET={{ docker_subnet }}"
+# No stack disk or running firewalld needed here. With automatic detection the route is known only later: the card of the last start.
+ExecStart=:/bin/bash -c {{ (guard_rules ~ '\n[[ -n $PUB_IFACE ]] || PUB_IFACE=$(sed -n "s/^declare -- PUB_IFACE=.\\([^ ]*\\).$/\\1/p" /var/lib/kiwi-gateway/remove.sh 2>/dev/null)\n[[ -z $PUB_IFACE ]] || guard') | replace('%', '%%') | tojson }}
+# The gateway may never have reached ExecStart. The guard stays over a restart, also when the stack restarts both units, and while
+# the gateway is enabled: when the machine goes down and while Docker is updated the LAN must not go out beside the VPN.
+ExecStop=:/bin/bash -c {{ ('systemctl is-enabled -q kn-gateway.service && exit 0; systemctl list-jobs --no-legend | grep -Eq "kn-gateway(-guard)?[.]service +([^ ]*-)?restart " && exit 0; ' ~ gateway_gone) | tojson }}
+
+[Install]
+WantedBy=kn-gateway.service
+
+[X-Kiwi]
+Needed=yes
+Gone={{ gateway_gone }}

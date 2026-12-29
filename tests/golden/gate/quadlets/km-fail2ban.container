@@ -1,6 +1,8 @@
 # kiwi-server stack — generated; the fleet file is the place to change it
 [Unit]
 Description=kiwi stack: km-fail2ban
+After=kn-sshd-log.service
+Wants=kn-sshd-log.service
 StartLimitIntervalSec=0
 
 [Container]

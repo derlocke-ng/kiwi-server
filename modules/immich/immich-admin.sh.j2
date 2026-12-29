@@ -38,14 +38,14 @@ if [[ -n $done ]]; then
     db() { {{ runtime }} exec {{ container_prefix }}-immich-db "$@"; }
     index=$(db psql -U immich -d immich -qAtc "select count(*) from pg_indexes where indexname = 'clip_index'" 2>/dev/null) || index=''
     if [[ $index == 0 ]]; then
-        {{ runtime }} restart {{ container_prefix }}-immich >/dev/null
+        {{ 'docker restart ' ~ container_prefix ~ '-immich >/dev/null' if runtime == 'docker' else 'systemctl restart ' ~ container_prefix ~ '-immich.service' }}
         echo "kiwi: Immich makes its search index anew (restarted)"
     fi
     # and it keeps the old version's copy beside the new one, for a way back: 14 days
     db find /var/lib/postgresql/data -maxdepth 1 -name '[0-9][0-9].bak' -mtime +14 -exec rm -rf {} + 2>/dev/null || true
     exit 0
 fi
-# (kept for another machine, or switched off: its own start comes with this again)
+# (kept for another machine, or switched off: its own start comes with this again. A failure here would try again for good)
 [[ $({{ runtime }} inspect -f '{% raw %}{{.State.Running}}{% endraw %}' {{ container_prefix }}-immich 2>/dev/null) == true ]] || { echo "kiwi: Immich does not run here now"; exit 0; }
 echo "kiwi: Immich does not answer: its admin is not made" >&2
 exit 1

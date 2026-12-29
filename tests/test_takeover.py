@@ -735,6 +735,7 @@ class TestEveryFile(unittest.TestCase):
             "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
              "pieces", "offboard.json", "roles.json", "keys-change",
              "opened.json",        # who unlocked each machine at its last start: known after a takeover too
+             "updates-skip.json",  # Not this time: without it a takeover would tell the machines that it is off again
              "data-shape"}         # which release wrote the data: it says so of the data, wherever that lies
 
     @staticmethod

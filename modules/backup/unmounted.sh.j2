@@ -1,0 +1,25 @@
+# The disk this folder needs, as "MOUNT POINT (DEVICE)", when /etc/fstab names it and it is not mounted (nofail lets the machine
+# start without it). What lies there then is not the app's data, also when the app has written into the bare folder since. Its
+# containers ask the same before they start (kiwi-stack mounted)
+unmounted() { # PATH
+    local dev at opts path real unit
+    path=$(readlink -m -- "$1")
+    while read -r dev at _ opts _; do
+        [[ $at == /?* && ,$opts, != *,noauto,* ]] || continue
+        printf -v at '%b' "${at//\\0/\\00}"                   # (a space is \040 there)
+        real=$(readlink -m -- "$at")
+        [[ $path/ == "$real"/* || $real/ == "$path"/* ]] || continue
+        mountpoint -q "$at" || { printf '%s (%s)' "$at" "$dev"; return 0; }
+    done < <(
+        grep -v '^[[:space:]]*#' "${KIWI_FSTAB:-/etc/fstab}" 2>/dev/null
+        # On CoreOS the disk can have a unit of its own. Ask systemd for its path, including any drop-ins.
+        for unit in /etc/systemd/system/*.mount; do
+            [[ -f $unit ]] || continue
+            # (one without [Install], "static", is mounted by hand: like noauto)
+            case $(systemctl is-enabled "${unit##*/}" 2>/dev/null) in enabled|enabled-runtime) ;; *) continue ;; esac
+            at=$(systemctl show -p Where --value "${unit##*/}" 2>/dev/null) || continue
+            printf '%s %s\n' "${unit##*/}" "${at// /\\040}"
+        done
+    )
+    return 1
+}

@@ -8,7 +8,9 @@ cap=$(({{ logs_cap_mb }} * 1024 * 1024))
 for f in access.log error.log; do
     [ -f "$f" ] || continue
     [ "$(stat -c %s "$f")" -gt "$cap" ] || continue
-    (umask 077; tail -n 20000 "$f" > "$f.cut") && cat "$f.cut" > "$f"
+    # A full disk has no room even for the last lines. Free the space in place.
+    if (umask 077; tail -n 20000 "$f" > "$f.cut"); then cat "$f.cut" > "$f"
+    elif [ "$(stat -f -c %a .)" = 0 ]; then : > "$f"; fi
     rm -f "$f.cut"
 done
 true

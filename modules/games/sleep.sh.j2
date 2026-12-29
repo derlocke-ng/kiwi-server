@@ -110,9 +110,16 @@ stop_it() {
 }
 
 start_it() {
-    if [[ $RUNTIME == podman ]]; then systemctl start --no-block "$1.service"; else docker start "$1" >/dev/null; fi
+{% if runtime == 'docker' %}
+    # The restore takes the same lock before it stops a game.
+    flock -n 7 || return 1
+{% endif %}
+    [[ -e $DIR/$1 ]] || return 1   # stopped by hand while we took the lock
+    [[ ! -e ${KIWI_RESTORING:-/run/kiwi-stack/restoring} && ! -e {{ docker_dir }}/kiwi/backup/not-back/games ]] || return 1
+    if [[ $RUNTIME == podman ]]; then systemctl start --no-block "$1.service"; else docker start "$1" >/dev/null; fi || return 1
     rm -f "$DIR/$1"
-}
+}{% if runtime == 'docker' %} 7>"${KS_STARTS_LOCK:-/run/kiwi-stack/starts.lock}"{% endif %}
+
 
 watch() {
     local -A last seen lastw told
@@ -127,9 +134,9 @@ watch() {
             c=${got[$name]:-0} w=${got[wake:$name]:-0}
             if [[ $w != "${lastw[$name]:-}" ]]; then
                 if (( ! first )) && [[ -e $DIR/$name ]]; then
+                    start_it "$name" || continue
                     from=$(who "$name")
                     say "$name: a player knocked, it wakes up${from:+ (the knock came from $from)}"
-                    start_it "$name"
                     seen[$name]=$now
                     told[$name]=
                 fi

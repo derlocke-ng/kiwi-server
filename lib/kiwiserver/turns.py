@@ -57,7 +57,7 @@ put() { # [LINE]: the file as a whole (dnsmasq reads a changed one within a seco
     chmod 0644 "$new" && mv -f "$new" "$file" || { rm -f "$new"; return 1; }
 }
 ask() { "$rt" exec "$dns" dig +short +norecurse +time=2 +tries=2 "$1" "@$2" 2>/dev/null </dev/null | grep -E '^[0-9.]+$'; }     # NAME ADDRESS
-unclaim() { if grep -q '^[0-9]' "$file" 2>/dev/null; then put; fi; }
+%(skip)sunclaim() { if grep -q '^[0-9]' "$file" 2>/dev/null; then put; fi; }
 gone() { # its Pi-hole no longer answers its word: whoever asks right after (careful.look, before the other master's turn) reads none
     local n
     for n in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(ask "$name" 127.0.0.1)" ] || return 0; sleep 1; done
@@ -141,7 +141,11 @@ restart|images)
     trap unclaim EXIT; trap 'exit 1' TERM INT HUP
     now=$(date +%%s)
     if [ "$1" = images ]; then until=$((now + %(images)d * 60)); else until=$(($2 - last * 60)); fi
-    if take "$until"; then trap - EXIT; exit 0; fi
+    if take "$until"; then
+        # (Not this time may have come while it waited)
+        if [ "$1" = images ] && kiwi_skipped >/dev/null; then echo "this maintenance window is left out"; exit 1; fi
+        trap - EXIT; exit 0
+    fi
     # the weekly image update asks again in a few hours, as one does that a registry did not answer
     if [ "$1" = images ]; then systemd-run --quiet --collect --on-active=6h --unit=kiwi-master-turn-again systemctl start --no-block kiwi-stack-update.service >/dev/null 2>&1; fi
     exit 1 ;;
@@ -208,12 +212,14 @@ def last(host):
 
 def script(host):
     """master-turn.sh for one of two masters in use; for any other machine one that waits for nothing."""
+    from . import updateskip
     o = other(host)
     if o is None:
         return NONE
     masters = host.fleet.masters()
     return SCRIPT % {"other": shlex.quote(o.name), "first": 1 if host.name == masters[0].name else 0, "last": last(host),
-                     "domain": shlex.quote(str(host.domain or "home")), "name": NAME, "since": SINCE, "away": AWAY, "images": IMAGES}
+                     "domain": shlex.quote(str(host.domain or "home")), "name": NAME, "since": SINCE, "away": AWAY, "images": IMAGES,
+                     "skip": updateskip.CHECK.lstrip("\n")}
 
 
 def files(host):

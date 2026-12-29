@@ -6,11 +6,22 @@ rt={{ runtime }}
 tap() {     # name container file match
     out={{ docker_dir }}/{{ container_prefix }}-fail2ban/apps/$1.log
     while :; do
+        size=$(stat -c %s "$out" 2>/dev/null || echo 0)
         if [ -n "$3" ]; then
             $rt exec "$2" tail -n 0 -F "$3" 2>/dev/null
         else
             $rt logs -f --since 5s "$2" 2>&1
-        fi | grep --line-buffered -E "$4" >> "$out"
+        fi | grep --line-buffered -E "$4" | while IFS= read -r line; do
+            LC_ALL=C
+{% raw %}            bytes=$((${#line} + 1))
+{% endraw %}            [ "$bytes" -le 5242880 ] || continue
+            if [ "$((size + bytes))" -gt 5242880 ]; then
+                : > "$out"
+                size=0
+            fi
+            printf '%s\n' "$line" >> "$out"
+            size=$((size + bytes))
+        done
         sleep 10       # the container is not there (yet), or was made anew
     done
 }

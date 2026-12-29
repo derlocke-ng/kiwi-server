@@ -26,7 +26,7 @@ import re
 import socket
 import time
 
-from . import facts, install, osimage, providers, remote, thin, util
+from . import facts, install, osimage, providers, remote, thin, updateskip, util
 from .targets import ram
 from .util import KiwiError
 
@@ -422,6 +422,8 @@ class Renewal:
         if check:
             if not back:
                 in_time(rec.get("until"), self.clock())
+                if rec.get("until") and not down and updateskip.held(self.fleet, self.host.name, self.clock()):
+                    raise NotNow("This machine skips this maintenance window.")
             self.ready()
             if not back and state == "ready":
                 self.keep()                     # peers that came while it uploaded

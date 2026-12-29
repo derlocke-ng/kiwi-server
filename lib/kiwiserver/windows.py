@@ -726,7 +726,8 @@ def _meet(a, b):
 def images_dropin(host):
     """(the drop-in's text, whether it is written where it is not there yet) for kiwi-stack's weekly image update on
     this machine. With a time of its own (images): its calendar and its delay. Else a drop-in that changes nothing,
-    written only where one is there: a window somebody chose and took back again."""
+    written only where one is there: a window somebody chose and took back again. Not this time is checked by the
+    service on each firing and retry (updateskip.services), so the timer can keep the same calendar."""
     got = images(host)
     if got is None:
         return "# kiwi-server: its apps' weekly image update at kiwi-stack's own time (weekly_update)\n[Timer]\n", False

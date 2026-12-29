@@ -4,7 +4,7 @@ module:
   name: control
   title: Control node (kiwi-server)
   summary: "The control page of your network"
-  version: 1.10.2
+  version: 1.10.3
   description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<domain>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]
@@ -23,6 +23,13 @@ firewall:
 
 templates:
   compose: docker-compose.yml.j2
+  ram: ram.service.j2
+
+derived:
+  docker: "{{ 'yes' if runtime == 'docker' else '' }}"
+
+outputs:
+  ram: { kind: host_unit, name: "{{ container_prefix }}-control-ram.service", when: docker }
 
 storage:
   bind_mounts:
@@ -154,7 +161,9 @@ nginx:
     - server_name: "{{ play_hostname or 'play.' ~ hostname }}"
       client_max_body_size: "1m"
       site: play
-      proxy_pass: "http://control/play$request_uri"
+      proxy_pass: "http://control"
+      # nginx normalizes the path first and escapes it again on the way out. The query stays as it came.
+      extra_directives: ["rewrite ^ /play$uri break;"]
       when: play_page
       comment: Kiwi game page (the network's accounts; the control part's /play/ only)
     # the network's website for strangers (docs/design/website.md in kiwi-server): pages from a pinned

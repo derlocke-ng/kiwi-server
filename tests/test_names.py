@@ -1058,6 +1058,7 @@ class TestNames(unittest.TestCase):
     def test_no_such_device(self):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [], left_on=lambda _n: [])
         self.assertEqual(self.raised(controlmod.Control.set_device_split, node, "annas-phone", True), "no-such-device")
+        node.lock, node._device_groups = contextlib.nullcontext(), lambda *a: controlmod.Control._device_groups(node, *a)
         self.assertEqual(self.raised(controlmod.Control.set_device_groups, node, "annas-phone", ["family"]), "no-such-device")
         self.assertEqual(self.raised(controlmod.Control.remove_device, node, "annas-phone"), "no-such-device")
 

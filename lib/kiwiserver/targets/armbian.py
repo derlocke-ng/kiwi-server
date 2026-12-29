@@ -14,6 +14,7 @@ Armbian's build framework (CRYPTROOT_ENABLE), which comes later.
 """
 import json
 import os
+import re
 import shlex
 import tempfile
 
@@ -70,6 +71,10 @@ def base_image(tc, cfg, cache_dir):
         local, sha = isomod.manual_image(cfg, "image")
         if local:
             return local
+        if not sha:         # (whoever keeps images of their own often keeps their sums beside them: a broken download at least)
+            r = tc.run(["curl", "-fsSL", "--retry", "3", own + ".sha"], mounts=[cache_dir], capture=True, check=False)
+            sha = next(iter((r.stdout or "").split()), "").lower() if r.returncode == 0 else ""
+            sha = sha if re.fullmatch("[0-9a-f]{64}", sha) else None
     r = tc.run(["curl", "-fsSL", "--retry", "3", "-o", "/dev/null", "-w", "%{url_effective}", own],
                mounts=[cache_dir], capture=True)
     url = (r.stdout or "").strip() or own

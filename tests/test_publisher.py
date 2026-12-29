@@ -60,6 +60,18 @@ class Downloads(unittest.TestCase):
             with self.assertRaisesRegex(util.KiwiError, "checksum"):
                 build(self.tc, cfg, self.cache)
 
+    def test_a_sum_beside_an_image_of_ones_own_finds_a_broken_download(self):
+        url = self.redirect = "https://example.org/mine.img.xz"
+        self.urls[url] = b"by hand"
+        self.urls[url + ".sha"] = (hashlib.sha256(b"by hand").hexdigest() + "  mine.img.xz\n").encode()
+        with mock.patch.object(util, "warn"):
+            self.assertEqual(util.read_bytes(armbian.base_image(self.tc, {"image_url": url}, self.cache)), b"by hand")
+            self.urls[url + ".sha"] = b"0" * 64
+            with self.assertRaisesRegex(util.KiwiError, "checksum"):
+                armbian.base_image(self.tc, {"image_url": url}, self.cache)
+            self.urls[url + ".sha"] = b"<html>not here</html>"
+            armbian.base_image(self.tc, {"image_url": url}, self.cache)
+
     def test_a_file_supplied_by_hand_needs_no_download(self):
         for build, key in ((iso.debian_base_iso, "iso"), (armbian.base_image, "image")):
             path = os.path.join(self.cache, "my-" + key)

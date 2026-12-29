@@ -160,6 +160,9 @@ def build_butane(host):
     # Two builds of the same CoreOS release can both boot. Show which one this is even before login.
     host.ram_id = isomod.media_id()
     password = export.password()
+    for path, record in list(consoles(host)):       # a render that no image was made from: its files are written over now
+        if not record.get("version"):
+            os.unlink(path)
     user = coreos_t.admin_user(host, util.sha512_crypt(password, host.ram_id))
     coreos_t.base_system(host, files, links)
     # Nothing in /etc survives a restart. Give systemd-sysctl the file at boot, even before home sends the role.

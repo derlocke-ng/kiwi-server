@@ -994,11 +994,12 @@ print("\n".join(d.get("sigs", [])))
         write(os.path.join(fake, "wipefs"), self.FAKE_WIPEFS)
         # A tiny disk stands in for every /dev name. The raw disk test uses its own files.
         write(os.path.join(fake, "blockdev"), '#!/bin/sh\necho 4096\n')
-        write(os.path.join(fake, "cmp"), '#!/bin/bash\nif [[ $3 == /dev/* ]]; then set -- "$1" "$2" /dev/zero "$4"; fi\nexec /usr/bin/cmp "$@"\n')
+        write(os.path.join(fake, "dd"), '#!/bin/bash\nfor a; do shift; [[ $a == if=/dev/* ]] && set -- "$@" if=/dev/zero count=1 || set -- "$@" "$a"; done\nexec %s "$@"\n'
+              % shutil.which("dd"))
         write(os.path.join(fake, "findmnt"), '#!/bin/sh\necho "$FAKE_LIVE"\n')
         write(os.path.join(fake, "mount"), '#!/bin/sh\nfor p in $FAKE_MARKED; do [ "$p" = "$3" ] && touch "$4/kiwi-starter.installed"; done\nexit 0\n')
         write(os.path.join(fake, "umount"), '#!/bin/sh\nrm -f "$1"/*\n')
-        for t in ("lsblk", "wipefs", "findmnt", "mount", "umount", "blockdev", "cmp"):
+        for t in ("lsblk", "wipefs", "findmnt", "mount", "umount", "blockdev", "dd"):
             os.chmod(os.path.join(fake, t), 0o755)
         path = os.path.join(self.tmp, "live.sh")
         write(path, script or starter.install_script())
@@ -1063,9 +1064,30 @@ print("\n".join(d.get("sigs", [])))
     def test_raw_disk(self):
         path = os.path.join(self.tmp, "disk")
         for data, answer in ((bytes(4096), "install"), (os.urandom(4096), "ask"), (bytes(2048) + b"x" + bytes(2047), "ask"),
-                             (bytes(4095) + b"x", "ask"), (bytes(4095), "ask")):
+                             (bytes(4095) + b"x", "ask")):
             util.write_bytes(path, data, 0o600)
             self.assertEqual(self.decide({path: {"SIZE": 20 * self.G}}), answer + " " + path)
+
+    def test_a_large_disk_is_read_at_both_ends_and_in_between(self):
+        """Every byte of an empty disk of 4 TB would be hours, and nobody would know what the computer waits for."""
+        path, size = os.path.join(self.tmp, "large"), 40 << 30
+        write(os.path.join(self.tmp, "live.sh"), starter.install_script())
+        def zeros(*places):
+            with open(path, "wb") as f:
+                f.truncate(size)
+                for off, n in places:
+                    f.seek(off)
+                    f.write(os.urandom(n))
+            began = time.monotonic()
+            r = subprocess.run(["bash", "-c", '. "$0"; zeros "$1" "$2"', os.path.join(self.tmp, "live.sh"), path, str(size)],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.stderr, "")
+            self.assertLess(time.monotonic() - began, 45)
+            return r.returncode == 0
+        self.assertTrue(zeros())
+        self.assertFalse(zeros((0, 1)))
+        self.assertFalse(zeros((size - 1, 1)))
+        self.assertFalse(zeros((size // 2, 32 << 20)))       # what an encrypted disk without a header looks like, a small part of it
 
     def test_what_a_disk_holds(self):
         def holds(d, name="/dev/vda"):

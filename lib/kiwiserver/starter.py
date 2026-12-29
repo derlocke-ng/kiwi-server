@@ -112,6 +112,23 @@ parts() {   # NAME|TYPE|FSTYPE|PARTTYPE of the disk and its partitions
     lsblk -nrpo NAME,TYPE,FSTYPE,PARTTYPE "$1" 2>/dev/null | awk 'BEGIN { FS = "[ ]"; OFS = "|" } { $1 = $1; print }'
 }
 
+zeros() {   # DISK SIZE: a small disk all of it; else both ends and 4096 places spread over it, 1 GB in all (a whole one takes hours)
+    local disk=$1 size=$2 end=$((64 << 20)) one=$((256 << 10)) step off found
+    found=$({
+        if [ "$size" -le $((2 << 30)) ]; then
+            dd if="$disk" bs=1M status=none || printf x
+        else
+            dd if="$disk" bs=1M count=64 status=none || printf x
+            dd if="$disk" bs=1M iflag=skip_bytes skip=$((size - end)) status=none || printf x
+            step=$((size / 4097 / one * one)); [ "$step" -ge "$one" ] || step=$one
+            for ((off=step; off < size - end; off+=step)); do       # (dd ends as soon as something was found, or cannot be read)
+                dd if="$disk" bs="$one" skip=$((off / one)) count=1 status=none || { printf x; break; }
+            done
+        fi
+    } 2>/dev/null | tr -d '\0' | head -c 1 | wc -c)
+    [ "$found" -eq 0 ]
+}
+
 is_blank() {    # A raw encrypted disk has no signature. Even its ends may have been cleared.
     local n sigs size
     n=$(parts "$1" | wc -l)
@@ -120,7 +137,7 @@ is_blank() {    # A raw encrypted disk has no signature. Even its ends may have 
     sigs=$(wipefs --no-act --noheadings --output TYPE "$1" 2>/dev/null) || return 1
     [ -z "$sigs" ] || return 1
     size=$(blockdev --getsize64 "$1") && [ "$size" -gt 0 ] || return 1
-    cmp -n "$size" "$1" /dev/zero >/dev/null
+    zeros "$1" "$size"
 }
 
 contents() {    # what is on the disk, in a person's words, as far as it can be told cheaply

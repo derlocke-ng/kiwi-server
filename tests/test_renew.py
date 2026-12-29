@@ -6,6 +6,7 @@ import contextlib
 import datetime
 import functools
 import io
+import json
 import os
 import shutil
 import sys
@@ -1673,6 +1674,16 @@ class TestUpdateNetwork(tk.Base):
         (_, console), = ram.consoles(self.f.hosts["gate"])
         self.assertEqual(console["temporary"], self.w["gate"].attached)
         self.assertNotIn(console["password"], out + err)
+
+    def test_a_render_without_an_image_leaves_no_password_behind(self):
+        host = self.f.hosts["gate"]
+        for _ in range(3):
+            ram.build_butane(host)
+        path = ram.console_file(host, host.ram_id)
+        self.assertEqual([p for p, _ in ram.consoles(host)], [path])
+        util.write_text(path, json.dumps({"id": host.ram_id, "user": "core", "password": "a", "version": "44"}), 0o600)
+        ram.build_butane(host)
+        self.assertEqual(len(list(ram.consoles(host))), 2)          # an image was made with that one: it can still start
 
     def test_the_media_it_made_go_and_a_persons_stay(self):
         media = os.path.join(self.tmp, "output", "gate", "gate.iso")

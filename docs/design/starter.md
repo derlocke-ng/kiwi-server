@@ -32,8 +32,9 @@ file. It carries no secret and no network data: every starter stick is the same.
 **The live system (the starter stick)** installs, and is careful about where:
 
 - It leaves out the starter stick and every removable or USB disk. With no suitable disk,
-  it waits. With just one empty disk it installs automatically. Checking that every byte
-  is zero can take a while. With several disks, choose one on the page.
+  it waits. With just one empty disk it installs automatically. Empty means: no partition
+  table, and only zeros at both ends and at 4096 places between them, which takes up to a
+  minute or two. With several disks, choose one on the page.
 - Use a trusted local network. The stick serves `http://kiwi.local` on port 80. To erase a
   disk, pick a disk or install without encryption, enter the six characters on the computer's
   screen. The QR code holds the address and code. After five wrong answers, restart from

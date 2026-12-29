@@ -4,7 +4,7 @@ module:
   name: cache
   title: Package and image cache
   summary: "Keeps downloads on site, so updates are faster"
-  version: 1.1.0
+  version: 1.1.1
   description: "Keeps what the machines on this LAN would each fetch from the internet: container images (a pull-through mirror per registry, at cache.<hostname> behind the reverse proxy) and Debian packages (a proxy on port 3142). The other nodes on the same LAN use it by themselves and go direct when it is off."
   category: storage
   node_types: [node]
@@ -57,7 +57,8 @@ nginx:
   # /v2/<registry>/… goes to that registry's mirror; podman's mirror location is cache.<hostname>/<registry>
   upstream:
     name: cache-ping
-    server: "{{ container_prefix }}-cache-{{ (registries | first | default('docker.io')).split('.')[0] }}:5000"
+    # (without a registry the file or package cache answers that there is none here, 404 or 403. Asking a mirror that does not run was a 502)
+    server: "{{ container_prefix }}-cache-{{ 'files:8080' if files and not registries else 'apt:3142' if apt and not registries else (registries | first | default('docker.io')).split('.')[0] ~ ':5000' }}"
   server_name: "{{ cache_host }}"
   proxy_pass: "http://cache-ping"
   client_max_body_size: "0"

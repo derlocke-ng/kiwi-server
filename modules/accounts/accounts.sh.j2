@@ -175,7 +175,14 @@ self_names() {      # looked at with every apply: a new version of Kanidm sets i
     k system oauth2 add-redirect-url kiwi-display-name "https://{{ id_host }}/display-name/back" >/dev/null 2>&1 || true
     k system oauth2 update-scope-map kiwi-display-name idm_all_persons openid profile >/dev/null 2>&1 || true
     k system oauth2 prefer-short-username kiwi-display-name >/dev/null 2>&1 || true
+    no_consent kiwi-display-name
 {% endif %}
+}
+no_consent() {      # CLIENT, one of the network's own: no page "Consent to Proceed" at a person's first login, an admin set the app up.
+    # A client that somebody made in Kanidm by hand never comes here and keeps it
+    k system oauth2 disable-consent-prompt "$1" >"$work/consent" 2>&1 || true
+    # (Kanidm's command line can end well when it refuses: it is done when it says so)
+    grep -qx Success "$work/consent" || echo "accounts: Kanidm keeps its consent page for $1: $(tail -1 "$work/consent")" >&2
 }
 token() {   # the link's token, out of what Kanidm prints
     k person credential create-reset-token "$1" --ttl "${2:-86400}" 2>/dev/null | grep -o 'token=[A-Za-z0-9_-]*' | head -1 | cut -d= -f2
@@ -395,6 +402,7 @@ case "${1:-}" in
             { echo "accounts: Kanidm did not take the mark of the public accounts for $c" >&2; exit 1; }
 {% endif %}
         k system oauth2 prefer-short-username "$c" >/dev/null 2>&1 || true
+        no_consent "$c"
 {% if internal %}
         admins_claims "$c"
 {% endif %}

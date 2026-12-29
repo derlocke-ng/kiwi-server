@@ -203,7 +203,7 @@ def _lan_rule(rule):
     if len(w) != 4 or w[1] != "to" or not _ipv4(w[2], bits=True):
         return False
     for part in w[3].split(","):
-        if part != "any" and not (re.fullmatch(r"(tcp|udp):[0-9]{1,5}", part) and 1 <= int(part.split(":")[1]) <= 65535):
+        if part != "any" and not (re.fullmatch(r"(tcp|udp):[1-9][0-9]{0,4}", part) and int(part.split(":")[1]) <= 65535):    # iptables reads 022 as octal
             return False
     return True
 

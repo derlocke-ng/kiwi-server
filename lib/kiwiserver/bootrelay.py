@@ -1224,7 +1224,7 @@ END {
         if (ended != "" && site == "" && (whose == "" || t > till)) { whose = "!" ended; till = t }
         if (name == typed_name && a == typed_at) why = refusal(site, whose, till)
         if (only != "") continue
-        changes = (others != "" || n_more) && !copied
+        changes = (others != "" || n_more) && !copied && !inside(a)        # (a provider's range: no address of a LAN is)
         printf "%s{\"machine\": %s, \"address\": %s, \"first\": %d, \"last\": %d, \"masters\": %s, \"let\": %s, \"was\": %s, \"here\": %s, \"site\": [", \
             (i > 1 ? ", " : ""), text(name), text(a), first[k], last[k], list(by[k]), list(sorted(lets[k])), list(was[name]), truth(here)
         n_site = split(site, y, " ")

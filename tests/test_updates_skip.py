@@ -185,6 +185,57 @@ class Skip(tk.Base):
         self.assertEqual([(sorted(x.args[0]["hosts"]), x.args[0].get("keep_skips")) for x in c._start_job.call_args_list],
                          [(["off"], None), (["pear", "quince"], True)])
 
+    def test_too_late_once_its_update_has_begun(self):
+        c = self.c
+        os.makedirs(c.jobs_dir, exist_ok=True)
+        meta = {"id": "j1", "action": "update", "hosts": ["pear", "quince"], "user": "control", "state": "running"}
+        c._write(meta)
+        c._procs["j1"] = mock.Mock()
+        log = ":: pear: its update begins\n:: pear: sending the role script\n"
+        util.write_text(c._log_path("j1"), log)
+        until = self.press()                                    # pear's turn: quince can still be left out
+        self.press(on=False)
+        for say, late in (("", True), (":: quince skips this maintenance window.\n", False), (":: quince: update complete\n", False)):
+            util.write_text(c._log_path("j1"), log + ":: pear: update complete\n:: quince: its update begins\n" + say)
+            if not late:
+                self.assertEqual(self.press(), until)
+                self.press(on=False)
+                continue
+            with self.assertRaisesRegex(util.KiwiError, "quince is updating now"):
+                self.press()
+            self.assertEqual(c.skips.current(self.now), {})
+        # a person's own update does not end what they ask for the window
+        util.write_text(c._log_path("j1"), log + ":: quince: its update begins\n")
+        c._write(dict(meta, user="anna"))
+        self.assertEqual(self.press(), until)
+
+    def test_a_persons_settings_go_on_while_the_update_is_left_out(self):
+        """Anna's Apply waits for a machine that is off. The control node's own network update finds it off too, then its window is
+        left out: when it is back it gets her settings, and the update stays for the next window."""
+        c = self.c
+        c._start_job = mock.Mock()
+        os.makedirs(c.jobs_dir, exist_ok=True)
+        c._write_waiting({"quince": {"user": "anna", "action": "apply", "tries": 0, "since": 1}})
+        def ended(action, said):
+            util.write_text(c._log_path("j1"), said)
+            c._retrying.clear()
+            c._read_applied({"id": "j1", "action": action, "hosts": ["quince"], "user": "control"})
+        # skipped at its turn: her apply stays as it was
+        ended("update", ":: quince: its update begins\n:: quince skips this maintenance window.\n")
+        self.assertEqual({k: c.waiting()["quince"][k] for k in ("user", "action")}, {"user": "anna", "action": "apply"})
+        ended("update", ":: quince is switched off: skipped, nothing changed there\n")
+        self.assertEqual({k: c.waiting()["quince"][k] for k in ("user", "action", "own_update")}, {"user": "anna", "action": "update", "own_update": True})
+        self.press()
+        rows = {"quince": {"state": "ok"}}
+        self.assertIsNotNone(c._apply_who_is_back(rows))
+        self.assertEqual(c._start_job.call_args.args[0]["action"], "apply")
+        ended("apply", ":: quince: applied\n")
+        self.assertEqual({k: v for k, v in c.waiting()["quince"].items() if k in ("user", "action", "own_update")}, {"user": "control", "action": "update"})
+        self.assertIsNone(c._apply_who_is_back(rows))
+        self.press(on=False)
+        self.assertIsNotNone(c._apply_who_is_back(rows))
+        self.assertEqual([c._start_job.call_args.args[0][k] for k in ("action", "keep_skips")], ["update", True])
+
     def test_a_skip_is_no_failed_try(self):
         c = self.c
         c._write_waiting({"quince": {"user": "control", "action": "update", "tries": 2, "since": 1}})
@@ -284,12 +335,30 @@ class Shell(tk.Base):
         a.w("no-kiwi-stack", '#!/bin/sh\necho "stack $*" >> %s/said\n' % a.t, 0o755)
         a.script = a.script.replace("/etc/kiwi-server/restart-pending", a.t + "/pending")
         a.w("pending", "kn-app\n")
+        # Zincati as systemd tells it: there and enabled, runs until it is stopped; `stuck`: a stop does nothing, `deaf`: no answer
+        a.w("bin/systemctl", """#!/bin/sh
+echo "systemctl $*" >> %(t)s/said
+case "$*" in
+    "is-active -q zincati.service") [ -e %(t)s/runs ] ;;
+    "stop zincati.service") [ -e %(t)s/stuck ] || rm -f %(t)s/runs ;;
+    "start zincati.service") : > %(t)s/runs ;;
+    "is-enabled zincati.service") if [ -e %(t)s/deaf ]; then echo "Failed to connect to bus"; exit 1; fi; echo enabled ;;
+esac
+""" % {"t": a.t}, 0o755)
+        a.w("runs", "")
+        a.w("stuck", "")
         Path(a.t, "engine").mkdir()
         a.w("engine/window", "Sun@03:30+90\n")
         path = Path(a.t, "state/updates-skip")
         def order(until):
             return "updates-skip %d %d %s\n" % (until, SUNDAY, machineagent.skip_signature(test_orders.KEY, "quince", until, SUNDAY))
         a.w("answer", order(SUNDAY + WEEK) + a.order("one", "update", "-", SUNDAY))
+        a.run_agent()
+        # it could not be stopped: the machine does not say that this window is left out, and tries again
+        a.w("answer", "")
+        a.run_agent()
+        self.assertEqual(pieces.said(a.sent(1)).get("updates_skip"), 0)
+        os.unlink(a.t + "/stuck")
         a.run_agent()
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(int(path.read_text()), SUNDAY + WEEK)
@@ -300,8 +369,12 @@ class Shell(tk.Base):
         a.w("answer", "updates-skip 0 %d forged\n" % SUNDAY)
         a.run_agent()
         self.assertTrue(path.exists())
-        self.assertEqual(pieces.said(a.sent(1))["updates_skip"], SUNDAY + WEEK)
+        self.assertEqual(pieces.said(a.sent(3))["updates_skip"], SUNDAY + WEEK)
         a.w("answer", order(0))
+        a.w("deaf", "")                 # systemd does not say whether it is enabled: nothing is forgotten
+        a.run_agent()
+        self.assertTrue(path.exists())
+        os.unlink(a.t + "/deaf")
         a.run_agent()
         self.assertFalse(path.exists())
         said = a.said()

@@ -15,6 +15,8 @@ _ORDER = re.compile(r"^one after the other, each asked before the next: (.+)$")
 _UPDATING = re.compile(r"^Updating (?:the network|[a-z0-9-]+(?:, [a-z0-9-]+)*)$")
 _COMPLETE = re.compile(r"^([a-z0-9-]+): (?:update complete$|it has no service to ask now: it applies itself)")     # (the control node, last)
 _SENDING = re.compile(r"^([a-z0-9-]+): sending the role script")
+_BEGINS = re.compile(r"^([a-z0-9-]+): its update begins$")
+_LEFT_OUT = re.compile(r"^([a-z0-9-]+) skips this maintenance window\.$")
 _OK = re.compile(r"^([a-z0-9-]+): (?:its \d+ services? answers?|it has no service to ask|back from its reboot|not waited for)")
 _POSTPONED = re.compile(r"^([a-z0-9-]+): its OS update waits for a reboot, but (.+): not rebooted")
 _REBOOTING = re.compile(r"^([a-z0-9-]+): (?:its OS update waits for a reboot|rebooting$)")
@@ -178,6 +180,14 @@ def summarize(hosts, lines, state="running", update=None):
             if "applying itself" in line:
                 waits[m.group(1)] = "The machine has not confirmed this update."
             at(m.group(1)).update(state="running", step="updating")
+            continue
+        m = _BEGINS.match(line)
+        if m:
+            at(m.group(1)).update(state="running", step="updating")
+            continue
+        m = _LEFT_OUT.match(line)
+        if m:
+            at(m.group(1)).update(state="skipped", step="", said="left out", error="")
             continue
         m = _SENDING.match(line)
         if m:

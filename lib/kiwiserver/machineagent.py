@@ -110,19 +110,28 @@ first_key() {
 # Check again on every agent tick, even when the control node cannot be reached.
 skip_check() {
     if skip_until=$(kiwi_skipped); then
-        if systemctl is-active -q zincati.service 2>/dev/null; then systemctl stop zincati.service; fi
+        # (while it runs on, the control node does not hear that this window is left out)
+        if systemctl is-active -q zincati.service 2>/dev/null; then
+            systemctl stop zincati.service
+            ! systemctl is-active -q zincati.service 2>/dev/null || skip_until=0
+        fi
     elif [ -f "$skip_file" ]; then
         skip_clear
     fi
 }
 skip_clear() {
-    if systemctl is-enabled -q zincati.service 2>/dev/null; then
-        # The condition must see the cleared time before the service starts.
-        : > "$skip_file" && sync "$skip_file" || return 1
-        # The empty file goes only when it runs: until then every tick tries again.
-        timeout 30 systemctl start zincati.service 2>/dev/null
-        systemctl is-active -q zincati.service 2>/dev/null || return 1
-    fi
+    local is
+    is=$(LC_ALL=C systemctl is-enabled zincati.service 2>&1)
+    case $is in
+        enabled*)
+            # The condition must see the cleared time before the service starts.
+            : > "$skip_file" && sync "$skip_file" || return 1
+            # The empty file goes only when it runs: until then every tick tries again.
+            timeout 30 systemctl start zincati.service 2>/dev/null
+            systemctl is-active -q zincati.service 2>/dev/null || return 1 ;;
+        disabled*|masked*|static|indirect|linked*|not-found|*"No such file"*) ;;    # not there, or switched off by a person
+        *) return 1 ;;                                                              # no telling now: the next tick asks again
+    esac
     rm -f "$skip_file" && sync "$st"
 }
 skip_take() {

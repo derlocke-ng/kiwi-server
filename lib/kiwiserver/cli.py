@@ -6908,7 +6908,8 @@ def cmd_apply(args):
     check(fleet, roles, ms, hosts)
     # what a person answered to a question of the apply before: each for its one machine, for this apply (applyask.py)
     given = applyask.of_options(getattr(args, "without_backup", None), getattr(args, "data_from", None))
-    given = applyask.shared_out(given, {h.name: h.modules for h in hosts})
+    # (those that were named: a standby master comes along with its master and has the same apps)
+    given = applyask.shared_out(given, {h.name: h.modules for h in hosts if h.name in (args.hosts or [])} or {h.name: h.modules for h in hosts})
     if given and args.no_run:
         raise KiwiError("--without-backup and --data-from are for an apply that runs now: leave out --no-run")
     if not args.no_run:

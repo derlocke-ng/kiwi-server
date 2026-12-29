@@ -15,7 +15,7 @@ from unittest import mock
 
 import test_kiwiserver as tk
 import test_orders
-from kiwiserver import applyask, auditwords, cli, connect, facts, machineagent, may, pieces, remote, ui, util
+from kiwiserver import applyask, auditwords, cli, config, connect, facts, machineagent, may, pieces, remote, ui, util
 from kiwiserver.control import Control, not_taken
 from kiwiserver.util import KiwiError
 
@@ -441,6 +441,15 @@ class TestTheCommand(tk.Base):
         (rc, _out, err), _sent = self.apply(f.path, "sh3", rc=cli.NOT_UP, says=b"backup_waits=vault 2026-12-29T10:00:00Z no server answers\n")
         self.assertEqual(rc, 0, err)
         self.assertIn("vault stays on the version it runs", err)
+
+    def test_a_standby_master_that_comes_along_has_the_same_apps(self):
+        """Its master is the one that was named: the answer is for that one, and refused for neither."""
+        f, asked = self.network(), []
+        real = applyask.shared_out
+        with mock.patch.object(applyask, "shared_out", lambda given, hosts: asked.append(sorted(hosts)) or real(given, hosts)), \
+                mock.patch.object(config.Fleet, "standbys", lambda self, name: [self.hosts["mango"]] if name == "sh3" else []):
+            (rc, _out, err), sent = self.apply(f.path, "sh3", "--without-backup", "vault")
+        self.assertEqual((rc, asked, sorted(sent), "KIWI_" in sent["mango"]), (0, [["sh3"]], ["mango", "sh3"], False), err)
 
     def test_the_control_nodes_own_machine_too(self):
         told = applyask.shell(applyask.parse("without-backup:immich"))

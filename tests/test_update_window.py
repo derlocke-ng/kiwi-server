@@ -50,6 +50,18 @@ class UpdateWindow(unittest.TestCase):
         self.adw = mock.Mock()
         self.enterContext(mock.patch.dict(self.ns, {"Adw": self.adw}))
 
+    def test_an_answer_to_an_apply_goes_with_its_job(self):
+        """Update without backup… and Choose data… (applyask.py): the control node's job gets the answer, never an apply without it."""
+        from kiwiserver import applyask
+        with mock.patch.dict(self.ns, {"applyask": applyask}):
+            for options, spec in ((["--without-backup=immich"], "without-backup:immich"),
+                                  (["--without-backup=immich", "--data-from=paste:docker"], "without-backup:immich,data-from:paste:docker")):
+                self.assertEqual(self.win.via_control_node(["apply", self.path, "lime"] + options),
+                                 ["control", "run", self.path, "apply", "lime", "--part", spec])
+            self.assertIsNone(self.win.via_control_node(["apply", self.path, "lime", "gate", "--without-backup=immich"]))
+            self.assertIsNone(self.win.via_control_node(["apply", self.path, "lime", "--changed", "--without-backup=immich"]))
+        self.assertEqual(self.win.via_control_node(["apply", self.path, "lime"]), ["control", "run", self.path, "apply", "lime"])
+
     def test_wait_for_a_current_local_copy(self):
         w = self.win
         w.doc.dirty = True

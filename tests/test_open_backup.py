@@ -465,7 +465,7 @@ class TestDownload(Net):
         super().setUp()
         self.fs = {PHOTOS: None, PHOTOS + "/a.jpg": b"aa" * 700, PHOTOS + "/b 12:30.jpg": b"b", PHOTOS + "/empty": b"", PHOTOS + "/Norway": None,
                    PHOTOS + "/Norway/fjord.jpg": b"f" * 3000, PHOTOS + "/Norway/none": None, "/source/mnt/data/family": None, "/source/mnt/data/family/trip.txt": b"trip"}
-        self.breaks = ""
+        self.breaks, self.shifts = "", False
 
     def rows(self, top):
         return sorted((p for p in self.fs if p == top or p.startswith(top + "/")), key=lambda p: p.split("/"))
@@ -488,7 +488,7 @@ class TestDownload(Net):
             out = b""
             for p in paths:
                 if p[0] == "f":
-                    out += self.fs[p[1:]]
+                    out += self.fs[p[1:]] if not self.shifts else self.fs[p[1:]][:-1] if p.endswith("a.jpg") else b"b" + self.fs[p[1:]]
                 else:
                     into = io.BytesIO()
                     with tarfile.open(fileobj=into, mode="w", format=tarfile.PAX_FORMAT) as t:
@@ -641,6 +641,12 @@ class TestDownload(Net):
             with unittest.mock.patch.object(openbackup, "tar_member", lambda r, change=change: (lambda m: change(m) if m and m[0] else m)(real(r))):
                 head, body, _runs = self.get("Norway", "a.jpg")
                 self.assertTrue(head.get("status") == 502 or len(body) < head["length"])
+
+    def test_a_file_shorter_than_listed_and_the_next_one_longer(self):
+        """As many bytes as said, and yet not the files: the line after each path is not where it has to be."""
+        self.shifts = True
+        head, body, _runs = self.get("a.jpg", "b 12:30.jpg")
+        self.assertTrue(head.get("status") == 502 or len(body) < head["length"])
 
     def test_folders_that_hold_keys_are_refused(self):
         for names, path in ((("files_encryption",), ("anna",)), ((), ("anna",)), ((), ()), (("files_trashbin",), ("anna",)), (("keys",), ("anna", "files_trashbin")),

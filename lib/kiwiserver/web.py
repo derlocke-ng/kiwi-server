@@ -2660,17 +2660,23 @@ def stats(machines, devices):
     return out
 
 
-def picture_layout(machines, devices=0, per_row=4, linked=(), opened=None):
+def map_state(m):
+    """A machine's state in the network map: one never installed is not down."""
+    return "new" if not m.get("seen") and machtable.state(m) == "new" else m["state"]
+
+
+def picture_layout(machines, devices=0, per_row=4, linked=(), opened=None, order=()):
     """The network map's layout (picture.layout: boxes, lines, zones), as the page draws it (picture) and Kiwi reads it
     (/api/home's map): (layout, linked networks) or (None, []) without a master and another machine. `opened`: a box per
-    site where there are many machines, and the machines of that site ("": of none; picture.sites); None: each machine."""
+    site where there are many machines, and the machines of that site ("": of none; picture.sites), the sites in `order`;
+    None: each machine."""
     from . import picture as picmod
     masters = [m for m in machines if m["role"] == "master" and not m.get("standby_of")]
     rest = [m for m in machines if m["role"] and m["role"] != "master"]
     if not masters or not rest:
         return None, []
     master = masters[0]
-    seen = lambda m: "new" if not m.get("seen") and machtable.state(m) == "new" else m["state"]     # noqa: E731  (never installed: not down)
+    seen = map_state
     cap = lambda m: "not installed" if seen(m) == "new" else ", ".join(tags(m["modules"])[:2]) or ("master" if m["role"] == "master" else "node")   # noqa: E731,E501
     mcap = "not installed" if seen(master) == "new" else \
         "master" + (" · %d %s on its VPN" % (devices, "device" if devices == 1 else "devices") if devices else "")
@@ -2685,7 +2691,7 @@ def picture_layout(machines, devices=0, per_row=4, linked=(), opened=None):
     rows = [dict(name=m["name"], state=seen(m), cap=cap(m), site=m.get("site") or "home", up=m["state"] in ("ok", "warn", "bad"))
             for m in others]
     if opened is not None:
-        rows = picmod.sites(rows, opened, picmod.room(340 if per_row == 1 else 1400, nets, opened))
+        rows = picmod.sites(rows, opened, picmod.room(340 if per_row == 1 else 1400, nets, opened), order)
     return picmod.layout(dict(name=master["name"], state=seen(master), cap=mcap), rows, standbys, nets,
                          width=340 if per_row == 1 else picmod.fit_width(rows, nets), narrow=per_row == 1), nets
 
@@ -2697,17 +2703,17 @@ def picture_goes(b):
     if b["kind"] == "site":             # (the map with its machines, or the table where they are too many)
         if "lists" in b:
             return "/machines" + ("?q=site:" + machtable.slug(b["lists"]) if b["lists"] else "")
-        return "/" + ("?" + urllib.parse.urlencode({"map": b["opens"]}) if b["opens"] else "") + "#map"
+        return "/?" + urllib.parse.urlencode({"map": b["opens"]}) + "#map"
     return "/hosts/%s" % b["name"]
 
 
-def picture(machines, devices=0, per_row=4, linked=(), opened=None):
+def picture(machines, devices=0, per_row=4, linked=(), opened=None, order=()):
     """The network as a family tree (SVG; the app draws the same, both from picture.layout): the
     masters on top, this network's with its standbys and the networks linked to it, the machines
     under it in a zone per site, a dotted line from each linked network to what it may reach here.
     Pointing at a machine or a linked network shows its lines and dims the rest. `per_row=1` is
     the narrow one for a phone: a list with a branch to each machine."""
-    lay, nets = picture_layout(machines, devices, per_row, linked, opened)
+    lay, nets = picture_layout(machines, devices, per_row, linked, opened, order)
     if lay is None:
         return ""
     esc = markupsafe.escape
@@ -11127,6 +11133,18 @@ def make_app(control: Control):
             return place
         return uimod.long_lists(place, here, request.query_params if request.method == "GET" else None)
 
+    map_orders = {}                         # {who looks: the order the sites' boxes had when they opened Overview}
+
+    def map_order(request, ms):
+        """The order of the network map's sites (picture.site_order): worked out anew when a person opens Overview; it stays at the
+        page's own refresh (`auto`) and at a click in the map (`map`), so that no box moves under the pointer."""
+        from . import picture as picmod
+        who, stays = user(request), any(k in request.query_params for k in ("auto", "map"))
+        first = next((m["name"] for m in ms if m["role"] == "master" and not m.get("standby_of")), "")      # (it stands above them)
+        map_orders[who] = picmod.site_order([{"state": map_state(m), "site": m.get("site")} for m in ms if m["role"] and m["name"] != first
+                                             and not (m["role"] == "master" and m.get("standby_of"))], map_orders.get(who, ()) if stays else ())
+        return map_orders[who]
+
     def shared_home(request):
         net, ms, st, info = page_net()
         devs = control.devices()
@@ -11136,8 +11154,9 @@ def make_app(control: Control):
         changed = [n for n in to_apply(ms, info) if n != os.environ.get("KIWI_CONTROL_HOST")] \
             + [n for n in to_apply(ms, info) if n == os.environ.get("KIWI_CONTROL_HOST")]
         opened = request.query_params.get("map") or ""      # (the site whose box was opened)
-        wide = picture(ms, len(devs), 4, (info or {}).get("linked"), opened)
-        narrow = picture(ms, len(devs), 1, (info or {}).get("linked"), opened)
+        order = map_order(request, ms)
+        wide = picture(ms, len(devs), 4, (info or {}).get("linked"), opened, order)
+        narrow = picture(ms, len(devs), 1, (info or {}).get("linked"), opened, order)
         common = dict(machines=ms, tok=tok, gone=control.gone(), leftover=control.leftover_places(), silent=silent, now=time.time(),
                       emergencies=[], changed=changed, looking=control.looking, looked=st.get("time"), alone=alone(),
                       restored=restored_now(), persons_gone=control.persons_gone(),

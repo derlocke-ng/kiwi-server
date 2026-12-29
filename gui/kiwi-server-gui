@@ -5185,7 +5185,8 @@ class NetworkPicture(Gtk.DrawingArea):
             return
         self.laid = width
         opened = self.win.map_site          # (a box per site where they are many)
-        machines = kiwi_picture.sites(self.machines, opened, kiwi_picture.room(width, self.linked, opened))
+        self.win.map_order = kiwi_picture.site_order(self.machines, self.win.map_order)      # (as it was since Overview was opened)
+        machines = kiwi_picture.sites(self.machines, opened, kiwi_picture.room(width, self.linked, opened), self.win.map_order)
         self.lay = kiwi_picture.layout(self.master, machines, self.standbys, self.linked, width=max(width, 320))
         self.dx = max(0, (width - self.lay["w"]) / 2)           # a narrow picture in the middle of a wide place
         self.set_content_height(self.lay["h"])
@@ -8114,6 +8115,7 @@ class Window(Adw.ApplicationWindow):
         self.pages.add_named(self.desk_bin, "desktop")
         self.pages.add_named(self.defaults_bin, "defaults")
         self.wanted_scope = None
+        self.map_order = ()                 # its sites in the order they had when Overview was opened
         self.map_site = ""                  # the site whose machines the network map shows (picture.sites)
         self.area_dirty = {}                # the staged areas with changes not saved: {key: the area}
         self.areas_stale = set()            # areas to read again when the running job has ended
@@ -9401,6 +9403,8 @@ class Window(Adw.ApplicationWindow):
     def show_scope(self, scope):
         if scope is not None and self.doc.path and not self.is_place(scope):
             return self.select_scope(FLEET)
+        if scope == FLEET and self.current_scope != FLEET:
+            self.map_order = ()
         self.current_scope = scope
         self.form_scope = self.history_scope = None
         key = self.area_of(scope)

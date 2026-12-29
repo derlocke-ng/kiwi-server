@@ -93,6 +93,8 @@ def script(win):
         yield 800
         alone = [b for b in pics[0].lay["boxes"] if b["kind"] == "machine"]
         said("map: %s opened" % site["title"], len(alone) == len(site["holds"]), "%d machines" % len(alone))
+        now = [b["title"] for b in pics[0].lay["boxes"] if b["kind"] == "site"][:-1]       # (without N more sites: less room, fewer boxes)
+        said("map: the order stays", len(now) > 5 and now == [b["title"] for b in boxes][:len(now)], "%d boxes" % len(now))
         shots["whole"]("07-home-site", win.pages.get_visible_child())
     print("long-lists: " + ("WRONG: " + ", ".join(WRONG) if WRONG else "OK"), flush=True)
 

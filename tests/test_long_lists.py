@@ -194,9 +194,10 @@ class MapTest(unittest.TestCase):
         ms[8].update(state="down", up=False)
         boxes = picture.sites(ms)
         self.assertEqual([(b["title"], b["cap"], b["state"], b["opens"]) for b in boxes[:2]],
-                         [("On site", "7 machines", "ok", "home"), ("Site1", "1 of 7 unreachable", "down", "site1")])
+                         [("Site1", "1 of 7 unreachable", "down", "site1"), ("On site", "7 machines", "ok", "home")])
         opened = picture.sites(ms, "site1")
-        self.assertEqual(([m["name"] for m in opened[:7]], opened[8]["opens"]), (["s1n%d" % i for i in range(7)], ""))
+        self.assertEqual(([m["name"] for m in opened[:7]], opened[8]["opens"]), (["s1n%d" % i for i in range(7)], "home"))
+        self.assertEqual(opened[7]["opens"], "")
         lay = picture.layout({"name": "gate", "state": "ok", "cap": "master"}, opened, (), [{"name": "kiwi2", "cap": "", "state": "", "reach": ["s1n2", "cloud.s3n1"]}],
                              width=1400)
         self.assertEqual([z["label"] for z in lay["zones"]], ["Site1 · over the Internet", "Sites"])
@@ -212,8 +213,35 @@ class MapTest(unittest.TestCase):
         boxes = picture.sites(ms, "", picture.room(340))
         self.assertEqual((len(boxes), boxes[0]["title"], boxes[-1]["title"], boxes[-1]["cap"], boxes[-1]["lists"]),
                          (9, "Site19", "12 more sites", "24 machines", ""))
-        self.assertEqual(picture.sites(ms, "site5", 8)[2]["title"], "Site5")
-        self.assertGreater(picture.room(1400), 40)
+        self.assertEqual([b.get("title") for b in picture.sites(ms, "site15", 8)][-3:], ["Site5", "Site15", "12 more sites"])
+
+    def test_a_click_moves_no_box(self):
+        """The owner's session, 29 Dec 2026: closed by size, opened problems first, so everything jumped."""
+        ms = self.machines(42, 7)
+        for n, state in ((9, "down"), (100, "warn"), (200, "bad"), (201, "down")):
+            ms[n].update(state=state, up=state == "warn")
+        nets = [{"name": "kiwi2", "cap": "", "state": "", "theirs": ["damson"]}]
+        for width, narrow in ((1400, False), (340, True)):
+            def boxes(opened):
+                lay = picture.layout({"name": "gate", "state": "ok", "cap": "master"}, picture.sites(ms, opened, picture.room(width, nets, opened)), (), nets,
+                                     width=width, narrow=narrow)
+                return [b for b in lay["boxes"] if b["kind"] == "site"]
+            closed = boxes("")
+            self.assertEqual([b["title"] for b in closed[:4]], ["Site28", "Site1", "Site14", "On site"])
+            self.assertRegex(closed[-1]["title"], r"^\d+ more sites$")
+            for opened in ("site28", "home", "site3"):
+                now = boxes(opened)
+                self.assertEqual([(b["title"], b["cap"]) for b in now], [(b["title"], b["cap"]) for b in closed])
+                self.assertEqual(len({(a["x"] - b["x"], a["y"] - b["y"]) for a, b in zip(now, closed)}), 1, opened)    # (all of them aside, none past another)
+
+    def test_a_new_state_moves_no_box_until_overview_is_opened_again(self):
+        ms = self.machines(12, 3)
+        before = picture.site_order(ms)
+        ms[35].update(state="down")
+        self.assertEqual(picture.site_order(ms, before), before)
+        self.assertEqual(picture.site_order(ms)[0], "site11")
+        self.assertEqual(picture.site_order(ms + [{"name": "x", "state": "bad", "site": "new"}], before), before + ["new"])
+        self.assertEqual(picture.site_order(ms[3:], before), before[1:])
 
 
 if __name__ == "__main__":

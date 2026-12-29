@@ -30,6 +30,7 @@ TOP, BAR = 46, 34       # in a zone: where the first row starts, where the bar r
 
 
 FEW = 30                # so many machines stand in the picture one by one; of more, a box per site (the owner, 23 and 29 Dec 2026)
+SPARE = 3               # of more columns than that the sites leave one free for the site that is opened: their boxes keep their places
 ROWS, MOST_NARROW = 10, 8       # so many rows of sites' boxes, and so many of them on a phone; the others are one box more
 SITES = "sites:"        # the zone those boxes stand in
 WRONG = (("bad", "critical"), ("down", "unreachable"), ("warn", "with warnings"))
@@ -39,18 +40,29 @@ def _site_name(site):
     return "On site" if site in ("", "home") else str(site)[:1].upper() + str(site)[1:]
 
 
+def site_order(machines, kept=()):
+    """The sites in the order the picture has them, one site opened or none: those with something wrong first (critical, unreachable,
+    with warnings), then home and the others as they first come. `kept`: the order it had before, which stays (new sites after it):
+    a machine that goes down moves no box under the pointer."""
+    order = {k: i for i, (k, _words) in enumerate(WRONG)}
+    worst = lambda ms: min(order.get(m["state"], len(order)) for m in ms)      # noqa: E731
+    found = [site for site, _ms in sorted(_zones(machines), key=lambda z: worst(z[1]))]
+    return [s for s in kept if s in found] + [s for s in found if s not in kept]
+
+
 def room(width, linked=(), opened=""):
     """How many sites' boxes a picture of this width has room for: a phone's a few, a wide one ten in each column that the linked
     networks' machines and the opened site leave."""
     if width < 700:
         return MOST_NARROW
     others = len(_partner_zones(list(linked))) + bool(opened)       # (the zones beside them, a column each: _wide)
-    return ROWS * max(1, int((width - 2 * PAD - others * ZGAP - (others + 1) * 14) // CW) - others)
+    cols = int((width - 2 * PAD - others * ZGAP - (others + 1) * 14) // CW) - others
+    return ROWS * max(1, cols - (not opened and cols > SPARE))
 
 
-def sites(machines, opened="", most=MOST_NARROW):
+def sites(machines, opened="", most=MOST_NARROW, order=()):
     """The machines as the picture shows them: one by one while they are few; else a box per site (how many, how many of
-    them unreachable; those with something wrong first where more than `most` sites are there: room()), and the machines of the site that is `opened`.
+    them unreachable; in `order`, site_order(); `most` of them: room()), and the machines of the site that is `opened`.
     A site's box has `opens`: its site ("" for the opened one: a click closes it), or `lists`: it has too many, or it is the box
     of the sites that did not fit: the Machines table lists them (of that site; "" all)."""
     machines = list(machines)
@@ -64,14 +76,16 @@ def sites(machines, opened="", most=MOST_NARROW):
                     cap="%d of %d %s" % (wrong[2], len(ms), wrong[1]) if wrong else "%d machine%s" % (len(ms), "" if len(ms) == 1 else "s"),
                     holds=[m["name"] for m in ms])
     own, boxes, by = [], [], dict(_zones(machines))
-    for site, ms in by.items():
+    for site in site_order(machines, order):
+        ms = by[site]
         if site == opened and len(ms) <= FEW:
             own = ms
         way = {"lists": site} if len(ms) > FEW else {"opens": "" if site == opened else site}
         boxes.append((site, box("-".join(site.lower().split()), _site_name(site), ms, **way)))
     if len(boxes) > most:
-        order = {k: i for i, (k, _words) in enumerate(WRONG)}
-        boxes.sort(key=lambda b: (b[1].get("opens") != "", order.get(b[1]["state"], len(order))))
+        at = next((i for i, (site, _b) in enumerate(boxes) if own and site == opened), 0)
+        if at >= most:                      # (it was opened where there was room for more boxes: it takes the last place)
+            boxes.insert(most - 1, boxes.pop(at))
         rest = boxes[most:]
         boxes = boxes[:most] + [("", box("", "%d more site%s" % (len(rest), "" if len(rest) == 1 else "s"),
                                          [m for site, _b in rest for m in by[site]], lists=""))]
@@ -304,6 +318,8 @@ def _wide(master, zones, standbys, linked, reach, width):
     columns = int(avail // CW)
     if columns < nz:
         return None
+    if any(site == SITES for site, _ms in zones) and all(site == SITES or site.startswith("fed:") for site, _ms in zones) and columns - nz + 1 > SPARE:
+        columns -= 1                        # (none is opened: the place of its column, as room() counts)
     cols = _columns(zones, columns)
     boxes, lines, zlist = [], [], []
     m, foot = _top(master, standbys, linked, width, boxes, lines)

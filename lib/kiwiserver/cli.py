@@ -28,7 +28,7 @@ from . import facts, fleettext, form as formmod, logins as loginsmod, onion as o
 from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, machtable, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import careful as carefulmod, install as installmod, jobsummary, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
-from . import osimage as osimagemod, renew as renewmod, selfunlock
+from . import osimage as osimagemod, renew as renewmod, selfunlock, leaving
 from .areas import NOT_REMOVED
 from .config import TARGETS
 from .targets.armbian import build as armbian_build, image as armbian_t
@@ -1556,6 +1556,11 @@ def load(args, need_roles=True):
         # before anything looks in secrets/: a missing seed would be made anew
         raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open %s" % typed_path(args.fleet),
                               page=util.STORE_CLOSED)
+    here = os.path.dirname(os.path.abspath(args.fleet))
+    if leaving.waits(here) and not leaving.by_page() and not to_control_node(here):      # (a removal that was cut off)
+        with contextlib.suppress(util.LockBusy):        # (that removal goes on right now)
+            leaving.finish(args.fleet)
+            st.sync()
     fleet = config.Fleet.load(args.fleet)
     ssh_configure(fleet)
     if st.exists() and st.is_open():
@@ -2184,7 +2189,7 @@ def cmd_remove(args):
     """A machine leaves the network for good: its place on the VPN, its keys here, its block
     in the fleet file. The machine itself is not touched: wipe it, or switch it off. With --erase
     its disks lose their LUKS keys first and it powers off (wipe.py)."""
-    from . import partmove, wipe
+    from . import wipe
     fleet, roles, ms = load(args)
     name = args.host
     h = fleet.hosts.get(name)
@@ -2339,7 +2344,8 @@ def cmd_remove(args):
     # may still run with them (it is not wiped here), so they stay in the store under removed/
     from . import rotate
     day = time.strftime("%Y-%m-%d")
-    aside = rotate.aside_of(fleet, ms, h) if not h.standby_of else lambda: 0        # (worked out here, done once it is out of the file)
+    aside = rotate.aside_of(fleet, ms, h) if not h.standby_of else {}        # (worked out here, done once it is out of the file: leaving.py)
+    mine = rotate.aside(fleet.pins(), aside) if aside else 0
     # and its disk's keys, the same way (until 2.328.1 they stayed, and a new machine of that name took them)
     # (a data disk that the erase did not reach still opens with them)
     moved = luks.drop(fleet, name) if erased and not wipe.luks_stays(rest) else luks.set_aside(fleet, name)
@@ -2350,49 +2356,13 @@ def cmd_remove(args):
     forget_tang_keys(fleet, roles, ms, name)
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
-    util.write_text(fleet.path, file_without(fleet, name, unlocks, roles), 0o600)      # (as the file is now: another change since stays in it)
-    # Its kept secrets, its report key and its onion services' keys: the machine removed may still run, and a new one of its name gets
-    # others (17 Dec 2026). Only now: still in the file after a cut, it would get another onion address itself and could not report any more.
-    mine = aside()
+    leaving.take_out(fleet, "machine/" + name, {
+        "hostname": h.hostname, "standby": bool(h.standby_of), "aside": aside, "files": [os.path.relpath(p, fleet.dir) for p in vpn_files],
+        # (its provider formatted that disk; one its erase deleted is off the record: wipe.run)
+        "formatted": bool(erased and after.get("provider"))}, file_without(fleet, name, unlocks, roles))     # (as the file is now: another change since stays in it)
     if mine:
         util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
                  "later under its name does not get them" % (mine, name, day))
-    if not h.standby_of:
-        fleet.name_is_free("machine", h.hostname)
-    fleet.name_is_free("onion", name)
-    store.Store.for_fleet(fleet.path).sync()
-    if vpn_files:           # (only now: a master in the file without its key is refused everywhere, wgplain.there)
-        mastersmod.taken_out(config.Fleet.load(fleet.path), vpn_files)
-        store.Store.for_fleet(fleet.path).sync()
-    # Only now is its name free. A standby uses its master's certificates, and a longer name may be another machine's.
-    if not h.standby_of and h.hostname not in ("", ".", "..") and os.path.basename(h.hostname) == h.hostname:
-        ca = fleet.resolve_path("secrets/ca")
-        if os.path.isdir(os.path.join(ca, "hosts")):
-            suffixes = ("", ".onion-services", ".netboot")
-            used = {x.hostname + s for x in others for s in suffixes}
-            with util.dir_lock(ca):
-                for suffix in suffixes:
-                    folder = os.path.join(ca, "hosts", h.hostname + suffix)
-                    if h.hostname + suffix not in used and os.path.isdir(folder) and not os.path.islink(folder):
-                        shutil.rmtree(folder)
-            store.Store.for_fleet(fleet.path).sync()
-    # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
-    # of that name counted as set up)
-    def forget(state):
-        for key in ("applied", "apply_waiting", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
-                    "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
-            if isinstance(state.get(key), dict):
-                state[key].pop(name, None)
-        for key in ("backup_last", "standby_kept"):
-            (state.get(key) or {}).pop(name, None)
-        partmove.forget_moves(state, name)
-        partstandby.forget_machine(state, name)
-        if erased and after.get("provider"):          # (its provider formatted that disk; one its erase deleted is off the record: wipe.run)
-            ((state.get("copy") or {}).get("boot") or {}).pop(name, None)
-    try:
-        change_state(fleet, forget)
-    except OSError as e:
-        util.warn("what the network remembers of %s could not be cleared (%s): status may still name it" % (name, e))
     # its SSH host keys too: the next machine may get its VPN address or its name
     others = {a for o in fleet.hosts.values() if o.name != name for a in remote.addresses(o)}
     remote.forget([a for a in remote.addresses(h) if a not in others])
@@ -2425,6 +2395,21 @@ def cmd_remove(args):
                   % (fleet.masters()[1].name, name))
     elif is_master(h):          # (they take its key, and the other master its link, until they have their new files)
         util.say("Now apply the other machines: until then they still take %s for a master" % name)
+
+
+def forget_machine(state, name, formatted=False):
+    """A machine that left, out of what the network remembers. `formatted`: the network backup on its boot partition went with that."""
+    from . import partmove
+    for key in ("applied", "apply_waiting", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
+                "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
+        if isinstance(state.get(key), dict):
+            state[key].pop(name, None)
+    for key in ("backup_last", "standby_kept"):
+        (state.get(key) or {}).pop(name, None)
+    partmove.forget_moves(state, name)
+    partstandby.forget_machine(state, name)
+    if formatted:
+        ((state.get("copy") or {}).get("boot") or {}).pop(name, None)
 
 
 def forget_tang_keys(fleet, roles, ms, name):
@@ -8174,11 +8159,52 @@ def accepted_key(found, name, fingerprint=None):
     return r["fingerprint"]
 
 
+class HiddenLine:
+    """A line typed in this terminal while something else goes on, not shown (getpass waits for one). `end` gives the terminal back."""
+
+    def __init__(self):
+        self.was, self.open = None, False
+
+    def ask(self, prompt):
+        import termios
+        if self.was is None:
+            self.was = termios.tcgetattr(sys.stdin)
+            now = termios.tcgetattr(sys.stdin)
+            now[3] &= ~termios.ECHO
+            termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, now)
+        sys.stdout.write(prompt)
+        sys.stdout.flush()
+        self.open = True
+
+    def typed(self):
+        """The line that was ended since, "" for none."""
+        import select
+        if not self.open or not select.select([sys.stdin], [], [], 0)[0]:
+            return ""
+        line = os.read(sys.stdin.fileno(), 4096)        # (a terminal gives one line at a time)
+        self.closes()
+        return line.decode(errors="replace").strip()
+
+    def closes(self):
+        """The prompt's line ends before anything else is said."""
+        if self.open:
+            print(flush=True)
+        self.open = False
+
+    def end(self):
+        import termios
+        self.closes()
+        if self.was is not None:        # (what was typed and not ended goes with it: it is no command for the shell)
+            termios.tcsetattr(sys.stdin, termios.TCSAFLUSH, self.was)
+
+
 def control_join_login(args, fleet_dir, me):
-    """`control join --login ADDRESS`: the page a person logs in at is said, then how it goes. With --porcelain (Kiwi Server) a JSON line
-    each, and a line on stdin is a recovery key typed there as the yes; the end of stdin, or a signal, ends the request."""
+    """`control join --login ADDRESS`: the page a person logs in at is said, then how it goes. In a terminal the recovery key can be
+    typed as the yes, where it counts as one. With --porcelain (Kiwi Server) a JSON line each, and a line on stdin is that key; the end
+    of stdin, or a signal, ends the request."""
     from . import controlsync
-    lines, ended = queue.Queue(), threading.Event()
+    lines, ended, terminal = queue.Queue(), threading.Event(), HiddenLine()
+    asks = not args.porcelain and sys.stdin.isatty()
     if args.porcelain:
         def read():
             for line in sys.stdin:
@@ -8187,6 +8213,8 @@ def control_join_login(args, fleet_dir, me):
         threading.Thread(target=read, daemon=True).start()
 
     def typed():
+        if asks:
+            return terminal.typed()
         try:
             return lines.get_nowait()
         except queue.Empty:
@@ -8195,13 +8223,23 @@ def control_join_login(args, fleet_dir, me):
     def said(what):
         if args.porcelain:
             print(json.dumps(what), flush=True)
-        elif what["state"] == "asked":
+            return
+        terminal.closes()
+        state, by = what["state"], what.get("by") or []
+        if state == "asked":
             util.say("log in with your account at %s" % what["page"])
             util.say("this computer: %s, fingerprint %s" % (what["name"], what["fingerprint"]))
-        elif what["state"] == "yes":
-            util.say("logged in. Another device of yours, or an admin, says yes on the control page: Controllers")
-        elif what["state"] == "closed":
-            util.say("the control node's secret store is closed: an admin's own phone or computer opens it")
+        elif state == "yes" and by == ["recovery"]:
+            util.say("logged in. No other device and no admin can say yes: the recovery key does")
+        elif state == "yes":
+            util.say("logged in. Another device of yours, or an admin, says yes on the control page: Controllers%s" % (
+                ". Or type the recovery key" if asks and "recovery" in by else ""))
+        elif state == "closed":
+            util.say("the control node's secret store is closed: an admin's own phone or computer opens it%s" % (", or the recovery key" if asks else ""))
+        elif state == "wrong-key":
+            util.say("that is not this network's recovery key")
+        if asks and (state in ("closed", "wrong-key") or state == "yes" and "recovery" in by):
+            terminal.ask("recovery key: ")
 
     def end(*_a):
         raise KeyboardInterrupt
@@ -8209,6 +8247,8 @@ def control_join_login(args, fleet_dir, me):
     try:
         name = controlsync.join_by_login(fleet_dir, args.login, me, args.address, args.identity, said, typed, ended.is_set, force=args.force)
     finally:
+        if asks:
+            terminal.end()
         signal.signal(signal.SIGTERM, before)
     said({"state": "in", "name": name})
     if not args.porcelain:
@@ -9787,6 +9827,8 @@ def cmd_status(args):
         for g in measured.get("gate") or []:        # (it went to its standby: it waits for this machine's apply, for no word)
             if g["part"] in gone_to:
                 g["runs_on"] = gone_to[g["part"]]
+        if h.name == os.environ.get("KIWI_CONTROL_HOST") and "KIWI_ADMIN_DEVICE" in os.environ:       # (Control.lone_admin_device)
+            measured["admin_device"] = os.environ["KIWI_ADMIN_DEVICE"]
         state, problems, notes = facts.assess(measured, quiet=h.cfg.get("quiet") or [])
         if measured.get("image"):       # it runs from RAM: whether Update brings it a newer image, or one did not work there
             if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [],
@@ -10860,9 +10902,8 @@ def cmd_client(args):
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
         forget_tang_keys(fleet, roles, ms, name)
         store.Store.for_fleet(fleet.path).sync()
-        util.write_text(path, text, 0o600)
-        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own (only now: as cmd_remove)
-        store.Store.for_fleet(fleet.path).sync()
+        # (it may still run: a new one of its name gets keys of its own)
+        leaving.take_out(fleet, "desktop/" + name, {"kept": clientagent.disk_kept(fleet, name) if fleet.has_seed() else {}}, text)
         d = fleet.resolve_path("secrets/devices")
         if any(re.fullmatch(re.escape(name) + r"(@[a-z0-9-]+)?\.conf", f) for f in (os.listdir(d) if os.path.isdir(d) else [])):     # its places on the VPN too
             rc = main(["enroll", args.fleet, name, "--remove"])

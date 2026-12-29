@@ -184,7 +184,7 @@ ROUTES.update(_routes(
     "read",
     # the places
     "GET:/ GET:/machines GET:/services GET:/devices GET:/devices/use GET:/access GET:/federation GET:/backups",
-    "GET:/backups/{name} GET:/recovery GET:/unlock GET:/compliance GET:/compliance/incident GET:/compliance/incident.md",
+    "GET:/backups/{name} GET:/backups/{name}/to GET:/recovery GET:/unlock GET:/compliance GET:/compliance/incident GET:/compliance/incident.md",
     "GET:/settings/documents.zip GET:/activity GET:/help GET:/find GET:/federation/{name}/ca.pem",
     # a machine (?show=luks: secrets), what its settings make with every secret masked, its server at its hosting
     # provider (?show=rescue: secrets), its install media as a row (the file: secrets)

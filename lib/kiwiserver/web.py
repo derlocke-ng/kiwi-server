@@ -1947,6 +1947,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 {% if done.old %}<p class="muted">The secret store as it was stays beside the new one until you delete it (Controllers).</p>{% endif %}</div>
 {% elif key %}<div class="card"><p><strong>New recovery key. Write it down now</strong>, on paper or in a password manager.</p>
 <pre style="white-space:pre-wrap;word-break:break-all">{{ key }}</pre>
+{% if accounts %}<p>{{ key_alone }}</p>{% endif %}
 <p class="muted small">Nothing changes until you press the button below.</p>
 <form method="post" action="/controllers/move" autocomplete="off">{{ tok }}
 <label for="mv-typed">Its last 8 characters</label><input id="mv-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
@@ -1970,6 +1971,7 @@ anything new. It still knows what it saw before; if that controller was lost or 
 {% if done %}<p class="banner ok">The secret store opens with the new recovery key. The old one opens only the network backups made before.</p>
 {% elif key %}<div class="card"><p><strong>New recovery key. Write it down now</strong>, on paper or in a password manager.</p>
 <pre style="white-space:pre-wrap;word-break:break-all">{{ key }}</pre>
+{% if accounts %}<p>{{ key_alone }}</p>{% endif %}
 <p class="muted small">Nothing changes until you press the button below.</p>
 <form method="post" action="/controllers/recovery" autocomplete="off">{{ tok }}
 <label for="rc-typed">Its last 8 characters</label><input id="rc-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off">
@@ -3068,7 +3070,7 @@ def make_app(control: Control):
     env = jinja2.Environment(loader=jinja2.DictLoader(TEMPLATES), autoescape=True)
     # the network's own name, colour and words on the pages for everyone (the control module's settings)
     from .facts import QUIETABLE
-    env.globals.update(quietable=QUIETABLE)
+    env.globals.update(quietable=QUIETABLE, key_alone=uimod.KEY_ALONE)
     from . import clientagent as clientagentmod
     env.globals.update(clock_words=clientagentmod.clock_words, enrol_words=clientagentmod.enrol_words, killswitch_words=clientagentmod.killswitch_words, desk_enforce=uimod.desk_enforce)
 
@@ -10393,6 +10395,16 @@ def make_app(control: Control):
         except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
             got = {"error": "It took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
         return shared_place(request, "/machines", uimod.new_address_place(name, got))
+
+    @app.get("/backups/{name}/to")
+    def back_up_to(request: Request, name: str):
+        """Back up to… (a machine's ⋮ in a network of many): kiwiserver.ui.backup_to_place."""
+        if not user(request):
+            return login_page()
+        net = page_net()[0]
+        if not any(m["name"] == name for m in net["machines"]):
+            raise HTTPException(404)
+        return shared_place(request, "/backups", lists(request, "/backups/%s/to" % name, uimod.backup_to_place(net, name)))
 
     @app.get("/backups/{name}")
     def snapshots(request: Request, name: str):

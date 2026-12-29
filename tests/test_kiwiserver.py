@@ -11510,7 +11510,8 @@ class TestOutputInMemory(Base):
 
             def sync(self):
                 return False
-        with mock.patch.object(cli.store.Store, "for_fleet", classmethod(lambda cls, path: Open())):
+        # (no keep_open: its thread outlived this test and ended with "'Open' object has no attribute 'locks_at'")
+        with mock.patch.object(cli.store.Store, "for_fleet", classmethod(lambda cls, path: Open())), mock.patch.object(cli.store, "keep_open"):
             self.assertEqual(cli.out_dir_for(argparse.Namespace(output_dir=None), f), ram)
             self.assertEqual(cli.main(["render", f.path, "gate", "--no-backup"]), 0)
         self.assertTrue(os.path.isfile(os.path.join(ram, "gate", "gate.role.sh")))
@@ -26366,7 +26367,7 @@ class TestRotate(Base):
         h.role_settings_raw["vip"] = {"address": "192.168.10.1/24"}
         key = "192.168.10.1/vip/password"
         self.assertIn(key, self.rotate._kept_of(f, self.ms, [h]))
-        self.rotate.aside_of(f, self.ms, h)()
+        f.change_pins(lambda pins: self.rotate.aside(pins, self.rotate.aside_of(f, self.ms, h)))
         self.assertTrue(any(k.startswith("removed/") for k in f.pins()))
         self.assertFalse(any(k.endswith("/" + key) for k in f.pins()))
 

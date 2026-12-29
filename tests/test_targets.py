@@ -2,10 +2,12 @@
 words, and nobody else in kiwi-server compares their names. What they produce is frozen in tests/test_target_golden.py.
 Run: python3 -m unittest tests.test_targets
 """
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 
@@ -15,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 
-from kiwiserver import addflow, config, form, targets  # noqa: E402
+from kiwiserver import addflow, config, form, luks, setup, targets, util  # noqa: E402
 
 FOLDER = os.path.join(ROOT, "lib", "kiwiserver", "targets")
 # what a fact may say, where it is one of a few words (targets/__init__.py explains them)
@@ -77,6 +79,51 @@ class TestTheFolders(unittest.TestCase):
             self.assertRegex(f.read(), r'cp -r "\$SRC/lib/kiwiserver"')
         with open(os.path.join(ROOT, "container", "Containerfile.control"), encoding="utf-8") as f:
             self.assertIn("COPY lib /opt/kiwi-server/lib\n", f.read())
+
+
+class TestWhatTheSettingsSayOfADisk(unittest.TestCase):
+    """Faults found while the systems became folders (backlog 709, 29 Dec 2026)."""
+
+    def setUp(self):
+        self.dir = self.enterContext(tempfile.TemporaryDirectory())
+
+    def host(self, **block):
+        path = os.path.join(self.dir, "fleet.yaml")
+        util.write_text(path, json.dumps({"defaults": {"role": "bare", "domain": "home", "disk": "/dev/sda", "debian": {"passphrase": "of the Debian ones"},
+                                                       "admin": {"user": "core", "password": "x"}}, "hosts": {"quince": block}}))
+        return config.Fleet.load(path).hosts["quince"]
+
+    def test_boot_ssh_is_on_for_an_encrypted_disk_alone(self):
+        for system in ("coreos", "ucore"):
+            self.assertIs(self.host(target=system).cfg["unlock"]["ssh"], True, system)
+            plain = self.host(target=system, encryption=False)
+            self.assertIs(plain.cfg["unlock"]["ssh"], False, system)
+            self.assertIs(self.host(target=system, encryption=False, unlock={"rings": ["tang"]}).cfg["unlock"]["ssh"], True, system)
+            self.assertIs(self.host(target=system, encryption=False, unlock={"ssh": True}).cfg["unlock"]["ssh"], True, system)
+            # encryption turned off in the settings, the disk in the machine still opens with its LUKS password: its way in stays
+            util.write_text(luks.key_file(plain), "k", 0o600)
+            self.assertIs(self.host(target=system, encryption=False).cfg["unlock"]["ssh"], True, system)
+            os.remove(luks.key_file(plain))
+
+    def test_debians_luks_password_is_no_other_systems(self):
+        for system in ("coreos", "ucore", "coreos-ram"):
+            self.assertEqual(luks.current_key(self.host(target=system)), "", system)
+        self.assertEqual(luks.current_key(self.host(target="debian", debian={"encrypt": True})), "of the Debian ones")
+        self.assertEqual(luks.current_key(self.host(target="armbian", armbian={"board": "odroidm1", "passphrase": "the board's"})), "the board's")
+
+    def test_the_first_machine_gets_the_second_tang_server_where_its_disk_is_encrypted(self):
+        def rings(first, **defaults):
+            node = {"role": "node", "network": {"address": "192.0.2.10/24"}, "node": {"tang": {"rings": {"home": "x"}}}}
+            out = dict(setup.second_tang({"defaults": defaults, "hosts": {"quince": dict(node, **first), "fig": {}}}, "fig"))
+            return out.get("quince", {}).get("rings")
+        for first in ({"target": "debian", "debian": {"encrypt": True}}, {"target": "debian", "debian": {"partitioning": "crypto"}},
+                      {"target": "ucore"}, {"target": "armbian", "armbian": {"encrypt": True}}):
+            self.assertEqual(rings(first), ["house"], first)
+        for first in ({"target": "debian"}, {"target": "debian", "debian": {"partitioning": "lvm"}}, {"target": "ucore", "encryption": False},
+                      {"target": "armbian"}):
+            self.assertIsNone(rings(first), first)
+        self.assertEqual(rings({}, target="debian", debian={"encrypt": True}), ["house"])       # (said once for all machines)
+        self.assertIsNone(rings({}, target="debian"))
 
 
 class TestNobodyComparesNames(unittest.TestCase):

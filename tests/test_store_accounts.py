@@ -127,6 +127,60 @@ class Accounts(tk.StoreBase):
         self.assertTrue(c.login(NEW))
         self.assertEqual(c.answers.held(), held)
 
+    def test_the_last_admin_device_is_said_and_no_phone_hears_of_it(self):
+        """Backlog 718: with it lost only the recovery key opens the closed store. A row on the pages, one a person can mute."""
+        from kiwiserver import facts, health
+        c = self.c
+        self.assertEqual(c.lone_admin_device(), {})             # (one password: it opens the store)
+        c.switch_to_accounts()
+        self.assertEqual(c.lone_admin_device(), {})             # mira's phone and anna's laptop
+        c._roles_put({"mira": ["admins"], "max": ["operators"], "kai": ["viewers"]})
+        self.assertEqual(c.lone_admin_device(), {"KIWI_ADMIN_DEVICE": "pixel"})
+        c.set_person("laptop", "mira")
+        self.assertEqual(c.lone_admin_device(), {})             # a second one of hers
+        c.set_person("laptop", "max")
+        self.assertEqual(c.lone_admin_device(), {"KIWI_ADMIN_DEVICE": "pixel"})
+        c.set_person("pixel", "max")
+        self.assertEqual(c.lone_admin_device(), {"KIWI_ADMIN_DEVICE": ""})
+        c._roles_put({"mira": ["admins"], "anna": ["admins"]})
+        self.assertEqual(c.lone_admin_device(), {})             # another admin exists: an owner's rule
+        c.lock_store()
+        self.assertEqual(c.lone_admin_device(), {})
+
+        said = lambda **f: facts.assess(dict({"applied": "x", "uptime": 9999}, **f))  # noqa: E731
+        plain = [p["key"] for p in said()[1]]
+        for name, title in (("pixel", "One admin device"), ("", "No admin device")):
+            state, problems, _notes = said(admin_device=name)
+            p, = [p for p in problems if p["key"] not in plain]
+            self.assertEqual((state, p["level"], p["key"], p["title"], p["text"].startswith(name or "no admin device")),
+                             ("warn", "warn", "one-admin-device", title, True))
+            _s, problems, notes = facts.assess({"applied": "x", "uptime": 9999, "admin_device": name}, quiet=["one-admin-device"])
+            self.assertEqual(([x["key"] for x in problems], [n.quiet for n in notes if n.quiet]), (plain, ["one-admin-device"]))
+            events = [health.update(st, [{"name": "papaya", "ok": True, "problems": [p, {"level": "warn", "key": "clock", "text": "its clock"}]}], None, [], now)
+                      for st in [{}] for now in (0, 3600)]
+            self.assertEqual([e["text"] for x in events for e in x], ["papaya: its clock"])
+
+    def test_the_look_gets_the_last_device_for_this_nodes_own_machine(self):
+        ran = []
+        with mock.patch.object(self.c, "lone_admin_device", return_value={"KIWI_ADMIN_DEVICE": "pixel"}), \
+                mock.patch.object(control.subprocess, "Popen", side_effect=lambda *a, **k: ran.append(k["env"]) or (_ for _ in ()).throw(OSError("no"))):
+            with contextlib.suppress(OSError, util.KiwiError):
+                self.c.refresh_status()
+        self.assertEqual([e.get("KIWI_ADMIN_DEVICE") for e in ran], ["pixel"])
+        self.assertIn("PATH", ran[0])
+
+    def test_what_is_said_beside_a_new_recovery_key(self):
+        """After ADMIN_KEPT_HOURS without an answer of Accounts no device has an admin's role any more, and the recovery key still opens."""
+        from kiwiserver import ui
+        c = self.c
+        c.switch_to_accounts()
+        self.assertEqual(c.role_of("pixel", controller=True), "admin")
+        c.clock = lambda now=c.clock: now() + (c.ADMIN_KEPT_HOURS + 1) * 3600
+        self.assertEqual((c.role_of("pixel", controller=True), c.admin_accounts()), ("", []))
+        c.lock_store()
+        self.assertTrue(c.open_with_recovery(self.recovery))
+        self.assertIn("for %d days" % (c.ADMIN_KEPT_HOURS // 24), ui.KEY_ALONE)
+
     def test_what_fetches_the_network_backup(self):
         """With one password the machines take the recovery key and that password together. The key alone only while admins have
         accounts, and what a machine has is replaced with its next network backup."""

@@ -1202,6 +1202,7 @@ HINTS = {
     "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
     "role-failed": "The output of its last apply says where it stopped (its Details). Apply it again.",
     "not-applied": "Apply it.",
+    "one-admin-device": "Once it is lost, only the recovery key opens the closed secret store. A second phone or computer opens it too.",
     "service": "Restart it; its log says why it stopped.",
     "unhealthy": "Its log says why; a restart often helps.",
     "tunnel": "Apply the machine. If it stays, read the VPN client's log.",
@@ -1342,6 +1343,7 @@ ACTIONS = {
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
     "not-applied": [{"label": "Apply", "run": "apply"}],
+    "one-admin-device": [{"label": "Controllers", "page": "/controllers", "app": "controllers"}],
     "tunnel": [{"label": "Apply", "run": "apply"}],
     "clock": [{"label": "Apply", "run": "apply"}],
     "ca-certificate": [{"label": "Rotate keys", "do": "lost"}],
@@ -1368,7 +1370,10 @@ QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk
              "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out",
              "image-failed": "An OS image did not work", "master-away": "A master it does not reach",
              "vpn-firewall": "Firewall rules of the VPN were refused", "master-link": "No link to the other master",
+             "one-admin-device": "Only one admin device",
              "no-backup": "Its data is not backed up"}      # (Overview's row, no problem of the machine: ui.unbacked_part)
+# ... and that no phone gets a message about: nothing happened, it stands on the pages until somebody acts or mutes it
+UNTOLD = ("one-admin-device",)
 MASTER_AWAY = 300              # seconds without an answer from one of two masters before it is said: longer than its restart
 
 
@@ -1390,6 +1395,7 @@ WORDS = {
     "role-failed": ("Apply failed", "Its last apply stopped half way"),
     "vpn-peers": ("VPN peer check failed", "Check the VPN server"),
     "not-applied": ("Not applied yet", "Apply sets it up"),
+    "one-admin-device": ("One admin device", "Add a second phone or computer"),
     "service": ("{who} stopped", "Its container does not run"),
     "unhealthy": ("{who} unhealthy", "Its health check fails"),
     "tunnel": ("No VPN tunnel", "Its VPN client has no connection"),
@@ -1919,6 +1925,11 @@ def assess(f, quiet=(), now=None):
                              % ("a data disk is" if n == 1 else "%d data disks are" % n, "it" if n == 1 else "them",
                                 "it" if n == 1 else "them"), "data-disk-plain",
                              None if n == 1 else "%d disks: readable by whoever takes them" % n))
+    if "admin_device" in f:         # (the control node's own machine: Control.lone_admin_device)
+        problems.append(warn("%s is the only admin device: once it is lost, only the recovery key opens the closed secret store" % f["admin_device"],
+                             "one-admin-device") if f["admin_device"] else
+                        warn("no admin device is left: only the recovery key opens the closed secret store", "one-admin-device",
+                             "Add a phone or computer", title="No admin device"))
     kept = []
     for p in problems:      # what this machine leaves out on purpose stays visible, as a note
         if p["level"] == "warn" and p["key"] in quiet:

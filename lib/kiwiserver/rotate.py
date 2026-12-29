@@ -477,26 +477,30 @@ def note_given(fleet, ms, hosts):
 
 
 def aside_of(fleet, ms, host):
-    """A machine leaves the network: its databases' passwords, its data disks' keys and its onion services' keys, the ones it
-    has now and the ones noted before, go under removed/ with the date. What does it, and says how many."""
+    """A machine leaves the network: what `aside` needs to know of it once it is out of the fleet file, {} where nothing is kept."""
     if not fleet.has_seed() and not fleet.pins():
-        return lambda: 0
-    own = (host.hostname + "/", "onion/%s/" % host.name)        # (its onion services' addresses and client keys: by its name)
-    of = lambda pins, mark="": [k for k in pins if k.startswith(tuple(mark + o for o in own))]     # noqa: E731
-    have = {k: v for k, v in (_kept_of(fleet, ms, [host]) if fleet.has_seed() else {}).items() if k.startswith(own)}
+        return {}
+    own = [host.hostname + "/", "onion/%s/" % host.name]        # (its onion services' addresses and client keys: by its name)
+    kept = _kept_of(fleet, ms, [host]) if fleet.has_seed() else {}
+    return {"host": host.hostname, "own": own, "have": {k: v for k, v in kept.items() if k.startswith(tuple(own))}}
 
-    def aside(pins):
-        for k in of(pins, GIVEN):
-            have.setdefault(k[len(GIVEN):], pins.pop(k))
-        for k in of(pins) + of(pins, TRIED):
-            have[k] = pins.pop(k)
-        for k in of(pins, THEIRS) + of(pins, seedline.HAD) + [seedline.NOTED + host.hostname]:
-            pins.pop(k, None)
-        for k in of(pins, config.MOVED):
-            have.setdefault(k[len(config.MOVED):], pins.pop(k))
-        for k, v in have.items():
-            config.pin_aside(pins, k, v)
-    return lambda: (fleet.change_pins(aside), len(have))[1]
+
+def aside(pins, what):
+    """Its databases' passwords, its data disks' keys and its onion services' keys (`what`: aside_of), the ones it had and the ones
+    noted before, go under removed/ with the date. How many. Done again after a cut, it changes nothing more."""
+    of = lambda mark="": [k for k in pins if k.startswith(tuple(mark + o for o in what["own"]))]     # noqa: E731
+    have = dict(what["have"])
+    for k in of(GIVEN):
+        have.setdefault(k[len(GIVEN):], pins.pop(k))
+    for k in of() + of(TRIED):
+        have[k] = pins.pop(k)
+    for k in of(THEIRS) + of(seedline.HAD) + [seedline.NOTED + what["host"]]:
+        pins.pop(k, None)
+    for k in of(config.MOVED):
+        have.setdefault(k[len(config.MOVED):], pins.pop(k))
+    for k, v in have.items():
+        config.pin_aside(pins, k, v)
+    return len(have)
 
 
 def _kept(fleet, ms):

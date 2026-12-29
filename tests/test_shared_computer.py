@@ -278,6 +278,67 @@ class TestWhoseThisComputerIs(WebBase):
             self.assertEqual(controlsync.kind_here(self.here), kind)
 
 
+
+class TestTheKeyInATerminal(unittest.TestCase):
+    """`control join --login` in a terminal: the recovery key is the yes there too, as in Kiwi Server (backlog 719). On a real pty."""
+
+    def run_it(self, *turns):
+        """`turns`: a state the control node says, or a line that is typed. [(the key that came, was it shown)], the output."""
+        import argparse
+        import contextlib
+        import io
+        import pty
+        import termios
+        from kiwiserver import cli
+        ours, theirs = pty.openpty()
+        self.addCleanup(os.close, ours)
+        tty = os.fdopen(theirs, "r")
+        self.addCleanup(tty.close)
+        echo = lambda: bool(termios.tcgetattr(tty)[3] & termios.ECHO)  # noqa: E731
+        got, out = [], io.StringIO()
+
+        def join(_dir, _where, name, _address, _key, said, recovery, _over, force=False):
+            for x in turns:
+                if isinstance(x, dict):
+                    said(x)
+                    self.assertEqual(recovery(), "")            # (nothing typed yet: it does not wait)
+                    continue
+                os.write(ours, x.encode() + b"\n")
+                for _ in range(200):
+                    key = recovery()
+                    if key:
+                        break
+                    threading.Event().wait(0.01)
+                got.append((key, echo()))
+            os.write(ours, b"half a k")
+            return name
+        args = argparse.Namespace(porcelain=False, login="control.test", address=None, identity=None, force=False)
+        with mock.patch.object(controlsync, "join_by_login", join), mock.patch.object(sys, "stdin", tty), contextlib.redirect_stdout(out):
+            cli.control_join_login(args, "/x", "desk")
+        self.assertTrue(echo())                                 # the terminal is as before, and the half line is no command in it
+        import select
+        self.assertEqual(select.select([tty], [], [], 0)[0], [])
+        return got, out.getvalue()
+
+    def test_a_wrong_key_then_the_right_one(self):
+        asked = {"state": "asked", "page": "https://control.test/join/x", "name": "desk", "fingerprint": "ABCD"}
+        got, out = self.run_it(asked, {"state": "login"}, {"state": "yes", "by": ["anna-pc", "admin", "recovery"]}, "not the key",
+                               {"state": "wrong-key"}, "AGE-SECRET-KEY-1X")
+        self.assertEqual(got, [("not the key", False), ("AGE-SECRET-KEY-1X", False)])
+        self.assertNotIn("SECRET", out)
+        self.assertEqual(out.count("recovery key: "), 2)
+        self.assertIn("Or type the recovery key", out)
+        self.assertIn("that is not this network's recovery key", out)
+        self.assertTrue(out.endswith("joined as controller desk: the network data is in /x\n"))
+
+    def test_the_closed_store_opens_with_it(self):
+        self.assertEqual(self.run_it({"state": "closed"}, "KEY")[0], [("KEY", False)])
+
+    def test_no_line_is_asked_where_the_key_says_nothing(self):
+        got, out = self.run_it({"state": "login"}, {"state": "yes", "by": ["anna-pc"]})
+        self.assertEqual((got, "recovery key" in out), ([], False))
+
+
 @unittest.skipUnless(READY, "age, fastapi or uvicorn not installed")
 class TestJoinByLogin(WebBase):
     """controlsync.join_by_login against a real control page whose join is scripted (its half is tests/test_join_login.py's)."""

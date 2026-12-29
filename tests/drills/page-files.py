@@ -26,6 +26,7 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_PREVIEW_CARDS=1: papaya reports an SD card in its card reader, a USB stick and a mounted backup disk (Write card…, backlog 542),
    and KIWI_PREVIEW_BOARD, when it is a file there (an .img.xz), is loquat's image;
 -e KIWI_SHOTS_CARD=done|failed: loquat's image written onto it, ended so (its job page).
+-e KIWI_SHOTS_ACCOUNTS=1: the page in a network where admins have accounts, as /controllers/recovery and /controllers/move say it.
 -e KIWI_SHOTS_TIME=N: each page asked N times after a first one, and its line says the middle time in ms, the least, the most, and its size.
 post:/api/machines/papaya/backups/open and post:/api/machines/papaya/backups/ls?q={"app":"cloud"}: Open… of its backups, and a folder
    (or ls?in=anna/files/Photos: that folder of the newest one, madeup.in_backup).
@@ -206,6 +207,8 @@ def main():
     with open(case.c.health_file, "w") as fh:                # what the status checks would have kept
         json.dump(madeup.health(time.time()), fh)
     csrf = re.search(r'name="csrf" value="([^"]+)"', case.ask("/")[1]).group(1)
+    if os.environ.get("KIWI_SHOTS_ACCOUNTS"):               # (what the page says where admins have accounts; the login stays the password's)
+        case.c.network_mode = lambda: "accounts"
     for n, path in enumerate(paths, 1):
         if path.startswith("post:"):
             to, fields = form_of(path)

@@ -17,6 +17,7 @@ KIWI_PREVIEW_WAIT=NAME: that machine waits for unlock at boot (Disk unlock, its 
 KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on.
 KIWI_PREVIEW_ME=mira: a network where admins have accounts, on mira's computer (else: one password, "admin").
 KIWI_PREVIEW_STORE=closed: with it, the control node's secret store is closed.
+KIWI_PREVIEW_ONE=pixel: with it, that device is the only admin's only one.
 KIWI_PREVIEW_ROWS=1: rows that state a setting (514 step 2): lime's warning that its disk is not encrypted is muted, kumquat's
 disk opens with its LUKS password only, guava is suspended by its window until 07:00 (no Wake-on-LAN).
 KIWI_PREVIEW_MANY=1: a company's size, 72 machines more at five sites and 350 devices. KIWI_PREVIEW_MANY=300: the large network of the long
@@ -515,6 +516,10 @@ def answers():
         on["lime"]["state"] = "ok"
         on["guava"].update(notes=["suspended until 07:00 (by its clock; Wake-on-LAN wakes it earlier)"],
                            details=[{"title": "Suspended", "line": "Until 07:00", "info": "Wake-on-LAN wakes it earlier."}])
+    if os.environ.get("KIWI_PREVIEW_ONE"):      # said for the control node's own machine (Control.lone_admin_device)
+        w = next(w for w in said if w["host"] == "papaya")
+        w["problems"] += [p for p in _facts().assess(dict(w["facts"], admin_device=os.environ["KIWI_PREVIEW_ONE"]))[1] if p["key"] == "one-admin-device"]
+        w["state"] = "warn" if w["state"] == "ok" else w["state"]
     # quince's disk was opened by lychee's Tang server at its last start, as the control node says it (Control.opened)
     next(w for w in said if w["host"] == "quince")["opened"] = {"at": int(time.time()) - 5 * 60, "how": "tang", "by": ["lychee"]}
     # kumquat's fwupd offers a firmware update (firmware.py): Install firmware updates on its page and in the app

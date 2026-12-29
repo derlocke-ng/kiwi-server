@@ -19,6 +19,7 @@ from .util import KiwiError
 PENDING = "who|"                # what Control.login gives in place of a login: the password was right, the name is missing
 PENDING_SECONDS = 600
 NO_NAME = "no name"
+TRIES = 300                     # of a notification, one a minute: a channel that is dead for good is not asked for ever
 # why the password was taken: (in the audit log, on the page)
 WHY = {"store-closed": ("the store was closed", "Store closed"), "accounts-down": ("the accounts were down", "Accounts down"),
        "no-admin": ("no admin with an account", "No admin account"), "recovery-key": ("with the recovery key", "Recovery key")}
@@ -122,8 +123,8 @@ class EmergencyLogins:
                             self._audit(row, key, event)
                             self._finish(row["id"], key, audited=True)
                         else:
-                            failed = self._tell(row, key, event)
-                            self._finish(row["id"], key, told=not failed, ways=failed or [])
+                            failed, tries = self._tell(row, key, event), int(event.get("tries") or 0) + 1
+                            self._finish(row["id"], key, told=not failed or tries >= TRIES, ways=failed or [], tries=tries)
                     except Exception as e:      # noqa: BLE001 -- left outstanding for the next tick
                         util.warn("control: emergency login %s not %s: %s" % (row["id"], field, e))
             with self._lock:

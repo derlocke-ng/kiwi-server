@@ -6,8 +6,8 @@ services:
     healthcheck:
 {# where torrc puts SOCKS: socks_bind's own address and port, not always 9050 #}
 {% set bind = (socks_bind | string).split()[0] if socks_bind else '' %}
-{% set port = (bind.rpartition(':')[2] | int(-1)) if bind else 9050 %}
-{% if tor_taken or port < 1 %}
+{% set port = socks_bind | socks_port %}
+{% if tor_via == 'none' or tor_taken or port < 1 %}
       # SOCKS is off, or not on a port. Asking one here would check something else instead of Tor.
       test: ["CMD", "pidof", "tor"]
 {% else %}

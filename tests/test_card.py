@@ -49,7 +49,7 @@ class WhatIsOffered(unittest.TestCase):
         self.assertEqual([d["name"] for d in got], ["sda"])        # (vda: the system, vdb: a data disk, vdc: the seed: internal)
         d = got[0]
         self.assertEqual((d["id"], d["kind"], d["refused"], d["ask"], d["size_said"], d["model"], d["serial"]),
-                         (CARD, "card", "", "", "2.1 GB", "Generic SD/MMC", "C542CARD"))
+                         (CARD, "card", "", "Not empty: 2 partitions", "2.1 GB", "Generic SD/MMC", "C542CARD"))
         self.assertEqual([(p["name"], p["fstype"], p["label"]) for p in d["parts"]], [("sda1", "vfat", "OLDBOOT"), ("sda2", "ext4", "rootfs")])
         self.assertEqual(card.on_it(d), [("sda1 · 268 MB", "vfat · OLDBOOT"), ("sda2 · 1.9 GB", "ext4 · rootfs")])
         self.assertEqual(found("pc-nvme"), [])                     # a PC's own disks: none is offered
@@ -136,7 +136,8 @@ class WhatIsOffered(unittest.TestCase):
         links = {"/dev/mmcblk1": ["mmc-SD32G_0x1234abcd"]}
         got = card.drives(text, links)
         m = next(d for d in got if d["name"] == "mmcblk1")
-        self.assertEqual((m["kind"], m["refused"], m["ask"], m["id"]), ("card", "", "", "/dev/disk/by-id/mmc-SD32G_0x1234abcd"))
+        self.assertEqual((m["kind"], m["refused"], m["ask"], m["id"]),
+                         ("card", "", "Not empty: 2 partitions", "/dev/disk/by-id/mmc-SD32G_0x1234abcd"))
 
         def emmc(devs):
             slot(devs)
@@ -220,18 +221,21 @@ class WhatIsOffered(unittest.TestCase):
             self.assertEqual(card.drives(*changed("vm-plain", slot)), [])
 
     def test_allowed_as_asked_only(self):
-        d = sda(found("vm-plain"))
+        def empty(devs):                    # (variant: a new card, nothing on it)
+            sda(devs)["children"] = []
+        d = sda(card.drives(*changed("vm-plain", empty)))
+        self.assertEqual((d["kind"], d["ask"]), ("card", ""))
         card.allowed(d, d["seen"])
         with self.assertRaisesRegex(util.KiwiError, "not as it was shown"):
             card.allowed(d, "0" * 16)
         with self.assertRaisesRegex(util.KiwiError, "Swap in use on it. Nothing was written"):
             card.allowed(sda(found("vm-swap")))
-        asks = dict(d, ask="Not an SD card: a USB drive")
-        with self.assertRaisesRegex(util.KiwiError, "type its name, sda, to write it"):
-            card.allowed(asks, d["seen"])
-        with self.assertRaisesRegex(util.KiwiError, "type its name"):
-            card.allowed(asks, d["seen"], "sdb")
-        card.allowed(asks, d["seen"], "sda")
+        asks = sda(found("vm-plain"))       # (the same card with two partitions on it)
+        with self.assertRaisesRegex(util.KiwiError, "sda: Not empty: 2 partitions. Type its name, sda, to write it"):
+            card.allowed(asks, asks["seen"])
+        with self.assertRaisesRegex(util.KiwiError, "Type its name"):
+            card.allowed(asks, asks["seen"], "sdb")
+        card.allowed(asks, asks["seen"], "sda")
 
 
 def image(folder, size=3 * MB + 4096, xz=True, name="loquat"):
@@ -488,7 +492,7 @@ class WriteCommand(unittest.TestCase):
         bus = Bus(self.drive.path, self.drive.size)
         shown = sda(card.drives(*self.look()))
         with mock.patch.object(card, "_check_fd"):
-            done = card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
+            done = card.write(self.path, CARD, typed="sda", seen_as=shown["seen"], bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
         self.assertEqual(done["raw"], hashlib.sha256(self.raw).hexdigest())
         self.assertEqual(self.drive.bytes()[:len(self.raw)], self.raw)
         self.assertEqual(bus.unmounted, [Bus.B + "sda1"])
@@ -498,11 +502,11 @@ class WriteCommand(unittest.TestCase):
         bus = Bus(self.drive.path, self.drive.size)
         before = self.drive.bytes()
         with self.assertRaisesRegex(util.KiwiError, "Swap in use"):
-            card.write(self.path, CARD, bus=bus, probe=lambda: self.look("vm-swap"))
+            card.write(self.path, CARD, typed="sda", bus=bus, probe=lambda: self.look("vm-swap"))
         with self.assertRaisesRegex(util.KiwiError, "not as it was shown"):
-            card.write(self.path, CARD, seen_as="0" * 16, bus=bus, probe=self.look)
+            card.write(self.path, CARD, typed="sda", seen_as="0" * 16, bus=bus, probe=self.look)
         with self.assertRaisesRegex(util.KiwiError, "not the file its build made"):
-            card.write(self.path, CARD, sha256="ab" * 32, bus=bus, probe=self.look)
+            card.write(self.path, CARD, typed="sda", sha256="ab" * 32, bus=bus, probe=self.look)
         self.assertEqual((bus.opened, self.drive.bytes()), ([], before))
 
     def test_another_card_put_in_while_the_password_dialog_was_open_is_not_written(self):
@@ -516,7 +520,7 @@ class WriteCommand(unittest.TestCase):
         looks = [self.look(), changed("vm-plain", another)]
         before = self.drive.bytes()
         with self.assertRaisesRegex(util.KiwiError, "Nothing was written|not as it was shown"):
-            card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=lambda: looks.pop(0))
+            card.write(self.path, CARD, typed="sda", seen_as=shown["seen"], bus=bus, probe=lambda: looks.pop(0))
         self.assertEqual(self.drive.bytes(), before)
         bus = Bus(self.drive.path, self.drive.size)
 
@@ -524,7 +528,7 @@ class WriteCommand(unittest.TestCase):
             bus.tree[Bus.B + "sda"][stick.BLOCK]["Drive"] = Bus.D + "other"
         bus.at_the_dialog = swapped
         with self.assertRaisesRegex(util.KiwiError, "another drive now"):
-            card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=self.look)
+            card.write(self.path, CARD, typed="sda", seen_as=shown["seen"], bus=bus, probe=self.look)
         self.assertEqual(self.drive.bytes(), before)
 
     def test_a_card_other_than_the_one_its_size_and_serial_said(self):
@@ -532,14 +536,14 @@ class WriteCommand(unittest.TestCase):
         bus.tree[Bus.D + "card"][stick.DRIVE]["Serial"] = "OTHER1"
         shown = sda(card.drives(*self.look()))
         with self.assertRaisesRegex(util.KiwiError, "another drive now"):
-            card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=self.look)
+            card.write(self.path, CARD, typed="sda", seen_as=shown["seen"], bus=bus, probe=self.look)
         self.assertEqual(bus.opened, [])
 
     def test_the_mount_must_still_belong_to_that_partition(self):
         bus = Bus(self.drive.path, self.drive.size)
         bus.tree[Bus.B + "sda1"][stick.BLOCK]["DeviceNumber"] = os.makedev(8, 2)
         with self.assertRaises(util.KiwiError):
-            card.write(self.path, CARD, bus=bus, probe=self.look)
+            card.write(self.path, CARD, typed="sda", bus=bus, probe=self.look)
         self.assertEqual(bus.unmounted, [])
 
     def test_wrong_descriptor_or_remount_never_writes(self):
@@ -552,7 +556,7 @@ class WriteCommand(unittest.TestCase):
             before = self.drive.bytes()
             shown = sda(card.drives(*self.look()))
             with self.subTest(fault=fault), self.assertRaises(util.KiwiError):
-                card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
+                card.write(self.path, CARD, typed="sda", seen_as=shown["seen"], bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
             self.assertTrue(before == self.drive.bytes())
 
     def test_changed_in_place_is_stopped_before_the_header(self):
@@ -563,7 +567,7 @@ class WriteCommand(unittest.TestCase):
                 fh.write(b"changed")
         bus.at_the_dialog = change
         with mock.patch.object(card, "_check_fd"), self.assertRaisesRegex(util.KiwiError, "image changed"):
-            card.write(path, CARD, bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
+            card.write(path, CARD, typed="sda", bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
         self.assertTrue(self.drive.bytes()[:MB] == bytes(MB))
 
     def test_replacing_the_image_after_its_check_cannot_change_the_bytes(self):
@@ -572,7 +576,7 @@ class WriteCommand(unittest.TestCase):
         shown = sda(card.drives(*self.look()))
         bus.at_the_dialog = lambda: os.replace(other, self.path)
         with mock.patch.object(card, "_check_fd"):
-            done = card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
+            done = card.write(self.path, CARD, typed="sda", seen_as=shown["seen"], bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
         self.assertEqual(done["raw"], hashlib.sha256(self.raw).hexdigest())
 
 
@@ -680,7 +684,7 @@ class WrittenInAMachine(unittest.TestCase):
         self.d = sda(card.drives(*self.look))
 
     def send(self, m, **kw):
-        return card.write(self.path, CARD, tgt="admin@lime", where="lime", seen_as=self.d["seen"], probe=lambda: self.look, popen=m, **kw)
+        return card.write(self.path, CARD, typed="sda", tgt="admin@lime", where="lime", seen_as=self.d["seen"], probe=lambda: self.look, popen=m, **kw)
 
     def test_sent_over_its_ssh_rest_first_then_its_first_mib_and_read_back_there(self):
         m = Machine(self.drive, self.look)
@@ -734,7 +738,7 @@ class WrittenInAMachine(unittest.TestCase):
                     yield self.raw[:-512] if fault == "short" else self.raw
                     return ("1" * 64 if fault == "digest" else hashlib.sha256(self.raw).hexdigest()) + ("x" if fault == "extra" else "")
                 with self.assertRaises(util.KiwiError):
-                    card.write_on("lime", self.d, source(), len(self.raw), popen=Machine(self.drive, self.look))
+                    card.write_on("lime", self.d, source(), len(self.raw), typed="sda", popen=Machine(self.drive, self.look))
                 self.assertTrue(self.drive.bytes()[:MB] == bytes(MB))
 
     def test_hangup_after_body_during_header_and_during_reread(self):

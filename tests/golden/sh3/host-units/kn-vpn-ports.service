@@ -20,5 +20,5 @@ WantedBy=multi-user.target
 # an apply in which this unit does not start ends with an error (kiwi-stack)
 [X-Kiwi]
 Needed=yes
-# The bundle may already be gone. Keep any rule firewalld refused to remove for the next try.
-Gone=s=/var/lib/kiwi-mesh/vpn-ports.firewalld; if [ -s "$s" ]; then /bin/bash "$s.sh" gone "$s"; fi
+# The bundle may already be gone. Keep any rule we could not remove for the next try.
+Gone=for f in firewalld ufw; do s=/var/lib/kiwi-mesh/vpn-ports.$f; if [ -s "$s" ]; then /bin/bash "$s.sh" gone "$s"; fi; done

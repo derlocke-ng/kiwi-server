@@ -317,9 +317,32 @@ own install media.
 
 ## Updates
 
-Updates are fetched continuously on every operating system; the *reboot*
-happens in your maintenance window (the hours in which updates may reboot
-machines).
+The machine fetches updates throughout the week. It reboots for them
+in its maintenance window.
+
+**Not this time** beside *Next update* under *System* leaves out one
+maintenance window on this machine. A window that is still open counts.
+Press it again for one more window. The button goes away if the next
+update would then be more than 14 days from the first press.
+**Undo** takes back all the windows you left out.
+
+The machine takes the change with its next report, even if it is off now.
+Once it reports the change back, its page says *Update skipped*. Until the
+start of the next window shown, it installs no automatic OS update, stages
+none for a reboot, leaves its apps’ images alone and restarts neither the
+machine nor services waiting for that window. The control node leaves it
+out of automatic updates too. A new OS image for a master in RAM and a
+switch to a new VPN key in its window wait as well.
+
+**Update**, **Update network**, **Restart** and **Apply** still work when
+you ask for them. The window comes back on its own. There is nothing to
+apply. An operator or admin can do this on the control page, in Kiwi Server
+or from a computer joined to the control node.
+
+```sh
+kiwi-server updates fleet.yaml lime --skip
+kiwi-server updates fleet.yaml lime --undo
+```
 
 | operating system | installs updates | reboots |
 |---|---|---|
@@ -1069,8 +1092,10 @@ itself.
 **Unenrol a desktop:** `sudo kiwi-client-agent leave` on it takes away what the machine agent
 put there: its VPN connections, the network's policy for kiwi-killswitch
 (`/etc/kiwi-killswitch/network.json`), the network's CA certificate, its disk's Clevis binding to
-the Tang servers, the mask on Tailscale's service, and the machine agent itself. The kill switch
-and kiwi-updater stay installed, and the kill switch stays on or off as it was. If it was on, it
+the Tang servers, the mask on Tailscale's service, and the machine agent itself. On a managed desktop
+the locks go too: the limits on installing software, the roles, the locked GNOME settings. The logins
+with the network's accounts and its admins' `sudo` stay: without a local password they are the only way
+into the desktop. The kill switch and kiwi-updater stay installed, and the kill switch stays on or off as it was. If it was on, it
 blocks everything until you pick a connection in it or turn it off.
 
 **Kiwi Agent on the desktop:** Kiwi Agent ([kiwi-agent](https://github.com/derlocke-ng/kiwi-agent),
@@ -1327,7 +1352,7 @@ machine agent 44 this service did not run with Auto-connect off.
   down. Without kiwi-killswitch, the desktop stays
   as it was added: everything through the VPN, or only the network.
 - **The exit.** The exit is the master that the desktop's Internet traffic leaves through: the
-  one its VPN group names, else the network's first master. With two masters, the agent sends an
+  one its VPN groups name (the first of them that names one), else the network's first master. With two masters, the agent sends an
   ICMP echo to that master's own VPN address, through its VPN connection, every 2 seconds. After
   three echoes in a row without an answer, the other master gets the default route if it answers
   one. The first one gets it back when it answers again; the agent asks it every 30 seconds. Only

@@ -54,17 +54,23 @@ admin() {
 provider() { # NAME CLIENT SECRET ISSUER [OPTION...]
     name=$1 client=$2 secret=$3 issuer=$4; shift 4
     [ -n "$client" ] && [ -n "$secret" ] || return 0
-    mark=/var/lib/gitea/.kiwi-$name now=$(printf '%s\n' "$client" "$secret" "$issuer" | sha256sum | cut -c1-64)
-    id=$(forgejo admin auth list 2>/dev/null | awk -v n="$name" '$2 == n { print $1 }')
+    mark=/var/lib/gitea/.kiwi-$name now=$(printf '%s\n' "$client" "$secret" "$issuer" "$@" | sha256sum | cut -c1-64)
+    providers=$(forgejo admin auth list 2>/dev/null) || { retry=yes; return; }
+    id=$(printf '%s\n' "$providers" | awk -v n="$name" '$2 == n { print $1 }')
+    # The update takes the secret on its command line. Only run it when the settings changed.
+    if [ -n "$id" ] && [ "$now" = "$(cat "$mark" 2>/dev/null)" ]; then return 0; fi
+    rm -f "$mark" || { retry=yes; return; }
     set -- --name "$name" --provider openidConnect --key "$client" --secret "$secret" \
         --auto-discover-url "$issuer/.well-known/openid-configuration" --scopes openid --scopes email --scopes profile "$@"
     if [ -z "$id" ]; then
-        forgejo admin auth add-oauth "$@" >/dev/null && say "people sign in with $name now" && printf '%s\n' "$now" > "$mark"
+        forgejo admin auth add-oauth "$@" >/dev/null || { retry=yes; return; }
+        say "people sign in with $name now"
     else
-        forgejo admin auth update-oauth --id "$id" "$@" >/dev/null || return 0
-        # Forgejo has read the client and its secret when it started: a changed one counts from its next start on
-        [ "$now" = "$(cat "$mark" 2>/dev/null)" ] || { printf '%s\n' "$now" > "$mark" && again=yes; }
+        forgejo admin auth update-oauth --id "$id" "$@" >/dev/null || { retry=yes; return; }
     fi
+    printf '%s\n' "$now" > "$mark.new" && mv -f "$mark.new" "$mark" || { retry=yes; return; }
+    # Forgejo reads an existing provider's client and secret at startup.
+    if [ -n "$id" ]; then again=yes; fi
 }
 accounts() {
     # the network's accounts (the accounts module), its admins (their group admins) among them; and the public ones (the
@@ -78,5 +84,15 @@ accounts() {
 }
 
 # in the background, so that Forgejo runs whatever happens there
-{ again=; admin; accounts; [ -z "$again" ] || { say "a sign-in has changed: Forgejo starts again"; kill -TERM 1; }; } &
+{
+    admin
+    # The VPN or the accounts can come up later. Try both even when one did not answer.
+    while :; do
+        again= retry=
+        accounts
+        if [ -n "$again" ]; then say "a sign-in has changed: Forgejo starts again"; kill -TERM 1; break; fi
+        [ -n "$retry" ] || break
+        sleep 30
+    done
+} &
 exec /usr/bin/dumb-init -- /usr/local/bin/docker-entrypoint.sh

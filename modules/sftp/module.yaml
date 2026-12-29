@@ -4,7 +4,7 @@ module:
   name: sftp
   title: File transfer (SFTP)
   summary: "Your files for other programs, over SFTP"
-  version: 1.1.1
+  version: 1.1.2
   description: "An SFTP server on its own port for fetching downloads from the LAN or the VPN"
   category: storage
   node_types: [node]
@@ -20,7 +20,7 @@ network:
 firewall:
   scope: vpn-client
   rules:
-    - "-t nat -A PREROUTING -d ${VPN_IP} -p tcp --dport {{ sftp_port }} -j DNAT --to-destination {{ container_ip }}:22"
+    - "{% if vpn_ip %}-t nat -A PREROUTING -d {{ vpn_ip }} -p tcp --dport {{ sftp_port }} -j DNAT --to-destination {{ container_ip }}:22{% endif %}"
 
 templates:
   compose: docker-compose.yml.j2
@@ -28,6 +28,10 @@ templates:
 
 outputs:
   users: { path: "{{ container_prefix }}-sftp/users.conf", mode: 0600 }
+
+validate:
+  - when: "sftp_port < 0 or sftp_port > 65535"
+    error: "Use 1 to 65535 for sftp.sftp_port."
 
 storage:
   bind_mounts:
@@ -53,11 +57,15 @@ settings:
     label: User name
     help: "The login name; the data directory is Downloads in its home."
     default: user
+    required: true
+    pattern: '(?!root$)[^\s:/]+'
   - key: sftp_password
     label: Password
     type: secret
     generate: true
     rotate: restart
+    # users.conf separates fields with colons. A password hash can have the image's :e flag.
+    pattern: '[^:\r\n]+(:e)?'
     help: "Empty: generated from the network's seed."
   - key: sftp_uid
     group: Advanced

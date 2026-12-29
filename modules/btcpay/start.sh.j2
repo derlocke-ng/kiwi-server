@@ -1,6 +1,6 @@
 #!/bin/bash
 # Starts BTCPay Server and makes its first account, the admin's, with the password from the
-# settings: before anyone else can. BTCPay lets the first account be made without a login,
+# settings. BTCPay lets the first account be made without a login,
 # and that account is the admin; left to the first visitor, a stranger at a hidden service
 # could take it. The password comes in KIWI_ADMIN_PASSWORD; BTCPay does not get it and
 # nothing here prints it.
@@ -14,10 +14,9 @@ admin() {
         say "no admin password in the settings: the first account made on the page becomes the admin"
         return 0
     fi
-    quoted=$(printf '%s' "$pw" | sed 's/[\\"]/\\&/g')
-    body=$(printf '{"email":"%s","password":"%s","isAdministrator":true}' "$email" "$quoted")
+    # The password arrives as a JSON string, including the quotes.
+    body=$(printf '{"email":%s,"password":%s,"isAdministrator":true}' {{ admin_address | tojson | shquote }} "$pw")
     size=$(printf '%s' "$body" | wc -c)
-    tries=0
     while :; do
         # asked with bash itself: the image has no curl
         if exec 3<>/dev/tcp/127.0.0.1/49392; then
@@ -32,11 +31,7 @@ admin() {
                 *) say "could not make the admin $email (BTCPay said $status)"; return 0 ;;
             esac
         fi
-        tries=$((tries + 1))
-        if [ "$tries" -ge 180 ]; then
-            say "BTCPay did not answer in 15 minutes; the admin $email was not made"
-            return 0
-        fi
+        # A first start can take longer than fifteen minutes. Keep asking until the server answers.
         sleep 5
     done
 }

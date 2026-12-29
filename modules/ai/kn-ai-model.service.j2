@@ -12,6 +12,7 @@ Wants=kiwi-stack.service
 [Service]
 # asks Studio every 30 seconds: what it has, and after a start of its container, the model of ai.model loaded
 ExecStart=/usr/bin/bash {{ docker_dir }}/kiwi/ai-model.sh watch
+ExecStopPost=/usr/bin/rm -f /run/kiwi-server/ai/models.json /run/kiwi-server/ai/listed-for /run/kiwi-server/ai/said
 Restart=always
 RestartSec=10
 

@@ -1,4 +1,5 @@
 #!/bin/sh
-# The first start writes /etc/opencloud; after that init declines and the server starts.
-opencloud init || true
+# init declines when a configuration exists. On the first start a failure must stop the container.
+set -e
+[ -s "${OC_CONFIG_DIR:-/etc/opencloud}/opencloud.yaml" ] || opencloud init
 exec opencloud server

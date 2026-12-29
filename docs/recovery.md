@@ -61,12 +61,13 @@ unlock it at the next restart. Anyone with the machine can read unencrypted disk
 A controller is a phone or computer that manages the network, so it knows the network's keys.
 
 1. Open **Controllers**, the ⋮ at the lost one, and **Lost or stolen…**. *Rotate keys* opens: rotate each kind of key there. Then **Remove…** in the same ⋮ takes it off.
-2. Change the network password if the controller knew it.
+2. Change the network password if the network has one and the controller knew it.
 3. If you have an offsite copy, change the password at that provider too.
 
 ## The control node is lost and there is a spare
 
-Open `https://control-spare.<domain>` on the VPN, enter the network password and press **Take over**. The steps after it:
+Open `https://control-spare.<domain>` on the VPN, enter the network password (the recovery key where admins have accounts) and press
+**Take over**. The steps after it:
 [Take over](control-reference.md#take-over). Without a spare, go on with the next case.
 
 ## The controller or control node with the network data is lost
@@ -81,13 +82,14 @@ Kiwi Server under **Controllers → This controller → Credential reset → Ask
    on its page. For each way back you need the setup code on its screen and the recovery key that goes with the backup.
 2. Choose where the network backup comes from.
 
-   - **Address of one of its machines**. Enter the address and the last network password. The new machine can fetch the backup
-     only if the other one got a login for that when it received the backup. A network managed from Linux alone may lack it.
+   - **Address of one of its machines**. Enter the address. Where admins had accounts the recovery key is enough. A network with
+     one password also needs that password, as it was last: the page asks for it and keeps it. The new machine can fetch the backup only if the other one got a login for that when it
+     received the backup. A network managed from Linux alone may lack it.
    - **From a file…** Choose the network backup you kept.
    - **From offsite copy…** Give the Offsite URL, user name and password. If asked, compare the SFTP host
      fingerprint with the provider's before sending again.
 
-   For a file or offsite copy enter a **New network password** of at least 12 characters twice. Keep it.
+   When asked for a **New network password**, enter at least 12 characters twice. Keep it.
 
 3. Check on Overview whether all your machines are there. Untick the controllers you removed since that network backup, then press **Publish network**.
 4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.

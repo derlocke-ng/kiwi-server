@@ -14,11 +14,12 @@ machine's container networks and its WireGuard interfaces are trusted, as firewa
 uCore (lib.sh ks_firewall_trust_stack, ks_firewall_trust_mesh)."""
 import re
 
+from . import targets as systems
 from . import modules as modmod
 from .tangkeys import PEER_PORT
 
-TARGETS = ("debian", "armbian", "coreos", "coreos-ram")
-SYSCTL_TARGETS = ("debian", "armbian", "coreos", "coreos-ram", "ucore")
+TARGETS = tuple(s.NAME for s in systems.every() if s.FIREWALL == "nftables")
+SYSCTL_TARGETS = tuple(s.NAME for s in systems.every())
 TABLE = "inet kiwi"
 NFT_PATH = "/etc/kiwi-server/firewall.nft"
 UNIT = "kiwi-firewall.service"

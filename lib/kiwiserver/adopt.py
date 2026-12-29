@@ -23,8 +23,10 @@ import tarfile
 import tempfile
 import time
 
+from . import targets as systems
 from . import atrest, config, remote, unlock, util
-from .targets import coreos, debian
+from .targets.coreos import install as coreos
+from .targets.debian import install as debian
 from .util import KiwiError
 
 # the files of a fresh install that matter on a running system
@@ -188,7 +190,7 @@ def coreos_files(host, role_script, root_encrypted=False):
     """What Ignition gives a CoreOS machine at its install, for one that runs already: a script
     and the files it puts in place, name -> (text, mode). `root_encrypted`: its root is in LUKS
     already (the starter stick's, with a TPM)."""
-    if host.target != "coreos":
+    if systems.get(host.target).ADOPT != "starter":
         raise KiwiError("%s: a machine that runs CoreOS is adopted as target: coreos (its target is %s)"
                         % (host.name, host.target))
     rings = unlock.wanted(host)
@@ -336,7 +338,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
     ssh through an askpass that reads it from a file in RAM, and to sudo on its stdin. "": a key and no prompt.
     `taken`: called once the machine has all an adoption puts on it, before the last look at its login.
     Returns the admin target."""
-    if host.target not in ("debian", "armbian"):
+    if systems.get(host.target).ADOPT != "ssh":
         raise KiwiError("%s: adopt is for target: debian or armbian, or coreos for a machine the starter stick installed "
                         "(its target is %s)" % (host.name, host.target))
     user = (login[len("ssh://"):] if login.startswith("ssh://") else login).rsplit("@", 1)
@@ -356,6 +358,10 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
                 "-o", "ControlPersist=120", "-o", "IdentitiesOnly=yes"] + remote.jump_opts()
         if remote.KNOWN_HOSTS and os.path.isfile(host.fleet.resolve_path("secrets/admin_ed25519")):
             opts += ["-i", host.fleet.resolve_path("secrets/admin_ed25519")]    # a board kiwi-server built takes it
+            # and the person's own keys, which a rented server was ordered with: with an -i, ssh leaves its usual ones out
+            for own in ("id_ed25519", "id_ecdsa", "id_rsa"):
+                if os.path.isfile(os.path.expanduser("~/.ssh/" + own)):
+                    opts += ["-i", os.path.expanduser("~/.ssh/" + own)]
         if remote.KNOWN_HOSTS:
             opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
         dest = "/tmp/kiwi-adopt"

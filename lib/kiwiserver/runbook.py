@@ -13,6 +13,7 @@ and certificate-due (Control.backups_due, certificates_due). Nothing acts on cut
 its words say that the apps keep running."""
 import math
 
+from . import targets as systems
 from . import unitsh
 from .util import KiwiError
 
@@ -258,7 +259,7 @@ DIR = "/etc/kiwi-server/runbook"
 SCRIPT_PATH = "/usr/local/sbin/kiwi-runbook"
 UNIT = "kiwi-runbook"
 ON_MACHINE = ("part-down", "disk-full", "update-failed")     # the cases the machine acts on itself, so far
-OS_IMAGES = ("coreos", "ucore")              # systems that keep the OS image they ran before: what roll-back goes back to
+OS_IMAGES = tuple(s.NAME for s in systems.every() if s.ROLLBACK)              # systems that keep the OS image they ran before: what roll-back goes back to
 PER_PART = ("part-down",)                    # of these, the ones about a part (a line per container)
 
 SCRIPT = r'''#!/bin/bash

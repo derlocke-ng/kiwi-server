@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import config, control as controlmod, machineagent as agent, store, ui, util  # noqa: E402
+from kiwiserver import config, control as controlmod, machineagent as agent, store, ui, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 import loopwalk  # noqa: E402
 from test_job_queue import HOSTS, QueueBase  # noqa: E402
@@ -241,7 +241,7 @@ class TestAnswersWhileAJobRuns(QueueBase):
         answered 503 at once. /healthz, the reports and the reads go on (before: the page's 40 threads filled up)."""
         self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): []))
         name, _public, _code = self.joined()
-        self.assertEqual(self.c.set_unlock_key(name, KEYS[0]), "")          # (no boot system: no job)
+        self.assertEqual(self.c.set_unlock_key(name, KEYS[0]), [])
         jid = self.c.start("apply", ["a"], user="admin")
         self.began("apply-a")
         n, got = self.c.lock.WAITERS + 4, []
@@ -535,22 +535,27 @@ class TestAnswersWhileAJobRuns(QueueBase):
         with self.assertRaises(KiwiError):
             self.c.watch_token(name)
 
-    def test_a_key_whose_job_did_not_start_is_said_and_asked_again(self):
-        self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): [1]))
-        name, _public, _code = self.joined()
-        real = self.c.start
-        with mock.patch.object(self.c, "start", mock.Mock(side_effect=KiwiError("another master holds the network"))):
-            st, _t, got = self.call("POST", "/api/unlock/key", {"public": KEYS[0]}, {"Authorization": "Bearer tok-" + name})
-        self.assertEqual(st, 503)
-        self.assertIn("the key is saved", json.loads(got)["error"])
-        with mock.patch.object(self.c, "start", side_effect=real) as start:
-            st, _t, got = self.call("POST", "/api/unlock/key", {"public": KEYS[0]}, {"Authorization": "Bearer tok-" + name})
-        self.assertEqual(st, 200)
-        self.assertTrue(json.loads(got)["job"])                     # the same key again: the job it did not get
-        self.assertEqual(start.call_args[0][0], "boot-keys")
-        self.began("unlock")
-        self.let("unlock")
-        self.ended(json.loads(got)["job"])
+    def test_who_still_has_a_removed_phones_key_is_in_the_answer(self):
+        """DELETE /api/controllers, the page's Remove, and DELETE /api/devices after it: the machine that is away is named."""
+        self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): [fleet.hosts["a"]]))
+        self.enterContext(mock.patch.object(self.c, "own_device", lambda n: {"name": n + "-vpn"}))
+        asker, _public, _code = self.joined("tablet")
+        still = "Its key is still in a's boot system."
+
+        def phone(name, key):
+            self.joined(name)
+            self.c.set_unlock_key(name, key)
+            fleet = config.Fleet.load(self.f.path)
+            util.write_text(fleet.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps({"a": [unlock.key_print(k) for k in unlock.controller_keys(fleet).values()]}))
+        for state, warns in (("down", {"warning": still}), ("ok", {})):
+            phone("pixel", KEYS[0])
+            with self.subTest(state=state), mock.patch.object(self.c, "status", lambda: {"hosts": [{"host": "a", "state": state}]}):
+                st, _t, got = self.call("DELETE", "/api/controllers/pixel", None, {"Authorization": "Bearer tok-" + asker})
+                got = json.loads(got)
+                self.assertEqual((st, got["removed"], {k: v for k, v in got.items() if k == "warning"}), (200, "pixel", warns))
+        phone("fig", KEYS[1])
+        with mock.patch.object(self.c, "status", lambda: {"hosts": [{"host": "a", "state": "asleep"}]}):
+            self.assertEqual(self.c.cred_reset().remove("fig", "admin"), still[:-1])
 
     def test_an_asker_that_hangs_up_is_one_line_and_no_traceback(self):
         err = io.StringIO()

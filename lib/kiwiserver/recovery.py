@@ -17,6 +17,7 @@ Two parts:
   gui/kiwi-server-gui): snapshots:<host>, rebuild:<host>, unlock:<host>, copy, restore-copy,
   rotate or device.
 """
+import contextlib
 import getpass
 import hashlib
 import json
@@ -27,9 +28,10 @@ import textwrap
 import time
 import urllib.parse
 
+from . import targets as systems
 from . import backup as backupmod, facts as factsmod, providers, store as storemod, unlock as unlockmod, util, wgplain
 from .install import REPLACEMENT
-from .targets import ram as ram_t
+from .targets.coreos_ram import live as ram_t
 from .util import KiwiError
 
 COPY_LATE = 14 * 86400          # the network's copy: older than this is a gap
@@ -782,7 +784,7 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
                                   "devices: each would need its WireGuard config again." % n,
                                   "Apply it once: it keeps a copy.", (("Apply", "apply:" + n),)))
         out += endpoint_check(fleet, roles, h)
-        if h.target == "coreos-ram":
+        if systems.get(h.target).IN_RAM:
             timer = os.path.isfile(os.path.join(backupmod._user_units(), ram_t._unit(fleet.path) + ".timer"))
             if control or timer:
                 out.append(_check("master-watch:" + n, True, ("%s in memory" % n, "Applied after each reboot"), "%s runs in memory. After a reboot %s applies it "
@@ -917,6 +919,14 @@ def key_check(fleet, state, now):
                    "Find it on paper or in your password manager and type it in once. That changes nothing.", (("Try…", "recovery-try"),))]
 
 
+def by_accounts(st):
+    """Do the admins of this network log in with accounts? No network password then."""
+    from . import controlsync
+    with contextlib.suppress(KiwiError, OSError, ValueError):       # (a damaged list of keys: said where it is read)
+        return controlsync.by_accounts(st.dir)
+    return False
+
+
 def ways_in(fleet, roles, hosts):
     """Every key and password that opens something, what it opens and where it is looked up: [{id, title, line, info}].
     No secret in it, only names and counts (docs/design/ways-in.md)."""
@@ -924,12 +934,13 @@ def ways_in(fleet, roles, hosts):
     st = storemod.Store.for_fleet(fleet.path)
     out = []
     if st.exists():
+        password = any(n == "control" for n, _k in st.ways()) and not by_accounts(st)
         out.append({"id": "recovery", "title": "Recovery key", "line": "The network data and the network backups made with it",
                     "info": "Keep it on paper or in a password manager that does not run on this network. "
-                            + ("Lost: the network password sets a new one." if any(n == "control" for n, _k in st.ways()) else
+                            + ("Lost: the network password sets a new one." if password else
                                "Lost: a controller sets a new one.")})
         names_ = [n for n, _k in st.ways() if n not in storemod.OWN_WAYS]
-        if any(n == "control" for n, _k in st.ways()):
+        if password:
             out.append({"id": "password", "title": "Network password", "line": "The control page and its secret store",
                         "info": "Forgotten: the recovery key sets a new one."})
             if names_:
@@ -1064,7 +1075,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                         "What came after that backup is lost.") for h in backed if h.name in left]})
 
     # the master
-    ram = [h.name for h in masters if h.target == "coreos-ram"]
+    ram = [h.name for h in masters if systems.get(h.target).IN_RAM]
     kept_vpn = [h.name for h in masters if h.name in hosts and "vpn-server" in (hosts[h.name].modules or [])
                 and os.path.isfile(wgplain.state_path(fleet, wgplain.owner(hosts[h.name])))]
     at = [(h, h.provider()) for h in masters]
@@ -1100,18 +1111,20 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     # the control node: its spare takes over when a person says so, else the network comes back from a network backup
     from . import spare as sparemod
     control = next((h for h in there if sparemod._has(h, "control")), None)
-    back = restore_command(fleet, state, kept)
+    back, accounts, fetch = restore_command(fleet, state, kept), by_accounts(storemod.Store.for_fleet(fleet.path)), fetch_from(fleet, state)
+    also = " and the network password" if fetch and not accounts else ""        # (what fetches it from a machine: copylogin.pair)
     if control is not None:
         n, spare = control.name, sparemod.machine(fleet)
         spare = spare if spare is not None and spare.name not in new else None
         rebuilt = "data from its backups" if n in left else "starts empty: %s" % ("its backups were on it" if n in backs_up else "no backups")
         if spare is not None:
             page = sparemod.url(fleet, ms)
-            you = ("Open %s on the VPN, enter the network password and press Take over. Kiwi Server has it under Controllers while "
+            way = "recovery key" if accounts else "network password"
+            you = ("Open %s on the VPN, enter the %s and press Take over. Kiwi Server has it under Controllers while "
                    "the control node does not answer. Then rebuild %s: it is the spare from then on. If the spare is lost too, "
-                   "restore the network from a network backup." % (page or "its page", n))
+                   "restore the network from a network backup." % (page or "its page", way, n))
             how = [_how("Take over", "kiwi-server control take-over %s" % f, "/controllers", None,
-                        "By %s, the spare, with the network password" % spare.name, "On the VPN: %s. In Kiwi Server: Controllers." % page if page
+                        "By %s, the spare, with the %s" % (spare.name, way), "On the VPN: %s. In Kiwi Server: Controllers." % page if page
                         else "In Kiwi Server: Controllers."),
                    rebuild(control, "Rebuild %s" % n,
                         "Then it is the spare, %s" % rebuilt, "The disk it is installed on is erased."),
@@ -1120,7 +1133,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
             you = ("Start a new machine from the starter stick and choose Restore network… on its page, with the recovery key%s. "
                    "Look whether all machines are there, press Publish network, then Set up on the card that says it takes the place "
                    "of %s. Never switch the lost machine on again after that. For the next time: a spare control node, a second "
-                   "machine that has the network data and can take over." % (" and the network password" if fetch_from(fleet, state) else "", n))
+                   "machine that has the network data and can take over." % (also, n))
             how = [_how("Restore network", back, None, "restore-copy", "On a new machine, with the recovery key", _backup_at(fleet, state, kept)),
                    _how("Publish network", line="On its Overview, once all machines are there"),
                    _how("Set up %s" % n, line="On the card that says it takes its place", info="Never switch the lost machine on again after that.")]
@@ -1170,8 +1183,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     out.append({"id": "computer", "title": "Controller lost", "auto": "Nothing: it still opens the secret store", "more": "",
                 "by_itself": "Nothing. It can still open the secret store, and it knows what it saw.",
                 "you": "Remove it under Controllers, so it can no longer open the secret store or get anything new. "
-                       "Then rotate the SSH keys and the service secrets: the backup servers get new passwords too. If it "
-                       "knew the network password, change that too."
+                       "Then rotate the SSH keys and the service secrets: the backup servers get new passwords too."
+                + ("" if accounts else " If it knew the network password, change that too.")
                 + (" It also knew the login of the offsite copy of %s: change that password at the offsite host, then in "
                    "the backup server's settings (Offsite password). Until then it can still fetch that copy and read it."
                    % names(offsite) if offsite else "")
@@ -1181,20 +1194,19 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "It no longer opens the secret store", "Now: %s." % names(computers) if computers else ""),
                         _how("Rotate keys", "kiwi-server rotate %s ssh\nkiwi-server rotate %s seed" % (f, f),
                              "/controllers", "rotate", "SSH keys and service secrets"),
-                        _how("Network password", line="Change it if it was known there")]
+                        ] + ([] if accounts else [_how("Network password", line="Change it if it was known there")])
                 + [_how("Offsite password, %s" % n, "", _settings(n, "mod:backup-server"), None, "Change it at the offsite host first",
                         "Until then the lost one can still fetch that copy and read it.") for n in offsite]})
 
     # the network itself
     holders = [WAY_WORDS.get(n, n) for n in ways if n not in ("recovery", storemod.EMERGENCY)]
-    fetch = fetch_from(fleet, state)
     out.append({"id": "network", "title": "Network data lost", "auto": "Machines keep running and backing up",
                 "more": "%s can open it too." % names(holders) if len(holders) > 1 else "",
                 "by_itself": "The machines keep running and keep backing up; nothing on them changes. Nobody can "
                              "change the network until it is back."
                 + (" %s can open it too: there it goes on as before." % names(holders) if len(holders) > 1 else ""),
-                "you": ("Start a new machine from the starter stick, and choose Restore network… on its page: the address of %s (%s), "
-                        "the recovery key and the network password. " % fetch if fetch else
+                "you": ("Start a new machine from the starter stick, and choose Restore network… on its page: the address of %s (%s) "
+                        "and the recovery key%s. " % (*fetch, also) if fetch else
                         "Restore the network from a network backup, with the recovery key: on a new machine from the starter stick, "
                         "on its page (Restore network…). ")
                 + "A computer with Kiwi Server can do it too (Restore network…). "

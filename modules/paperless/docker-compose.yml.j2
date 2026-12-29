@@ -13,7 +13,10 @@ services:
     environment:
       - PAPERLESS_URL=https://{{ paperless_host }}
 {% set near = [] if (paperless_host ~ '.').endswith('.' ~ domain ~ '.') else ['https://paperless-public.' ~ hostname] %}
-{% for a in (onion or {}).values() %}{% set _ = near.append('http://' ~ a) %}{% endfor %}
+{% for a in (onion or {}).values() %}
+{% set _ = near.append('http://' ~ a) %}
+{% if module_config.get('onion', {}).get('tls') %}{% set _ = near.append('https://' ~ a) %}{% endif %}
+{% endfor %}
 {% if near %}
       # its other addresses, on the VPN and as a hidden service: a login sent from there would be refused as a forged one
       - PAPERLESS_CSRF_TRUSTED_ORIGINS={{ near | join(',') }}
@@ -152,9 +155,9 @@ services:
   {{ container_prefix }}-paperless-tika:
     image: {{ tika_image }}
     container_name: {{ container_prefix }}-paperless-tika
-    # does its port answer? (an image without bash counts as well)
+    # does its port answer?
     healthcheck:
-      test: ["CMD-SHELL", "command -v bash >/dev/null || exit 0; bash -c '</dev/tcp/127.0.0.1/9998'"]
+      test: ["CMD-SHELL", "if command -v bash >/dev/null; then bash -c '</dev/tcp/127.0.0.1/9998'; else {{ 9998 | listening }}; fi"]
       interval: 60s
       timeout: 10s
       retries: 3

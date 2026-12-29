@@ -192,8 +192,9 @@ if [ -f /run/kiwi-server/restart-held ]; then kv restart_held "$(head -c 200 /ru
 if [ -s /etc/kiwi-server/silenced ]; then
     grep -v '^#' /etc/kiwi-server/silenced | head -n 5 | cut -c1-300 | tr -cd '[:print:]\n' | while read -r line; do kv silenced "$line"; done
 fi
-# (podman's health checks are transient units of their own: one left failed by a container's restart is not the machine's)
-kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
+# (podman's health checks are transient units of their own: one left failed by a container's restart is not the machine's.
+# A login that ended before systemd had made its scope is no service: session-N.scope)
+kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '$1 !~ /^session-.*[.]scope$/ && !/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
 """ + CA_EXPIRY + firmware.PROBE + osimage.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
@@ -422,6 +423,9 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     # with two masters in use: no link to the other one, for how long, over which port, its name (kiwi-modules' masters.sh)
     sed -n 's/^down \([0-9][0-9]*\) \([0-9][0-9]*\) \([A-Za-z0-9-]*\)$/\1 \2 \3/p' "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/masters.state" 2>/dev/null | head -n 1 |
         while read -r since port name; do kv masters_link "$(( $(date +%s) - since )) $port $name"; done
+    # its firewall's rules: refused as a whole, or for some groups or links, for how long (kiwi-modules' start.sh)
+    sed -n 's/^closed \([0-9][0-9]*\)$/\1 closed/p; s/^open \([0-9][0-9]*\) \([A-Za-z0-9 =,._-]*\)$/\1 \2/p' "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/firewall.state" 2>/dev/null | head -n 1 |
+        while read -r since what; do kv vpn_firewall "$(( $(date +%s) - since )) $what"; done
 fi
 # a master: what its gate for the unlock tunnels knows, for the machines that dial from an address it does not (bootrelay.GATE)
 sed 's/^/boot_gate=/' /run/kiwi-relay.list 2>/dev/null
@@ -458,6 +462,7 @@ _HEALTH = re.compile(r"\((?:health: )?(healthy|unhealthy|starting)\)")
 # while its container starts or restarts is not a broken machine, and the container says so itself (backlog 93;
 # the facts script leaves them out by their description, "[systemd-run] /usr/bin/podman healthcheck run", too)
 _HEALTHCHECK_UNIT = re.compile(r"^(libpod-healthcheck-)?[0-9a-f]{64}(-startup)?(-[0-9a-f]+)?\.(service|timer)$")
+_SESSION_UNIT = re.compile(r"^session-.*\.scope$")       # a login, ended before systemd had made its scope (backlog 712; the script too)
 RUNNING = ("active", "running")
 BOOTING = 300     # seconds after boot in which a stack that is not up yet is only late
 BACKUP_LATE = 36 * 3600      # a nightly backup that missed a night
@@ -820,6 +825,7 @@ def parse(data, local_now=None):
     boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
     near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
     masters_away = []               # the master in use it does not reach: [{address, at}] (named by cli.name_masters_away)
+    vpn_firewall = {}               # a master whose VPN server's rules were refused: {closed, groups, links, without, at} (kiwi-modules' start.sh)
     masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
     handshakes, addresses = [], []
     here_now = int(local_now if local_now is not None else time.time())
@@ -886,6 +892,14 @@ def parse(data, local_now=None):
             m = re.fullmatch(r"([0-9]{1,10}) ([0-9]{1,5}) ([A-Za-z0-9-]{1,63})", value)
             if m:
                 masters_link = {"name": m.group(3), "port": int(m.group(2)), "at": here_now - int(m.group(1))}
+        elif key == "vpn_firewall":
+            age, _, what = value.partition(" ")
+            words = what.split()
+            if age.isdigit() and len(age) <= 10 and words:
+                vpn_firewall = {"closed": words == ["closed"], "at": here_now - int(age),
+                                "groups": [g for w in words if w.startswith("groups=") for g in w[7:].split(",") if g],
+                                "links": [w for w in words if w in ("wg-fed", "wg-masters")],
+                                "without": [p for w in words if w.startswith("without=") for p in w[8:].split(",") if p]}
         elif key == "backup_copy":
             name, _, at = value.partition(" ")
             copies.append({"server": name, "last": _int(at)})
@@ -997,6 +1011,7 @@ def parse(data, local_now=None):
         **({"near": near} if near else {}),     # how it reaches the machines at its site (docs/design/one-address.md)
         **({"masters_away": masters_away} if masters_away else {}),
         **({"masters_link": masters_link} if masters_link else {}),
+        **({"vpn_firewall": vpn_firewall} if vpn_firewall else {}),
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
         "lan": _private(raw.get("lan", "")),    # its address on its LAN, a private one (cli.lan_seen)
         "wolcards": raw.get("wolcards", "")[:400],      # the default route's card, then its other wired ones: "enp7s0;eno1 0 - g pumbg"
@@ -1026,7 +1041,7 @@ def parse(data, local_now=None):
         # what its updates found: a container that went back to its earlier image, or is not well on its new one
         "went_back": went_back_of(raw.get("went_back")),
         # a game server asleep whose stop ended with an error code of its own is no failure (Zandronum)
-        "failed_units": [u for u in raw.get("failed", "").split() if not _HEALTHCHECK_UNIT.match(u)
+        "failed_units": [u for u in raw.get("failed", "").split() if not _HEALTHCHECK_UNIT.match(u) and not _SESSION_UNIT.match(u)
                          and u[:-len(".service")] not in {s["name"] for s in services if s["asleep"]}
                          and not (u == "bootloader-update.service" and raw.get("secureboot_ca") == "missing")],
         # its own problem below, with the way out, not a bare failed unit
@@ -1191,6 +1206,7 @@ HINTS = {
     "unhealthy": "Its log says why; a restart often helps.",
     "tunnel": "Apply the machine. If it stays, read the VPN client's log.",
     "master-away": "The master answers others. Check the router at this machine: its firewall may drop the VPN's UDP packets to that master.",
+    "vpn-firewall": "An apply writes the rules anew. The VPN server's log names the refused rule.",
     "master-link": "Both masters answer, but not each other. Open the UDP port in the firewall of the provider or router in front of one of the two. "
                    "Without the link, a machine that reaches one master only is unreachable through the other one.",
     "secureboot-ca": "The firmware updater fwupd brings the certificate: its update of the Secure Boot Signature "
@@ -1351,7 +1367,7 @@ QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet",
              "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out",
              "image-failed": "An OS image did not work", "master-away": "A master it does not reach",
-             "master-link": "No link to the other master",
+             "vpn-firewall": "Firewall rules of the VPN were refused", "master-link": "No link to the other master",
              "no-backup": "Its data is not backed up"}      # (Overview's row, no problem of the machine: ui.unbacked_part)
 MASTER_AWAY = 300              # seconds without an answer from one of two masters before it is said: longer than its restart
 
@@ -1378,6 +1394,7 @@ WORDS = {
     "unhealthy": ("{who} unhealthy", "Its health check fails"),
     "tunnel": ("No VPN tunnel", "Its VPN client has no connection"),
     "master-away": ("{who} unreachable", "The VPN goes through the other master"),
+    "vpn-firewall": ("VPN partly closed", "Firewall rules were refused"),
     "master-link": ("Master link down", "Its UDP port has to be open at one of the two masters"),
     "failed-units": ("Failed units", ""),
     "update-missed": ("Apps not updated", "Tried again in 6 h"),
@@ -1556,6 +1573,21 @@ def assess(f, quiet=(), now=None):
             problems.append(warn("no answer from the master %s since %s: its VPN goes through %s" % (
                                      x["name"], util.at(x["at"], "%d %b %H:%M"), x["other"]),
                                  "master-away", "The VPN goes through %s" % x["other"], who=x["name"]))
+    x = f.get("vpn_firewall") or {}
+    if x.get("closed"):             # (the VPN's names, the admins' way to the control node and SSH work: kiwi-modules' start.sh)
+        problems.append(bad("the VPN server's firewall rules were refused at %s: only names, the admins' way to the control node and SSH "
+                            "work over the VPN" % util.at(x["at"], "%d %b %H:%M"), "vpn-firewall",
+                            "Only names, the control node for admins and SSH work", title="VPN closed",
+                            hint="The VPN server tries again every minute. Its log names the refused rule."))
+    elif x:
+        closed = (["all VPN groups"] if x["groups"] == ["all"] else ["the group %s" % g for g in x["groups"]]) + [
+            {"wg-fed": "the linked networks", "wg-masters": "the link to the other master"}[n] for n in x["links"]]
+        if closed:
+            problems.append(bad("firewall rules refused since %s: closed are %s" % (util.at(x["at"], "%d %b %H:%M"), ", ".join(closed)),
+                                "vpn-firewall", "Closed: %s" % ", ".join(closed), title="VPN partly closed"))
+        if x["without"]:            # (parts of the rules by the names start.sh gives them: internet, relay, mss, log ...)
+            problems.append(warn("firewall rules refused since %s: left out are %s" % (util.at(x["at"], "%d %b %H:%M"), ", ".join(x["without"])),
+                                 "vpn-firewall", "Left out: %s" % ", ".join(x["without"]), title="VPN rules left out"))
     x = f.get("masters_link") or {}
     if x.get("named"):              # (the other one answers, and the link is down for a while; cli.name_masters_away)
         problems.append(warn("no link to the master %s since %s: UDP %d has to be open at one of the two masters" % (

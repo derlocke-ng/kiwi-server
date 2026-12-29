@@ -18,13 +18,20 @@ dependencies:
 network:
   needs_vpn_dnat: false
   open_ports: []
+  listen_ports:
+    - "{% if not tor_taken and socks_bind | socks_port > 0 %}{{ socks_bind | socks_port }}/tcp{% endif %}"
 
 firewall:
   scope: self
   rules: []
 
+derived:
+  country_codes: "ad,ae,af,ag,ai,al,am,ao,aq,ar,as,at,au,aw,ax,az,ba,bb,bd,be,bf,bg,bh,bi,bj,bl,bm,bn,bo,bq,br,bs,bt,bv,bw,by,bz,ca,cc,cd,cf,cg,ch,ci,ck,cl,cm,cn,co,cr,cu,cv,cw,cx,cy,cz,de,dj,dk,dm,do,dz,ec,ee,eg,eh,er,es,et,fi,fj,fk,fm,fo,fr,ga,gb,gd,ge,gf,gg,gh,gi,gl,gm,gn,gp,gq,gr,gs,gt,gu,gw,gy,hk,hm,hn,hr,ht,hu,id,ie,il,im,in,io,iq,ir,is,it,je,jm,jo,jp,ke,kg,kh,ki,km,kn,kp,kr,kw,ky,kz,la,lb,lc,li,lk,lr,ls,lt,lu,lv,ly,ma,mc,md,me,mf,mg,mh,mk,ml,mm,mn,mo,mp,mq,mr,ms,mt,mu,mv,mw,mx,my,mz,na,nc,ne,nf,ng,ni,nl,no,np,nr,nu,nz,om,pa,pe,pf,pg,ph,pk,pl,pm,pn,pr,ps,pt,pw,py,qa,re,ro,rs,ru,rw,sa,sb,sc,sd,se,sg,sh,si,sj,sk,sl,sm,sn,so,sr,ss,st,sv,sx,sy,sz,tc,td,tf,tg,th,tj,tk,tl,tm,tn,to,tr,tt,tv,tw,tz,ua,ug,um,us,uy,uz,va,vc,ve,vg,vi,vn,vu,wf,ws,ye,yt,za,zm,zw"
+
 validate:
-  - when: "socks_bind and ((socks_bind | string) is not whole('[^\\n]*') or not 0 <= socks_bind | socks_port <= 65535)"
+  - when: "socks_policy_accept is not whole('[^\\r\\n]*') or countries is not whole('[^\\r\\n]*')"
+    error: "tor.socks_policy_accept and tor.countries must each fit on one line."
+  - when: "socks_bind and ((socks_bind | string) is not whole('[^\\r\\n]*') or not 0 <= socks_bind | socks_port <= 65535)"
     error: "Choose a port from 1 to 65535 in socks_bind or use 0 to turn it off."
 
 templates:
@@ -40,7 +47,13 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-tor/var", type: dir, required: true }
 
 urls:
-  - "{% if tor_taken %}Tor's SOCKS is off until tor.socks_bind names another port.{% else %}Tor SOCKS5 for the VPN: {{ vpn_ip or 'this machine' }}:9050{% endif %}"
+  - >-
+    {% if tor_taken %}Tor's SOCKS is off until tor.socks_bind names another port.
+    {%- elif tor_via == 'none' %}Tor has no network here.
+    {%- elif socks_bind and not socks_bind | socks_port %}Tor SOCKS5: {{ socks_bind if 'auto' in socks_bind or 'unix:' in socks_bind else 'off' }}
+    {%- elif not tor_via %}Tor SOCKS5 on this machine: 127.0.0.1:9050
+    {%- elif socks %}Tor SOCKS5 for the VPN: {{ vpn_ip or 'this machine' }}:{{ socks }}
+    {%- else %}Tor SOCKS5: {{ socks_bind }}{% endif %}
 
 backup:
   paths: ["${DOCKERDIR}/{{ container_prefix }}-tor/var"]

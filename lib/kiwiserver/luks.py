@@ -16,6 +16,7 @@ import secrets
 import sys
 import time
 
+from . import targets as systems
 from . import atrest, remote, util
 from .util import KiwiError
 
@@ -194,12 +195,13 @@ def _make(path, length, chosen=""):
 def uses_one_time_key(host):
     """Installed with a one-time key that the first apply replaces: an encrypted Debian install,
     or an encrypted board whose image kiwi-server built (armbian.encrypt with a builder)."""
-    if host.target == "armbian":
-        a = host.cfg.get("armbian") or {}
-        return bool(a.get("encrypt") and a.get("builder"))     # armbian_build.image always uses install_key
-    d = host.cfg["debian"]
-    return host.target == "debian" and bool(d.get("encrypt") or d.get("partitioning") == "crypto") \
-        and not d.get("passphrase")
+    return systems.get(host.target).one_time_password(host.cfg)
+
+
+def _block(host):
+    """The settings with its LUKS password and `reencrypt`: its own system's, else debian's (the others have none)."""
+    s = systems.get(host.target)
+    return host.cfg.get(s.BLOCK if s.PASSPHRASE else "debian") or {}
 
 
 def once_file(host):
@@ -208,14 +210,14 @@ def once_file(host):
 
 def supplied_key(host):
     """The password put on a Debian installer, even if the setting has changed since."""
-    return _read(_path(host.fleet, host.name, "install")) if host.target == "debian" and atrest.written(host) else ""
+    return _read(_path(host.fleet, host.name, "install")) if systems.get(host.target).PASSWORD_ON_MEDIA and atrest.written(host) else ""
 
 
 def on_media(host):
     """(one-time password, the one set in the settings): what the newest install media have, one of the two. Apply and Unlock go by this."""
     once = one_time_key(host) if uses_one_time_key(host) else ""
     supplied = "" if once else supplied_key(host)
-    if not once and not supplied and host.target == "debian" and atrest.written(host):
+    if not once and not supplied and systems.get(host.target).PASSWORD_ON_MEDIA and atrest.written(host):
         once = one_time_key(host)      # a password set after the install media were made is not on them
     return once, supplied
 
@@ -233,8 +235,8 @@ def _forget_install_boot(host):
 def install_key(host):
     """The installer may still be on the shelf when the old disk next answers. Keep its password separately."""
     with _lock(host):
-        if host.target == "debian" and host.cfg["debian"].get("passphrase"):
-            key = str(host.cfg["debian"]["passphrase"])
+        if systems.get(host.target).PASSWORD_ON_MEDIA and _block(host).get("passphrase"):
+            key = str(_block(host)["passphrase"])
             path = _path(host.fleet, host.name, "install")
             previous = _read(path)
             if previous != key:
@@ -265,8 +267,7 @@ def _one_time(host):
 
 def current_key(host):
     """Making install media says nothing about the disk that is in the machine."""
-    block = host.cfg.get("armbian" if host.target == "armbian" else "debian") or {}
-    return _read(key_file(host)) or str(block.get("passphrase") or "")
+    return _read(key_file(host)) or str(_block(host).get("passphrase") or "")
 
 
 def one_time_key(host):
@@ -275,7 +276,7 @@ def one_time_key(host):
 
 def at_first_boot(host):
     """Installed with a one-time key and not yet applied: there is no key on record but that."""
-    if host.target == "debian":
+    if systems.get(host.target).PASSWORD_ON_MEDIA:
         return _unasked(host, on_media(host)[0])
     return uses_one_time_key(host) and bool(one_time_key(host)) and not current_key(host)
 
@@ -305,7 +306,7 @@ def _unasked(host, key):
 
 def shown_key(host):
     """What a person types at the machine now. A setting changed after making the installer is not on it."""
-    if host.target == "debian":
+    if systems.get(host.target).PASSWORD_ON_MEDIA:
         once, supplied = on_media(host)
         return (once or supplied) if _unasked(host, once or supplied) else current_key(host) or once or supplied
     return one_time_key(host) if at_first_boot(host) or unasked(host) else current_key(host)
@@ -429,12 +430,12 @@ def _set_in_the_settings(host, new):
     the one that is set goes in after it, as one a person chose (the owner, 28 Dec 2026: who set it relies on it). In two steps:
     the installed card may have that very password while the image waits, and the first step tells the two cards apart. One typed
     since (LUKS password… in the menu) is the newer word."""
-    typed = str((host.cfg.get(host.target) or {}).get("passphrase") or "")
+    typed = str((host.cfg.get(systems.get(host.target).BLOCK) or {}).get("passphrase") or "")
     if not typed or typed == new or chosen(host):
         return
     why = untypable(typed)
     if why:
-        util.warn("%s: %s.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, host.target, why))
+        util.warn("%s: %s.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, systems.get(host.target).BLOCK, why))
         return
     _make(own_file(host), 0, typed)
 
@@ -446,7 +447,7 @@ def _chosen_is_on(host):
 
 
 def wants_reencrypt(host):
-    setting = (host.cfg.get("armbian" if host.target == "armbian" else "debian") or {}).get("reencrypt")
+    setting = _block(host).get("reencrypt")
     return host.role == "master" if setting is None else bool(setting)
 
 
@@ -502,7 +503,7 @@ def _swap(host, tgt, keep):
     if not once and not supplied:
         return then()
     # with a password in its settings nobody knows for sure which one its disk has: said, and the apply goes on
-    lenient = bool(supplied or (host.cfg.get("armbian" if host.target == "armbian" else "debian") or {}).get("passphrase"))
+    lenient = bool(supplied or _block(host).get("passphrase"))
     next_path, key_path = _path(host.fleet, host.name, "install" if supplied else "next"), key_file(host)
     seen_path, mark = _path(host.fleet, host.name, "seen"), _mark(once)
     disks = None

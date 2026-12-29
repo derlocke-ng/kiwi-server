@@ -217,7 +217,10 @@ def main():
     n = max(1, min(jobs, len(found) // of))
     shards = [(len(names), names) for names in dealt(found, n * of)[which::of] if names]
     # (lib/ too: some tests leave it to another one to say where the code is, and may be the first of their process)
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [HERE, os.path.join(ROOT, "lib"), os.environ.get("PYTHONPATH")])))
+    # (and this checkout's modules: the image running the tests may have a kiwi-server of its own, and the templates' folder is
+    # read once in a process, by whichever test comes first)
+    env = dict(os.environ, KIWI_SERVER_HOME=ROOT,
+               PYTHONPATH=os.pathsep.join(filter(None, [HERE, os.path.join(ROOT, "lib"), os.environ.get("PYTHONPATH")])))
     began, running = time.time(), []
     for i, (_n, names) in enumerate(shards):
         log = tempfile.NamedTemporaryFile("w+", prefix="kiwi-tests-%d-" % i, suffix=".log", delete=False)

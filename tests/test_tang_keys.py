@@ -1147,6 +1147,7 @@ class TestTheMachinesOwnWindow(unittest.TestCase):
         c.fleet_path, c._boots, c.started = "/x/fleet.yaml", {}, []
         c.clock = lambda: now
         c.start = lambda action, hosts, user="", at="": c.started.append((action, hosts[0], at)) or "j1"
+        c.skips = types.SimpleNamespace(current=lambda now: {})
         return c
 
     def test_only_within_its_window_once_and_taken_back_when_it_is_back(self):
@@ -1159,6 +1160,10 @@ class TestTheMachinesOwnWindow(unittest.TestCase):
         ask = lambda q: ("tang_ask=%s\n" % q).encode()      # noqa: E731
         with mock.patch.object(config.Fleet, "load", lambda path: fleet):
             c = self.control(sunday + 12 * 3600)                                    # Sunday noon: not its window
+            c._tang_ask_seen("quince", ask("a" * 36), "boot-1")
+            self.assertEqual(c.started, [])
+            c = self.control(sunday + 3 * 3600 + 40 * 60)                           # within it, and somebody said Not this time
+            c.skips = types.SimpleNamespace(current=lambda now: {"quince": now + 1200})
             c._tang_ask_seen("quince", ask("a" * 36), "boot-1")
             self.assertEqual(c.started, [])
             c = self.control(sunday + 3 * 3600 + 40 * 60)                           # 03:40: within it

@@ -10,8 +10,8 @@ services:
       {{ network_name }}:
         ipv4_address: {{ container_ip }}
     ports:
-      - "80:80"
-      - "443:443"
+      - "80:{{ 10080 if runtime == 'docker' else 80 }}"
+      - "443:{{ 10443 if runtime == 'docker' else 443 }}"
 {% endif %}
     restart: unless-stopped
     # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
@@ -51,12 +51,18 @@ services:
 {% if public_names %}
       - {{ docker_dir }}/{{ container_prefix }}-nginx/start.sh:/etc/nginx/start.sh:ro,z
       - {{ docker_dir }}/{{ container_prefix }}-nginx/acme:/etc/nginx/acme:z
+      - {{ docker_dir }}/{{ container_prefix }}-nginx/www:/var/www/acme:z
+{% endif %}
+{% if web_logs %}
       # real files where the official image has links to stdout: fail2ban reads them
       - {{ docker_dir }}/{{ container_prefix }}-nginx/log:/var/log/nginx:z
-      - {{ docker_dir }}/{{ container_prefix }}-nginx/www:/var/www/acme:z
+{% endif %}
+{% if public_names %}
+{% if 'fail2ban' in running %}
 {% if via %}
       # fail2ban's list of banned addresses
       - {{ docker_dir }}/{{ container_prefix }}-nginx/banned:/etc/nginx/banned:ro,z
+{% endif %}
 {% endif %}
     command: /bin/sh /etc/nginx/start.sh
 {% endif %}

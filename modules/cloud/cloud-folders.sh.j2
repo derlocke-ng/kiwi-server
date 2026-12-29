@@ -9,15 +9,19 @@ occ() { {{ runtime }} exec --user "$WWW_DATA" nextcloud-aio-nextcloud php /var/w
 
 # Nextcloud needs its folders to be its own, also what came in from outside (sftp, a restore)
 {% for path in shared_folders.values() %}
+/usr/local/bin/kiwi-stack mounted {{ path }}
 find {{ path }} ! -uid "$WWW_DATA" -exec chown -h "$WWW_DATA:$WWW_DATA" {} +
 {% endfor %}
 
 # Up in a minute after a restart, up to half an hour on the very first start
+up=
 for _ in {1..360}; do
     status=$(occ status --output=json 2>/dev/null || true)
-    [[ $status == *'"installed":true'*'"maintenance":false'*'"needsDbUpgrade":false'* ]] && break
+    [[ $status == *'"installed":true'*'"maintenance":false'*'"needsDbUpgrade":false'* ]] \
+        && {{ runtime }} exec nextcloud-aio-nextcloud nc -z 127.0.0.1 9000 2>/dev/null && { up=yes; break; }
     sleep 5
 done
+[[ -n $up ]] || { echo "kiwi: Nextcloud is not ready yet" >&2; exit 1; }
 
 occ app:enable files_external >/dev/null
 mounts=$(occ files_external:list --output=json)

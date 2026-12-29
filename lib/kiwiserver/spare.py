@@ -2,7 +2,7 @@
 
 It runs the control node's container (the module control-spare), which waits. The control node sends it what changed as it
 lies on its own disk: the secret store, fleet.yaml and federation.yaml encrypted, and the small files of its control
-folder (all but STAYS) encrypted for the same keys. Nothing on the spare opens any of it; the network password does.
+folder (all but STAYS) encrypted for the same keys. The spare cannot open a copy on its own.
 
 On the spare, in <docker_dir>/kn-control:
 
@@ -22,7 +22,7 @@ import stat
 import tarfile
 import time
 
-from . import VERSION, controlsync, remote, selfupdate, shape as shapemod, store as storemod, util
+from . import VERSION, controlsync, remote, selfupdate, shape as shapemod, store as storemod, storeopen, util
 from .util import KiwiError
 
 MODULE = "control-spare"
@@ -30,10 +30,15 @@ FOLDER = "spare"
 ABOUT = "about.json"
 SUMS = "SUMS"
 STATE_FILE = "state.age"
+# (open-due only at a hand-over: the node sends no copy before it is done, stage. A removal that waits in it must not be lost)
+NETWORK = controlsync.ON_NODE + (storeopen.FILE, storeopen.DUE)
 # What the control node knows besides the network's settings (who did what, what waits, who is refused) goes along: these two and
 # every file in its folder control/ and the folders there, also one that only a later release writes. But not these, because:
 KNOWN = (".kiwi-state.json", ".kiwi-state-times.json", storemod.CHANGING)
 STAYS = {
+    "open.json": "It travels with the store itself. A second copy in state.age could be out of date.",
+    "controller-logins.json": "Each device logs in anew at the control node it reaches.",
+    "open-due": "It goes with the store itself, at a hand-over only.",
     "auto.key": "opens the store at boot, on this machine alone", "auto.jwe": "opens the store at boot, on this machine alone",
     "auto.jwe.json": "opens the store at boot, on this machine alone",
     "charge": "each machine's own role", "spares.json": "who has this machine's data", "spare-has": "what this machine's spare has",
@@ -42,7 +47,7 @@ STAYS = {
     "handed-over.json": "an update that waits for this machine's own restart", "own-update.said": "what happened to this machine's own update",
     "exports": "personal data for one download", "netboot": "install media, made again when asked for",
     "netboot-said.json": "about the install media here",
-    "synced": "a controller's", "synced-folder": "a controller's", "folder": "a controller's", "remote": "a controller's",
+    "synced": "a controller's", "synced-folder": "a controller's", "folder": "a controller's", "remote": "a controller's", "person": "a controller's",
     "base.age": "a controller's", "base-folder.age": "a controller's", "folder-revisions": "a controller's", "folder-saving": "a controller's",
     "folder-came.age": "a controller's",
     "synced.unfinished": "a controller's", "synced-folder.unfinished": "a controller's", "state-out.json": "a controller's", "state-handed": "a controller's",
@@ -58,9 +63,10 @@ PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 def travels(name):
     """Does the file `name` (its path in the network folder) go along beside the network data?"""
+    name = storemod.unmoved(name)
     folder, *path = name.split("/")
     return name in KNOWN or (folder == "control" and bool(path) and all(PLAIN_NAME.fullmatch(x) for x in path)
-                             and not name.endswith((".tmp", ".new")) and path[0] not in STAYS and name not in controlsync.ON_NODE)
+                             and not name.endswith((".tmp", ".new")) and path[0] not in STAYS and name not in NETWORK)
 
 
 def _along(folder, get):
@@ -155,12 +161,13 @@ def _tar(files):
     return buf.getvalue()
 
 
-def _read(folder, names):
+def net_files(folder):
+    """The encrypted network data and the control node's sealed key for takeover."""
     out = {}
-    for name in names:
+    for name in NETWORK:
         path = os.path.join(folder, name)
         if os.path.isfile(path):
-            out[name] = util.read_bytes(path)
+            out[name] = storeopen.read(folder, raw=True) if name == storeopen.FILE else util.read_bytes(path)
     return out
 
 
@@ -189,16 +196,19 @@ def state_blob(fleet_dir, recipients, work, fresh=False, now=None):
     return blob
 
 
-def net_files(folder):
-    """{name: bytes} of the network data in `folder`, encrypted as it lies there."""
-    return _read(folder, controlsync.ON_NODE)
+def needed(files):
+    return NEEDED if storeopen.FILE not in files else NEEDED[:-1] + (storeopen.FILE,)
 
 
 def bundle(fleet_dir, work, now=None, files=None):
     """({name: bytes} as the spare keeps them, their digest) of the network data on this control node's disk. `files`: its
     net_files, read before."""
     files = dict(net_files(fleet_dir) if files is None else files)
-    lacking = [n for n in NEEDED if n not in files]
+    if storeopen.FILE in files:
+        storeopen.checked(files[storeopen.FILE])
+        if "control/salt" in files:
+            raise KiwiError("The network data has both a salt and an opening file.")
+    lacking = [n for n in needed(files) if not files.get(n)]
     if lacking:
         raise KiwiError("the network data here is not whole: %s" % ", ".join(lacking))
     net = hashlib.sha256(_sums(files)).hexdigest()
@@ -242,9 +252,12 @@ def stage(fleet_dir, work, identity=None, now=None, files=None):
     """The network data as it goes to the spare, laid out in `work` (RAM): its digest. `identity`, the control page's key,
     has to open every encrypted file of it: a state caught in the middle of a change of the store's keys, or saved for other
     keys, would be a spare nobody can use, and the one before stays."""
+    if os.path.exists(os.path.join(fleet_dir, storeopen.DUE)):
+        raise KiwiError("The opening keys must be updated before the spare can take this copy.")
     out = os.path.join(work, "out")
     files, digest = bundle(fleet_dir, work, now, files)
-    if os.path.isfile(os.path.join(out, SUMS)) and util.sha256_file(os.path.join(out, SUMS)) == digest:
+    sums = os.path.join(out, SUMS)
+    if os.path.isfile(sums) and util.sha256_file(sums) == digest:
         return digest
     fresh = out + ".new"
     shutil.rmtree(fresh, ignore_errors=True)
@@ -261,7 +274,7 @@ def stage(fleet_dir, work, identity=None, now=None, files=None):
 def net_digest(folder):
     """What the network data in `folder` is, without the audit log and what else changes all the time: to tell whether the
     spare has the last change."""
-    return hashlib.sha256(_sums(_read(folder, controlsync.ON_NODE))).hexdigest()
+    return hashlib.sha256(_sums(net_files(folder))).hexdigest()
 
 
 def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0, page="", mark=""):
@@ -323,12 +336,16 @@ def wrong(folder, digest):
         for name, sha in listed.items():
             if util.sha256_file(os.path.join(folder, name)) != sha:
                 return "%s is damaged" % name
-        lacking = [n for n in NEEDED if n not in listed]
+        if storeopen.FILE in listed:
+            if "control/salt" in listed:
+                return "The network data has both a salt and an opening file."
+            storeopen.read(folder)
+        lacking = [n for n in needed(listed) if n not in listed]
         if lacking:
             return "%s is missing" % lacking[0]
         if not re.search(r"^# control\b", util.read_text(os.path.join(folder, storemod.RECIPIENTS)), re.M):
-            return "the network password does not open it"
-    except (OSError, ValueError) as e:
+            return "the control node's key does not open it" if storeopen.FILE in listed else "the network password does not open it"
+    except (OSError, ValueError, KiwiError) as e:
         return "it is not whole (%s)" % (getattr(e, "strerror", None) or e)
     return ""
 

@@ -2,7 +2,7 @@
 # The starter image in a local QEMU VM (UEFI, KVM, 4 GB, user-mode network with loopback port
 # forwards). Touches no fleet and no machine. Prints one PASS or FAIL line per check.
 #
-#   tests/drills/starter-vm.sh [WORKDIR] build|install|again|two-disks|small|windows|typed|first-node|stop|all
+#   tests/drills/starter-vm.sh [WORKDIR] build|install|again|two-disks|small|windows|typed|ask|first-node|stop|all
 #
 #   build      the starter image with --debug-shell (a root shell on the VM's second serial
 #              port, for these checks only) into WORKDIR/starter-debug.iso
@@ -16,6 +16,8 @@
 #              90 s, the console names Windows, port 80 shows the page; the page's button
 #              (posted as its form would) installs, and the first-run page comes up
 #   typed      the same disk: "erase" typed on the serial console does nothing, "ERASE" installs
+#   ask        the disk of `windows`: the stick asks and nobody answers; the VM keeps running, for a try from the Kiwi
+#              app. The last line has the install code and the port of the question's page
 #   code       the VM of `install`, still running: this checkout's code goes into the VM and over the
 #              control image's (a drop-in for the kn-control unit), for trying code that is not released
 #   first-node the VM of `install`, still running: a new network from its first-run page with "This
@@ -413,6 +415,12 @@ typed)
     wait_log serial-typed.log 'kiwi: installed: take the starter stick out' 600; check $? "it installed ($(( $(date +%s) - t0 )) s)"
     wait_log serial-typed.log 'Setup code: [0-9a-f]{4}-[0-9a-f]{4}' 900; check $? "the installed system shows its setup code"
     stop
+    ;;
+ask)
+    stop; windows_disk win.img || { say "FAIL could not make the Windows disk"; exit 1; }; rm -f vars.fd
+    vm serial-ask.log disk win.img
+    asks serial-ask.log "$(date +%s)"
+    say "it asks: http://127.0.0.1:$P80, $(grep -aoE 'Install code: [0-9a-f]{6}' serial-ask.log | tail -1); \`stop\` ends the VM"
     ;;
 code)
     port=${PCODE:-18999}

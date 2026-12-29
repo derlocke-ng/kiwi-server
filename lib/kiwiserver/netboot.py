@@ -37,8 +37,9 @@ import tempfile
 import time
 from urllib.parse import urlparse
 
+from . import targets as systems
 from . import atrest, facts, iso as isomod, remote, util
-from .targets import debian as debian_t
+from .targets.debian import install as debian_t
 from .util import KiwiError
 
 CONTAINER = "kn-netboot"
@@ -46,7 +47,7 @@ TOOL = "python3 /usr/local/bin/netboot.py"
 MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 HOURS = 24          # how long a machine waits for its reinstall at most; then its secrets go from the netboot node
 HTTPS_PORT = 8443   # the netboot app's https_port, by default
-KINDS = ("coreos", "ucore", "debian")      # what it installs
+KINDS = tuple(s.NAME for s in systems.every() if s.NETBOOT)      # what it installs
 
 
 def hours_of(hours):
@@ -122,7 +123,7 @@ def holder_refusal(node, said=None, swap=None):
     network writes it."""
     from . import unlock
     other = "run the netboot app on a machine whose disk is encrypted and bound to Tang servers"
-    if node.target == "coreos-ram":
+    if systems.get(node.target).IN_RAM:
         written = True          # in RAM only: nothing rests on a disk
     elif not atrest.written(node):
         return ("%s: its disk is not encrypted, so it holds no other machine's installer (their passwords and keys wait "
@@ -153,12 +154,7 @@ def takes_noswap(host):
     """Whether the netboot app's RAM (its installers) is mounted noswap on this machine: its kernel (6.4 and newer)
     and podman (4.9 and newer) take it on Fedora CoreOS and uCore, and on Debian from 13 (trixie). Elsewhere the
     swap check (holder_refusal) keeps them off a plain disk."""
-    if host.target in ("coreos", "ucore", "coreos-ram"):
-        return True
-    if host.target == "debian":
-        release = str((host.cfg.get("debian") or {}).get("release") or "trixie").lower()
-        return release not in ("bookworm", "bullseye", "buster", "stretch", "oldstable", "oldoldstable", "12", "11", "10", "9")
-    return False
+    return systems.get(host.target).noswap(host.cfg)
 
 
 # The disk that holds /var/lib on a machine (where the netboot app and the machine agent keep their files): in
@@ -195,7 +191,7 @@ def errors(host):
     """validate: the netboot app on a machine whose disk the network writes plain."""
     if "netboot" not in (host.modules or []):
         return []
-    if host.target != "coreos-ram" and not atrest.written(host):
+    if not systems.get(host.target).IN_RAM and not atrest.written(host):
         return ["%s: the netboot app holds other machines' installers (their passwords and keys, for up to a day), so its "
                 "machine needs an encrypted disk bound to Tang servers; this one is written without encryption%s. Run the "
                 "netboot app on another machine, or install this one again encrypted"

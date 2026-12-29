@@ -318,6 +318,16 @@ class TestMasking(Base):
         self.assertEqual(shown(lambda: base64.b64encode(bytes(r.getrandbits(8) for _ in range(32))).decode()), 0)
         self.assertLess(shown(lambda: "".join(r.choice(string.ascii_lowercase) for _ in range(32))), 0.03)
 
+    def test_only_a_line_of_checksums_is_no_secret(self):
+        """The VPN rules' checksums of themselves are shown; anything else on such a line is masked as anywhere."""
+        a, b = "1a666922ad53adc642551e5937c8e5e1545cfb95191dc0b18a64dff0be800121", "318ae90c15bd9cb2cbcc827fa0443543e6536777d8fcf3b15b3b71c15bd6b65e"
+        for line in ("# sum 10.8.1.0/24 " + a, "# minimum %s %s" % (a, b), "x\n# minimum %s\ny" % a):
+            self.assertEqual((masking.nets(line), masking.key_material(line)), (line, []))
+        for line in ("# sum 10.8.1.0/24 %s and more" % a, "# minimum token=" + a, "# sum " + a, "#sum 10.8.1.0/24 " + a, " # minimum " + a,
+                     "# minimum %s %s" % (a, a[:40] + "zZ9qLw2xVb7nMk4tRc8yHs1d")):
+            self.assertNotEqual(masking.key_material(line), [], line)
+            self.assertNotIn(a, masking.nets(line).split("token=")[-1] if "token=" in line else masking.nets(line).replace(a + " " + a[:40], ""), line)
+
     def test_nothing_ordinary_is_taken_for_key_material(self):
         """...and nothing a real render holds besides its secrets: image digests, volume, unit and container names,
         paths, the role's code, nginx's and the quadlets' files."""

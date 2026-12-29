@@ -1,16 +1,72 @@
-"""Target backends: how a host's base system is installed and configured.
+"""The operating systems: one folder each, which says what it can do (its __init__.py) and holds what makes its install media.
 
 coreos / ucore  -> Butane -> Ignition -> coreos-installer iso customize
 debian          -> preseed.cfg + /kiwi-server files -> netinst ISO rebuilt with xorriso
+armbian         -> the board's own disk image with the first boot written in, or one built encrypted on another machine
+coreos_ram      -> the live ISO with its Ignition, started every time
 
-Both hand the role script to a `kiwi-role.service` that runs it on first boot.
+All but the last hand the role script to a `kiwi-role.service` that runs it on first boot.
+
+The rest of kiwi-server asks `get(host.target)` what a system can do and never compares its name (tests/test_targets.py). A
+folder's __init__.py loads nothing of kiwi-server: the settings read it first. Every system answers all of NONE:
+
+NAME, ORDER         its name in the settings (`target`), and its place where they are listed
+LABEL, ABOUT        its name and its line for a person
+BLOCK               its own block in the settings
+MEDIA               its install media: "ignition" or "preseed" (an installer), "board" (a disk image for a card), "live" (the system)
+INSTALLS            they install it on a disk of the machine, which they erase: they need `disk`
+NETBOOT             the netboot app can install it
+ADOPT               a machine that runs it is taken over: "ssh", "starter" (installed by the starter stick), or ""
+PASSPHRASE          its block takes a LUKS password (`passphrase`) and `reencrypt`
+PASSWORD_ON_MEDIA   its installer is given the LUKS password: the settings' one, or a one-time one
+BOOT, BOOT_SSH_PORT what makes its boot system, which unlocks its disk: "initramfs-tools" (Dropbear), "dracut" (sshd), or ""
+UPDATES             its OS updates: "apt", "zincati", "rpm-ostree", or "image" (started from a new one)
+ROLLBACK            it keeps the OS image it ran before
+FIREWALL            "nftables" (kiwi-server's own rules) or "firewalld"
+RUNTIME             its container runtime: "packages" (its role installs it) or "image" (it is part of the system)
+IN_RAM              nothing of it rests on a disk, and a restart forgets everything
+SWITCHES            installed as another system, it switches to its own image with restarts, before its first role
+LIKE                roles made for that system run on this one too
+encrypted(cfg)          do the settings encrypt its system disk
+one_time_password(cfg)  do its install media bring a one-time LUKS password, which the first apply replaces
+noswap(cfg)             can it mount RAM that is never written to swap
+window_files(host), os_updates(host)    as the functions below
 """
+import functools
+import importlib
+import pkgutil
+import types
+
 ROLE_DIR = "/var/lib/kiwi-server"
 ROLE_SCRIPT = ROLE_DIR + "/role.sh"
 # the machine agent from the install media (docs/design/engine.md, "A new machine"): what puts it in place and its key,
 # run once after the first role, then gone; the machine reports and keeps itself current from then on, no first push
 AGENT_INSTALL = ROLE_DIR + "/agent-install.sh"
 AGENT_INSTALL_KEY = ROLE_DIR + "/agent-install.key"
+
+
+# a name none of them has (a setting not made yet, a typing error: validate says so): it can do nothing
+NONE = types.SimpleNamespace(
+    NAME="", ORDER=0, LABEL="", ABOUT="", BLOCK="", MEDIA="", INSTALLS=False, NETBOOT=False, ADOPT="", PASSPHRASE=False,
+    PASSWORD_ON_MEDIA=False, BOOT="", BOOT_SSH_PORT=22, UPDATES="", ROLLBACK=False, FIREWALL="", RUNTIME="", IN_RAM=False,
+    SWITCHES=False, LIKE="", encrypted=lambda cfg: False, one_time_password=lambda cfg: False, noswap=lambda cfg: False,
+    window_files=lambda host: [], os_updates=lambda host: ("", []))
+
+
+@functools.lru_cache(maxsize=None)
+def _found():
+    folders = [importlib.import_module("%s.%s" % (__name__, m.name)) for m in pkgutil.iter_modules(__path__) if m.ispkg]
+    return {s.NAME: s for s in sorted(folders, key=lambda s: s.ORDER)}
+
+
+def every():
+    """Every operating system, in the order they are listed."""
+    return list(_found().values())
+
+
+def get(name):
+    """The operating system of that name (`target` in the settings): its folder here, or NONE."""
+    return _found().get(str(name or ""), NONE)
 
 
 def agent_files(host):
@@ -34,7 +90,7 @@ ROLE_MARKER = ROLE_DIR + "/role.done"
 # copy: BACKUP_JOBS): how long they take nobody knows beforehand, so the window cannot be placed around them, and a
 # window moved after its Tang servers' machines' (windows.py) may land on them; at the window's end the restart
 # waits for the next one, says who held it (HELD_FILE), and that one does not wait for them (SKIPPED_FILE). Its rings are asked again right before the restart: they may have gone while it waited.
-WINDOW_MARK = "kiwi-window-restart 5"       # what an older machine's copy lacks (firmware.prepare_script)
+WINDOW_MARK = "kiwi-window-restart 6"       # what an older machine's copy lacks (firmware.prepare_script)
 WINDOW_SCRIPT = ROLE_DIR + "/window-restart.sh"
 HELD_FILE = "/run/kiwi-server/restart-held"
 # a window whose restart a backup job held back to its end: "BEGIN JOB". The next window does not wait for backup
@@ -76,6 +132,7 @@ WINDOW_RESTART = r'''#!/bin/sh
 # kiwi-server: the update window's restart (%(mark)s; targets/__init__.py). Its timer starts it at the window's
 # beginning. Never after the window's end; while fwupd writes a firmware update, or one of its backup jobs runs, it
 # waits, until that end at most. With Self-unlock for updates it has that turned on first (selfunlock.py).
+%(check)skiwi_skipped >/dev/null && exit 0
 self=%(self)s
 timer=${1:-kiwi-staged-reboot}
 why=""
@@ -147,6 +204,7 @@ left_out() {
 while ask; r=$?; [ "$r" != 0 ] && [ "$(left)" -gt 0 ]; do sleep 30; done
 [ "$r" = 0 ] || left_out "$r"
 %(turn)swhile :; do
+    kiwi_skipped >/dev/null && stay
     who=$(held); job=$(busy)
     [ -n "$who$job" ] || %(free)s
     if [ "$(date +%%s)" -ge $((end - 60)) ]; then
@@ -185,6 +243,7 @@ if command -v flock >/dev/null 2>&1; then
     n=$(left); [ "$n" -gt 0 ] || n=1
     if ! flock -w "$n" 8; then echo "$why, but an apply ran until the window's end: the next window"; stay; fi
 fi
+kiwi_skipped >/dev/null && stay
 rm -f %(held)s %(skipped)s
 echo "$why, rebooting"
 mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
@@ -205,6 +264,7 @@ turn() {
         stay
     }
     trap '/bin/bash %(path)s done' EXIT
+    kiwi_skipped >/dev/null && stay
     who=$(held); job=$(busy)        # (that may have taken an hour)
     [ -z "$who$job" ] || { /bin/bash %(path)s done; return 1; }
 }
@@ -213,7 +273,7 @@ turn() {
 
 def window_restart_sh(host):
     """The update window's restart for this machine: its window's time and length from its settings."""
-    from .. import selfunlock, turns
+    from .. import selfunlock, turns, updateskip
     u, two, itself = host.updates(), turns.other(host) is not None, selfunlock.updates(host)
     # what comes once nothing holds it back: its turn (it may take an hour), then Self-unlock (minutes), and who holds it back is asked again
     free = {(False, False): "break",
@@ -221,7 +281,7 @@ def window_restart_sh(host):
             (False, True): "{ [ \"$self\" = updates ] || break; self=asked; self_ask; continue; }",
             (True, True): "{ turn || continue; [ \"$self\" = updates ] || break; self=asked; self_ask; [ -n \"$(held)$(busy)\" ] || break; "
                           "/bin/bash %s done; continue; }" % turns.PATH}[two, itself]
-    return WINDOW_RESTART % {"mark": WINDOW_MARK, "time": u["time"], "minutes": int(u["length_minutes"]),
+    return WINDOW_RESTART % {"mark": WINDOW_MARK, "check": updateskip.CHECK, "time": u["time"], "minutes": int(u["length_minutes"]),
                              "self": "updates" if itself else "", "unlock": selfunlock.PATH,
                              "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY, "agent": AGENT,
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "tang_ask": TANG_ASK, "jobs": BACKUP_JOBS,
@@ -243,47 +303,17 @@ def window_files(host):
     (try-restart; never the restart's own unit: that would restart the machine now). The role's window step
     (roles.window_lines) writes them anew where they are there and differ: until then only install media wrote them,
     and a new time never reached a running machine. `beside`: one that is not there is written where that file is.
-    A Debian or Armbian machine installed before 2.338.0 has a unit that restarts at once, in one line, and no
-    script (two of kiwi2's, 14 Dec 2026): it gets the script, then the unit that runs it. Its guards are the
-    unit's drop-ins (unlock.py's rings and key-only), which stay. None in RAM (coreos-ram): the boot from a new ISO
-    is its update."""
-    from . import coreos, debian
-    if host.target in ("debian", "armbian"):
-        svc, timer = debian.reboot_units(host)
-        return [(WINDOW_SCRIPT, window_restart_sh(host), 0o755, "", REBOOT_UNIT),
-                (REBOOT_UNIT, svc, 0o644, "", ""),
-                ("/etc/systemd/system/kiwi-reboot-if-required.timer", timer, 0o644, "kiwi-reboot-if-required.timer", "")]
-    if host.target == "ucore":
-        timer = next(u["contents"] for u in coreos.staged_reboot_units(host) if u["name"] == "kiwi-staged-reboot.timer")
-        return [("/etc/systemd/system/kiwi-staged-reboot.timer", timer, 0o644, "kiwi-staged-reboot.timer", ""),
-                (coreos.STAGED_REBOOT_SCRIPT, coreos.staged_reboot_sh(host), 0o755, "", "")]
-    if coreos.stages(host):
-        # Fedora CoreOS whose disk opens through Tang servers. One installed before it had any ran under Zincati: what
-        # takes its place is written beside Zincati's own file, each beside the one before it
-        units = {u["name"]: u["contents"] for u in coreos.staged_reboot_units(host)}
-        service, timer = "/etc/systemd/system/kiwi-staged-reboot.service", "/etc/systemd/system/kiwi-staged-reboot.timer"
-        return [(coreos.STAGED_REBOOT_SCRIPT, coreos.staged_reboot_sh(host), 0o755, "", coreos.ZINCATI_WINDOW),
-                (service, units["kiwi-staged-reboot.service"], 0o644, "", coreos.STAGED_REBOOT_SCRIPT),
-                (timer, units["kiwi-staged-reboot.timer"], 0o644, "kiwi-staged-reboot.timer", service)]
-    if host.target == "coreos":
-        return [(coreos.ZINCATI_WINDOW, coreos.zincati_config(host), 0o644, "zincati.service", "")]
-    return []
+    None in RAM (coreos-ram): the boot from a new ISO is its update."""
+    return get(host.target).window_files(host)
 
 
 def os_updates(host):
     """(how its OS updates are installed, [(path, text)]) as the role keeps them on a running machine (roles.os_updates
-    step): "apt", unattended-upgrades and its apt settings (Debian, Armbian: debian.update_files); "rpm-ostree", its
-    timer that stages them (uCore); "instead-of-zincati", the same on Fedora CoreOS with Tang servers (coreos.stages);
+    step): "apt", unattended-upgrades and its apt settings (Debian, Armbian: debian.install.update_files); "rpm-ostree", its
+    timer that stages them (uCore); "instead-of-zincati", the same on Fedora CoreOS with Tang servers (coreos.install.stages);
     "", nothing (CoreOS: Zincati's strategy is a window file; in RAM: a new ISO). Its
     install media set them once (late_script, adopt, Ignition); this brings a later change of updates.enabled."""
-    from . import coreos, debian
-    if host.target in ("debian", "armbian"):
-        return "apt", debian.update_files(host)
-    if host.target == "ucore":
-        return "rpm-ostree", []
-    if coreos.stages(host):
-        return "instead-of-zincati", []
-    return "", []
+    return get(host.target).os_updates(host)
 
 
 def on_calendar(days, time_hhmm):

@@ -8,11 +8,12 @@ import copy
 import re
 import yaml
 
+from . import targets as systems
 from . import access, machtable, pagelock, util
 from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
-TARGETS = {"ucore": "uCore", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian", "coreos-ram": "Fedora CoreOS in RAM"}
+TARGETS = {s.NAME: s.LABEL for s in sorted(systems.every(), key=lambda s: s.NAME != "ucore")}      # the default first
 GONE_DO = {"tell": "Alert only", "restart": "Restart", "reinstall": "Restart (reinstall is not built yet)"}
 
 # ---------------------------------------------------------------------------

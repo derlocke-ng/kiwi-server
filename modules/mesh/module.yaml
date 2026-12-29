@@ -4,7 +4,7 @@ module:
   name: mesh
   title: WireGuard interfaces
   summary: "One VPN address, through each master and directly at a site"
-  version: 0.10.5
+  version: 0.10.6
   description: "The machine's one VPN address by the kernel's WireGuard: an interface per master in use (systemd-networkd, or by the app itself where the system has none), the VPN subnet routed through the first master that answers, and the machines at the same site as direct peers at their LAN addresses (docs/design/one-address.md)."
   category: network
   node_types: [node]
@@ -85,8 +85,8 @@ settings:
   - key: vpn_ports
     type: list
     group: Advanced
-    label: More ports on the VPN
-    help: "Ports of this machine that the VPN reaches besides its web server, SSH and its apps' own, like 8080/tcp or 27015-27020/udp. Where firewalld runs, these ports open there too, for the VPN's addresses."
+    label: Extra VPN ports
+    help: "Add ports like 8080/tcp or 27015-27020/udp. Active firewalld and ufw open them for the VPN's addresses."
     default: []
     pattern: '[0-9]{1,5}(-[0-9]{1,5})?/(tcp|udp)'
   - key: mesh_ssh

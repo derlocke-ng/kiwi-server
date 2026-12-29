@@ -1766,7 +1766,7 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
         self.encrypted()
         self.assertTrue(self.c.login(self.PW))
         key = self.c.recovery_key()
-        with mock.patch.object(self.c, "_for_the_keys_now", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+        with mock.patch.object(store.Store, "_swap_in", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.c.recovery_set(self.PW, typed=key[-8:])
         self.c.store.lock()
         self.c = self.control()
@@ -1835,18 +1835,17 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
 
     @contextlib.contextmanager
     def another_command_ends(self):
-        """Another kiwi-server process saves the store as every command does at its end, while this one encrypts it and its note stands."""
-        encrypt, others = store.Store._encrypt, []
+        """Another kiwi-server process saves the store as every command does at its end, while this one puts its new files in place."""
+        swap_in, others = store.Store._swap_in, []
 
-        def slow(st, data):
-            written = encrypt(st, data)         # (the sum of what it wrote: the caller notes it)
-            if not others and os.path.exists(st.changing):
+        def slow(st, folder):
+            if not others:
                 others.append(subprocess.Popen([sys.executable, "-c", "import sys; from kiwiserver import store; store.Store(sys.argv[1]).sync()", st.dir],
                                                env=dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(store.__file__)))))
                 with contextlib.suppress(subprocess.TimeoutExpired):        # (it waits for this change to end)
                     others[0].wait(3)
-            return written
-        with mock.patch.object(store.Store, "_encrypt", slow):
+            return swap_in(st, folder)
+        with mock.patch.object(store.Store, "_swap_in", slow):
             yield others
         self.assertEqual([p.wait(60) for p in others], [0])
 
@@ -1879,28 +1878,42 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
         reload.assert_called_once_with()
         self.assertIn("laptop", dict(self.c.store.ways()))
 
-    def test_no_network_backup_while_a_change_of_the_keys_is_cut_off(self):
+    def test_a_network_backup_after_a_cut_is_whole_for_the_new_key(self):
+        """It finishes the change first: never the store for one recovery key and the settings for the other."""
         from kiwiserver import backup
         old, new = self.with_a_recovery_key(), self.c.recovery_key()
-        with mock.patch.object(store.Store, "_encrypt", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt):
+        with mock.patch.object(store.Store, "_swap_in", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt):
             self.c.recovery_set(self.PW, typed=new[-8:])
         self.dark(self.c.store)
         # a controller's folder after the same cut: the settings as they are, the store closed
         text = store.decrypt_file(old, self.f.path + ".age")
         os.remove(self.f.path)
         util.write_bytes(self.f.path, text, 0o600)
-        with self.assertRaisesRegex(KiwiError, "cut off"):
-            backup.create_copy(config.Fleet.load(self.f.path))
+        self.assertTrue(self.c.store.swap_begun())
+        data = backup.create_copy(config.Fleet.load(self.f.path))
+        self.assertFalse(self.c.store.swap_begun())
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            files = [m.name for m in tar.getmembers() if m.name.endswith(".age")]
+            self.assertGreaterEqual(len(files), 2)
+            for name in files:
+                made = os.path.join(self.tmp, "from-the-backup")
+                util.write_bytes(made, tar.extractfile(name).read(), 0o600)
+                store.decrypt_file(new, made)
         os.remove(self.f.path)
         self.c = self.control()
-        self.assertEqual(self.one_key_opens_all(old, new, "after the refused backup", reset=False), new)
+        self.assertEqual(self.one_key_opens_all(old, new, "after the backup", reset=False), new)
         self.assertTrue(self.c.login(self.PW))
         self.assertTrue(backup.create_copy(config.Fleet.load(self.f.path)))
 
     def test_a_full_disk_keeps_the_old_recovery_key(self):
         old, new = self.with_a_recovery_key(), self.c.recovery_key()
-        with mock.patch.object(store.Store, "_encrypt", side_effect=OSError(28, "No space left on device")), \
-                self.assertRaisesRegex(KiwiError, "its keys are as before"):
+        write = util.write_bytes
+
+        def full(path, *a, **kw):
+            if os.path.basename(os.path.dirname(path)) == store.SWAP:
+                raise OSError(28, "No space left on device")
+            return write(path, *a, **kw)
+        with mock.patch.object(util, "write_bytes", full), self.assertRaisesRegex(KiwiError, "nothing changed"):
             self.c.recovery_set(self.PW, typed=new[-8:])
         self.assertEqual(self.c.recovery_pending(), new)                        # (still to be tried again)
         self.dark(self.c.store)
@@ -1922,12 +1935,15 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
 
     def test_a_full_disk_after_the_store_says_to_keep_both_recovery_keys(self):
         old, new = self.with_a_recovery_key(), self.c.recovery_key()
-        with mock.patch.object(self.c, "save_fleet", side_effect=OSError(28, "No space left on device")), \
-                self.assertRaisesRegex(KiwiError, "keep both recovery keys"):
+        settle = util.settle
+
+        def full(tmp, path):
+            if path == self.f.path + ".age":
+                raise OSError(28, "No space left on device")
+            return settle(tmp, path)
+        with mock.patch.object(util, "settle", full), self.assertRaisesRegex(KiwiError, "keep both recovery keys"):
             self.c.recovery_set(self.PW, typed=new[-8:])
         self.assertIsNone(self.c.recovery_pending())
-        self.c.save_fleet()                                                     # (the next change)
-        store.decrypt_file(new, self.f.path + ".age")
         self.dark(self.c.store)
         self.c = self.control()
         self.assertEqual(self.one_key_opens_all(old, new, "room again", reset=False), new)

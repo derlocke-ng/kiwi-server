@@ -234,8 +234,10 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
         container.append("StopTimeout=%d" % _seconds(body["stop_grace_period"]))
     env_lines = []
     for k, v in _env_items(body.get("environment")):
-        if env_file and _is_secret(v, secrets):
-            env_lines.append("%s=%s" % (k, str(v).replace("$$", "$")))
+        # Compose doubles each dollar. Compare the value the container gets with the secret as given.
+        raw = str(v).replace("$$", "$")
+        if env_file and _is_secret(raw, secrets):
+            env_lines.append("%s=%s" % (k, raw))
         else:
             container.append("Environment=%s" % _esc("%s=%s" % (k, v)))
     if env_lines:

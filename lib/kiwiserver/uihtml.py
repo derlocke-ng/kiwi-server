@@ -52,6 +52,23 @@ def icon(name, cls="ico"):
     return ('<svg class="%s" viewBox="0 0 24 24" aria-hidden="true">%s</svg>' % (cls, body)) if body else ""
 
 
+# libadwaita's avatar: the text's colour is its g_str_hash over these (text, top, bottom)
+FACES = (("cfe1f5", "83b6ec", "337fdc"), ("caeaf2", "7ad9f1", "0f9ac8"), ("cef8d8", "8de6b1", "29ae74"), ("e6f9d7", "b5e98a", "6ab85b"),
+         ("f9f4e1", "f8e359", "d29d09"), ("ffead1", "ffcb62", "d68400"), ("ffe5c5", "ffa95a", "ed5b00"), ("f8d2ce", "f78773", "e62d42"),
+         ("fac7de", "e973ab", "e33b6a"), ("e7c2e8", "cb78d4", "9945b5"), ("d5d2f5", "9e91e8", "7a59ca"), ("f2eade", "e3cf9c", "b08952"),
+         ("e5d6ca", "be916d", "785336"), ("d8d7d3", "c0bfbc", "6e6d71"))
+
+
+def face(name):
+    """Somebody's picture as Kiwi Server's Adw.Avatar draws it: the first letters of the first and the last word, in the name's colour."""
+    n = 5381
+    for c in name.encode():
+        n = (n * 33 + (c - 256 if c > 127 else c)) & 0xffffffff
+    words = name.split()
+    return '<span class="adw-face" aria-hidden="true" style="color:#%s;background:linear-gradient(#%s,#%s)">%s</span>' % (
+        *FACES[n % len(FACES)], esc("".join(w[0] for w in words[:1] + words[1:][-1:]).upper()))
+
+
 def control(b, ctx, cls="adw-btn"):
     """A button: a link for a place, a form for something to do (with its question), nothing where the page has no way."""
     a = ctx.act(b["do"], b["label"])
@@ -204,15 +221,16 @@ def row(r, ctx):
         a = ctx.act(r.get("go"), r["title"])
         if a is None:
             return ""
-        if "href" in a:
-            return '<a class="adw-row button-row" href="%s">%s</a>' % (esc(a["href"]), esc(r["title"]))
+        if "href" in a:                     # (`more`: Show 50 more of a long list, and of how many; LIST_JS)
+            return '<a class="adw-row button-row"%s href="%s">%s%s</a>' % (" data-more" if r.get("more") else "", esc(a["href"]), esc(r["title"]), (
+                '<span class="caption dim">%s</span>' % esc(r["more"])) if r.get("more") else "")
         return posted(a, asks(None, a.get("confirm") or "", r["title"]), '<button class="adw-row button-row">%s%s</button>' % (
             theme_icon(r["icon"][0]) if r.get("icon") else "", esc(r["title"])), ctx, "adw-rowform")
     if r.get("expand"):                     # AdwExpanderRow: a row that opens to the rows inside
         inside = "".join(row(x, ctx) for x in r["expand"])
         head = row(dict(r, expand=None, go=None, arrow=True), ctx)
-        return '<details class="adw-exp"%s><summary>%s</summary><div class="adw-exp-in">%s</div></details>' % (
-            ((' id="%s"' % esc("-".join(r["mark"]))) if r.get("mark") else "") + (" open" if r.get("open") else ""), head, inside)
+        return '<details class="adw-exp"%s><summary>%s</summary><div class="adw-exp-in"%s>%s</div></details>' % (
+            ((' id="%s"' % esc("-".join(r["mark"]))) if r.get("mark") else "") + (" open" if r.get("open") else ""), head, listed(r), inside)
     if r.get("off"):                        # an action that cannot work now: dimmed, its reason as its subtitle
         return ('<div class="adw-row off" aria-disabled="true"><span class="adw-rt"><span class="title">%s</span>%s</span></div>' % (
             esc(r["title"]), ('<span class="subtitle">%s</span>' % esc(r["sub"])) if r.get("sub") else ""))
@@ -224,7 +242,10 @@ def row(r, ctx):
     buttons = [control(b, ctx) for b in r.get("buttons") or []]
     chevron = go is not None and r["go"].startswith("/") and not any(b["do"] == r["go"] for b in r.get("buttons") or [])
     tail = spark(r["spark"]) if r.get("spark") else ""
-    tail += "".join(pill(t, k) for t, k in r.get("pills") or []) + (pill(r["tag"], "acc") if r.get("tag") else "")
+    pills = "".join(pill(t, k) for t, k in r.get("pills") or [])
+    # (beside buttons in a box of their own: on a phone they get a line under the name where both do not fit)
+    split = bool(pills and buttons and not tail)
+    tail += ("" if split else pills) + (pill(r["tag"], "acc") if r.get("tag") else "")
     if r.get("parts"):                      # (a chip each with the app's name, as Machines has them)
         tail += '<span class="adw-parts">%s</span>' % "".join('<span class="ks-part"%s>%s</span>' % (
             (' title="%s"' % esc(t)) if t else "", esc(n)) for n, t in r["parts"])
@@ -251,6 +272,8 @@ def row(r, ctx):
         tail += icon("adw-external-link-symbolic")
     elif r.get("arrow"):
         tail += theme_icon("pan-end-symbolic", "ico sym adw-exparrow")
+    if split:
+        tail = '<span class="adw-pills">%s</span><span class="adw-acts">%s</span>' % (pills, tail)
     pic = ""
     if r.get("icon"):
         name, level, tip = (list(r["icon"]) + ["", ""])[:3]
@@ -332,6 +355,26 @@ def spark(bars):
     return '<span class="ks-spark">%s</span>' % "".join(out)
 
 
+def search(f, ctx):
+    """A list's search (kiwiserver.ui.long_lists; a table's filter): what is typed is asked of the server, Enter or not (LIST_JS).
+    Inside another form (Access rules) its form goes after that one, as posted()'s."""
+    keep = "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in sorted((f.get("keep") or {}).items()))
+    outside = getattr(ctx, "outside", None)
+    ident = "xf%d" % len(outside) if outside is not None else ""
+    entry = '%s<input type="search" name="%s" value="%s" placeholder="%s" aria-label="%s"%s%s>' % (
+        theme_icon("system-search-symbolic"), esc(f.get("name") or "q"), esc(f["q"]), esc(f.get("placeholder") or "Search"),
+        esc(f.get("label") or "Filter"), " autofocus" if f["q"] else "", ' form="%s"' % ident if ident else "")
+    if ident:
+        outside.append('<form id="%s" method="get" action="%s" role="search">%s</form>' % (ident, esc(f["go"]), keep))
+        return '<div class="adw-filter">%s</div>' % entry
+    return '<form class="adw-filter" method="get" action="%s" role="search">%s%s</form>' % (esc(f["go"]), keep, entry)
+
+
+def listed(p):
+    """The mark of a long list's rows, by which LIST_JS puts the next ones in their place; "" for any other list."""
+    return ' data-list="%s"' % esc(p["long"]["key"]) if p.get("long") else ""
+
+
 def group(p, ctx):
     """AdwPreferencesGroup: its title, its description, and on the title's line its ⓘ and small flat buttons (Kiwi
     Server's header); then its rows in a boxed list."""
@@ -343,12 +386,14 @@ def group(p, ctx):
             ('<h2 class="heading">%s</h2>' % esc(p["title"])) if p.get("title") else "",
             ('<p class="adw-desc dim">%s</p>' % esc(p["desc"])) if p.get("desc") else "",
             ('<div class="adw-hs">%s</div>' % suffix) if suffix else "")
+    find = search(p["long"]["search"], ctx) if (p.get("long") or {}).get("search") else ""
     rows = "".join(row(r, ctx) for r in p["rows"])
+    rows = '%s<div class="boxed-list"%s>%s</div>' % (find, listed(p), rows) if rows else ""
     anchor = (' id="%s"' % esc(p["key"].replace(":", "-"))) if p.get("key") else ""      # (an address leads to it: /access#tor)
     if p.get("fold"):                   # (Kiwi Server: a toggle in the heading hides the list; the heading stays)
         return ('<details class="adw-group adw-gfold"%s><summary>%s%s</summary>%s</details>' % (
-            anchor, head, theme_icon("pan-end-symbolic", "ico sym adw-exparrow"), ('<div class="boxed-list">%s</div>' % rows) if rows else ""))
-    return '<section class="adw-group"%s>%s%s</section>' % (anchor, head, ('<div class="boxed-list">%s</div>' % rows) if rows else "")
+            anchor, head, theme_icon("pan-end-symbolic", "ico sym adw-exparrow"), rows))
+    return '<section class="adw-group"%s>%s%s</section>' % (anchor, head, rows)
 
 
 def tiles(p, ctx):
@@ -440,9 +485,7 @@ def table(p, ctx):
     narrow = [{"label": b["label"], "line": b.get("tip") or "", "do": b["do"], "narrow": True}
               for b in p["buttons"] if b.get("narrow") == "menu"]
     more = menu(_menu_entries(narrow + p["menu"], ctx), ctx, "For every machine")
-    line = ('<div class="adw-mline"><form class="adw-filter" method="get" action="/machines" role="search">%s<input type="search" '
-            'name="q" value="%s" placeholder="%s" aria-label="Filter the machines"%s></form>%s%s</div>' % (
-                theme_icon("system-search-symbolic"), esc(f["q"]), esc(f["placeholder"]), " autofocus" if f["q"] else "", buttons, more))
+    line = '<div class="adw-mline">%s%s%s</div>' % (search(dict(f, go="/machines", label="Filter the machines"), ctx), buttons, more)
     bar = p["bar"]
     many, desks = ([b for b in (bar or {}).get(k) or [] if not (ctx.act(b["do"], b["label"]) is None and refused(ctx, b["do"]))] for k in ("machines", "desktops"))
     # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar comes up at the foot when something is ticked)
@@ -515,7 +558,14 @@ def table(p, ctx):
     empty = ('<p class="caption dim adw-empty">%s</p>' % esc(p["empty"])) if p["empty"] else ""
     return ('<div class="adw-mtop"><div class="adw-counts">%s</div>%s</div>'
             '<form id="mt" class="adw-col adw-mt %s" method="post" action="/run-many">%s%s%s</form>%s%s' % (
-                counts, line, hide, ctx.tok, "".join(sites), bar_html, empty, TABLE_JS))
+                counts, line, hide, ctx.tok, long_rows(p, "".join(sites), ctx), bar_html, empty, TABLE_JS))
+
+
+def long_rows(p, rows, ctx):
+    """A table's rows; of a long one with the mark LIST_JS knows them by, and Show 50 more under them."""
+    if not p.get("long"):
+        return rows
+    return '<div class="adw-long"%s>%s%s</div>' % (listed(p), rows, '<div class="boxed-list">%s</div>' % row(p["more"], ctx) if p.get("more") else "")
 
 
 def _why(why, ctx):
@@ -547,12 +597,11 @@ def grid(p, ctx):
     f, buttons = p.get("filter"), "".join(control(b, ctx) for b in others)
     if f or buttons:
         out.append('<div class="adw-mline">%s%s</div>' % (
-            ('<form class="adw-filter" method="get" action="%s" role="search">%s<input type="search" name="q" value="%s" placeholder="%s" '
-             'aria-label="%s"%s></form>' % (esc(f["go"]), theme_icon("system-search-symbolic"), esc(f["q"]), esc(f["placeholder"]),
-                                            esc(f.get("label") or "Filter"), " autofocus" if f["q"] else "")) if f else '<span class="adw-fill"></span>',
+            search(f, ctx) if f else '<span class="adw-fill"></span>',
             buttons))
     head = '<div class="adw-tr adw-thead">%s</div>' % "".join(
         '<span class="c-%s"%s>%s</span>' % (esc(k), (' title="%s"' % esc(tip)) if tip else "", esc(h)) for k, h, tip in cols)
+    folds = []
     for g in p["groups"]:
         rows = []
         for r in g["rows"]:
@@ -580,10 +629,11 @@ def grid(p, ctx):
                                                                      esc(mark[0] or "row"), esc(mark[1]), "".join(cells)))
         lst = '<div class="boxed-list adw-table">%s%s</div>' % (head, "".join(rows))
         if g.get("title"):
-            out.append('<details class="adw-fold adw-site" open><summary>%s<span class="heading">%s</span><span class="caption dim">(%d)</span>'
+            folds.append('<details class="adw-fold adw-site" open><summary>%s<span class="heading">%s</span><span class="caption dim">(%d)</span>'
                        '</summary>%s</details>' % (theme_icon("pan-end-symbolic", "ico sym arrow"), esc(g["title"]), g["n"], lst))
         else:
-            out.append(lst)
+            folds.append(lst)
+    out.append(long_rows(p, "".join(folds), ctx))
     if p.get("empty"):
         out.append('<p class="caption dim adw-empty">%s</p>' % esc(p["empty"]))
     widths = list(p.get("widths") or [])
@@ -854,7 +904,11 @@ def form_of(p, ctx, inside, cls, here=False):
     the bar at the foot, Save; the bar's buttons say which they are by then= (Save and apply: "apply")."""
     save = ctx.act(p["buttons"][0]["do"], p["buttons"][0]["label"])
     if save is None and refused(ctx, p["buttons"][0]["do"]):     # (it is read, and nothing of it is changed)
-        return '<fieldset class="%s adw-readonly" disabled>%s</fieldset>' % (cls, inside())
+        body = inside()
+        if 'type="search"' in body:         # (a long list in it is searched all the same: each of the others is off by itself)
+            body = re.sub(r'<(input|select|textarea|button)(?= )(?![^>]*(?:type="search"|name="[qn]-))', r"<\1 disabled", body)
+            return '<div class="%s adw-readonly">%s</div>' % (cls, body)
+        return '<fieldset class="%s adw-readonly" disabled>%s</fieldset>' % (cls, body)
     if save is None or "post" not in save:
         return ""
     ctx.outside, ctx.here = [], here
@@ -884,14 +938,43 @@ FOOT_JS = """<script>(function(){var f=document.currentScript.previousElementSib
 if(!f||f.dataset.foot)return;f.dataset.foot=1;var bar=f.querySelector('.adw-sbar'),note=bar.querySelector('[data-note]'),only=(bar.dataset.apply||'').split(' ').filter(Boolean);
 function key(n){return n.replace(/^[a-z]+:/,'')}
 function count(){var names={},late=false;f.querySelectorAll('input[name],select[name],textarea[name]').forEach(function(e){
-var t=e.type;if(t=='hidden'||t=='search'||t=='submit'||e.name=='csrf')return;var ch=(t=='checkbox'||t=='radio')?e.checked!=e.defaultChecked:
+var t=e.type;if(e.dataset.kept){names[key(e.name)]=1;return}if(t=='hidden'||t=='search'||t=='submit'||e.name=='csrf')return;var ch=(t=='checkbox'||t=='radio')?e.checked!=e.defaultChecked:
 e.tagName=='SELECT'?[].some.call(e.options,function(o){return o.selected!=o.defaultSelected}):e.value!=e.defaultValue;
 if(ch){var k=key(e.name);names[k]=1;if(only.some(function(p){return k==p||k.indexOf(p+'.')==0}))late=true}});
 var n=Object.keys(names).length;note.textContent=n?n+(n==1?' change':' changes'):note.dataset.note;note.classList.toggle('dim',!n);
 var r=bar.querySelector('[type=reset]');if(r)r.disabled=!n;var s=bar.querySelector('[data-blue=save]'),a=bar.querySelector('[data-blue=apply]');
 if(s&&a){s.classList.toggle('suggested',!late);a.classList.toggle('suggested',late)}}
 f.addEventListener('input',count);f.addEventListener('change',count);
-f.addEventListener('reset',function(){setTimeout(function(){f.querySelectorAll('input[data-module]').forEach(function(c){c.dispatchEvent(new Event('change'))});count()})});count()})()</script>"""
+f.addEventListener('reset',function(){if(f.querySelector('[data-kept]')){location.reload();return}setTimeout(function(){f.querySelectorAll('input[data-module]').forEach(function(c){c.dispatchEvent(new Event('change'))});count()})});count()})()</script>"""
+
+
+# a long list's search and its Show 50 more, without the page anew: the same address is asked, and the list's rows are taken from
+# the answer; ticks, open rows and settings changed but not saved stay (one that the search leaves out goes along in a hidden field)
+LIST_JS = """<script>(function(){if(window.ksList)return;window.ksList=1;var asked=0,made=0,wait;
+function at(path,k,v){var p=new URLSearchParams(location.pathname==path?location.search:'');['auto','answer'].forEach(function(x){p.delete(x)});
+if(k.indexOf('q-')==0)p.delete('n-'+k.slice(2));if(v)p.set(k,v);else p.delete(k);var q=p.toString();return path+(q?'?'+q:'')}
+function state(l){var s={open:[],ticks:[],kept:l.ksKept||{}};l.querySelectorAll('details[id][open]').forEach(function(d){s.open.push(d.id)});
+l.querySelectorAll('input[name=host]:checked,input[name=desk]:checked').forEach(function(x){s.ticks.push(x.name+' '+x.value)});
+if(l.closest('form.adw-sheet'))l.querySelectorAll('input[name],select[name],textarea[name]').forEach(function(e){if(e.type=='hidden')return;var b=e.type=='checkbox';
+var was=e.tagName=='SELECT'?[].filter.call(e.options,function(o){return o.defaultSelected})[0]:0;
+if(b?e.checked!=e.defaultChecked:e.tagName=='SELECT'?!(was&&was.selected):e.value!=e.defaultValue)s.kept[e.name]={on:!b||e.checked,value:e.value};else delete s.kept[e.name]});return s}
+function put(l,s){l.ksKept=s.kept;s.open.forEach(function(i){var d=document.getElementById(i);if(d)d.open=true});
+l.querySelectorAll('input[name=host],input[name=desk]').forEach(function(x){if(s.ticks.indexOf(x.name+' '+x.value)>=0)x.checked=true});
+Object.keys(s.kept).forEach(function(n){var k=s.kept[n],e=[].filter.call(l.querySelectorAll('[name]'),function(x){return x.name==n}),v=e.filter(function(x){return x.type!='hidden'})[0];
+if(v){if(v.type=='checkbox')v.checked=k.on;else v.value=k.value;return}e.forEach(function(x){x.remove()});
+var h=document.createElement('input');h.type='hidden';h.name=n;h.value=k.value;h.dataset.kept='1';h.disabled=!k.on;l.appendChild(h)});
+if(window.mtn&&document.getElementById('mt'))mtn();var f=l.closest('form');if(f)f.dispatchEvent(new Event('change'))}
+function get(url,key,then){var mine=++asked;fetch(url,{headers:{Accept:'text/html'}}).then(function(r){if(!r.ok||r.redirected)throw 0;return r.text()}).then(function(t){
+if(mine!=asked)return;var d=new DOMParser().parseFromString(t,'text/html'),at='[data-list="'+key+'"]',n=d.querySelector(at),l=document.querySelector(at);if(!n||!l)throw 0;
+n.querySelectorAll('[form]').forEach(function(b){var f=d.getElementById(b.getAttribute('form'));if(!f)return;if(!f.dataset.at){var c=document.importNode(f,true);
+c.id=f.dataset.at='xl'+(++made);document.body.appendChild(c)}b.setAttribute('form',f.dataset.at)});var s=state(l);l.innerHTML=n.innerHTML;put(l,s);history.replaceState(null,'',url);if(then)then(l)}).catch(function(){if(mine==asked&&!document.querySelector('.adw-sheet [data-kept]'))location.href=url})}
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[data-more]');if(!a||e.ctrlKey||e.metaKey||e.shiftKey)return;
+var l=a.closest('[data-list]');if(!l)return;e.preventDefault();var u=new URL(a.href),k='n-'+l.dataset.list;
+get(at(u.pathname,k,u.searchParams.get(k)),l.dataset.list,function(l){var b=l.querySelector('a[data-more]'),r=l.querySelectorAll('.adw-row a,.adw-tr a.heading,summary');if(b)b.focus({preventScroll:true});else if(r.length)r[r.length-1].focus({preventScroll:true})})});
+function ask(i){get(at(i.form.getAttribute('action'),i.name,i.value.trim()),i.name.slice(2))}
+document.addEventListener('input',function(e){var i=e.target;if(i.type!='search'||!i.name||i.name.indexOf('q-')!=0)return;clearTimeout(wait);wait=setTimeout(function(){ask(i)},250)});
+document.addEventListener('submit',function(e){var i=[].filter.call(e.target.elements,function(x){return x.type=='search'&&x.name.indexOf('q-')==0})[0];
+if(i){e.preventDefault();clearTimeout(wait);ask(i)}},true)})()</script>"""
 
 
 def sheet(p, ctx):
@@ -937,6 +1020,9 @@ def draw(parts, ctx):
             buttons = "".join(control(b, ctx, "adw-btn pill") for b in p.get("buttons") or [])
             out.append('<div class="adw-status">%s<h2 class="title-1">%s</h2><p class="dim">%s</p>%s</div>' % (
                 theme_icon(p["icon"], "ico sym big"), esc(p["title"]), esc(p["desc"]), ('<div>%s</div>' % buttons) if buttons else ""))
+        elif p["kind"] == "many":            # groups that are one long list (Services: a group a machine)
+            out.append('%s<div class="adw-long"%s>%s</div>' % (search(p["long"]["search"], ctx) if p["long"].get("search") else "", listed(p),
+                                                              draw(p["parts"], ctx)))
         elif p["kind"] == "sheet":
             out.append(sheet(p, ctx))
         elif p["kind"] == "apps":
@@ -962,11 +1048,136 @@ def draw(parts, ctx):
                 " open" if ctx.open_details else "", theme_icon("pan-end-symbolic", "ico sym arrow"), esc(p["title"]), inner))
         elif p["kind"] == "slot":
             out.append(str(ctx.slot(p["name"], p) or ""))
+        elif p["kind"] == "files":           # a folder of a backup (Open files…)
+            out.append(files(p, ctx))
         elif p["kind"] == "code":            # a file as it is, in a monospace block (Inspect: a role script, a Compose file)
             head = ('<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2>%s</div></div>' % (
                 esc(p["title"]), ('<p class="adw-desc dim">%s</p>' % esc(p["desc"])) if p.get("desc") else "")) if p.get("title") else ""
             out.append('<section class="adw-group">%s<pre class="adw-code">%s</pre></section>' % (head, esc(p["code"])))
     return markupsafe.Markup("".join(out))
+
+
+_LINE = 'viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"'
+FILE_ICONS = {k: "<svg %s>%s</svg>" % (_LINE, v) for k, v in {
+    "folder": '<path d="M3 6.5h6l2 2.2h10v10H3z"/>',
+    "image": '<rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><circle cx="8.6" cy="9.4" r="1.5"/><path d="M4 17l5-4.6 3.4 3 3.2-3.6 5 5"/>',
+    "video": '<rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M10 9.3v5.4l4.6-2.7z"/>',
+    "doc": '<path d="M6 3.5h8l4 4v13H6zM14 3.5v4h4M9 12h6M9 15.5h6"/>', "link": '<path d="M9 15l6-6M8 11l-2 2a3.5 3.5 0 005 5l2-2M16 13l2-2a3.5 3.5 0 00-5-5l-2 2"/>',
+    "down": '<path d="M12 4v11M7.5 11L12 15.4 16.5 11M5 19.5h14"/>',
+    "clock": '<circle cx="12" cy="12" r="8.2"/><path d="M12 7.3V12l3.2 2"/>', "chev": '<path d="M7 10l5 5 5-5"/>'}.items()}
+
+
+def files(p, ctx):
+    """A folder of a backup: the pick of the backup, the crumbs, the years, its rows. One form for all of it: each way on is a
+    button that carries what it asks for (`q`), so no name of a file stands in an address. A name is text here, whatever it
+    says: escaped, and with a writing direction of its own. A click on a file downloads it, so does the arrow of each row; the
+    ticks (`pick`, each a name as JSON) go with the Download of the bar, which stands there once something is ticked."""
+    a, get = ctx.act(p["do"], ""), ctx.act(p["get"], "")
+    if a is None or "post" not in a:
+        return ""
+    get = ' formaction="%s"' % esc(get["post"]) if get and "post" in get else ""
+
+    def way(q, inner, cls="", more=""):
+        return '<button class="%s" name="q" value="%s"%s>%s</button>' % (cls, esc(_js(q)), more, inner) if q else '<span class="%s">%s</span>' % (cls, inner)
+    name = lambda text: "<bdi>%s</bdi>" % esc(text)     # noqa: E731
+    days = "".join(way(None if d["on"] else d["q"], "<span><b>%s</b>%s</span>" % (esc(d["label"]), "<small>%s</small>" % esc(d["sub"]) if d["sub"] else ""),
+                       "mi on" if d["on"] else "mi", ' role="menuitem"') for d in p["days"])
+    out = ['<div class="fb-bar"><details class="pm fb-pick" data-menu="backup"><summary class="adw-btn">%s%s%s</summary><div class="pop" role="menu">%s</div></details></div>' % (
+        FILE_ICONS["clock"], esc(p["day"]), FILE_ICONS["chev"], days)]
+    out.append('<nav class="fb-crumb" aria-label="Folder">%s%s</nav>' % ('<i aria-hidden="true">›</i>'.join(way(c["q"], name(c["label"])) for c in p["crumbs"]),
+                                                                       '<span class="n">%s</span>' % esc(p["count"]) if p["count"] else ""))
+    if p["jump"]:
+        out.append('<div class="fb-jump">%s</div>' % "".join(way(j["q"], esc(j["label"]), "on" if j["on"] else "", ' aria-current="true"' if j["on"] else "")
+                                                             for j in p["jump"]))
+    if p["rows"]:
+        head = lambda k, words: way(p["sorts"][k] if p["sort"] != k else None, words + (" ↓" if p["sort"] == k == "changed" else " ↑" if p["sort"] == k else ""))    # noqa: E731
+        rows = ['<tr><th scope="col" class="t">%s</th><th scope="col" colspan="2">%s</th><th scope="col" class="hid">%s</th><th scope="col" class="r">Size</th>'
+                '<th class="d"></th></tr>' % ('<input type="checkbox" data-page hidden aria-label="Select this page">' if get else "",
+                                              head("name", "Name"), head("changed", "Changed"))]
+        for r in p["rows"]:
+            if "month" in r:
+                rows.append('<tr class="mon"><td colspan="6">%s</td></tr>' % esc(r["month"]))
+                continue
+            can = get and r["get"]
+            rows.append('<tr><td class="t">%s</td><td class="c %s">%s</td><td>%s</td><td class="w hid">%s</td><td class="w r">%s</td><td class="d">%s</td></tr>' % (
+                '<input type="checkbox" name="pick" value="%s"%s aria-label="Select %s">' % (
+                    esc(_js(r["pick"])), "" if r["bytes"] is None else ' data-bytes="%d"' % r["bytes"], esc(r["name"])) if can else "",
+                esc(r["icon"]), FILE_ICONS[r["icon"]], way(r["q"] or (r["get"] if can else None), name(r["name"]), "nm", "" if r["q"] else get),
+                esc(r["changed"]), esc(r["size"]),
+                way(r["get"], FILE_ICONS["down"], "", '%s aria-label="Download %s"' % (get, esc(r["name"]))) if can else ""))
+        out.append('<div class="boxed-list"><table>%s</table></div>' % "".join(rows))
+    else:
+        out.append('<div class="adw-status"><h2 class="title-1">Empty folder</h2><p class="dim">Nothing in it in this backup.</p></div>')
+    if p["before"] or p["next"]:
+        out.append('<div class="fb-pages">%s%s</div>' % (way(p["before"], "Previous", "adw-btn") if p["before"] else "",
+                                                         way(p["next"], "Next", "adw-btn") if p["next"] else ""))
+    if get:
+        out.append('<div class="fb-foot" role="status"><span class="n"><b>Selected</b><small></small></span><button type="reset">Clear</button>%s</div>' % (
+            way(p["here"], "Download", "go", get)))
+    return '<form class="fb" method="post" action="%s" data-at="%s">%s%s</form>' % (esc(a["post"]), esc(_js(p["here"])), ctx.tok, "".join(out))
+
+
+def files_js(url, q):
+    """The places of a backup without a new page for each folder: the browser's Back goes a folder up again instead of asking
+    whether to send a form twice, and while the backup server reads it says so, with Cancel. It keeps the ticks of a folder over its
+    pages and orders, counts them, and says what became of a download that did not begin: the form goes into a frame that nobody
+    sees, where an answer that is no file lands. Without it the forms work as they are, with the ticks of one page."""
+    return '<script data-url="%s" data-q="%s">%s</script>' % (esc(url), esc(q), FILES_JS)
+
+
+FILES_JS = r"""(function(){var s=document.currentScript.dataset,on=null;if(!window.fetch||!window.DOMParser||!window.FormData)return;
+var pages=new Map(),seq=Date.now();
+function remember(u,q){pages.set(++seq,[u,q]);return {kiwi:seq}}
+function own(u){return /^\/api\/machines\/[a-z0-9-]+\/backups\/(open|ls)$/.test(u)}
+function go(u,q,push){var c=new AbortController(),t=Date.now(),b=new FormData(),k=document.querySelector('input[name=csrf]'),w=document.createElement('div');
+if(on)on.abort();on=c;b.append('csrf',k?k.value:'');b.append('q',q);
+document.querySelectorAll('.fb-wait').forEach(function(x){x.remove()});
+w.className='fb-wait';w.setAttribute('role','status');w.innerHTML='<b>Opening the backup…</b><span></span><button type="button">Cancel</button>';
+w.querySelector('button').onclick=function(){c.abort()};document.querySelector('main').appendChild(w);
+var n=setInterval(function(){w.querySelector('span').textContent=Math.round((Date.now()-t)/1000)+' s'},1000);
+fetch(u,{method:'POST',body:b,signal:c.signal,credentials:'same-origin'}).then(function(r){
+if(r.redirected){location.href=r.url;throw 0}return r.text()}).then(function(x){
+var d=new DOMParser().parseFromString(x,'text/html'),m=d.querySelector('main'),o=document.querySelector('main');if(!m)throw {page:1};
+[['main'],['header.hb']].forEach(function(p){var a=d.querySelector(p[0]),z=document.querySelector(p[0]);if(a&&z)z.innerHTML=a.innerHTML});
+document.title=d.title;draw();if(push)history.pushState(remember(u,q),'');o.scrollTop=0;scrollTo(0,0)}).catch(function(e){
+if(e&&e.name!='AbortError'){var x=w.querySelector('b');if(x&&w.isConnected){x.textContent=e.page?'Not opened. Reload the page.':'The control node does not answer.';w.querySelector('span').textContent='';w.querySelector('button').textContent='Close';w.querySelector('button').onclick=function(){w.remove()};clearInterval(n);w=null}}
+}).then(function(){clearInterval(n);if(w)w.remove();if(on===c)on=null})}
+var at='',on2={},n2=0,T='input[type=checkbox][name=pick]';
+function put(k,v){if(!(k in on2))n2++;on2[k]=v}function drop(k){if(k in on2){n2--;delete on2[k]}}
+function size(n){var u=['B','kB','MB','GB','TB'];while(n>=999.5&&u.length>1){n/=1000;u.shift()}return (n<9.95&&u[0]!='B'&&u[0]!='kB'?n.toFixed(1):n.toFixed(0))+' '+u[0]}
+function fresh(f){if(f.dataset.at!=at){at=f.dataset.at;on2={};n2=0}}
+function draw(){var f=document.querySelector('form.fb[data-at]');if(!f)return;fresh(f);
+var here=0,b=f.querySelectorAll(T),a=f.querySelector('[data-page]'),t=f.querySelector('.fb-foot');if(!t)return;
+b.forEach(function(x){x.checked=x.value in on2;if(x.checked)here++;x.closest('tr').classList.toggle('sel',x.checked)});
+if(a){a.hidden=!b.length;a.checked=here&&here==b.length;a.indeterminate=here&&here<b.length}
+var k=Object.keys(on2),sum=0,folders=0;k.forEach(function(x){if(on2[x]==null)folders++;else sum+=on2[x]});var files=n2-folders;
+t.classList.toggle('on',n2>0);t.querySelector('b').textContent=n2+' selected';
+t.querySelector('small').textContent=(files?size(sum):'')+(files&&folders?' + ':'')+(folders?folders+(folders>1?' folders':' folder'):'');
+t.querySelector('.go').textContent=n2==1&&files?'Download':'Download as ZIP'}
+document.addEventListener('change',function(e){var x=e.target;if(!x.closest||!x.closest('form.fb'))return;fresh(x.form);
+function one(x){if(x.checked)put(x.value,x.dataset.bytes==null?null:+x.dataset.bytes);else drop(x.value)}
+if(x.name=='pick')one(x);else if(x.dataset.page!=null)x.form.querySelectorAll(T).forEach(function(y){y.checked=x.checked;one(y)});draw()});
+document.addEventListener('reset',function(e){if(e.target.matches('form.fb')){on2={};n2=0;setTimeout(draw,0)}});
+function get(f,all){var m=Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(8)),function(x){return ('0'+x.toString(16)).slice(-2)}).join(''),
+w=document.createElement('div'),r=document.querySelector('iframe[name=fb-get]'),t=Date.now(),on=true;
+f.querySelectorAll('.fb-more').forEach(function(x){x.remove()});
+function more(k,v){var i=document.createElement('input');i.type='hidden';i.className='fb-more';i.name=k;i.value=v;f.appendChild(i)}
+more('mark',m);if(all){var seen={};f.querySelectorAll(T).forEach(function(x){seen[x.value]=1});Object.keys(on2).forEach(function(k){if(!seen[k])more('pick',k)})}
+if(r)r.remove();r=document.createElement('iframe');r.name='fb-get';r.hidden=true;document.body.appendChild(r);f.target='fb-get';
+document.querySelectorAll('.fb-wait').forEach(function(x){x.remove()});
+w.className='fb-wait';w.setAttribute('role','status');w.innerHTML='<b>Preparing the download…</b><span></span><button type="button">Cancel</button>';document.querySelector('main').appendChild(w);
+function done(){on=false;clearInterval(n);f.removeAttribute('target');f.querySelectorAll('.fb-more').forEach(function(x){x.remove()})}
+w.querySelector('button').onclick=function(){if(on){done();r.remove()}w.remove()};
+var n=setInterval(function(){if(document.cookie.indexOf('kiwi-download='+m)>=0){done();w.remove();document.cookie='kiwi-download=; Path=/; Max-Age=0; SameSite=Strict';return}
+w.querySelector('span').textContent=Math.round((Date.now()-t)/1000)+' s'},300);
+r.onload=function(){if(!on)return;var d,x;try{d=r.contentDocument;if(!d||d.URL=='about:blank')return;x=d.getElementById('said')}catch(e){}
+done();w.querySelector('b').textContent=x?x.textContent:'The download did not start. Log in again, then try again.';w.querySelector('span').textContent='';w.querySelector('button').textContent='Close'}}
+draw();addEventListener('DOMContentLoaded',draw);history.replaceState(remember(s.url,s.q),'');
+document.addEventListener('submit',function(e){var f=e.target,b=e.submitter,u=b&&b.getAttribute('formaction')||f.getAttribute('action')||'',q=b&&b.name=='q'?b.value:f.elements.q&&f.elements.q.value;
+if(/^\/api\/machines\/[a-z0-9-]+\/backups\/download$/.test(u)&&!e.defaultPrevented)return get(f,b.className=='go');
+if(!own(u)||!q||e.defaultPrevented)return;e.preventDefault();go(u,q,true)});
+addEventListener('popstate',function(e){if(!e.state||!e.state.kiwi)return;var k=pages.get(e.state.kiwi);
+if(k)go(k[0],k[1],false);else go(s.url.replace(/\/ls$/,'/open'),'{}',false)})})()"""
 
 
 def hero(h):
@@ -1029,7 +1240,7 @@ textarea{padding:6px 9px}
 .adw-row.activatable{cursor:pointer}.adw-row.activatable:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
 .adw-rt{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;margin:6px 0;overflow-wrap:anywhere}
 .adw-rt .subtitle{font-size:smaller;opacity:.55}
-.adw-rs{display:flex;align-items:center;gap:6px;flex:none}.adw-rs form{display:inline-flex;margin:0}
+.adw-rs{display:flex;align-items:center;gap:6px;flex:none}.adw-pills,.adw-acts{display:flex;align-items:center;gap:6px}.adw-rs form{display:inline-flex;margin:0}
 .adw-value{text-align:right;max-width:60ch}.adw-value.sel{user-select:text}
 .adw-row>.ks-dot{margin:0 6px 0 4px}.adw-gap{display:inline-block;width:34px;flex:none}.adw-row.even{min-height:58px}
 .adw-hs{display:flex;align-items:center;gap:4px}.adw-hbtn .ico{width:16px;height:16px}.adw-hs form{display:inline-flex;margin:0}
@@ -1100,6 +1311,7 @@ a.adw-tile:hover{background-image:linear-gradient(color-mix(in srgb,currentColor
 .ks-count.warn{color:var(--adw-warning)}.ks-count.bad{color:var(--adw-error)}.ks-count.ok{color:var(--adw-success)}
 .ks-count.on{background:color-mix(in srgb,currentColor 25%,transparent)}
 .adw-mline{display:flex;align-items:center;gap:8px}.adw-filter{flex:1;position:relative;margin:0}
+.adw-long{display:contents}.adw-group>.adw-filter,.adw-col>.adw-filter{flex:none;margin-bottom:8px}
 .adw-filter input{width:100%;box-sizing:border-box;padding-left:32px}.adw-filter .ico{position:absolute;left:9px;top:9px;opacity:.8}
 .adw-mbar{display:flex;align-items:center;gap:8px;min-height:34px;position:sticky;bottom:0;z-index:3;padding:8px 12px;margin:0 -12px;
 background:var(--adw-bg);border-top:1px solid var(--adw-shade)}
@@ -1199,6 +1411,12 @@ details.adw-help>summary::-webkit-details-marker,details.adw-menu>summary::-webk
 .adw-states a:hover{background:color-mix(in srgb,currentColor 7%,transparent)}.adw-states a span:nth-child(2){flex:1}.adw-states a b{font-weight:400;opacity:.55}
 .adw-store{display:flex;align-items:center;gap:8px;margin:4px 6px 4px 12px}.adw-store span{flex:1;font-size:82%}.adw-store form{margin:0}
 .adw-store .ico{width:16px;height:16px}
+details.adw-me{display:block;margin:0 4px 4px}details.adw-me>summary,.adw-shell details.adw-me>summary{display:flex;align-items:center;justify-content:flex-start;gap:8px;width:100%;min-height:34px;
+height:auto;padding:5px 8px;box-sizing:border-box;border-radius:9px;background:none}
+details.adw-me>summary:hover,details.adw-me[open]>summary{background:color-mix(in srgb,currentColor 7%,transparent)}
+.adw-me summary b,.adw-me summary small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.adw-me summary small{flex:1;font-size:82%;opacity:.55}
+details.adw-me>summary .ico{width:16px;height:16px;flex:none;transform:rotate(-90deg);opacity:.55}.adw-me .mi b{font-weight:400;font-size:inherit}
+.adw-face{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:10px;font-weight:700}
 /* the content's header bar: AdwHeaderBar, 47 px, its buttons flat */
 header.hb{min-height:47px;padding:0 6px;background:var(--adw-bg)}header.hb .ib{width:34px;height:34px;border-radius:9px}header.hb .ib .ico{width:16px;height:16px}
 header.hb h1{font-size:1em;font-weight:700}.hb-t small{font-size:smaller;opacity:.55;color:inherit}
@@ -1253,6 +1471,7 @@ min-height:52px;font-size:.78em}.adw-vs a span{max-width:100%;overflow:hidden;te
 .adw-row:has(.subtitle):has(.adw-rs .adw-btn){flex-wrap:wrap;row-gap:4px;padding-top:8px;padding-bottom:8px}
 .adw-row:has(.subtitle):has(.adw-rs .adw-btn)>.adw-rt{flex:1 1 calc(100% - 28px)}
 .adw-row:has(.subtitle):has(.adw-rs .adw-btn)>.adw-rs{margin-left:auto}
+.adw-rs:has(>.adw-pills){flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end}.adw-pills{margin-right:auto}
 .adw-shell>aside.adw-side{display:flex;position:fixed;top:0;bottom:0;left:0;z-index:40;width:min(340px,88vw);height:auto;transform:translateX(-100%);
 visibility:hidden;transition:transform .2s ease,visibility 0s linear .2s;box-shadow:0 0 0 1px rgb(0 0 6/7%),0 4px 24px rgb(0 0 6/24%);overscroll-behavior:contain}
 html.adw-sideopen .adw-shell>aside.adw-side{transform:none;visibility:visible;transition:transform .2s ease}
@@ -1274,6 +1493,7 @@ dialog.adw-alert .adw-alert-b>.adw-btn{min-height:48px}
 .adw-shell button,.adw-shell .btn,.adw-shell .adw-btn,.adw-shell input,.adw-shell select{min-height:44px}
 .adw-shell input[type=checkbox],.adw-shell input[type=radio]{min-height:0}.adw-shell .adw-entry input{min-height:26px}.adw-shell .adw-switch{min-height:26px}
 .adw-shell .adw-btn.circular,.adw-shell details.pm>summary,.adw-shell details.adw-help>summary{width:44px;min-width:44px;height:44px;min-height:44px}
+.adw-shell details.adw-me>summary{width:100%}
 .adw-shell .adw-hs>details.adw-help{height:44px}.adw-shell main details:not(.pm)>summary{min-height:44px}.adw-shell main details:not(.pm)>summary:not([class]){padding:11px 0}.adw-switch::before{content:"";position:absolute;inset:-9px -2px}
 .adw-counts{gap:6px 8px;padding:0}
 .adw-tr{grid-template-columns:44px minmax(96px,1fr) minmax(0,112px) minmax(0,72px);column-gap:8px;padding:7px 8px;min-height:48px}
@@ -1296,6 +1516,28 @@ box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb
 .adw-settings:not(.adw-in):not(.adw-dirty)>.adw-sbar{display:none}
 .adw-dirty>.adw-sbar{position:sticky;bottom:calc(60px + env(safe-area-inset-bottom,0px));padding:8px 0;border-top:1px solid var(--adw-shade);background:var(--adw-bg)}
 .adw-toast{bottom:calc(76px + env(safe-area-inset-bottom,0px))}}
+/* a folder of a backup (the drafts of 28 Dec 2026) */
+.fb svg{width:19px;height:19px;flex:none;display:block}.fb button:where(:not(.mi,.adw-btn)){min-height:0;padding:0;background:none;border:0;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.fb-bar{display:flex;gap:8px;margin:0 0 10px}.fb details.fb-pick>summary{display:inline-flex;align-items:center;gap:8px;width:auto;padding:7px 12px;background:color-mix(in srgb,currentColor 10%,transparent)}.fb details.fb-pick>.pop{left:0;right:auto;max-height:60vh;overflow:auto}
+.fb-pick .mi.on{font-weight:700;background:color-mix(in srgb,var(--adw-accent-bg) 12%,transparent)}
+.fb-crumb{display:flex;align-items:center;gap:6px;margin:4px 2px 10px;font-weight:700;flex-wrap:wrap;overflow-wrap:anywhere}.fb .fb-crumb button{color:var(--adw-accent);font-weight:600}
+.fb-crumb button:hover,.fb .nm:is(button):hover{text-decoration:underline}.fb-crumb i{font-style:normal;opacity:.4}.fb-crumb .n{margin-left:auto;font-weight:400;font-size:.9em;opacity:.6;white-space:nowrap}
+.fb-jump{display:flex;gap:6px;margin:0 0 10px;flex-wrap:wrap}.fb .fb-jump button{padding:3px 11px;border-radius:99px;background:color-mix(in srgb,currentColor 8%,transparent);font-size:.88em;font-weight:600}
+.fb .fb-jump button.on{background:var(--adw-accent-bg);color:#fff}
+.fb .boxed-list{overflow:hidden}.fb table{width:100%;border-collapse:collapse;table-layout:auto}.fb th{font-size:.82em;text-align:left;font-weight:700;padding:9px 10px;color:color-mix(in srgb,currentColor 65%,transparent)}
+.fb th[colspan]{padding-left:40px}.fb td.t,.fb th.t{width:18px;padding-right:0}.fb input[type=checkbox]{width:18px;height:18px;margin:0;display:block;cursor:pointer;accent-color:var(--adw-accent-bg)}.fb input[hidden]{display:none}
+.fb td.d,.fb th.d{width:20px}.fb td.d button{display:block;padding:6px;margin:-6px;opacity:.65}.fb td.d button:hover{opacity:1}.fb tr.sel td{background:color-mix(in srgb,var(--adw-accent-bg) 9%,transparent)}
+.fb-foot,.fb-wait{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:max-content;z-index:60;align-items:center;gap:14px;background:#303035;color:#fff;border-radius:13px;padding:10px 12px 10px 18px;box-shadow:0 6px 22px rgb(0 0 0/28%);white-space:nowrap}
+.fb-foot{display:none;z-index:50}.fb-wait{display:flex}.fb-foot.on,.fb:has(input[name=pick]:checked) .fb-foot{display:flex}body:has(.fb-wait) .fb .fb-foot{display:none!important}
+.fb-foot .n{display:flex;gap:14px;align-items:baseline}.fb-foot b,.fb-wait b{font-weight:600}.fb-foot small{font-size:1em;opacity:.75}.fb .fb-foot button{font-weight:600;padding:6px 8px}.fb .fb-foot .go{background:var(--adw-accent-bg);border-radius:9px;padding:8px 15px;font-weight:700}
+.fb:has(.fb-foot.on){padding-bottom:64px}@media(min-width:701px){.fb-foot,.fb-wait{left:calc(50% + 159px)}}.fb th button{font-weight:700}.fb td{padding:0 10px;height:41px;border-top:1px solid var(--adw-shade)}.fb td.r,.fb th.r{text-align:right;white-space:nowrap}
+.fb td.w{color:color-mix(in srgb,currentColor 65%,transparent);white-space:nowrap;font-size:.93em}.fb td.c{width:30px;padding-right:0}.fb td.c.folder{color:var(--adw-accent-bg)}.fb .nm{overflow-wrap:anywhere}.fb button.nm{display:block;width:100%;padding:10px 0}
+.fb tr.mon td{height:30px;background:color-mix(in srgb,currentColor 4%,transparent);font-weight:700;font-size:.86em}
+.fb-pages{display:flex;gap:8px;justify-content:center;margin:14px 0 0}
+.fb-wait span{opacity:.75;min-width:2.5em}.fb-wait button{min-height:0;background:none;border:0;color:#fff;font:inherit;font-weight:600;padding:6px 8px;cursor:pointer}
+@media(max-width:700px){.fb .hid{display:none}.fb td{height:52px;padding:0 6px}.fb th[colspan]{padding-left:36px}.fb td.t,.fb th.t{padding-left:10px}
+.fb-foot,.fb-wait{bottom:calc(76px + env(safe-area-inset-bottom,0px));gap:10px;padding:8px 10px 8px 14px;max-width:calc(100vw - 16px);box-sizing:border-box}.fb-foot .n{flex-direction:column;gap:0}.fb-foot small{font-size:.86em}.fb-wait b{white-space:normal}
+.fb-crumb .n{margin-left:0;flex-basis:100%}}
 """
 
 # Find (Ctrl+K) in the sidebar as Kiwi Server's: what is typed is asked of /find (kiwiserver.ui.find, the same code

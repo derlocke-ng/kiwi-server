@@ -312,7 +312,7 @@ kiwi-killswitch at 0.4.4, Kiwi (the Android app, files by their package folder) 
 | `modules/vpn-server/start.sh.j2:125,135`, `module.yaml:146` | the Tang gate: `ahostsv4`, IPv4 endpoints only; a port forward's target is an IPv4 address |
 | `lib/kiwiserver/bootrelay.py:345,373,375` | the unlock tunnel's `from=` takes IPv4 only: a machine whose VPN comes over IPv6 is refused |
 | `lib/kiwiserver/unlock.py:577,582` | the Tang URL has no brackets for an IPv6 address |
-| `lib/kiwiserver/targets/coreos.py:72-76,200` | a fixed address is IPv4 (`ip=`, `[ipv4] method=manual`); IPv6 is `auto` |
+| `lib/kiwiserver/targets/coreos/install.py:72-76,200` | a fixed address is IPv4 (`ip=`, `[ipv4] method=manual`); IPv6 is `auto` |
 | **fail2ban** | |
 | `modules/fail2ban/own.sh.j2:9` | the network's own addresses: an endpoint cut at its first colon |
 | `modules/fail2ban/ratelimit.sh.j2:5-7`, `kiwi.local.j2:13` | the SSH rate limit is `iptables` only; `ignoreip` has the VPN's IPv4 subnet |

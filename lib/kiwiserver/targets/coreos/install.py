@@ -9,10 +9,10 @@ import ipaddress
 
 import yaml
 
-from .. import unlock, util
-from ..util import KiwiError
-from ..config import DAYS
-from . import ROLE_DIR, ROLE_SCRIPT, agent_files, on_calendar, role_unit, window_restart_sh
+from ... import unlock, util
+from ...util import KiwiError
+from ...config import DAYS
+from .. import ROLE_DIR, ROLE_SCRIPT, agent_files, get, on_calendar, role_unit, window_restart_sh
 
 BUTANE_VARIANT = "fcos"
 BUTANE_VERSION = "1.6.0"
@@ -114,7 +114,7 @@ def wait_for_ucore(name, tgt, say=util.say, run=None, sleep=None, tries=120, pau
     restart, and what it left half done broke the second step on a test machine. So an apply
     waits until the switch is through. True when it had to wait."""
     import time
-    from .. import remote
+    from ... import remote
     run, sleep = run or remote.run, sleep or time.sleep
     waited = False
     for _ in range(tries):
@@ -149,9 +149,10 @@ def stages(host):
     updates too: its window has it turned on right before the restart. And one of two masters in use: nor does it ask
     whether the other one is up (turns.py). And one that runs an app with a warm standby (keep_ready): nor does it ask
     whether that standby's machine or the control node answers, which the app waits for after the boot (backlog 481)."""
-    from .. import partstandby, selfunlock, turns, unlock
-    return host.target == "ucore" or (host.target == "coreos" and (unlock.wanted(host) or selfunlock.updates(host) or turns.other(host) is not None
-                                                                   or bool(partstandby.kept(host))))
+    from ... import partstandby, selfunlock, turns, unlock
+    how = get(host.target).UPDATES
+    return how == "rpm-ostree" or (how == "zincati" and (unlock.wanted(host) or selfunlock.updates(host) or turns.other(host) is not None
+                                                         or bool(partstandby.kept(host))))
 
 STAGED_REBOOT_SCRIPT = ROLE_DIR + "/staged-reboot.sh"
 def staged_reboot_sh(host):
@@ -173,6 +174,23 @@ def staged_reboot_units(host):
         {"name": "kiwi-staged-reboot.service", "contents": svc},
         {"name": "kiwi-staged-reboot.timer", "enabled": bool(u["enabled"]), "contents": timer},
     ]
+
+
+def window_files(host):
+    """targets.window_files, for Fedora CoreOS and uCore."""
+    if get(host.target).UPDATES == "rpm-ostree":
+        timer = next(u["contents"] for u in staged_reboot_units(host) if u["name"] == "kiwi-staged-reboot.timer")
+        return [("/etc/systemd/system/kiwi-staged-reboot.timer", timer, 0o644, "kiwi-staged-reboot.timer", ""),
+                (STAGED_REBOOT_SCRIPT, staged_reboot_sh(host), 0o755, "", "")]
+    if stages(host):
+        # Fedora CoreOS whose disk opens through Tang servers. One installed before it had any ran under Zincati: what
+        # takes its place is written beside Zincati's own file, each beside the one before it
+        units = {u["name"]: u["contents"] for u in staged_reboot_units(host)}
+        service, timer = "/etc/systemd/system/kiwi-staged-reboot.service", "/etc/systemd/system/kiwi-staged-reboot.timer"
+        return [(STAGED_REBOOT_SCRIPT, staged_reboot_sh(host), 0o755, "", ZINCATI_WINDOW),
+                (service, units["kiwi-staged-reboot.service"], 0o644, "", STAGED_REBOOT_SCRIPT),
+                (timer, units["kiwi-staged-reboot.timer"], 0o644, "kiwi-staged-reboot.timer", service)]
+    return [(ZINCATI_WINDOW, zincati_config(host), 0o644, "zincati.service", "")]
 
 
 def _file(path, contents, mode=0o644, overwrite=True):
@@ -274,7 +292,7 @@ def assemble(user, files, dirs, links, units):
 def build_butane(host, role_script):
     c = host.cfg
     pins = getattr(host, "unlock_pins", None)
-    ucore = host.target == "ucore"
+    ucore = get(host.target).SWITCHES
     files, dirs, links, units = [], [], [], []
 
     user = admin_user(host)

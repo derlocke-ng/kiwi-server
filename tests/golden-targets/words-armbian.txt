@@ -1,0 +1,57 @@
+name: Armbian
+about: Armbian on a board (Odroid, Banana Pi): the board's own disk image with the first boot written in
+sections: Armbian, Firewall
+field: {"default": true, "doc": "docs/machines-reference.md", "help": "On: only SSH, the ports of its apps and what listened there when it came on are open to its networks. Off: no firewall from the network", "label": "Firewall", "on": ["debian", "armbian", "coreos", "coreos-ram"], "path": ["firewall"], "type": "bool"}
+field: {"default": false, "doc": "docs/design/ram-master.md", "help": "On: image copied to RAM (+900 MB, min 3 GiB), medium removable. Off: medium stays attached.", "label": "OS in RAM", "path": ["ram", "copy_to_ram"], "type": "bool"}
+field: {"default": "", "doc": "docs/design/ram-master.md", "help": "e.g. /dev/vda: wiped and re-encrypted every boot; holds container images. Empty: RAM only.", "label": "Scratch disk", "path": ["ram", "scratch_disk"], "type": "string"}
+field: {"default": "", "help": "Its name at Armbian, like orangepi4-lts", "label": "Board", "path": ["armbian", "board"], "type": "string"}
+field: {"default": false, "help": "Its image built encrypted on the machine below; unlocked by its Tang servers (NBDE) or its LUKS password.", "label": "LUKS encryption", "path": ["armbian", "encrypt"], "type": "bool"}
+field: {"default": "", "help": "The machine of the network that builds its encrypted image: 4 GB RAM, 30 GB free. Needs LUKS encryption.", "label": "Built on", "path": ["armbian", "builder"], "type": "string"}
+field: {"default": "main", "help": "Branch, tag or full commit ID of Armbian's build framework. An older one may find its kernel in Armbian's cache.", "label": "Build version", "path": ["armbian", "build_ref"], "type": "string"}
+field: {"default": false, "help": "If Armbian has no kernel ready, the job stops. Turn this on to build the kernel on the builder instead. This takes hours.", "label": "Build kernel", "path": ["armbian", "kernel_build"], "type": "bool"}
+field: {"default": "stable", "help": "Fedora CoreOS' update stream: stable, testing or next", "label": "Stream", "path": ["coreos", "stream"], "type": "string"}
+field: {"default": [], "help": "Added to the kernel command line, space separated, e.g. mitigations=auto", "label": "Kernel arguments", "path": ["coreos", "kernel_arguments"], "type": "list"}
+field: {"default": [], "help": "docker podman cockpit tailscale nfs samba libvirtd, or any systemd unit", "label": "Units to enable", "path": ["coreos", "services"], "type": "list"}
+field: {"default": "", "help": "e.g. ttyS0,115200n8", "label": "Console", "path": ["coreos", "console"], "type": "string"}
+media row: {"back": {"label": "x", "to": "/hosts/x"}, "key": "media", "parts": [{"desc": "", "info": "", "kind": "group", "link": "", "rows": [{"buttons": [{"ask": ["Build the disk image of x?", "A file of about 1 GB, made here.", "Build image"], "do": "run:build:x", "icon": "", "label": "Build", "style": ""}], "info": "", "sub": "Armbian's own, not encrypted", "title": "Build image"}], "title": ""}, {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}], "sub": "x", "title": "Install media"}
+media row: {"back": {"label": "x", "to": "/hosts/x"}, "key": "media", "parts": [{"desc": "", "info": "", "kind": "group", "link": "", "rows": [{"buttons": [{"ask": ["Build the disk image of x?", "A file of about 1 GB, made here.", "Build image"], "do": "run:build:x", "icon": "", "label": "Build", "style": ""}], "info": "", "sub": "Armbian's own, not encrypted", "title": "Build image"}], "title": ""}, {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}], "sub": "x", "title": "Install media"}
+a new machine:
+    defaults:
+      domain: home
+      admin:
+        ssh_keys:
+        - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+          golden@kiwi
+    hosts:
+      gate:
+        role: master
+        target: debian
+        address: 198.51.100.7
+      new:
+        role: node
+        target: armbian
+        node:
+          preset: cloud
+        armbian: { board: odroidn2 }
+        network: { dhcp: false, address: 192.0.2.20/24, gateway: 192.0.2.1 }
+        quiet: [disk-plain]
+a new machine, as it runs:
+    defaults:
+      domain: home
+      admin:
+        ssh_keys:
+        - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+          golden@kiwi
+    hosts:
+      gate:
+        role: master
+        target: debian
+        address: 198.51.100.7
+      new:
+        role: node
+        target: armbian
+        node:
+          preset: cloud
+        armbian: { board: odroidn2 }
+        network: { dhcp: false, address: 192.0.2.20/24, gateway: 192.0.2.1 }
+        quiet: [disk-plain]

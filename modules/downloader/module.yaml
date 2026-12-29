@@ -4,7 +4,7 @@ module:
   name: downloader
   title: Downloads (Transmission, JDownloader)
   summary: "Torrents and downloads, through the VPN only"
-  version: 1.3.2
+  version: 1.4.0
   description: "Transmission and JDownloader inside the VPN client's network namespace — no tunnel, no traffic — with their admin pages behind the reverse proxy"
   category: storage
   node_types: [node]
@@ -18,6 +18,12 @@ dependencies:
 network:
   needs_vpn_dnat: true
   open_ports: []
+  listen_ports:
+    - "9091/tcp"
+    - "51413/tcp"
+    - "51413/udp"
+    - "{{ '5800/tcp' if jdownloader else '' }}"
+    - "{{ '5900/tcp' if jdownloader else '' }}"
 
 firewall:
   scope: vpn-client
@@ -50,8 +56,8 @@ backup:
     - "${DOCKERDIR}/{{ container_prefix }}-jdownloader/tmp"
 
 urls:
-  - "Transmission: https://{{ transmission_hostname or 'dl.' ~ hostname }}"
-  - "{% if jdownloader %}JDownloader: https://{{ jd_hostname or 'jd.' ~ hostname }}{% endif %}"
+  - "{% if has_reverse_proxy %}Transmission: https://{{ transmission_hostname or 'dl.' ~ hostname }}{% endif %}"
+  - "{% if has_reverse_proxy and jdownloader %}JDownloader: https://{{ jd_hostname or 'jd.' ~ hostname }}{% endif %}"
 
 logins:
   - label: Downloads (Transmission)
@@ -66,13 +72,16 @@ logins:
     when: jdownloader
 
 nginx:
+  # Both pages share the Internet switch. On the VPN they stay ordinary sites.
   servers:
     - server_name: "{{ transmission_hostname or 'dl.' ~ hostname }}"
+      admin_page: true
       client_max_body_size: "64m"      # torrent files
       site: dl
       proxy_pass: "http://{{ container_prefix }}-vpn-client:9091"
       comment: Transmission (reached through the VPN client's namespace)
     - server_name: "{{ jd_hostname or 'jd.' ~ hostname }}"
+      admin_page: true
       client_max_body_size: "0"
       site: jd
       proxy_pass: "https://{{ container_prefix }}-vpn-client:5800"
@@ -105,6 +114,11 @@ settings:
     label: Transmission host name
     help: "Empty: dl.<hostname>."
     default: ""
+  - key: public_admin
+    type: bool
+    label: Public admin page
+    help: "Opens its admin page under its public name and at its onion address, if it has one."
+    default: false
   - key: jdownloader
     type: bool
     label: Run JDownloader

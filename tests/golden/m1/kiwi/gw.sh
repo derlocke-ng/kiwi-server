@@ -10,20 +10,54 @@ PUB_IFACE="eth0"
 CONTAINER_IP="172.128.0.2"
 DOCKER_SUBNET="172.128.0.0/24"
 VPN_SUBNET="10.8.0.0/16"
-BRIDGE="knet-node"
 OWN_MESH_IP="10.8.0.6"
 PROXY_IP="172.128.0.5"
-# docker names the bridge after the network; podman does not — the route to the
-# stack's subnet names the interface either way
-if ! ip link show "$BRIDGE" >/dev/null 2>&1; then
-    BRIDGE=$(ip -o route show "$DOCKER_SUBNET" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)
-fi
-[[ -n $BRIDGE ]] || { echo "[kiwi-gw] no bridge for $DOCKER_SUBNET yet"; exit 1; }
+state=${KIWI_GW_STATE:-/var/lib/kiwi-gateway}
+guard() {
+    local ip port
+    # Both loaders read a rules file. Never let a name end a quoted argument.
+    [[ $PUB_IFACE != *[\"$'\n'$'\r']* && $PUB_IFACE != *\\* ]] || return 1
+    if nft list tables >/dev/null 2>&1; then     # (there, and the kernel takes it)
+        # (`& dnat`, the bit: `!= dnat` compares the whole status, which has more bits set)
+        {
+            echo 'table inet kiwi_gateway'
+            echo 'delete table inet kiwi_gateway'
+            echo 'table inet kiwi_gateway { chain lan { type filter hook forward priority -10; policy accept;'
+            echo "iifname != \"$PUB_IFACE\" return"
+            echo "ip daddr $DOCKER_SUBNET ct state new ct status & dnat == 0 drop"
+            echo "oifname != \"$PUB_IFACE\" return"
+            while read -r ip port; do
+                [[ -z $ip ]] || echo "ip daddr $ip udp dport $port return"
+            done <<< "${1:-}"
+            echo 'drop'
+            echo '}; }'
+        } | nft -f -
+    else
+        # mangle runs before filter, even when Docker inserts an ACCEPT at the head of FORWARD.
+        {
+            echo '*mangle'
+            echo ':KIWI_GW_GUARD - [0:0]'
+            if iptables -t mangle -C FORWARD -j KIWI_GW_GUARD 2>/dev/null; then
+                echo '-D FORWARD -j KIWI_GW_GUARD'
+            fi
+            echo '-I FORWARD 1 -j KIWI_GW_GUARD'
+            echo "-A KIWI_GW_GUARD -i \"$PUB_IFACE\" -d $DOCKER_SUBNET -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP"
+            while read -r ip port; do
+                [[ -z $ip ]] || echo "-A KIWI_GW_GUARD -d $ip/32 -p udp --dport $port -j RETURN"
+            done <<< "${1:-}"
+            echo "-A KIWI_GW_GUARD -i \"$PUB_IFACE\" -o \"$PUB_IFACE\" -j DROP"
+            echo COMMIT
+        } | iptables-restore -w 5 --noflush
+    fi
+}
 
-if [[ -z $PUB_IFACE ]]; then
-    PUB_IFACE=$(ip -o route get 8.8.8.8 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
-fi
-[[ -n $PUB_IFACE ]] || { echo "[kiwi-gw] no LAN interface found"; exit 1; }
+# Docker names the bridge after the network. With Podman look at the route to the stack instead.
+bridge() {
+    BRIDGE="knet-node"
+    if ! ip link show "$BRIDGE" >/dev/null 2>&1; then
+        BRIDGE=$(ip -o route show "$DOCKER_SUBNET" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)
+    fi
+}
 
 # The masters' WireGuard endpoints: a LAN host with a tunnel of its own (a desktop whose kill switch keeps its tunnel on
 # this LAN, kiwi-killswitch 0.3.2) sends to them. Table 128 put that into this machine's VPN, and the LAN-to-LAN drop
@@ -38,32 +72,39 @@ endpoints() {   # "IP PORT" of each master's WireGuard endpoint this machine kno
         sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' /home/user/docker/kn-vpn-client/wg0*.conf 2>/dev/null
     } | sed -n 's/^\([0-9]\{1,3\}\(\.[0-9]\{1,3\}\)\{3\}\):\([0-9]\{1,5\}\)$/\1 \3/p' | sort -u
 }
-endpoints_there() {     # what the rules below have, as `endpoints` says it
-    ip rule show pref "$ENDPOINT_PREF" 2>/dev/null | sed -n 's/.* to \([0-9.]*\)\(\/32\)\{0,1\} .*dport \([0-9]*\) .*/\1 \3/p' | sort -u
+endpoints_there() {
+    ip rule show pref "$ENDPOINT_PREF" iif "$PUB_IFACE" table main 2>/dev/null |
+        sed -n 's/.* to \([0-9.]*\)\(\/32\)\{0,1\} .*ipproto udp dport \([0-9]*\) lookup main.*/\1 \3/p' | sort -u
 }
 endpoints_del() {
-    while ip rule del pref "$ENDPOINT_PREF" 2>/dev/null; do :; done
-    local r
+    local ip port r
+    while read -r ip port; do
+        ip rule del pref "$ENDPOINT_PREF" iif "$PUB_IFACE" to "$ip/32" ipproto udp dport "$port" table main 2>/dev/null || true
+    done < <(endpoints_there)
     while read -r r; do
         # shellcheck disable=SC2086   # a rule as iptables -S prints it, word by word
         iptables -D $r 2>/dev/null || true
     done < <(iptables -S FORWARD 2>/dev/null | sed -n 's/^-A \(.* --comment kiwi-gw-endpoint .*\)$/\1/p')
 }
-endpoints_add() {   # (after the LAN-to-LAN drop: -I puts each in front of it)
-    local ip port
+endpoints_add() {
+    local ip port there want
+    want=$(endpoints)
+    guard "$want" || return 1
+    there=$(endpoints_there)
+    if [[ $there != "$want" ]]; then endpoints_del; fi
+    # A return from our guard still goes through the host's FORWARD chain (Docker's policy can be DROP).
     while read -r ip port; do
+        [[ -n $ip ]] || continue
+        [[ $there == "$want" ]] ||
         ip rule add pref "$ENDPOINT_PREF" iif "$PUB_IFACE" to "$ip/32" ipproto udp dport "$port" table main 2>/dev/null || true
-        iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -d "$ip/32" -p udp --dport "$port" -m comment --comment kiwi-gw-endpoint \
-            -j ACCEPT || true
-    done < <(endpoints)
+        iptables -C FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -d "$ip/32" -p udp --dport "$port" -m comment --comment kiwi-gw-endpoint -j ACCEPT 2>/dev/null ||
+        iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -d "$ip/32" -p udp --dport "$port" -m comment --comment kiwi-gw-endpoint -j ACCEPT || true
+    done <<< "$want"
 }
 
 rules_del() {
-    endpoints_del
-    iptables -D FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP 2>/dev/null || true
-    iptables -D FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -j DROP 2>/dev/null || true   # the rule of earlier versions
-    iptables -D FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP 2>/dev/null || true
-    iptables -D FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT 2>/dev/null || true
+    if [[ ${1:-} != keep ]]; then endpoints_del; fi
+    iptables -D FORWARD -i "$PUB_IFACE" ! -o "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT 2>/dev/null || true
     # the groups' chain from every place that leads into it: to the second master's range too, which only a gateway with `mesh` knows
     local r
     while read -r r; do
@@ -80,19 +121,24 @@ rules_del() {
     iptables -t mangle -D FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
     iptables -F KIWI_GW_LAN 2>/dev/null || true
     iptables -X KIWI_GW_LAN 2>/dev/null || true
-    iptables -D FORWARD -i "$PUB_IFACE" -o "$BRIDGE" -j ACCEPT 2>/dev/null || true
-    iptables -D FORWARD -i "$BRIDGE" -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
-    iptables -D INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+    if [[ -n $BRIDGE ]]; then
+        iptables -D FORWARD -i "$PUB_IFACE" -o "$BRIDGE" -m conntrack ! --ctorigdst "$DOCKER_SUBNET" -j ACCEPT 2>/dev/null || true
+        iptables -D FORWARD -i "$BRIDGE" -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+        iptables -D INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+    fi
     if [[ -n $OWN_MESH_IP && -n $PROXY_IP ]]; then
         iptables -t nat -D PREROUTING -i "$PUB_IFACE" -d "$OWN_MESH_IP" -p tcp -m multiport --dports 80,443 -j DNAT --to-destination "$PROXY_IP" 2>/dev/null || true
     fi
-    iptables -t nat -D POSTROUTING -o "$BRIDGE" -j KIWI_GW_NAT 2>/dev/null || true
-    iptables -t nat -F KIWI_GW_NAT 2>/dev/null || true
-    iptables -t nat -X KIWI_GW_NAT 2>/dev/null || true
-    iptables -t nat -D POSTROUTING -o "$BRIDGE" -j MASQUERADE 2>/dev/null || true   # the rule of earlier versions
+    if [[ -n $BRIDGE ]]; then
+        iptables -t nat -D POSTROUTING -o "$BRIDGE" -j KIWI_GW_NAT 2>/dev/null || true
+        iptables -t nat -F KIWI_GW_NAT 2>/dev/null || true
+        iptables -t nat -X KIWI_GW_NAT 2>/dev/null || true
+    fi
+    # Keep the working routes and the reply mark on a restart.
+    [[ ${1:-} != keep ]] || return 0
     ip route flush table 128 2>/dev/null || true
-    while ip rule del iif "$PUB_IFACE" table 128 2>/dev/null; do :; done
-    while ip rule del iif "$PUB_IFACE" fwmark "$REPLY" table main 2>/dev/null; do :; done
+    while ip rule del pref "$LAN_PREF" iif "$PUB_IFACE" table 128 2>/dev/null; do :; done
+    while ip rule del pref "$REPLY_PREF" iif "$PUB_IFACE" fwmark "$REPLY" table main 2>/dev/null; do :; done
     iptables -t mangle -D PREROUTING -i "$PUB_IFACE" -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j MARK --set-xmark "$REPLY" 2>/dev/null || true
 }
 
@@ -102,7 +148,7 @@ rules_del() {
 # rule, which puts it before it.
 REPLY=0x4b000000/0xff000000
 replies_rule() {
-    while ip rule del iif "$PUB_IFACE" fwmark "$REPLY" table main 2>/dev/null; do :; done
+    while ip rule del pref "$REPLY_PREF" iif "$PUB_IFACE" fwmark "$REPLY" table main 2>/dev/null; do :; done
     ip rule add pref "$REPLY_PREF" iif "$PUB_IFACE" fwmark "$REPLY" table main suppress_prefixlength 0 || true
 }
 replies_mark() {
@@ -110,40 +156,227 @@ replies_mark() {
         iptables -t mangle -I PREROUTING -i "$PUB_IFACE" -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j MARK --set-xmark "$REPLY" || true
 }
 
-case "${1:-start}" in
-    stop)
+# firewall-cmd says "no zone" with exit status 2. A failed lookup is not permission to move a binding.
+zone_of() {
+    local zone
+    if zone=$(firewall-cmd "$@" 2>/dev/null); then echo "$zone"
+    else [[ $? = 2 ]]; fi
+}
+untrust() {
+    local r f zone
+    for r in --permanent ''; do
+        f=$state/$1$r
+        [[ -f $f ]] || continue
+        if [[ $1 = site ]]; then
+            zone=$(zone_of $r --get-zone-of-interface=kiwi-mesh-site) || return 1
+            if [[ $zone = trusted ]]; then
+                firewall-cmd -q $r --zone=trusted --remove-interface=kiwi-mesh-site || return 1
+            fi
+        else
+            local subnet
+            subnet=$(cat "$f") || return 1
+            [[ $subnet != "${2:-}" ]] || continue
+            if firewall-cmd -q $r --zone=trusted --query-source="$subnet"; then
+                firewall-cmd -q $r --zone=trusted --remove-source="$subnet" || return 1
+            else [[ $? = 1 ]] || return 1; fi
+        fi
+        rm -f "$f"
+    done
+}
+
+# A runtime policy can only be deleted by reloading all of firewalld. Disconnect it instead.
+firewall_del() {
+    local policies
+    if [[ -f $state/policy ]]; then
+        policies=$(firewall-cmd --get-policies) || return 1
+        if [[ " $policies " == *' kiwi-lan-gateway '* ]]; then
+            if firewall-cmd -q --policy=kiwi-lan-gateway --query-egress-zone=ANY; then
+                firewall-cmd -q --policy=kiwi-lan-gateway --remove-egress-zone=ANY || return 1
+            else [[ $? = 1 ]] || return 1; fi
+        fi
+        policies=$(firewall-cmd --permanent --get-policies) || return 1
+        if [[ " $policies " == *' kiwi-lan-gateway '* ]]; then
+            firewall-cmd -q --permanent --delete-policy=kiwi-lan-gateway || return 1
+        fi
+        rm -f "$state/policy"
+    fi
+    untrust site && untrust source
+}
+
+# The bundle can be gone before the firewall is back. As for vpn-ports, keep the removal beside its record.
+remove() {
+    local action=$1 unit=$state/kiwi-gateway-remove.service
+    exec 8<"$state" && flock 8 || return 1
+    if [[ $action = retry ]]; then
+        [[ -f $unit ]] || return 0
+    else
         rules_del
-        echo "[kiwi-gw] routing removed"
-        exit 0 ;;
+    fi
+    if firewall_del; then
+        if [[ -f $unit ]]; then
+            systemctl disable "${unit##*/}" || return 1
+            rm -f "$unit"
+        fi
+        rm -f "$state/remove.sh" "$state/remove.sh.new" "$state/first"
+        rmdir "$state" 2>/dev/null || true
+    elif [[ $action = retry ]]; then
+        return 1
+    elif [[ ! -f $unit ]]; then
+        printf '%s\n' '[Unit]' 'After=firewalld.service' "ConditionPathExists=$unit" '[Service]' \
+            "ExecStart=/bin/bash $state/remove.sh retry" 'Restart=on-failure' 'RestartSec=1min' '[Install]' 'WantedBy=multi-user.target' > "$unit" || return 1
+        systemctl enable "$unit" && systemctl start --no-block "${unit##*/}"
+    fi
+}
+
+# The first apply over a gateway without remove.sh. Its LAN rule names the old interface even after
+# gw.sh has been replaced. Only retire its FORWARD drops once the new guard is in force.
+previous() (
+    local old
+    old=$(ip rule show pref "$LAN_PREF" table 128 2>/dev/null | sed -n 's/.* iif \([^ ]*\) .*lookup 128.*/\1/p' | head -1)
+    if [[ -n $old && $old != "$PUB_IFACE" ]]; then
+        PUB_IFACE=$old
+        rules_del
+    elif [[ -n $old ]]; then
+        rules_del keep
+    else                    # (nothing of an earlier gateway here: rules like these are somebody else's)
+        return 0
+    fi
+    iptables -D FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT 2>/dev/null || true
+    if [[ -n $BRIDGE ]]; then
+        iptables -D FORWARD -i "$PUB_IFACE" -o "$BRIDGE" -j ACCEPT 2>/dev/null || true
+        iptables -t nat -D POSTROUTING -o "$BRIDGE" -j MASQUERADE 2>/dev/null || true   # the rule of earlier versions
+    fi
+    iptables -D FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP 2>/dev/null || true
+    iptables -D FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -j DROP 2>/dev/null || true
+    iptables -D FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP 2>/dev/null || true
+)
+
+# Before anything can fail: a removal that still waited for the firewall is off, and what takes the gateway out again is there.
+stays() (
+    umask 077
+    mkdir -p "$state" && exec 8<"$state" && flock 8 || return 1
+    if [[ -f $state/kiwi-gateway-remove.service ]]; then
+        systemctl disable kiwi-gateway-remove.service || return 1
+        rm -f "$state/kiwi-gateway-remove.service"
+    fi
+    [[ -s $state/remove.sh ]] || { touch "$state/first" && record; }
+)
+
+# Read back the old arguments, including a bridge that may have disappeared by now. Keep the routes on a restart.
+remember() (
+    umask 077
+    exec 8<"$state" && flock 8 || return 1
+    if [[ -f $state/first ]]; then previous
+    else /bin/bash "$state/remove.sh" replace "$PUB_IFACE" "$DOCKER_SUBNET" "$VPN_SUBNET" || return 1; fi
+    record && rm -f "$state/first"
+)
+
+record() {
+    {
+        declare -p state PUB_IFACE BRIDGE DOCKER_SUBNET VPN_SUBNET OWN_MESH_IP PROXY_IP ENDPOINT_PREF LAN_PREF REPLY_PREF REPLY
+        declare -f endpoints_there endpoints_del rules_del zone_of untrust firewall_del remove
+        cat <<'END'
+if [[ $1 = replace ]]; then
+    if [[ $2 = "$PUB_IFACE" && $3 = "$DOCKER_SUBNET" && $4 = "$VPN_SUBNET" ]]; then rules_del keep
+    else rules_del; fi
+else
+    remove "$1"
+fi
+END
+    } > "$state/remove.sh.new" && sync "$state/remove.sh.new" && mv -f "$state/remove.sh.new" "$state/remove.sh" && sync "$state"
+}
+
+firewall_add() {
+    local r zone was policies reload='' upgrade=''
+    zone=$(zone_of --get-zone-of-interface="$PUB_IFACE") || return 1
+    [[ -n $zone ]] || zone=$(firewall-cmd --get-default-zone) || return 1
+    policies=$(firewall-cmd --permanent --get-policies) || return 1
+    if [[ " $policies " == *' kiwi-lan-gateway '* ]]; then
+        # Earlier releases made this policy and trusted the mesh interface without writing a record.
+        if [[ ! -e $state/policy ]]; then
+            [[ $(firewall-cmd --permanent --policy=kiwi-lan-gateway --get-target) = ACCEPT &&
+               $(firewall-cmd --permanent --policy=kiwi-lan-gateway --list-egress-zones) = ANY ]] || return 1
+            upgrade=1
+        fi
+        policies=$(firewall-cmd --get-policies) || return 1
+        [[ " $policies " == *' kiwi-lan-gateway '* ]] || reload=1
+    else
+        firewall-cmd -q --permanent --new-policy=kiwi-lan-gateway || return 1
+        reload=1
+    fi
+    touch "$state/policy" || return 1
+    # A change of LAN card can also change the ingress zone.
+    for r in --permanent ''; do
+        [[ $r || ! $reload ]] || break
+        was=$(firewall-cmd $r --policy=kiwi-lan-gateway --list-ingress-zones) || return 1
+        if [[ $was != "$zone" ]]; then
+            if [[ -n $was ]]; then firewall-cmd -q $r --policy=kiwi-lan-gateway --remove-ingress-zone="$was" || return 1; fi
+            firewall-cmd -q $r --policy=kiwi-lan-gateway --add-ingress-zone="$zone" || return 1
+        fi
+        firewall-cmd -q $r --policy=kiwi-lan-gateway --query-egress-zone=ANY ||
+            firewall-cmd -q $r --policy=kiwi-lan-gateway --add-egress-zone=ANY || return 1
+    done
+    firewall-cmd -q --permanent --policy=kiwi-lan-gateway --set-target=ACCEPT || return 1
+
+    # netavark trusts the stack at runtime only. Make it permanent before a reload, without taking over its entry.
+    untrust source "$DOCKER_SUBNET" || return 1
+    for r in --permanent ''; do
+        firewall-cmd -q $r --zone=trusted --query-source="$DOCKER_SUBNET" && continue
+        [[ $? = 1 ]] || return 1
+        firewall-cmd -q $r --zone=trusted --add-source="$DOCKER_SUBNET" || return 1
+        echo "$DOCKER_SUBNET" > "$state/source$r"
+    done
+    : "$upgrade"
+    untrust site || return 1
+    [[ -z $reload ]] || firewall-cmd -q --reload
+}
+
+lan_rules() {
+    if [[ -z $(ip rule show pref "$LAN_PREF" iif "$PUB_IFACE" table 128) ]]; then
+        ip rule add pref "$LAN_PREF" iif "$PUB_IFACE" table 128 && echo "[kiwi-gw] the rule for the LAN was gone: put back"
+    fi
+    ip rule show pref "$REPLY_PREF" iif "$PUB_IFACE" fwmark "$REPLY" table main | grep -q 'suppress_prefixlength 0' || replies_rule
+    replies_mark
+}
+
+if [[ -z $PUB_IFACE ]]; then
+    PUB_IFACE=$(ip -o route get 8.8.8.8 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+fi
+if [[ ${1:-start} = stop ]]; then
+    # ExecStopPost also runs after a failed start, when the machine goes down and while Docker is updated: as long as the gateway
+    # is enabled, the LAN keeps to the VPN or gets nothing. Taken off the machine (disabled first), it releases the LAN.
+    if [[ ${SERVICE_RESULT:-success} != success ]] || systemctl is-enabled -q kn-gateway.service 2>/dev/null || systemctl list-jobs --no-legend 2>/dev/null | grep -Eq 'kn-gateway[.]service +([^ ]*-)?restart '; then
+        exit 0
+    fi
+    if [[ -s $state/remove.sh ]]; then /bin/bash "$state/remove.sh" gone
+    elif [[ -n $PUB_IFACE ]]; then bridge; rules_del; fi
+    nft delete table inet kiwi_gateway 2>/dev/null || true; iptables -t mangle -D FORWARD -j KIWI_GW_GUARD 2>/dev/null || true; iptables -t mangle -F KIWI_GW_GUARD 2>/dev/null || true; iptables -t mangle -X KIWI_GW_GUARD 2>/dev/null || true
+    echo "[kiwi-gw] routing removed"
+    exit 0
+fi
+[[ -n $PUB_IFACE ]] || { echo "[kiwi-gw] no LAN interface found"; exit 1; }
+
+case "${1:-start}" in
     start) ;;
     watch)
-        # The rule and the routes below are not this script's alone: a network manager that
-        # sets the card up anew (systemd-networkd after a new address, a link that came back)
-        # may drop them, and the gateway then routed nothing, or around the VPN, until
-        # someone restarted it. Looked at twice a minute and put back.
+        # A network manager can lose routes and rules when it sets a card up anew.
         while sleep 30; do
-            if ! ip rule show | grep -q "iif $PUB_IFACE lookup 128"; then
-                ip rule add pref "$LAN_PREF" iif "$PUB_IFACE" table 128 && echo "[kiwi-gw] the rule for the LAN was gone: put back"
-                replies_rule
-            elif ! ip rule show | grep "iif $PUB_IFACE" | grep -q "lookup main suppress"; then
-                replies_rule
-            fi
-            replies_mark
+            lan_rules
             if ! ip route show table 128 2>/dev/null | grep -q "^default via $CONTAINER_IP "; then
                 ip route replace table 128 default via "$CONTAINER_IP" && echo "[kiwi-gw] the route through the VPN client was gone: put back"
             fi
             ip route show table 128 2>/dev/null | grep -q "^throw $DOCKER_SUBNET" || ip route add table 128 throw "$DOCKER_SUBNET" 2>/dev/null || true
-            if ! iptables -C FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP 2>/dev/null; then
-                iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP && echo "[kiwi-gw] the rule that keeps LAN clients inside the VPN was gone: put back"
-                endpoints_del; endpoints_add                # (in front of it again)
-            elif want=$(endpoints); [[ -n $want && $want != "$(endpoints_there)" ]]; then
-                endpoints_del; endpoints_add                # (a master at another address, a rule the network manager dropped)
-            fi
+            endpoints_add || exit 1
         done
         exit 0 ;;
     *) echo "usage: gw.sh start|stop|watch" >&2; exit 1 ;;
 esac
 
+# Cover the wait as well as a changed interface. A failed transaction leaves the previous guard in place.
+guard "$(endpoints)" || exit 1
+bridge
+stays || exit 1
+[[ -n $BRIDGE ]] || { echo "[kiwi-gw] no bridge for $DOCKER_SUBNET yet"; exit 1; }
 # the VPN client must be up: wait for it rather than fail the boot
 for _ in $(seq 60); do
     ping -c 1 -W 2 "$CONTAINER_IP" >/dev/null 2>&1 && break
@@ -154,46 +387,25 @@ if ! ping -c 1 -W 2 "$CONTAINER_IP" >/dev/null 2>&1; then
     exit 1
 fi
 
-rules_del
 if systemctl is-active -q firewalld 2>/dev/null; then
-    # netavark marks the stack's network as trusted only at runtime, and a reload forgets
-    # that: containers could no longer reach each other. Made permanent before any reload.
-    firewall-cmd -q --permanent --zone=trusted --query-source="$DOCKER_SUBNET" || firewall-cmd -q --permanent --zone=trusted --add-source="$DOCKER_SUBNET"
-    firewall-cmd -q --zone=trusted --query-source="$DOCKER_SUBNET" || firewall-cmd -q --zone=trusted --add-source="$DOCKER_SUBNET"
-    # firewalld judges forwarded packets itself, whatever the rules below say, and refuses
-    # LAN clients unless a policy lets them through. Made once: it takes a reload.
-    if ! firewall-cmd -q --permanent --info-policy=kiwi-lan-gateway >/dev/null 2>&1; then
-        zone=$(firewall-cmd --get-zone-of-interface="$PUB_IFACE" 2>/dev/null) || zone=$(firewall-cmd --get-default-zone)
-        firewall-cmd -q --permanent --new-policy=kiwi-lan-gateway
-        firewall-cmd -q --permanent --policy=kiwi-lan-gateway --add-ingress-zone="$zone"
-        firewall-cmd -q --permanent --policy=kiwi-lan-gateway --add-egress-zone=ANY
-        firewall-cmd -q --permanent --policy=kiwi-lan-gateway --set-target=ACCEPT
-        firewall-cmd -q --reload
-    fi
+    firewall_add || { echo "[kiwi-gw] could not set the LAN policy" >&2; exit 1; }
 fi
-# policy routing: what comes in on the LAN interface leaves via the VPN client
-ip rule add pref "$LAN_PREF" iif "$PUB_IFACE" table 128
-ip route add table 128 default via "$CONTAINER_IP"
-ip route add table 128 throw "$DOCKER_SUBNET"
-replies_rule
-replies_mark
+# Only now, with everything there that can fail or take long: until here a group of the home network is held to its rules
+remember || exit 1
+# Only clear the old exit when switching between the mesh and a VPN client.
+if ip route show table 128 default | grep -q '^default dev '; then ip route flush table 128; fi
+ip route replace table 128 default via "$CONTAINER_IP"
+ip route show table 128 | grep -Fq "throw $DOCKER_SUBNET" || ip route add table 128 throw "$DOCKER_SUBNET"
+lan_rules
 # LAN clients: no access to the docker network, mesh allowed, internet through the tunnel.
-# -I puts a rule on top, so the last one inserted is checked first: the DROP goes last.
-iptables -I INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT
-iptables -I FORWARD -i "$BRIDGE" -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT
-iptables -I FORWARD -i "$PUB_IFACE" -o "$BRIDGE" -j ACCEPT
-iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT
-# LAN clients must not reach the containers' own addresses — but this rule sits above
-# everything else, so it must spare the replies to what the containers themselves
-# started (the VPN client's WireGuard handshake came in on the LAN side and died here)
-# and the connections netavark DNATs to published ports (Pi-hole, nginx from the LAN)
-iptables -I FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP
-# The kill switch. What a LAN client sends leaves through the VPN client or not at all:
-# never back out of the card it came in on, which is the way around the VPN. Without
-# this, a lost rule above (table 128) turned the gateway into a plain router and every
-# client's traffic left by the home's own connection, with nothing to see.
-iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP
-endpoints_add
+if [[ -n $BRIDGE ]]; then
+    iptables -I INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT
+    iptables -I FORWARD -i "$BRIDGE" -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT
+    iptables -I FORWARD -i "$PUB_IFACE" -o "$BRIDGE" -m conntrack ! --ctorigdst "$DOCKER_SUBNET" -j ACCEPT
+fi
+iptables -I FORWARD -i "$PUB_IFACE" ! -o "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT
+# Refresh the exceptions together with the drops after firewalld and the wait for WireGuard.
+endpoints_add || exit 1
 # This node's own names resolve to its mesh address, which lives inside the VPN client
 # and only takes connections from the tunnel: a LAN client goes straight to the proxy.
 if [[ -n $OWN_MESH_IP && -n $PROXY_IP ]]; then

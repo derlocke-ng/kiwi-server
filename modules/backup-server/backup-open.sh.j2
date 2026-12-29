@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# kiwi-server: a look into a backup that this server keeps (Open files… on the control page). One restic command on the
+# repository of one machine in the Data directory. It restores nothing, and the only thing it writes there is restic's lock.
+#
+#   backup-open.sh snapshots    the machine's backups, as restic's JSON
+#   backup-open.sh ls           what is right in one folder of a backup: a JSON record a line
+#   backup-open.sh tree         what is at these paths, down to the last file: a JSON record a line
+#   backup-open.sh data         the bytes at these paths, one path after the other: f/PATH a file as it is, d/PATH a folder as a tar
+#
+# Standard input: the machine's full name, the backup's full ID and the path in it, each ended by a NUL byte (the last two empty
+# for snapshots; tree and data take up to 1000 paths, and an empty one ends them), then a line with the repository's password.
+# That line is not read here: it goes on into the container as it is, and is in no argument, no environment, no file and no log.
+# data writes the line kiwi-part-end after each path that restic read to its end: who reads knows what is whole.
+# Exit: restic's own status, or 64 not a valid request, 66 the disk of the Data directory is not mounted, 67 restic's image is not
+# here, 75 it reads another backup already, 10 no such repository, 11 it is being pruned (both restic's own numbers), 124 the time was up.
+#
+# A prune goes first (kiwi-server's backup.py): it holds kiwi-backup-want-MACHINE.lock while it needs the repository alone. What
+# reads that repository then ends within a second or two, and nothing new begins. It waits for kiwi-backup-read-MACHINE.lock.
+set -uo pipefail
+export LC_ALL=C                         # (a character is a byte: the limits below count bytes)
+data={{ data_path | shquote }}; data=${data%/}
+rt={{ runtime }}
+image={{ restic_image | trim | shquote }}
+name={{ container_prefix }}-backup-open-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+{% raw %}
+no() { echo "backup-open: $2" >&2; exit "$1"; }
+
+# The next field into REPLY. read takes a pipe byte by byte when it looks for a NUL: what follows stays for restic
+field() { # LIMIT
+    IFS= read -r -d '' -n $(($1 + 1)) || no 64 "the request is not whole"
+    (( ${#REPLY} <= $1 )) || no 64 "the request is too long"
+}
+
+{% endraw %}
+{% include 'backup/unmounted.sh.j2' %}
+{% raw %}
+case ${1:-} in snapshots|ls|tree|data) ;; *) no 64 "snapshots, ls, tree or data" ;; esac
+[[ $# -eq 1 ]] || no 64 "the request comes on standard input"
+field 253; host=$REPLY
+field 64; id=$REPLY
+paths=(); size=0
+while field 4098; [[ -n $REPLY || $1 == ls ]]; do
+    paths+=("$REPLY"); size=$((size + ${#REPLY}))
+    [[ $1 == tree || $1 == data ]] || break
+    (( ${#paths[@]} <= 1000 && size <= 1048576 )) || no 64 "too many paths"
+done
+part='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+[[ $host =~ ^$part(\.$part)*$ ]] || no 64 "not a machine's full name"
+if [[ $1 == snapshots ]]; then
+    [[ -z $id && ${#paths[@]} -eq 0 ]] || no 64 "snapshots takes the machine only"
+else
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || no 64 "not a backup's full ID"
+    (( ${#paths[@]} )) || no 64 "no path"
+    for path in "${paths[@]}"; do
+        [[ $1 != data || $path == [fd]/* ]] || no 64 "f/PATH or d/PATH"
+        [[ $1 != data ]] || path=${path:1}
+        [[ $path == /?* && $path != */ && $path != *//* && $path/ != */./* && $path/ != */../* && $path != *[[:cntrl:]]* && ${#path} -le 4096 ]] || no 64 "not a path in a backup"
+    done
+fi
+
+# The repository, on its disk: asked again once it is this one's turn, as a disk can go while it waits
+repository() {
+    local gone real
+    if gone=$(unmounted "$data/$host"); then no 66 "the disk of $gone is not mounted"; fi
+    real=$(readlink -e -- "$data") || no 10 "no Data directory here"
+    repo=${real%/}/$host
+    [[ -d $repo && ! -L $repo && ! -L $repo/locks && ( -d $repo/locks || -f $repo/config ) && $repo != *,* ]] || no 10 "no repository of $host here"
+    # (one that came back from the offsite copy: its locks stay out of that)
+    [[ -d $repo/locks ]] || { mkdir -m 700 "$repo/locks" && chown --reference="$repo/config" "$repo/locks"; } || no 73 "no folder for its locks can be made"
+}
+repository
+"$rt" image inspect "$image" >/dev/null 2>&1 || no 67 "$image is not here"
+
+# One look at a time and one download at a time on this server: restic holds a repository's index in memory
+run=${KIWI_RUN:-/run} lock=kiwi-backup-open
+[[ $1 != data ]] || lock=$lock-data
+exec 9>"$run/$lock.lock" 8>"$run/kiwi-backup-want-${host:0:200}.lock" 6>"$run/kiwi-backup-read-${host:0:200}.lock" || no 73 "no lock can be made in $run"
+flock -w 20 9 || no 75 "it reads another backup already"
+pruned() { ! flock -n -s 8 || { flock -u 8; return 1; }; }
+if ! flock -n -s 6 || pruned; then no 11 "the backups of $host are being pruned"; fi
+repository
+
+# data: restic reads one path a run, so one run follows the other, in one container (one each took a third more time). The shell in it
+# takes the password's line and gives it to each on its standard input: printf is its own, so no process has it as an argument. It
+# waits for restic and passes the end on, or restic's lock would stay
+# shellcheck disable=SC2016
+each='IFS= read -r p; id=$1; shift; c=
+trap "kill \$c 2>/dev/null; wait \$c; exit 143" TERM INT HUP
+for a; do
+    k=${a%%/*}; a=${a#?}
+    if [ "$k" = f ]; then set -- -- "$id" "$a"; else set -- --archive tar -- "$id:$a" /; fi
+    printf "%s\n" "$p" | restic -r /repo --no-cache --retry-lock 15s --quiet dump "$@" & c=$!
+    wait $c || exit $?
+    printf "\nkiwi-part-end\n" || exit 141
+done'
+one=(-r /repo --no-cache --retry-lock 15s) into=()
+case $1 in
+    snapshots) limit=170; ask=("${one[@]}" snapshots --json --host "$host") ;;
+    ls) limit=170; ask=("${one[@]}" ls --json -- "$id" "${paths[0]}") ;;
+    tree) limit=170; ask=("${one[@]}" ls --json --recursive -- "$id" "${paths[@]}") ;;
+    data) limit=20h; into=(--entrypoint sh); ask=(-c "$each" sh "$id" "${paths[@]}") ;;
+esac
+# (a kernel without the memory controller, some boards': no limit, or the container would not start)
+most=(); [[ " $(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null) " != *" memory "* ]] || most=(--memory 2g)
+
+# However this ends, the container ends too, with a minute for restic to take its lock away, which would hold up the next prune.
+# (timeout by its number too: just started, it has no process group yet.) First goes what passes its bytes on: a restic whose reader is slow waits in a write, and hears of no signal until that is over
+# It runs beside this shell, so that a signal counts at once and not when restic is done
+# shellcheck disable=SC2317,SC2329
+over() {
+    local rc=$?
+    trap '' TERM INT HUP PIPE USR1
+    [[ -z ${watch:-} ]] || kill "$watch" 2>/dev/null
+    [[ -z ${job:-} ]] || { kill -KILL -- "-$job" "$job"; wait "$job"; } 2>/dev/null
+    local at=$SECONDS grace=60
+    { "$rt" stop -t "$grace" "$name"; "$rt" rm -f "$name"; } >/dev/null 2>&1 </dev/null
+    # (137: the kernel killed it, for the memory it took)
+    if (( SECONDS - at >= grace || rc == 137 )); then
+        set -- "restic had to be killed: its lock on the backups of $host may be left. A prune takes it away once it is 30 minutes old"
+        echo "backup-open: $1" >&2; logger -t kiwi-backup-open -- "$1" 2>/dev/null
+    fi
+}
+trap over EXIT
+trap 'exit 143' TERM INT HUP
+trap 'exit 141' PIPE
+trap 'echo "backup-open: stopped: the backups of $host are being pruned" >&2; exit 11' USR1
+exec 7<&0
+timeout -k 90 "$limit" "$rt" run --rm -i --name "$name" --pull=never --network none --log-driver none --security-opt label=disable \
+    "${most[@]}" "${into[@]}" --mount "type=bind,source=$repo,destination=/repo,readonly" --mount "type=bind,source=$repo/locks,destination=/repo/locks" \
+    "$image" "${ask[@]}" <&7 7<&- 8>&- 9>&- &
+job=$!
+exec 7<&-
+# Every second: does a prune wait, and is who asked still there? The end of a connection takes sshd's process above this one with
+# it. (A pipe says it only to who writes, and restic can be silent for long)
+above=() p=$PPID
+while [[ $p -gt 1 && -r /proc/$p/status ]]; do
+    above+=("$p")
+    while read -r k p _; do [[ $k != PPid: ]] || break; done < "/proc/$p/status"
+done
+while sleep 1; do
+    if pruned; then kill -USR1 $$; exit; fi
+    for p in "${above[@]}"; do [[ -d /proc/$p ]] || { kill -HUP $$; exit; }; done
+done </dev/null >/dev/null 2>&1 6>&- 9>&- &
+watch=$!
+wait "$job"
+rc=$? job=
+exit "$rc"
+{% endraw %}

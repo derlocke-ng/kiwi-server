@@ -9,6 +9,7 @@ Requires=docker.service
 After=kiwi-stack.service network-online.target
 {% endif %}
 Wants=kiwi-stack.service
+Requires=kn-gateway-guard.service
 
 [Service]
 # sets the routing up, then watches it: a network manager may drop the rule and the routes
@@ -22,7 +23,9 @@ TimeoutStartSec=300
 
 [Install]
 WantedBy=multi-user.target
+Also=kn-gateway-guard.service
 
 # an apply in which this unit does not start ends with an error (kiwi-stack): the LAN has no way out without it
 [X-Kiwi]
 Needed=yes
+Gone={{ gateway_gone }}

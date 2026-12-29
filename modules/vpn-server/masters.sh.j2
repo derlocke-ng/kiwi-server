@@ -1,6 +1,6 @@
 #!/bin/bash
 # The link between the two masters in use (kiwi-server docs/design/two-masters.md): wg-masters, an interface of its own beside
-# wg0, with one peer: the other master. Started by start.sh whenever wg0 comes up; it ends when a newer start took over.
+# wg0, with one peer: the other master. It runs until start.sh disables the link.
 #
 # Over it goes the other master's own address, and each machine or device that this master does not hear while the other one
 # does. Every two seconds each master asks the other over the link whom it hears. What may pass is start.sh's (KIWI_MASTERS)
@@ -25,12 +25,16 @@ SLOW=30         # a peer that sends its keepalive only (every 25 s) was heard wi
 GONE=60         # ... and is lost here after this
 ROW=3           # looks in a row that count
 umask 077
+enabled() { [ "$(cat /run/kiwi-masters 2>/dev/null)" = "$generation" ]; }
+generation=$1
+enabled || exit 0
 mkdir -p "$run"
 old=''; read -r old _ 2>/dev/null < "$run/loop"
 mine="$$ $(cat /proc/uptime)"; echo "$mine" > "$run/loop"
 # The run before this one ends first (it looks every two seconds); then its interface goes, and with it every route it made: a
 # run that was killed left them, and this one does not know them
 for _ in 1 2 3 4 5 6 7 8; do if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then sleep 1; else break; fi; done
+enabled || exit 0
 ip link delete "$link" 2>/dev/null
 read -r old 2>/dev/null < "$run/nc" && grep -qa busybox "/proc/$old/cmdline" 2>/dev/null && kill "$old" 2>/dev/null
 say() { echo "vpn-server: $*"; }
@@ -194,7 +198,7 @@ decide() {
 }
 
 tick=0
-while [ "$(cat "$run/loop" 2>/dev/null)" = "$mine" ]; do
+while [ "$(cat "$run/loop" 2>/dev/null)" = "$mine" ] && enabled; do
     sleep "$EVERY" & rest=$!        # (a look takes this long, also while the other master does not answer)
     t=$(now)
     hear "$t"; tell "$tick"; serve
@@ -216,6 +220,7 @@ while [ "$(cat "$run/loop" 2>/dev/null)" = "$mine" ]; do
     tick=$(( tick + 1 ))
     wait "$rest"
 done
+if [ ! -s /run/kiwi-masters ]; then down "the firewall closed the link"; fi
 [ -z "$serving" ] || kill "$serving" 2>/dev/null
 exit 0          # (a newer start took over; ended in any other way, start.sh starts it again)
 {% endraw %}

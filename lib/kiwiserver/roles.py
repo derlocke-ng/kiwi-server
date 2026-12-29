@@ -36,6 +36,7 @@ from kiwimodules.manifest import _bash_var, _q, stack_vars  # noqa: F401  (re-ex
 from kiwimodules.resolver import (_mesh_address_from_wireguard, service_user,  # noqa: F401
                                   stack_spec)
 
+from . import targets as systems
 from . import baseline as baselinemod, privacy, riseup, util
 from .util import KiwiError
 
@@ -105,15 +106,16 @@ class Role(_profiles.Profile):
         super().__init__(path, roles_root)
         meta = yaml.safe_load(util.read_text(os.path.join(path, "role.yaml"))) or {}
         self.targets = [str(t) for t in (meta.get("targets") or ["coreos", "ucore", "debian"])]
-        # coreos-ram is CoreOS live, for masters (docs/design/ram-master.md): a master or a bare
-        # machine that runs on coreos runs there too. Decided here, the profiles are kiwi-modules'.
-        if "coreos" in self.targets and (self.node_type == "master" or not self.stack) and "coreos-ram" not in self.targets:
-            self.targets.append("coreos-ram")
-        # armbian is Debian on a board: what runs on debian runs there, and a setting for debian
-        # (bare's extra packages) counts there too
+        # A system that is LIKE another runs what that one runs. In RAM (docs/design/ram-master.md) only a master or a bare
+        # machine; Debian on a board takes a setting for debian (bare's extra packages) too. Decided here, the profiles
+        # are kiwi-modules'.
+        for system in systems.every():
+            if system.IN_RAM and system.LIKE and system.LIKE in self.targets and (self.node_type == "master" or not self.stack) and system.NAME not in self.targets:
+                self.targets.append(system.NAME)
         for targets in [self.targets] + [s.targets for s in self.settings]:
-            if "debian" in targets and "armbian" not in targets:
-                targets.insert(targets.index("debian") + 1, "armbian")
+            for system in systems.every():
+                if not system.IN_RAM and system.LIKE and system.LIKE in targets and system.NAME not in targets:
+                    targets.insert(targets.index(system.LIKE) + 1, system.NAME)
         for setting in self.settings:
             if setting.key == "wg_mtu" and "(WG_MTU)" in setting.help:
                 setting.help = "The MTU of the VPN client, the server's wg0 and device configs." + setting.help.partition("(WG_MTU);")[2]
@@ -708,9 +710,9 @@ def window_file_lines(host):
     Then how its OS updates are installed (targets.os_updates): KS_WINDOW_UPDATES, and KS_WINDOW_APT[path]=$'its text'.
     Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone, or updates
     switched on or off, runs these small steps, not the whole role."""
-    from . import turns, windows
+    from . import turns, updateskip, windows
     from .targets import os_updates, window_files
-    files = window_files(host)
+    files = updateskip.services(host) + window_files(host)
     if (getattr(host, "role_settings", None) or {}).get("weekly_update"):
         # its apps' weekly image update inside its maintenance window (windows.images): a drop-in for kiwi-stack's timer,
         # made where that timer is; one that changes nothing only where a drop-in is there already
@@ -753,6 +755,11 @@ def window_lines():
             '    for path in "${KS_WINDOW_ORDER[@]}"; do',
             '        read -r mode unit beside <<< "${KS_WINDOW_HOW[$path]:-0644 - -}"',
             "        f=$root$path",
+            "        # A vendor unit may also be installed under /lib, or replaced under /etc.",
+            '        if [[ $beside == /usr/lib/systemd/system/*.service && ! -f $root$beside ]]; then',
+            '            beside=/lib/systemd/system/${beside##*/}',
+            '            [[ -f $root$beside ]] || beside=/etc/systemd/system/${beside##*/}',
+            '        fi',
             '        [[ -f $f || ( $beside != - && -f $root$beside ) ]] || continue',
             "        # (a unit's drop-in: its folder is made with it)",
             '        [[ $path != /etc/systemd/system/*.d/* || -d ${f%/*} ]] || mkdir -p "${f%/*}" || break',
@@ -879,7 +886,7 @@ def baseline_setting_lines(host, bundle):
     the role's own fingerprint (cli._system_print) as the window's lines are: firewall: false alone runs the small steps,
     not the whole role."""
     lines = []
-    if host.target == "ucore":          # firewalld: kiwi-stack opens its apps' ports there, this step the person's own
+    if systems.get(host.target).FIREWALL == "firewalld":          # firewalld: kiwi-stack opens its apps' ports there, this step the person's own
         apps = ["%s:%s" % tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)[1:]
                 if " " in what and not who.startswith("open_ports")]
         # (and the port of a Tang host's lists, which no module names: baseline.LISTS)
@@ -1264,7 +1271,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += window_lines()
     lines += os_updates_lines()
     if base:
-        lines += baseline_lines(firewalld=host.target == "ucore")
+        lines += baseline_lines(firewalld=systems.get(host.target).FIREWALL == "firewalld")
     if mounts:
         # how each data disk's key is kept (never the key: it comes before the role, or with the machine's pieces)
         ways = {at: unlock.data_way(host) for _d, at, _f, e in mounts if e}

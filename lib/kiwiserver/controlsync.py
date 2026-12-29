@@ -5,7 +5,7 @@ last sync; two sides that both changed become one copy file by file (merge.py), 
 file both changed is for a person: --keep says which side counts for it. A copy with no last
 sync to go by keeps everything of both sides and names what only one had.
 
-What travels: the encrypted store (secrets.age, secrets.recipients), control/salt, and the
+What travels: the encrypted store (secrets.age, secrets.recipients), control/salt for password networks, and the
 fleet file and federation.yaml encrypted for the store's recipients (fleet.yaml.age): the
 fleet file names every machine and may hold passwords. Nothing rests on the node in the
 clear; it opens all of it into RAM with its password (control.py). Not output/, not the
@@ -30,7 +30,7 @@ import tarfile
 import threading
 import urllib.parse
 
-from . import fleetstate, remote, store as storemod, util
+from . import fleetstate, remote, store as storemod, storeopen, util
 from .util import KiwiError
 
 PLAIN = ("fleet.yaml", "federation.yaml")                    # encrypted on the way: <name>.age on the node
@@ -157,15 +157,31 @@ def remote_state(tgt, rdir, then=""):
     return (said[0] if said else ""), "known" in said[1:]
 
 
-def _store(fleet_dir):
-    """This side's store, saved; it must be one, with a network password."""
+def _store(fleet_dir, key=None):
+    return _store_and_key(fleet_dir, key)[0]
+
+
+def _store_and_key(fleet_dir, key):
+    """This side's store, saved, with a salt only for a password network."""
     st = storemod.Store(fleet_dir)
     if not st.exists():
         raise KiwiError("the control node takes the secrets only as the secret store: %s first" % util.do("Protect", "kiwi-server secrets init"))
     st.sync()               # what the open tree holds is in secrets.age now
-    if not os.path.isfile(os.path.join(fleet_dir, "control", "salt")):
+    salt = os.path.isfile(os.path.join(fleet_dir, "control", "salt"))
+    if st.is_open():
+        mode = storeopen.mode(st)
+    elif not salt and "control" in dict(st.ways()):
+        # A controller has no opening file. Read the encrypted record once and keep the key for this sync only.
+        from . import merge
+        key = key or storemod.keyring_key(st.store_id())
+        mode = storeopen.tree_mode(merge.local_tree(fleet_dir, "", (), identity=key))
+    else:
+        mode = "password"
+    if salt and mode == "accounts":
+        raise KiwiError("The opening file does not match the network.")
+    if not salt and mode == "password":
         raise KiwiError("no network password yet: %s" % util.do("set it first", "kiwi-server serve <network> --set-password"))
-    return st
+    return st, key
 
 
 def _fetch(tgt, rdir):
@@ -186,7 +202,7 @@ def _fetch(tgt, rdir):
 def push(fleet, host, tgt, force=False, identity=None, keep=None):
     fleet_dir, fleet_name = os.path.dirname(fleet.path), os.path.basename(fleet.path)
     rdir = remote_dir(host)
-    st = _store(fleet_dir)
+    st, identity = _store_and_key(fleet_dir, identity)
     _here, then = _stamp(fleet_dir)
     there, knows = remote_state(tgt, rdir, then)
     if there and there != then and not force:
@@ -219,8 +235,17 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
               "if [ ! -e \"$d/.push.lock\" ]; then exec 8<\"$d\"; kiwi_push_lock 8 \"$d\"; fi; "
               "exec 9>>\"$d/.push.lock\"; kiwi_push_lock 9 \"$d/.push.lock\"; install -d -m 0700 \"$d\" \"$d/control\"; "
               "%(now)scd \"$d\"; "
-              "for f in fleet.yaml.age secrets.age secrets.recipients control/salt; do [ -s \"$incoming/$f\" ] || { "
+              "way=control/salt; if [ -f secrets.age ] && [ ! -e control/salt ]; then "
+              # Read the name as list_ways does. The parenthesised note is optional, even for the recovery key.
+              "kiwi_node_keys() { awk '/^# / && !/who can open/ && !/^# (removed|store): / "
+              "{n=substr($0,3); sub(/[(].*/,\"\",n); sub(/^[[:space:]]+/,\"\",n); sub(/[[:space:]]+$/,\"\",n)} "
+              "/^age1/{if(n ~ /^(control|recovery|emergency)$/) print n, $0; n=\"\"}' \"$1\" | sort; }; "
+              "[ ! -e \"$incoming/control/salt\" ] && [ \"$(kiwi_node_keys secrets.recipients)\" = \"$(kiwi_node_keys \"$incoming/secrets.recipients\")\" ] "
+              "|| { echo 'Change the keys on the control node.' >&2; exit 1; }; way=; fi; "
+              "for f in fleet.yaml.age secrets.age secrets.recipients $way; do [ -s \"$incoming/$f\" ] || { "
               "echo 'the push came incomplete' >&2; exit 1; }; done; "
+              "if [ -z \"$way\" ] && ! (cmp -s secrets.age \"$incoming/secrets.age\" && cmp -s secrets.recipients \"$incoming/secrets.recipients\"); "
+              "then touch control/open-due; sync -f control/open-due 2>/dev/null || sync; fi; "
               "for f in %(files)s; do if [ -f \"$incoming/$f\" ]; then mv -f \"$incoming/$f\" \"$f\"; else rm -f \"$f\"; fi; done; "
               # nothing of an older layout stays in the clear: a plain fleet file, job logs on disk
               "for f in %(plain)s; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then rm -f \"$f\"; fi; done; "
@@ -231,7 +256,7 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
     if remote.run(tgt, script, pack(blobs)).strip() == b"changed":
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
     _set_stamp(fleet_dir, here, d)
-    _save_base(fleet_dir, fleet_name, st)
+    _save_base(fleet_dir, fleet_name, st, identity)
     st.drop_before()                # a move to combined keys made here: the node has it now
     return len(blobs)
 
@@ -239,7 +264,7 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
 def pull(fleet, host, tgt, force=False, identity=None, keep=None):
     fleet_dir, fleet_name = os.path.dirname(fleet.path), os.path.basename(fleet.path)
     rdir = remote_dir(host)
-    st = _store(fleet_dir)
+    st, identity = _store_and_key(fleet_dir, identity)
     here, then = _stamp(fleet_dir)
     changed_here = here_digest(fleet_dir, fleet_name) != here and not force        # (no last sync: nothing says it is not)
     there, knows = remote_state(tgt, rdir, then)
@@ -257,7 +282,7 @@ def pull(fleet, host, tgt, force=False, identity=None, keep=None):
         return push(fleet, host, tgt, identity=key, keep=keep)
     n, put = _take(fleet_dir, fleet_name, st, got, key, force=force)
     _set_stamp(fleet_dir, put, there)
-    _save_base(fleet_dir, fleet_name, st)
+    _save_base(fleet_dir, fleet_name, st, key)
     return n
 
 
@@ -478,12 +503,18 @@ class Api:
         finally:
             conn.close()
 
-    def login(self, name, key, scratch_dir):
+    def login(self, name, key, scratch_dir, *, spare=False):
         """Open the node's challenge with this controller's key; the token in it is the pass. `self.again`: to say that
         the other control node is gone (gone_api), which one that was replaced takes too."""
         self.token = None           # a new hello after a 401 must not bring the expired token along
+        path = "/api/spare/hello" if spare else "/api/controller/hello"
+        hello = {"name": name}
+        if not spare:
+            hello["can"] = ["store-open"]
+        if self.again:
+            hello["again"] = True
         for wait in (1, 2, 4, 0):
-            code, out = self.call("POST", "/api/controller/hello", dict({"name": name}, **({"again": True} if self.again else {})))
+            code, out = self.call("POST", path, hello)
             if code != 429 or not wait:
                 break
             time.sleep(wait)                # too many ask at this moment: it knows us all the same
@@ -497,13 +528,26 @@ class Api:
         os.makedirs(scratch_dir, mode=0o700, exist_ok=True)
         try:
             util.write_bytes(tmp, base64.b64decode(out["challenge"]), 0o600)
-            token = storemod.decrypt_file(key, tmp).decode("utf-8", "replace").strip()
+            token = storemod.decrypt_file(key, tmp).decode("utf-8", "replace")
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)
         if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
             raise util.NamedError("control-node-odd", "%s did not answer like a control node. Nothing was sent to it" % self.u.netloc)
         self.token = token
+
+    def opening(self, path, key, network):
+        status, reply = self.call("GET", path)
+        if status != 200:
+            raise KiwiError("This device cannot open the store.")
+        return storeopen.unwrap(reply, key, network)
+
+    def open_store(self, key, network):
+        path = "/api/store/open"
+        status, reply = self.call("POST", path, self.opening(path, key, network))
+        if status != 200 or reply.get("open") is not True:
+            raise KiwiError("The store did not open.")
+        return True
 
 
 def remote_of(fleet_dir):
@@ -762,7 +806,14 @@ def controllers_api(fleet_dir, remove=None, key=None, person=None, admin_here=No
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or use its control page (Controllers)")
     if status != 200:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    if remove and out.get("warning"):       # (a boot system that still has its SSH key)
+        util.warn(out["warning"])
+    if out.get("own") and not remove:
+        raise util.NamedError("not-an-admin", ADMINS_ONLY)
     return out.get("controllers") or []
+
+
+ADMINS_ONLY = "Only an admin sees the network's controllers."      # (the control node gives anybody else their own devices, for Kiwi)
 
 
 def offboard_api(fleet_dir, name, body=None, key=None):
@@ -793,6 +844,8 @@ def admins_api(fleet_dir, emergency=None, key=None, roles=None):
     status, out = api.call("GET", "/api/controllers")
     if status != 200:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    if out.get("own"):
+        raise util.NamedError("not-an-admin", ADMINS_ONLY)
     return out.get("admins") or {"state": "none"}
 
 
@@ -836,12 +889,30 @@ def spare_says(api):
     return got if status == 200 and got.get("spare") else {}
 
 
-def take_over(api, password, anyway=False):
+def take_over(api, password=None, anyway=False, *, recovery=None, key=None, network=None):
     """The spare takes over, in the background there; `api` may ask how it goes from then on. KiwiError: why it does not."""
-    status, got = api.call("POST", "/api/spare/take", {"password": password, "anyway": bool(anyway)}, timeout=120)
+    path = "/api/spare/take"
+    body = api.opening(path, key, network) if key else {"recovery": recovery} if recovery else {"password": password}
+    status, got = api.call("POST", path, dict(body, anyway=bool(anyway)), timeout=120)
     if status != 202:
         raise KiwiError((got or {}).get("error") or "the spare control node refused (%d)" % status)
     api.token = got.get("ticket")
+
+
+def take_over_here(fleet_dir, api, key=None, anyway=False):
+    """The same with this controller's own key, where admins have accounts. False: it is not the key of an admin's device."""
+    r = remote_of(fleet_dir) or {}
+    key = key or (storemod.keyring_key(r["store"]) if r.get("store") else None)
+    if not key:
+        return False
+    try:
+        api.login(r["name"], key, os.path.join(fleet_dir, "control"), spare=True)
+    except KiwiError as e:
+        if util.error_name(e) != "unknown-controller":
+            raise
+        return False
+    take_over(api, anyway=anyway, key=key, network=r["store"])
+    return True
 
 
 def gone_api(fleet_dir, key=None):
@@ -879,6 +950,8 @@ def rotation_api(fleet_dir, key=None):
     status, out = api.call("GET", "/api/controllers")
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node did not say who the rotation waits for (%s)" % _said(status, out))
+    if out.get("own"):
+        raise util.NamedError("not-an-admin", ADMINS_ONLY)
     rot = out.get("rotation") or {}
     if "ca" not in rot and "wireguard" not in rot:
         raise KiwiError("the control node is older than this kiwi-server: finish it on its control page, or bring it up to date")
@@ -1066,13 +1139,18 @@ def join(fleet_dir, link, name, address=None, key_file=None):
         raise KiwiError(got.get("error") if isinstance(got, dict) and got.get("error") not in (None, "refused") else
                         "the controller invite did not work: it is used, or older than fifteen minutes. Make a new one on the control page (Controllers, Add controller)")
     # only now is the key worth keeping
+    return _joined(fleet_dir, url, address, got["name"], out["store"], secret, held, key_file)
+
+
+def _joined(fleet_dir, url, address, name, store_id, secret, held=None, key_file=None):
+    """The control node let this computer in as `name`: its key is kept, then the network data comes. The name."""
     if key_file:
         util.write_text(key_file, secret + "\n", 0o600)
-    elif not storemod.keyring_change(out["store"], held, secret):
+    elif not storemod.keyring_change(store_id, held, secret):
         raise KiwiError("joined as %s, but no keyring took the controller key (secret-tool): remove %s on the "
                         "control page (Controllers) and join again with --identity FILE, on a disk that is encrypted"
-                        % (got["name"], got["name"]))
-    remote = {"url": url, "name": got["name"], "store": out["store"]}
+                        % (name, name))
+    remote = {"url": url, "name": name, "store": store_id}
     if address:
         remote["address"] = address
     util.write_text(os.path.join(fleet_dir, REMOTE), json.dumps(remote) + "\n", 0o600)
@@ -1083,10 +1161,195 @@ def join(fleet_dir, link, name, address=None, key_file=None):
             raise
         raise util.NamedError("not-an-admin", "joined as controller %s. The network data comes once an admin has set its person to an admin's "
                                       "account (control page, Controllers): then kiwi-server control pull %s"
-                                      % (got["name"], os.path.join(fleet_dir, "fleet.yaml")),
+                                      % (name, os.path.join(fleet_dir, "fleet.yaml")),
                               page="joined as controller %s. The network data comes with the first sync after an admin has set its "
-                                   "person to an admin's account (control page, Controllers)" % got["name"])
-    return got["name"]
+                                   "person to an admin's account (control page, Controllers)" % name)
+    return name
+
+
+# ---- a phone or computer joins by logging in (docs/design/controllers.md, "Joining is logging in") ----
+JOIN_PAGE = re.compile(r"/join/([A-Za-z0-9_-]{32,128})")
+SESSION_TOKEN = re.compile(r"[A-Za-z0-9%:._~-]+(\|[A-Za-z0-9._-]*){7}")      # (Control._token; a controller's has no "|": Api.login refuses this one)
+JOIN_STATES = ("login", "elsewhere", "yes", "closed", "refused", "over")
+
+
+def join_login(api, name, key=None, client="kiwi-server", session=False, replace=False):
+    """Ask the control node to let this device in by its person's login. `api`: with the network's CA. `key`: the secret half of
+    the key it asks with; without one a new key is made, of the store's kind. Returns {name (a taken one gets a number), id, page:
+    the address its person logs in at, fingerprint, store, key}. Keep `key` only once join_state says "in", and `id` to this
+    device: it answers for this request alone. The same key's next request ends this one.
+    `session`: for a shared computer: its person logs in there and nothing joins, no controller and no key to the store. Its `key`
+    is for this one login (join_state), and never kept.
+    `replace`: the person chose that this one takes the place of their device of that name (join_state's `yours`): its key goes out
+    once the new one was used. Without it that one stays, and this one gets the next free name."""
+    status, about = api.call("GET", "/api/ca")
+    if status != 200 or not isinstance(about, dict) or not isinstance(about.get("store"), str) or not about["store"]:
+        raise KiwiError("%s is not a control node, or has no CA to show yet" % api.u.netloc)
+    key = key or storemod.keygen(bool(about.get("pq")))[0]
+    public = storemod.public_of(key)
+    status, got = api.call("POST", "/api/join", dict({"name": name, "key": public, "client": client, "login": True},
+                                                  **({"session": True} if session else {}), **({"replace": True} if replace else {})))
+    got = got if isinstance(got, dict) else {}
+    page = JOIN_PAGE.fullmatch(got["login"]) if isinstance(got.get("login"), str) else None
+    if status != 200 or not page or not isinstance(got.get("name"), str) or not got["name"]:
+        said = got.get("error")
+        raise KiwiError(said if isinstance(said, str) and said != "refused" else
+                        "The control node did not take the request. Try again, or join with a controller invite.")
+    if got.get("fingerprint") != storemod.fingerprint(public):
+        raise KiwiError("%s answered for another key. Nothing was joined." % api.u.netloc)
+    return {"name": got["name"], "id": page.group(1), "page": urllib.parse.urlunsplit(api.u[:2] + (api.u.path + page.group(), "", "")),
+            "fingerprint": got["fingerprint"], "store": about["store"], "key": key}
+
+
+def join_state(api, name, ident, key=None):
+    """How the request stands, to ask every few seconds: {state, until, by, reason, yours}. `state`: "in" (allowed: Api.login works
+    now), "login" (nobody logged in yet), "elsewhere" (nor on another device, where it stands under Controllers), "yes" (waits for a yes from one of `by`: the person's own devices, "admin", "recovery"),
+    "closed" (the secret store is closed), "refused" (`reason`: no-role, not-allowed or account-blocked, "" when it says none),
+    or "over" (too late, cancelled, or the control node started anew: ask again). `key`: of a request with `session`. Its "in" comes
+    once, with `token`: the person's login at the control page, for the cookie the page's own logins have.
+    `yours`: the person's device that has the name this one asked with ({name, last}: when it last came, 0: never), told after the login."""
+    for wait in (1, 2, 4, 0):
+        status, got = api.call("POST", "/api/controller/hello", {"name": name, "join": ident})
+        if status != 429 or not wait:
+            break
+        time.sleep(wait)
+    out = {"state": "", "until": 0, "by": [], "reason": "", "yours": None}
+    got = got if isinstance(got, dict) else {}
+    said = got.get("join")
+    if isinstance(said, dict) and isinstance(said.get("yours"), dict):
+        out["yours"] = said["yours"]
+    if status == 200 and got.get("challenge"):
+        return dict(out, state="in", **({"token": _session_token(api, key, got["challenge"])} if got.get("session") is True else {}))
+    if status == 404:
+        return dict(out, state="over")
+    if status != 403:
+        raise util.NamedError("control-node-silent", "The control node at %s did not say how the request stands (%d)." % (api.u.netloc, status))
+    if not isinstance(said, dict) or said.get("state") not in JOIN_STATES:       # (not this request's: another one has the name now)
+        return dict(out, state="refused" if got.get("error") == "refused" else "over")
+    return dict(out, state=said["state"], until=said.get("until") or 0, by=[str(n) for n in said.get("by") or []],
+                reason=str(said.get("reason") or ""))
+
+
+def _session_token(api, key, blob):
+    """The page's login in the answer to a request with `session`. It goes into a Cookie header, so nothing else passes for one."""
+    try:
+        token = storemod._decrypt_blob(key, base64.b64decode(blob, validate=True)).decode("ascii") if key else ""
+    except (ValueError, TypeError, KiwiError):
+        token = ""
+    if not SESSION_TOKEN.fullmatch(token):
+        raise util.NamedError("control-node-odd", "%s did not answer like a control node. Nobody is logged in." % api.u.netloc)
+    return token
+
+
+def join_recovery(api, ident, recovery):
+    """The recovery key as the yes, typed into this device's own window. True: taken; the request goes on (join_state)."""
+    status, _got = api.call("POST", "/api/join/%s/recovery" % urllib.parse.quote(ident, safe=""), {"recovery": recovery})
+    return status == 200
+
+
+def join_cancel(api, ident):
+    """The request ends now, and no longer counts. True as well when it was over already."""
+    status, _got = api.call("POST", "/api/join/%s/cancel" % urllib.parse.quote(ident, safe=""), {})
+    return status in (200, 404)
+
+
+def by_address(url, address=None):
+    """The control node at the address a person typed: (its URL, {ca, store, pq}). Nobody gave a code whose end names the CA, so this computer must trust it already (Kiwi Agent, or its certificate from the control page). KiwiError when it does not."""
+    url = url.strip()
+    url = (url if "://" in url else "https://" + url).removesuffix("/")
+    try:
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname
+    except ValueError:
+        host = None
+    if not host or u.scheme != "https" and not (u.scheme == "http" and host in ("127.0.0.1", "localhost")) or u.path or u.query or u.fragment or u.username:
+        raise KiwiError("That is not a control page's address: https://control.<domain>")
+    try:
+        status, out = Api(url, None, address).call("GET", "/api/ca")
+    except KiwiError as e:
+        if "CERTIFICATE_VERIFY_FAILED" not in str(e):
+            raise
+        raise util.NamedError("no-ca", "This computer does not trust the network's CA. Install its certificate first, or join with a controller invite.")
+    if status != 200 or not isinstance(out, dict) or not all(isinstance(out.get(k), str) and out[k] for k in ("ca", "store")):
+        raise KiwiError("%s is not a control node, or has no CA to show yet" % url)
+    return url, out
+
+
+def own_name():
+    """This computer's name as a controller has one: of a host name with other characters what is left (JoinLogins.begin refuses the rest)."""
+    return re.sub(r"[^a-z0-9-]+", "-", socket.gethostname().split(".")[0].lower()).strip("-")[:28] or "computer"
+
+
+def join_by_login(fleet_dir, where, name, address=None, key_file=None, said=lambda what: None, recovery=lambda: "", over=lambda: False, every=3,
+                  force=False):
+    """This computer joins as its person's: they log in at the control page, and that login is the yes (join_login). `said` hears
+    {state: "asked", page, name, fingerprint}, then each state that is new. `recovery()`: a recovery key typed meanwhile, "" for none.
+    `over()`: the person gave up. `force`: also over a key this computer has for the network already. Returns the name it got."""
+    if os.path.exists(os.path.join(fleet_dir, "secrets.age")) or remote_of(fleet_dir):
+        raise KiwiError("%s holds a network already: join into an empty folder" % fleet_dir)
+    if key_file and os.path.isfile(key_file):
+        raise KiwiError("%s exists: a controller key file is written once" % key_file)
+    address = address or os.environ.get("KIWI_CONTROL_ADDRESS") or None
+    url, about = by_address(where, address)
+    held = storemod.keyring_held(about["store"]) if not key_file else None      # (no answer: nothing is asked, as in join)
+    if held and not force and storemod.held_pq(held) == bool(about.get("pq")):
+        raise util.NamedError("key-here", "This computer has a key for this network already. A copy of the network that it opens "
+                                          "would not open any more. Join again with --force.",
+                              page="This computer has a key for this network already. A copy of the network that it opens would not open any more.")
+    had_ca = os.path.exists(os.path.join(fleet_dir, CA))
+    os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
+    util.write_text(os.path.join(fleet_dir, CA), about["ca"], 0o644)
+    api = Api(url, os.path.join(fleet_dir, CA) if url.startswith("https:") else None, address)
+    asked, done, joined = None, False, False
+    try:
+        asked = join_login(api, name)
+        if asked["store"] != about["store"]:
+            raise KiwiError("%s answered for another network. Nothing was joined." % url)
+        said({"state": "asked", "page": asked["page"], "name": asked["name"], "fingerprint": asked["fingerprint"]})
+        last, silent = None, 0
+        while not over():
+            key = recovery()
+            if key and not join_recovery(api, asked["id"], key):
+                said({"state": "wrong-key"})
+            try:
+                now, silent = join_state(api, asked["name"], asked["id"]), 0
+            except KiwiError:           # (the control node restarts, or the VPN is away for a moment)
+                silent += 1
+                if silent > 20:
+                    raise
+                time.sleep(every)
+                continue
+            if over():                  # (given up while the answer came: nothing of the network is kept here)
+                break
+            if now["state"] == "in":
+                done = joined = True
+                return _joined(fleet_dir, url, address, asked["name"], asked["store"], asked["key"], held, key_file)
+            if now != last:
+                said(now)
+                last = now
+            if now["state"] in ("refused", "over"):
+                done = True
+                raise util.NamedError("join-refused" if now["state"] == "refused" else "join-over", join_why(now["reason"])
+                                      if now["state"] == "refused" else "Nobody logged in within the time. Ask again.")
+            time.sleep(every)
+        raise util.NamedError("join-cancelled", "Nothing was joined.")
+    finally:
+        if asked and not done:
+            with contextlib.suppress(KiwiError):
+                join_cancel(api, asked["id"])
+        if not joined and not had_ca:           # (an empty folder is what the next try joins into)
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(fleet_dir, CA))
+                os.rmdir(os.path.join(fleet_dir, "control"))
+                os.rmdir(fleet_dir)
+
+
+JOIN_WHY = {"": "The control node refused this computer.", "no role": "This account has no role in this network. An admin gives it one.",
+            "not allowed": "Somebody said no to this computer.", "account blocked": "No device joins with this account until its password changed."}
+
+
+def join_why(reason):
+    return JOIN_WHY.get(str(reason).replace("-", " "), JOIN_WHY[""])
 
 
 def remember(fleet_dir, url, key=None):
@@ -1127,6 +1390,8 @@ def _blobs_now(fleet_dir, fleet_name, st):
         path = _local(fleet_dir, fleet_name, name)
         if os.path.isfile(path):
             blobs[name + ".age"] = storemod.encrypt_bytes(st.recipients, util.read_bytes(path))
+        elif os.path.isfile(path + ".age") and os.path.isfile(os.path.join(fleet_dir, storeopen.FILE)):
+            blobs[name + ".age"] = util.read_bytes(path + ".age")
     for name in AS_IS:
         if os.path.isfile(os.path.join(fleet_dir, name)):      # (control/salt: only a fleet with a control node)
             blobs[name] = util.read_bytes(os.path.join(fleet_dir, name))
@@ -1186,6 +1451,16 @@ def _api_files(out):
     return got
 
 
+def _accounts_node(st, accounts, listed):
+    """A folder may bring another controller. As over SSH, only the node can replace its own keys and seals."""
+    if not os.path.lexists(os.path.join(st.dir, storeopen.FILE)):
+        return False
+    before, after = dict(st.ways()), dict(st.ways_checked(listed))
+    if not accounts or any(before.get(n) != after.get(n) for n in storemod.OWN_WAYS):
+        raise KiwiError("Change the store keys on the control node.")
+    return True
+
+
 def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None):
     """What came from the node or the folder (`way`), opened with this computer's key and put in place."""
     listed = _received(got)
@@ -1213,7 +1488,9 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
         if os.path.exists(tmp):
             os.remove(tmp)
     from . import merge
-    merge.store_tree(got["secrets.age"], key)
+    accounts = storeopen.tree_mode(merge.store_tree(got["secrets.age"], key)) == "accounts"
+    if accounts and "control/salt" in got:
+        raise KiwiError("The network data has two ways to open the store.")
     with st.alone():
         # A save while the files were opening belongs with the next sync. It must not disappear under this one.
         original = here_digest(fleet_dir, fleet_name)
@@ -1224,6 +1501,8 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
             nothing_here()
         before = _tree(fleet_dir, fleet_name, key) if had and way == FOLDER_STAMP and remote_of(fleet_dir) else None
         files, in_ram = {}, {}
+        if _accounts_node(st, accounts, listed) and not os.path.exists(os.path.join(fleet_dir, storeopen.DUE)):
+            files[os.path.join(fleet_dir, storeopen.DUE)] = (b"", 0o600)
         if force and had and original != _stamp(fleet_dir, way)[0]:
             # The public pull commands save first. Even a change just saved must survive a forced replacement.
             disk = util.read_bytes(st.file)
@@ -1247,6 +1526,9 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
                 dest, content = dest + ".age", got[name + ".age"]
             util.make_folder(os.path.dirname(dest))
             files[os.path.realpath(dest) if os.path.islink(dest) else dest] = (content, 0o644 if name == "secrets.recipients" else 0o600)
+        salt = os.path.join(fleet_dir, "control/salt")
+        if accounts and os.path.exists(salt):
+            files[salt] = (None, 0o600)
         files[os.path.join(fleet_dir, way + UNFINISHED)] = (b"", 0o600)
         if came is not None:
             keys = [k for _n, k in storemod.list_ways(listed)]
@@ -1293,6 +1575,11 @@ def _tree(fleet_dir, fleet_name, key=None):
     memory with `key`), and the two files that say who may open it."""
     from . import merge
     tree = merge.local_tree(fleet_dir, fleet_name, PLAIN, identity=key)
+    if key and not os.path.isfile(_local(fleet_dir, fleet_name, "fleet.yaml")) and os.path.isfile(os.path.join(fleet_dir, storeopen.FILE)):
+        for name in PLAIN:
+            path = _local(fleet_dir, fleet_name, name) + ".age"
+            if os.path.isfile(path):
+                tree[name] = storemod.decrypt_file(key, path)
     for name in ("secrets.recipients", "control/salt"):
         path = os.path.join(fleet_dir, name)
         if os.path.isfile(path):
@@ -1384,7 +1671,7 @@ def _say_who(fleet_dir, now, here, there=None):
     """Whom the synced folder let into the secret store, and who is out of it, now that its list is the one of the tree `now`: `here` is
     this copy as it was, `there` what it was merged with."""
     from . import merge
-    own = {merge.way_words(n) for n in merge.NEVER_OUT}
+    own = {merge.OWN_KEY, *(merge.way_words(n) for n in merge.NEVER_OUT)}
     new, out = merge.new_ways(now, here), merge.left_out(now, here, there or {})
     says = [w + " is the folder's now: the one of before opens nothing that is saved from now on" for w in new if w in own] + [
         w + " of this controller stays: the one in the folder opens nothing that is saved from now on" for w in merge.new_ways(there or {}, now) if w in own]
@@ -1496,6 +1783,8 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
                 "with --identity FILE (the recovery key) the two become one, with push --force this controller's replaces it")))
         there = _there_tree(fleet_dir, got, old)
     here = _tree(fleet_dir, fleet_name, key)
+    if not folder and storeopen.tree_mode(there) != storeopen.tree_mode(here):
+        raise KiwiError("The way this network opens changed. Keep your local changes and take a fresh copy first.")
     if there == here:       # the same content, only encrypted anew there: nothing to merge
         return []
     ways = merge.folder_ways(here, there, (base or {}).get(merge.WAYS, b"")) if folder else None
@@ -1538,6 +1827,10 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         # A local save during the merge belongs in the next comparison, before even the record of what came.
         if _tree(fleet_dir, fleet_name, key) != here:
             raise util.NamedError("changed-here", "The network data changed here during the sync. Sync again")
+        accounts = storeopen.tree_mode(merged) == "accounts"
+        if accounts and "control/salt" in merged:
+            raise KiwiError("The network data has two ways to open the store.")
+        node = _accounts_node(st, accounts, merged.get(merge.WAYS, b"").decode())
         if folder:
             _note_came(fleet_dir, st, merge.came(here, merged, note))
             if merge.FOLDER_KEYS in merged:         # (written last: until then this side still asks)
@@ -1547,14 +1840,26 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
         # that is closed (put_tree encrypts all of that one)
         listed = merged.get("secrets.recipients")
         other_keys = listed is not None and listed != here.get("secrets.recipients")
+        if node and not os.path.exists(os.path.join(fleet_dir, storeopen.DUE)):
+            util.write_text(os.path.join(fleet_dir, storeopen.DUE), "", 0o600)
         if other_keys:
             util.write_text(st.changing, "", 0o600)
             util.write_bytes(st.recipients, listed, 0o644)
-        merge.put_tree(fleet_dir, fleet_name, PLAIN, merged, st=st)
+        if node:         # a closed node has no link into RAM. Never put a plain fleet file on its disk.
+            for name in PLAIN:
+                path = _local(fleet_dir, fleet_name, name) + ".age"
+                if name in merged:
+                    util.write_bytes(path, storemod.encrypt_bytes(st.recipients, merged[name]), 0o600)
+                elif os.path.isfile(path):
+                    os.remove(path)
+        plain = [n for n in PLAIN if st.is_open() and os.path.islink(_local(fleet_dir, fleet_name, n))] if node else PLAIN
+        merge.put_tree(fleet_dir, fleet_name, plain, merged, st=st)
+        dest = os.path.join(fleet_dir, "control/salt")
         if "control/salt" in merged:
-            dest = os.path.join(fleet_dir, "control/salt")
             util.make_folder(os.path.dirname(dest))
             util.write_bytes(dest, merged["control/salt"], 0o600)
+        elif accounts and os.path.lexists(dest):
+            os.remove(dest)
         if st.is_open():
             st.sync()               # (and what the note says)
         elif other_keys:
@@ -1617,6 +1922,91 @@ def _said(status, out):
     return (out.get("error") if isinstance(out, dict) and out.get("error") else None) or status
 
 
+PERSON = "control/person"       # who this computer's person is, as the control node said last: for while it is away
+
+
+def kind_here(fleet_dir):
+    """The network's kind by this copy, also while its store is closed: with accounts there is no network password, so no salt."""
+    if os.path.isfile(os.path.join(fleet_dir, "control", "salt")):
+        return "password"
+    st = storemod.Store(fleet_dir)
+    try:
+        return "accounts" if st.exists() and "control" in dict(st.ways()) else "password"
+    except (KiwiError, OSError):        # (a damaged list of keys, or none: said where it is read)
+        return "password"
+
+
+def by_accounts(fleet_dir):
+    """Do the admins of this copy's network log in with accounts? No network password then."""
+    if kind_here(fleet_dir) != "accounts":
+        return False
+    st = storemod.Store(fleet_dir)
+    try:
+        return not st.is_open() or storeopen.mode(st) == "accounts"
+    except KiwiError:
+        return True
+
+
+# what a network whose admins have accounts changes on the control page alone: it asks for a new login with the second factor there
+ON_PAGE = {"recovery": "Admins log in with accounts here. Make the new recovery key on the control page: Controllers, Recovery key, New….",
+           "move": "Admins log in with accounts here. Rekey on the control page: Controllers, Rekey to hybrid….",
+           "password": "Admins log in with accounts here. There is no network password. For a new login: the control page, Can't log in?"}
+
+
+def not_on_page(fleet_dir, what):
+    """Raises where `what` (of ON_PAGE) is the control page's: before a key is made or a password asked for."""
+    if by_accounts(fleet_dir):
+        raise util.NamedError("on-the-page", ON_PAGE[what])
+
+
+def _page_only(status, out, what):
+    """The same as the control node says it to a copy from before the change to accounts."""
+    if status == 404 and isinstance(out, dict) and out.get("detail") == storeopen.NO_PASSWORD:
+        raise util.NamedError("on-the-page", "Nothing changed. " + ON_PAGE[what])
+
+
+def me_kept(fleet_dir):
+    """me_api without asking the control node: the person as it said last."""
+    out = {"kind": kind_here(fleet_dir), "person": "", "role": "", "node": "none", "opens": False,
+           "locks": os.path.isfile(os.path.join(fleet_dir, "control", "salt")) or bool(remote_of(fleet_dir))}
+    try:
+        kept = json.loads(util.read_text(os.path.join(fleet_dir, PERSON)))
+        out.update({k: str(kept[k]) for k in ("person", "role") if isinstance(kept, dict) and kept.get(k)})
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def me_api(fleet_dir, key=None):
+    """Whose this computer is: {kind: accounts or password, person, role, node: open, closed, away or none, opens, locks}. `node`: the
+    control node's secret store. `opens`: this computer's key can open that now (open_there). `locks`: a lock of Kiwi Server's window has
+    something here that ends it. While the control node is away: the person as it said last."""
+    out = me_kept(fleet_dir)
+    if not remote_of(fleet_dir):
+        return out
+    try:
+        api, _key = api_for(fleet_dir, key, timeout=20)
+        status, me = api.call("GET", "/api/me")
+        _status, health = api.call("GET", "/healthz")
+    except KiwiError:
+        return dict(out, node="away")
+    if status != 200 or not isinstance(me, dict):
+        return dict(out, node="away")
+    closed = isinstance(health, dict) and health.get("locked") is True
+    if not (closed and me.get("why") == "store-closed"):        # (closed and not even in its copy: it does not know, we may)
+        new = {"person": str(me.get("person") or ""), "role": str(me.get("role") or "")}
+        if new != {k: out[k] for k in new}:
+            util.write_text(os.path.join(fleet_dir, PERSON), json.dumps(new) + "\n", 0o600)
+        out.update(new)
+    return dict(out, node="closed" if closed else "open", opens=closed and me.get("opens") is True)
+
+
+def open_there(fleet_dir, key=None):
+    """The control node's secret store opened with this computer's key (storeopen.py): an admin's own device, no password."""
+    api, key = api_for(fleet_dir, key)
+    return api.open_store(key, remote_of(fleet_dir)["store"])
+
+
 def status_api(fleet_dir, key=None):
     """The control node's last look at the machines ({hosts, time}), as its page shows it."""
     api, _key = api_for(fleet_dir, key)
@@ -1649,6 +2039,14 @@ def watch_api(fleet_dir, key=None):
     """The control node's changes, one by one, until its stream ends (Api.events)."""
     api, _key = api_for(fleet_dir, key)
     return api.events()
+
+
+def skip_updates_api(fleet_dir, machine, on):
+    api, _key = api_for(fleet_dir)
+    status, out = api.call("POST", "/api/updates/skip", {"machine": machine, "on": on})
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError(_said(status, out))
+    return out
 
 
 def order_api(fleet_dir, host, what, target="", key=None):
@@ -1751,6 +2149,7 @@ def move_api(fleet_dir, fleet_name, password, recovery, key_password=None):
         return _moved(fleet_dir, fleet_name, sid, secret, out.get("dropped"), recovery)
     if status in (400, 401, 403, 404, 405, 409):    # the node's no: nothing changed there
         _not_moved(fleet_dir, sid, move_id)
+        _page_only(status, out, "move")
         said = out.get("error") if isinstance(out, dict) else None
         if status in (404, 405) and not said:
             said = "the control node is older than this kiwi-server: bring it up to date first. Nothing changed"
@@ -1984,7 +2383,7 @@ def waiting_api(fleet_dir, key=None):
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node refused (%s)" % _said(status, out))
     said = out.get("waiting") or {k: out.get(k) or [] for k in ("changed", "newer_release")}    # (an older node: as listed)
-    return dict({k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}, restored=out.get("restored"),
+    return dict({k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}, groups_wait=out.get("groups_wait"), restored=out.get("restored"),
                 release=out.get("release"))
 
 
@@ -2025,7 +2424,7 @@ def erase_question(fleet_dir, name):
 
 
 def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at="", bare=False, yes=False,
-            confirmed=False):
+            confirmed=False, away=""):
     """An action as a job on the control node, as the page's buttons start one: this copy goes there
     first (the node applies what it has), then the job's log comes here as it is written, and what
     the job changed comes back. True when the job ended well.
@@ -2080,7 +2479,7 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         jid, api = handed_over(fleet_dir, jid, api, key=key, write=write, wait=wait)
         if jid is None:
             return False
-    state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
+    state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait, gone=away)
     if state is None and jid != first:
         # A late restart cuts the fallback. The newer release starts its replacement from the same hand-over.
         jid, api = handed_over(fleet_dir, first, api, key=key, write=write, wait=wait, replaced=jid)
@@ -2200,10 +2599,11 @@ def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0, replaced=No
                     "Activity says why%s" % ((selfupdate.FALLBACK + PATIENCE) // 60, util.do("", " (kiwi-server control activity)")))
 
 
-def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
+def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0, gone=""):
     """A job on the control node followed here: its log as it is written (`write`, stdout by default), through a
     restart of the control page (waited for, PATIENCE). Its state at its end, or 75 for an unfinished update; None when
-    the page came back without it (its jobs live in memory), or says the restart ended it."""
+    the page came back without it (its jobs live in memory), or says the restart ended it. `gone`: what this job itself may have
+    taken from this computer, said when the page stays away."""
     def say(text):
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -2221,6 +2621,8 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
                 away = time.monotonic()
                 util.say("the control page is away (an apply to its own machine restarts it): waiting for it")
             if time.monotonic() - away > PATIENCE:
+                if gone:
+                    raise KiwiError("no answer from the control node for %d minutes. Job %s goes on there. %s" % (PATIENCE // 60, jid, gone))
                 raise KiwiError("the control node did not come back within %d minutes, and job %s with it. "
                                 "Look at the machine it runs on%s, then run this again."
                                 % (PATIENCE // 60, jid, util.do("", " (kiwi-server status)")))
@@ -2327,12 +2729,14 @@ def trade_state(fleet_dir, api):
 def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
     """A new recovery key through the control node: it gets the public half, the copy key and the network password, never the
     recovery key itself. Then this copy takes the node's. NamedError "recovery-not-sent": both keys are to be kept for now."""
+    not_on_page(fleet_dir, "recovery")
     api, key = api_for(fleet_dir, key)
     try:
         status, out = api.call("POST", "/api/store/recovery", {"password": password or "", "recovery": storemod.public_of(recovery),
                                                                 "copy_key": storemod.copy_key_from(recovery)})
     except (KiwiError, OSError) as e:       # (it may have the new one: only its answer is missing)
         raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node did not say whether it took the new one (%s)" % e)
+    _page_only(status, out, "recovery")
     if status != 200 and out.get("both"):
         raise util.NamedError("recovery-not-sent", str(out.get("error") or "keep both recovery keys"))
     if status != 200 and (status not in (400, 401, 403, 409, 423) or not out.get("error")):     # (a proxy's word, or a crash: not
@@ -2358,6 +2762,22 @@ def emergency_api(fleet_dir, what="", ident="", key=None):
     if status != 200 or not isinstance(out.get("logins"), list):
         raise KiwiError(out.get("error") or "the control node did not say it (%d)" % status)
     return out["logins"]
+
+
+def joins_api(fleet_dir, what="", name="", fingerprint="", key=None):
+    """The devices that wait for a yes, joined by a login lately, or are stopped (joinlogin.py): {waiting, joined, stopped}, after
+    `what` was said to one: allow, refuse, not-me, or again (of an account)."""
+    api, _key = api_for(fleet_dir, key)
+    if what:
+        where, body = {"allow": ("waiting", {"allow": True, "fingerprint": fingerprint}), "refuse": ("waiting", {"allow": False, "fingerprint": fingerprint}),
+                       "not-me": ("joined", {"mine": False}), "again": ("stopped", {"allow": True})}[what]
+        status, out = api.call("POST", "/api/controllers/%s/%s" % (where, urllib.parse.quote(name, safe="")), body)
+        if status != 200:
+            raise KiwiError(out.get("error") or "the control node did not take it (%d)" % status)
+    status, out = api.call("GET", "/api/controllers/waiting")
+    if status != 200 or not isinstance(out.get("waiting"), list):
+        raise KiwiError(out.get("error") or "the control node did not say it (%d)" % status)
+    return {k: out.get(k) or [] for k in ("waiting", "joined", "stopped")}
 
 
 def reset_api(api, what="", body=None, key=None):
@@ -2434,7 +2854,7 @@ SPARE_KNOWS = 180       # seconds for a push that waits for the spare control no
 
 
 def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None, spare=None):
-    st = _store(fleet_dir)
+    st, key = _store_and_key(fleet_dir, key)
     if api:
         _key = key
     else:

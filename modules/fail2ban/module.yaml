@@ -4,7 +4,7 @@ module:
   name: fail2ban
   title: fail2ban
   summary: "Locks out addresses that guess passwords"
-  version: 1.0.4
+  version: 1.0.5
   description: "Bans addresses that keep failing to log in over SSH, and slows down any one address that opens SSH connections too fast; on a master with public services also scanners and bad requests there. fail2ban runs on the machine's network and reads sshd's log, which a small systemd unit copies out of the journal, and nginx's."
   category: security
   node_types: [master, node]
@@ -67,10 +67,10 @@ outputs:
 
 derived:
   # public sites here, and whether they come through the master (only nginx knows the visitor then)
-  f2b_web: "{{ 'yes' if has_reverse_proxy and (module_config.get('reverse-proxy') or {}).get('public') else '' }}"
+  f2b_web: "{{ 'yes' if has_reverse_proxy and (public_names or (exposed and (exposed.names or exposed.ports))) else '' }}"
   f2b_behind: "{{ 'yes' if has_reverse_proxy and (module_config.get('reverse-proxy') or {}).get('public') and (module_config.get('reverse-proxy') or {}).get('via') else '' }}"
   f2b_own: "{{ 'yes' if has_vpn_server or f2b_behind else '' }}"
-  f2b_tap: "{{ 'yes' if f2b_jails and has_reverse_proxy and (module_config.get('reverse-proxy') or {}).get('public') else '' }}"
+  f2b_tap: "{{ 'yes' if f2b_jails and f2b_web else '' }}"
   f2b_days: "{{ logs_days | int if logs_days | int > 0 else '' }}"
 
 validate:
@@ -108,7 +108,7 @@ settings:
   - key: ignore_home
     type: bool
     label: Never ban home networks
-    help: "On a machine at home, private addresses (10.x, 172.16-31.x, 192.168.x, fc00::/7) are never banned: whoever is inside a home is one of its people. A master never needs it (nobody reaches it from a private address but the VPN). Off: only the VPN and the addresses below."
+    help: "On a machine at home, private addresses (10.x, 172.16-31.x, 192.168.x, fc00::/7) are never banned: whoever is inside a home is one of its people. This includes a master with at_home. Off: only the VPN and the addresses below."
     default: true
   - key: ratelimit
     type: int

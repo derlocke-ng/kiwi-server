@@ -77,6 +77,7 @@ An account's group at the accounts gives its role. Set it under **Accounts**, th
 | Manage controllers, the network password, the secret store; rotate keys | | | yes |
 | See or download a secret: passwords, logins, install media, the network's data | | | yes |
 
+Everybody with a role can remove another device of their own that joined by a login, in the Kiwi app.
 Operators can stop or retry only jobs they may start. Applying to a different address and rebooting with Self-unlock need an admin.
 
 Update phones to Kiwi v0.1.407 or later before assigning anyone under **Controllers**. With the Accounts app, the first

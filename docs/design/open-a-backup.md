@@ -7,6 +7,27 @@ Open **Files → alex → files → Photos**. **Download** gives one picture or 
 If pear is gone too, choose **Offsite copy of pear**. Check the date there. It may be older.
 Nothing contacts lime, stops an app or restores data onto a machine. Files encrypted inside Nextcloud may still need decryption.
 
+**Built so far (29 December 2026): steps 1 to 6 of the table at the end, for Nextcloud, on the control page.** Where the code differs from the text below:
+
+* restic tags a backup that the backup app has renamed (`rewrite`) with `rewrite`. The check takes the app, the part and that tag, and no other.
+* SSH runs the module's script by its path (`<docker_dir>/kiwi/backup-open.sh MODE`), as the prune runs `backup-offsite.sh`. `kiwi-stack` needs no new word.
+* restic's record of the folder itself, of the type folder, shows that every step to it is a folder and none a link. No parent is listed for that.
+* One look at a time and one download at a time on a backup server: a lock there, and 429 after 20 seconds.
+* A folder has no count of its files: that would read everything below it.
+
+Downloads (step 6):
+
+* The request has `names`, what is wanted of the folder `path`: names, or the number of a shared folder at the top. None is the folder itself. One file comes as it is, everything else as a ZIP, or as `as` says. At most 500 names. A person's name at the top is their files.
+* kiwi-server writes the ZIP (`zipstream.py`), not restic. It is stored, not packed, so its length is known before its first byte. A download that breaks is short of it, also through a proxy that speaks HTTP/1.0. The list at the end of the ZIP goes out only after restic, the script and SSH ended well.
+* The script has the mode `data` instead of `file` and `zip`: the bytes of up to 1000 paths, one restic run after the other in one container, a folder as a tar, a line after each path that was read to its end. `tree` takes several paths too. Everything that comes is checked against what `tree` listed: names, order, sizes.
+* With restic 0.20.0 in a VM, one file took 0.65 s in a shared container or 0.89 s in its own container. A 750 MB folder took 3.3 s. For six or more names in one folder, kiwi-server reads the folder in one run if it can skip at most 60 MiB per run saved and 256 MiB in total. `restic mount` would need SYS_ADMIN and is refused by AppArmor.
+* The control node allows four downloads at once, including preparation. A fifth gets 429. A download starts only when the backup server sends data. Every 20 seconds the control node checks the original login, permission to read secrets and whether the secret store is open.
+* A name is cleaned, not refused: `:`, `\`, control and direction characters become `_`, and of two that are the same on Windows or macOS the second gets a number. `:` is common in pictures named after a time. A path still has none of them.
+* A link in a folder is not packed. The ZIP says so in `Not in this ZIP.txt`.
+* A prune goes first. It holds `/run/kiwi-backup-want-MACHINE.lock`. Whoever reads that repository ends within seconds, and nothing new begins. A look says it. A download is cut off, and Activity says why.
+* A reader watches the processes above it. sshd's ends with the connection, so restic ends too while it is silent.
+* A browser that takes nothing for ten minutes loses its download.
+
 ## What works today
 
 Python files are under `lib/kiwiserver/` unless stated.
@@ -78,8 +99,7 @@ Add `kiwi/backup-open.sh` to the backup server. SSH runs only `sudo kiwi-stack b
 | `snapshots` | `snapshots --json --host H` | Array with full IDs, times, hostname, tags and paths |
 | `ls` | `ls --json -- ID P` | One JSON record per line. Skip the snapshot header and the directory itself. Show direct children. |
 | `tree` | `ls --json --recursive -- ID P` | Same records down to the last file. Check them before a ZIP. |
-| `file` | `dump -- ID P` | File bytes |
-| `zip` | `dump --archive zip -- ID:P /` | ZIP bytes with names relative to the chosen folder |
+| `data` | `dump -- ID P` for a file, `dump --archive tar -- ID:P /` for a folder, one after the other | File bytes or a tar with names relative to the chosen folder, then the line `kiwi-part-end` |
 
 Send H (full machine name), ID and P as three bounded NUL-terminated fields on standard input. Unused fields are empty.
 Read just those fields. Pass the remaining input, one password line and EOF, straight to restic. No password in arguments, environment, logs or files.

@@ -122,7 +122,7 @@ def plan(fleet, roles, ms, mesh=None, domain=None):
         pem = fleet.resolve_path(((fleet.defaults.get("tls") or {}).get("ca_dir") or "secrets/ca") + "/kiwiCA.pem")
         if os.path.isfile(pem):
             try:
-                permitted = certs.ca_permitted(util.read_text(pem))
+                permitted = certs.ca_permitted(certs.first_cert(util.read_text(pem)))      # (while it rotates: the new one)
             except KiwiError:
                 permitted = None
             ca = {"permitted": permitted or []}

@@ -4,6 +4,7 @@ step leaves exactly one that can act (backlog 16, docs/design/control-twice.md).
 import contextlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -12,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from unittest import mock
 
 import yaml
@@ -20,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import ROOT, have, _have_web, serve_app, write  # noqa: E402
 from test_control_name import Net  # noqa: E402
 
-from kiwiserver import VERSION, charge, control as controlmod, controlsync, fleetstate, machineagent as agent, modules as modmod, shape, spare, store as storemod, takeover, util  # noqa: E402
+from kiwiserver import VERSION, charge, control as controlmod, controlsync, fleetstate, machineagent as agent, modules as modmod, shape, spare, store as storemod, takeover, ui, util  # noqa: E402
 
 PASSWORD = "seven words for a test only"
 # the command line, with the machines beside it: one that is "off" does not answer, the others run the script here, in
@@ -204,8 +206,11 @@ class TestTakingOver(Two):
         util.write_text(path, util.read_text(path) + "# the last change\n")
         self.c.save_fleet()
         self.close_old()
+        write(os.path.join(self.old, "control", "open-due"), "{}")          # (what waits for the store's opening keys: here alone)
         t = self.take()
         self.assertEqual((t.error, self.starts), ("", [1]))
+        self.assertEqual(util.read_text(os.path.join(self.new, "control", "open-due")), "{}")
+        os.remove(os.path.join(self.new, "control", "open-due"))
         roles = self.who()
         self.assertEqual((roles["quince"]["role"], roles["quince"]["number"], roles["quince"]["before"]), (charge.ACTING, 1, "papaya"))
         self.assertTrue(roles["quince"]["free"])            # it said so itself: nobody waits
@@ -731,10 +736,11 @@ class TestEveryFile(unittest.TestCase):
     decides, and writes it down: here, or there with the reason."""
     GOES = {"answers.age",        # what signs the answers to the desktops: they know no other
             "revisions", "audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
-            "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "access-changed.json", "first-admin.json",
+            "phone-codes.json", "joins.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "access-changed.json", "first-admin.json",
             "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
              "pieces", "offboard.json", "roles.json", "keys-change",
              "opened.json",        # who unlocked each machine at its last start: known after a takeover too
+             "updates-skip.json",  # Not this time: without it a takeover would tell the machines that it is off again
              "data-shape"}         # which release wrote the data: it says so of the data, wherever that lies
 
     @staticmethod
@@ -776,7 +782,8 @@ class TestEveryFile(unittest.TestCase):
         for name in ("control/audit.jsonl", "control/a-later-release.json", "control/pieces/papaya/sums", ".kiwi-state.json"):
             self.assertTrue(spare.travels(name), name)
         for name in ("control/auto.key", "control/charge", "control/../fleet.yaml", "control/a/../../fleet.yaml", "control//x", "control/jobs/1.log", "control/.pull.age", "control/x.json.12-3.tmp",
-                     "control/", "control", "secrets/seed", "control/a b", "control/-x", "/control/audit.jsonl", "control/salt"):
+                     "control/", "control", "secrets/seed", "control/a b", "control/-x", "/control/audit.jsonl", "control/salt",
+                     "control/open.json.classic", "control/open.json.pq-new", "control/auto.key.classic"):
             self.assertFalse(spare.travels(name), name)         # (the salt is part of the network data)
 
 
@@ -1444,7 +1451,8 @@ class TestAController(Net):
         with mock.patch.object(controlsync.Api, "call", call), mock.patch.object(storemod, "decrypt_file", return_value=b"T"):
             self.assertTrue(controlsync.gone_api(self.tmp))
             controlsync.api_for(self.tmp)
-        self.assertEqual(sent, [("/api/controller/hello", {"name": "desk", "again": True}), ("/api/charge/again", {}), ("/api/controller/hello", {"name": "desk"})])
+        self.assertEqual(sent, [("/api/controller/hello", {"name": "desk", "again": True, "can": ["store-open"]}),
+                                ("/api/charge/again", {}), ("/api/controller/hello", {"name": "desk", "can": ["store-open"]})])
 
     def test_the_spare_speaks_for_a_silent_control_node(self):
         """What Kiwi Server's Controllers draws while the control node is off: Take over."""
@@ -1476,6 +1484,34 @@ class TestAController(Net):
         args.link = "off"                           # a change is the control node's to make
         with self.assertRaisesRegex(util.KiwiError, "does not answer"):
             asked({"spare": True, "copy_at": 5})
+
+    def test_the_command_in_a_network_whose_admins_have_accounts(self):
+        """This controller's key first, the recovery key where that cannot: typed, or a line of Kiwi Server's. No password there."""
+        from kiwiserver import cli
+        args, asked = mock.Mock(fleet=os.path.join(self.tmp, "fleet.yaml"), force=True), []
+        write(os.path.join(self.tmp, "control", "remote"), json.dumps({"url": "https://control.kiwi", "name": "laptop", "store": "abc"}))
+        env = {"KIWI_SERVER_MODULES": modules_with_spare(self.tmp)} if spare.MODULE not in modmod.discover().modules else {}
+        api = mock.Mock(opening=lambda path, key, network: {"gen": key, "key": network}, call=lambda _m, _p, body, **_k: (asked.append(body), (202, {"ticket": "t"}))[1])
+
+        def run(line, known, tty=False, accounts=True):
+            asked.clear()
+            api.login = mock.Mock(side_effect=None if known else util.NamedError("unknown-controller", "not known"))
+            with mock.patch.dict(os.environ, env), mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: tty, readline=lambda: line + "\n")), \
+                    mock.patch.object(controlsync, "spare_way", return_value=api), mock.patch.object(cli.getpass, "getpass", lambda q: "typed at " + q), \
+                    mock.patch.object(controlsync, "spare_says", side_effect=[{"spare": True, **({"accounts": True} if accounts else {})}, {}]), \
+                    mock.patch.object(charge, "ask", lambda *a, **k: {"role": charge.ACTING, "name": "quince"}), contextlib.redirect_stderr(None), \
+                    contextlib.redirect_stdout(None):
+                cli.control_take_over(args, self.tmp, "its key")
+            return asked
+        self.assertEqual(run("", True), [{"gen": "its key", "key": "abc", "anyway": True}])
+        self.assertEqual(api.login.call_args.kwargs, {"spare": True})
+        self.assertEqual(run("", True, tty=True), [{"gen": "its key", "key": "abc", "anyway": True}])
+        self.assertEqual(run("AGE-SECRET-KEY-1X", True), [{"recovery": "AGE-SECRET-KEY-1X", "anyway": True}])
+        self.assertEqual(run("", False, tty=True), [{"recovery": "typed at recovery key: ", "anyway": True}])
+        with self.assertRaisesRegex(util.KiwiError, "Enter the recovery key"):
+            run("", False)
+        self.assertEqual(run("", True, tty=True, accounts=False), [{"password": "typed at network password: ", "anyway": True}])
+        self.assertEqual(run("pw", True, accounts=False), [{"password": "pw", "anyway": True}])
 
     def test_take_over_believes_only_the_spares_own_word(self):
         """The connection that breaks while it takes over is no success."""
@@ -1690,7 +1726,31 @@ class TestTheSparesPage(unittest.TestCase):
         r = c.getresponse()
         return r.status, r.read().decode()
 
+    def test_where_admins_have_accounts(self):
+        """The recovery key on the page, and never a password."""
+        write(os.path.join(self.tmp, "control", "open.json"), "{}")
+        self.assertIs(json.loads(self.ask("GET", "/api/spare")[1])["accounts"], True)
+        body = self.ask("GET", "/")[1]
+        self.assertIn('name="recovery"', body)
+        self.assertNotIn('name="password"', body)
+        self.assertNotIn("Network password", body)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        self.taker.start = mock.Mock(side_effect=util.NamedError("wrong-password", "The key did not open the store."))
+        form = {"csrf": csrf, "recovery": "AGE-SECRET-KEY-1X", "password": "ignored"}
+        status, body = self.ask("POST", "/take", urllib.parse.urlencode(form), "application/x-www-form-urlencoded")
+        self.assertEqual((status, "The key did not open the store." in body, "AGE-SECRET" in body), (403, True, False))
+        self.taker.start = mock.Mock()
+        self.assertEqual(self.ask("POST", "/take", urllib.parse.urlencode(dict(form, anyway="1")), "application/x-www-form-urlencoded")[0], 303)
+        self.taker.start.assert_called_once_with(address="127.0.0.1", anyway=True, recovery="AGE-SECRET-KEY-1X")
+        silent = {"machine": "quince", "silent": True, "ready": True}
+        for accounts, field in ((True, ("Recovery key", None)), (False, ("Network password", True))):
+            form = next(p for p in ui.spare_parts(dict(silent, accounts=accounts)) if p["kind"] == "form")
+            self.assertEqual([(f["label"], f.get("required")) for f in form["fields"]], [field])
+
     def test_over_the_api(self):
+        for body in ({"recovery": "x"}, {"gen": "y", "key": "z"}):
+            code, text = self.ask("POST", "/api/spare/take", json.dumps(body))
+            self.assertEqual((code, json.loads(text)), (400, {"error": "a JSON object: {password, anyway}"}))
         for wrong in ("x", "[]", "{}", json.dumps({"password": 5})):
             self.assertEqual(self.ask("POST", "/api/spare/take", wrong)[0], 400, wrong)
         for name, status in (("wrong-password", 403), ("too-many-tries", 429), ("taking-over", 409)):

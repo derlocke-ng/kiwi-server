@@ -71,4 +71,4 @@ settings:
   - key: image
     group: Advanced
     help: "The container image this app runs, pinned by tag. The default is this repository's build (images/keepalived)."
-    default: ghcr.io/derlocke-ng/keepalived:2.3-kiwi4
+    default: ghcr.io/derlocke-ng/keepalived:2.3-kiwi5

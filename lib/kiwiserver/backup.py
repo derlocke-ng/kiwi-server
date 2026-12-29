@@ -47,7 +47,7 @@ import threading
 import time
 import yaml
 
-from . import VERSION, remote, store as storemod, util
+from . import VERSION, remote, store as storemod, storeopen, util
 from .util import KiwiError
 
 REMOTE_DIR = "/var/lib/kiwi-server/backups"
@@ -145,9 +145,33 @@ def _below(fleet, roots, skip):
         if rel.startswith(".."):        # outside the fleet directory: kept under outside/<path>
             rel = os.path.join("outside", os.path.abspath(path).lstrip("/"))
         return rel
+
+    # Even backup.extra may name the control directory, a spare copy, or a link into either.
+    # By their real place: a file of the same name in another folder is an ordinary one (outside review, 29 Dec 2026).
+    from . import takeover
+    home = os.path.realpath(fleet.dir)
+    keys = [os.path.join(home, "control", n) for n in ("open.json", "auto.key", "auto.jwe")] + [
+        os.path.join(os.path.dirname(os.path.realpath(fleet.path)), ".key")]
+    # A cut swap can still hold the box and even the disk key, under numbers. The RAM key and the
+    # finished files can also have another name (a hard link below backup.extra).
+    identities = set()
+    for path in keys:
+        if os.path.isfile(path):
+            s = os.stat(path)
+            if s.st_nlink > 1:
+                identities.add((s.st_dev, s.st_ino))
+
+    def held(real):
+        real = storemod.unmoved(real)
+        top = os.path.relpath(real, home).split(os.sep)[0]
+        return real in keys or top in (storemod.SWAP, ".restore-staging") or os.path.basename(real) in ("open.json", "auto.key", "auto.jwe") and (
+            top in ("spare", takeover.TAKING) or top.startswith("before-save-"))
+
     for f in files:
-        real = os.path.realpath(f)
-        if real not in seen and not skip(name(f), real):
+        real, s = os.path.realpath(f), os.stat(f) if identities else None
+        if held(real) or s and (s.st_dev, s.st_ino) in identities:
+            left.append(f)          # (named: whoever chose its folder may count on it)
+        elif real not in seen and not skip(name(f), real):
             seen.add(real)
             out.append((f, name(f)))
     taken = tuple(os.path.realpath(r) + os.sep for r in roots)
@@ -368,7 +392,8 @@ def shortfalls(fleet, data):
     out = ["it is without %s: named in backup.extra, and not there" % x for x in missing(fleet)]
     left = left_out(fleet)
     if left:
-        out.append("it is without %s%s: not a file (a link that leads nowhere or to a folder, a socket), or a folder that cannot be read"
+        out.append("it is without %s%s: not a file (a link that leads nowhere or to a folder, a socket), a folder that cannot be read, or a key "
+                   "that never leaves the control node"
                    % (", ".join(left[:NAMED_MOST]), " and %d more" % (len(left) - NAMED_MOST) if len(left) > NAMED_MOST else ""))
     if len(data) > COPY_MOST:
         out.append("it is %d MB, more than the %d MB the control page takes: restore it with Kiwi Server or kiwi-server restore"
@@ -724,14 +749,14 @@ def roles_restored(fleet_path, st):
         if not isinstance(controllers, dict) or roles not in (True, False, None):
             raise ValueError
     except FileNotFoundError:
-        controllers, roles = {}, None
+        got, controllers, roles = {}, {}, None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return "again"          # (there but unreadable: no controller has a role by it)
     if roles is not None:
         return roles
     if not _with_accounts(fleet_path):
         return False
-    util.write_text(path, json.dumps({"roles": True, "controllers": controllers}, sort_keys=True) + "\n", 0o600)
+    util.write_text(path, json.dumps(dict(got, roles=True, controllers=controllers), sort_keys=True) + "\n", 0o600)
     st.sync()
     return "again"
 
@@ -1193,6 +1218,23 @@ def _answer(lines, tgt, repo):
         raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
 
 
+def repository(server, client):
+    """(a backup server's container runtime, a machine's repository there, restic's image, the repository's password). Both
+    machines with their settings resolved (roles.resolve_settings)."""
+    data = server.module_settings["backup-server"].get("data_dir") or "%s/kn-backup-server/data" % docker_dir(server)
+    b = client.module_settings["backup"]
+    return server.role_settings.get("runtime") or "podman", "%s/%s" % (data, client.hostname), b["image"], b["repo_password"]
+
+
+def docker_dir(host):
+    return host.role_settings.get("docker_dir") or "/home/user/docker"
+
+
+def takes(server, client):
+    """Does this backup server take that machine's backups (its clients as cli.fill_backup_clients has them)?"""
+    return client.hostname in (server.module_settings["backup-server"].get("clients") or [])
+
+
 def snapshots_in(tgt, runtime, repo, image, password, host, part, runner=subprocess.run):
     """The snapshots of one app of one machine in its repository on a backup server: [{id, time, tags}]."""
     script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s --no-lock snapshots --json --host %s" % (
@@ -1202,6 +1244,17 @@ def snapshots_in(tgt, runtime, repo, image, password, host, part, runner=subproc
 
 
 BUSY = "kiwi-offsite-busy"
+READER_LATE = "a backup reader did not stop in time"
+
+
+def readers_out(repo):
+    """The shell line that has a repository's readers end (Open files… and downloads: kiwi/backup-open.sh) before what needs it alone:
+    a large download to somebody slow would hold a prune up for hours. They see the first lock within a second, nothing new
+    begins while it is held, and the second is free once they are gone. One that does not go: restic's own locks decide."""
+    at = "/run/kiwi-backup-%s-" + re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(repo.rstrip("/")))[:200] + ".lock"
+    # (looked at first: an exec that cannot open its file ends a plain sh, and the prune with it)
+    return ("if [ -w /run ]; then exec 7>>%s 6>>%s; flock -w 60 7 || echo '%s' >&2; flock -w 120 6 || echo '%s' >&2; fi\n"
+            % (shlex.quote(at % "want"), shlex.quote(at % "read"), READER_LATE, READER_LATE))
 
 
 def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), offsite="", lock="", runner=subprocess.run):
@@ -1221,9 +1274,18 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
     held = ("exec 8>>%s && flock -w 600 8 || { echo '%s: the offsite copy of this store runs' >&2; exit 75; }\n" % (shlex.quote(lock), BUSY)
             if lock and not dry_run else "")
 
+    if not dry_run:
+        held += readers_out(repo)
+
+    def report(*args, **kwargs):
+        result = runner(*args, **kwargs)
+        if READER_LATE.encode() in (result.stderr or b"").splitlines():
+            util.warn("%s: %s: %s" % (tgt, name, READER_LATE))
+        return result
+
     def run(script):
         try:
-            return remote.run(tgt, held + script, data, runner=runner)
+            return remote.run(tgt, held + script, data, runner=report)
         except KiwiError as e:
             if BUSY in str(e):
                 raise util.NamedError("offsite-busy", "the offsite copy of this store runs: pruned at the next try") from None

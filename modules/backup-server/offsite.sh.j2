@@ -57,7 +57,7 @@ result=failed; ready=''; networks=$(was networks); network=$(was network)
 [[ -z ${1:-} ]] || result=skip          # (list, restore, first...: no copy, the state stays)
 copied=$(was copied); total=$(was total); p_used=$(was used); p_total=$(was size); last_used=$p_used; last_size=$p_total
 tell() {
-    local now
+    local now bound=(timeout -k 2 15)
     [[ $result != skip ]] || return 0
     now=$(date +%s)
     [[ $result != 'done' ]] || complete=$now
@@ -75,9 +75,25 @@ tell() {
 }
 # (a state that could not be written fails the run: the page would show the last one as the newest. Stopped by systemd or a
 # person: the same way out, so the account's file in /run goes too)
-trap 'rc=$?; tell || { echo "how the copy ended could not be written to $dir/offsite-state"; rc=1; }; rm -rf "${run:-/nonexistent}"; exit $rc' EXIT
-trap 'exit 143' TERM INT
+run=''
+cleanup() { [[ -z $run ]] || rm -rf "$run"; }
+finish_run() {
+    local rc=$?
+    trap 'cleanup; exit 143' TERM INT
+    tell || { echo "how the copy ended could not be written to $dir/offsite-state"; rc=1; }
+    cleanup
+    exit "$rc"
+}
+trap finish_run EXIT
+trap 'ready=; exit 143' TERM INT
 {% endraw %}
+{% if not data_path.startswith(docker_dir.rstrip('/') ~ '/') %}
+# A rebuilt store must not land on the system disk.
+case ${1:-} in
+    list|restore) ;;
+    *) /usr/local/bin/kiwi-stack mounted "$data" || exit 1 ;;
+esac
+{% endif %}
 # shellcheck disable=SC1091
 . "$dir/offsite.env" || exit 1           # (not exported: only this script reads them, the containers get $run/env)
 for v in "$OFFSITE_URL" "$OFFSITE_USER"; do
@@ -92,7 +108,12 @@ known=$dir/offsite-known_hosts
     sftp://*)   # an SFTP account (a Hetzner Storage Box, a friend's server): sftp://[USER@]HOST[:PORT]/FOLDER
         rest=${OFFSITE_URL#sftp://}; at=${rest%%/*}; folder=${rest#"$at"}; folder=${folder#/}; folder=${folder%/}
         [[ $at == *@* ]] && { OFFSITE_USER=${at%@*}; at=${at##*@}; }
-        host=${at%:*}; port=22; [[ $at == *:* ]] && port=${at##*:}
+        port=22
+        if [[ $at =~ ^\[([^]]+)\](:([0-9]+))?$ ]]; then
+            host=${BASH_REMATCH[1]}; port=${BASH_REMATCH[3]:-22}
+        else
+            host=${at%:*}; [[ $at != *:* ]] || port=${at##*:}
+        fi
         echo "RCLONE_CONFIG_DAV_TYPE=sftp"
         echo "RCLONE_CONFIG_DAV_HOST=$host"
         echo "RCLONE_CONFIG_DAV_PORT=$port"
@@ -137,22 +158,30 @@ if [[ $OFFSITE_URL == sftp://* ]]; then
     # its host key: taken at the first copy and kept, as ssh does; another key later stops the copy.
     # Delete offsite-known_hosts only after the place really changed its key.
     entry=$host; [[ $port != 22 ]] && entry="[$host]:$port"
-    kept() { awk -v e="$entry" '$1 == e { f = 1 } END { exit !f }' "$known" 2>/dev/null; }    # ("[h]:p" is no pattern)
+    kept() { awk -v e="$entry" '$1 == e { f = 1 } END { exit !f }' "${1:-$known}" 2>/dev/null; }    # ("[h]:p" is no pattern)
     if [[ -n $pinned ]]; then     # set in the settings: that one only, nothing scanned (rclone refuses any other)
         [[ -s $known ]] || { echo "the SFTP server's host key set in the settings is not here ($known): nothing sent there"; exit 1; }
     elif ! kept; then
-        ssh-keyscan -p "$port" -t ed25519,ecdsa,rsa -- "$host" 2>/dev/null >> "$known"
-        kept || { echo "no host key from $host:$port (is it an SFTP server?)"; exit 1; }
-        echo "the host key of $host:$port is kept now ($known)"
+        exec 7>"$dir/offsite.lock" && flock 7 || exit 1
+        if ! kept; then
+            new=$known.new
+            if [[ -e $known ]]; then cp "$known" "$new" || exit 1; else : > "$new" || exit 1; fi
+            ssh-keyscan -p "$port" -t ed25519,ecdsa,rsa -- "$host" 2>/dev/null >> "$new" &&
+                kept "$new" || { rm -f "$new"; echo "no host key from $host:$port (is it an SFTP server?)"; exit 1; }
+            sync "$new" && mv -fT "$new" "$known" || exit 1
+            echo "the host key of $host:$port is kept now ($known)"
+        fi
+        exec 7>&-
     fi
-    cp "$known" "$run/known_hosts"
+    cp "$known" "$run/known_hosts" || exit 1
 fi
 ca=()
 if [[ -s $dir/offsite-ca.pem ]]; then     # a WebDAV server whose own CA signed its certificate
     cp "$dir/offsite-ca.pem" "$run/ca.pem" && ca=(--ca-cert /kiwi/ca.pem)
 fi
 # the machine's own network, as the backups use: on a gateway a container on another network gets no answer from outside
-rclone() { "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data:/data:ro,z" -v "$run:/kiwi:ro,z" "$image" "$@" "${ca[@]}"; }
+bound=()
+rclone() { "${bound[@]}" "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data:/data:ro,z" -v "$run:/kiwi:ro,z" "$image" "$@" "${ca[@]}"; }
 keep=30                                 # days what was deleted here stays there
 skip=(--exclude "/*/locks/**" --exclude "/.*/**")      # (a repository still coming back: /.NAME.incoming+)
 lock=$dir/offsite.lock
@@ -533,24 +562,30 @@ lost() { # NAME
     names=$(grep -vxFf <(begun "$(config_here "$n")" "$dir/offsite-pruned.$n" | sed -n 's#^snapshots/\(.*/\)\{0,1\}##p') <<< "$names")
     away=$(grep -c . <<< "$names")
     here=$(find "$data/$n/snapshots" -type f 2>/dev/null | grep -c .)
-    theirs=$(rclone size --json "kiwi:$n/data" | sed -n 's/.*"bytes": *\([0-9]*\).*/\1/p')
+    theirs=$(rclone size --json "kiwi:$n/data"); rc=$?
+    case $rc in 0) theirs=$(bytes_of bytes <<< "$theirs") ;; 3) theirs=0 ;; *) return 2 ;; esac
     [[ -n $theirs ]] || return 2
     bytes=$(du -sb "$data/$n/data" 2>/dev/null | cut -f1)
-    grep -qxF -- "$n" "$dir/offsite-shrunk" 2>/dev/null && was=1
-    if [[ $grant == manual ]]; then
-        [[ -z $was ]] || sed -i "/^${n//./\\.}\$/d" "$dir/offsite-shrunk" || return 2
-        return 1
+    if [[ -e $dir/offsite-shrunk ]]; then
+        grep -qxF -- "$n" "$dir/offsite-shrunk" && was=1 || [[ $? == 1 ]] || return 2
     fi
-    if [[ -n $was ]]; then
+    if [[ -n $was && $grant != manual ]]; then
         # by their names: as many new ones as were lost are not the lost ones (a review, 25 Dec 2026)
         grep -vxFf <(find "$data/$n/snapshots" -type f -printf '%f\n' 2>/dev/null) <<< "$names" | grep -q . && return 0
-        sed -i "/^${n//./\\.}\$/d" "$dir/offsite-shrunk"
     fi
-    if (( away >= 4 || here == 0 )) && { (( ${bytes:-0} * 2 < theirs )) || (( here * 2 < away )); }; then
-        printf '%s\n' "$n" >> "$dir/offsite-shrunk"
-        return 0
+    local file=$dir/offsite-shrunk add='' status=1
+    if [[ $grant != manual ]] && (( (away >= 4 || here == 0) && (${bytes:-0} * 2 < theirs || here * 2 < away) )); then
+        add=1 status=0
     fi
-    return 1
+    if [[ $was != "$add" ]]; then
+        if [[ -n $add ]]; then
+            { if [[ -e $file ]]; then cat "$file" || return 2; fi; printf '%s\n' "$n"; } > "$file.new" || return 2
+        else
+            awk -v name="$n" '$0 != name' "$file" > "$file.new" || return 2
+        fi
+        sync "$file.new" && mv -fT "$file.new" "$file" && sync "$dir" || return 2
+    fi
+    return "$status"
 }
 # the folder at the other place: made by the first copy (an account is empty at first, and an answer "not found" was
 # taken for a place that cannot be read: no first copy was ever made there)
@@ -805,10 +840,11 @@ if (( rc == 0 )) && [[ -n "${other[*]}${stuck[*]}" ]]; then
     echo "the copy at the other place is up to date but for ${other[*]}"
     exit 1
 elif (( rc == 0 )); then
-    # A first listing may have failed before it could leave a pending list. Do not cancel its next try.
-    if [[ -n "${missing[*]}" && ! -e $dir/offsite-first && ! -e $dir/offsite-last ]] && new_store; then exit 1; fi
+    # No local repository left, even if a previous run succeeded.
+    if [[ -n "${missing[*]}" ]] && new_store; then exit 1; fi
     [[ ! -s $dir/offsite-pending ]] || exit 1
-    date -u +%FT%TZ > "$dir/offsite-last"
+    when=$dir/offsite-last
+    date -u +%FT%TZ > "$when.new" && sync "$when.new" && mv -fT "$when.new" "$when" && sync "$dir" || exit 1
     if [[ $network == missing ]]; then      # (not done: the other place alone does not bring the network back)
         echo "the copy of this store at the other place is up to date, but not the newest network backup: the other place alone" \
              "does not bring the network back. Tried again next time"

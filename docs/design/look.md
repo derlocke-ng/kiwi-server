@@ -39,6 +39,13 @@ the new thing is.
 - Actions on a row go into its **⋮**; Remove and Delete last, apart.
 - An action people look for (Update network, Add machine) is never only in a ⋮, at any width; only rare ones are.
 - On a phone a table becomes rows.
+- A long list is the same everywhere (the owner, 29 December 2026): from nine rows on it has a search (Services: from nine
+  machines on) and what needs somebody stands on top; it shows 50 rows, then **Show 50 more**. A shorter list has neither.
+  Overview's lists have no search. Recovery plan and Activity are longer in every network, so theirs comes from 51 rows on;
+  Activity stays in the order of time. Linked networks has no such list: a few networks, each a group of settings. Machines keeps its sites and its filter; a site with a problem comes first once the list
+  is cut. One rule for the page and Kiwi Server: `ui.long_lists`.
+- The network map draws each machine up to 30 of them, then a box per site with its count, which opens to its machines.
+  The sites with something wrong come first, opened or not, and keep their order until Overview is opened again.
 
 ## States and words
 

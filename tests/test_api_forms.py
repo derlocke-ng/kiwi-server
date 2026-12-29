@@ -185,7 +185,7 @@ class TestApiForms(FormsBase):
     def test_a_controller_fetches_its_unlock_kit_and_gives_its_key(self):
         """docs/design/unlock-kit.md (the owner, 13 Dec 2026): the phone's own SSH key goes into the boot systems by a job
         of the control node, and the kit comes as an age file only that controller's key opens."""
-        from kiwiserver import unlock
+        from kiwiserver import config, unlock
         self.log_in()
         secret, public = store.keygen()
         ways = self.c.controllers
@@ -193,11 +193,9 @@ class TestApiForms(FormsBase):
         phone = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9q"
         self.assertEqual(self.call("GET", "/api/unlock/kit", token="")[0], 401)                 # a controller's token only
         self.assertEqual(self.call("POST", "/api/unlock/key", {"public": "ssh-rsa AAAA"})[0], 400)
-        self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet: [1]))        # (a machine with a boot system)
         st, out, _h = self.call("POST", "/api/unlock/key", {"public": phone + " kiwi@pixel"})
-        self.assertEqual(st, 200, out)
-        job = self.c.job(out["job"])
-        self.assertEqual((job["action"], job["user"]), ("boot-keys", "control"))                # written at once, by itself
+        self.assertEqual((st, out), (200, {"job": ""}))                 # (written behind the answer: tests/test_boot_keys.py)
+        self.assertEqual(unlock.controller_keys(config.Fleet.load(self.c.fleet_path)), {"phone": phone})
         self.assertEqual(self.call("POST", "/api/unlock/key", {"public": phone})[1], {"job": ""})   # the same: nothing to do
         kit = {"made": 1, "sum": "abc", "machines": [{"name": "papaya", "addresses": ["192.168.2.30"], "port": 2222,
                                                       "host_key": "ssh-ed25519 AAAAboot", "password": "thediskkey", "ready": True}]}

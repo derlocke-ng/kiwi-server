@@ -27,6 +27,7 @@ import re
 import shlex
 import time
 
+from . import targets as systems
 from . import remote, turns, util
 from .util import KiwiError
 
@@ -590,7 +591,7 @@ def one_part(bad):
 
 def _not_waited(host, run, reach, opened=False):
     """Why nobody waits until this machine is back from its reboot, or ""."""
-    if host.target == "coreos-ram":
+    if systems.get(host.target).IN_RAM:
         return IN_RAM
     try:
         why = kept_from_restart(host, reach(host), run=run, opened=opened)

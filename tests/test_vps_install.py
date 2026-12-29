@@ -13,7 +13,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import cli, config, control, controlsync, fleetstate, install as installmod, machtable, netcup, providers, recovery, remote, roles, ui, util  # noqa: E402
+from kiwiserver import cli, config, control, controlsync, fleetstate, install as installmod, machtable, netcup, providers, recovery, remote, roles, targets, ui, util  # noqa: E402
 import kiwi_test  # noqa: E402
 from test_names import FLEET  # noqa: E402
 
@@ -1424,7 +1424,7 @@ class TestRebuild(unittest.TestCase):
             def __init__(self, **kw):
                 self.set_child, self.get_child, self.close = mock.Mock(), mock.Mock(), mock.Mock()
         self.adw, self.gtk, self.row = mock.Mock(Dialog=Dialog), mock.Mock(), mock.Mock()
-        ns = dict(Adw=self.adw, Gtk=self.gtk, GLib=mock.Mock(), uimod=ui, providersmod=providers, installmod=installmod, machtable=machtable, KiwiError=util.KiwiError, long_row=self.row, said_label=mock.Mock())
+        ns = dict(os=os, Adw=self.adw, Gtk=self.gtk, GLib=mock.Mock(), uimod=ui, providersmod=providers, systems=targets, installmod=installmod, machtable=machtable, KiwiError=util.KiwiError, long_row=self.row, said_label=mock.Mock())
         tree = ast.parse(util.read_text(os.path.join(ROOT, "gui", "kiwi-server-gui")))
         classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
         nodes = [classes["RebuildDialog"]] + [n for n in classes["Window"].body if isinstance(n, ast.FunctionDef)
@@ -1573,6 +1573,36 @@ class TestRebuild(unittest.TestCase):
                 cli.cmd_stick(args)
         self.assertEqual((bus.unmounted, bus.opened), ([], []))
 
+
+    def test_a_stick_with_something_on_it_is_written_only_with_its_name_typed(self):
+        class Entry:
+            def __init__(self):
+                self.text, self.visible = "", True
+                self.set_text, self.get_text = lambda t: setattr(self, "text", t), lambda: self.text
+                self.set_visible, self.get_visible = lambda v: setattr(self, "visible", v), lambda: self.visible
+                self.set_placeholder_text = self.connect = mock.Mock()
+        entry, dlg, pick = Entry(), self.adw.AlertDialog.return_value, self.gtk.DropDown.new_from_strings.return_value
+        self.gtk.Entry.return_value = entry
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.win.doc.path = TestInstall.network(self, folder)
+        sticks = [("/dev/sdb", "full"), ("/dev/sdc", "new")]
+        about = {"/dev/sdb": ("b", "", "1", ["STICK (vfat)"]), "/dev/sdc": ("c", "", "2", [])}
+        pick.get_selected.return_value = 0
+        self.ns["ask_stick"](self.win, "gate", os.path.join(folder, "output", "gate", "gate.iso"), sticks, about)
+        enabled = lambda: dlg.set_response_enabled.call_args.args
+        self.assertEqual((entry.visible, enabled()), (True, ("go", False)))
+        self.assertIn("On it: STICK (vfat).", dlg.set_body.call_args.args[0])
+        changed = next(c.args[1] for c in entry.connect.call_args_list if c.args[0] == "changed")
+        for text, ok in (("sdc", False), ("sd", False), ("sdb", True)):
+            entry.text = text
+            changed()
+            self.assertEqual(enabled(), ("go", ok), text)
+        pick.get_selected.return_value = 1          # the empty one: no name; what was typed for the other is gone
+        next(c.args[1] for c in pick.connect.call_args_list if c.args[0] == "notify::selected")()
+        self.assertEqual((entry.visible, entry.text, enabled()), (False, "", ("go", True)))
+        pick.get_selected.return_value = 0
+        next(c.args[1] for c in pick.connect.call_args_list if c.args[0] == "notify::selected")()
+        self.assertEqual((entry.visible, enabled()), (True, ("go", False)))
 
     def test_only_writing_the_stick_checks_the_bytes(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())

@@ -1,0 +1,12 @@
+[Unit]
+# Old logs still age out after the last public site goes.
+ConditionPathIsDirectory=/home/user/docker/kn-nginx/log
+Description=A day of nginx's log files on min.home (fail2ban reads them)
+Documentation=https://github.com/derlocke-ng/kiwi-server
+
+[Service]
+Type=oneshot
+# copies older than yesterday's, left from a time it kept more days (privacy.logs_days): gone with the setting
+ExecStartPre=-/usr/bin/find /home/user/docker/kn-nginx/log -maxdepth 1 -name *.log.[0-9]* ! -name *.log.1 -delete
+# kept for a day: copied aside and emptied in place, nginx appends on (no reopen needed)
+ExecStart=/bin/sh -c 'cd /home/user/docker/kn-nginx/log && for f in access.log error.log; do [ -f "$f" ] || continue; if cp -p "$f" "$f.1"; then : > "$f"; elif [ "$(stat -f -c %%a .)" = 0 ]; then rm -f "$f.1"; : > "$f"; fi; done; true'

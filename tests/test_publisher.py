@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 from kiwiserver import iso, netboot, util  # noqa: E402
-from kiwiserver.targets import armbian  # noqa: E402
+from kiwiserver.targets.armbian import image as armbian  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 
 

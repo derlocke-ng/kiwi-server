@@ -1,8 +1,8 @@
 [Unit]
-Description=kiwi stack: the VPN ports in firewalld
-# The mesh needs its nftables table before the network starts. Only this second step can wait for firewalld.
+Description=kiwi stack: VPN ports in firewalld and ufw
+# The mesh needs its nftables table before the network starts. Only this second step can wait for the firewall.
 Requires=kn-vpn-ports.service
-After=kn-vpn-ports.service firewalld.service
+After=kn-vpn-ports.service firewalld.service ufw.service
 PartOf=kn-vpn-ports.service
 
 [Service]

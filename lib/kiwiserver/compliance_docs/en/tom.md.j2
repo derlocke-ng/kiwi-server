@@ -115,10 +115,15 @@ Backups and network backups are encrypted before they leave a machine; see
 
 {% if f.control %}
 - **The control page** on {{ f.control.machine }} answers the VPN only{{ " and one more network set in its settings" if f.control.more }}.
-  A login lasts {{ f.control.hours }} hours at most and ends after {{ f.control.idle }} minutes unused; the password has
-  at least {{ f.control.min_password }} characters. What is done there is written to its audit log, with the time.
+  A login lasts {{ f.control.hours }} hours at most and ends after {{ f.control.idle }} minutes unused{% if not f.control.accounts %}; the password has
+  at least {{ f.control.min_password }} characters{% endif %}. What is done there is written to its audit log, with the time.
+{% if f.control.accounts %}
+- Each admin logs in with an account of their own. There is no shared password; the recovery key is for emergencies.
+- **Check** whether the accounts require a second factor of every admin. Anyone who runs the control node can edit the audit log.
+{% else %}
 - **Check** whether each admin uses an account with a second factor or shares the network password.
   A shared password alone gives no second factor. Anyone who runs the control node can edit the audit log.
+{% endif %}
   Check the signed chain of entries for changes.
 {% endif %}
 {% if f.netcopy.store %}

@@ -4,7 +4,7 @@ module:
   name: immich
   title: Photos (Immich)
   summary: "Photos and videos from your phones"
-  version: 1.8.0
+  version: 1.8.1
   description: "Immich, photos and videos from your phone, behind the reverse proxy at immich.<hostname>"
   category: productivity
   node_types: [node]
@@ -117,7 +117,7 @@ settings:
   - key: external_dirs
     type: list
     label: Folders with photos already on this machine
-    help: "Immich reads them and never changes them, e.g. a folder Nextcloud holds. Each one appears inside Immich at the same path: an admin adds that path as an import path of an External Library. Moving a photo there counts as a delete and a new file, and loses what Immich knows about it."
+    help: "Add these read-only paths as external libraries in Immich. Keep disks mounted. Missing or moved photos can lose tags and albums."
     default: []
     pattern: '/[A-Za-z0-9._/-]+'
   - key: machine_learning
@@ -165,8 +165,9 @@ settings:
     generate: true
     rotate:
       in: immich-db
+      # Immich 3 uses psql 14, without \getenv. Read NEW without putting its value on the command line.
       run: |-
-        printf "ALTER USER immich WITH PASSWORD '%s';\n" "$NEW" | psql -v ON_ERROR_STOP=1 -U immich -d immich
+        printf '%s\n' '\set pw `printf %s "$NEW"`' "ALTER USER immich WITH PASSWORD :'pw';" | psql -v ON_ERROR_STOP=1 -U immich -d immich
     group: Generated
     help: "The password of Immich's database, used only between its containers. Empty: generated from the network's seed."
   - key: accounts_client

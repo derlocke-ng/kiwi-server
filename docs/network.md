@@ -37,12 +37,22 @@ A device outside all groups reaches everything by default. A new network has fiv
 | `routers` | a router that brings a whole site | everything except admin services |
 | `pentest` | someone who tests the network | Internet, DNS, ping and the master's Tor SOCKS proxy if enabled. No nodes or devices |
 
-**Access rules** on the [control page](control.md) shows each group's current access. Open a group, tick machines or single services,
-and press *Save*. The machines fetch the change within a minute or the page offers **Update network**.
+Open **Access rules** on the [control page](control.md) or in Kiwi Server and choose a VPN group.
+For each app, **Reach other devices**, **Internet egress** and **Admin services**, choose one of three settings.
 
-*Admin services* include the control page, Pi-hole, Portainer, the backup server and the cache.
-Turn on *Admin services* for the group or select individual admin services on nodes.
-On the master, use the switch for the admin pages.
+- **Allowed** gives the device access.
+- **Not allowed** gives no access through this group. Another group may still allow it.
+- **Blocked** wins over what another group of the device allows.
+
+Under **Ports, linked networks**, enter `lychee:22` to allow a port or `!lychee:22` to block it.
+The same applies to a linked network such as `kiwi2` or `!kiwi2`. Press **Save**.
+The machines fetch the change within a minute or the page offers **Update network**.
+
+**Admin services** include the control page, Pi-hole, Portainer, the backup server and the cache.
+You can also allow individual admin services on nodes. On the master, choose **Allowed** for **Admin services**.
+
+Choose the device's groups under **Devices**, ⋮, **VPN groups…**.
+A new device without a group reaches nothing. [Read how several groups work together](network-reference.md#several-groups-for-a-device).
 
 ## A machine at another site
 
@@ -59,7 +69,12 @@ Two Kiwi networks, yours and a partner's, can open single services to each other
 3. Enter the services to share under **Shared here** or select them under **Access rules**. Save and apply the changes
    on the machines listed on each side. If the other network offers a [CA certificate](network-reference.md#a-linked-networks-certificates-on-your-devices), import it on your devices.
 
+4. Each device that opens a service of the other network imports that network's CA certificate once: **Linked networks**, **CA certificate**.
+   It can sign that network's names only. Without it, the browser warns.
+
 Your phone then opens a service of the other network by its name. You can even use the other network's way to the Internet.
+
+Two Nextclouds, each opened to the other network, can [share files](network-reference.md#share-files-between-two-nextclouds) between their people.
 
 ## Let strangers in without a VPN
 

@@ -17,7 +17,12 @@ services:
     ports:
       - "{{ port }}:7500"
 {% endif %}
+{% if ring in stopped %}
+    profiles: [kiwi-ready]
+    restart: "no"
+{% else %}
     restart: unless-stopped
+{% endif %}
     # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
     labels:
       kiwi.update.go-back: "true"

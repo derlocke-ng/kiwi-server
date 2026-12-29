@@ -125,6 +125,23 @@ def _drive_of(objects, device):
     raise KiwiError("%s: no such drive on this computer" % device)
 
 
+def _lsblk(b):
+    """lsblk's entry of a drive (its block properties), or None: what the kernel has now. UDisks2 follows a moment later."""
+    dev = _text(b.get("Device"))
+    try:
+        text, _links = card.here() or ("", {})
+        return next(d for d in json.loads(text)["blockdevices"] if (d.get("path") or "/dev/" + d["name"]) == dev)
+    except (ValueError, KeyError, TypeError, StopIteration):
+        return None
+
+
+def _parts(disk, mounted=False):
+    """The parts of lsblk's entry that hold something, as _content: its partitions, else the whole of it with a file system on it
+    (`mounted`: also one whose kind nobody knows)."""
+    parts = [x for x in list(card._walk(disk))[1:] if x.get("type") == "part"] if disk else []
+    return parts or ([disk] if disk and (disk.get("fstype") or mounted and card._mounts(disk)) else [])
+
+
 def check(objects, device, size):
     """The block object to write `size` bytes to, after the checks; a KiwiError says why not."""
     path, b, drive = _drive_of(objects, device)
@@ -136,11 +153,8 @@ def check(objects, device, size):
     if int(b.get("Size") or 0) < size:
         raise KiwiError("%s holds %d MB, the file has %d MB" % (device, int(b.get("Size") or 0) // 10 ** 6, size // 10 ** 6))
     # UDisks knows the current mounts. lsblk sees the holders even when the desktop has no driver for them.
-    dev = _text(b.get("Device"))
-    try:
-        text, _links = card.here() or ("", {})
-        disk = next(d for d in json.loads(text)["blockdevices"] if (d.get("path") or "/dev/" + d["name"]) == dev)
-    except (ValueError, KeyError, TypeError, StopIteration):
+    disk = _lsblk(b)
+    if disk is None:
         raise KiwiError("%s: could not check the drive with lsblk. Check the drive and try again" % device)
     everything = list(card._walk(disk))
     mounts = [m for x in everything for m in card._mounts(x)]
@@ -167,12 +181,23 @@ def _runs_the_system(objects, drive):
     return ""
 
 
-def which(objects, path):
+def _looks(objects, path, mounted=True):
+    """What UDisks2 and what lsblk find on a drive, two lists of (block, label, kind): its partitions, else the whole of it with a file
+    system on it (`mounted`: also one whose kind nobody knows, which only its mount shows)."""
+    b = (objects.get(path) or {}).get(BLOCK) or {}
+    return [(os.path.basename(_text(x.get("Device"))), x.get("IdLabel") or "", x.get("IdType") or "")
+            for x in _content(objects, path) or ([b] if mounted and mounted_on(objects, path) else [])], \
+        [(x.get("name") or "", x.get("label") or "", x.get("fstype") or "") for x in _parts(_lsblk(b), mounted)]
+
+
+def which(objects, path, mounted=True):
     """What tells the drive of this block object from the next one plugged in under its name, a stick of the same make without a
-    serial number too: its drive, its size, and since when it (its card, in a reader) is there."""
+    serial number too: its drive, its size, and since when it (its card, in a reader) is there. And what is on it, for UDisks2 and for
+    lsblk (_looks): a drive that was empty when a person was asked is not written once its partitions show (udev was not through yet), or got
+    some meanwhile. `mounted` False: without what only its mount shows, for the looks after it is unmounted."""
     b = (objects.get(path) or {}).get(BLOCK) or {}
     drive = (objects.get(b.get("Drive")) or {}).get(DRIVE) or {}
-    said = [b.get("Drive"), b.get("Size"), drive.get("TimeDetected"), drive.get("TimeMediaDetected")]
+    said = [b.get("Drive"), b.get("Size"), drive.get("TimeDetected"), drive.get("TimeMediaDetected"), *_looks(objects, path, mounted)]
     return hashlib.sha256(repr(said).encode()).hexdigest()[:16]
 
 
@@ -194,9 +219,30 @@ def not_removable(objects, device):
     return "%d GB %s" % (round(int(b.get("Size") or 0) / 10 ** 9), model)
 
 
+def _content(objects, path):
+    """The blocks of a drive that hold something: its partitions, else the whole of it when that is one file system."""
+    b = (objects.get(path) or {}).get(BLOCK) or {}
+    same = b.get("Drive") or "/"
+    found = [i[BLOCK] for p, i in sorted(objects.items()) if BLOCK in i and p != path
+             and ((i.get(PART) or {}).get("Table") == path or same != "/" and i[BLOCK].get("Drive") == same)]
+    return found or ([b] if b.get("IdUsage") or b.get("IdType") else [])
+
+
+def on_it(objects, device):
+    """What is on the drive, ["KIWI (vfat)", "sdb2 (ext4)", …]: its partitions, or a file system on the whole of it (also a mounted one
+    whose kind nobody knows). UDisks2 and lsblk can differ for a moment: what either of them finds is on it. [] is empty."""
+    path, _b, _drive = _drive_of(objects, device)
+    found = {}
+    for look in _looks(objects, path):          # (lsblk's second: the kernel's word is the newer one)
+        for name, label, kind in look:
+            was = found.get(name, ("", ""))
+            found[name] = (label or was[0], kind or was[1])
+    return ["%s (%s)" % (label or name, kind or "no file system") for name, (label, kind) in found.items()]
+
+
 def about(devices, bus=None):
-    """{/dev/sdX: (its stable name, its not_removable line, which drive it is)} of these devices, as UDisks2 has them now;
-    {} where it cannot say."""
+    """{/dev/sdX: (its stable name, its not_removable line, which drive it is, what is on it)} of these devices, as UDisks2 has
+    them now; {} where it cannot say."""
     try:
         objects = (bus or Bus()).objects()
     except KiwiError:
@@ -205,7 +251,7 @@ def about(devices, bus=None):
     for d in devices:
         try:
             drive, stable, _shown = pin(objects, d)
-            out[d] = (stable, not_removable(objects, d), drive)
+            out[d] = (stable, not_removable(objects, d), drive, on_it(objects, d))
         except KiwiError:
             pass
     return out
@@ -232,12 +278,20 @@ def _source(image, sha256=None):
         raise
 
 
+RECORDS = (((".iso",), ".install"), ((".img", ".img.xz"), ".sha256"))        # which files have one, and what it is called (verify)
+
+
+def recorded(image):
+    """Whether a build left the sum of this file beside it."""
+    return any(image.endswith(kinds) and os.path.lexists(image + beside) for kinds, beside in RECORDS)
+
+
 def verify(src, sha256=None):
     """The open file is what its build record, or `sha256`, says: read once, and back at its start."""
     from . import install
     image = src.name
     # A starter stick or a file downloaded on its own has no build record. Never lose the sum the app sent.
-    if image.endswith(".iso") and os.path.exists(image + ".install"):
+    if image.endswith(".iso") and os.path.lexists(image + ".install"):
         rec = install.built(image)
         if not rec or sha256 is not None and sha256 != rec["sha256"]:
             raise KiwiError(install.MAKE_AGAIN)
@@ -274,23 +328,21 @@ def write_open(src, device, bus=None, progress=None, drive=None):
     objects = bus.objects()
     path = check(objects, device, total)
     drive = which(objects, path) if drive is None else drive
-    changed = KiwiError("%s is another drive now than the one asked about (a stick was changed): nothing written" % device)
+    changed = KiwiError("%s is another drive now than the one asked about (a stick was changed, or what is on it): nothing written" % device)
     if which(objects, path) != drive:
         raise changed
+    drive = which(objects, path, mounted=False)
     for fs in mounted_on(objects, path):
-        # Another partition may have been mounted by hand while the desktop asked about the first one.
+        # Another partition may have been mounted by hand while the desktop asked about the first one, or something on it opened.
         objects = bus.objects()
-        if which(objects, path) != drive or fs not in mounted_on(objects, path):
+        if check(objects, device, total) != path or which(objects, path, mounted=False) != drive or fs not in mounted_on(objects, path):
             raise changed
-        _why, todo = card.in_use([], [_text(m) for m in objects[fs][FS]["MountPoints"]])
-        if todo:
-            raise KiwiError("%s: %s" % (device, todo))
         bus.unmount(fs)
     fd = bus.open_for_writing(path)
     done, step = 0, max(total // 10, CHUNK)
     try:
         objects = bus.objects()
-        if which(objects, path) != drive or check(objects, device, total) != path:
+        if check(objects, device, total) != path or which(objects, path, mounted=False) != drive:
             raise changed
         while done < total:
             chunk = src.read(min(CHUNK, total - done))

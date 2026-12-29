@@ -77,7 +77,7 @@ settings:
     rotate:
       in: ffsync-db
       run: |-
-        printf "ALTER USER sync WITH PASSWORD '%s';\n" "$NEW" | psql -v ON_ERROR_STOP=1 -U sync -d syncserver
+        printf '%s\n' '\set pw `printf %s "$NEW"`' "ALTER USER sync WITH PASSWORD :'pw';" | psql -v ON_ERROR_STOP=1 -U sync -d syncserver
     label: Database password
     help: "Empty: generated from the network's seed."
   - key: image

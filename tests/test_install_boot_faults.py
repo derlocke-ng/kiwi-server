@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from kiwiserver import cli, luks, netboot, opener, remote, roles as rolesmod, selfunlock, tangkeys, unitsh, unlock, util
-from kiwiserver.targets import debian
+from kiwiserver.targets.debian import install as debian
 from kiwiserver.toolchain import Toolchain
 from kiwiserver.util import KiwiError
 from test_kiwiserver import Base, VERSION, write

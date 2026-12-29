@@ -4,15 +4,18 @@
 # a name with no certificate yet starts on the fleet's, and acme.sh replaces it.
 stand_in() {
     mkdir -p "/etc/nginx/acme/$1"
-    cp /etc/nginx/fullchain.pem "/etc/nginx/acme/$1/fullchain.pem"
-    cp /etc/nginx/privkey.pem "/etc/nginx/acme/$1/privkey.pem"
+    for f in fullchain privkey; do
+        cp "/etc/nginx/$f.pem" "/etc/nginx/acme/$1/$f.pem.new" && sync "/etc/nginx/acme/$1/$f.pem.new" && mv -f "/etc/nginx/acme/$1/$f.pem.new" "/etc/nginx/acme/$1/$f.pem"
+    done
 }
-for name in {{ public_names | join(' ') }}; do
-    { [ -f "/etc/nginx/acme/$name/fullchain.pem" ] && [ -f "/etc/nginx/acme/$name/privkey.pem" ]; } || stand_in "$name"
+for name in {{ public_names | map('shquote') | join(' ') }}; do
+    { [ -s "/etc/nginx/acme/$name/fullchain.pem" ] && [ -s "/etc/nginx/acme/$name/privkey.pem" ]; } || stand_in "$name"
 done
-# a power cut while a renewed pair was put there: the key is not the certificate's, and nginx names the first it meets
-for name in {{ public_names | join(' ') }}; do
-    bad=$(nginx -t 2>&1 | sed -n 's|.*PrivateKey("/etc/nginx/acme/\([^/"]*\)/privkey.pem").*key values mismatch.*|\1|p' | head -n 1)
+# a power cut while a renewed pair was put there: the key is not the certificate's, or one of them is cut short, and nginx names
+# the first it meets
+for name in {{ public_names | map('shquote') | join(' ') }}; do
+    bad=$(nginx -t 2>&1 | sed -n -e 's|.*PrivateKey("/etc/nginx/acme/\([^/"]*\)/privkey.pem").*key values mismatch.*|\1|p' \
+        -e 's|.*"/etc/nginx/acme/\([^/"]*\)/[a-z]*.pem".*PEM_read_bio.*|\1|p' | head -n 1)
     [ -n "$bad" ] || break
     stand_in "$bad"
 done

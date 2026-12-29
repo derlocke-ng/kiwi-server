@@ -898,6 +898,8 @@ else
     exec 9>"${KIWI_AGENT_RUN:-/run}/kiwi-agent.lock"; flock -n 9 || exit 0
     skip_check
     (wg_next) || true               # (in a subshell: the stack's settings it reads stay there)
+    # SSH logins that ended before systemd had made their scope stay listed as failed units, hundreds of them: these alone are cleared
+    systemctl reset-failed 'session-*.scope' 2>/dev/null
     timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
     echo >> "$body" || exit 1
     # Keep the results until the control node takes them. An update that ends meanwhile goes with the next report.

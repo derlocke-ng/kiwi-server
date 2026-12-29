@@ -35,12 +35,12 @@ SCAN = r'''asks_of() {
         END {if (n) {if (had != "") print had; for (i = 0; i < n; i++) print l[i]}}'
 }
 '''
-# what a machine says of it, in its report and right after an apply that did not go through. The machine agent keeps what its own
+# (plain sh: it is part of facts.SCRIPT) what a machine says of it, in its report and right after an apply that did not go through. The machine agent keeps what its own
 # apply asked (engine/asks): it goes back to the pieces before then, and that is the newest apply in the log
 SAYS = SCAN + r'''apply_asks() {
-    local e=${KIWI_ENGINE_DIR:-/var/lib/kiwi-server/engine} log=${KIWI_ROLE_LOG:-''' + LOG + r'''}
-    if [ -s "$e/failed" ] && [ -s "$e/asks" ]; then echo apply_asks_by=agent; sed 's/^/apply_ask=/' "$e/asks"
-    elif [ -r "$log" ]; then tail -n 400 "$log" 2>/dev/null | asks_of | sed 's/^/apply_ask=/'; fi
+    asks_dir=${KIWI_ENGINE_DIR:-/var/lib/kiwi-server/engine} asks_log=${KIWI_ROLE_LOG:-''' + LOG + r'''}
+    if [ -s "$asks_dir/failed" ] && [ -s "$asks_dir/asks" ]; then echo apply_asks_by=agent; sed 's/^/apply_ask=/' "$asks_dir/asks"
+    elif [ -r "$asks_log" ]; then tail -n 400 "$asks_log" 2>/dev/null | asks_of | sed 's/^/apply_ask=/'; fi
     if [ -s "${KIWI_BACKUP_WAITS:-''' + WAITS + r'''}" ]; then head -n 40 "${KIWI_BACKUP_WAITS:-''' + WAITS + r'''}" | cut -c1-300 | sed 's/^/backup_waits=/'; fi
 }
 '''

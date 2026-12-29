@@ -100,7 +100,7 @@ def rotations(all_data, seen, rot, disks, desks=()):
     if disks:
         which = list(disks) if held or not shown else shown
         out.append({"key": "luks", "title": "LUKS passwords", "hosts": which, "on": bool(held or shown),
-                    "why": "%d disks: they held them all" % len(which) if held else
+                    "why": ("%d disks: they held them all" % len(which) if len(which) > 1 else "1 disk: they held it") if held else
                     "Shown to them: %s" % ", ".join(shown) if shown else "Not shown to them"})
     if (rot.get("ca") or {}):
         out.append({"key": "ca", "title": "CA certificate", "on": bool(held),

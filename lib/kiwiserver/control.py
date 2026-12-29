@@ -611,6 +611,7 @@ class Control:
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots_path = os.path.join(self.dir, "boots.json")
         self._boots, self._boot_seen, self._sent = {}, {}, {}  # boot id, receipt time and signed report time
+        self._sent_body = {}                     # the sum of the report taken last: the same one again is a repeat
         self._planned, self._goodbye, self._report_locks = {}, {}, {}
         self._boots_saved = 0                    # when boots.json was written last
         try:
@@ -2806,7 +2807,7 @@ class Control:
             m["ready"] = None if waits else (m.get("ready") or now)
             mem[key] = m
             return m["ready"] + self.finish_after if m["ready"] else None
-        if rotatemod.certs.under_way(rotatemod.ca_dir(fleet)):
+        if "ca" not in out and rotatemod.certs.under_way(rotatemod.ca_dir(fleet)):       # (one whose Finish was cut off waits for nobody)
             parts = {n: (pieces.read_sums(self.pieces_dir, n) or {}).get("parts") or {} for n in machines}
             linked = linkinfo.waits(fleet, self.links_dir)
             waits = rotatemod.ca_waits(fleet, machines, desktops, parts=parts) + linked
@@ -9594,7 +9595,7 @@ class Control:
                     os.remove(path)
             if not desktops:
                 with self._down_lock:
-                    for kept in (self._restart_news, self._planned, self._boot_seen, self._sent, self._goodbye, self._boots):
+                    for kept in (self._restart_news, self._planned, self._boot_seen, self._sent, self._sent_body, self._goodbye, self._boots):
                         kept.pop(n, None)
                     self._keep_boots()
                 for kept in (self._reported_at, self._reported_to, self._host_keys_asked, self._noted,
@@ -12247,8 +12248,14 @@ class Control:
             return why
         sent = int(when)
         with self._report_locks.setdefault(name, threading.Lock()):
-            if sent <= self._sent.get(name, -1):
+            last, digest = self._sent.get(name, -1), hashlib.sha256(body).digest()
+            if sent == last and self._sent_body.get(name) == digest:
                 return stale
+            if sent <= last:
+                # Never as if it were taken: the agent drops its goodbye, its logins and the results of its jobs then. A board
+                # without a clock of its own starts with an earlier time until NTP answered. Its next report comes with a later one.
+                return "a report with a later time is here already: its clock was set back, or two were on the way at once"
+            self._sent_body[name] = digest
             if was:
                 self._has_new("machine", hostname, key)
             return self._take_report(name, sent, int(now), boot, body)

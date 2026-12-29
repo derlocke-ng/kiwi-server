@@ -2027,9 +2027,11 @@ def bind(host, tgt, servers, force=False):
         util.warn("%s: the key slots of its data disks were not looked at: %s" % (host.name, str(e).splitlines()[-1][:160]))
         got = {}
     # Keep the old keys and servers until every disk has the new binding.
-    left = [at for at, way in data_rows(host) if got.get(at) != ("bound" if way == "tang" else "file")]
-    # (new keys wait for no disk that is not there, a second backup disk in a drawer: its LUKS password opens it once it is back)
-    there = [at for at in left if got.get(at) != "missing"]
+    # (one that came with a filesystem of its own has no key slots)
+    left = [at for at, way in data_rows(host) if got.get(at) not in ("bound" if way == "tang" else "file", "plain")]
+    # (new keys wait for no disk that is not there, a second backup disk in a drawer: its LUKS password opens it once it is back; nor for
+    # one the role has not set up yet)
+    there = [at for at in left if got.get(at) not in ("missing", "absent")]
     if force and there:
         raise KiwiError("%s: its data disk at %s is still bound to the old Tang keys: %s" % (host.name, there[0], got.get(there[0]) or "not looked at"))
     if not left:
@@ -2128,7 +2130,8 @@ exec 3<&0 </dev/null        # (the disks' lines on a descriptor of their own: no
 while read -r at way key <&3; do
     [ -n "$at" ] || continue
     rm -f "$d/kf" "$d/kf.old" "$d/cl" "$d/said" "$d/err"
-    at=$(realpath -m "$at"); name=kiwi-data$(printf %%s "$at" | tr / -)
+    # (the place stays as the settings name it, whoever asked looks it up by that: /mnt is /var/mnt on CoreOS)
+    real=$(realpath -m "$at"); name=kiwi-data$(printf %%s "$real" | tr / -)
     uuid=$(awk -v n="$name" '$1 == n {print $2; exit}' "$table" 2>/dev/null)
     case $uuid in '') echo "data $at absent"; continue ;; -) echo "data $at plain"; continue ;; esac
     dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null) || dev=

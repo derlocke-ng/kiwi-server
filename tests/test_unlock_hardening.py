@@ -101,7 +101,7 @@ class TestTheBindingOnRecordAfterItsDataDisks(us.Controls):
     """unlock.bind noted the system disk's new binding before its data disks had it: the Tang servers before stopped answering
     for the machine, and a data disk still bound to them stayed locked at its next start."""
 
-    def bind(self, f, data, rows=(("/srv", "tang"),)):
+    def bind(self, f, data, rows=(("/srv", "tang"),), force=False):
         g = config.Fleet.load(f.path)
 
         def disks(*_a, **_k):
@@ -115,7 +115,7 @@ class TestTheBindingOnRecordAfterItsDataDisks(us.Controls):
                 mock.patch.object(unlock, "leash_script", lambda *a: ""), \
                 mock.patch.object(unlock, "data_disks", disks), mock.patch.object(unlock, "data_rows", lambda h: list(rows)), \
                 mock.patch.object(unlock, "_initramfs_ssh", lambda *a: None), mock.patch.object(util, "warn", lambda *a: None):
-            unlock.bind(g.hosts["lychee"], object(), {})
+            unlock.bind(g.hosts["lychee"], object(), {}, force=force)
         return tangkeys.applied(g).get("lychee")
 
     def test_the_tang_servers_before_answer_until_every_disk_has_the_new_binding(self):
@@ -127,6 +127,16 @@ class TestTheBindingOnRecordAfterItsDataDisks(us.Controls):
         for state in ("missing", "absent"):
             self.assertEqual(self.bind(f, {"/srv": state}), before)
         self.assertEqual(self.bind(f, {"/srv": "bound"}), {"rings": ["home"], "threshold": 1})
+
+    def test_new_tang_keys_wait_for_no_data_disk_without_a_binding(self):
+        """`rotate ring` ended with "still bound to the old Tang keys: plain" at a disk that came with a filesystem of its own, or one the
+        role has not set up yet. One that its LUKS password alone opens still counts: it has the old binding, or none."""
+        f = us.network(self)
+        for state in ("bound", "plain", "absent", "missing"):
+            self.bind(f, {"/srv": state}, force=True)
+        for state in ("password", "locked", "waits its Tang servers were not asked"):
+            with self.subTest(state), self.assertRaisesRegex(util.KiwiError, "still bound to the old Tang keys"):
+                self.bind(f, {"/srv": state}, force=True)
 
     def test_without_data_disks_at_once(self):
         f = us.network(self)

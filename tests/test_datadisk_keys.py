@@ -244,6 +244,15 @@ class OnTheMachine(unittest.TestCase):
 class TestTheKeySlots(OnTheMachine):
     """unlock.DATA_SCRIPT: after the role, each encrypted data disk gets the key slots its machine's way asks for."""
 
+    def test_a_disk_is_named_as_the_settings_name_it(self):
+        """/mnt is a link to /var/mnt on CoreOS: the answer named the disk by the real path, and whoever asked did not find it."""
+        os.symlink(os.path.join(os.path.realpath(self.t), "mnt"), os.path.join(self.t, "link"))
+        self.put(a={"slots": [PW]})
+        self.table((self.p("data"), "uuid-a", "tang"))
+        at = os.path.join(self.t, "link", "data")
+        self.assertEqual(list(self.run_slots([(at, "tang", "-"), (os.path.join(self.t, "link", "none"), "tang", "-")]).items()),
+                         [(at, ["bound now", "bound"]), (os.path.join(self.t, "link", "none"), ["absent"])])
+
     def test_only_the_second_way_does_not_fit_on_a_data_disk(self):
         at = self.p("data")
         self.put(a={"slots": [PW]})

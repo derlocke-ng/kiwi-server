@@ -11508,7 +11508,8 @@ class TestOutputInMemory(Base):
 
             def sync(self):
                 return False
-        with mock.patch.object(cli.store.Store, "for_fleet", classmethod(lambda cls, path: Open())):
+        # (no keep_open: its thread outlived this test and ended with "'Open' object has no attribute 'locks_at'")
+        with mock.patch.object(cli.store.Store, "for_fleet", classmethod(lambda cls, path: Open())), mock.patch.object(cli.store, "keep_open"):
             self.assertEqual(cli.out_dir_for(argparse.Namespace(output_dir=None), f), ram)
             self.assertEqual(cli.main(["render", f.path, "gate", "--no-backup"]), 0)
         self.assertTrue(os.path.isfile(os.path.join(ram, "gate", "gate.role.sh")))

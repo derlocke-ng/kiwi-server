@@ -359,10 +359,8 @@ def second_tang(data, name):
     if not first or first == name:
         return out
     u = dict(hosts[first].get("unlock") or {})
-    target = hosts[first].get("target")
-    system = systems.get(target)
-    encrypted = system.BOOT != "initramfs-tools" or (hosts[first].get(system.BLOCK) or {}).get("encrypt")     # (else nothing to unlock)
-    if not u.get("rings") and encrypted:
+    cfg = config.deep_merge(data.get("defaults") or {}, hosts[first])
+    if not u.get("rings") and systems.get(cfg.get("target")).encrypted(cfg):        # (else nothing to unlock)
         out.append((first, dict(u, rings=["house"])))
     for n, h in hosts.items():
         u = (h or {}).get("unlock") if isinstance(h, dict) else None

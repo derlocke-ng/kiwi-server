@@ -565,10 +565,12 @@ class Host:
         self.warnings = []
 
     def _disk_encrypted(self):
-        """Its disk is encrypted, by the fleet file (unlock._way says the rest, with the LUKS password on record)."""
+        """Its disk is encrypted, by the fleet file. CoreOS and uCore with `encryption: false`: by the LUKS password on record too,
+        turned off in the settings it still opens the disk that is in the machine (as unlock._way)."""
+        from . import luks
         c, s = self.cfg, systems.get(self.target)
-        # (CoreOS and uCore: whatever `encryption` says, unlike atrest.written)
-        return bool((c.get("unlock") or {}).get("rings")) or s.BOOT == "dracut" or bool(s.BOOT) and s.encrypted(c)
+        return bool((c.get("unlock") or {}).get("rings")) or bool(s.BOOT) and s.encrypted(c) \
+            or s.BOOT == "dracut" and os.path.isfile(luks.key_file(self))
 
     # ---- derived values -------------------------------------------------
     @property

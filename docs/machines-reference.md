@@ -1494,7 +1494,7 @@ there is left as it is. A `/boot` mounted `ro` is made writable for the deletion
 One that could not be deleted is named, and so is one that is on record while its boot partition was not mounted. `remove` alone leaves it there, and names it.
 
 The machine's LUKS passwords are deleted with it. While a LUKS disk on it was not erased, or a data disk it has or had was not
-attached, they are set aside in the secret store instead (`secrets/luks/removed/<day>/`): that disk may still open with them.
+attached, they are set aside in the secret store instead (`secrets/luks/removed/<machine>/`): that disk may still open with them.
 
 The control node is not erased this way, only with the whole network (below). A copy of the disk made earlier, by you or by a provider Kiwi is not logged in
 to, still opens with the old LUKS password.
@@ -1502,7 +1502,7 @@ to, still opens with the old LUKS password.
 `remove` alone does not touch the machine. It still has what it had: wipe it, or power it off.
 What the network kept for it is set aside in the secret store, not deleted: the passwords of its
 apps (`secrets/pins.json`, under `removed/<day>/`) and its disk's LUKS passwords
-(`secrets/luks/removed/<day>/`). The disk still unlocks with that LUKS password until it is
+(`secrets/luks/removed/<machine>/`). The disk still unlocks with that LUKS password until it is
 wiped. A machine added later under the same name makes its own.
 
 ### Delete a network

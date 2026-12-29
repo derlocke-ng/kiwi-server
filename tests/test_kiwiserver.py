@@ -13546,6 +13546,31 @@ class TestManage(Base):
         self.assertIn("no VPN group 'nope'", err)
         self.assertIn("devices", err)
 
+    def test_one_folder_keeps_every_luks_password_of_a_machine(self):
+        f = self.manage_fleet()
+        h = f.hosts["sh3"]
+        removed = f.resolve_path("secrets/luks/removed")
+        folder = os.path.join(removed, h.name)
+        with mock.patch.object(time, "time_ns", side_effect=[123] + [86400 * 10**9 + 123] * 5):
+            for old in ("one", "two"):
+                luks.keep_earlier(h, old)
+                luks.forget_earlier(h)
+                self.assertEqual(os.listdir(removed), [h.name])
+            self.assertEqual(luks.aside_keys(h), ["two", "one"])
+            for password in ("three", "four"):
+                write(f.resolve_path("secrets/luks/sh3.key"), password)
+                write(f.resolve_path("secrets/luks/sh3.data"), "disk-" + password)
+                luks.set_aside(f, h.name)
+        self.assertEqual(sorted(util.read_text(os.path.join(folder, n)).strip() for n in os.listdir(folder)),
+                         sorted(["one", "two", "three", "four", "disk-three", "disk-four"]))
+        self.assertEqual(luks.aside_keys(h, most=3), ["four", "three", "two"])
+        self.assertEqual(luks.aside_keys(f.hosts["gate"]), [])
+        luks.keep_earlier(h, "five")
+        with mock.patch.object(util, "_rename_new", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            luks.forget_earlier(h)
+        self.assertEqual(luks.earlier_keys(h), ["five"])
+        self.assertEqual(luks.aside_keys(h), ["four", "three", "two", "one"])
+
     def test_a_machine_leaves_for_good(self):
         self.enterContext(mock.patch.object(wgplain, "push_all", return_value=[]))
         f = self.manage_fleet()
@@ -13572,9 +13597,8 @@ class TestManage(Base):
         rc, out, err = self.run_cli("remove", f.path, "sh3", "--yes")
         self.assertEqual(rc, 0, err)
         self.assertEqual(sorted(os.listdir(luksd)), ["gate.key", "removed", "sh3x.key"])     # a new sh3 makes its own
-        (day,) = os.listdir(os.path.join(luksd, "removed"))         # (the day of the removal: the clock may say the next one by now)
-        self.assertRegex(day, r"^\d{4}-\d\d-\d\d$")
-        self.assertEqual(util.read_text(os.path.join(luksd, "removed", day, "sh3.key")), "k-sh3.key")  # set aside, not lost
+        self.assertEqual(os.listdir(os.path.join(luksd, "removed")), ["sh3"])
+        self.assertEqual(luks.aside_keys(f.hosts["sh3"]), ["k-sh3.key"])  # set aside, not lost
         self.assertIn("its LUKS passwords set aside", out + err)
         kept = json.loads(util.read_text(pins))
         self.assertNotIn("sh3.kiwi/cloud/admin_password", kept)          # a new sh3 does not take it over
@@ -14365,6 +14389,20 @@ class TestAutolock(StoreBase):
         rc, out, err = self.run_cli("secrets", "autolock", "-", "--idle", "soon")
         self.assertEqual(rc, 1)
         self.assertIn("a time like 30m", err)
+
+    def test_turning_the_idle_timeout_on_starts_it_for_an_open_store(self):
+        self.init()
+        st = store.Store.for_fleet(self.f.path)
+        self.assertTrue(st.is_open())
+        with mock.patch.object(store, "schedule_lock", return_value=True) as timer:
+            for idle in ("0", "15m"):
+                self.assertEqual(self.run_cli("secrets", "autolock", "-", "--idle", idle)[0], 0)
+            timer.assert_called_once()
+            self.assertEqual((timer.call_args.args[0].dir, *timer.call_args.args[1:]), (st.dir, self.f.path, "15m"))
+            write(st._locks_at_file(), "0 asked")      # a person asked for this store to stay open
+            for idle in ("0m", "5m"):
+                self.assertEqual(self.run_cli("secrets", "autolock", "-", "--idle", idle)[0], 0)
+            timer.assert_called_once()
 
     def test_every_open_store_locks_with_the_screen_its_changes_kept(self):
         self.init()
@@ -19828,7 +19866,7 @@ class TestControlSync(StoreBase):
         real = remote.run
 
         def emptied(tgt, script, data=None, **kw):
-            return real(tgt, script.replace('cd "$d"; ', 'rm -rf "$d"/.incoming/*; cd "$d"; ', 1), data, **kw)
+            return real(tgt, script.replace('cd "$d"; ', 'rm -rf "${incoming:?}"/*; cd "$d"; ', 1), data, **kw)
         with open(self.f.path, "a") as fh:
             fh.write("# changed here\n")
         with mock.patch.object(remote, "run", emptied), self.assertRaises(KiwiError):
@@ -19844,12 +19882,51 @@ class TestControlSync(StoreBase):
         real = remote.run
         for i, gone in enumerate(names):
             def without(tgt, script, data=None, **kw):
-                return real(tgt, script.replace('cd "$d"; ', 'rm -f "$d"/.incoming/%s; cd "$d"; ' % gone, 1), data, **kw)
+                return real(tgt, script.replace('cd "$d"; ', 'rm -f "${incoming:?}/%s"; cd "$d"; ' % gone, 1), data, **kw)
             with open(self.f.path, "a") as fh:
                 fh.write("# changed here %d\n" % i)
             with mock.patch.object(remote, "run", without), self.assertRaisesRegex(KiwiError, "incomplete"):
                 controlsync.push(self.f, self.h, "t")
             self.assertEqual({n: util.read_bytes(os.path.join(self.node, n)) for n in names}, had, gone)
+
+    def test_a_stalled_push_holds_no_save_and_cannot_replace_a_later_save(self):
+        import select
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        mine = os.path.join(self.node, ".incoming.0123456789", "notes")
+        write(mine, "keep")
+        had = sorted(os.listdir(self.node))
+        real = remote.run
+
+        def stalled(tgt, script, data=None, **kw):
+            if not data:
+                return real(tgt, script, data, **kw)
+            # The first connection stops at tar. A second one is killed there, and a third breaks off.
+            def waiting():
+                p = subprocess.Popen(["sh", "-c", 'tar() { echo ready; command tar "$@"; }; ' + script],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.addCleanup(p.communicate)
+                self.addCleanup(p.kill)
+                self.assertTrue(select.select([p.stdout], [], [], 5)[0])
+                self.assertEqual(p.stdout.readline(), b"ready\n")
+                return p
+            first = waiting()
+            with util.dir_lock(self.node, ".push.lock", timeout=0):
+                write(os.path.join(self.node, "fleet.yaml.age"), "a save here")
+            other = waiting()
+            other.kill()
+            other.communicate()
+            with self.assertRaises(KiwiError):
+                real(tgt, script, b"cut off")
+            out, err = first.communicate(data, timeout=10)
+            self.assertEqual(first.returncode, 0, err)
+            return out
+        with mock.patch.object(remote, "run", stalled), self.assertRaisesRegex(KiwiError, "changed just now"):
+            controlsync.push(self.f, self.h, "t")
+        self.assertEqual(util.read_text(os.path.join(self.node, "fleet.yaml.age")), "a save here")
+        self.assertEqual(util.read_text(mine), "keep")
+        self.assertEqual(sorted(os.listdir(self.node)), had)
 
     def test_one_push_at_a_time_on_the_node(self):
         import fcntl
@@ -20244,7 +20321,7 @@ class TestControlSync(StoreBase):
             return run(tgt, script.replace("mv -f", "exit 1; mv -f", 1), data, **kw)
         with mock.patch.object(remote, "run", cut), self.assertRaises(KiwiError):
             controlsync.push(self.f, self.h, "t")
-        self.assertEqual([n for n in sorted(os.listdir(self.node)) if n != ".incoming"], had)
+        self.assertEqual(sorted(os.listdir(self.node)), had)
         # even a control node that lost its fleet file so: another controller, with a change elsewhere, does not follow it
         os.remove(os.path.join(self.node, "fleet.yaml.age"))
         write(os.path.join(os.path.dirname(second.path), "secrets", "own.conf"), "x")
@@ -20295,7 +20372,7 @@ class TestControlSync(StoreBase):
         self.change(self.f, "clients", "my-phone", {})
         with mock.patch.object(controlsync, "_blobs", meanwhile), self.assertRaisesRegex(KiwiError, "changed just now"):
             controlsync.push(self.f, self.h, "t")
-        self.assertFalse(os.path.exists(os.path.join(self.node, ".incoming")))
+        self.assertFalse([n for n in os.listdir(self.node) if n.startswith(".incoming")])
         controlsync.push(self.f, self.h, "t")
         self.assertEqual(self.names(self.f, "clients"), ["annas-phone", "my-phone"])
 

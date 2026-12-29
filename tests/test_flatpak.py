@@ -291,6 +291,7 @@ class StoreClosesItself(Sandbox):
         self.assertTrue(store.schedule_lock(st, fleet, "30m"))
         self.assertIn("systemd-run --user --quiet --unit kiwi-lock-abc --on-active 30m flatpak run --command=kiwi-server %s "
                       "secrets lock %s" % (APP, fleet), self.calls())
+        self.assertTrue(store.schedule_lock(st, fleet, "15m"))
         self.assertIn("systemctl --user stop kiwi-lock-abc.timer", self.calls())
 
     def test_the_prune_timer_starts_the_flatpak(self):

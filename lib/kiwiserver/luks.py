@@ -111,29 +111,37 @@ def _path(fleet, name, kind):
     return fleet.resolve_path("secrets/luks/%s.%s" % (name, kind))
 
 
-def set_aside(fleet, name, day):
+def set_aside(fleet, name):
     """A machine leaves the fleet (`kiwi-server remove`): what is kept of its disk's keys goes to
-    secrets/luks/removed/DAY/, not away. The disk is not wiped and still opens with that key; a
+    secrets/luks/removed/NAME/, not away. The disk is not wiped and still opens with that key; a
     machine added later under the same name makes its own. The names of the files moved."""
     d = fleet.resolve_path("secrets/luks")
     mine = sorted(f for f in (os.listdir(d) if os.path.isdir(d) else [])
                   if re.fullmatch(re.escape(name) + r"\.[a-z]+", f) and os.path.isfile(os.path.join(d, f)))
-    if mine:
-        aside = os.path.join(d, "removed", day)
-        os.makedirs(aside, mode=0o700, exist_ok=True)
-        for f in mine:
-            _aside(os.path.join(d, f), os.path.join(aside, f))
-    return mine
+    return [_aside(os.path.join(d, f), name) for f in mine]
 
 
-def _aside(path, to):
-    """A file of LUKS passwords set aside: beside those that went there earlier the same day, never over them."""
-    have, mine = _read(to).splitlines(), _read(path).splitlines()
-    if have and to.rsplit(".", 1)[-1] in _KEYS:
-        util.write_bytes(to, ("\n".join(have + [ln for ln in mine if ln not in have]) + "\n").encode(), 0o600)
-        os.remove(path)
-    else:
-        os.replace(path, to)
+def _aside(path, name):
+    """Keep the original file, even when two moves have the same time. The newest passwords are tried first."""
+    folder = os.path.join(os.path.dirname(path), "removed", name)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    util._sync_parent(folder)
+    util._sync_parent(os.path.dirname(folder))
+    last = max((int(f[:20]) for f in os.listdir(folder) if re.match(r"[0-9]{20}\.", f)), default=0)
+    at = max(time.time_ns(), last + 1)
+    while True:
+        kept = "%020d.%s" % (at, os.path.basename(path))
+        to = os.path.join(folder, kept)
+        try:
+            moved = util._rename_new(path, to)
+            if not moved:
+                os.link(path, to)
+            util._sync_parent(to)
+            if not moved:
+                os.remove(path)
+            return kept
+        except FileExistsError:
+            at += 1
 
 
 _KEYS = ("before", "key", "renew", "next", "once", "install")
@@ -145,10 +153,11 @@ def aside_keys(host, most=12):
     (unlock.open_data)."""
     if getattr(host, "fleet", None) is None:
         return []
-    d, out = host.fleet.resolve_path("secrets/luks/removed"), []
-    for day in sorted(os.listdir(d) if os.path.isdir(d) else [], reverse=True):
-        for kind in _KEYS:
-            out += [ln for ln in _read(os.path.join(d, day, "%s.%s" % (host.name, kind))).splitlines() if ln and ln not in out]
+    d, out = host.fleet.resolve_path("secrets/luks/removed/" + host.name), []
+    keys = tuple(".%s.%s" % (host.name, kind) for kind in _KEYS)
+    for f in sorted(os.listdir(d) if os.path.isdir(d) else [], reverse=True):
+        if f.endswith(keys):
+            out += [ln for ln in _read(os.path.join(d, f)).splitlines() if ln and ln not in out]
     return out[:most]
 
 
@@ -314,10 +323,7 @@ def forget_earlier(host):
     that was taken out of its data disks while it was away was not looked at, and may have one: aside_keys.)"""
     path = _path(host.fleet, host.name, "before")
     if os.path.isfile(path):
-        day = time.strftime("%Y-%m-%d")
-        aside = host.fleet.resolve_path("secrets/luks/removed/" + day)
-        os.makedirs(aside, mode=0o700, exist_ok=True)
-        _aside(path, os.path.join(aside, os.path.basename(path)))
+        _aside(path, host.name)
 
 
 def data_ids(host):

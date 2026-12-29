@@ -2267,10 +2267,10 @@ def cmd_remove(args):
                  "later under its name does not get them" % (mine, name, day))
     # and its disk's keys, the same way (until 2.328.1 they stayed, and a new machine of that name took them)
     # (a data disk that the erase did not reach still opens with them)
-    moved = luks.drop(fleet, name) if erased and not wipe.luks_stays(rest) else luks.set_aside(fleet, name, day)
+    moved = luks.drop(fleet, name) if erased and not wipe.luks_stays(rest) else luks.set_aside(fleet, name)
     if moved:
         util.say("its LUKS passwords set aside in the secret store (secrets/luks/removed/%s/: %s): %s" % (
-            day, ", ".join(moved), "a LUKS disk that was not erased may still unlock with them" if erased
+            name, ", ".join(moved), "a LUKS disk that was not erased may still unlock with them" if erased
             else "the disk still unlocks with them until it is wiped"))
     # its report key with it: the machine removed may still run, and a new one of its name gets another (17 Dec 2026)
     if not h.standby_of:

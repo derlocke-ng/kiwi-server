@@ -1039,6 +1039,39 @@ class TestFailedStoreWrites(StoreBase):
 
 
 class TestLockTimer(unittest.TestCase):
+    def test_a_failed_replacement_keeps_the_timer_and_its_deadline(self):
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        st = store.Store(d)
+        write(st.recipients, "# store: timer\n")
+        self.enterContext(mock.patch.object(st, "_locks_at_file", return_value=os.path.join(d, "locks_at")))
+        self.enterContext(mock.patch.object(util, "host_which", return_value=True))
+        fleet, active = os.path.join(d, "fleet.yaml"), set()
+
+        def run(argv, **kw):
+            if "systemd-run" in argv:
+                unit = argv[argv.index("--unit") + 1] + ".timer"
+                if unit in active or "1m" in argv:
+                    return subprocess.CompletedProcess(argv, 1)
+                active.add(unit)
+            else:
+                active.difference_update(argv[argv.index("stop") + 1:])
+            return subprocess.CompletedProcess(argv, 0)
+        self.enterContext(mock.patch.object(subprocess, "run", run))
+        for after in ("5m", "6m", "7m"):
+            self.assertTrue(store.schedule_lock(st, fleet, after, asked=True))
+            self.assertEqual(len(active), 1)
+            before, deadline = active.copy(), st.locks_at()
+            self.assertFalse(store.schedule_lock(st, fleet, "1m"))
+            self.assertEqual((active, st.locks_at()), (before, deadline))
+            with mock.patch.object(util, "write_text", side_effect=OSError(errno.ENOSPC, "full")), self.assertRaises(OSError):
+                store.schedule_lock(st, fleet, "2m")
+            self.assertEqual((active, st.locks_at()), (before, deadline))
+            self.assertTrue(store._asked_for(st, "1m"))
+        store.schedule_lock(st, fleet, "0", asked=True)
+        self.assertFalse(active)
+        self.assertIsNone(st.locks_at())
+        self.assertTrue(store._asked_for(st, "5m"))
+
     def test_a_bad_duration_does_not_cancel_the_existing_timer(self):
         with mock.patch.object(store, "cancel_lock") as cancel, self.assertRaisesRegex(KiwiError, "--for takes"):
             store.schedule_lock(None, "fleet.yaml", "later")

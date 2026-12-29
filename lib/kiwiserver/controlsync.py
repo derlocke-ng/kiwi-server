@@ -200,25 +200,31 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
     here = here_digest(fleet_dir, fleet_name)       # (before it is read: what somebody writes here from now on goes with the next push)
     blobs = _blobs(fleet_dir, fleet_name, st)
     d = blobs_digest(blobs)
-    now = "" if force else ("if [ \"$(%s)\" != %s ]; then rm -rf \"$d/.incoming\"; echo changed; exit 0; fi; "
+    now = "" if force else ("if [ \"$(%s)\" != %s ]; then echo changed; exit 0; fi; "
                             % (REMOTE_DIGEST % {"dir": shlex.quote(rdir)}, shlex.quote(there)))
     # one push at a time there, and only one that holds the network's files replaces anything (a review, 25 Dec 2026)
     script = ("set -e; d=%(d)s; [ -d \"$d\" ] || install -d -m 0700 \"$d\"; "
+              # A slow connection holds no save. Only take away a folder whose receiving shell is gone.
+              "case $d in /*) ;; *) d=\"$PWD/$d\";; esac; "
+              "for old in \"$d\"/.incoming.??????????; do [ ! -L \"$old\" ] && [ -f \"$old/.kiwi-push\" ] || continue; "
+              "(flock -n 7 && rm -rf \"$old\") 7<\"$old\" || true; done; "
+              "incoming=$(mktemp -d \"$d/.incoming.XXXXXXXXXX\"); trap 'rm -rf \"$incoming\"' EXIT; trap 'exit 1' HUP INT TERM; "
+              "exec 7<\"$incoming\"; flock 7; : >\"$incoming/.kiwi-push\"; tar -xz -C \"$incoming\" 7<&-; "
+              # forced to the disk before a file takes its name, and the folder after: a power cut
+              # a moment after a push left every file here empty
+              "find \"$incoming\" -type f -exec sync {} + 2>/dev/null || sync; "
               "kiwi_push_lock() { flock -w 60 \"$1\" || { holder=$(lslocks -no PID,COMMAND,PATH 2>/dev/null | grep -F -- \"$2\" || true); "
               "echo \"After 60 seconds $2 is still held by ${holder:-another process}\" >&2; exit 1; }; }; "
               # As in dir_lock, a reader already there before the first push holds the folder itself.
               "if [ ! -e \"$d/.push.lock\" ]; then exec 8<\"$d\"; kiwi_push_lock 8 \"$d\"; fi; "
               "exec 9>>\"$d/.push.lock\"; kiwi_push_lock 9 \"$d/.push.lock\"; install -d -m 0700 \"$d\" \"$d/control\"; "
-              "rm -rf \"$d/.incoming\"; install -d -m 0700 \"$d/.incoming\"; tar -xz -C \"$d/.incoming\"; "
-              # forced to the disk before a file takes its name, and the folder after: a power cut
-              # a moment after a push left every file here empty
-              "find \"$d/.incoming\" -type f -exec sync {} + 2>/dev/null || sync; %(now)scd \"$d\"; "
-              "for f in fleet.yaml.age secrets.age secrets.recipients control/salt; do [ -s \".incoming/$f\" ] || { rm -rf .incoming; "
+              "%(now)scd \"$d\"; "
+              "for f in fleet.yaml.age secrets.age secrets.recipients control/salt; do [ -s \"$incoming/$f\" ] || { "
               "echo 'the push came incomplete' >&2; exit 1; }; done; "
-              "for f in %(files)s; do if [ -f \".incoming/$f\" ]; then mv -f \".incoming/$f\" \"$f\"; else rm -f \"$f\"; fi; done; "
+              "for f in %(files)s; do if [ -f \"$incoming/$f\" ]; then mv -f \"$incoming/$f\" \"$f\"; else rm -f \"$f\"; fi; done; "
               # nothing of an older layout stays in the clear: a plain fleet file, job logs on disk
               "for f in %(plain)s; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then rm -f \"$f\"; fi; done; "
-              "rm -rf .incoming control/jobs control/status.json; %(known)s; "
+              "rm -rf control/jobs control/status.json; %(known)s; "
               "sync -f \"$d\" 2>/dev/null || sync"
               % {"d": shlex.quote(rdir), "files": " ".join(ON_NODE), "plain": " ".join(PLAIN), "now": now,
                  "known": _note_there(*[x for x in (then, d) if x])})

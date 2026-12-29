@@ -2348,11 +2348,15 @@ def autolock():
 
 def set_autolock(**changes):
     now = autolock()
+    never = re.fullmatch(r"0+[smhd]?", str(now["idle"]))
     if changes.get("idle") is not None and not re.fullmatch(r"\d+[smhd]?", str(changes["idle"])):
         raise KiwiError("--idle takes a time like 30m, 1h or 0 (never)")
     now.update({k: v for k, v in changes.items() if v is not None})
     os.makedirs(os.path.dirname(_autolock_file()), mode=0o700, exist_ok=True)
     util.write_text(_autolock_file(), json.dumps(now, indent=1) + "\n", 0o600)
+    if never and not re.fullmatch(r"0+[smhd]?", str(now["idle"])):
+        for d in open_stores():
+            touch(Store(d), os.path.join(d, "fleet.yaml"))
     return now
 
 
@@ -2536,7 +2540,8 @@ def _lock_unit(store):
 
 def cancel_lock(store):
     if util.host_which("systemctl"):
-        subprocess.run(util.on_host(["systemctl", "--user", "stop", _lock_unit(store) + ".timer"]), capture_output=True)
+        unit = _lock_unit(store)
+        subprocess.run(util.on_host(["systemctl", "--user", "stop", unit + ".timer", unit + "-next.timer"]), capture_output=True)
     try:
         os.remove(store._locks_at_file())
     except OSError:
@@ -2552,8 +2557,8 @@ def _asked_for(store, idle):
     would: no command shortens it."""
     try:
         with open(store._locks_at_file()) as f:
-            at, _, asked = f.read().partition(" ")
-        return asked == "asked" and (int(at) == 0 or int(at) > time.time() + _seconds(idle))
+            at, *marks = f.read().split()
+        return "asked" in marks and (int(at) == 0 or int(at) > time.time() + _seconds(idle))
     except (OSError, ValueError, TypeError):
         return False
 
@@ -2562,17 +2567,35 @@ def schedule_lock(store, fleet_path, after, asked=False):
     """A user timer that locks the store again. False where there is none to set. `asked`: a person named this time (_asked_for)."""
     if not re.fullmatch(r"\d+[smhd]?", after):
         raise KiwiError("--for takes a time like 8h, 30m or 0 (stay open)")
-    cancel_lock(store)
-    never = re.fullmatch(r"0+[smhd]?", after)
-    if never and asked:
-        with open(store._locks_at_file(), "w") as f:
-            f.write("0 asked")
-    if never or not util.host_which("systemd-run"):
+    if re.fullmatch(r"0+[smhd]?", after):
+        cancel_lock(store)
+        if asked:
+            util.write_text(store._locks_at_file(), "0 asked", 0o600)
         return False
-    r = subprocess.run(util.on_host(["systemd-run", "--user", "--quiet", "--unit", _lock_unit(store), "--on-active", after]
-                                    + util.self_command() + ["secrets", "lock", os.path.abspath(fleet_path)]), capture_output=True)
-    if r.returncode != 0:
+    if not util.host_which("systemd-run"):
         return False
-    with open(store._locks_at_file(), "w") as f:
-        f.write("%d%s" % (int(time.time()) + _seconds(after), " asked" if asked else ""))
+    # Take turns between two names. Until the new timer runs and its deadline is saved, the old one stays.
+    path, unit = store._locks_at_file(), _lock_unit(store)
+    with util.dir_lock(os.path.dirname(path), None, read=True):
+        try:
+            had = util.read_text(path).split()
+        except FileNotFoundError:
+            had = []
+        timed = had and had[0] != "0"
+        other = timed and "next" not in had
+        if timed and not util.host_which("systemctl"):
+            return False
+        new, old = (unit + "-next", unit) if other else (unit, unit + "-next")
+        r = subprocess.run(util.on_host(["systemd-run", "--user", "--quiet", "--unit", new, "--on-active", after]
+                                        + util.self_command() + ["secrets", "lock", os.path.abspath(fleet_path)]), capture_output=True)
+        if r.returncode != 0:
+            return False
+        try:
+            util.write_text(path, "%d%s%s" % (int(time.time()) + _seconds(after), " asked" if asked else "", " next" if other else ""), 0o600)
+        except OSError:
+            if timed:
+                subprocess.run(util.on_host(["systemctl", "--user", "stop", new + ".timer"]), capture_output=True)
+            raise
+        if timed:
+            subprocess.run(util.on_host(["systemctl", "--user", "stop", old + ".timer"]), capture_output=True)
     return True

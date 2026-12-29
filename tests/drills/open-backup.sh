@@ -61,6 +61,7 @@ night() { # TIME: a finished run of Nextcloud's files
 }
 night "2026-12-25 02:14:00.5"; echo 4 > "$n/anna/files/Photos/IMG_4.jpg"; touch -d "2026-12-24 12:00 UTC" "$n/anna/files/Photos/IMG_4.jpg"
 [[ -z ${MANY:-} ]] || { mkdir -p "$n/ben/files/many"; (cd "$n/ben/files/many" && seq 1 "$MANY" | xargs touch); }
+head -c 30000000 /dev/urandom > "$n/ben/files/slow.bin"
 if [[ -n ${GB:-} ]]; then           # (the same 100 MB over and over: the repository stays small)
     mkdir -p "$n/ben/files/large"; head -c 100000000 /dev/urandom > "$tmp/block"
     for i in $(seq "$GB"); do for _ in 1 2 3 4 5 6 7 8 9 10; do cat "$tmp/block"; done > "$n/ben/files/large/$i.bin"; done
@@ -160,6 +161,22 @@ if [[ -n ${MANY:-} ]]; then
     is "... as a ZIP" "$([[ $want == None ]] && echo "$MANY" || echo 413)" "$(cat "$tmp/many" 2>/dev/null)"
     echo "      ($((($(date +%s%N) - at) / 1000000)) ms, kiwi-server at most $((most / 1024)) MB)"
 fi
+# a prune goes first: kiwi-server's own, against a download to somebody who takes nothing more after a second
+(KIWI_RUN=/run load '["ben","files"]' '["slow.bin"]' | python3 -c 'import sys, time; sys.stdin.buffer.read(1000000); time.sleep(30); sys.stdin.buffer.read(); ' ; echo "${PIPESTATUS[0]}" > "$tmp/slow") & slow=$!
+for _ in $(seq 60); do pgrep -f 'restic -r /repo .* dump -- .*/slow.bin' >/dev/null && break; sleep 0.5; done; sleep 2
+is "a download holds the repository" 1 "$(find "$tmp/store/lime.home/locks" -type f | wc -l)"
+is "a prune beside it is done within a minute, and both nights are there, as made and as renamed" "4 True" "$(python3 - "$tmp/fleet.yaml" <<'P'
+import sys, time, unittest.mock
+from kiwiserver import backup, cli, remote
+fleet, roles, ms = cli.load(unittest.mock.Mock(fleet=sys.argv[1], porcelain=True))
+for h in fleet.hosts.values(): cli.rolesmod.resolve_settings(roles[h.role], h, ms)
+began = time.monotonic()
+got = backup.prune_repository(remote.reach(fleet.hosts["pear"]), *backup.repository(fleet.hosts["pear"], fleet.hosts["lime"]))
+print(got["kept"], time.monotonic() - began < 60)
+print("      (the prune: %.1f s)" % (time.monotonic() - began), file=sys.stderr)
+P
+)"
+wait "$slow"; is "the download says that a prune stopped it" 11 "$(cat "$tmp/slow")"
 is "its password is in no command" "" "$(grep -F -e "$pw" "$tmp/bin/ssh.log" "$tmp/said" 2>/dev/null)"
 is "no lock and no container left" "0 0" "$(left)"
 mv "$tmp/store/lime.home" "$tmp/store/away"

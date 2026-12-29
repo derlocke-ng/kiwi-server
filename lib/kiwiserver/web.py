@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import weakref
 
 import jinja2
 import markupsafe
@@ -2888,6 +2889,14 @@ class BackupFiles(Response):
     def __init__(self, got, headers, broke):
         super().__init__(None, media_type=got.type, headers=dict(headers, **{"Content-Length": str(got.length)}))
         self.got, self.broke = got, broke
+        self.close = weakref.finalize(self, self._close, got)  # also if the response is dropped before __call__
+
+    @staticmethod
+    def _close(got):
+        try:
+            threading.Thread(target=got.close, daemon=True).start()  # waiting for ssh can take seconds
+        except RuntimeError:
+            got.close()
 
     async def __call__(self, scope, receive, send):
         got, sent, left = self.got, 0, asyncio.ensure_future(receive())     # (its body is read: what comes next is its end)
@@ -2908,7 +2917,7 @@ class BackupFiles(Response):
                 await send({"type": "http.response.body", "body": b""})
         finally:
             left.cancel()
-            threading.Thread(target=got.close, daemon=True).start()        # (it waits for the end of restic's ssh: not here)
+            self.close()
 
 
 def make_app(control: Control):
@@ -6506,9 +6515,13 @@ def make_app(control: Control):
                     raise openbackup.Refused(507, "Activity cannot be written, so nothing is opened. Is the disk full?") from None
                 try:
                     if what == "download":
-                        return attached(control.download_backup(name, asked, stop=gone), mark,
-                                        lambda pruned: control.audit(u, "download from a backup " + (
-                                            "stopped: the backups are being pruned" if pruned else "broke off"), **where))
+                        got = control.download_backup(name, asked, stop=gone)
+                        try:
+                            return attached(got, mark, lambda pruned: control.audit(u, "download from a backup " + (
+                                "stopped: the backups are being pruned" if pruned else "broke off"), **where))
+                        except BaseException:
+                            got.close()
+                            raise
                     got = control.open_backup(name, asked, stop=gone)
                 except (openbackup.Refused, KiwiError, OSError) as e:
                     with contextlib.suppress(OSError):
@@ -6546,15 +6559,23 @@ def make_app(control: Control):
             return BackupFiles(got, head, said)
         # Cancel, or a closed tab: restic on the backup server ends too. (The body is read, so the next message is the end of the
         # connection. request.is_disconnected() never sees it here: the middlewares between lose the message it peeks for)
+        def discard(task):
+            if not task.cancelled() and task.exception() is None and isinstance(task.result(), BackupFiles):
+                task.result().close()
+
         look, left = asyncio.ensure_future(run_in_threadpool(answer)), asyncio.ensure_future(request.receive())
         try:
             await asyncio.wait({look, left}, return_when=asyncio.FIRST_COMPLETED)
-            if not look.done():
-                gone.set()
-            return await look
+            if left.done():
+                return Response()
+            response = look.result()
+            look = None                     # the caller now owns the response
+            return response
         finally:
             gone.set()
             left.cancel()
+            if look is not None:
+                look.add_done_callback(discard)
 
     # ---- the Services tab's move and keep-ready, for the Android app ------------------------------------
     STANDBY_SHOWN = ("part", "ready_on", "age")

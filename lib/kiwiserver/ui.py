@@ -2422,7 +2422,7 @@ def backup_files_place(name, got, titles=None, error=""):
     jump = [{"label": y, "q": to(cursor=c), "on": y == first} for y, c in years[:5]]
     if len(years) > 5:
         jump.append({"label": "Older", "q": to(cursor=years[5][1]), "on": first in [y for y, _c in years[5:]]})
-    many = len({x["source"] for x in got["backups"]}) > 1
+    many = got.get("many") or len({x["source"] for x in got["backups"]}) > 1
 
     said = [(x["source"], backup_day(x["time"])) for x in got["backups"]]
 
@@ -2443,6 +2443,10 @@ def backup_files_place(name, got, titles=None, error=""):
             "count": " · ".join([format(n["files"], ",") + (" file" if n["files"] == 1 else " files"), size_short(n["size"])]) if n["files"] else "",
             "jump": jump if len(jump) > 1 else [], "sort": got["sort"], "sorts": {k: to(sort=k) for k in ("name", "changed")}, "rows": rows,
             "before": to(cursor=got["before"]) if got["before"] is not None else None, "next": to(cursor=got["next"]) if got["next"] else None}
+    if got.get("after"):
+        part["days"].insert(0, {"label": "Newest backups", "sub": "", "q": to(cursor=got["cursor"]), "on": False})
+    if got.get("more"):
+        part["days"].append({"label": "Older backups", "sub": "", "q": to(cursor=got["cursor"], after=got["more"]), "on": False})
     place["parts"] = [part] + ([group("Not read", [failed(x["source"], x["error"]) for x in got["missed"]], key="missed")] if got.get("missed") else [])
     return place
 

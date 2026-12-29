@@ -624,10 +624,15 @@ class Pieces:
             self.p = popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         except FileNotFoundError:
             raise KiwiError("ssh is not installed")
-        self.errors = threading.Thread(target=self._errors, daemon=True)        # (a full stderr pipe would stall the script)
-        self.errors.start()
-        self.writes = threading.Thread(target=self._write, args=(data,), daemon=True)      # (and one that never reads its input)
-        self.writes.start()
+        self.errors = self.writes = None
+        try:
+            self.errors = threading.Thread(target=self._errors, daemon=True)        # (a full stderr pipe would stall the script)
+            self.errors.start()
+            self.writes = threading.Thread(target=self._write, args=(data,), daemon=True)      # (and one that never reads its input)
+            self.writes.start()
+        except BaseException:
+            self.close()
+            raise
 
     def _errors(self):
         with contextlib.suppress(OSError, ValueError):
@@ -675,7 +680,8 @@ class Pieces:
             self.p.kill()
         self.p.wait()
         for t in (self.errors, self.writes):
-            t.join(10)
+            if t is not None and t.ident is not None:
+                t.join(10)
         for f in (self.p.stdin, self.p.stdout, self.p.stderr):
             with contextlib.suppress(OSError, ValueError):
                 f.close()

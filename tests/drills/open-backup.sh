@@ -100,7 +100,15 @@ is "two files and a folder as a ZIP" "Photos.zip|True|None|IMG_1.jpg|IMG_4.jpg|N
 is "a folder of quotes, a dollar and a dash as a ZIP" "it's _\$(id)_ -x.zip|True|None|one.jpg" "$(got "$P" '["it'"'"'s \"$(id)\" -x"]' | tr '"' _)"
 is "six of one folder in one run" "Photos.zip|True|None|IMG_1.jpg|IMG_2.jpg|IMG_3.jpg|IMG_4.jpg|Norway/|it's _\$(id)_ -x/|it's _\$(id)_ -x/one.jpg" "$(got "$P" '["IMG_1.jpg","IMG_2.jpg","IMG_3.jpg","IMG_4.jpg","Norway","it'"'"'s \"$(id)\" -x"]' | tr '"' _)"
 is "all of Photos: the link is said, the name that is no UTF-8 is in it" "Photos.zip|True|None|IMG_1.jpg|IMG_2.jpg|IMG_3.jpg|IMG_4.jpg|Norway/|Not in this ZIP.txt|bad_name.jpg|it's _\$(id)_ -x/|it's _\$(id)_ -x/one.jpg" "$(got "$P" '[]' | tr '"' _)"
-is "a person and a shared folder" "True anna/files.txt False" "$(load '[]' '["anna",0]' | python3 -c "$check" | python3 -c 'import sys; x = sys.stdin.read().strip().split("|"); print(x[1], "anna/files.txt", any("encryption" in n or "trashbin" in n for n in x))')"
+is "a person and a shared folder" "True" "$(load '[]' '["anna",0]' | python3 -c '
+import io, json, sys, zipfile
+head = json.loads(sys.stdin.buffer.readline())["answer"]
+body = sys.stdin.buffer.read()
+with zipfile.ZipFile(io.BytesIO(body)) as z:
+    print(head["length"] == len(body) and z.testzip() is None
+          and all(z.read("anna/Photos/IMG_%d.jpg" % i) == b"%d\n" % i for i in range(1, 5))
+          and z.read("Family/trip.txt") == b"trip\n"
+          and not any("encryption" in n or "trashbin" in n for n in z.namelist()))')"
 for q in '["anna"] ["files_encryption"]' '["anna"] []' '[] ["appdata_oc1x"]'; do is "no download: $q" 403 "$(got $q)"; done
 is "a link alone" 400 "$(got "$P" '["etc"]')"
 is "a file that is not there" 404 "$(got "$P" '["gone.jpg"]')"

@@ -26,7 +26,9 @@ class Names:
 
     def free(self, folder, name, end=""):
         """`name` in `folder` ("" or "a/b/"), changed where it has to be; `end`: "/" for a folder."""
-        name, n = clean(name), 1
+        name, n = clean(name).rstrip(". ") or "_", 1
+        if re.fullmatch(r"(?i)con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]", name.partition(".")[0].rstrip(" ")):
+            name = "_" + name
         stem, dot, ext = name.rpartition(".")
         stem, ext = (stem, dot + ext) if stem and not end else (name, "")
         while True:
@@ -40,7 +42,7 @@ class Names:
 
 def clean(name):
     """One step of a path as a name for any system: no separator, no drive or stream (:), no control character, never "." or ".."."""
-    name = re.sub(r"[/\\:\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ufffd\ud800-\udfff]", "_", name)
+    name = re.sub(r'[/\\:*?"<>|\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ufffd\ud800-\udfff]', "_", name)
     return "_" * len(name) if not name.strip(". ") else name
 
 

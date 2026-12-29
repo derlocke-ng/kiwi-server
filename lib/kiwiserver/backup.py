@@ -1218,15 +1218,17 @@ def snapshots_in(tgt, runtime, repo, image, password, host, part, runner=subproc
 
 
 BUSY = "kiwi-offsite-busy"
+READER_LATE = "a backup reader did not stop in time"
 
 
 def readers_out(repo):
     """The shell line that has a repository's readers end (Open files… and downloads: kiwi/backup-open.sh) before what needs it alone:
     a large download to somebody slow would hold a prune up for hours. They see the first lock within a second, nothing new
     begins while it is held, and the second is free once they are gone. One that does not go: restic's own locks decide."""
-    at = "/run/kiwi-backup-%s-" + re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(repo.rstrip("/"))) + ".lock"
+    at = "/run/kiwi-backup-%s-" + re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(repo.rstrip("/")))[:200] + ".lock"
     # (looked at first: an exec that cannot open its file ends a plain sh, and the prune with it)
-    return "if [ -w /run ]; then exec 7>>%s 6>>%s; flock -w 60 7; flock -w 120 6; fi\n" % (shlex.quote(at % "want"), shlex.quote(at % "read"))
+    return ("if [ -w /run ]; then exec 7>>%s 6>>%s; flock -w 60 7 || echo '%s' >&2; flock -w 120 6 || echo '%s' >&2; fi\n"
+            % (shlex.quote(at % "want"), shlex.quote(at % "read"), READER_LATE, READER_LATE))
 
 
 def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), offsite="", lock="", runner=subprocess.run):
@@ -1249,9 +1251,15 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
     if not dry_run:
         held += readers_out(repo)
 
+    def report(*args, **kwargs):
+        result = runner(*args, **kwargs)
+        if READER_LATE.encode() in (result.stderr or b"").splitlines():
+            util.warn("%s: %s: %s" % (tgt, name, READER_LATE))
+        return result
+
     def run(script):
         try:
-            return remote.run(tgt, held + script, data, runner=runner)
+            return remote.run(tgt, held + script, data, runner=report)
         except KiwiError as e:
             if BUSY in str(e):
                 raise util.NamedError("offsite-busy", "the offsite copy of this store runs: pruned at the next try") from None

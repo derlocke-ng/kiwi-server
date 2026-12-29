@@ -5,10 +5,12 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -225,6 +227,14 @@ class TestWhoKeepsThem(Net):
             got = self.ask(what="open", cursor=got["next"])
         self.assertEqual((len(seen), len(set(seen)), got["apps"][0]["backups"]), (450, 450, 450))
 
+    def test_a_prune_can_take_the_boundary_between_pages(self):
+        self.snaps = {"pear": [dict(SNAPS[0], id="%064x" % i) for i in reversed(range(201))], "plum": SNAPS[:1]}
+        first = self.ask(what="open")
+        self.snaps["pear"] = [s for s in self.snaps["pear"] if s["id"] != first["backups"][-1]["id"]]
+        second = self.ask(what="open", cursor=first["next"])
+        self.assertEqual([(b["source"], b["id"]) for b in second["backups"]], [("pear", "%064x" % 200), ("plum", A)])
+        self.refused(400, what="open", app="cloud", cursor=first["next"])
+
 
 class TestWhichFolders(Net):
     def setUp(self):
@@ -273,11 +283,13 @@ class TestWhichFolders(Net):
         self.assertEqual(self.names(self.ask(what="ls", app="cloud", source="pear", id=A)), ["anna", "ben k."])        # (none named: the people)
         f = ui.backup_files_place("lime", got)["parts"][0]
         self.assertEqual([c["label"] for c in f["crumbs"]], ["All", "Family"])
-        self.assertEqual((f["crumbs"][0]["q"]["root"], f["days"][0]["q"]["root"]), (1, 0))
+        self.assertEqual(f["crumbs"][0]["q"]["root"], 1)
+        self.assertEqual([(d["q"]["source"], d["q"]["root"], d["on"]) for d in f["days"] if d["q"]["id"] == A],
+                         [("plum", 2, False), ("pear", 0, True)])
         # the day before had no shared folder: its files, from the top, and no path of the other one
-        before = json.loads(json.dumps({k: v for k, v in f["days"][1]["q"].items() if k != "app"}))
+        before = next(d["q"] for d in f["days"] if d["q"]["id"] == B)
         self.assertEqual((before["id"], before["path"]), (B, []))
-        self.assertEqual(self.names(self.ask(what="ls", app="cloud", **before)), ["anna", "ben k."])
+        self.assertEqual(self.names(self.ask(what="ls", **before)), ["anna", "ben k."])
 
     def test_folders_that_hold_keys_or_settings_are_refused_whoever_asks(self):
         before = len(self.asked)
@@ -379,13 +391,33 @@ class TestPages(Net):
         self.assertEqual([e["name"] for e in got["entries"][:3]], ["albums", "Scans", "IMG_201907_000.jpg"])
         self.assertEqual(got["years"], [])
 
+    def test_older_backups_while_on_a_folders_second_page(self):
+        self.snaps["pear"] = [SNAPS[0]] + [dict(SNAPS[2], id="%064x" % i) for i in range(199)]
+        got = self.ls(cursor=self.ls()["next"])
+        days = ui.backup_files_place("lime", got)["parts"][0]["days"]
+        self.assertEqual((len(got["backups"]), days[-1]["label"]), (200, "Older backups"))
+        self.snaps["plum"] = []
+        older = self.ask(what="ls", **days[-1]["q"])
+        self.assertEqual((older["entries"], older["next"]), (got["entries"], got["next"]))
+        newest, last = ui.backup_files_place("lime", older)["parts"][0]["days"]
+        self.assertEqual(self.ask(what="ls", **last["q"])["backup"]["id"], "%064x" % 198)
+        self.assertEqual(self.ask(what="ls", **newest["q"])["begin"], 200)
+
     def test_the_month_is_the_networks(self):
         self.folder(self.TOP, node(self.TOP + "/a", at="2026-12-31T23:30:00Z"), node(self.TOP + "/b", at="no time"))
         self.assertEqual([(e["name"], e["month"], e["mtime"]) for e in self.ls()["entries"]], [("a", "2027-01", "2026-12-31T23:30:00Z"), ("b", None, None)])
 
     def test_a_folder_too_large_is_refused_and_not_read_on(self):
-        with unittest.mock.patch.object(openbackup, "ENTRIES", 100):
+        read = []
+        folder = openbackup.Source.folder
+
+        def counted(*args):
+            for entry in folder(*args):
+                read.append(entry)
+                yield entry
+        with unittest.mock.patch.object(openbackup, "ENTRIES", 100), unittest.mock.patch.object(openbackup.Source, "folder", counted):
             self.assertIn("more than 100", self.refused(413, what="ls", app="cloud", source="pear", id=A, root=1, path=["anna", "files", "Photos"]))
+        self.assertEqual(len(read), 101)
 
     def test_a_year_where_folders_fill_the_first_page(self):
         self.folder(self.TOP, *([node("%s/d%03d" % (self.TOP, i), "dir") for i in range(201)] + [node(self.TOP + "/a.jpg"), node(self.TOP + "/old", at="0001-01-01T00:00:00Z")]))
@@ -400,12 +432,14 @@ class TestPages(Net):
             self.assertEqual([m["error"].split(" holds")[1] for m in self.ask(what="open")["missed"]], [" too many backups of lime to list. Prune them first."])
 
     def test_the_newest_copy_its_place_and_its_size_are_one_servers(self):
-        self.snaps = {"pear": [snap(A, "2026-12-26T02:14:00Z", ["cloud", "bulk"], ROOTS, size=7)],
-                      "plum": [snap(B, "2026-12-20T02:14:00Z", ["cloud", "frozen"], ["/volume/x"], size=10)]}
+        self.snaps = {"pear": [snap(B, "2026-12-26T02:14:00.123456780Z", ["cloud", "frozen"], ["/volume/x"]),
+                               snap(A, "2026-12-26T02:14:00.123456789Z", ["cloud", "bulk"], ROOTS, size=7)],
+                      "plum": [snap(C, "2026-12-26T02:14:00.123456789Z", ["cloud", "frozen"], ["/volume/x"], size=10)]}
         a, = self.ask(what="open")["apps"]
         self.assertEqual((a["size"], a["on"], sorted(a["sources"])), (7, "pear", ["pear", "plum"]))
 
     def test_two_of_one_minute_have_two_names(self):
+        self.snaps["plum"] = []
         self.snaps["pear"] = [snap(i, "2026-12-26T02:14:%sZ" % s, ["cloud", "bulk"], ROOTS) for i, s in ((A, "01"), (B, "40"))]
         place = ui.backup_files_place("lime", self.ls())
         self.assertEqual([d["label"] for d in place["parts"][0]["days"]], ["26 Dec 2026, 03:14:40", "26 Dec 2026, 03:14:01"])
@@ -437,7 +471,12 @@ class TestPages(Net):
         self.assertEqual([r.get("month") or r["name"] for r in f["rows"][:4]], ["albums", "Scans", "December 2026 · 300 files", "IMG_202612_299.jpg"])
         self.assertEqual((f["rows"][3]["icon"], f["rows"][3]["changed"], f["rows"][3]["size"], f["rows"][3]["q"]), ("image", "10 Dec 2026, 11:04", "1 kB", None))
         self.assertEqual([(d["label"], d["sub"], d["on"]) for d in f["days"]],
-                         [("26 Dec 2026, 03:14", "", True), ("25 Dec 2026, 03:14", "", False)])
+                         [("26 Dec 2026, 03:14", "On pear", True), ("26 Dec 2026, 03:14", "On plum", False), ("25 Dec 2026, 03:14", "On pear", False)])
+        other = self.ask(what="ls", **f["days"][1]["q"])
+        self.assertEqual((other["backup"]["source"], other["path"]), ("plum", got["path"]))
+        self.assertEqual({b["source"] for b in other["backups"]}, {"pear", "plum"})
+        self.rc["pear", "snapshots"] = 66
+        self.assertEqual(self.ask(what="ls", **f["days"][1]["q"])["missed"][0]["source"], "pear")
 
     def test_the_place_of_the_people_leads_into_their_files(self):
         self.folder(DATA, node(DATA + "/anna", "dir"))
@@ -491,9 +530,9 @@ class TestDownload(Net):
                     out += self.fs[p[1:]] if not self.shifts else self.fs[p[1:]][:-1] if p.endswith("a.jpg") else b"b" + self.fs[p[1:]]
                 else:
                     into = io.BytesIO()
-                    with tarfile.open(fileobj=into, mode="w", format=tarfile.PAX_FORMAT) as t:
+                    with tarfile.open(fileobj=into, mode="w", format=getattr(self, "tar_format", tarfile.PAX_FORMAT)) as t:
                         for q in self.rows(p[1:])[1:]:
-                            m = tarfile.TarInfo(q[len(p):])
+                            m = tarfile.TarInfo(self.tar_name(q[len(p):]))
                             m.type = {"dir": tarfile.DIRTYPE, "symlink": tarfile.SYMTYPE, "file": tarfile.REGTYPE}[kind(q)]
                             m.size = len(self.fs[q]) if kind(q) == "file" else 0
                             m.pax_headers = {"SCHILY.xattr.user.x": "1"} if q.endswith("a.jpg") else {}
@@ -502,6 +541,9 @@ class TestDownload(Net):
                     out += into.getvalue()[:at] + bytes(1024)           # (Go ends a tar with two blocks, not with a record)
                 out += END
         return self.Out(out, mode == "data" and self.breaks)
+
+    def tar_name(self, name):
+        return name
 
     class Out:
         def __init__(self, out, breaks):
@@ -580,7 +622,8 @@ class TestDownload(Net):
     def test_many_of_one_folder_come_in_one_run_where_little_is_beside_them(self):
         for i in range(20):
             self.fs["%s/n%02d" % (PHOTOS, i)] = b"%d" % i * 600
-        some = ["n%02d" % i for i in range(3, 12)]
+        some = ["n%02d" % i for i in range(3, 9)]
+        self.assertEqual(self.zip(*some[:5])[2], ["f%s/%s" % (PHOTOS, x) for x in some[:5]])
         _n, got, runs = self.zip(*some)
         self.assertEqual((sorted(got), runs), (some, ["d" + PHOTOS]))
         self.assertEqual(got["n07"], b"7" * 600)
@@ -608,6 +651,27 @@ class TestDownload(Net):
                            'q".html': "q_.html", "...": "___", "x" * 300 + ".jpg": "x" * 146 + ".jpg", "\u00e4" * 100 + ".jpg": "\u00e4" * 73 + ".jpg", "end. ": "end"}.items():
             self.assertEqual(openbackup.file_name(name), want)
         self.assertEqual(len(openbackup.file_name("x" * 300, ".zip")), 150)
+
+    def test_windows_names_keep_each_folders_files(self):
+        import zipfile
+        self.fs = {PHOTOS: None}
+        for folder in ("April", "April.", "APRIL ", "aux.txt"):
+            top = PHOTOS + "/" + folder
+            self.fs[top] = None
+            for name in ('a?b.jpg', 'a_b.jpg', 'cOn.png', 'LPT².log', 'com1 .txt', 'a<>"|*.txt. '):
+                self.fs[top + "/" + name] = folder.encode()
+        got = self.zip()[1]
+        self.assertEqual(len(got), 28)
+        self.assertEqual(len({zipfile.ZipFile._sanitize_windows_name(n, "/").casefold() for n in got}), len(got))
+        for folder, original in zip(("APRIL", "April (2)", "April (3)", "_aux.txt"), ("APRIL ", "April", "April.", "aux.txt")):
+            for name in ("a_b.jpg", "a_b (2).jpg", "_cOn.png", "_LPT².log", "_com1 .txt", "a_____.txt"):
+                self.assertEqual(got[folder + "/" + name], original.encode())
+
+    def test_the_zip_name_budget_is_in_utf8_bytes(self):
+        runs = [("f/x", [("日本語", (), node("/x"), True)])]
+        with unittest.mock.patch.object(openbackup, "NAMES_MOST", 8), self.assertRaises(Refused) as refused:
+            openbackup.packed(runs, False)
+        self.assertEqual(refused.exception.status, 413)
 
     def test_a_link_is_said_and_never_followed(self):
         self.fs[PHOTOS + "/Norway/link"] = "link"
@@ -640,6 +704,19 @@ class TestDownload(Net):
         for change in (lambda m: (m[0], "other", m[2]), lambda m: (m[0], m[1], m[2] - 1)):
             with unittest.mock.patch.object(openbackup, "tar_member", lambda r, change=change: (lambda m: change(m) if m and m[0] else m)(real(r))):
                 head, body, _runs = self.get("Norway", "a.jpg")
+                self.assertTrue(head.get("status") == 502 or len(body) < head["length"])
+
+    def test_same_leaf_and_size_in_different_folders(self):
+        import tarfile
+        for self.tar_format in (tarfile.USTAR_FORMAT, tarfile.PAX_FORMAT):
+            a, b = "A" * 100, "B" * 100
+            self.fs = {PHOTOS: None}
+            for folder in (a, b):
+                top = PHOTOS + "/" + folder
+                self.fs[top], self.fs[top + "/img.jpg"] = None, folder.encode()
+            self.assertEqual(self.zip()[1][a + "/img.jpg"], a.encode())
+            with unittest.mock.patch.object(self, "tar_name", lambda n: n.replace(a + "/", b + "/")):
+                head, body, _runs = self.get()
                 self.assertTrue(head.get("status") == 502 or len(body) < head["length"])
 
     def test_a_file_shorter_than_listed_and_the_next_one_longer(self):
@@ -708,6 +785,10 @@ class TestDownload(Net):
         self.assertEqual(f.at, zipstream.length(entries))
         z = zipfile.ZipFile(f)
         self.assertEqual((len(z.namelist()), z.getinfo("big").file_size, z.getinfo("after").header_offset > 5 << 30, z.read("after")), (70002, 5 << 30, True, b"end"))
+        small = b"".join(zipstream.write(entries[2:], lambda e: ()))
+        self.assertEqual(len(small), zipstream.length(entries[2:]))
+        self.assertEqual(small[-98:-94], b"PK\6\6")
+        self.assertEqual(int.from_bytes(small[-66:-58], "little"), 70000)
 
 
 class TestPieces(unittest.TestCase):
@@ -733,6 +814,7 @@ class TestPieces(unittest.TestCase):
         with self.pieces("d = sys.stdin.buffer.read(); sys.stdout.buffer.write(d * 3)", b"\0x\n" * 200000) as out:
             got = list(out)
         self.assertEqual((sum(map(len, got)), max(map(len, got)) <= remote.PIECE), (1800000, True))
+        self.assertEqual(b"".join(got), b"\0x\n" * 600000)
         with open(self.log) as f:
             said = f.read()
         self.assertIn("StrictHostKeyChecking=yes", said)
@@ -740,11 +822,16 @@ class TestPieces(unittest.TestCase):
         self.assertNotIn("ControlPersist", said)
 
     def test_a_reader_that_is_slow_keeps_it_waiting_not_in_memory(self):
-        with self.pieces("[sys.stdout.buffer.write(b'x' * 65536) for _ in range(40)]", quiet=1) as out:
+        with self.pieces("""sys.stdout.buffer.write(b'x' * 65536)
+sys.stdout.buffer.flush()
+while not os.path.exists(os.environ["SSH_LOG"] + ".go"): time.sleep(.01)
+for _ in range(39): sys.stdout.buffer.write(b'x' * 65536)""", quiet=1) as out:
             n = 0
             for i, piece in enumerate(out):
                 n += len(piece)
-                if i == 1:
+                if i == 0:
+                    self.assertIsNone(out.p.poll())
+                    open(self.log + ".go", "w").close()
                     time.sleep(1.5)             # (longer than `quiet`: the machine is not silent, we are)
         self.assertEqual(n, 40 * 65536)
 
@@ -783,18 +870,40 @@ class TestPieces(unittest.TestCase):
 class TestPruneGoesFirst(unittest.TestCase):
     """The prune's side of the two locks (backup.readers_out); the reader's: kiwi-modules' tests/test_backup_open.py."""
 
+    @unittest.skipUnless(shutil.which("flock"), "no flock here")
     def test_the_line_before_each_thing_that_deletes(self):
-        ran = []
+        import fcntl
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        name = ("a" * 58 + ".") * 3 + "b" * 60
+        repo = os.path.join(tmp, name)
+        os.mkdir(repo)
+        locks = [tmp + "/kiwi-backup-%s-%s.lock" % (kind, name[:200]) for kind in ("want", "read")]
+        # A separate shared lock must fail during each real forget and prune.
+        check = """restic() {
+            echo "$1" >&2
+            for f in %s; do
+                if flock -n -s "$f" true; then echo free >&2; else echo held >&2; fi
+            done
+            echo '[]'
+        }
+        """ % shlex.join(locks)
 
         def runner(argv, **kw):
-            ran.append(argv[-1])
-            return subprocess.CompletedProcess(argv, 0, b"[]", b"")
-        backup.prune_repository("core@pear", "podman", "/srv/store/lime.home", "restic", "pw", runner=runner)
-        want = [x for x in ran if "kiwi-backup-want-lime.home.lock" in x]
-        self.assertEqual([("forget" in x, " prune" in x) for x in want], [(True, False), (False, True)])
-        ran.clear()
-        backup.prune_repository("core@pear", "podman", "/srv/store/lime.home", "restic", "pw", dry_run=True, runner=runner)
-        self.assertNotIn("kiwi-backup-want", "".join(ran))
+            script = shlex.split(argv[-1])[-1].replace("/run", tmp).replace("-w 60 ", "-w 0 ").replace("-w 120 ", "-w 0 ")
+            result = subprocess.run(["sh", "-c", check + script], timeout=5, **kw)
+            ran.append(result.stderr.decode().splitlines()[-3:])
+            return result
+        for dry, blocked in ((True, None), (False, None), (False, 0), (False, 1)):
+            ran, log = [], io.StringIO()
+            with self.subTest(dry=dry, blocked=blocked), contextlib.ExitStack() as stack:
+                if blocked is not None:
+                    fcntl.flock(stack.enter_context(open(locks[blocked], "a")), fcntl.LOCK_SH)
+                with unittest.mock.patch.object(backup, "_restic", return_value="restic"), contextlib.redirect_stderr(log):
+                    backup.prune_repository("core@pear", "podman", repo, "restic", "pw", dry_run=dry, runner=runner)
+                self.assertEqual("reader did not stop in time" in log.getvalue(), blocked is not None)
+                states = ["free" if dry or i == blocked else "held" for i in range(2)]
+                self.assertEqual(ran, [["forget", *states]] if dry else [["unlock", "free", "free"], ["forget", *states], ["prune", *states]])
 
     @unittest.skipUnless(shutil.which("flock"), "no flock here")
     def test_it_waits_for_the_reader_and_nothing_else(self):
@@ -823,6 +932,45 @@ class TestPruneGoesFirst(unittest.TestCase):
 class TestEnds(unittest.TestCase):
     """How the page's process ends a look or a download: with everything it started, also what does not end at the first word."""
 
+    def child(self):
+        code = """import time
+print('{"answer":{"name":"x","type":"application/zip","length":1}}', flush=True)
+time.sleep(60)"""
+        p = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.__exit__(None, None, None)))
+        return p
+
+    def ended(self, p):
+        self.assertIsNotNone(p.poll())
+        self.assertTrue(p.stdin.closed and p.stdout.closed and p.stderr.closed)
+
+    def test_cancelled_even_with_a_header_ready(self):
+        import select
+        p, gone = self.child(), threading.Event()
+        self.assertTrue(select.select([p.stdout], [], [], 5)[0])
+        gone.set()
+        with self.assertRaises(Refused):
+            openbackup.Download(p, "lime", 5, gone)
+        self.ended(p)
+
+    def test_a_thread_cannot_start(self):
+        start = threading.Thread.start
+        for fail in ("_errors", "_write", "_watch"):
+            p, started = self.child(), []
+
+            def failing(thread):
+                if thread._target.__name__ == fail:
+                    raise RuntimeError("no thread")
+                start(thread)
+                started.append(thread)
+            with self.subTest(fail=fail), unittest.mock.patch.object(threading.Thread, "start", failing), self.assertRaisesRegex(RuntimeError, "no thread"):
+                if fail == "_watch":
+                    openbackup.Download(p, "lime", 5)
+                else:
+                    remote.Pieces("pear", "ls", popen=lambda *_a, **_kw: p)
+            self.ended(p)
+            self.assertFalse(any(t.is_alive() for t in started))
+
     def test_nobody_of_its_group_is_left(self):
         child = "import signal, time; signal.signal(signal.SIGTERM, lambda *_a: (time.sleep(1), exit())); print('here', flush=True); time.sleep(60)"
         p = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', %r]); time.sleep(60)" % child],
@@ -838,12 +986,12 @@ class TestEnds(unittest.TestCase):
         from kiwiserver import control
         c = types.SimpleNamespace(LOOKS=control.Control.LOOKS, OPEN_MOST=20, locked=lambda: False, fleet_info=lambda: {"hosts": [{"name": "lime"}]}, fleet_path="/x",
                                   fleet_dir="/", _env=lambda: dict(os.environ),
-                                  kiwi=[sys.executable, "-c", "import json, sys, time; time.sleep(1.2); print(json.dumps({'answer': len(sys.stdin.read())}))"])
+                                  kiwi=[sys.executable, "-c", "import json, sys, time; time.sleep(1.2); print(json.dumps({'answer': json.load(sys.stdin)}))"])
         for name in ("_open_command", "_one_of_few"):
             setattr(c, name, getattr(control.Control, name).__get__(c))
         ask = {"what": "ls", "path": ["x" * 200000]}
-        self.assertEqual(control.Control.open_backup(c, "lime", ask), len(json.dumps(ask)))
-        gone = __import__("threading").Event()
+        self.assertEqual(control.Control.open_backup(c, "lime", ask), ask)
+        gone = threading.Event()
         gone.set()
         c.kiwi = ["/nothing/to/start"]
         with self.assertRaises(Refused):                # (who asked is gone before it began: nothing is started)
@@ -1051,6 +1199,34 @@ class TestRoutes(WebBase):
         c.close()
         self.until(lambda: self.gone(pid))
         self.assertEqual(self.activity()[-1]["what"], "files of a backup downloaded: cloud on lychee")
+
+    def test_cancel_while_the_worker_has_the_download(self):
+        import asyncio
+        from kiwiserver import web
+        route = next(r.endpoint for r in self.server.config.app.routes if r.name == "api_backups_download")
+        ready, release, closed = threading.Event(), threading.Event(), threading.Event()
+        download = unittest.mock.Mock(type="application/zip", length=1, close=closed.set)
+        download.name = "x.zip"
+
+        def prepare(*args, stop):
+            ready.set()
+            release.wait(5)
+            self.assertTrue(stop.is_set())
+            return download
+
+        async def cancel():
+            headers = [(b"content-type", b"application/json"), (b"authorization", ("Bearer " + self.c._controller_token("pixel")).encode())]
+            req = web.Request({"type": "http", "headers": headers}, receive=asyncio.Event().wait)
+            req._body = json.dumps(self.photo("IMG_2071.jpg")).encode()
+            task = asyncio.create_task(route(req, "papaya"))
+            self.assertTrue(await asyncio.to_thread(ready.wait, 5))
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            release.set()
+            self.assertTrue(await asyncio.to_thread(closed.wait, 5))
+        with unittest.mock.patch.object(self.c, "download_backup", prepare):
+            asyncio.run(cancel())
 
     def test_who_stops_reading_does_not_hold_it_for_ever(self):
         with unittest.mock.patch.object(openbackup.Download, "STALLS", 1):

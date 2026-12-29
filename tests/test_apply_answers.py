@@ -175,15 +175,13 @@ class TestAnAnswer(unittest.TestCase):
 
     def test_a_gateway_without_a_master_speaks_of_no_vpn(self):
         """What the role's log ends with (backlog 728)."""
-        with open(os.path.join(tk.ROOT, "roles", "common", "lib.sh"), encoding="utf-8") as f:
-            way = re.search(r"^ks_gateway_way\(\) \{.*?^\}$", f.read(), re.S | re.M).group()
         for have, words in (("KS_STACK_MODULES=(mesh dns gateway)", "; default gateway = this machine routes them through the VPN"),
                             ("KS_STACK_MODULES=(gateway) KS_STACK_VPN_CONTAINER=km-vpn-client", "; default gateway = this machine routes them through the VPN"),
                             ("KS_STACK_MODULES=(dns gateway)", "")):
             for role in ("node", "node-gw"):
                 with open(os.path.join(tk.ROOT, "roles", role, "apply.sh"), encoding="utf-8") as f:
-                    out = subprocess.run(["bash", "-euc", "%s\nks_stack_apply() { :; }; ks_say() { echo \"$*\"; }; KS_ROLE_PRESET=gateway\n%s\n%s\nks_role_apply" % (
-                        have, way, f.read())], capture_output=True, text=True)
+                    out = subprocess.run(["bash", "-euc", "%s\nks_stack_apply() { :; }; ks_say() { echo \"$*\"; }; KS_ROLE_PRESET=gateway\n%s\nks_role_apply" % (
+                        have, f.read())], capture_output=True, text=True)
                 self.assertEqual((out.stdout, out.returncode), ("LAN clients: DNS = this machine%s\n" % words, 0), out.stderr)
 
     def test_each_goes_to_its_machine_alone(self):

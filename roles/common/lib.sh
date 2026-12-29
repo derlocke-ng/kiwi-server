@@ -346,10 +346,6 @@ ks_podman_storage() {
     timeout -k 1 "${KS_TMP_LOOK:-10}" sh -c 'f=$(mktemp -p "$1") && rm -f "$f"' sh "$tmp" >/dev/null 2>&1 \
         || ks_warn "podman cannot unpack new images: $file puts them at $tmp (image_copy_tmp_dir), which cannot be written. Correct it in that file or move the file away, then apply again"
 }
-ks_gateway_way() {      # what a gateway says after it set itself up: without a master there is no VPN to route anybody through
-    [[ -n ${KS_STACK_VPN_CONTAINER:-} || " ${KS_STACK_MODULES[*]:-} " == *" mesh "* ]] || return 0
-    printf '; default gateway = this machine routes them through the VPN'
-}
 # What the stack's apps need of the system itself. The mesh app is the kernel's WireGuard: without `wg` it has no direct
 # connections and moves to no standby master. Debian brings the kernel's half only; every CoreOS and uCore image has both
 ks_app_tools() {

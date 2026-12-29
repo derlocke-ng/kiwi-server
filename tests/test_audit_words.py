@@ -46,13 +46,13 @@ FILLED = ((r"accounts: (XMPP |public )?xx$", [r"accounts: \1" + w for w in (
 
 
 def sentences():
-    """[(file:line, sentence)] of every audit(user, "…") in the code whose sentence stands there."""
+    """[(file:line, sentence)] of every audit(user, "…") and audit_later(user, "…") in the code whose sentence stands there."""
     out = []
     for name in sorted(n for n in os.listdir(LIB) if n.endswith(".py")):
         with open(os.path.join(LIB, name)) as fh:
             tree = ast.parse(fh.read())
         for n in ast.walk(tree):
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "audit" and len(n.args) > 1:
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("audit", "audit_later") and len(n.args) > 1:
                 for t in texts(n.args[1]):
                     for pattern, to in FILLED:
                         if re.fullmatch(pattern, t):

@@ -135,6 +135,13 @@ systemd, `podman auto-update` pulls new container images, and the compose file s
 next to them as the source and for review. `runtime: docker` in the role
 block keeps docker compose.
 
+The setting can be changed later. The next apply fetches the images, stops the
+stack, copies the data in named volumes to the other runtime and compares
+every file. The old copy stays, and the apply says where it is. If the change
+does not go through, the old stack starts again with its data. An apply stops
+before it touches anything when both runtimes have data for an app: see
+[kiwi-stack's page on it](https://github.com/derlocke-ng/kiwi-stack/blob/main/docs/apply.md#a-change-of-the-container-runtime).
+
 The cloud preset runs Nextcloud from the AIO project's own containers without
 the AIO master container: no docker socket, podman-native. Collabora, Talk,
 Imaginary, ClamAV, full-text search and the whiteboard are switches. Every

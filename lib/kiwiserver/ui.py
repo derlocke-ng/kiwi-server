@@ -902,7 +902,8 @@ def home(net):
          "level": "bad" if n["running"] < n["expected"] else None, "go": "/services", "tip": "The services"}]
     if n["backup"]:
         tiles.append({"value": n["backup"][0], "label": n["backup"][1], "level": n["backup"][2], "go": "/backups", "tip": "Backups"})
-    if net.get("device_count") is not None:
+    no_vpn = bool(ms) and not any(m["role"] == "master" for m in ms)        # (the master runs it)
+    if net.get("device_count") is not None and not no_vpn:
         tiles.append({"value": str(net["device_count"]), "label": "devices on your VPN", "go": "/devices", "tip": "Devices"})
     tiles += [t for t in [store_tile(net.get("store"), locked)] if t]
     parts = [group("", [failed("Machines not checked", net["error"])], where="page")] if net.get("error") else []
@@ -996,7 +997,7 @@ def home(net):
     if info.get("domain"):
         rows.append(row("Domain", value="." + info["domain"], copy=True, go="/settings?section=base:Machine"))
     master = next((m for m in ms if m["vpn_ip"] and m["vpn_ip"] == info.get("master_ip") and not m["standby_of"]), None)
-    if info.get("mesh"):                # (the master's Mesh subnet, its Role section: Network settings has no such field)
+    if info.get("mesh") and not no_vpn:     # (the master's Mesh subnet, its Role section: Network settings has no such field)
         rows.append(row("VPN subnet", value=info["mesh"], copy=True,
                         **({"go": "/hosts/%s?tab=settings&section=role" % master["name"]} if master else {})))
     if master:

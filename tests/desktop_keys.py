@@ -41,13 +41,15 @@ def answer(what, name, body, which="control"):
 
 # curl stand-ins sign each reply for the request they actually received.
 REPLY = r'''
-for arg; do case $arg in "X-Kiwi-Sign: "*) nonce=${arg#*: } ;; "X-Kiwi-Client: "*) name=${arg#*: } ;; esac; done
+for arg; do case $arg in "X-Kiwi-Sign: "*) nonce=${arg#*: } ;; "X-Kiwi-Client: "*) name=${arg#*: } ;;
+    "X-Kiwi-Answers: "*) with=T/control.${arg#*: }.pem ;; esac; done
+[ -f "$with" ] || with=T/control.pem       # (a desktop that has the pair after this one already is answered with that one)
 reply() {
     [ -n "$h" ] && [ -f "$o" ] && [ -n "$nonce" ] || return 0
     what=${u##*/}
     if [ ! -e "T/replay.$what" ]; then
         printf 'client-%s-is\n%s\n%s\n%s' "$what" "$name" "$nonce" "$(sha256sum < "$o" | cut -d' ' -f1)" |
-            openssl dgst -sha256 -sign T/control.pem | base64 -w0 > "T/reply.$what"
+            openssl dgst -sha256 -sign "$with" | base64 -w0 > "T/reply.$what"
     fi
     printf 'X-Kiwi-Reply: %s\r\n' "$(cat "T/reply.$what")" >> "$h"
 }

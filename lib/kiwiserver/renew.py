@@ -26,7 +26,7 @@ import re
 import socket
 import time
 
-from . import facts, install, osimage, remote, thin, util
+from . import facts, install, osimage, providers, remote, thin, util
 from .util import KiwiError
 
 KEY = "os_image"                # in the fleet's state: {machine: how far its new image is}
@@ -81,8 +81,9 @@ def failed(state, name):
 
 def can(fleet, host):
     """Can Update bring this machine a newer image: through its provider's API, with the network's token?"""
-    return host.target == "coreos-ram" and host.provider() in ("", "netcup") \
-        and os.path.isfile(fleet.resolve_path("secrets/netcup.token"))
+    where = host.provider() or providers.DEFAULT
+    return host.target == "coreos-ram" and providers.supports(where, "servers", "power", "media") \
+        and os.path.isfile(fleet.resolve_path(providers.get(where).token_file()))
 
 
 def in_time(until, now):
@@ -207,6 +208,7 @@ class Renewal:
         self.role, self.well, self.keep, self.ready = role, well, keep, ready
         self.run, self.reach, self.clock, self.sleep = run, reach, clock, sleep
         self._say = say
+        self.provider = providers.using(client, self.say) if client is not None else None
         self.outcome = ""           # "done", "back" once it is over
         self.why = ""
         self.started = False        # ...did it start from the new image at all
@@ -217,10 +219,15 @@ class Renewal:
         self._say("%s: %s" % (self.host.name, text))
 
     def rec(self):
-        return record(self.state(), self.host.name)
+        rec = record(self.state(), self.host.name)
+        if rec and self.provider and rec.get("provider", providers.DEFAULT) != self.provider.id:
+            raise Stuck("The hosting provider of %s changed. Check its OS image." % self.host.name)
+        return rec
 
     def note(self, **more):
         name, more = self.host.name, dict(more, by=me(self.fleet), at=int(self.clock()))
+        if self.provider and self.provider.id != providers.DEFAULT:
+            more["provider"] = self.provider.id
 
         def do(state):
             state.setdefault(KEY, {}).setdefault(name, {}).update(more)
@@ -231,6 +238,8 @@ class Renewal:
         """The new image into the provider's storage, what the machine holds in RAM into the network's data; then `step`.
         Until the end of this the machine runs as before, and whatever fails here leaves nothing behind."""
         rec = self.rec()
+        if rec and str(rec["server"]) != str(server):
+            raise Stuck("The server of %s changed. Check its OS image." % self.host.name)
         if rec.get("off"):
             raise NotNow("the server must be switched back on before another OS image can be uploaded")
         image = install.manual(self.host, iso)
@@ -239,8 +248,8 @@ class Renewal:
         if rec and not self.clean(rec.get("drop") or [], force=True):
             raise KiwiError("an OS image of %s from before is still in the provider's storage, with its SSH host key, and cannot be "
                             "deleted now: no new one is uploaded. Nothing was changed" % self.host.name)
-        attached = old = self.client.attached_iso(server)
-        stored = self.client.stored_isos()
+        attached = old = self.provider.attached(str(server))
+        stored = self.provider.stored()
         if key == attached or key in stored:
             raise KiwiError("The provider already has an OS image named %s. Nothing was changed." % key)
         # (netcup, 23 Dec 2026: the image a server ran from for ten days was attached, and no longer in the storage: 404)
@@ -263,19 +272,20 @@ class Renewal:
         media = thin.find(iso)
         if not media or install.digest(media) != image["sha256"]:
             raise KiwiError(install.MAKE_AGAIN)
+        self._check_server(str(server))          # the build and the checks above can have taken minutes
         # A name chosen for the upload is no receipt. The provider can still refuse it because somebody else got there first.
         until = os.environ.get("KIWI_UNTIL") or ""      # (kept with it: also for whoever goes on with it later)
-        self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0, since=int(self.clock()),
-                  pending_images=pending_images or {}, attached=attached, before=[careful.which(x) for x in before],
-                  image=dict(image, key=key, ref=install.reference(self.host)),
+        self.note(phase="upload", server=int(server) if self.provider.numeric_ids else server, new=key, old=old or "", version=version, had=had, drop=[], tries=0,
+                  since=int(self.clock()), pending_images=pending_images or {}, attached=attached, before=[careful.which(x) for x in before],
+                  image=dict(image, key=key, ref=providers.reference(self.host)),
                   **({"until": int(until)} if own and until.isdigit() else {}))
         made = True             # (its name is a random one: whatever is there under it came from here, also when the reply was lost)
         try:
             self.say("uploading its new OS image %s (%d MB); it runs meanwhile" % (version, thin.size(media) >> 20))
             try:
-                self.client.upload_iso(key, media, say=self.say, sha256=image["sha256"])
+                self.provider.upload(key, media, image["sha256"])
             except KiwiError as e:
-                made = not re.match(r"netcup POST\b.*?: 4[0-9][0-9] ", str(e))      # refused: one of that name is somebody else's
+                made = getattr(e, "kind", "") != "refused"      # refused: one of that name is somebody else's
                 raise
             if self.rec().get("new") == key:
                 self.note(uploaded=key)
@@ -285,8 +295,8 @@ class Renewal:
                 self.clean([key] if made else [])
             raise
         if self.rec().get("new") != key:        # (an upload takes a while: somebody else took it for ended)
-            if self.client.attached_iso(server) != key:
-                self.client.delete_iso(key)
+            if self.provider.attached(str(server)) != key:
+                self.provider.delete_media(key)
             raise KiwiError("another controller changes the OS image of %s now. Nothing was changed from here" % self.host.name)
         self.note(phase="switch", since=int(self.clock()), update=update)
 
@@ -298,6 +308,15 @@ class Renewal:
         except NotNow:
             self.note(waiting=True)
             raise
+
+    def _check_server(self, sid):
+        # A refusal is no failed boot. Retrying it as a rollback could take down a different master.
+        try:
+            providers.before(self.host, self.provider, sid)
+        except (providers.Protected, providers.Changed) as e:
+            if self.rec().get("off") and self.provider.state(sid) == "off":
+                self._power_back(sid, str(e))
+            raise Stuck(str(e)) from e
 
     def _down(self, check, back):
         """Its own restart first, not only the power: it says goodbye to the control node and, of two masters, to its peers.
@@ -311,6 +330,7 @@ class Renewal:
             self._ready()
         if not back:
             self.say("its OS update waits for a reboot: rebooting it from the new image")      # (jobsummary.py reads it)
+        self._check_server(str(self.rec()["server"]))
         self.note(down=True)
         try:
             self.run(tgt, careful.REBOOT_SCRIPT)
@@ -327,16 +347,19 @@ class Renewal:
     def _power_on(self, sid):
         # Only after seeing it off and asking for power can RUNNING mean it is back. The reply can be lost here too.
         self.note(starting=True)
-        self.client.power(sid, True)
-        return self.client.state(sid) == "RUNNING"
+        if self.rec().get("off"):
+            self.provider.power_back(sid)
+        else:
+            self.provider.power(sid, True)
+        return self.provider.state(sid) == "on"
 
     def _power_back(self, sid, why):
         """Once the change stops here, even a later look may only restore power."""
         if self.rec().get("phase") != "power":
             self.note(phase="power", why=why)
         try:
-            state = self.client.state(sid)
-            on = self._power_on(sid) if state == "SHUTOFF" else state == "RUNNING" and self.rec().get("starting")
+            state = self.provider.state(sid)
+            on = self._power_on(sid) if state == "off" else state == "on" and self.rec().get("starting")
         except KiwiError as e:
             raise Stuck("%s Kiwi will try again to switch the server on. %s" % (why, e))
         if not on:
@@ -355,9 +378,9 @@ class Renewal:
         if rec["phase"] != "chosen":
             self.note(phase="chosen", images_left=False, drop=[rec["new"]])
         if rec.get("off"):
-            sid = rec["server"]
-            state = self.client.state(sid)
-            if not (state == "RUNNING" or state == "SHUTOFF" and self._power_on(sid)):
+            sid = str(rec["server"])
+            state = self.provider.state(sid)
+            if not (state == "on" or state == "off" and self._power_on(sid)):
                 raise Stuck("The server has not switched back on yet.")
             self.note(off=False)
         if self.rec().get("drop"):
@@ -366,7 +389,7 @@ class Renewal:
 
     def _switch_off(self, rec, attached):
         """Only for a server that is running. Nothing here may keep a server that is off from starting again."""
-        sid = rec["server"]
+        sid = str(rec["server"])
         down, back = rec.get("down"), rec["phase"] == "back"
         version, state = self._look(rec)
         if version and version not in (rec.get("had"), rec["version"]):
@@ -394,40 +417,41 @@ class Renewal:
                 self.keep()                     # peers that came while it uploaded
         if not down:                            # one reboot, however often the provider has to be asked
             self._down(check, back)
-        if self.client.attached_iso(sid) != attached:
+        if self.provider.attached(sid) != attached:
             self._changed(sid)
         if check:
             self._ready()
+        self._check_server(sid)
         # The request can outlive its caller. Only a refusal of this first request rules out a later power-off.
         self.note(off=True, stopping=int(self.clock()), starting=False, attached=attached)
         try:
-            self.client.power(sid, False)
+            self.provider.power(sid, False)
         except KiwiError as e:
-            if not rec.get("off") and re.match(r"netcup PATCH /servers/%s: (?:4[0-9][0-9]|503) " % sid, str(e)):
+            if not rec.get("off") and getattr(e, "kind", "") == "refused":
                 self.note(off=False, stopping=False)
             raise
-        if self.client.state(sid) != "SHUTOFF":
+        if self.provider.state(sid) != "off":
             raise KiwiError("the provider has not switched the server off yet")
 
     def _start(self, rec, key):
         """A power-off may still be on its way, or we may have missed the reply to the start itself."""
-        sid = rec["server"]
-        power = self.client.state(sid)
-        if power not in ("RUNNING", "SHUTOFF"):
+        sid = str(rec["server"])
+        power = self.provider.state(sid)
+        if power not in ("on", "off"):
             raise KiwiError("the provider has not said whether the server is on")
         # RUNNING cannot tell a lost request from a delayed one. A second power-off could arrive after the next start. After
         # STOPPING seconds the first one never went out (this run ended right before it), and it is asked for again.
-        if power == "RUNNING" and self.clock() - int(rec.get("stopping") or 0) < STOPPING:
+        if power == "on" and self.clock() - int(rec.get("stopping") or 0) < STOPPING:
             raise KiwiError("the provider has not switched the server off yet")
-        attached = self.client.attached_iso(sid)
+        attached = self.provider.attached(sid)
         # We only ask for attachment after seeing it off. Even if the reply was lost, running the old one again took a start.
-        if rec["phase"] == "switch" and rec.get("last") == key and attached == rec.get("old") and (rec.get("attached") == key or power == "RUNNING"):
+        if rec["phase"] == "switch" and rec.get("last") == key and attached == rec.get("old") and (rec.get("attached") == key or power == "on"):
             self._chosen(rec)
         # After an interrupted attachment either the image we saw or the one we asked for can be there, even when
         # the next step already goes the other way. Anything else is a person's choice.
         if attached != key and attached not in (rec.get("attached", attached), rec.get("last", rec["new"])):
             self._changed(sid)
-        if power == "RUNNING":
+        if power == "on":
             if attached == key:
                 # The new image is attached only once the server is off. Seen running it, somebody switched it on at the provider.
                 its = rec["version"] if rec["phase"] == "switch" else rec.get("had")
@@ -436,16 +460,18 @@ class Renewal:
                 return True
             self._fits(rec, key)            # (while it still runs)
             self._switch_off(rec, attached)
+        elif not rec.get("off") or attached != key and key == rec["new"]:
+            self._check_server(sid)
         if self.rec().get("stopping"):
             self.note(stopping=False)       # confirmed off, even if the attachment or the start loses its reply
         if attached != key:
             self._fits(rec, key)
-            if self.client.attached_iso(sid) != attached:
+            if self.provider.attached(sid) != attached:
                 self._changed(sid)
             self.note(attached=attached, last=key)
-            self.client.attach_iso(sid, key)
+            self.provider.attach(sid, key)
         # (no Stuck here: after some tries it goes back to the image before, instead of staying off)
-        if self.client.attached_iso(sid) != key:
+        if self.provider.attached(sid) != key:
             raise KiwiError("Check the OS image attached to server %s before starting it." % sid)
         if self.rec().get("attached") != key:
             self.note(attached=key)
@@ -457,7 +483,7 @@ class Renewal:
         if key == rec["new"] and "image" in rec:        # (one begun before its image was noted goes on as it began)
             if (rec["image"] or {}).get("key") != key:
                 raise KiwiError("Check the new OS image of %s before starting it." % self.host.name)
-            install.check_ram(self.fleet, rec["image"], rec["server"])
+            install.check_ram(self.fleet, rec["image"], rec["server"], self.provider.id)
 
     def _look(self, rec):
         version, state = self.look()
@@ -518,17 +544,17 @@ class Renewal:
                 continue
             try:
                 try:
-                    attached = self.client.attached_iso(rec["server"])
+                    attached = self.provider.attached(str(rec["server"]))
                 except KiwiError as e:
-                    if not re.match(r"netcup GET /servers/\d+/iso: 404 ", str(e)):     # (its server is gone, nothing else)
+                    if getattr(e, "kind", "") != "not-found":     # (its server is gone, nothing else)
                         raise
                     attached = None
                 if attached == key:                     # (a person chose it meanwhile: theirs from now on)
                     self.say("the OS image %s is in use: it stays in the provider's storage" % key)
                     continue
-                self.client.delete_iso(key)
+                self.provider.delete_media(key)
             except KiwiError as e:
-                if not re.match(r"netcup DELETE \S+: 404 ", str(e)):    # (not there any more: that is what was asked for)
+                if getattr(e, "kind", "") != "not-found":    # (not there any more: that is what was asked for)
                     left.append(key)
                     self.say("the OS image %s stays in the provider's storage for now: %s" % (key, str(e).splitlines()[-1][:120]))
         if rec.get("phase") == "chosen":
@@ -559,7 +585,7 @@ class Renewal:
                 marks.pop(name, None)
                 # A restart after cleanup must still check the scratch disk of the image that actually boots.
                 # Keep the original install and its key together, also when a sync follows the update.
-                server = "netcup:%s" % rec["server"]
+                server = providers.server_key(self.provider.id, rec["server"])
                 installs = state.setdefault("server_installs", {})
                 if rec.get("image"):
                     image = dict(rec["image"], media=rec["image"]["id"], pending=False)
@@ -607,7 +633,7 @@ class Renewal:
         if phase == "chosen":
             self._chosen(rec)
         if phase == "power" or rec.get("off") and phase not in ("switch", "back"):
-            self._power_back(rec["server"], rec.get("why") or "The change of OS image stopped.")
+            self._power_back(str(rec["server"]), rec.get("why") or "The change of OS image stopped.")
         if phase in ("upload", "clean"):        # (a run that ended while it uploaded: the machine was never touched)
             self.clean([rec.get("new")] if phase == "upload" else [])
             return True
@@ -635,14 +661,14 @@ class Renewal:
                     raise
                 # RUNNING is also what the provider says while a power-off is on its way. Going back then would
                 # take the still attached previous image for a completed start.
-                if (phase == "back" or self.rec().get("off")) and self.client.state(rec["server"]) != "SHUTOFF":
+                if (phase == "back" or self.rec().get("off")) and self.provider.state(str(rec["server"])) != "off":
                     raise
                 if phase == "switch":
                     if rec.get("old") and not rec.get("stay"):
                         return self._go_back(rec, str(e).splitlines()[-1][:160])
                     # No stored image to go back to. The provider may still have the one it ran from attached.
-                    if self.rec().get("off") and self.client.attached_iso(rec["server"]) != rec["new"]:
-                        self._power_back(rec["server"], "%s could not start its new OS image (%s)." % (self.host.name, str(e).splitlines()[-1][:120]))
+                    if self.rec().get("off") and self.provider.attached(str(rec["server"])) != rec["new"]:
+                        self._power_back(str(rec["server"]), "%s could not start its new OS image (%s)." % (self.host.name, str(e).splitlines()[-1][:120]))
                 else:
                     # the one before cannot be attached any more (deleted at the provider, a fault there): on again from
                     # the new one, and it stays on it, well or not. Better than a master that is switched off
@@ -655,7 +681,7 @@ class Renewal:
                       **({"started": True, "answered": False, "images_left": rec.get("update", True)} if phase == "switch" else {}))
             return False
         version, state = self._look(rec)
-        if phase == "boot" and version and version == rec.get("had") and rec.get("old") and self.client.attached_iso(rec["server"]) == rec["old"]:
+        if phase == "boot" and version and version == rec.get("had") and rec.get("old") and self.provider.attached(str(rec["server"])) == rec["old"]:
             self._chosen(rec)
         if state == "busy":                     # its role is still running: neither finished nor safe to reboot
             if self.clock() - int(rec.get("since") or 0) >= BACK:
@@ -694,10 +720,11 @@ class Renewal:
             if tries + 1 >= TRIES:
                 return self._go_back(rec, bad)
             return False
-        if state == "unreachable" and int(rec.get("offs") or 0) < TRIES and self.client.state(rec["server"]) == "SHUTOFF":
+        if state == "unreachable" and int(rec.get("offs") or 0) < TRIES and self.provider.state(str(rec["server"])) == "off":
             self.say("it is switched off at its provider: powering it on")        # (a power cut there while it started)
+            self._check_server(str(rec["server"]))
             self.note(offs=int(rec.get("offs") or 0) + 1, since=int(self.clock()))
-            self.client.power(rec["server"], True)
+            self.provider.power(str(rec["server"]), True)
             return False
         if self.clock() - int(rec.get("since") or 0) < BACK:
             return False

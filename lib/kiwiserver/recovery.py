@@ -827,7 +827,7 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
                               "" if known else "Log in once, in the master's settings.",
                               () if known else (("Its settings", _settings(n, "base:Machine")),)))
         where = h.provider()
-        if where in providers.PROVIDERS:
+        if providers.installs(where):
             out.append(_check("master-install:" + n, True, ("Reinstall of %s" % n, "From here, at %s" % providers.get(where).name), "%s can be installed again at %s from here, with one button."
                               % (n, providers.get(where).name)))
         else:
@@ -1071,16 +1071,16 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     kept_vpn = [h.name for h in masters if h.name in hosts and "vpn-server" in (hosts[h.name].modules or [])
                 and os.path.isfile(wgplain.state_path(fleet, wgplain.owner(hosts[h.name])))]
     at = [(h, h.provider()) for h in masters]
-    by_provider = [h.name for h, p in at if p in providers.PROVIDERS and h.name not in ram]
-    rented = any(p in providers.PROVIDERS for h, p in at)
+    by_provider = [h.name for h, p in at if providers.installs(p) and h.name not in ram]
+    rented = any(providers.installs(p) for h, p in at)
     you = [REPLACEMENT] if rented else []
     if by_provider:
         you.append("%s: install it again at its hosting provider, with one button. Everything on that server is erased; then it "
                    "is set up as the first time." % names(by_provider))
     for h, p in at:
-        if h.name in ram and p in providers.PROVIDERS:
+        if h.name in ram and providers.installs(p):
             you.append("Choose Install at %s for %s. %s" % (providers.get(p).name, h.name, providers.ram_boot(ram_t.settings(h)["scratch_disk"])))
-    if [h for h, p in at if p not in providers.PROVIDERS]:
+    if [h for h, p in at if not providers.installs(p)]:
         you.append("Make its install media, start the server from them (at a hosting provider: upload them as an ISO), then Set up.")
     you.append("A new server with another public IP address: change the master's address in its settings first. Your "
                "devices find it again automatically only when that address is a name you point to the new server.")
@@ -1097,7 +1097,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 "how": [_how("New IP address", line=(REPLACEMENT + " " if rented else "") + "Change the address in the master's settings.",
                              info="Devices find the master again only by a name that points to the new server.")]
                 + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
-                        "At %s, with one button" % providers.get(p).name if p in providers.PROVIDERS else "From its install media",
+                        "At %s, with one button" % providers.get(p).name if providers.installs(p) else "From its install media",
                         providers.ram_boot(ram_t.settings(h)["scratch_disk"]) if h.name in ram else "Everything on that server is erased.") for h, p in at]})
 
     # the control node: its spare takes over when a person says so, else the network comes back from a network backup

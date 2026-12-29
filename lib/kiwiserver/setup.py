@@ -805,6 +805,7 @@ def questions(found=None):
     from . import unlock as unlock_words
     found = found or detect()
     groups, starts = apps_catalogue()
+    hosters = providers.hosters()
     have_lan = bool(found["subnet"] and found["gateway"])
     keys = [{"value": "generate", "label": "Make a new SSH key for this network (recommended)"}]
     if found["ssh_key"]:
@@ -852,26 +853,26 @@ def questions(found=None):
         {"step": "The master", "id": "master",
          "intro": "The master is the machine reachable from the Internet that every other machine connects to over the VPN. Where does it run?",
          "questions": [
-            {"id": "master_where", "label": "Where it runs", "type": "choice", "default": next(iter(providers.PROVIDERS)),
+            {"id": "master_where", "label": "Where it runs", "type": "choice", "default": next(iter(hosters), "vps"),
              **({"help": "No master yet needs this machine's static IP address at home, and it could not find it here (it is "
                          "reached through a forwarded port): give it under On site."}
                 if os.environ.get("KIWI_STARTER") == "1" and not found.get("this") else {}),
-             "options": [{"value": p.id, "label": "A rented server at %s (Kiwi Server installs it for you)" % p.name}
-                         for p in providers.PROVIDERS.values()] + [
+             "options": [{"value": p.id, "label": "A rented server at %s (%s)" % (p.name, "Kiwi Server installs it for you" if providers.installs(p.id) else "you start it from the install media")}
+                         for p in hosters.values()] + [
                 {"value": "vps", "label": "A rented server somewhere else (you start it from the install media)"},
                 {"value": "home", "label": "A machine on site (your router must pass a port on to it)"},
                 {"value": "none", "label": "No master yet: my services open on site only (a master can come later)"}]},
             {"id": "provider_server", "label": "Your server there", "type": "lookup", "lookup": "master_where",
-             "when": "master_where in %s" % ",".join(providers.PROVIDERS),
-             "names": {p.id: p.name for p in providers.PROVIDERS.values()},
+             "when": "master_where in %s" % ",".join(hosters),
+             "names": {p.id: p.name for p in hosters.values()},
              "help": "Log in at the hosting provider in your browser. Kiwi Server then lists your servers and takes the address "
                      "of the one you pick; nothing is changed there yet. Without it, type the address below."},
-            {"id": "master_address", "label": "Public IP address", "required": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
+            {"id": "master_address", "label": "Public IP address", "required": True, "when": "master_where in %s" % ",".join(list(hosters) + ["vps", "home"]),
              "help": "A rented server: a DNS name of yours that points at it, or the IPv4 address your hosting provider shows, "
                      "like 203.0.113.7. At home: a name from a dynamic DNS service that points at your router, like "
                      "myhome.example.org. Your phones and machines connect to it: by a name they also find it at another IP "
                      "address, by an IP address only there."},
-            {"id": "exit", "label": "How your devices reach the Internet on the VPN", "type": "choice", "default": "direct", "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
+            {"id": "exit", "label": "How your devices reach the Internet on the VPN", "type": "choice", "default": "direct", "when": "master_where in %s" % ",".join(list(hosters) + ["vps", "home"]),
              # (a second VPN behind the master is a choice, not the default: the owner, 24 Dec 2026)
              "options": [{"value": "direct", "label": "Through the master's own connection (simplest)"},
                          {"value": "riseup", "label": "Through Riseup (free, no account; run by volunteers, slower)"}] + [
@@ -895,8 +896,8 @@ def questions(found=None):
             {"id": "exit_endpoint", "label": "Server address and port", "required": True, "when": "exit == 'custom'",
              "help": "The Endpoint line under [Peer], like 185.65.135.1:51820. An address, not a name."},
             {"id": "exit_country", "label": "Exit country", "default": "Germany", "when": "exit in mullvad,protonvpn,nordvpn,surfshark,airvpn,windscribe,ivpn,fastestvpn"},
-            {"id": "master_name", "label": "Name", "default": random.choice(MASTERS), "advanced": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"])},
-            {"id": "master_disk", "label": "Its disk", "default": "auto", "advanced": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
+            {"id": "master_name", "label": "Name", "default": random.choice(MASTERS), "advanced": True, "when": "master_where in %s" % ",".join(list(hosters) + ["vps", "home"])},
+            {"id": "master_disk", "label": "Its disk", "default": "auto", "advanced": True, "when": "master_where in %s" % ",".join(list(hosters) + ["vps", "home"]),
              "help": "auto: the install finds the machine's one disk. A device like /dev/vda when it has several. "
                      "Everything on it is erased."}]},
         {"step": "On site", "id": "home",

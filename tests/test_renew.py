@@ -99,7 +99,7 @@ class World:
         self._there()
         return "RUNNING" if self.power_on else "SHUTOFF"
 
-    def power(self, _sid, on):
+    def power(self, _sid, on, restore=False):
         self._there()
         self.op("on" if on else "off")
         self.power_on = on
@@ -142,7 +142,8 @@ class World:
         self.now += s
 
     def renewal(self):
-        client = types.SimpleNamespace(upload_iso=self.upload_iso, delete_iso=self.delete_iso, attached_iso=self.attached_iso,
+        client = types.SimpleNamespace(find=lambda ref: {"id": int(ref), "ipv4Addresses": [{"ip": "203.0.113.8"}, {"ip": "203.0.113.9"}]},
+                                       upload_iso=self.upload_iso, delete_iso=self.delete_iso, attached_iso=self.attached_iso,
                                        stored_isos=self.stored_isos, attach_iso=self.attach_iso, state=self.client_state, power=self.power)
         said = []
         r = renew.Renewal(self.fleet, self.host, client, lambda: self.state, self.change, self.send, lambda: list(self.sick),
@@ -612,6 +613,75 @@ class TestTheChange(Base):
         with mock.patch.object(w, "upload_iso", wraps=w.upload_iso) as upload:
             w.begin()
             self.assertEqual(upload.call_args.kwargs["sha256"], util.sha256_file(media))
+
+    def test_an_update_checks_the_server_again_after_building_before_the_upload(self):
+        w = self.w
+        r = w.renewal()
+        r.well = lambda: os.environ.update(KIWI_NEVER="203.0.113.9") or []
+        with mock.patch.dict(os.environ, KIWI_NEVER=""), self.assertRaisesRegex(renew.Stuck, "KIWI_NEVER"):
+            r.begin(7, w.media(), "new.iso", NEW, OLD)
+        self.assertEqual(w.done(), [])
+        self.assertFalse(r.rec())
+
+    def test_a_resumed_update_checks_before_reboot_and_power_off(self):
+        for never in ("7", "203.0.113.9"):
+            for running in (True, False):
+                with self.subTest(never=never, running=running):
+                    w = World(self.tmp)
+                    w.begin()
+                    w.power_on = running
+                    with mock.patch.dict(os.environ, KIWI_NEVER=never), self.assertRaisesRegex(renew.Stuck, "KIWI_NEVER"):
+                        w.renewal().step()
+                    self.assertEqual(w.done(), ["upload new.iso"])
+        w = World(self.tmp)
+        w.begin()
+        r = w.renewal()
+        r.client.find = mock.Mock(return_value={"id": 8})
+        with self.assertRaisesRegex(renew.Stuck, "server 8"):
+            r.step()
+        self.assertEqual(w.done(), ["upload new.iso"])
+
+    def test_a_new_update_cannot_drop_another_servers_images(self):
+        w = self.w
+        r = w.begin()
+        with self.assertRaisesRegex(renew.Stuck, "server"):
+            r.begin(8, w.media(), "different.iso", NEW, OLD)
+        self.assertEqual(r.rec()["server"], 7)
+        self.assertEqual(w.done(), ["upload new.iso"])
+
+    def test_recovery_after_a_provider_change_uses_the_recorded_login(self):
+        w = self.w
+        w.power_on = False
+        rec = dict(phase="switch", server=7, off=True, new="new.iso", old=TRIFLE)
+        cli.change_state(w.fleet, lambda st: st.update(os_image={"trifle": rec}))
+        w.host.cfg["vps"]["provider"] = "shed"
+        api = w.renewal().client
+        api.power = mock.Mock(wraps=w.power)
+        with mock.patch.object(cli, "_image_store", return_value=api) as store, self.assertRaisesRegex(renew.Stuck, "switched back on"):
+            cli.finish_image(argparse.Namespace(), w.fleet, w.host, None, None)
+        store.assert_called_once_with(w.fleet, w.host, "netcup")
+        api.power.assert_called_once_with(7, True)
+        self.assertTrue(w.power_on)
+
+    def test_a_change_after_the_reboot_stops_the_power_off(self):
+        w = self.w
+        r = w.begin()
+        down = r._down
+        with mock.patch.dict(os.environ, KIWI_NEVER=""):
+            r._down = lambda *a: (down(*a), os.environ.update(KIWI_NEVER="7"))
+            with self.assertRaisesRegex(renew.Stuck, "KIWI_NEVER"):
+                r.step()
+        self.assertEqual(w.done(), ["upload new.iso", "reboot"])
+
+    def test_a_server_we_switched_off_gets_its_power_back_even_when_protected(self):
+        w = self.w
+        w.begin().note(off=True)
+        w.power_on = False
+        with mock.patch.dict(os.environ, KIWI_NEVER="7"), self.assertRaisesRegex(renew.Stuck, "switched back on"):
+            w.renewal().step()
+        self.assertTrue(w.power_on)
+        self.assertEqual(w.attached, TRIFLE)
+        self.assertNotIn("attach new.iso", w.done())
 
     def test_an_update_checks_what_the_provider_attached(self):
         r = self.w.begin()
@@ -1744,7 +1814,7 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual((self.w["gate-b"].power_on, self.w["gate-b"].runs, self.w["gate-b"].role), (True, OLD, True))
 
     def test_a_server_that_is_never_to_be_touched(self):
-        with mock.patch.object(cli.netcup, "untouchable", lambda server: server["id"] == 7):
+        with mock.patch("kiwiserver.netcup.untouchable", lambda server: server["id"] == 7):
             rc, _out, err = self.update("gate")
         self.assertEqual((rc, self.log), (1, ["gate: role"]))
         self.assertIn("listed in KIWI_NEVER", err)
@@ -2173,7 +2243,7 @@ class TestUpdateNetwork(tk.Base):
         tk.write(media + ".bare", "no role in it")
         cli.installmod.made(self.f.hosts["gate"], media)
         with mock.patch.object(cli, "media_dir_for", lambda *_a: os.path.join(self.tmp, "media")), \
-                mock.patch.object(cli.netcup, "Netcup", return_value=self.client()):
+                mock.patch("kiwiserver.netcup.Netcup", return_value=self.client()):
             rc, _out, err = self.run_cli("vps", "install", self.f.path, "gate", "--yes")
         self.assertEqual(rc, 0, err)
         self.assertEqual((w.power_on, len(w.store), w.attached in w.store), (True, 1, True), err)

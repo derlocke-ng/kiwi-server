@@ -941,7 +941,7 @@ class Control:
             raise KiwiError("this machine has a network already")
         elif not self.setup_code_ok(code, address):
             raise KiwiError("that is not the setup code. After five wrong tries, wait ten minutes")
-        who = providers.get(provider)
+        who = providers.require(provider, "list")
         handle = pysecrets.token_urlsafe(18)
         shutil.rmtree(os.path.join(self.run, "hoster"), ignore_errors=True)    # one sign-in at a time: an older one is dropped
         # a folder of its own: an older sign-in still finishing writes its login nowhere this one reads
@@ -953,9 +953,9 @@ class Control:
 
         def work():
             try:
-                who.login(state["token"], lambda url: state.update(state="signing-in", url=url),
-                          code=lambda c: state.update(user_code=c))
-                rows = who.servers(state["token"])
+                p = providers.session(who, state["token"])
+                providers.login(p, lambda url: state.update(state="signing-in", url=url), code=lambda c: state.update(user_code=c))
+                rows = providers.choices(p)
                 state.update(rows=rows, state="listed" if rows else "failed",
                              error="" if rows else "%s lists no server for this account" % who.name)
             except Exception as e:      # noqa: BLE001 - said on the page, whatever it was
@@ -3225,7 +3225,7 @@ class Control:
         state, masters, tried = cli.fleet_state(fleet), self._masters(), self.__dict__.setdefault("_image_tried", {})
         for name, version in sorted(waits.items()):
             h = fleet.hosts.get(name)
-            if h is None or not renew.can(fleet, h) or h.provider() != "netcup" or renew.record(state, name) or renew.held(state, name, version, now):
+            if h is None or not renew.can(fleet, h) or not h.provider() or renew.record(state, name) or renew.held(state, name, version, now):
                 continue
             if name in masters and any((rows.get(m) or {}).get("state") not in ("ok", "warn") for m in masters if m != name):
                 continue                    # it carries everyone now
@@ -5409,7 +5409,7 @@ class Control:
         return out
 
     # ---- jobs -----------------------------------------------------------------------
-    def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False, network_update=False, check_masters=False):
+    def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False, network_update=False, check_masters=False, confirmed=None):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
         if again is not False:              # (it erases a server: never dropped, and never taken for something else)
@@ -5423,10 +5423,27 @@ class Control:
             # restarted where its system waits for it and back with its disk open and its rings answering before
             # the next; the first that is not well stops it (careful.py)
             return list(self.kiwi) + update_command(self.fleet_path, names, network_update or not hosts, check_masters or len(hosts) != 1)
-        if action in ("vps-restart", "vps-snapshot"):
+        if action.startswith("vps-"):
+            from . import config, providers
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            return list(self.kiwi) + ["vps", action[len("vps-"):], self.fleet_path, hosts[0]]
+            if action == "vps-rescue" and at not in ("on", "off"):
+                raise KiwiError("rescue system: on or off")
+            if action == "vps-revert" and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", at or ""):
+                raise KiwiError("which server snapshot?")
+            h = config.Fleet.load(self.fleet_path).hosts.get(hosts[0])
+            argv = list(self.kiwi) + ["vps", action[4:], self.fleet_path, hosts[0]]
+            if h:
+                providers.require(h.provider() or providers.DEFAULT, action[4:])
+                key = providers.server_key(*providers.identity(h, providers.for_host(h), providers.reference(h)))
+                if action != "vps-snapshot" and confirmed is not None and not providers.agrees(self.fleet_path, hosts[0], confirmed, key):
+                    raise KiwiError("The server changed. Check %s again." % hosts[0])
+                argv.append("--confirmed=" + key)
+            elif job or confirmed is not None:
+                raise KiwiError("No such machine: %s" % hosts[0])
+            if action in ("vps-revert", "vps-rescue"):
+                argv += ["--name", at, "--yes"]
+            return argv
         if action == "peer-remove":
             from . import wgconf
             if len(hosts) != 1 or not wgconf.is_public_key(at):
@@ -5446,14 +5463,6 @@ class Control:
             except ValueError:
                 raise KiwiError("which address?")
             return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--allow-address", at]
-        if action in ("vps-revert", "vps-rescue"):     # asked on the page first: --yes here
-            if len(hosts) != 1:
-                raise KiwiError("which machine?")
-            if action == "vps-rescue" and at not in ("on", "off"):
-                raise KiwiError("rescue system: on or off")
-            if action == "vps-revert" and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", at or ""):
-                raise KiwiError("which server snapshot?")
-            return list(self.kiwi) + ["vps", action[len("vps-"):], self.fleet_path, hosts[0], "--name", at, "--yes"]
         if action == "boot-keys":
             return list(self.kiwi) + ["unlock", self.fleet_path, "--boot-keys"]
         if action == "self-update":         # this node's machine alone, to the newest release: the network's update follows
@@ -5865,7 +5874,7 @@ class Control:
         # Skip can leave one master, and a person can retry the control node's own job. Neither asked for that master by itself.
         named_one = len(hosts) == 1 and user not in self.AUTOMATIC and not network_update and not check_masters
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again, network_update=network_update,
-                         check_masters=not named_one)
+                         check_masters=not named_one, confirmed=confirmed)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
             network_update = network_update or not hosts     # Retry names the ones left even when nobody named one
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
@@ -5898,7 +5907,7 @@ class Control:
                 if confirmed is not None:
                     install.check(plan, confirmed)
                 argv.append("--confirmed=" + install.confirmed(plan))
-            elif confirmed:
+            elif confirmed or again:
                 raise KiwiError("The server changed. Check the install again.")
         if action == "self-unlock-on":
             with self._self_lock:
@@ -5911,7 +5920,7 @@ class Control:
             # A plain next can install too. A second click must not wait for the first install to let go of
             # the server. Keep each job until its own end: stopping a waiter must not hide a running job.
             with self._turns:
-                sid = plan and plan["sid"]
+                sid = (plan["provider"], plan["sid"]) if plan and plan["sid"] is not None else None
                 for first, server in self._installs.values():
                     same = first["hosts"] == meta["hosts"] or sid is not None and server == sid
                     if (again or plan) and same and first["state"] in ("waiting", "running"):
@@ -8566,7 +8575,7 @@ class Control:
 
     def vps_server(self, name):
         """Only the snapshots need the provider. The page comes back for them, also when the first look failed."""
-        from . import config
+        from . import config, providers
         if self.locked():
             return {"error": "the secret store is closed: log in"}
         fleet = config.Fleet.load(self.fleet_path)
@@ -8578,6 +8587,10 @@ class Control:
             self._vps_looks = {n: look for n, look in self._vps_looks.items() if look["mark"] == mark and now <= look["until"]}
             if name not in fleet.hosts:
                 return {"error": "No such machine."}
+            at = fleet.hosts[name].provider() or providers.DEFAULT
+            rescue = providers.allows(at, "rescue") and os.path.isfile(kept)
+            if not providers.allows(at, "snapshots"):
+                return {"provider": at, "rescue_password": rescue}
             look = self._vps_looks.get(name)
             if not look:
                 look = self._vps_looks[name] = {"mark": mark, "until": now + 90}
@@ -8595,7 +8608,7 @@ class Control:
             answer = look.get("answer")
             if answer is not None:
                 del self._vps_looks[name]
-        return dict(answer or {"waiting": True}, rescue_password=os.path.isfile(kept))
+        return dict(answer or {"waiting": True}, provider=at, rescue_password=rescue)
 
     def _vps_snapshots(self, name):
         r = subprocess.run(list(self.kiwi) + ["vps", "snapshots", self.fleet_path, name, "--porcelain"], capture_output=True,
@@ -8610,8 +8623,11 @@ class Control:
 
     def rescue_password(self, name):
         """The root password of a rented machine's rescue system while it is on (kept by `vps rescue … on`), or None."""
-        from . import config
+        from . import config, providers
         fleet = config.Fleet.load(self.fleet_path)
+        h = fleet.hosts.get(name)
+        if h and not providers.allows(h.provider() or providers.DEFAULT, "rescue"):
+            return None
         kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
         return util.read_text(kept).strip() if os.path.isfile(kept) else None
 
@@ -8881,7 +8897,7 @@ class Control:
             cli.set_at_boot(config.Fleet.load(os.path.realpath(self.fleet_path)), {}, [name], at_boot)
             self.save_fleet()
 
-    def add_master(self, address, name="", user="admin", hoster="", server=""):
+    def add_master(self, address, name="", user="admin", hoster="", server="", way=""):
         """A network without a master gets one (docs/design/no-master.md): its block in the fleet
         file, and every machine on site back onto the VPN. Returns (its name, the machines moved, what became
         of their VPN providers: setup.onto_the_vpn's sentences).
@@ -8893,10 +8909,8 @@ class Control:
             raise KiwiError("the secret store is closed: log in")
         picked = None
         if server:
-            s = self._hoster.get(hoster or "")
-            login, row = self._hoster_pick(hoster, {"master_where": s["provider"] if s else "",
-                                                    "provider_server": server})
-            picked = (s["provider"], row, login)
+            login, row = self._hoster_pick(hoster, {"master_where": way, "provider_server": server})
+            picked = (way, row, login)
             address = address or row["address"]
         problem = setupmod.master_problem(address)
         if problem:

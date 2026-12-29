@@ -37,6 +37,10 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            {kind: "status", icon, title, desc, buttons}  AdwStatusPage: a place with nothing in it yet, and what to do
            {kind: "sheet", do, parts, buttons, note, controller}  groups of setting rows (`field()`) saved with one Save at their foot
            (Access rules, Linked networks); Settings' sections are drawn in one the same way ({kind: "pages"})
+           {kind: "many", parts, long}  groups that are one long list (Services), made by long_lists()
+    group  {…, long: {key, search: {q, name, go, keep, label}}}  a long list (long_lists()): its search, and a row {…, more: "50 of 260"},
+           the button Show 50 more; a table has `long` and `more` too. `list`: the groups with the same word are one list;
+           row {…, needs, follows, find}: does it need somebody, does it stay with the row above it, more words for the search
     group  {…, key, fold}  fold: the group opens to its rows (Kiwi Server: a toggle in its heading; the page: <details>)
     field  row {…, field: {name, kind (switch, entry, choice, text, hidden), value, hint, options, help}}: a setting
     form   fields [{name, label, hint, pattern, required, value, number, kind: "text"}], a choice {…, kind: "choice",

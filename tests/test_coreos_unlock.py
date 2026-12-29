@@ -76,7 +76,7 @@ class TestWhatTheBootSystemRuns(unittest.TestCase):
 
 class TestTheSender(unittest.TestCase):
     def host(self, target="coreos", ssh=True):
-        return types.SimpleNamespace(name="papaya", hostname="papaya.home", target=target, admin={}, fleet=None,
+        return types.SimpleNamespace(name="papaya", hostname="papaya.home", target=target, provider=lambda: "", admin={}, fleet=None,
                                      cfg={"unlock": {"ssh": ssh, "rings": []}, "debian": {}})
 
     def send(self, results, away=True, host=None):

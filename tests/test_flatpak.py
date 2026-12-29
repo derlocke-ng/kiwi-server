@@ -770,6 +770,56 @@ class WriteAStick(unittest.TestCase):
                 self.assertIn("/dev/sdb is not empty: %s" % on, out.getvalue())
                 self.assertEqual((bus.unmounted, bus.opened), ([], []))
 
+    def test_what_is_on_it_is_what_both_looks_find_together(self):
+        """UDisks2 knows the first partition, lsblk the second already: the question names both."""
+        bus = Drives(self.target)
+        self.disk["children"] = [{"name": "sdb1", "type": "part", "fstype": "vfat", "label": "STICK"},
+                                 {"name": "sdb2", "type": "part", "fstype": "ext4", "label": "photos"}]
+        self.assertEqual(stick.on_it(bus.tree, "/dev/sdb"), ["STICK (vfat)", "photos (ext4)"])
+        self.disk["children"] = [{"name": "sdb1", "type": "part"}]
+        self.assertEqual(stick.on_it(bus.tree, "/dev/sdb"), ["STICK (vfat)"])       # (what only one of them knows of a partition counts)
+
+    def test_a_drive_formatted_after_the_question_is_not_written(self):
+        """UDisks2 still has the old file system, only lsblk has the new one: in place of the same partition, or of the whole drive."""
+        for whole in (False, True):
+            bus = Drives(self.target)
+            at = self.disk if whole else {"name": "sdb1", "type": "part"}
+            self.disk.pop("children", None)
+            if whole:
+                del bus.tree[Drives.B + "sdb1"]
+            else:
+                self.disk["children"] = [at]
+            at.update(fstype="vfat", label="OLD")
+            name, _fixed, drive, _on = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"]
+            for new in ({"fstype": "ext4"}, {"label": "photos"}):
+                with self.subTest(whole=whole, new=new), mock.patch.dict(at, new), self.assertRaisesRegex(util.KiwiError, "or what is on it"):
+                    stick.write(self.image, name, bus=bus, drive=drive)
+            self.assertEqual((bus.unmounted, bus.opened), ([], []))
+            for k in ("fstype", "label"):
+                self.disk.pop(k, None)
+
+    def test_a_drive_that_only_its_mount_shows_as_not_empty(self):
+        """A file system nobody knows on the whole drive: mounted after the question, it is not written. Mounted when it was asked about,
+        it is unmounted and written, and that its mount is gone then is no other drive."""
+        bus = Drives(self.target)
+        del bus.tree[Drives.B + "sdb1"], self.disk["children"]
+        whole = bus.tree[Drives.B + "sdb"]
+        name, _fixed, drive, on = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"]
+        self.assertEqual(on, [])
+
+        def mounted(on=True):
+            whole[stick.FS] = {"MountPoints": [b"/run/media/a/x\0"] if on else []}
+            self.disk["mountpoints"] = ["/run/media/a/x"] if on else []
+        mounted()
+        with self.assertRaisesRegex(util.KiwiError, "or what is on it"):
+            stick.write(self.image, name, bus=bus, drive=drive)
+        self.assertEqual((bus.unmounted, bus.opened), ([], []))
+        name, _fixed, drive, on = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"]
+        self.assertEqual(on, ["sdb (no file system)"])
+        bus.unmount = lambda path: (bus.unmounted.append(path), mounted(False))
+        self.assertEqual(stick.write(self.image, name, bus=bus, drive=drive), os.path.getsize(self.image))
+        self.assertEqual((bus.unmounted, bus.opened), ([Drives.B + "sdb"], [Drives.B + "sdb"]))
+
     def test_the_last_look_is_right_before_unmounting(self):
         """A LUKS volume on the drive opened, or a partition mounted by hand, after the first look: nothing is unmounted."""
         def opened(bus):

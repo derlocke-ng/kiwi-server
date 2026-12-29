@@ -19256,6 +19256,7 @@ class TestControl(StoreBase):
         self.init()
         now = [1000.0]
         c = self.control(lambda: now[0])
+        c.lock_after = lambda: 0                                 # (Lock after: Never; the lock itself: test_page_lock)
         c.set_password(self.PW)
         st = store.Store.for_fleet(self.f.path)
         st.lock()                                                # as after a reboot of the node
@@ -19283,7 +19284,7 @@ class TestControl(StoreBase):
         self.assertEqual(c.session(used), "admin")
         self.assertEqual(c.csrf(used), csrf)                                  # a form already on the page stays good
         now[0] += 25 * 60
-        self.assertIsNone(c.session(token))                                   # the old one: 30 minutes unused
+        self.assertEqual(c.session(token), "admin")                           # an older cookie of the same login: the login was used
         self.assertEqual(c.session(used), "admin")                            # the used one: 25 minutes since its use
         now[0] += 31 * 60
         self.assertIsNone(c.session(used))                                    # nothing for 31 minutes: over
@@ -23172,8 +23173,6 @@ if args[0] == "enroll":
         """Logged in, a fake kiwi-server that enrolls (two masters for a one-time place) and says yes to `access`, the
         groups of a network as Access rules sees them, and a made-up clock. (token, info, now)."""
         from kiwiserver import access as accessmod, addone
-        self.ask("/login", {"password": self.PW})
-        tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
         fake = os.path.join(self.tmp, "fake-kiwi.py")
         util.write_text(fake, self.FAKE_KIWI)
         self.c.kiwi = [sys.executable, fake]
@@ -23187,10 +23186,12 @@ if args[0] == "enroll":
                           {"name": "papaya", "hostname": "papaya.home", "role": "node", "modules": ["control"]}]}
         now = [1000.0]
         for target, value in (("group_choices", lambda: addone.groups(rows, sorted(groups), "family")),
-                              ("fleet_info", lambda fresh=False: info), ("clock", lambda: now[0])):
+                              ("fleet_info", lambda fresh=False: info), ("clock", lambda: now[0]), ("lock_after", lambda: 0)):
             p = mock.patch.object(self.c, target, value)
             p.start()
             self.addCleanup(p.stop)
+        self.ask("/login", {"password": self.PW})       # (by that clock: a login of before locks when the clock goes back)
+        tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)
         return tok, info, now
 
     def fetch(self, path, form, **headers):

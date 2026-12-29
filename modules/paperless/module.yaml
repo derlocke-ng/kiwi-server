@@ -4,7 +4,7 @@ module:
   name: paperless
   title: Documents (Paperless)
   summary: "Scanned documents, searchable"
-  version: 1.6.0
+  version: 1.6.1
   description: "Paperless-ngx, scanned documents with OCR and full-text search, behind the reverse proxy at paperless.<hostname>"
   category: productivity
   node_types: [node]
@@ -112,7 +112,7 @@ settings:
     rotate:
       in: paperless
       run: |-
-        : "${OLD:?}"; cd /usr/src/paperless/src && python3 manage.py shell -c '
+        : "${OLD:?}"; cd /usr/src/paperless/src && s6-setuidgid paperless python3 manage.py shell -c '
         import os, sys
         from django.contrib.auth import get_user_model
         user = get_user_model().objects.filter(username="admin").first()
@@ -165,7 +165,7 @@ settings:
     rotate:
       in: paperless-db
       run: |-
-        printf "ALTER USER paperless WITH PASSWORD '%s';\n" "$NEW" | psql -v ON_ERROR_STOP=1 -U paperless -d paperless
+        printf '%s\n' '\set pw `printf %s "$NEW"`' "ALTER USER paperless WITH PASSWORD :'pw';" | psql -v ON_ERROR_STOP=1 -U paperless -d paperless
     group: Generated
     help: "The password of Paperless's database, used only between its containers. Empty: generated from the network's seed."
   - key: extra_env

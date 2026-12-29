@@ -32,6 +32,7 @@ starts_as() { echo "$2"; }
 runs_image() { if [[ $1 == app ]]; then echo "${runs:-new}"; else echo new; fi; }
 image_id() { case $1 in old) echo "${earlier-old}" ;; *) echo "${current:-new}" ;; esac; }      # (an id names itself while the image is there)
 compose() { :; }
+docker_state() { echo running; }
 again_later() { echo again; }
 note_write() { echo "note $*"; }
 note_of() { cat notes 2>/dev/null; }

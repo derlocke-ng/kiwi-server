@@ -565,8 +565,12 @@ class TestWireguardRotation(Base):
             self.assertEqual((got.exception.name, got.exception.waits, got.exception.page),
                              ("switch-waits", behind, "Not fetched yet: a-phone, desk. They are cut off from the VPN until they have it."))
         self.assertEqual(self.gate.keys(), (self.old, self.old))
+        # (said before the control node switches: whoever asks from such a computer has no VPN afterwards, and no way to fetch the key)
+        self.assertEqual(rotate.new_key_words(self.f, "gate"), "phone has a plain WireGuard app and no VPN after the switch until the "
+                         "config there has %s's new key: PublicKey = %s" % ("gate", self.entry()["new"]))
         self.rotate(switch=True, behind=lambda: behind, named=["a-phone", "desk"])
         self.assertTrue(self.entry()["switched"])
+        self.assertEqual(rotate.new_key_words(self.f, "gate"), "")
         self.rotate(back=True)
         self.rotate(switch=True, behind=lambda: self.fail("asked"), anyway=True)
 
@@ -1167,7 +1171,7 @@ class TestWhoARotationWaitsFor(_Rotations):
     def test_a_computer_that_is_not_the_control_node_hands_the_step_over(self):
         from kiwiserver import cli
         sent = []
-        with mock.patch.object(cli, "forward_to_control", lambda f, action, hosts, part, at="": sent.append((action, part, at)) or True), \
+        with mock.patch.object(cli, "forward_to_control", lambda f, action, hosts, part, at="", away="": sent.append((action, part, at)) or True), \
                 mock.patch.object(rotate, "wireguard", lambda *a, **k: self.fail("done here")):
             for argv in ([], ["--switch"], ["--switch", "--anyway"], ["--switch", "--named", "a,b"], ["--back"], ["--cancel"], ["--finish"]):
                 self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", *argv), 0)

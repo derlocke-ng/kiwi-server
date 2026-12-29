@@ -283,6 +283,11 @@ def resolve_settings(role, host, modset=None):
             if block.get("container_ip"):
                 vals["container_ip"] = str(block["container_ip"])
             host.module_settings[name] = vals
+            # A saved setting may still be useful when the app moves to a machine with ports of its own.
+            if isinstance(vals.get("listen"), str) and vals["listen"] and (vals.get("network_mode") or "ports:" not in (mod.template("compose") or "")):
+                _warn(host, "%s.listen has no effect here. This app publishes no ports of its own." % name)
+            elif name in ("portainer", "tor") and vals.get("listen"):
+                _warn(host, "%s.listen has no effect here. Any published ports already have a fixed address." % name)
         if "vpn-server" in ordered:
             server = host.module_settings["vpn-server"]
             links = server.get("federation")
@@ -291,9 +296,32 @@ def resolve_settings(role, host, modset=None):
                 for dest in share if isinstance(share, list) else []:
                     if modmod._ipv4(dest):
                         _warn(host, "For linked network %s, share opens %s on TCP port 443 only. Give a port to open another one." % (name, dest))
+        # A relative name can be a volume already in use. Ask for the host path without changing what the app mounts.
+        for app, keys in (("cloud", ("nextcloud_datadir", "nextcloud_mount")), ("paperless", ("store_dir", "consume_dir")),
+                          ("immich", ("library_dir",)), ("opencloud", ("data_dir",)), ("sftp", ("sftp_dir",)),
+                          ("btcpay", ("data_dir",)), ("downloader", ("download_dir",)), ("ai", ("models_dir",))):
+            for key in keys:
+                path = host.module_settings.get(app, {}).get(key)
+                if path and not os.path.isabs(path):
+                    _warn(host, "Use an absolute path for %s.%s. A relative name can point to a volume instead of a folder on this machine." % (app, key))
+        if "git" in ordered:
+            port = host.module_settings["git"]["ssh_port"]
+            if port and str(port) == str(host.admin.get("ssh_port") or 22):
+                _warn(host, "git.ssh_port is %s, which SSH also uses. Choose another Git port." % port)
+        if "cloud" in ordered:
+            cloud = host.module_settings["cloud"]
+            data = os.path.normpath(cloud["nextcloud_datadir"] or os.path.join(host.role_settings.get("docker_dir") or "/home/user/docker", "knnc-data"))
+            # Some installations already mount a parent such as /mnt. Do not keep them from starting.
+            for key, paths in (("shared_folders", cloud["shared_folders"].values()), ("read_only_folders", cloud["read_only_folders"].values()),
+                               ("nextcloud_mount", [cloud["nextcloud_mount"]])):
+                for path in paths:
+                    if os.path.isabs(data) and os.path.isabs(path) and os.path.commonpath([data, path]) in (data, os.path.normpath(path)):
+                        _warn(host, "cloud.%s overlaps the Nextcloud data directory. Choose a separate folder." % key)
         if "sftp" in ordered:
             port = host.module_settings["sftp"]["sftp_port"]
             vpn = host.module_settings.get("mesh") or host.module_settings.get("vpn-client") or {}
+            if port == 0:
+                _warn(host, "Choose a fixed sftp.sftp_port from 1 to 65535 so clients know where to connect.")
             # SSH over the VPN still takes port 22 when sshd on the machine has moved.
             if str(port) == str(host.admin.get("ssh_port") or 22) or (str(port) == "22" and not no_vpn and vpn.get("mesh_ssh")):
                 _warn(host, "sftp.sftp_port is %s, which SSH also uses. Choose another SFTP port." % port)
@@ -309,6 +337,13 @@ def resolve_settings(role, host, modset=None):
                                                rs.get("at_home"), rs.get("vpn_ip") or address)
             if taken:
                 _warn(host, "Tor's SOCKS port %s is in use by a page. SOCKS is off until tor.socks_bind names another port." % port)
+            tor = host.module_settings["tor"]
+            if modmod._network(tor["socks_policy_accept"]) is None:
+                _warn(host, "Check tor.socks_policy_accept. Tor expects one network here.")
+            codes = ms.get("tor").derived.get("country_codes", "").split(",")
+            for code in tor["countries"].lower().replace(" ", "").split(","):
+                if code and code not in codes:
+                    _warn(host, "tor.countries: %s is not a two-letter country code known to this module." % code)
         allowed = role_keys | {"modules"} | set(ordered)
         left = sorted(set(raw) - allowed)
         # A module that is off keeps its settings: switched on again it has them. (It was an error,
@@ -325,7 +360,202 @@ def resolve_settings(role, host, modset=None):
             raise KiwiError("%s: unknown setting(s): %s" % (where, ", ".join(unknown)))
     host.role_files = files
     host.module_files = module_files
+    if role.stack:
+        _network_warnings(host)
+        _app_warnings(host, role, ms, raw)
+        _admin_pages(host, role, ms)
     return host.role_settings
+
+
+def _network_warnings(host):
+    apps = host.module_settings
+
+    def warn(key, value, reason):
+        _warn(host, "%s: %s %r: %s" % (host.hostname, key, value, reason))
+
+    def port(key, value):
+        digits = str(value).lstrip("0")
+        if not (re.fullmatch("[0-9]{1,5}", digits) and int(digits) <= 65535):
+            warn(key, value, "use a port from 1 to 65535")
+
+    dns = apps.get("dns", {})
+    if dns.get("dhcp_enabled"):
+        for key in ("dhcp_start", "dhcp_end", "dhcp_router"):
+            if not modmod._address(dns[key], 4):
+                warn("dns." + key, dns[key], "DHCP needs an IPv4 address")
+    for name, address in dns.get("extra_records", {}).items():
+        if not modmod._host(name.rstrip(".")) or not (modmod._address(address, 4) or modmod._address(address, 6)):
+            warn("dns.extra_records", name + "=" + address, "use a host name and one IPv4 or IPv6 address")
+    if "netboot" in apps:
+        nb = apps["netboot"]
+        if dns.get("dhcp_enabled") and not nb["address"]:
+            _warn(host, "Set netboot.address to this machine's LAN address so Pi-hole can answer PXE requests.")
+        if bool(nb["tls_fullchain"]) != bool(nb["tls_privkey"]):
+            _warn(host, "Give netboot.tls_fullchain and netboot.tls_privkey together.")
+        for key in ("http_port", "https_port"):
+            port("netboot." + key, nb[key])
+        if nb["http_port"] == nb["https_port"]:
+            warn("netboot.http_port", nb["http_port"], "choose a different netboot.https_port")
+
+    server = apps.get("vpn-server", {})
+    phones = modmod._network(server.get("phones_subnet"))
+    links = server.get("federation")
+    for name, link in links.items() if isinstance(links, dict) else ():
+        seen = link.get("seen_as") if isinstance(link, dict) else None
+        alias = modmod._network(seen.get("mesh")) if isinstance(seen, dict) else None
+        if phones and alias and phones.overlaps(alias):
+            warn("vpn-server.federation.%s.seen_as.mesh" % name, seen["mesh"], "overlaps phones_subnet %s" % server["phones_subnet"])
+    for key, rings in (("tang.rings", apps.get("tang", {}).get("rings", {})), ("vpn-server.local_rings", server.get("local_rings", {}))):
+        for name, value in rings.items():
+            port(key + "." + name, value)
+    for value, dest in server.get("unlock_relay", {}).items():
+        port("vpn-server.unlock_relay", value)
+        port("vpn-server.unlock_relay." + value, dest.rsplit(":", 1)[-1])
+
+    if "vip" in apps:
+        vip = apps["vip"]
+        if not vip["password"]:
+            _warn(host, "vip.password is empty. The bundled image uses the shared fallback password kiwi.")
+        if not modmod._ipv4(vip["address"], bits=True):
+            warn("vip.address", vip["address"], "use an IPv4 address with an optional prefix")
+        router = vip["router_id"] or int(vip["address"].split("/")[0].split(".")[-1])
+        if not 1 <= router <= 255:
+            warn("vip.router_id", router, "use a VRRP router ID from 1 to 255")
+        if vip["interface"] and not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", vip["interface"]):
+            warn("vip.interface", vip["interface"], "check the LAN interface name")
+        for peer in vip["peers"]:
+            if not modmod._address(peer, 4):
+                warn("vip.peers", peer, "use a LAN IPv4 address")
+        for addr in vip["check_ping"]:
+            if not modmod._host(addr) and not modmod._address(addr, 6):
+                warn("vip.check_ping", addr, "use an address or host name")
+
+    if "fail2ban" in apps:
+        jail = apps["fail2ban"]
+        port("fail2ban.ssh_port", jail["ssh_port"])
+        for key in ("findtime", "bantime", "bantime_max"):
+            if key == "bantime" and jail[key] == "-1":
+                continue
+            duration = re.sub(r"\s+", "", jail[key])
+            if not re.fullmatch(r"(?:[0-9]+(?:s|sec|second|m|min|minute|h|hour|d|day|w|week|mo|month|y|year)s?)+|[0-9]+", duration, re.I):
+                warn("fail2ban." + key, jail[key], "check the duration, for example 10m or 1h")
+        for addr in jail["ignore"]:
+            if not modmod._network(addr) and not modmod._host(addr):
+                warn("fail2ban.ignore", addr, "use an address, network or host name")
+    for app, keys in (("turn", ("user_quota", "total_quota", "session_kbps", "total_mbps")), ("fail2ban", ("maxretry", "ratelimit"))):
+        for key in keys:
+            minimum = 1 if key == "maxretry" else 0
+            if app in apps and apps[app][key] < minimum:
+                warn(app + "." + key, apps[app][key], "use %d or more" % minimum)
+    for rule in apps.get("gateway", {}).get("lan_groups", []):
+        if not modmod._lan_rule(rule):
+            warn("gateway.lan_groups", rule, "check the subnet, destination and ports")
+    if "cache" in apps and not apps["cache"]["registries"]:
+        _warn(host, "cache.registries is empty. There is no registry mirror to answer /v2/.")
+
+    keys = apps.get("onion", {}).get("keys")
+    for name, data in keys.items() if isinstance(keys, dict) else ():
+        if not isinstance(data, dict):
+            _warn(host, "Each onion.keys entry needs an address and keys.")
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", str(name)):
+            warn("onion.keys service name", name, "check the service name")
+        if not re.fullmatch(r"[a-z2-7]{56}\.onion", str(data.get("address", ""))):
+            warn("onion.keys address", data.get("address"), "check the v3 onion address")
+        for field in ("secret", "public"):
+            try:
+                if not base64.b64decode(data.get(field) or "", validate=True):
+                    raise ValueError
+            except (TypeError, ValueError):
+                _warn(host, "onion.keys for %s needs a base64 %s key." % (name, field))
+        clients = data.get("clients")
+        for client, key in clients.items() if isinstance(clients, dict) else ():
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", str(client)) or not re.fullmatch(r"[A-Za-z2-7]{52}", str(key)):
+                _warn(host, "Check the client name and base32 key in onion.keys for %s." % name)
+
+
+def _app_warnings(host, role, ms, raw):
+    apps = host.module_settings
+    proxy, control = apps.get("reverse-proxy", {}), apps.get("control", {})
+    onions = proxy.get("onion") or {}
+    if onions:
+        renderer, spec = modmod.Renderer(ms), stack_spec(host, role)
+        _, sites = renderer.nginx_blocks(spec, host.modules, renderer.base_context(spec, host.modules))
+        for site in sites:
+            name = site["server_name"]
+            if name in onions and (site["admin"] or not site["onion"]):
+                _warn(host, "%s is not set up for Tor. Its VPN address rules may be lost." % name[:65])
+    if not proxy.get("public"):
+        if "accounts-public" in apps:
+            _warn(host, "accounts-public has no public certificate here. Set reverse-proxy.public to publish it.")
+        if control.get("website_hostname") or control.get("public_status_hostname"):
+            _warn(host, "The public control sites need reverse-proxy.public for public certificates.")
+    if (control.get("website_hostname") or "").startswith("www."):
+        _warn(host, "control.website_hostname starts with www. The proxy also adds www. to that name.")
+    if (control.get("website_cdn_hostname") or "").endswith("." + host.domain):
+        _warn(host, "control.website_cdn_hostname is inside this network. Use a public name for a public CDN.")
+    if "btcpay" in apps:
+        pay = apps["btcpay"].get("pay_hostname") or "pay." + host.hostname
+        if pay in onions or (proxy.get("public") and not pay.endswith("." + host.domain)):
+            _warn(host, "Keep BTCPay private until you verify the first account. It becomes the admin.")
+        if any(name in apps for name in ("downloader", "xmpp", "onion", "tor")):
+            _warn(host, "BTCPay uses PostgreSQL trust on 127.0.0.1:5432. Other apps sharing vpn-client can connect without a password.")
+    ai = apps.get("ai", {})
+    if ai.get("engine") == "studio":
+        if not ai.get("studio_key") and (ai.get("model") or "studio_context" in (raw.get("ai") or {})):
+            _warn(host, "Set ai.studio_key and ai.model to load a Studio model with ai.studio_context after startup.")
+        if "control" in apps or "control-spare" in apps:
+            _warn(host, "AI Studio shares /dev/shm with the host and may read the unlocked control store.")
+    backup = apps.get("backup-server", {})
+    if backup.get("through_vpn") and backup.get("offsite_url"):
+        _warn(host, "backup-server.through_vpn covers the server only. The offsite copy uses the host network.")
+    for key in ("keep_daily", "keep_weekly", "keep_monthly", "keep_yearly"):
+        if backup.get(key, 0) < 0:
+            _warn(host, "backup-server.%s should be zero or more." % key)
+    relay = apps.get("nostr-relay", {})
+    if any(not re.fullmatch("[0-9a-f]{64}", k) for k in relay.get("write_pubkeys", [])):
+        _warn(host, "nostr-relay.write_pubkeys needs 64 lowercase hex characters per admin key.")
+    for key in ("keep_days", "register_per_hour", "notes_per_hour", "max_event_bytes", "max_filter_limit", "max_subs_per_connection"):
+        minimum = int(key.startswith("max_"))
+        if relay.get(key, minimum) < minimum:
+            _warn(host, "nostr-relay.%s should be %d or more." % (key, minimum))
+    xmpp = apps.get("xmpp", {})
+    if xmpp.get("admins"):
+        _warn(host, "xmpp.admins grants rights by name. Check that the intended people already own those accounts.")
+    if xmpp.get("through_vpn") and role.node_type != "master":
+        _warn(host, "xmpp.through_vpn only affects the sign-up page and a separate public server. The first server already uses the VPN.")
+    hub = apps.get("hub", {})
+    if not hub.get("ice") and any(hub.get(k) for k in ("ice_secret", "ice_username", "ice_credential")):
+        _warn(host, "Set hub.ice to use the TURN login you supplied.")
+    elif bool(hub.get("ice_username")) != bool(hub.get("ice_credential")):
+        _warn(host, "A fixed TURN login needs both hub.ice_username and hub.ice_credential.")
+    if "ice_hours" in (raw.get("hub") or {}) and not (hub.get("ice_secret") if hub.get("ice") else "turn" in apps):
+        _warn(host, "hub.ice_hours only applies to TURN logins the hub signs with a shared secret.")
+
+
+def _admin_pages(host, role, ms):
+    # Ask nginx_blocks for the actual names: a page can have two, or be switched off.
+    pages = {name: [] for name, cfg in host.module_settings.items() if "public_admin" in cfg}
+    proxy = host.module_settings.get("reverse-proxy", {})
+    onion = proxy.get("onion") or {}
+    if pages and (proxy.get("public") or onion):
+        renderer, spec = modmod.Renderer(ms), stack_spec(host, role)
+        _, servers = renderer.nginx_blocks(spec, list(pages), renderer.base_context(spec, host.modules))
+        for s in servers:
+            name = s["server_name"] if s["public"] else onion.get(s["server_name"])
+            if name:
+                if s["admin_page"]:
+                    pages[s["module"]].append(name)
+                for loc in s["extra_locations"]:
+                    if loc["admin"]:
+                        pages[s["module"]].append(name + loc["path"].split()[-1])
+    for name, names in pages.items():
+        if host.module_settings[name]["public_admin"]:
+            if not names:
+                _warn(host, "%s.public_admin does nothing without a public name." % name)
+        else:
+            for page in names:
+                _warn(host, "%s is closed for the Internet. Set %s.public_admin to true to open it." % (page, name))
 
 
 def _home_address_as_mesh(host, where):
@@ -352,7 +582,7 @@ def _home_address_as_mesh(host, where):
 
 
 def stack_spec(host, role, dns_records=None, master_ip="", ca_cert=None, lan_addresses=None, mesh_only=None, ready=None,
-               moving=None, leased=None, name_servers=None):
+               moving=None, leased=None, name_servers=None, linked=None):
     """`ready`: {part: (settings, files)} of parts kept ready here for the machine they run on,
     resolved as there (its settings, its secrets): see StackSpec.ready."""
     rs = host.role_settings
@@ -385,7 +615,8 @@ def stack_spec(host, role, dns_records=None, master_ip="", ca_cert=None, lan_add
         service_user=service_user(host),
         master_ip=master_ip, mesh_subnet=rs.get("mesh_subnet") or "10.8.0.0/16",
         domain=host.domain, runtime=rs.get("runtime") or "podman", ca_cert=ca_cert,
-        auto_update=rs.get("auto_update") or "registry", name_servers=name_servers or (), secrets=host.secrets)
+        auto_update=rs.get("auto_update") or "registry", name_servers=name_servers or (), secrets=host.secrets, warnings=host.warnings,
+        linked=linked or ())
 
 
 

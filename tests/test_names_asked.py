@@ -343,7 +343,9 @@ systemctl() {
         *) return 0 ;;
     esac
 }
-apt-get() { log "apt-get $*"; case " $* " in *" install "*) [ -e "$T/apt-ok" ] && touch "$T/resolved-unit" ;; *) return 0 ;; esac; }
+apt-get() { log "apt-get $*"; case " $* " in *" install "*) [ -e "$T/apt-ok" ] || return 1; touch "$T/resolved-unit"
+    # what the two packages do by themselves when they come (Debian 13)
+    ln -sf ../run/systemd/resolve/stub-resolv.conf "$T/resolv.conf"; echo "hosts: files resolve [!UNAVAIL=return] dns" > "$T/nsswitch.conf" ;; esac; }
 resolvectl() { log "resolvectl $*"; [ "$1" = dns ] && [ $# -eq 1 ] && cat "$T/resolvectl-dns" 2>/dev/null; return 0; }
 ip() { echo "default via 192.168.1.1 dev eth0 proto static"; }
 ks_detect_os() { echo "${FAKE_OS:-ostree}"; }
@@ -474,7 +476,8 @@ class TestKiwiStackAsks(unittest.TestCase):
         write(os.path.join(self.t, "hosts"), "127.0.0.1 localhost\n%s\n%s\n%s\n" % (BEGIN, "\n".join(self.FULL), END))
         r, calls = self.run_lib("ks_stack_hosts", "kiwi - 192.168.1.6 10.8.0.1", self.SHORT, os_="debian")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("apt-get -o DPkg::Lock::Timeout=600 -q -y --no-install-recommends install systemd-resolved", calls)
+        # (libnss-resolve: programs that ask the C library get the split names too)
+        self.assertIn("apt-get -o DPkg::Lock::Timeout=600 -q -y --no-install-recommends install systemd-resolved libnss-resolve", calls)
         self.assertIn("systemctl enable -q systemd-resolved", calls)
         up = util.read_text(os.path.join(self.t, "names-upstream.sh"))
         self.assertIn("resolvectl dns \"$i\" 192.168.1.1 && resolvectl domain \"$i\" '~.' && resolvectl default-route \"$i\" yes", up)
@@ -482,7 +485,7 @@ class TestKiwiStackAsks(unittest.TestCase):
         self.assertIn("PartOf=systemd-resolved.service", unit)
         self.assertIn("WantedBy=systemd-resolved.service", unit)
         self.assertIn("ExecStart=%s" % os.path.join(self.t, "names-upstream.sh"), unit)
-        self.assertEqual(os.readlink(os.path.join(self.t, "resolv.conf")), "../run/systemd/resolve/resolv.conf")
+        self.assertEqual(os.readlink(os.path.join(self.t, "resolv.conf")), "../run/systemd/resolve/stub-resolv.conf")
         self.assertIn("resolvectl dns eth0 192.168.1.1", calls)                  # (now too)
         self.assertIn("resolvectl domain eth0 ~.", calls)
         self.assertEqual(self.block(), self.SHORT)

@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import weakref
 
 import jinja2
 import markupsafe
@@ -33,7 +34,7 @@ from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
 from . import VERSION, charge as chargemod, credreset, datadisk, emergencylogin, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, joinlogin, pagelock, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
-from . import facts, may as maymod, scim as scimmod, store as storemod, storeopen, thin, titles as titlesmod, windows as windowsmod
+from . import facts, may as maymod, openbackup, scim as scimmod, store as storemod, storeopen, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
@@ -2950,6 +2951,61 @@ def in_a_thread(route):
     return run
 
 
+class BackupFiles(Response):
+    """Files out of a backup (openbackup.Download) on their way to who asked: the next piece is read once the one before is taken, so
+    nothing piles up here. Where it breaks off, the connection ends short of the length it announced, and the browser says
+    that the download failed. However it ends, what reads the backup ends too."""
+
+    CHECK = 20              # seconds, including while a read or a send is blocked
+
+    def __init__(self, got, headers, broke, valid):
+        super().__init__(None, media_type=got.type, headers=dict(headers, **{"Content-Length": str(got.length)}))
+        self.got, self.broke, self.valid = got, broke, valid
+        self.close = weakref.finalize(self, self._close, got)  # also if the response is dropped before __call__
+
+    @staticmethod
+    def _close(got):
+        try:
+            threading.Thread(target=got.close, daemon=True).start()  # waiting for ssh can take seconds
+        except RuntimeError:
+            got.close()
+
+    @classmethod
+    async def wait(cls, work, left, valid=None):
+        """Wait for preparation or streaming, checking the login even while no bytes move."""
+        while True:
+            done, _ = await asyncio.wait({work, left}, timeout=cls.CHECK if valid else None, return_when=asyncio.FIRST_COMPLETED)
+            if done:
+                return True
+            if not await asyncio.to_thread(valid):
+                return False
+
+    async def __call__(self, scope, receive, send):
+        left = asyncio.ensure_future(receive())     # (its body is read: what comes next is its end)
+        sending = asyncio.create_task(self._send(send))
+        try:
+            if await self.wait(sending, left, self.valid) and sending.done():
+                await sending
+        finally:
+            left.cancel()
+            sending.cancel()
+            self.close()
+            await asyncio.gather(sending, left, return_exceptions=True)
+
+    async def _send(self, send):
+        got, sent = self.got, 0
+        await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+        while sent < got.length:
+            piece = await asyncio.to_thread(got.read)    # outside the pages' AnyIO worker pool
+            sent += len(piece)
+            if not piece or sent > got.length:
+                await asyncio.to_thread(lambda: self.broke(got.pruned()))
+                raise ConnectionError("a download from a backup broke off")
+            await send({"type": "http.response.body", "body": piece, "more_body": sent < got.length})
+        if not got.length:
+            await send({"type": "http.response.body", "body": b""})
+
+
 def make_app(control: Control):
     env = jinja2.Environment(loader=jinja2.DictLoader(TEMPLATES), autoescape=True)
     # the network's own name, colour and words on the pages for everyone (the control module's settings)
@@ -3180,9 +3236,17 @@ def make_app(control: Control):
         # (a route without a rule, which tests/test_may.py fails for: an admin's)
         need(request, rule or maymod.WORDS[-1], getattr(route, "path", "") in maymod.KEPT)
 
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            if not getattr(control, "public_only", False):
+                control.stop_downloads()    # before uvicorn raises the stop signal again
+
     # (openapi_url: the list of every route was served without a login, and outside the gate)
     app = FastAPI(title="Kiwi control node", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None,
-                  dependencies=[Depends(gate)])
+                  dependencies=[Depends(gate)], lifespan=lifespan)
 
     @app.exception_handler(storeopen.Damaged)
     async def damaged(request: Request, exc):
@@ -3666,8 +3730,8 @@ def make_app(control: Control):
         def way(do):
             if not act:             # (the page's net once, and only for a place with buttons)
                 act.append(page_act(page_net()[0], where, role(request), place.get("confirmed")))
-            if do not in known:
-                known[do] = act[0](do)
+            if do not in known:         # (what a backup holds: a part only the browser draws so far, backlog 604)
+                known[do] = act[0](do) if not do.startswith(("backup-open:", "backup-files:", "backup-ls:", "backup-get:")) else None
             return known[do]
 
         def offered(x):
@@ -3822,18 +3886,20 @@ def make_app(control: Control):
         return util.client_address(request)
 
     def posted(request, csrf):
+        return posted_login(request, csrf)[0]
+
+    def posted_login(request, csrf):
         """The user, when the form came from one of this session's own pages. Not by the
         Origin header: under the proxy's no-referrer policy browsers send `Origin: null` with
         a form, the same as a hostile page can. The session's token in the form is what another
         site cannot know, and the cookie is SameSite=Strict besides."""
-        if getattr(request.state, "lan_only", False):     # from a controller LAN: the token only (lan_token_only)
-            return bearer(request) if "authorization" in request.headers else None
-        u = control.session(request.cookies.get(COOKIE))
-        if u and util.same_mark(control.csrf(request.cookies.get(COOKIE)), csrf):
-            request.state.posted = True
-            return u
+        if not getattr(request.state, "lan_only", False):     # from a controller LAN: the token only (lan_token_only)
+            u = control.session(request.cookies.get(COOKIE))
+            if u and util.same_mark(control.csrf(request.cookies.get(COOKIE)), csrf):
+                request.state.posted = True
+                return u, False
         # a controller by its token: no browser sends that header by itself, so no other site can make it post
-        return bearer(request) if "authorization" in request.headers else None
+        return (bearer(request) if "authorization" in request.headers else None), True
 
     def login_page():
         return RedirectResponse("/login", status_code=303)
@@ -6887,6 +6953,169 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine") else 400)
         return JSONResponse({"host": name, "parts": got["parts"], "missed": got["missed"]}, headers={"Cache-Control": "no-store"})
 
+    # ---- open a backup: what it holds, without the machine it is of (openbackup.py) ---------------------
+    @app.post("/api/machines/{name}/backups/open")
+    async def api_backups_open(request: Request, name: str):
+        """What the backup servers keep of a machine: {backups: [{source, app, time, kind, id, roots}], apps, missed, next, place},
+        newest first, 200 at a time (`cursor`: the last answer's next). A program sends JSON; the page a form, `csrf` and the
+        JSON in `q`, and gets the page. Each one is a line in Activity before anything is read."""
+        return await look_into(request, name, "open")
+
+    @app.post("/api/machines/{name}/backups/ls")
+    async def api_backups_ls(request: Request, name: str):
+        """A folder of a backup: {entries: [{name, type, size, mtime, download}], next, place, …} for {source, app, id, root, path,
+        sort, cursor}; `app` alone: the newest backup of it. The names in it go nowhere but into the answer: not into an
+        address, a log or Activity."""
+        return await look_into(request, name, "ls")
+
+    @app.post("/api/machines/{name}/backups/download")
+    async def api_backups_download(request: Request, name: str):
+        """Files out of a backup, as they come from the backup server: {source, app, id, root, path, names, as}. One file as it is
+        (as: "file"), several or a folder as one ZIP; names: what of the folder `path`, none for the folder itself. The answer
+        is an attachment of a known length, and shorter where it broke off. The page's form: the ticks in `pick`."""
+        return await look_into(request, name, "download")
+
+    async def look_into(request, name, what):
+        program = "application/json" in (request.headers.get("content-type") or "")
+        picks, mark = [], ""
+        if program:
+            raw, csrf = await request.body(), request.headers.get("x-kiwi-csrf") or ""
+        else:
+            form = await request.form()
+            picks, mark = [str(x) for x in form.getlist("pick")], str(form.get("mark") or "")
+            raw, csrf = str(form.get("q") or "{}").encode("utf-8", "replace"), str(form.get("csrf") or "")
+        gone, login = threading.Event(), None
+
+        def valid():
+            """The login which made the POST must still count, even if the request had two."""
+            if control.locked() or control.charge.over is not None:
+                return False
+            if login is None:       # (answer() has not begun: every thread is busy. It looks itself who asks)
+                return True
+            who = asking(request)
+            return login in who and all(
+                (controller or not u.startswith("account:") or u[8:] not in control.barred()[1])
+                and maymod.allows(control.role_of(u, controller=controller), "secrets") for u, controller in who)
+
+        def answer():
+            """In one of the page's threads (and one context: who a shared controller names counts for the audit too)."""
+            nonlocal login
+            login = posted_login(request, csrf)
+            u = login[0]
+            if not u:
+                return JSONResponse({"error": "log in"}, status_code=401) if program else login_page()
+            got, error, status, asked = None, "", 200, {}
+            try:
+                if len(raw) > openbackup.ASKED_MOST or not HOST.fullmatch(name):
+                    raise openbackup.Refused(400, "The question is too long." if HOST.fullmatch(name) else "Not a machine's name.")
+                try:
+                    asked = json.loads(raw)
+                except (ValueError, RecursionError):
+                    raise openbackup.Refused(400, "The question is no JSON.") from None
+                if not isinstance(asked, dict):
+                    raise openbackup.Refused(400, "The question is no JSON.")
+                if what == "download" and not program and "names" not in asked:      # (the bar's button: what is ticked)
+                    try:
+                        asked["names"] = [json.loads(x) for x in picks]
+                    except (ValueError, RecursionError):
+                        raise openbackup.Refused(400, "The question is no JSON.") from None
+                    if not picks:
+                        raise openbackup.Refused(400, "Nothing is ticked.")
+                asked = openbackup.question(json.dumps(dict(asked, what=what)).encode())
+                # which backup, by its server and ID: never a path or a name in it
+                rid = pysecrets.token_hex(4)
+                where = {"hosts": [name], "address": address(request), "request": rid}
+                try:
+                    if what == "open":
+                        control.audit(u, "list of backups opened", **where)
+                    elif what == "download":
+                        control.audit(u, "files of a backup downloaded: %s on %s" % (asked["app"], asked["source"]), backup=asked["id"],
+                                      chosen=len(asked["names"]) or 1, **where)
+                    else:
+                        control.audit(u, "folder of a backup opened: %s%s" % (asked["app"], " on " + asked["source"] if asked["source"] else ""),
+                                      backup=asked["id"] or "newest", **where)
+                except OSError:
+                    raise openbackup.Refused(507, "Activity cannot be written, so nothing is opened. Is the disk full?") from None
+                try:
+                    if what == "download":
+                        got = control.download_backup(name, asked, stop=gone)
+                        try:
+                            if gone.is_set():
+                                got.close()
+                                return Response(status_code=499)
+                            if not valid():
+                                raise openbackup.Refused(403, "This download is no longer allowed.")
+                            return attached(got, mark, lambda pruned: control.audit(u, "download from a backup " + (
+                                "stopped: the backups are being pruned" if pruned else "broke off"), **where))
+                        except BaseException:
+                            got.close()
+                            got = None
+                            raise
+                    got = control.open_backup(name, asked, stop=gone)
+                    if not valid():     # (it can take minutes: the page has locked meanwhile, or who asked may no more)
+                        raise openbackup.Refused(403, "This is no longer allowed.")
+                except (openbackup.Refused, KiwiError, OSError) as e:
+                    with contextlib.suppress(OSError):
+                        control.audit(u, "backup not opened", status=getattr(e, "status", 503), **where)
+                    raise
+            except openbackup.Refused as e:
+                error, status = str(e), e.status
+            except (KiwiError, OSError):
+                error, status = "The backups of %s could not be opened." % name, 503
+            head = {"Cache-Control": "no-store"}
+            if program and error:
+                return JSONResponse({"error": error}, status_code=status, headers=head)
+            if not program and what != "download" and not valid():
+                return RedirectResponse("/backups", 303, headers=head)     # (where the lock screen or the login is)
+            if mark:                # (the page waits for the download in a frame that nobody sees, and says this)
+                return HTMLResponse('<!doctype html><title>Download</title><p id="said">%s</p>' % markupsafe.escape(error), status_code=status, headers=head)
+            titles = module_titles()
+            place = (uimod.backup_apps_place if what == "open" else uimod.backup_files_place)(name, got, titles, error)
+            if program:
+                return JSONResponse(dict(got, place=place), headers=head)
+            r = shared_place(request, "/backups", place, error=error or None, said="" if what == "download" else markupsafe.Markup(
+                uihtml.files_js(request.url.path, raw.decode("utf-8", "replace") if len(raw) <= openbackup.ASKED_MOST else "{}")))
+            r.status_code = status
+            r.headers.update(head)
+            return r
+        def attached(got, mark, broke):
+            """Always a file to keep, never something the browser shows: what is in a backup is somebody's, a page too."""
+            plain = re.sub(r"[^A-Za-z0-9 ._()-]", "_", got.name)
+            head = {"Content-Disposition": "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (plain, urllib.parse.quote(got.name, safe="")),
+                    "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+            if re.fullmatch(r"[0-9a-f]{16}", mark):       # (tells the page that the browser has it now)
+                head["Set-Cookie"] = "kiwi-download=%s; Path=/; Max-Age=60; SameSite=Strict" % mark
+
+            def said(pruned):
+                with contextlib.suppress(OSError):
+                    broke(pruned)
+            return BackupFiles(got, head, said, valid)
+        # Cancel, or a closed tab: restic on the backup server ends too. (The body is read, so the next message is the end of the
+        # connection. request.is_disconnected() never sees it here: the middlewares between lose the message it peeks for)
+        def discard(task):
+            if not task.cancelled() and task.exception() is None and isinstance(task.result(), BackupFiles):
+                task.result().close()
+
+        download = what == "download"
+        look = asyncio.ensure_future(asyncio.to_thread(answer) if download else run_in_threadpool(answer))
+        left = asyncio.ensure_future(request.receive())
+        try:
+            if not await BackupFiles.wait(look, left, valid):
+                if not program and not download:
+                    return RedirectResponse("/backups", 303, headers={"Cache-Control": "no-store"})
+                return JSONResponse({"error": "This %sis no longer allowed." % ("download " if download else "")}, status_code=403,
+                                    headers={"Cache-Control": "no-store"})
+            if left.done():
+                return Response(status_code=499)
+            response = look.result()
+            look = None                     # the caller now owns the response
+            return response
+        finally:
+            gone.set()
+            left.cancel()
+            if look is not None:
+                look.add_done_callback(discard)
+
     # ---- the Services tab's move and keep-ready, for the Android app ------------------------------------
     STANDBY_SHOWN = ("part", "ready_on", "age")
 
@@ -7617,6 +7846,38 @@ def make_app(control: Control):
         return went(request, "/hosts/" + name, {"held": "%s restarts what waits, within a minute.",
                                                 "again": "%s tries it again within a minute."}[what] % name)
 
+    @app.post("/updates/skip")
+    def updates_skip(request: Request, machine: str = Form(""), on: str = Form(""), csrf: str = Form("")):
+        who = posted(request, csrf)
+        if not who:
+            return login_page()
+        if not HOST.fullmatch(machine) or on not in ("1", ""):
+            return went(request, "/", error="Choose a machine and an action.", status=400)
+        back = "/hosts/" + machine
+        try:
+            control.skip_updates(machine, on == "1", who)
+        except (KiwiError, OSError) as e:
+            return went(request, back, error=str(e))
+        return went(request, back, ("The next update of %s is skipped." if on == "1" else "%s updates in its next window again.") % machine)
+
+    @app.post("/api/updates/skip")
+    async def api_updates_skip(request: Request):
+        """{machine, on} -> {machine, until}. Zero ends the skip."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "Log in."}, status_code=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if (not isinstance(body, dict) or set(body) != {"machine", "on"} or not isinstance(body["machine"], str)
+                or not HOST.fullmatch(body["machine"]) or not isinstance(body["on"], bool)):
+            return JSONResponse({"error": "Give a machine name and set on to true or false."}, status_code=400)
+        try:
+            return await run_in_threadpool(control.skip_updates, body["machine"], body["on"], who)
+        except (KiwiError, OSError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
     @app.post("/hosts/{name}/now")
     def host_now(request: Request, name: str, csrf: str = Form("")):
         """What waits for the machine's update window restarts now: an order for its agent (held)."""
@@ -7771,7 +8032,8 @@ def make_app(control: Control):
         if j["action"] == "self-update":
             say["ok"] = say["restarted"] = "The control node updated itself. The network's update starts by itself when it is back."
             say["stopped"] = "Stopped. The network's update does not follow; Update network starts both again."
-            say["failed"] = ("The control node did not update itself; the log says why. The network's update starts by itself in up to "
+            say["failed"] = ("This maintenance window is left out. The update starts by itself in the next one." if j.get("left_out") else
+                             "The control node did not update itself; the log says why. The network's update starts by itself in up to "
                              "%d minutes, on the release it has." % (selfupdate.FALLBACK // 60))
         elif cut:
             say["restarted"] = "The control node restarted before this job was through.%s" % (
@@ -8360,6 +8622,13 @@ def make_app(control: Control):
         peers = (h.get("facts") or {}).get("unknown_peers")
         return dict(h, facts=dict(h["facts"], unknown_peers=[dict(p, key=p["key"][:8], remove=False) for p in peers])) if peers else h
 
+    def api_windows(request, info):
+        windows = control.update_windows(info)
+        if not allowed(request, "updates"):
+            for row in windows.values():
+                row["updates_allowed"] = False
+        return windows
+
     @app.get("/api/status")
     @app.get("/api/v1/status")
     def api_status(request: Request):
@@ -8376,7 +8645,11 @@ def make_app(control: Control):
                   if not x.get("ok") and x.get("host") in up]
         asking = set(control.asking())
         engine = {n: e for n, e in control.engine().items() if n not in asking}
-        hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
+        windows = api_windows(request, control.fleet_info())
+        hosts = [dict(h, **windows.get(h.get("host"), {})) for h in st.get("hosts") or []]
+        for h in hosts:
+            if h.get("host") in engine:
+                h["engine"] = engine[h["host"]]
         if not allowed(request, "settings"):      # Kiwi Server draws these rows from this answer
             hosts = [shown_peers(h) for h in hosts]
         return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), emergency_logins=emergency_seen(request), silent=silent, locked=control.locked(), down=control.down(),
@@ -8423,6 +8696,9 @@ def make_app(control: Control):
                              **({"netboot": {k: nb[h["name"]][k] for k in ("state", "until", "node", "why", "job")}}
                                 if h.get("name") in nb else {}))
                         for h in info.get("hosts") or []]
+        windows = api_windows(request, info)
+        for h in out["hosts"]:
+            h.update(windows.get(h["name"], {}))
         if "module_sources" in out:
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         games_shown(request, out["hosts"])
@@ -10773,6 +11049,7 @@ def make_app(control: Control):
             reinstalls = {}
         out = []
         raw = {h.get("name"): h for h in (info or {}).get("hosts") or []}
+        windows = control.update_windows(info)
         ranges = machtable.mesh_of(machtable.masters_in_use(info))     # (two masters in use: a master's range for phones)
         for m in ms:
             if not m.get("role"):
@@ -10781,9 +11058,10 @@ def make_app(control: Control):
             listed["netboot"] = reinstalls.get(m["name"])
             listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
             # (its settings the System fold says, as the listing has them: ui.system_settings)
-            listed.update({k: (raw.get(m["name"]) or {}).get(k) for k in ("target", "disk", "updates", "updates_why", "updates_overlap", "vpn_open")})
+            listed.update({k: (raw.get(m["name"]) or {}).get(k) for k in ("target", "disk", "updates", "timezone", "updates_why", "updates_overlap", "vpn_open")})
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["mesh"] = ranges.get(m["name"], "")
+            x.update(windows.get(m["name"], {}))
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
             x["logins"] = logins_of(info, m["name"])
@@ -10932,6 +11210,14 @@ def make_app(control: Control):
                 return {"post": "/run", "fields": fields, "confirm": ask}
             if verb == "run":
                 return run(rest.split(":")[0])
+            if verb == "backup-get":
+                return {"post": "/api/machines/%s/backups/download" % rest, "fields": {}}
+            if verb in ("backup-open", "backup-files", "backup-ls"):     # (openbackup.py: what is asked goes in the form, never in an address)
+                machine, _c, q = rest.partition(":")
+                if verb == "backup-files":          # backup-files:APP:MACHINE, the app's files as its newest backup has them
+                    machine, q = q, json.dumps({"app": machine})
+                return {"post": "/api/machines/%s/backups/%s" % (machine, "open" if verb == "backup-open" else "ls"),
+                        "fields": {"q": q or "{}"} if q or verb == "backup-open" else {}}
             if verb == "peer-remove":
                 return run(verb, at=rest.partition(":")[0], peer_confirmed="")
             if verb == "rotate":            # Rotate keys' steps (kiwiserver.ui.rotate_job): /run as the page's buttons
@@ -11110,6 +11396,7 @@ def make_app(control: Control):
                 "switch-gone": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0], "gone": "1"}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
+                "updates-skip": {"post": "/updates/skip", "fields": {"machine": host, "on": "1" if rest.startswith("on:") else ""}},
                 "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},
                 "at-boot": {"post": "/unlock/at-boot", "fields": {"at": rest.split(":")[0], "name": host if ":" in rest else ""}},
                 "unlock-all": {"post": "/unlock/all", "fields": {"hosts": rest}},
@@ -12742,6 +13029,7 @@ def make_app(control: Control):
         row = next((h for h in info.get("hosts") or [] if h.get("name") == name), None)
         if row is None:
             return JSONResponse({"error": "no such machine"}, status_code=404)
+        row = dict(row, **api_windows(request, {"hosts": [row]}).get(name, {}))
         seen = next((h for h in (control.status() or {}).get("hosts") or [] if h.get("host") == name), None)
         if seen and not allowed(request, "settings"):
             seen = shown_peers(seen)
@@ -13050,3 +13338,4 @@ def serve(control: Control, listen="127.0.0.1:8740", https=None, tls_dir=None):
                         proxy_headers=bool(util.proxies()), forwarded_allow_ips=util.forwarded_allow(), timeout_graceful_shutdown=STOP_WAIT)
     finally:
         stop.set()
+        control.stop_downloads()

@@ -17,7 +17,7 @@ services:
 {% if caldav %}
       - HUB_CALDAV={{ caldav }}
 {% endif %}
-{% if 'nostr-relay' in module_config %}
+{% if 'nostr-relay' in (running if 'hub' in running else modules) %}
       - HUB_REGISTER_POW={{ (module_config.get('nostr-relay') or {}).get('register_pow', 20) }}
 {% endif %}
 {# only what the host says: unset, the distribution's own account-only mounts stand #}
@@ -51,7 +51,7 @@ services:
       kiwi.update.go-back: "true"
     # its page answers
     healthcheck:
-      test: ["CMD", "curl", "-s", "-o", "/dev/null", "http://127.0.0.1:80/"]
+      test: ["CMD", "curl", "-fsS", "-m", "8", "-o", "/dev/null", "http://127.0.0.1:80/"]
       interval: 60s
       timeout: 10s
       retries: 3

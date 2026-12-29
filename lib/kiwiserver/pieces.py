@@ -195,8 +195,8 @@ def window_of(updates):
     return "%s@%s+%d" % (",".join(u.get("days") or DAYS), u["time"], int(u["length_minutes"]))
 
 
-def _window_starts(window, now, tz):
-    """[(start, end)] in seconds of the window's openings from the day before `now` on, for eight days; [] without one."""
+def _window_starts(window, now, tz, ahead=7):
+    """[(start, end)] in seconds of the window's openings from the day before `now` on, through `ahead` days later."""
     import datetime
     m = re.fullmatch(r"([A-Za-z,]+)@(\d\d):(\d\d)\+(\d+)", str(window or ""))
     if not m:
@@ -209,11 +209,14 @@ def _window_starts(window, now, tz):
     days = set(m.group(1).split(","))
     today = datetime.datetime.fromtimestamp(now, zone).date()
     out = []
-    for d in range(-1, 8):
+    for d in range(-1, ahead + 1):
         day = today + datetime.timedelta(days=d)
         if DAYS[day.weekday()] not in days:
             continue
-        start = datetime.datetime(day.year, day.month, day.day, int(m.group(2)), int(m.group(3)), tzinfo=zone).timestamp()
+        local = datetime.datetime(day.year, day.month, day.day, int(m.group(2)), int(m.group(3)), tzinfo=zone)
+        start = local.timestamp()
+        if datetime.datetime.fromtimestamp(start, zone) != local:   # a time the clocks skip in spring
+            continue
         out.append((start, start + 60 * int(m.group(4))))
     return out
 
@@ -230,7 +233,7 @@ def window_ends(window, now, tz="UTC"):
 
 def window_next(window, now, tz="UTC"):
     """When the window opens next (seconds; `now` while it is open), or None without one."""
-    for a, b in _window_starts(window, now, tz):
+    for a, b in _window_starts(window, now, tz, ahead=14):      # (a week's one opening may fall into the hour skipped in spring)
         if b > now:
             return max(a, now)
     return None
@@ -428,6 +431,8 @@ def said(body):
             continue
         if parts[1] == "agent":         # which agent it is: from 2 on it runs the whole role its pieces bring
             out["agent"] = int(parts[2]) if parts[2].isdigit() else 0
+        elif parts[1] == "updates-skip" and len(parts) == 3 and re.fullmatch(r"[0-9]{1,11}", parts[2]):
+            out["updates_skip"] = int(parts[2])
         elif parts[1] == "names":       # the zone it holds
             out["names"] = parts[2][:64] if re.fullmatch(r"[0-9a-f]{64}", parts[2]) else None
         elif parts[1] == "near":        # a neighbour at its site, and how it is reached now

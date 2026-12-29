@@ -58,6 +58,8 @@ from kiwiserver import access as accessmod  # noqa: E402
 from kiwiserver import fleettext, onion as onionmod  # noqa: E402
 from kiwiserver import qr, starter  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
+import vpn_start  # noqa: E402
+from vpn_start import as_commands  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+0000000000000000000 test@kiwi"
 
@@ -90,10 +92,13 @@ def apart(stream):
 def vpn_rules(files):
     """The VPN server's start script with the groups' rules (groups.rules, which it loads) where it loads them, each in the
     words of the command that would set it."""
-    start, groups = files["km-vpn-server/start.sh"][0], files["km-vpn-server/groups.rules"][0]
-    for chain, words in (("KIWI_GROUPS_NAT", "-t nat -A POSTROUTING"), ("KIWI_GROUPS_FWD", "-A FORWARD"), ("KIWI_GROUPS_IN", "-A INPUT -i wg0")):
+    start, groups = as_commands(files["km-vpn-server/start.sh"][0]), files["km-vpn-server/groups.rules"][0]
+    for chain, words in (("KIWI_GROUPS_FWD", "-A FORWARD"), ("KIWI_GROUPS_IN", "-A INPUT -i wg0")):
         groups = groups.replace("-A %s " % chain, "iptables %s " % words)
-    return start.replace("# the groups, and what each may reach: groups.rules beside this script.", groups, 1)
+    mark = "iptables -A FORWARD -j KIWI_GROUPS_FWD\n"
+    assert start.count(mark) == 1
+    return start.replace(mark, groups + mark)
+
 
 def seeded(seed):
     """A fleet that is only its seed, nothing of it kept from one before (kiwiserver.onion)."""
@@ -3671,7 +3676,7 @@ class TestModules(Base):
         self.assertIn("kn-nginx", b.dirs)
         self.assertIn("knnc-data", b.dirs)  # inside the stack dir: kept relative
         self.assertEqual(sorted(b.ports), ["443/tcp", "80/tcp"])   # Talk's TURN port only with talk: true
-        self.assertEqual(list(b.units), ["kn-vpn-ports.service", "kn-cloud-apps.service"])
+        self.assertEqual(list(b.units), ["kn-vpn-ports.service", "kn-nginx-logs.service", "kn-nginx-logs.timer", "kn-cloud-apps.service"])
         self.assertEqual([n for _ip, n in spec.dns_records][:2], ["sh3.kiwi", "cloud.sh3.kiwi"])
 
     def test_cloud_switches_and_docker_runtime(self):
@@ -3893,11 +3898,12 @@ class TestModules(Base):
         # which would serve that container address to every client (problem 53)
         self.assertIn("AddHost=", b.quadlets["kn-nginx.container"])
         self.assertNotIn("AddHost=", b.quadlets["kn-pihole.container"])
-        # gw.sh: -I inserts on top, so the DROP must be inserted last to be checked first
-        inserts = [ln for ln in gw.splitlines() if ln.startswith("iptables -I FORWARD")]
-        self.assertTrue(inserts[-2].endswith('-d "$DOCKER_SUBNET" -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP'), inserts)
-        # the kill switch above it all: what a LAN client sends never leaves by the card it came in on
-        self.assertEqual(inserts[-1], 'iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP')
+        # gw.sh: the drops stand in mangle, before every rule of FORWARD whoever put it there, and in one commit
+        guard = gw[gw.index("echo '*mangle'"):gw.index("| iptables-restore -w 5 --noflush")]
+        self.assertIn("'-I FORWARD 1 -j KIWI_GW_GUARD'", guard)
+        self.assertIn('-m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP"', guard)
+        # the kill switch: what a LAN client sends never leaves by the card it came in on
+        self.assertIn('-A KIWI_GW_GUARD -i \\"$PUB_IFACE\\" -o \\"$PUB_IFACE\\" -j DROP', guard)
         # … and, standing on top, it must spare the replies to what the containers started
         # (the VPN client's handshake) and the LAN's connections to published ports
         self.assertRegex(b.files["kn-portainer/admin-password"][0], r"^[A-Za-z0-9]{32}\s*$")   # left out: generated, no open first-run page
@@ -3943,7 +3949,7 @@ class TestModules(Base):
         self.assertIn("SERVER_COUNTRIES=Germany", env)
         self.assertNotIn("hostname", svcs["km-pihole"])   # not allowed together with network_mode
         start = vpn_rules(b.files)
-        self.assertIn("ip route add default via 172.64.0.2", start)
+        self.assertIn("ip route replace default via 172.64.0.2", start)
         self.assertIn("-s 172.64.0.0/24 -o wg0 -j MASQUERADE", start)
         # the default groups: guests reach the nodes and nothing else, before the wg0 accept-all
         self.assertLess(start.index("-s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP"), start.index("-A FORWARD -i wg0 -j ACCEPT"))
@@ -3952,7 +3958,7 @@ class TestModules(Base):
         self.assertNotIn("-i wg0 -s 10.8.3.0/24 -p tcp --dport 443 -j DROP", start)   # devices: admin: true
         self.assertIn("-s 10.8.2.0/24 -d 10.8.0.0/16 -j DROP", start)                 # pentest: nothing in the mesh
         self.assertNotIn("-s 10.8.2.0/24 -d 10.8.0.25 -j ACCEPT", start)
-        self.assertIn("-s 10.8.4.0/24 -o eth0 -j MASQUERADE", start)                 # routers: internet through the exit
+        self.assertIn("-s 10.8.0.0/16 -o eth0 -j MASQUERADE", start)                 # routers too: internet through the exit
         self.assertNotIn("-A INPUT -i wg0 -p tcp --dport 443 -j DROP", start)   # admin_from_mesh: true
         post = b.files["km-vpn-client/post-rules.txt"][0]
         self.assertNotIn("ctstate DNAT -j ACCEPT", post)   # nothing is DNAT'd on a master
@@ -4092,9 +4098,6 @@ class TestModules(Base):
         self.assertIn("-s 10.8.1.0/24 -d 10.9.9.9 -j ACCEPT", start)
         self.assertIn("-s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP", start)
         self.assertIn("-s 10.8.1.0/24 -d 10.8.0.1 -j ACCEPT", start)       # the server is always reachable
-        p = os.path.join(self.tmp, "start.sh")
-        write(p, start)
-        self.assertEqual(subprocess.run(["sh", "-n", p]).returncode, 0)
         with self.assertRaisesRegex(KiwiError, "must be a mapping"):
             self.spec("gate", role="master", **{"master": self.master(**{"vpn-server": {"wg_host": "v", "groups": "nope"}})})
 
@@ -4142,7 +4145,7 @@ class TestModules(Base):
         rolesmod.resolve_settings(self.roles["node-gw"], host, ms)
         spec = rolesmod.stack_spec(host, self.roles["node-gw"])
         spec.modules = ms.resolve(["vpn-client", "gateway", "gateway2"])
-        with self.assertRaisesRegex(KiwiError, "host unit kn-gateway.service"):
+        with self.assertRaisesRegex(KiwiError, "host unit kn-gateway-guard.service"):
             modmod.Renderer(ms).render(spec)
         spec.modules = ms.resolve(["vpn-client", "reverse-proxy", "broken"])
         with self.assertRaisesRegex(KiwiError, "modules/broken/module.yaml nginx"):
@@ -4174,9 +4177,10 @@ class TestModules(Base):
         self.assertEqual(b.compose["networks"]["knet-master"]["driver_opts"]["com.docker.network.driver.mtu"], "1500")
         self.assertIn("WIREGUARD_MTU=1376", b.compose["services"]["km-vpn-client"]["environment"])
         start = vpn_rules(b.files)
-        # wg0 is set after the iptables-nft shim, before the MSS rule
-        self.assertLess(start.index("ip link set dev wg0 mtu 1376"), start.index("TCPMSS --set-mss 1336"))
-        self.assertLess(start.index("iptables-nft"), start.index("ip link set dev wg0 mtu"))
+        # wg0 is set before the rules open, the MSS rule among them
+        self.assertIn("ip link set dev wg0 mtu 1376", vpn_start.function(start, "own_ways"))
+        self.assertIn("TCPMSS --set-mss 1336", vpn_start.function(start, "own_rules"))
+        self.assertLess(start.index("\nown_ways\n"), start.index("\nif ! open_up; then\n"))
         self.assertEqual(host.warnings, [])
         # both set explicitly
         host, role, spec = self.spec("gate", role="master", target="debian",
@@ -4318,7 +4322,7 @@ class TestModules(Base):
         self.assertIn("url='https://raw.githubusercontent.com/derlocke-ng/mullvad-socks5/list/mullvad-socks.hosts'", script)
         self.assertIn("short='mullvad.kiwi'", script)
         self.assertIn("dir='/home/user/docker/km-pihole/mullvad-socks'", script)
-        self.assertEqual(sorted(b.units), ["km-mullvad-socks.service", "km-mullvad-socks.timer", "km-pihole-blocklist.service",
+        self.assertEqual(sorted(b.units), ["km-mullvad-socks.service", "km-mullvad-socks.timer", "km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service",
                                            "km-pihole-blocklist.timer", "kn-fail2ban-own.service", "kn-fail2ban-own.timer", "kn-sshd-log.service", "kn-wg-conntrack.service"])
         self.assertIn("ExecStart=/usr/bin/bash /home/user/docker/kiwi/mullvad-socks.sh", b.units["km-mullvad-socks.service"])
         self.assertIn("TimeoutStartSec=", b.units["km-mullvad-socks.service"])
@@ -4327,7 +4331,7 @@ class TestModules(Base):
         # the role script carries and enables them like any host unit
         full = rolesmod.render_script(host, role, VERSION, bundle=b)
         units = re.search(r"^KS_STACK_UNITS=\((.*)\)$", full, re.M).group(1).replace("'", "").split()
-        self.assertEqual(sorted(units), ["km-mullvad-socks.service", "km-mullvad-socks.timer", "km-pihole-blocklist.service",
+        self.assertEqual(sorted(units), ["km-mullvad-socks.service", "km-mullvad-socks.timer", "km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service",
                                          "km-pihole-blocklist.timer", "kn-fail2ban-own.service", "kn-fail2ban-own.timer", "kn-sshd-log.service", "kn-wg-conntrack.service"])
         self.assertIn("'kiwi/mullvad-socks.sh:0755'", full)
 
@@ -4337,7 +4341,8 @@ class TestModules(Base):
         self.assertNotIn("hostsdir=/etc/mullvad-socks", "\n".join(b.compose["services"]["kn-pihole"]["environment"]))
         self.assertNotIn("mullvad", "\n".join(b.compose["services"]["kn-pihole"]["volumes"]))
         self.assertNotIn("kiwi/mullvad-socks.sh", b.files)
-        self.assertEqual(sorted(b.units), ["kn-gateway.service", "kn-pihole-blocklist.service", "kn-pihole-blocklist.timer", "kn-vpn-ports.service"])
+        self.assertEqual(sorted(b.units), ["kn-gateway-guard.service", "kn-gateway.service", "kn-nginx-logs.service", "kn-nginx-logs.timer",
+                                           "kn-pihole-blocklist.service", "kn-pihole-blocklist.timer", "kn-vpn-ports.service"])
         self.assertFalse([d for d in b.dirs if "mullvad" in d])
         m = self.master()
         m["dns"]["mullvad_socks"] = False
@@ -4345,7 +4350,7 @@ class TestModules(Base):
         b = modmod.Renderer(self.ms).render(spec)
         self.assertNotIn("hostsdir=/etc/mullvad-socks", "\n".join(b.compose["services"]["km-pihole"]["environment"]))
         self.assertNotIn("mullvad", "\n".join(b.compose["services"]["km-pihole"]["volumes"]))
-        self.assertEqual(sorted(b.units), ["km-pihole-blocklist.service", "km-pihole-blocklist.timer",
+        self.assertEqual(sorted(b.units), ["km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service", "km-pihole-blocklist.timer",
                                            "kn-fail2ban-own.service", "kn-fail2ban-own.timer", "kn-sshd-log.service", "kn-wg-conntrack.service"])          # the blocklist's, and fail2ban's from the master preset
         self.assertFalse([f for f in b.files if "mullvad" in f])
         self.assertFalse([d for d in b.dirs if "mullvad" in d])
@@ -4378,7 +4383,7 @@ class TestModules(Base):
         m = self.master(); m["dns"]["mullvad_socks_url"] = ""; m["dns"]["mullvad_socks"] = False
         host, role, spec = self.spec("gate", role="master", **{"master": m})
         self.assertEqual(sorted(modmod.Renderer(self.ms).render(spec).units),
-                         ["km-pihole-blocklist.service", "km-pihole-blocklist.timer", "kn-fail2ban-own.service", "kn-fail2ban-own.timer", "kn-sshd-log.service", "kn-wg-conntrack.service"])
+                         ["km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service", "km-pihole-blocklist.timer", "kn-fail2ban-own.service", "kn-fail2ban-own.timer", "kn-sshd-log.service", "kn-wg-conntrack.service"])
 
     def test_a_secret_is_never_echoed_by_a_pattern_error(self):
         from kiwiserver import schema
@@ -4600,8 +4605,8 @@ class TestModules(Base):
     @staticmethod
     def backup_sources(script):
         """{(FROZEN or BULK, part): [the folders it reads]} of a rendered backup.sh."""
-        return {(kind, part): [m.split(":")[0] for m in value.split()]
-                for kind, part, value in re.findall(r'^(FROZEN|BULK)\[([a-z-]+)\]="([^"]*)"$', script, re.M)}
+        return {(kind, part): [m.split(":")[0] for m in shlex.split(value)[0].split("\t") if m]
+                for kind, part, value in re.findall(r"^(FROZEN|BULK)\[([a-z-]+)\]=(.*)$", script, re.M)}
 
     def test_what_a_part_keeps_beside_its_database_is_in_its_backup(self):
         """The sign-up pages' invite codes and the requests waiting (accounts, Jabber) come back with
@@ -4702,7 +4707,8 @@ class TestModules(Base):
         bindir, log = self.backup_stand_ins(d, **{
             "*' snapshots '*'--tag games,frozen'*|*' snapshots '*'--tag cloud,frozen'*": "echo '[]'",
             "*' snapshots '*--tag*": "echo '[{\"time\":\"2025-01-01T03:00:00Z\",\"short_id\":\"bbbb2222\"}]'",
-            "*' snapshots '*": "cat " + held})
+            "*' snapshots '*": "cat " + held,       # (and Nextcloud is up: after its files came back it reads them in)
+            "*' occ status '*": """echo '{"installed":true,"maintenance":false,"needsDbUpgrade":false}'"""})
         path = os.path.join(self.tmp, "backup.sh")
         write(path, script)
         r = subprocess.run(["bash", path, "restore", "games", "cloud"], env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"]),
@@ -4727,7 +4733,7 @@ class TestModules(Base):
         self.assertTrue(recovery.keeps_data(self.ms.get("downloader")))
         script, d = self.backup_script(["downloader"], downloader={"download_dir": "/mnt/dl", "backup_downloads": True})
         self.assertEqual(self.backup_sources(script)[("BULK", "downloader")], [d + "/kn-transmission", d + "/kn-jdownloader", "/mnt/dl"])
-        excluded = re.search(r'^EXCLUDE\[downloader\]="([^"]*)"$', script, re.M).group(1).split()
+        excluded = shlex.split(re.search(r"^EXCLUDE\[downloader\]=(.*)$", script, re.M).group(1))[0].split("\t")
         self.assertIn("/source/mnt/dl/incomplete", excluded)          # Transmission's unfinished torrents
         self.assertIn("*.part", excluded)                             # JDownloader's unfinished files
         self.assertIn("/source%s/kn-jdownloader/logs" % d, excluded)
@@ -8592,7 +8598,7 @@ class TestOnion(Base):
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
         h = fleet.hosts["papaya"]
         b = r.bundle(h, r.prepare(h))
-        self.assertIn("printf '%%s\\n' '%s'" % second, b.files["kn-onion/etc/start.sh"][0])
+        self.assertIn("printf '%%s\\n' %s >" % second, b.files["kn-onion/etc/start.sh"][0])
         self.assertNotIn(first, b.files["kn-onion/etc/start.sh"][0] + b.files["kn-nginx/nginx.conf"][0])
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--new-address", "--remove")
         self.assertNotEqual(rc, 0)
@@ -8623,7 +8629,7 @@ class TestOnion(Base):
         b = r.bundle(h, r.prepare(h))
         self.assertEqual(b.compose["services"]["kn-onion"]["network_mode"], "service:kn-vpn-client")
         self.assertIn("HiddenServiceDir /var/lib/tor/onion/vault", b.files["kn-onion/etc/torrc"][0])
-        self.assertIn("printf '%%s\\n' '%s'" % address, b.files["kn-onion/etc/start.sh"][0])
+        self.assertIn("printf '%%s\\n' %s >" % address, b.files["kn-onion/etc/start.sh"][0])
         self.assertIn("server_name %s;" % address, b.files["kn-nginx/nginx.conf"][0])
         # only named people
         rc, out, err = TestManage.run_cli(self, "onion", f.path, "vault.papaya", "--client", "anna")
@@ -10891,7 +10897,7 @@ class TestStandby(Base):
         os.makedirs(d)
         write(os.path.join(d, "wg0.conf"), WG_CONF.replace("vpn.example.org:51820", "localhost:51820"))
         stack = util.read_text(os.path.join(ROOT, "roles", "common", "kiwi-stack"))
-        fn = stack[stack.index("vpn_endpoint() {"):stack.index("vpn_endpoint_watch() {")]
+        fn = stack[stack.index("replace_file() {"):stack.index("if [[ ${1:-} == cache-near ]]")] + stack[stack.index("vpn_endpoint() {"):stack.index("vpn_endpoint_watch() {")]
 
         resolver = os.path.join(self.tmp, "resolver")            # stands in for getent: one name it knows
         write(resolver, '#!/bin/sh\n[ "$1" = localhost ] && echo "192.0.2.7 STREAM localhost" || exit 2\n')

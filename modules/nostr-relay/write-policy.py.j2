@@ -2,7 +2,7 @@
 # Who may post to the relay of {{ hostname }}. strfry hands over one JSON request per
 # line and reads one answer per line; anything that cannot be understood is refused.
 #
-#   the mesh                                     everything
+#   the local mesh                               everything except banned keys
 #   an admin (nostr-relay.write_pubkeys)         everything
 #   a connection proven (NIP-42) to be a member  everything it sends, whoever signed it:
 #                                                boards, groups and gift wraps are not
@@ -21,6 +21,11 @@ import sys
 import time
 
 MESH = [ipaddress.ip_network(net) for net in {{ (mesh_subnets or [mesh_subnet]) | tojson }}]
+{% set fed = (module_config.get('reverse-proxy') or {}).get('federation') or {} %}
+{% set linked = (fed.allow | as_list) + (fed.deny | as_list) %}
+{% for site in (fed.names or {}).values() %}{% set _ = linked.extend((site.allow | as_list) + (site.deny | as_list)) %}{% endfor %}
+{% for link in ((module_config.get('vpn-server') or {}).get('federation') or {}).values() if link['as'] %}{% set _ = linked.append(link['as']) %}{% endfor %}
+LINKED = [ipaddress.ip_network(net, strict=False) for net in {{ linked | select('network') | unique | list | tojson }}]
 ADMINS = set({{ write_pubkeys | tojson }})
 MODE = "{{ members }}"
 REGISTER_POW = {{ register_pow }}
@@ -72,7 +77,7 @@ def reachable(key):
 def from_mesh(request):
     try:
         address = ipaddress.ip_address(request.get("sourceInfo", ""))
-        return any(address in net for net in MESH)
+        return any(address in net for net in MESH) and not any(address in net for net in LINKED)
     except ValueError:                  # not an address: strfry's own stream or sync
         return False
 
@@ -132,11 +137,11 @@ def refusal(request, size=0):
     if request.get("type") != "new":
         return "invalid: not a request this relay understands"
     event, authed = request["event"], request.get("authed") or ""
-    if from_mesh(request) or event["pubkey"] in ADMINS or authed in ADMINS:
+    if event["pubkey"] in ADMINS or authed in ADMINS:
         return None
     if banned(authed) or banned(event["pubkey"]):
         return "restricted: this key is banned from this relay"
-    if authed and member(authed):
+    if from_mesh(request) or (authed and member(authed)):
         return None
     if event["kind"] == GIFT_WRAP and any(reachable(p) for p in tag_values(event, "p")):
         return note_refusal(request, size)
@@ -152,11 +157,11 @@ def load():
     binary = shutil.which("strfry") or "/app/strfry"
     try:
         scan = subprocess.run([binary, "--config=" + CONFIG, "scan", json.dumps({"kinds": [ACCOUNT, PEOPLE_LIST]})],
-                              capture_output=True, text=True, timeout=120)
+                              stdout=subprocess.PIPE, text=True, timeout=120, check=True)
         lines = scan.stdout.splitlines()
     except (OSError, subprocess.SubprocessError) as e:
         print("write policy: could not read the store: %s" % e, file=sys.stderr, flush=True)
-        return
+        sys.exit(1)
     for line in lines:
         try:
             learn(json.loads(line))

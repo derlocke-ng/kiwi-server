@@ -369,8 +369,9 @@ class Drives:
                                       "Symlinks": [b"/dev/disk/by-id/usb-Made_Up_Stick_0001-0:0\0",
                                                    b"/dev/disk/by-path/pci-0000:00:14.0-usb-0:1:1.0-scsi-0:0:0:0\0"],
                                       "Size": size, "HintSystem": False}},
-            B + "sdb1": {stick.BLOCK: {"Device": b"/dev/sdb1\0", "Drive": D + "stick", "Size": size},
-                         stick.PART: {}, stick.FS: {"MountPoints": [b"/run/media/a/STICK\0"]}},
+            B + "sdb1": {stick.BLOCK: {"Device": b"/dev/sdb1\0", "Drive": D + "stick", "Size": size, "IdType": "vfat",
+                                       "IdUsage": "filesystem", "IdLabel": "STICK"},
+                         stick.PART: {"Table": B + "sdb"}, stick.FS: {"MountPoints": [b"/run/media/a/STICK\0"]}},
             D + "stick": {stick.DRIVE: {"ConnectionBus": "usb", "Removable": True, "TimeDetected": 1000, "TimeMediaDetected": 1000}},
             B + "nvme0n1": {stick.BLOCK: {"Device": b"/dev/nvme0n1\0", "Drive": D + "disk", "Size": 2 ** 40,
                                           "HintSystem": True}},
@@ -464,7 +465,7 @@ class WriteAStick(unittest.TestCase):
 
         def answer(_question):
             util.write_text(self.image, "other")
-            return "yes"
+            return "sdb"
         with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus", return_value=bus), \
                 mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch("builtins.input", answer):
             cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
@@ -479,7 +480,7 @@ class WriteAStick(unittest.TestCase):
         def answer(_question):
             with open(self.image, "r+") as f:
                 f.write("other")
-            return "yes"
+            return "sdb"
         with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus", return_value=bus), \
                 mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch("builtins.input", answer), self.assertRaises(util.KiwiError):
             cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb", "--sha256", hashlib.sha256(b"asked").hexdigest()]))
@@ -587,7 +588,7 @@ class WriteAStick(unittest.TestCase):
 
         def answer(_question):
             bus.another_stick()
-            return "y"
+            return "sdb"
         with mock.patch.object(stick, "usb_sticks", lambda: [("/dev/sdb", "16G Made Up Stick")]), \
                 mock.patch.object(stick, "Bus", lambda: bus), mock.patch.object(sys.stdin, "isatty", lambda: True), \
                 mock.patch("builtins.input", answer), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -619,7 +620,8 @@ class WriteAStick(unittest.TestCase):
         same names for both, only since when it is there differs."""
         bus = Drives(self.target)
         bus.tree[Drives.B + "sdb"][stick.BLOCK]["Symlinks"] = []
-        name, _fixed, drive = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"]
+        name, _fixed, drive, on = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"]
+        self.assertEqual(on, ["STICK (vfat)"])
         args = cli.build_parser().parse_args(["stick", self.image, name, "--erase", "--drive", drive])
         with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus", return_value=bus), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -668,15 +670,83 @@ class WriteAStick(unittest.TestCase):
         out, asked = io.StringIO(), []
         with mock.patch.object(stick, "usb_sticks", lambda: [("/dev/sdb", "465.8G Portable SSD")]), \
                 mock.patch.object(stick, "Bus", lambda: bus), mock.patch.object(sys.stdin, "isatty", lambda: True), \
-                mock.patch("builtins.input", lambda q: asked.append(q) or "n"), contextlib.redirect_stdout(out), \
+                mock.patch("builtins.input", lambda q: asked.append(q) or "y"), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(out):
             cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
         self.assertIn("/dev/sdb is not removable: 500 GB Made Up Portable SSD", out.getvalue())
-        self.assertEqual(asked, ["Write papaya.iso to /dev/sdb (465.8G Portable SSD)? EVERYTHING ON IT IS ERASED. [y/N]: "])
+        # something on it: a "y" is not its name
+        self.assertEqual(asked, ["Write papaya.iso to /dev/sdb (465.8G Portable SSD)? EVERYTHING ON IT IS ERASED. Type its name, sdb: "])
+        self.assertIn("/dev/sdb is not empty: STICK (vfat)", out.getvalue())
+        self.assertIn("papaya.iso has no checksum here", out.getvalue())
         self.assertIn("nothing written", out.getvalue())
         self.assertEqual(bus.opened, [])
         # a stick the system calls removable: no such line
         self.assertEqual(stick.about(["/dev/sdb"], bus=Drives(self.target))["/dev/sdb"][1], "")
+        # an empty one, also with an empty partition table: asked as before, no name typed
+        empty = Drives(self.target)
+        del empty.tree[Drives.B + "sdb1"]
+        self.assertEqual(stick.about(["/dev/sdb"], bus=empty)["/dev/sdb"][3], [])
+        with mock.patch.object(stick, "usb_sticks", lambda: []), mock.patch.object(stick, "Bus", lambda: empty), \
+                mock.patch.object(sys.stdin, "isatty", lambda: True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+                mock.patch("builtins.input", lambda q: asked.append(q) or "y"):
+            cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
+        self.assertTrue(asked[-1].endswith("EVERYTHING ON IT IS ERASED. [y/N]: "), asked[-1])
+        self.assertEqual(empty.opened, [Drives.B + "sdb"])
+        # a file system on the whole of it, without partitions, is something on it too
+        empty.tree[Drives.B + "sdb"][stick.BLOCK].update(IdUsage="filesystem", IdType="ext4", IdLabel="")
+        self.assertEqual(stick.about(["/dev/sdb"], bus=empty)["/dev/sdb"][3], ["sdb (ext4)"])
+        # a kind without a use said, one nobody knows that is mounted, a part of the drive outside its partition table
+        whole = empty.tree[Drives.B + "sdb"]
+        whole[stick.BLOCK].update(IdUsage="", IdType="zfs_member")
+        self.assertEqual(stick.about(["/dev/sdb"], bus=empty)["/dev/sdb"][3], ["sdb (zfs_member)"])
+        whole[stick.BLOCK].update(IdType="")
+        whole[stick.FS] = {"MountPoints": [b"/run/media/a/x\0"]}
+        self.assertEqual(stick.about(["/dev/sdb"], bus=empty)["/dev/sdb"][3], ["sdb (no file system)"])
+        del whole[stick.FS]
+        empty.tree[Drives.B + "sdb2"] = {stick.BLOCK: {"Device": b"/dev/sdb2\0", "Drive": Drives.D + "stick", "IdType": "crypto_LUKS"}}
+        self.assertEqual(stick.about(["/dev/sdb"], bus=empty)["/dev/sdb"][3], ["sdb2 (crypto_LUKS)"])
+
+    def test_an_empty_disk_that_is_not_removable_wants_its_name_too(self):
+        # what is on it may be something nobody can read: an encrypted disk without a header
+        bus, asked, out = Drives(self.target), [], io.StringIO()
+        del bus.tree[Drives.B + "sdb1"]
+        bus.tree[Drives.D + "stick"][stick.DRIVE].update(Removable=False, Vendor="Made Up", Model="Portable SSD")
+        with mock.patch.object(stick, "usb_sticks", lambda: []), mock.patch.object(stick, "Bus", lambda: bus), \
+                mock.patch.object(sys.stdin, "isatty", lambda: True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            for said in ("y", "sdb"):
+                with mock.patch("builtins.input", lambda q: asked.append(q) or said):
+                    cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
+                self.assertEqual(bus.opened, [Drives.B + "sdb"] if said == "sdb" else [])
+        self.assertTrue(asked[0].endswith("Type its name, sdb: "), asked[0])
+        self.assertNotIn("is not empty", out.getvalue())
+
+    def test_a_drive_that_was_empty_when_asked_about_is_not_written_with_something_on_it(self):
+        # its partitions were not known yet when the question was asked, or somebody made some meanwhile
+        bus = Drives(self.target)
+        part = bus.tree.pop(Drives.B + "sdb1")
+        name, _fixed, drive, on = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"]
+        self.assertEqual(on, [])
+        for later in (False, True):         # before it is opened, and while the password is typed
+            def came():
+                bus.tree[Drives.B + "sdb1"] = part
+            bus.tree.pop(Drives.B + "sdb1", None)
+            if later:
+                bus.at_the_dialog = came
+            else:
+                came()
+            with self.assertRaises(util.KiwiError) as e:
+                stick.write(self.image, name, bus=bus, drive=drive)
+            self.assertIn("or what is on it", str(e.exception))
+            self.assertEqual((bus.unmounted, os.path.getsize(self.target)), ([], 0))
+
+    def test_a_checksum_beside_it_is_the_one_that_is_checked(self):
+        for name, beside, there in (("a.iso", ".install", True), ("a.iso", ".sha256", False), ("a.img", ".sha256", True), ("a.img.xz", ".sha256", True),
+                                    ("a.img", ".install", False), ("a.bin", ".sha256", False)):
+            path = os.path.join(self.tmp, name)
+            with open(path + beside, "w"):
+                pass
+            self.assertEqual(stick.recorded(path), there, (name, beside))
+            os.unlink(path + beside)
 
     def test_udisks_says_why(self):
         class Error(Exception):

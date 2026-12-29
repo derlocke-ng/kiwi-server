@@ -4,7 +4,7 @@ module:
   name: portainer
   title: Portainer
   summary: "The machine's containers in your browser"
-  version: 1.1.0
+  version: 1.2.0
   description: "Portainer CE — a web UI for the containers on this machine; local port 9443, and portainer.<hostname> behind the reverse proxy"
   category: system
   node_types: [master, node]
@@ -57,6 +57,7 @@ nginx:
   websocket: true
   comment: Portainer
   admin: true
+  admin_page: true
 
 backup:
   frozen:
@@ -74,6 +75,11 @@ settings:
     label: Host name
     help: "Empty: portainer.<hostname>."
     default: ""
+  - key: public_admin
+    type: bool
+    label: Public admin page
+    help: "Opens its admin page under its public name and at its onion address, if it has one."
+    default: false
   - key: image
     group: Advanced
     help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."

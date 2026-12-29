@@ -4,7 +4,7 @@ module:
   name: backup-server
   title: Backup server (restic)
   summary: "Keeps the backups of your machines"
-  version: 1.7.3
+  version: 1.9.0
   description: "Where the backup client of other machines stores its backups: restic's REST server behind the reverse proxy at backup.<hostname>. Each backup client reaches only its own repository, and can add to it but not delete."
   category: storage
   node_types: [node]
@@ -30,6 +30,7 @@ validate:
 templates:
   compose: docker-compose.yml.j2
   htpasswd: htpasswd.j2
+  open_script: backup-open.sh.j2
   offsite_script: offsite.sh.j2
   offsite_env: offsite.env.j2
   offsite_ca: offsite-ca.pem.j2
@@ -44,6 +45,8 @@ templates:
 outputs:
   # read again by the running server (live): a new or removed backup client restarts nothing
   htpasswd: { path: "{{ container_prefix }}-backup-server/users/htpasswd", mode: 0600, live: true }
+  # a look into a backup it keeps, for the control page (Open files…): kiwi-server sends what to read, and the password
+  open_script: { path: "kiwi/backup-open.sh", mode: 0755 }
   offsite_script: { path: "kiwi/backup-offsite.sh", mode: 0755, when: offsite }
   offsite_env: { path: "{{ container_prefix }}-backup-server/offsite.env", mode: 0600, when: offsite }
   offsite_ca: { path: "{{ container_prefix }}-backup-server/offsite-ca.pem", mode: 0644, when: offsite_ca }
@@ -86,7 +89,7 @@ nginx:
     - "proxy_request_buffering off;"
 
 # images its scripts run: pulled with the stack's images and kept by the prune
-helper_images: ["{{ offsite_image if offsite else '' }}"]
+helper_images: ["{{ restic_image }}", "{{ offsite_image if offsite else '' }}"]
 settings:
   - key: clients
     type: list
@@ -199,6 +202,10 @@ settings:
     group: Advanced
     help: "rclone, which makes the offsite copy."
     default: docker.io/rclone/rclone:1.76.1
+  - key: restic_image
+    group: Advanced
+    help: "restic, which opens a backup kept here for the control page (Open files…)."
+    default: docker.io/restic/restic:0.20.0
   - key: client_hashes
     type: map
     group: Generated

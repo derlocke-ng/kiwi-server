@@ -551,6 +551,15 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(controlsync.Api, "_connection", lambda self: conn):
             self.assertEqual(self.raised(api.call, "GET", "/api/v1/x"), "control-node-silent")
 
+    def test_every_machine_skips(self):
+        """The control node's own update of the network, with each machine told "Not this time"."""
+        c = controlmod.Control(self.path, kiwi_cmd=["true"], run_dir=self.tmp + "/ram")
+        with mock.patch.object(c, "locked", return_value=False), mock.patch.object(c, "fleet_info", return_value={"hosts": [{"name": "gate", "phase": "applied"}]}), \
+                mock.patch.object(c.skips, "current", return_value={"gate": {}}):
+            with self.assertRaises(KiwiError) as e:
+                c.start("update", user="control", self_first=False)
+            self.assertEqual((str(e.exception), util.error_name(e.exception)), ("Every machine skips this window.", "every-machine-skips"))
+
     def test_not_in_charge(self):
         """The spare control node, or one that was replaced: it answers, and is not the one to log in to."""
         api = controlsync.Api("https://control.kiwi")

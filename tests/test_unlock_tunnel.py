@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, have, write  # noqa: E402
 from kiwiserver import asleep, bootrelay, cli, config, control, luks, remote, store, ui, unlock, util, wgconf  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
+from vpn_start import as_commands  # noqa: E402
 
 
 def read(path):
@@ -415,7 +416,8 @@ class TestTheMastersSide(Tunnel):
             r._records = list(r._records) + list(records)
             gate = fleet.hosts["crumble"]
             b = r.bundle(gate, r.prepare(gate))
-            return gate, b.files["km-vpn-server/start.sh"][0]
+            write(os.path.join(self.tmp, "start.sh"), b.files["km-vpn-server/start.sh"][0])
+            return gate, as_commands(b.files["km-vpn-server/start.sh"][0])
         f0 = self.network(standby=False)
         gate, text = start(f0, [("10.8.0.30", "control.papaya.kiwi")])
         self.assertEqual(gate.module_settings["vpn-server"]["unlock_tunnels"], ["61009", str(bootrelay.ALLOW_PORT)])
@@ -431,14 +433,12 @@ class TestTheMastersSide(Tunnel):
             self.assertIn("-i wg0", ln)
             self.assertIn("-d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT", ln)     # the boot range, SSH's port, nothing else
         self.assertNotIn("-s 10.8.1.0/24 -d 10.8.240.0/20", text)               # guests: no
-        self.assertIn("iptables -I FORWARD 1 -i wg0 -o eth0 -d 172.64.0.1 -p tcp -m multiport --dports 61009,63063 -m conntrack "
+        self.assertIn("iptables -A FORWARD -i wg0 -o eth0 -d 172.64.0.1 -p tcp -m multiport --dports 61009,63063 -m conntrack "
                       "--ctstate DNAT --ctorigdstport 22 -j ACCEPT", text)
-        self.assertIn("iptables -I FORWARD 1 -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT --reject-with tcp-reset", text)   # all else there
+        self.assertIn("iptables -A FORWARD -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT --reject-with tcp-reset", text)   # all else there
         self.assertNotIn("-d 10.8.0.1 -p tcp -m multiport", text)               # no port at the master's own address any more
         self.assertNotIn("-i eth0 -p tcp -m multiport --dports", text)   # never from the Internet
-        p = os.path.join(self.tmp, "start.sh")
-        write(p, text)
-        self.assertEqual(subprocess.run(["sh", "-n", p]).returncode, 0)
+        self.assertEqual(subprocess.run(["sh", "-n", os.path.join(self.tmp, "start.sh")]).returncode, 0)
         f = self.network(standby=False)
         data = yaml.safe_load(read(f.path))
         data["hosts"]["crumble"]["master"]["vpn-server"]["admin_from_mesh"] = False
@@ -644,6 +644,40 @@ class TestAnAddressNotKnown(Tunnel):
         self.look("end", "damson")
         self.peers[3] = (self.OLD, self.now - 5)
         self.assertIn("from another address", self.look("allow", "damson", self.NEW, ok=False)[0])
+
+    def test_a_master_in_the_machines_own_lan_takes_another_address_of_that_lan(self):
+        """There each machine has an address of its own: another one of its site at another one of that LAN is at the same place."""
+        self.dials("damson", "192.168.2.118")
+        self.peers[3] = ("192.168.2.42", self.now - 5)
+        self.look("allow", "damson", "192.168.2.118")
+        self.assertIn("192.168.2.118", self.let_in("damson"))
+        self.look("end", "damson")
+        for other in ("10.0.0.42", "172.32.2.118", self.OLD):                   # another LAN, no LAN, the Internet
+            self.peers[3] = (other, self.now - 5)
+            self.assertIn("from another address", self.look("allow", "damson", "192.168.2.118", ok=False)[0], other)
+
+    def test_a_machine_that_runs_in_the_lan_lets_no_second_one_in_there(self):
+        """The machine itself is on the VPN from the LAN: whoever dials with its key from another address of that LAN has a copy."""
+        self.dials("damson", "192.168.2.118")
+        self.peers[1] = ("192.168.2.42", self.now - 5)
+        self.assertIn("from another address", self.look("allow", "damson", "192.168.2.118", ok=False)[0])
+        self.assertNotIn("192.168.2.118", self.let_in("damson"))
+
+    def test_an_allowed_address_of_the_lan_stays_when_the_gateway_shakes_hands(self):
+        self.dials("damson", "192.168.2.118")
+        keys = read(self.path("keys"))                                         # (plain is its site's gateway)
+        write(self.path("keys"), keys.replace("damson\t%s\t" % public(1), "damson\t%s,%s\t" % (public(1), public(3)), 1))
+        self.assertNotEqual(read(self.path("keys")), keys)
+        self.peers[3] = ("192.168.2.42", self.now - 5)
+        self.look("allow", "damson", "192.168.2.118")
+        for _ in range(3):
+            self.goes_on(30)
+            self.peers[3] = ("192.168.2.42", self.now - 2)
+            self.look()
+            self.assertIn("192.168.2.118", self.let_in("damson"))
+        self.peers[1] = ("192.168.2.174", self.now)       # it runs: what was allowed has done its work
+        self.look()
+        self.assertNotIn("192.168.2.118", self.let_in("damson"))
 
     def test_an_address_is_allowed_once_for_one_machine_and_ends(self):
         self.look()
@@ -1465,8 +1499,54 @@ class TestAllowOnce(Tunnel):
             self.assertIn("It changes its address within its provider's range, as behind a carrier NAT.", bootrelay.dial_words(z))
             self.assertNotIn("copied", " ".join(bootrelay.dial_words(z)))
         self.assertEqual(self.status(f, self.says(self.knock("198.18.1.1"), self.knock("198.18.7.9")))["problems"][0]["key"], "new-address")
+        # two addresses of one LAN (its boot system gets another one from the router): no provider, no carrier NAT
+        for z in self.dials(f, self.says(self.knock("192.168.2.42")), self.says(self.knock("192.168.2.118")))["asks"]:
+            self.assertEqual((z["copied"], z["changes"]), (False, False))
         # a tunnel of it was open, and it stopped there
         self.assertFalse(self.dials(f, self.says(self.knock(self.THIEF, last=200), "up damson 198.51.100.7 1"))["asks"][0]["copied"])
+
+    def test_a_master_in_its_lan_and_one_on_the_internet_see_it_at_two_addresses(self):
+        """One machine: its boot system's LAN address there, its router's here (node1, 29 Dec 2026: "its disk may have been copied")."""
+        f, lan = self.carried(), "192.168.2.118"
+        seen = "seen plain 192.168.2.42 %d" % (self.NOW - 20)
+        x, y = sorted(self.dials(f, self.says(self.knock(lan), seen, "up damson 192.168.2.174 1"), self.says(self.knock()))["asks"],
+                      key=lambda x: x["address"])
+        self.assertEqual([(z["address"], z["copied"], z["site"], z["wait"]) for z in (x, y)], [(lan, False, [], None), (self.NEW, False, [], None)])
+        self.assertEqual((x["here"], y["here"], y["others"]), (True, False, []))
+        self.assertIn("Another machine of its site is on the VPN from the same place.", bootrelay.dial_words(x))
+        # two at one master are two, and so are two on the Internet, whatever a master in the LAN sees
+        for one, two in (((self.knock(lan), self.knock(self.THIEF)), ()), ((self.knock(lan),), (self.knock(), self.knock(self.THIEF))),
+                         ((self.knock(lan), "up damson %s 1" % self.THIEF), ()), ((self.knock(lan), self.knock("10.0.0.5")), ())):
+            asks = self.dials(f, self.says(*one), self.says(*two))["asks"]
+            self.assertTrue(any(z["copied"] for z in asks), (one, two))
+        # it runs at home, at the master there: whoever dials the other master with its key is not let in, nor is one beside it
+        runs = "seen damson 192.168.2.42 %d" % (self.NOW - 5)
+        for asks in (self.dials(f, self.says(runs), self.says(self.knock(self.THIEF)))["asks"], self.dials(f, self.says(runs, self.knock(lan)))["asks"]):
+            self.assertEqual([(z["here"], z["site"]) for z in asks], [(False, [{"machine": "damson", "address": "192.168.2.42"}])])
+        # one of its site on the VPN from elsewhere, at the master that sees this one: nothing is allowed, as before
+        x = self.dials(f, self.says(self.knock(lan), "seen plain %s %d" % (self.OLD, self.NOW - 20)))["asks"][0]
+        self.assertEqual(x["site"], [{"machine": "plain", "address": self.OLD}])
+
+    def test_the_tunnel_from_before_may_be_dead_already(self):
+        """A router that got another address: its master holds the dead tunnel for a minute. Until that is known nothing is allowed,
+        and nothing is called a copy."""
+        f, up = self.carried(), "up damson %s 1" % self.OLD
+        x = self.dials(f, self.says(self.knock(self.THIEF, first=40), up))["asks"][0]
+        until = self.NOW - 40 + bootrelay.REDIAL + 1
+        self.assertEqual((x["copied"], x["others"], x["wait"]), (False, [], {"machine": "damson", "address": self.OLD, "until": until}))
+        self.assertIn("Its connection from %s may have just ended: it can be allowed from %s on." % (self.OLD, util.at(until)), bootrelay.dial_words(x))
+        a, b = self.masters([], crumble=self.says(self.knock(self.THIEF, first=40), up), crumble_b=self.says())
+        with a, b, self.assertRaisesRegex(KiwiError, "its connection from another address may have just ended: allow it from"):
+            bootrelay.allow(f.hosts["damson"], self.THIEF)
+        # that master was heard a while ago: what it said then counts, and the time named is still to come
+        x = bootrelay.dials(f, {"crumble": (self.says(self.knock(self.THIEF, first=70), up), self.NOW)}, now=self.NOW + 60)["asks"][0]
+        self.assertEqual((x["copied"], x["wait"]), (False, {"machine": "damson", "address": self.OLD, "until": self.NOW + 61}))
+        # another one of its site is on the VPN from elsewhere: nothing is allowed, and no time is named beside it
+        x = self.dials(f, self.says(self.knock(self.THIEF, first=40), up, "seen plain %s %d" % (self.OLD, self.NOW - 5)))["asks"][0]
+        self.assertEqual((x["wait"], [z["machine"] for z in x["site"]]), (None, ["plain"]))
+        # open still after that: two at once
+        x = self.dials(f, self.says(self.knock(self.THIEF, first=bootrelay.REDIAL + 1), up))["asks"][0]
+        self.assertEqual((x["copied"], x["others"], x["wait"]), (True, [self.OLD], None))
 
     def test_the_other_machines_of_its_site_at_the_same_address_are_named(self):
         f = self.carried()

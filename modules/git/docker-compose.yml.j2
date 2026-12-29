@@ -3,8 +3,7 @@ services:
   {{ container_prefix }}-git:
     image: {{ image }}
     container_name: {{ container_prefix }}-git
-    # the image's user; the stack user, who owns the data directory, is uid 1000 too
-    user: "1000:1000"
+    user: "{{ user_id }}:{{ user_id }}"
     entrypoint: ["/bin/sh"]
     command: ["/kiwi-start.sh"]
     environment:

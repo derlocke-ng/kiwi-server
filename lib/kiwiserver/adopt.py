@@ -356,6 +356,10 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
                 "-o", "ControlPersist=120", "-o", "IdentitiesOnly=yes"] + remote.jump_opts()
         if remote.KNOWN_HOSTS and os.path.isfile(host.fleet.resolve_path("secrets/admin_ed25519")):
             opts += ["-i", host.fleet.resolve_path("secrets/admin_ed25519")]    # a board kiwi-server built takes it
+            # and the person's own keys, which a rented server was ordered with: with an -i, ssh leaves its usual ones out
+            for own in ("id_ed25519", "id_ecdsa", "id_rsa"):
+                if os.path.isfile(os.path.expanduser("~/.ssh/" + own)):
+                    opts += ["-i", os.path.expanduser("~/.ssh/" + own)]
         if remote.KNOWN_HOSTS:
             opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
         dest = "/tmp/kiwi-adopt"

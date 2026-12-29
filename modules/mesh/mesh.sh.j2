@@ -891,7 +891,12 @@ N
     trap 'names_back; site_down || true; rm -f "$q"; rm -rf "${looks:?}"' EXIT; trap 'exit 0' TERM INT
     tick=0; can=''; pcs_count=1
     while :; do
-        began=${EPOCHREALTIME/[.,]/}
+        if [[ -v EPOCHREALTIME ]]; then
+            began=${EPOCHREALTIME/[.,]/}
+        else
+            began=$(date +%s%6N)   # Bash 4.4
+            EPOCHSECONDS=$(( began / 1000000 ))
+        fi
         if [ -z "$own" ]; then own=$(address) || own=''; fi
         if (( tick % every == 0 )); then
             if able; then can=1; else can=''; fi; key_now=$(own_key | sha256sum)
@@ -986,6 +991,13 @@ N
                 fi
             done
         fi
+{% if not config_b_present %}
+        # Retire the old link only once the remaining master answers.
+        if [ -n "$netd" ] && [ -e "$sys/kiwi-mesh-b" ] && [ ! -e "$dir/b.conf" ] && [ -s "$dir/a.conf" ] &&
+            [[ -n ${MASTER[a]} && $pinged = *" ${MASTER[a]} "* ]] && command -v ping >/dev/null; then
+            ip link delete kiwi-mesh-b 2>/dev/null || true
+        fi
+{% endif %}
         says
         if (( tick % every == 0 )); then
             for name in "${!n_line[@]}"; do          # (a route the gateway's own script flushed)
@@ -1017,21 +1029,37 @@ N
         fi
         tick=$(( tick + 1 ))
         # (the rest of this second: a look takes as long as its slowest answer)
-        spent=$(( ${EPOCHREALTIME/[.,]/} - began ))
+        if [[ -v EPOCHREALTIME ]]; then spent=$(( ${EPOCHREALTIME/[.,]/} - began ))
+        else spent=$(( $(date +%s%6N) - began )); fi
         if (( spent < 1000000 )); then sleep "0.$(printf '%06d' $(( 1000000 - spent )))"; fi
     done
 fi
-changed=0
+reload=$net/.kiwi-reload
+pending() {
+    touch "$reload" "$@"
+    sync "$reload" "$@" "$net"
+}
 put() {     # FILE MODE GROUP: the text on stdin, written only when it is another
-    local tmp; tmp=$(mktemp)
-    cat > "$tmp"
+    local tmp
+    tmp=$(mktemp "$1.XXXXXX")
+    install -m "$2" -o root -g "$3" /dev/stdin "$tmp" || { rm -f "$tmp"; return 1; }
     if [ -f "$1" ] && [ "$(<"$tmp")" = "$(<"$1")" ]; then rm -f "$tmp"; return 0; fi
-    install -m "$2" -o root -g "$3" "$tmp" "$1"; rm -f "$tmp"; changed=1
+    case $1 in
+        *.key|*.psk|*.netdev) pending "$remake" ;;
+        *.conf) pending ;;
+        *.network) if [ -n "$netd" ]; then pending; else pending "$remake"; fi ;;
+    esac
+    sync "$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; return 1; }
 }
 own=$(address) || own=''
 one() {     # LETTER
     local c=$dir/$1.conf ifc=kiwi-mesh-$1 key psk pub ep addr mtu allowed=$subnet routes
-    [ -s "$c" ] && [ -n "$subnet" ] || { rm -f "$net/50-$ifc.netdev" "$net/50-$ifc.network" "$net/$ifc.key" "$net/$ifc.psk"; return 0; }
+    local remake=$net/.$ifc-remake
+    if [ ! -s "$c" ] || [ -z "$subnet" ]; then
+        if [ -e "$net/50-$ifc.netdev" ] || [ -e "$net/50-$ifc.network" ]; then pending; fi
+        rm -f "$net/50-$ifc.netdev" "$net/50-$ifc.network" "$net/$ifc.key" "$net/$ifc.psk"
+        return 0
+    fi
     key=$(field Interface PrivateKey "$c"); addr=$(field Interface Address "$c"); addr=${addr%%/*}; addr=${addr%%,*}
     pub=$(field Peer PublicKey "$c"); psk=$(field Peer PresharedKey "$c"); ep=$(field Peer Endpoint "$c")
     # (without wireguard-tools nobody here could connect it: systemd-networkd does, to what the config says)
@@ -1044,6 +1072,13 @@ one() {     # LETTER
     routes=$(printf '[Route]\nDestination=%s\nPreferredSource=%s\nMetric=%s' "$subnet" "$own" "${METRIC[$1]}")
     # the master itself always through its own tunnel: the watch asks it there, and its DNS server answers there
     if [ -n "${MASTER[$1]}" ]; then routes+=$(printf '\n[Route]\nDestination=%s/32\nPreferredSource=%s' "${MASTER[$1]}" "$own"); fi
+{% if linked_subnets %}
+    # the linked networks' VPN subnets, through the first master, which holds the links: what runs here may ask a service
+    # they opened (Nextcloud's shares between two clouds). What they open is their master's to say
+    local x; if [ "$1" = a ]; then for x in {{ linked_subnets | join(' ') }}; do
+        allowed+=",$x"; routes+=$(printf '\n[Route]\nDestination=%s\nPreferredSource=%s' "$x" "$own")
+    done; fi
+{% endif %}
     if [ "$1" = b ] && [ -n "$phones" ]; then
         allowed+=",$phones"; routes+=$(printf '\n[Route]\nDestination=%s\nPreferredSource=%s' "$phones" "$own")
     fi
@@ -1060,10 +1095,9 @@ one() {     # LETTER
     if [ -n "${MASTER[$1]}" ]; then routes+=$(printf '\n[Route]\nDestination=%s/32\nTable=%s' "${MASTER[$1]}" "${WAY[out]}"); fi
     if [ "$1" = b ] && [ -n "$phones" ]; then routes+=$(printf '\n[Route]\nDestination=%s\nTable=%s' "$phones" "${WAY[out]}"); fi
 {% endif %}
-    local was=$changed; changed=0
-    # (not through a pipe: `changed` would be set in a shell of its own, and a new key alone never reached the interface)
     put "$net/$ifc.key" 0640 systemd-network < <(printf '%s' "$key")
-    if [ -n "$psk" ]; then put "$net/$ifc.psk" 0640 systemd-network < <(printf '%s' "$psk"); else rm -f "$net/$ifc.psk"; fi
+    if [ -n "$psk" ]; then put "$net/$ifc.psk" 0640 systemd-network < <(printf '%s' "$psk")
+    elif [ -e "$net/$ifc.psk" ]; then pending "$remake"; rm -f "$net/$ifc.psk"; fi
     put "$net/50-$ifc.netdev" 0640 systemd-network <<N
 [NetDev]
 Name=$ifc
@@ -1080,10 +1114,6 @@ $named
 AllowedIPs=$allowed{{ ',0.0.0.0/0' if gateway else '' }}
 PersistentKeepalive=25
 N
-    # systemd-networkd keeps the key and the peer an interface was made with: with others it is made anew
-    if [ "$changed" = 1 ] && [ -e "${KIWI_MESH_SYS:-/sys/class/net}/$ifc" ]; then ip link delete "$ifc" 2>/dev/null || true; fi
-    [ "$changed" = 0 ] || was=1
-    changed=0
     put "$net/50-$ifc.network" 0644 root <<N
 [Match]
 Name=$ifc
@@ -1093,9 +1123,10 @@ MTUBytes=$mtu
 Address=$own/32
 $routes
 N
-    # (systemd-networkd takes away what the file no longer names, an address or a route: by hand the interface is made anew)
-    if [ "$changed" = 1 ] && [ -z "$netd" ] && [ -e "$sys/$ifc" ]; then ip link delete "$ifc" 2>/dev/null || true; fi
-    [ "$was" = 0 ] || changed=1
+    # Finish both files before replacing a link. networkd can change routes in place.
+    if [ -e "$remake" ] && [ -e "$sys/$ifc" ]; then
+        ip link delete "$ifc" || [ ! -e "$sys/$ifc" ]       # (gone meanwhile is as good)
+    fi
 }
 # (the ports it opens on the VPN first: kn-vpn-ports.service has them loaded, unless somebody took them away)
 ports=${KIWI_VPN_PORTS:-{{ docker_dir }}/kiwi/vpn-ports.sh}
@@ -1110,20 +1141,27 @@ fi
 if [ -n "$netd" ]; then
     systemctl is-enabled -q systemd-networkd 2>/dev/null || systemctl enable -q systemd-networkd
     systemctl is-active -q systemd-networkd || systemctl start systemd-networkd
-    if [ "$changed" = 1 ]; then networkctl reload; fi
+    if [ -e "$reload" ]; then networkctl reload; fi
 elif ! command -v wg >/dev/null 2>&1; then
     echo "mesh: this machine has neither systemd-networkd nor wireguard-tools: nothing here can set up its VPN" >&2; exit 1
-elif [ -d /etc/NetworkManager/conf.d ] && [ "$changed" = 1 ]; then
+elif [ -d /etc/NetworkManager/conf.d ] && [ -e "$reload" ]; then
     nmcli general reload conf >/dev/null 2>&1 || true       # (before the interfaces are there: it would take them on)
 fi
 failed=''
 for x in a b; do
     if [ -z "$netd" ]; then
         # (the other master's goes on, and so do the rules below: the error is this script's end)
-        set_up "kiwi-mesh-$x" || { echo "mesh: kiwi-mesh-$x could not be set up" >&2; failed=1; }
+        if set_up "kiwi-mesh-$x"; then rm -f "$net/.kiwi-mesh-$x-remake"       # (each by itself: the next run would take a tunnel down that works)
+        else echo "mesh: kiwi-mesh-$x could not be set up" >&2; failed=1; fi
     elif ip link show "kiwi-mesh-$x" >/dev/null 2>&1; then set_up "kiwi-mesh-$x" || true; fi
     loose "kiwi-mesh-$x"
 done
+if [ -z "$failed" ] && [ -e "$reload" ]; then
+    sync "$net"
+    rm -f "$net"/.kiwi-mesh-{a,b}-remake
+    sync "$net"
+    rm -f "$reload"
+fi
 # (the network had a standby master, and what came from it was dropped: it may be the master now. Before the tunnel goes
 # there: WireGuard asks again only 5 s after an answer that was dropped, and once more after the next)
 [ "$MANY" -ge 2 ] || nft delete table inet kiwi_mesh_left 2>/dev/null || true

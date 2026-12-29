@@ -1,5 +1,5 @@
 # firefox-sync: Mozilla's sync server and its database, as Mozilla's own stand-alone set-up wires them
-{% set db = "postgres://sync:" ~ db_password ~ "@" ~ container_prefix ~ "-ffsync-db:5432/syncserver" %}
+{% set db = "postgres://sync:" ~ (db_password | replace('$$', '$') | urlencode | replace('/', '%2F')) ~ "@" ~ container_prefix ~ "-ffsync-db:5432/syncserver" %}
 services:
   {{ container_prefix }}-ffsync:
     image: {{ image }}
@@ -43,7 +43,7 @@ services:
     container_name: {{ container_prefix }}-ffsync-db
     environment:
       - POSTGRES_USER=sync
-      - POSTGRES_PASSWORD={{ db_password }}
+      - {{ ('POSTGRES_PASSWORD=' ~ db_password) | tojson }}
       - POSTGRES_DB=syncserver
     networks:
       {{ network_name }}: {}

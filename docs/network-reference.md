@@ -910,7 +910,7 @@ permits nothing but the linked network's own domain, so it can sign nothing of y
 
 - the control page: *Linked networks*, a download with the CA's fingerprint;
 - Kiwi Server: the area *Linked networks*, *CA certificate*, *Save…*;
-- `kiwi-server link ~/kiwi/fleet.yaml --ca kiwi2` prints it.
+- `kiwi-server link ~/kiwi/fleet.yaml --ca kiwi2` prints it;
 - `kiwi-server connect` puts it into this controller's browsers, beside your own CA.
 
 A linked network with your own domain (translated at the link) gets its names signed by
@@ -927,6 +927,21 @@ or **Copy** and send it to the other admin to import as a link file. Its own CA 
 offered: it could sign your names. Networks linked before 2.222.0 bring their CA when they
 are linked again: on the control page, *CA certificate* says that their link file brought
 none, and *Their link file…* leads to *Link a network*, where their link file is taken again.
+
+### Share files between two Nextclouds
+
+When each network opens its Nextcloud to the other (`access NETWORK PARTNER cloud.NODE`, on both sides), a person of one
+can share a file or folder with a person of the other: *Share*, then the person's federated cloud ID,
+`NAME@cloud.NODE.DOMAIN`. The other person accepts it in their own Nextcloud and finds it in the folder *Shared*.
+
+- The file stays on the owner's Nextcloud. Both sides change the same file, by the rights the owner gave.
+- Nobody needs an account on the other Nextcloud, and neither side sees the other's people, address books or other files.
+- The two servers talk to each other directly: apply both nodes after linking, so that each has the route to the other
+  network and its CA certificate, and a site's gateway machine too, so that its DNS server knows the other network's names. Both networks need a control node, whose apply sets the nodes up to ask the masters for names.
+- Two networks with the same domain (both `home`) can link, but their Nextclouds cannot share: each calls itself by a
+  name that means another machine on the other side.
+- After an interruption of the link, Nextcloud looks after a share that did not answer once in ten minutes.
+- Nextcloud takes five new shares in 20 minutes from another server; the next one fails with *Failed to create share*.
 
 ### Another exit every day
 

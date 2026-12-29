@@ -8,7 +8,7 @@ rules on both ways, from the machine's own lsblk:
   volume, LVM, swap, a RAID member), is write-protected, has no name that stays (by-id), is a disk of the network's record
   or too small for the image. Internal disks are not listed at all;
 - what is on it is shown before (model, size, serial, partitions, file systems, labels);
-- what is not plainly an SD card (a USB stick or disk, a drive over CARD_MOST) is written only with its name typed;
+- what is not empty, or not plainly an SD card (a USB stick or disk, a drive over CARD_MOST), is written only with its name typed;
 - the drive is named by its by-id name and checked again right before the first byte: what was shown (`seen`), its size
   and serial; another one under that name is refused;
 - the card's first MiB is zeroed first and written last, and the whole image is read back and compared. On failure clear
@@ -160,8 +160,8 @@ def in_use(everything, mounts, members=True):
 def drives(text, links=None, known=None, need=0):
     """The drives an image may go to, from lsblk's JSON (`lsblk -J -b -O`; `links`: {/dev/sdX: [by-id names]} where lsblk
     has no ID-LINK): [{name, dev, id, size, size_said, model, serial, tran, kind (card or drive), parts, refused, ask, unmount,
-    seen}]. `refused`: why it is never written; `ask`: why it is written only with its name typed (it is not plainly an SD
-    card); both "" for a plain SD card. `known`: known_names()'s, the network's own disks; `need`: the image's bytes. Only
+    seen}]. `refused`: why it is never written; `ask`: why it is written only with its name typed (it is not empty, or not
+    plainly an SD card); both "" for an empty SD card. `known`: known_names()'s, the network's own disks; `need`: the image's bytes. Only
     drives that are removable at all are listed: an internal disk is never offered."""
     try:
         devs = json.loads(text).get("blockdevices") or []
@@ -211,6 +211,8 @@ def drives(text, links=None, known=None, need=0):
                        else "Not an SD card")
             elif size > CARD_MOST:
                 ask = "Bigger than %d GB" % (CARD_MOST // 10 ** 9)
+            elif partitions:        # (the owner, 29 Dec 2026: whatever has something on it is written only with its name typed)
+                ask = "Not empty: %d partition%s" % (len(partitions), "" if len(partitions) == 1 else "s")
         x = {"name": name, "dev": dev, "id": ident, "size": size, "size_said": size_said(size), "model": model or "No model name",
              "serial": str(d.get("serial") or "").strip(), "tran": "mmc" if mmc else tran, "kind": "card" if card else "drive",
              "aliases": aliases(d, links), "number": d.get("maj:min"), "diskseq": str(d.get("diskseq") or ""),
@@ -238,7 +240,8 @@ def judged(d, known=None, need=0):
 def seen(drive):
     """A mark of what the person was shown of a drive: its name that stays, size, serial, model, and what is on it. It goes
     along with the write; a drive that is not as shown by then is not written."""
-    text = json.dumps({k: v for k, v in drive.items() if k not in ("seen", "size_said")}, sort_keys=True)
+    # (without what the question says beside it: that is worked out where it is asked, and what is on the drive stands here itself)
+    text = json.dumps({k: v for k, v in drive.items() if k not in ("seen", "size_said", "ask")}, sort_keys=True)
     # (a machine's report squeezes runs of spaces, its own lsblk does not: "Generic  STORAGE" is the same drive)
     text = re.sub(r" {2,}", " ", text)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
@@ -365,8 +368,8 @@ def allowed(d, seen_as="", typed=""):
         raise KiwiError("%s is not as it was shown: another card, or what is on it changed. Nothing was written: look at it again"
                         % d["name"])
     if d["ask"] and (typed or "").strip() != d["name"]:
-        raise KiwiError("%s is not plainly an SD card (%s): type its name, %s, to write it. Nothing was written"
-                        % (d["name"], d["ask"].lower(), d["name"]))
+        raise KiwiError("%s: %s. Type its name, %s, to write it. Nothing was written"
+                        % (d["name"], d["ask"], d["name"]))
 
 
 # ---- the image ----------------------------------------------------------------------------------------------------------

@@ -40,7 +40,7 @@ op=$1; shift
 case $op in end|begin|noadmin) ;; *) exit 2 ;; esac
 known= all=
 for id; do
-    list=$(api GET "admin/users?limit=50&login_name=$id")
+    list=$(api GET "admin/users?limit=50&login_name=$id") || nolook
     got=$(printf '%s\n' "$list" | sed 's/},{"id":/}\n{"id":/g' | grep "\"login_name\":\"$id\"" || true)
     if [ -z "$got" ]; then
         other=

@@ -63,13 +63,13 @@ k() { $rt run --rm --log-driver none --network host -e KANIDM_URL=$url -e KANIDM
 # (not one word for everybody: Kanidm joins the words of all of a person's groups)
 admins_claims() {
     for g in admins kiwi_not_admin; do k group get $g 2>&1 | grep -q "name: $g" || k group create $g >/dev/null 2>&1; done
-    k system oauth2 update-claim-map "$1" kiwi_roles admins admin >/dev/null 2>&1 || true
-    k system oauth2 update-claim-map "$1" kiwi_roles kiwi_not_admin user >/dev/null 2>&1 || true
-    k system oauth2 update-claim-map "$1" kiwi_roles idm_all_persons network >/dev/null 2>&1 || true
-    k system oauth2 update-claim-map-join "$1" kiwi_roles array >/dev/null 2>&1 || true
-    k system oauth2 update-claim-map "$1" immich_role admins admin >/dev/null 2>&1 || true
-    k system oauth2 update-claim-map "$1" immich_role kiwi_not_admin user >/dev/null 2>&1 || true
-    k system oauth2 update-claim-map-join "$1" immich_role ssv >/dev/null 2>&1 || true
+    k system oauth2 update-claim-map "$1" kiwi_roles admins admin >/dev/null 2>&1 || policy_ok=
+    k system oauth2 update-claim-map "$1" kiwi_roles kiwi_not_admin user >/dev/null 2>&1 || policy_ok=
+    k system oauth2 update-claim-map "$1" kiwi_roles idm_all_persons network >/dev/null 2>&1 || policy_ok=
+    k system oauth2 update-claim-map-join "$1" kiwi_roles array >/dev/null 2>&1 || policy_ok=
+    k system oauth2 update-claim-map "$1" immich_role admins admin >/dev/null 2>&1 || policy_ok=
+    k system oauth2 update-claim-map "$1" immich_role kiwi_not_admin user >/dev/null 2>&1 || policy_ok=
+    k system oauth2 update-claim-map-join "$1" immich_role ssv >/dev/null 2>&1 || policy_ok=
 }
 {% endif %}
 KANIDM_PASSWORD=$pw; export KANIDM_PASSWORD
@@ -96,6 +96,7 @@ not_admins() {      # kiwi_not_admin: every person who is not in admins
 # the rules for everyone, set again when the settings change: what a person needs to sign in,
 # how long a password is at least, and (Jabber) that LDAP takes the same password as the pages
 policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 {{ 'admins5 computers1 tech1 roles1 ' if internal else '' }}{{ brand or 'Kiwi' }}"
+policy_ok=yes look_ok=yes
 mark={{ docker_dir }}/{{ container_prefix }}-{{ part }}/data/.kiwi-policy
 if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable idm_all_persons >/dev/null 2>&1 || true
@@ -117,13 +118,14 @@ if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
         k group posix set "$g" >/dev/null 2>&1 || true
     done
     k group account-policy enable computers >/dev/null 2>&1 || true
-    k group account-policy allow-primary-cred-fallback computers true >/dev/null 2>&1 || true
+    k group account-policy allow-primary-cred-fallback computers true >/dev/null 2>&1 || policy_ok=
     # the people who manage the network without being an admin (the control page's roles): there to be picked
     for g in operators viewers; do
         k group get "$g" 2>&1 | grep -q "name: $g" || k group create "$g" >/dev/null 2>&1
     done
     # the clients made before the network had admins: their claims too
-    for c in $(k system oauth2 list 2>/dev/null | sed -n 's/^name: *//p'); do admins_claims "$c"; done
+    clients=$(k system oauth2 list 2>/dev/null) || policy_ok=
+    for c in $(printf '%s\n' "$clients" | sed -n 's/^name: *//p'); do admins_claims "$c"; done
     not_admins
 {% endif %}
     # Kanidm's own pages look like the network's: its name, and the kiwi as their logo. The domain
@@ -132,13 +134,21 @@ if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
           grep -o 'new_password[^,}]*' | sed 's/new_password[": ]*//; s/"//g' | tr -d ' \n')
     ka() { $rt run --rm --log-driver none --network host -e KANIDM_URL=$url -e KANIDM_SKIP_HOSTNAME_VERIFICATION=true -e KANIDM_ACCEPT_INVALID_CERTS=true \
                -e KANIDM_NAME=admin -e RUST_LOG=error ${KANIDM_PASSWORD:+-e KANIDM_PASSWORD} -v "$work:/root:z" "$tools" kanidm "$@" </dev/null; }
-    if [ -n "$apw" ]; then KANIDM_PASSWORD=$apw; export KANIDM_PASSWORD; ka login >/dev/null 2>&1 || true; unset KANIDM_PASSWORD; fi
-    ka system domain set-displayname "{{ brand or 'Kiwi' }}" >/dev/null 2>&1 || true
+    if [ -n "$apw" ]; then
+        KANIDM_PASSWORD=$apw; export KANIDM_PASSWORD; ka login >/dev/null 2>&1 || look_ok=; unset KANIDM_PASSWORD
+    else look_ok=; fi
+    ka system domain set-displayname "{{ brand or 'Kiwi' }}" >/dev/null 2>&1 || look_ok=
     cat > "$work/kiwi.svg" <<'SVG'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#7b5a3c"/><circle cx="12" cy="12" r="9.3" fill="#8dc63f"/><circle cx="12" cy="12" r="3.3" fill="#f4f1d6"/><circle cx="17.7" cy="12.0" r=".75" fill="#1f2a1a"/><circle cx="16.6" cy="15.4" r=".75" fill="#1f2a1a"/><circle cx="13.8" cy="17.4" r=".75" fill="#1f2a1a"/><circle cx="10.2" cy="17.4" r=".75" fill="#1f2a1a"/><circle cx="7.4" cy="15.4" r=".75" fill="#1f2a1a"/><circle cx="6.3" cy="12.0" r=".75" fill="#1f2a1a"/><circle cx="7.4" cy="8.6" r=".75" fill="#1f2a1a"/><circle cx="10.2" cy="6.6" r=".75" fill="#1f2a1a"/><circle cx="13.8" cy="6.6" r=".75" fill="#1f2a1a"/><circle cx="16.6" cy="8.6" r=".75" fill="#1f2a1a"/></svg>
 SVG
-    ka system domain set-image /root/kiwi.svg svg >/dev/null 2>&1 || true
-    printf '%s' "$policy" > "$mark"
+    ka system domain set-image /root/kiwi.svg svg >/dev/null 2>&1 || look_ok=
+    # A missing name or logo is no failure: it is said, and the next setup tries again.
+    [ -n "$look_ok" ] || echo "accounts: Kanidm's own pages keep their name and logo for now" >&2
+    if [ -n "$policy_ok$look_ok" ] && [ "$policy_ok" = "$look_ok" ]; then
+        printf '%s' "$policy" > "$mark.new"
+        sync "$mark.new"
+        mv -fT "$mark.new" "$mark"
+    fi
 fi
 # Who may change their own user name at Kanidm: everyone, as it comes. The apps know people by the
 # account's id, but Forgejo and Immich keep the name and address of the first sign-in: whoever takes that name later is refused.
@@ -288,7 +298,7 @@ case "${1:-}" in
         elif grep -qx 'credential_type_minimum: mfa' "$work/group" "$work/everyone"; then
             required=true
         fi
-        k person list -o json 2>/dev/null | grep '^\[ *{.*\]$' > "$work/all" || exit 4
+        k person list -o json 2>/dev/null | grep -E '^\[ *(\]|\{.*\]) *$' > "$work/all" || exit 4       # (nobody yet: [])
         : > "$work/enrolled"
         while read -r n; do
             name_ok "$n"
@@ -398,15 +408,33 @@ case "${1:-}" in
         self_names
         # the sign-up page's own service account: it makes people and their links, and sets display names
         tok={{ docker_dir }}/{{ container_prefix }}-{{ part }}/signup/token
+{% if signup or name_page %}
         if [ ! -s "$tok" ]; then
             k service-account get kiwi-signup 2>&1 | grep -q "name: kiwi-signup" ||
                 k service-account create kiwi-signup "Sign-up page" idm_admins >/dev/null 2>&1
             k group add-members idm_people_admins kiwi-signup >/dev/null 2>&1
             new=$(k service-account api-token generate kiwi-signup "sign-up page" --readwrite 2>/dev/null | grep -o 'ey[A-Za-z0-9._-]*' | head -1)
             [ -n "$new" ] || { echo "accounts: Kanidm gave the sign-up page no token" >&2; exit 1; }
-            mkdir -p "${tok%/*}"; umask 077; printf '%s' "$new" > "$tok"
+            mkdir -p "${tok%/*}"; umask 077
+            # A short write would leave a token the next run takes for a good one.
+            printf '%s' "$new" > "$tok.new"
+            sync "$tok.new"
+            mv -fT "$tok.new" "$tok"
             $rt restart {{ container_prefix }}-{{ signup_part }} >/dev/null 2>&1 || true
         fi
+{% else %}
+        # Only remove the account we made for this page. Deleting its file alone leaves a working token.
+        if [ -f "$tok" ] || [ -f "$tok.new" ]; then
+            # Kanidm keeps an account of a privileged group, and its command line ends well all the same: out of the group first,
+            # and the file only goes once the account is gone.
+            k group remove-members idm_people_admins kiwi-signup >/dev/null 2>&1 || true
+            k service-account delete kiwi-signup >/dev/null 2>&1 || true
+            k service-account list > "$work/services" 2>/dev/null && [ -s "$work/services" ] && ! grep -qx "name: kiwi-signup" "$work/services" ||
+                { echo "accounts: Kanidm did not delete the sign-up page's account" >&2; exit 1; }
+            rm -f "$tok" "$tok.new"
+        fi
+{% endif %}
+        [ -n "$policy_ok" ] || { echo "accounts: Kanidm could not apply all settings" >&2; exit 1; }
         echo '{"setup": "done"}' ;;
     *)
         sed -n '2,/^# Each call/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;

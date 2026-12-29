@@ -4,7 +4,7 @@ module:
   name: accounts-public
   title: Public accounts (Kanidm)
   summary: "Accounts for people from the Internet, apart from your own"
-  version: 1.0.2
+  version: 1.0.3
   description: "Accounts for strangers who sign up from the Internet: a second Kanidm with its own people, passwords, invite codes and sign-up page, apart from the network's own accounts. It signs people in to Forgejo and Nextcloud as a second provider and gives nobody rights. It needs a public name"
   category: security
   node_types: [master, node]
@@ -65,6 +65,8 @@ storage:
 
 # nothing here without a public name: people from inside the network have the accounts app
 validate:
+  - when: "password_min_length | int < 1"
+    error: "password_min_length must be at least 1"
   - when: "not accounts_hostname or (accounts_hostname ~ '.').endswith('.' ~ domain ~ '.')"
     error: "accounts-public.accounts_hostname: a public name (id.example.org). Inside the network there is the accounts app"
 
@@ -83,10 +85,8 @@ nginx:
   # Kanidm speaks TLS only, with the machine's own certificate
   proxy_pass: "https://{{ container_prefix }}-accounts-public:8443"
   client_max_body_size: "10m"
-  # nginx writes a request that failed with all of its address, a password's reset link too: into the file only, not
-  # into the container's log
-  extra_directives:
-    - "error_log /var/log/nginx/error.log warn;"
+  # A failed request can put a whole password reset link in the container's log.
+  private_errors: true
   extra_locations:
     # strangers come to the sign-up page first; people with an account go on to /ui/login
     - { path: "= /", config: "return 302 /join;", when: signup }
@@ -114,7 +114,8 @@ backup:
   # its database is one file: saved while the service stands still. With it the sign-up page's
   # folder: the invite codes given out, the requests waiting, its key to Kanidm; and the names of deleted accounts
   frozen:
-    containers: ["{{ container_prefix }}-accounts-public"]
+    containers: ["{{ container_prefix }}-accounts-public",
+                 "{% if signup or name_page %}{{ container_prefix }}-{{ signup_part }}{% endif %}"]
     paths: ["${DOCKERDIR}/{{ container_prefix }}-accounts-public/data", "${DOCKERDIR}/{{ container_prefix }}-accounts-public/signup",
             "${DOCKERDIR}/{{ container_prefix }}-accounts-public/names"]
 

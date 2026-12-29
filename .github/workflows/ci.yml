@@ -105,6 +105,7 @@ jobs:
       - name: unit tests in the control image, cut off from every network
         if: steps.what.outputs.short != 'true'
         run: |
-          docker run --rm --network none -v "$PWD:/src" -w /src -e KIWI_TEST_PQ=must \
+          # --init, as the control node's own container has it: somebody takes in the processes that lose their parent
+          docker run --rm --init --network none -v "$PWD:/src" -w /src -e KIWI_TEST_PQ=must \
             -e KIWI_TEST_PART=${{ matrix.part }}/${{ strategy.job-total }} \
             --entrypoint python3 ghcr.io/derlocke-ng/kiwi-server-control:2 tests/run-parallel.py

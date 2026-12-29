@@ -14,9 +14,9 @@ services:
       # an apply of this machine restarts this container: the role then runs detached from it
       - KIWI_CONTROL_HOST={{ hostname.split('.')[0] }}
       - KIWI_CONTROLLER_LANS={{ controller_lans | join(' ') }}
-{% if proxy_ip %}
+{% if proxy_netns_ip %}
       # the reverse proxy in front: the only one whose X-Real-IP the page believes
-      - KIWI_PROXY={{ proxy_ip }}
+      - KIWI_PROXY={{ proxy_netns_ip }}
 {% endif %}
       # the opened store, job logs and renders: in RAM, gone with the container
       - XDG_RUNTIME_DIR=/run/kiwi
@@ -83,8 +83,8 @@ services:
     container_name: {{ container_prefix }}-control-public
     command: ["serve-public", "/public", "--listen", "0.0.0.0:8741"]
     environment:
-{% if proxy_ip %}
-      - KIWI_PROXY={{ proxy_ip }}
+{% if proxy_netns_ip %}
+      - KIWI_PROXY={{ proxy_netns_ip }}
 {% endif %}
       - {{ ("KIWI_BRAND=" ~ brand_name) | tojson }}
       - {{ ("KIWI_ACCENT=" ~ brand_accent) | tojson }}

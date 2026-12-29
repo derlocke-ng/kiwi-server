@@ -50,6 +50,8 @@ has no way for a `do` leaves the button out.
 The data is one dict, `net`, made by each side from what it has (Kiwi Server from `list`/`status --porcelain`, the
 page from the control node's state): see `machine()` for a machine's fields.
 """
+import datetime
+import json
 import re
 import time
 import urllib.parse
@@ -61,7 +63,7 @@ WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable"
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
          "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
-QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
+QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
              "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
 
 
@@ -255,6 +257,9 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             # `mesh`: a second master's range for phones (each side puts it in: it needs the masters in use)
             "target": listed.get("target") or "", "disk": str(listed.get("disk") or ""),
             "updates": listed.get("updates") if isinstance(listed.get("updates"), dict) else None,
+            "timezone": listed.get("timezone"),
+            **{key: source[key] for source in (listed, said) for key in ("updates_next", "updates_skipped", "updates_skip_full",
+                "updates_until", "updates_reported", "updates_pending", "updates_allowed") if key in source},
             "updates_why": listed.get("updates_why") or "",
             "updates_overlap": listed.get("updates_overlap") if isinstance(listed.get("updates_overlap"), dict) else None,
             "vpn_open": list(listed.get("vpn_open") or []), "mesh": ""}
@@ -1580,6 +1585,11 @@ def machine_overview(m, first="", titles=None):
     # not in its Overview); a controller keeps it in no place (Kiwi asks /api/hosts/NAME/luks-password)
     details = [x for x in [opened_row(m) if m["ok"] else None] if x] + [note_row(n, name) for n in ([] if m["state"] in machtable.RESTS else m["details"])] \
         + [silenced_row(s) for s in (f or {}).get("silenced") or [] if s.get("name")]
+    if m.get("updates_skipped"):        # (only while it is so: Not this time itself stands with its maintenance window, under System)
+        details.insert(0, row("Update skipped", "Next one: %s" % day_clock(m["updates_reported"], m.get("timezone")),
+                              info=skip_info(m) if m.get("updates_pending") else "",
+                              buttons=[button("Undo", "updates-skip:off:%s" % name, "flat")]
+                              if m.get("updates_until") and m.get("updates_allowed", True) else []))
     if details:
         parts.append(group("Details", details))
     moved = site_row(m)
@@ -1660,6 +1670,24 @@ def window_days(days):
     return " ".join(d for d in DAY_NAMES if d in have) or " ".join(DAY_NAMES)
 
 
+SKIP_INFO = "Not this time skips one window. OS and app updates and restarts wait. You can skip up to 14 days."
+
+
+def skip_info(m):
+    if m.get("updates_pending"):
+        return ("The machine has yet to confirm the new time." if m.get("updates_until") else
+                "The machine has yet to confirm Undo.") + " It gets the change with its next report."
+    if m.get("updates_skip_full"):
+        return "Skipping another window would take it past 14 days."
+    return SKIP_INFO
+
+
+def day_clock(at, zone=None):
+    """Sunday 3 January, 03:30, on the machine's clock (the owner's yes of 29 Dec 2026 to that form)."""
+    t = util.local(at, util.zone_named(zone))
+    return "%s %d %s" % (t.strftime("%A"), t.day, t.strftime("%B, %H:%M"))
+
+
 def window_rows(m):
     """Automatic OS updates as a switch, and while they are on its maintenance window, a row that opens to its days, its
     start and its length, each chosen in place (the same three fields as OS updates in its Settings), its OS updates
@@ -1695,6 +1723,12 @@ def window_rows(m):
                         row("Length", choice={"value": str(length), "options": [(str(x), duration(x * 60)) for x in lengths],
                                               "do": set_here("updates.length_minutes", "%s", name)}),
                         row("OS updates settings", "All of them, on its Settings tab", go=settings_at(name, "base:OS updates"))]))
+    if m.get("updates_next"):
+        buttons = [] if m.get("updates_skip_full") else [button("Not this time", "updates-skip:on:%s" % name)]
+        if m.get("updates_until") and not m.get("updates_skipped"):
+            buttons.append(button("Undo", "updates-skip:off:%s" % name, "flat"))
+        rows.insert(1, row("Next update", day_clock(m["updates_next"], m.get("timezone")),
+                           mark=("set", "updates-next"), info=skip_info(m), buttons=buttons if m.get("updates_allowed", True) else []))
     over = m.get("updates_overlap")
     if isinstance(over, dict) and over.get("title"):        # (its window stays where another one it needs restarts: windows.overlap_words)
         rows.append(row(over["title"], over.get("line") or "", icon=["dialog-warning-symbolic", "warn", ""], info=over.get("info") or "",
@@ -2305,8 +2339,8 @@ def backups(net):
             dict(go_row("Restore network", "On a new control node, or in Kiwi Server", "Recovery plan", "/recovery"), where="page")]
     parts = [group("Network backup", rows, info="Network settings and keys. Backup plus recovery key restore the network; keep it offsite. Only the recovery key decrypts it.")]
     # every machine in one list, its ⓘ once (the UX review of 8 Dec 2026: a group, an ⓘ and two buttons per machine):
-    # its last backup with Back up now and Restore… beside it (the owner, 22 Dec 2026: "give Restore its own button";
-    # the row opens it too), and under its ⋮ where else it could back up to; a rebuilt machine that
+    # its last backup with Open… and Restore… beside it (the owner, 22 Dec 2026: "give Restore its own button";
+    # the row opens it too), and under its ⋮ Back up now and where else it could back up to; a rebuilt machine that
     # waits and a backup server's repository below it; a machine nothing is backed up on opens its apps
     rows, plain, waiting, servers = [], [], net.get("locked"), []
     for m in net["machines"]:
@@ -2319,6 +2353,9 @@ def backups(net):
             rows += backup_rows(m, listed=True, places=backup_places(net, name) if "backup" in m["modules"] else [])
         elif m["answered"] and "backup" not in m["modules"]:
             plain.append(name)
+        elif "backup" in m["modules"]:      # (it says nothing now, or is gone: its backups open on the server that keeps them)
+            rows.append(row(name, "Unreachable" if lost(m) else "No report yet", dot="bad" if lost(m) else "", mark=("backup", name),
+                            gap=True, buttons=[button("Open…", "backup-open:%s" % name)]))
     for n in plain:
         to = backup_places(net, n)
         rows.append(row(n, "Not backed up", dot="warn", go="/hosts/%s?tab=settings&section=parts" % n, gap=True, mark=("backup", n),
@@ -2384,16 +2421,20 @@ def backup_rows(m, listed=False, places=()):
         level = "bad" if last == "never" or (b.get("age") or 0) > 129600 else None
         if listed:
             late = "Late: last backup" if level and last != "never" else "Backup"      # (the red dot in words)
+            some = last != "never" or b.get("held")
             said = "No backup yet" if last == "never" else "%s %s%s" % (late, last, " t" + copies[1:] if copies else "")
             rows.append(row(name, said if len(said) <= TEXT_LIMITS["sub"] else "%s %s" % (late, last),
                             info=info_of(copies) if len(said) > TEXT_LIMITS["sub"] else "", dot=level or "ok",
                             # (nothing to restore before its first backup; a rebuilt one that waits has its old ones)
-                            buttons=[button("Back up now", "backup-now:%s" % name)]
-                            + ([button("Restore…", "snapshots:%s" % name)] if last != "never" or b.get("held") else []),
-                            go="snapshots:%s" % name, mark=("backup", name), menu=list(places), gap=True))
+                            # (the owner, 29 Dec 2026: three buttons a machine are too many. Back up now is in the ⋮ then)
+                            buttons=[button("Open…", "backup-open:%s" % name), button("Restore…", "snapshots:%s" % name)] if some
+                            else [button("Back up now", "backup-now:%s" % name)],
+                            go="snapshots:%s" % name, mark=("backup", name),
+                            menu=([button("Back up now", "backup-now:%s" % name)] if some else []) + list(places), gap=True))
         else:
             rows.append(row("Backup %s" % last, copies, dot=level,
-                            buttons=[button("Back up now", "backup-now:%s" % name), button("Restore…", "snapshots:%s" % name, "flat")]))
+                            buttons=[button("Back up now", "backup-now:%s" % name), button("Open…", "backup-open:%s" % name, "flat"),
+                                     button("Restore…", "snapshots:%s" % name, "flat")]))
         if b.get("held"):
             rows.append(row("%s: rebuilt, waiting" % name if listed else "Rebuilt: waiting", b["held"], lines=3, buttons=[
                 button("Restore all", "restore-all:%s" % name, "", [
@@ -2405,6 +2446,144 @@ def backup_rows(m, listed=False, places=()):
     if not listed:                      # (Backups' one list has a machine a line: its page and Home say it)
         rows += problem_rows([(name, p) for p in m["problems"] if p.get("key") == "restore-broke"], False)
     return rows
+
+
+# ---- Open a backup (openbackup.py; docs/design/open-a-backup.md): the machine's apps, then an app's files as they were ----
+def size_short(n):
+    """A file's size as a file manager says it: 88 kB, 4.2 MB, 61 GB (decimal)."""
+    n, units = float(n or 0), ["B", "kB", "MB", "GB", "TB"]
+    while n >= 999.5 and len(units) > 1:
+        n, units = n / 1000, units[1:]
+    return "%s %s" % ("%.1f" % n if n < 9.95 and units[0] not in ("B", "kB") else "%.0f" % n, units[0])
+
+
+def backup_day(t, clock=True):
+    """When a backup was made or a file changed: 26 Dec 2026, 03:14, in the network's time zone. `t`: seconds, or restic's time."""
+    t = timeline._ts(t) if isinstance(t, str) else t
+    return "%d %s" % (int(util.at(t, "%d")), util.at(t, "%b %Y, %H:%M" if clock else "%b %Y")) if t else ""
+
+
+OPENS_INFO = "Files open on the backup server, also when the machine is off. Each folder opened and each download is a line in Activity."
+
+
+def backup_apps_place(name, got, titles=None, error=""):
+    """Open…: what the backup servers keep of a machine, app by app; no word from the machine itself, which can be gone."""
+    rows, titles = [], titles or {}
+    for a in (got or {}).get("apps") or []:
+        since = util.at(a["oldest"], "%b" if util.at(a["oldest"], "%Y") == util.at(time.time(), "%Y") else "%b %Y")
+        sub = [util.count(a["backups"], "backup") + " since %d %s" % (int(util.at(a["oldest"], "%d")), since)]
+        sub += [size_short(a["size"])] if a.get("size") else []
+        rows.append(row(titles.get(a["app"]) or a["app"], " · ".join(sub), buttons=(
+            [button("Open files…", "backup-files:%s:%s" % (a["app"], name))] if a.get("opens") else []) + [
+                button("Restore…", "snapshots:%s" % name)]))
+    missed = [failed(x["source"], x["error"]) for x in (got or {}).get("missed") or []]
+    parts = []
+    if rows:
+        newest = max(got["apps"], key=lambda a: a["newest"])
+        parts.append(group("Apps", rows, info=OPENS_INFO, desc="Last backup %s, on %s" % (backup_day(newest["newest"]), newest["on"]),
+                           key="apps"))
+    elif not missed and not error:
+        parts.append({"kind": "status", "icon": "drive-harddisk-symbolic", "title": "No backups", "desc": "Its backup server keeps none of it."})
+    if missed:
+        parts.append(group("Not read", missed, key="missed"))
+    return {"key": "backup-apps", "title": name, "sub": "Backups", "back": {"to": "/backups", "label": "Backups"}, "parts": parts}
+
+
+KIND_OF = {"image": "jpg jpeg png gif webp heic heif avif tif tiff bmp svg raw dng cr2 cr3 nef arw", "video": "mp4 mov mkv avi webm m4v 3gp mpg mts"}
+KIND_OF = {ext: kind for kind, exts in KIND_OF.items() for ext in exts.split()}
+# Nextcloud's folders beside a person's files: what they are in words, and the folder that has them
+CLOUD_ASIDE = ((["files_trashbin", "files"], "Deleted files"), (["files_versions"], "Older versions"))
+
+
+def month_words(key):
+    """2026-12 as a heading: December 2026."""
+    return datetime.date(int(key[:4]), int(key[5:7]), 1).strftime("%B %Y")
+
+
+def backup_files_place(name, got, titles=None, error=""):
+    """Files of an app as they were in one backup (drafts of 28 Dec 2026): the pick of the backup, the crumbs, the years to jump to,
+    then the folders and the files, by month where the newest come first. `got`: openbackup.answer_ls's answer."""
+    app = got["backup"]["app"] if got else "cloud"
+    place = {"key": "backup-files", "title": (titles or {}).get(app) or app, "sub": "Backup of %s" % name,
+             "back": {"to": "/backups", "label": "Backups"}, "parts": []}
+    if not got:
+        return place
+    b, path, people = got["backup"], got["path"], got["whose"] == "people"
+    place["sub"] = "Backup of %s, on %s" % (name, b["source"])
+    base = {"app": app, "source": b["source"], "id": b["id"], "root": got["root"], "path": path, "sort": got["sort"]}
+    label = {r["root"]: r["label"] for r in b["roots"]}
+
+    def to(**other):
+        return dict(base, **other)
+    # the crumbs: a person's folder is their files (what lies beside them is in the ⋮); a shared folder has its name
+    crumbs = [("All", to(root=b["roots"][0]["root"], path=[]))]
+    top, rest = 0, []
+    if people and path:
+        crumbs.append((path[0], to(path=[path[0], "files"])))
+        top = 2
+        for at, said in CLOUD_ASIDE:
+            if path[1:1 + len(at)] == at:
+                crumbs.append((said, to(path=path[:1 + len(at)])))
+                top = 1 + len(at)
+        place["menu"] = [{"label": said, "line": "Of %s, in this backup" % path[0], "do": "backup-ls:%s:%s" % (name, json.dumps(to(path=[path[0]] + at)))}
+                         for at, said in CLOUD_ASIDE]
+    elif not people:
+        crumbs.append((label.get(got["root"]) or "Files", to(path=[])))
+    rest = [(x, to(path=path[:i + 1])) for i, x in enumerate(path) if i >= top]
+    crumbs += rest
+    rows, month = [], None
+    here = {k: v for k, v in base.items() if k != "sort"}         # (the folder: ticks count for it, whatever its order and page)
+    if people and not path and not got["begin"]:          # the shared folders stand beside the people
+        shared = [(r["label"], to(root=r["root"], path=[])) for r in b["roots"] if r["label"]]
+    else:
+        shared = []
+    for e in got["entries"]:
+        when = got["sort"] == "changed" and e["type"] != "dir" and e.get("month")
+        if when and when != month:
+            month = when
+            rows.append({"month": "%s · %s" % (month_words(month), util.count(got["months"][month], "file"))})
+        # (what a tick and the arrow take: the entry by its name; a shared folder, which has a place of its own, by its number)
+        inside = path + [e["name"]] + (["files"] if people and not path else [])
+        folder = e["type"] == "dir"
+        rows.append({"icon": "folder" if folder else "link" if e["type"] == "link" else KIND_OF.get(e["name"].rsplit(".", 1)[-1].lower(), "doc"),
+                     "name": e["name"], "changed": backup_day(e["mtime"], clock=not folder) if e["mtime"] else "",
+                     "size": size_short(e["size"]) if e["type"] == "file" else "", "q": to(path=inside) if folder and e["opens"] else None,
+                     "pick": e["name"] if e["download"] else None, "bytes": e["size"] if e["type"] == "file" else None,
+                     "get": dict(here, names=[e["name"]], **{"as": e["download"]}) if e["download"] else None})
+    rows += [{"icon": "folder", "name": said, "changed": "", "size": "Shared folder", "q": q, "pick": q["root"], "bytes": None,
+              "get": dict(here, names=[q["root"]], **{"as": "zip"})} for said, q in shared]
+    n, years = got["count"], got["years"]
+    first = next((e["month"][:4] for e in got["entries"] if e.get("month")), "") if got["begin"] else years[0][0] if years else ""
+    jump = [{"label": y, "q": to(cursor=c), "on": y == first} for y, c in years[:5]]
+    if len(years) > 5:
+        jump.append({"label": "Older", "q": to(cursor=years[5][1]), "on": first in [y for y, _c in years[5:]]})
+    many = got.get("many") or len({x["source"] for x in got["backups"]}) > 1
+
+    said = [(x["source"], backup_day(x["time"])) for x in got["backups"]]
+
+    def day(x):
+        """Its time; to the second where two of one server are of one minute."""
+        d = backup_day(x["time"])
+        return d + util.at(timeline._ts(x["time"]), ":%S") if said.count((x["source"], d)) > 1 else d
+
+    def then(x):
+        """The same folder in another backup; from the top where that one does not have the shared folder."""
+        at = next((r["root"] for r in x["roots"] if r["label"] == label.get(got["root"])), None)
+        return to(source=x["source"], id=x["id"], root=at, path=path if at is not None else [])
+    part = {"kind": "files", "do": "backup-ls:%s" % name, "get": "backup-get:%s" % name, "here": here,
+            "day": backup_day(b["time"]),
+            "days": [{"label": day(x), "sub": "On %s" % x["source"] if many else "",
+                      "q": then(x), "on": (x["id"], x["source"]) == (b["id"], b["source"])} for x in got["backups"]],
+            "crumbs": [{"label": said, "q": q if i < len(crumbs) - 1 else None} for i, (said, q) in enumerate(crumbs)],
+            "count": " · ".join([format(n["files"], ",") + (" file" if n["files"] == 1 else " files"), size_short(n["size"])]) if n["files"] else "",
+            "jump": jump if len(jump) > 1 else [], "sort": got["sort"], "sorts": {k: to(sort=k) for k in ("name", "changed")}, "rows": rows,
+            "before": to(cursor=got["before"]) if got["before"] is not None else None, "next": to(cursor=got["next"]) if got["next"] else None}
+    if got.get("after"):
+        part["days"].insert(0, {"label": "Newest backups", "sub": "", "q": to(cursor=got["cursor"]), "on": False})
+    if got.get("more"):
+        part["days"].append({"label": "Older backups", "sub": "", "q": to(cursor=got["cursor"], after=got["more"]), "on": False})
+    place["parts"] = [part] + ([group("Not read", [failed(x["source"], x["error"]) for x in got["missed"]], key="missed")] if got.get("missed") else [])
+    return place
 
 
 def size_of(part, whole):
@@ -2852,7 +3031,7 @@ def new_address_place(name, got, now=None):
         if x["near"]:
             rows.append(row("Same address as before" if x["near"] == "same" else "Same range as before", "Often the same provider"))
         if x["here"]:
-            rows.append(row("On the VPN from here", "Another machine of its site"))
+            rows.append(row("On the VPN from here", "Another machine of its site"))      # (from this address, or this LAN)
         if x["beside"]:
             rows.append(row(facts.listed(x["beside"]), "Of its site, dials from here too"))
         if x["let"]:
@@ -2862,8 +3041,9 @@ def new_address_place(name, got, now=None):
                             info="No other address is allowed then. Is %s elsewhere? Set its site. Both here (carrier NAT)? Unlock over the LAN." % y["machine"],
                             buttons=[button("Site…", "/hosts/%s?tab=settings" % y["machine"])] if y["machine"] != name else []))
         if x["wait"]:
-            rows.append(row("Allow from %s on" % clock_at(x["wait"]["until"], now), "%s was on the VPN from %s a moment ago" % (
-                x["wait"]["machine"], x["wait"]["address"]), lines=0))
+            own = x["wait"]["machine"] == name
+            rows.append(row("Allow from %s on" % clock_at(x["wait"]["until"], now), "Its connection from %s may have just ended" % x["wait"]["address"]
+                            if own else "%s was on the VPN from %s a moment ago" % (x["wait"]["machine"], x["wait"]["address"]), lines=0))
         elif not x["site"]:
             rows.append(row("Allow once", "Its unlock tunnel only, 30 minutes at most", buttons=[
                 button("Allow…", "address-allow:%s:%s" % (x["address"], name), "", new_address_ask(name, x))]))
@@ -2978,7 +3158,7 @@ WRITE_CARD = "Write card…"
 CARD_NONE = "No card found"
 CARD_NONE_LINE = "Put it into a card reader of a machine."
 CARD_ASK_DESC = "%s. Everything on it is erased."
-CARD_ASK_INFO = "A drive that is not plainly an SD card is written only with its name typed, never by one click."
+CARD_ASK_INFO = "A drive with something on it, or that is not plainly an SD card, is written only with its name typed."
 CARD_INFO = "Read back after the write. A write that is cut off leaves no partition table."
 
 
@@ -3022,8 +3202,8 @@ def card_place(board, image, here=False, machines=None):
 
 
 def card_drive_place(board, on, d, image):
-    """One drive before it is written: what it is and what is on it, then Write (asked first), or for one that is not plainly an
-    SD card its name typed (card.allowed). `on`: the machine whose reader holds it ("": this computer)."""
+    """One drive before it is written: what it is and what is on it, then Write (asked first), or for one that is not empty or
+    not plainly an SD card its name typed (card.allowed). `on`: the machine whose reader holds it ("": this computer)."""
     what = "SD card" if d["kind"] == "card" else "USB drive"
     where = on or "this computer"
     do = "card:%s:%s:%s:%s" % (board, on, d["seen"], d["id"])

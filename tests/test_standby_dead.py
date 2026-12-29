@@ -909,6 +909,34 @@ class TestCommand(Base):
         self.refused("papaya would start vault again when it comes back, and it would run twice: it was not applied since vault got "
                      "its warm standby")
 
+    def test_what_bash_reads_in_the_rendered_backup_script_is_what_is_read_here(self):
+        """The script the module writes today, not one written down in a test: another form of it left every app without its folders
+        (29 Dec 2026)."""
+        raw = self.network().raw["hosts"]["lychee"]
+        node = dict(raw["node"], modules=sorted(set(raw["node"]["modules"]) | {"backup", "vault", "cloud", "paste"}),
+                    backup={"servers": ["https://backup.papaya.kiwi"]})
+        f = self.network(lychee=dict(raw, node=node))
+        fleet, roles, ms = cli.load(types.SimpleNamespace(fleet=f.path, roles_dir=None))
+        for name in ("lychee",):
+            _script, bundle = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms).script(fleet.hosts[name])
+            text = bundle.files["kiwi/backup.sh"][0]
+            text = text.decode() if isinstance(text, bytes) else text
+            lists = "\n".join(x for x in text.splitlines() if re.match(r"(FREEZE|FROZEN|BULK|ASIDE)\[", x))
+            found = 0
+            for app in re.findall(r"^BULK\[(.*?)\]=", lists, re.M):
+                said = {n: subprocess.run(["bash", "-c", "declare -A FREEZE FROZEN BULK ASIDE\n%s\nprintf %%s \"${%s[%s]}\"" % (lists, n, app)],
+                                          capture_output=True, text=True, check=True).stdout for n in ("FREEZE", "FROZEN", "BULK", "ASIDE")}
+                want = [x.split(":")[0].rstrip("/") for n in ("FROZEN", "BULK") for x in said[n].split("\t") if x and "/kiwi/backup/dumps/" not in x]
+                got = ps.folders(bundle, app)
+                with self.subTest(host=name, app=app):
+                    if said["ASIDE"]:
+                        self.assertIsNone(got)
+                        continue
+                    self.assertEqual(sorted(want), sorted(got["frozen"] + got["bulk"] + got["volumes"]))
+                    self.assertEqual(said["FREEZE"].split(), got["containers"])
+                    found += len(want)
+            self.assertGreater(found, 2, lists)
+
     def test_it_starts_there_and_the_machine_that_is_gone_is_remembered(self):
         seen = {}
 

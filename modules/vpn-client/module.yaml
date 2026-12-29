@@ -4,7 +4,7 @@ module:
   name: vpn-client
   title: VPN client (gluetun)
   summary: "Connects the machine to your VPN"
-  version: 1.2.2
+  version: 1.2.3
   description: "gluetun — the tunnel every node hangs off: to the master (custom WireGuard config) or to a commercial VPN (the master's exit)"
   category: core
 
@@ -52,7 +52,7 @@ validate:
 
 derived:
   # Only where post-rules.txt forwards vpn_ports to the machine. A provider's tunnel and a master's exit have none.
-  # With the last port gone an apply can still have a rule to close if firewalld was down.
+  # With the last port gone an apply can still have a rule to close if the firewall was down.
   host_ports: "{{ 'yes' if mesh_via and 'mesh' not in modules and node_type != 'master' and vpn_provider == 'custom' and vpn_type == 'wireguard' else '' }}"
 
 templates:
@@ -186,8 +186,8 @@ settings:
   - key: vpn_ports
     type: list
     group: Advanced
-    label: More ports on the VPN
-    help: "On a node: ports of the machine that the VPN reaches besides its web server, SSH and its apps' own, like 8080/tcp or 27015-27020/udp. Where firewalld runs, these ports open there too, for the VPN's addresses."
+    label: Extra VPN ports
+    help: "On a node, add ports like 8080/tcp or 27015-27020/udp. Active firewalld and ufw open them for the VPN's addresses."
     default: []
     pattern: '[0-9]{1,5}(-[0-9]{1,5})?/(tcp|udp)'
   - key: mesh_ssh

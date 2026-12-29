@@ -5,7 +5,7 @@
 # key made on Studio's page (ai.studio_key) (backlog 41, 18 Dec 2026).
 #   ai-model.sh watch     kn-ai-model.service, as long as the stack runs
 #   ai-model.sh once      one round, then it ends
-# A model is loaded once per start of the container, and again only when ai.model changes: one chosen on Studio's
+# A model is loaded once per start of the container, and again only when ai.model or ai.studio_context changes: one chosen on Studio's
 # own page in between stays.
 set -uo pipefail
 
@@ -41,7 +41,7 @@ listed() { # BODY: Studio's list of its models, for the machine's report (names,
 
 round() {
     local started r code body done_for got why
-    started=$({{ runtime }} inspect -f '{% raw %}{{.State.StartedAt}}{% endraw %}' {{ container_prefix }}-ai 2>/dev/null || true)
+    started=$({{ runtime }} inspect -f '{% raw %}{{if .State.Running}}{{.State.StartedAt}}{{end}}{% endraw %}' {{ container_prefix }}-ai 2>/dev/null || true)
     if [[ -z $started || $started != "$(cat "$state/listed-for" 2>/dev/null)" ]]; then
         rm -f "$state/models.json"          # not running, or started anew: what it had loaded before is gone
         [[ -n $started ]] && printf '%s\n' "$started" > "$state/listed-for"
@@ -58,9 +58,9 @@ round() {
     listed "$body"
     [[ -n $KIWI_AI_MODEL ]] || return 0
     done_for=$(cat "$state/done" 2>/dev/null || true)
-    [[ $done_for == "$started $KIWI_AI_MODEL" ]] && return 0
-    printf '%s %s\n' "$started" "$KIWI_AI_MODEL" > "$state/done"      # once per start: a load that fails is not tried again
-    if loaded "$body"; then
+    [[ $done_for == "$started $KIWI_AI_MODEL $KIWI_AI_CONTEXT" ]] && return 0
+    printf '%s %s %s\n' "$started" "$KIWI_AI_MODEL" "$KIWI_AI_CONTEXT" > "$state/done"      # once per start: a load that fails is not tried again
+    if [[ $done_for != "$started $KIWI_AI_MODEL "* ]] && loaded "$body"; then
         said loaded "$KIWI_AI_MODEL is loaded"
         return 0
     fi

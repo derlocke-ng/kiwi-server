@@ -357,6 +357,6 @@ class TestRelayReport(unittest.TestCase):
     def test_site_peer_at_same_address_is_named_in_both_descriptions(self):
         request = dict(machine="fig", address="192.0.2.4", was=[], near="", site=[], here=True, beside=[], let=[],
                        others=[], more=0, copied=False, changes=False, wait=None, first=900, last=990, masters=["lime"])
-        self.assertIn("Another machine of its site is on the VPN from this address.", bootrelay.dial_words(request))
+        self.assertIn("Another machine of its site is on the VPN from the same place.", bootrelay.dial_words(request))
         part = ui.new_address_place("fig", {"asks": [request]}, now=1000)["parts"][0]
         self.assertIn("On the VPN from here", [r["title"] for r in part["rows"]])

@@ -1192,6 +1192,16 @@ def errors(fleet, roles):
     return errs
 
 
+def backup_list(text, name, part):
+    """NAME[part] of a rendered backup script as a list, read as bash reads it; None without that line. Its folders have a tab
+    between them (a name can have spaces), its containers a space."""
+    m = re.search(r"^%s\[%s\]=(.*)$" % (name, re.escape(part)), text, re.M)
+    if not m:
+        return None
+    value = "".join(shlex.split(m.group(1)))
+    return [x for x in value.split("\t") if x] if name in ("FROZEN", "BULK", "EXCLUDE") else value.split()
+
+
 def folders(bundle, part):
     """What the part keeps where, read from the machine's rendered backup script (the backup part
     knows every part's data): {"runtime", "frozen": [folders], "bulk": [folders], "containers": [names],
@@ -1204,8 +1214,7 @@ def folders(bundle, part):
     text = text.decode(errors="replace") if isinstance(text, bytes) else text
 
     def value(name):
-        m = re.search(r'^%s\[%s\]="([^"]*)"$' % (name, re.escape(part)), text, re.M)
-        return m.group(1).split() if m else None
+        return backup_list(text, name, part)
     frozen, bulk = value("FROZEN"), value("BULK")
     if frozen is None and bulk is None or value("ASIDE"):       # (ASIDE: only what it exports is backed up, no folder of its own)
         return None
@@ -1270,12 +1279,20 @@ def _gate(text, conf, free):
     return text % {"dir": DIR, "may": MAY, "path": GATE_PATH, "dropin": DROPIN, "script": GATE, "gate": conf, "free": " ".join(free)}
 
 
+def not_spaced(part, f):
+    """Refuses a folder with a space in its name: send.conf and pull.conf separate a line's words by spaces."""
+    for d in f["frozen"] + f["bulk"]:
+        if re.search(r"\s", d):
+            raise KiwiError("%s: a warm standby takes no folder with a space in its name: %s" % (part, d))
+
+
 def send_conf(found_by_part):
     """send.conf: `runtime R`, then FOLDER KIND CONTAINERS... per folder."""
     lines, runtime = [], ""
     for part in sorted(found_by_part):
         f = found_by_part[part]
         runtime = runtime or f["runtime"]
+        not_spaced(part, f)
         lines += ["%s frozen %s" % (d, " ".join(f["containers"])) for d in f["frozen"]]
         lines += ["%s bulk" % d for d in f["bulk"]]
         lines += ["vol:%s frozen %s" % (v, " ".join(f["containers"])) for v in f.get("frozen_volumes") or []]
@@ -1360,6 +1377,7 @@ def after_apply(fleet, host, tgt, roles, ms, render, runner=None):
             line = "%s %s %s" % (primary.hostname, hk[0], hk[1])
             if line not in known:
                 known.append(line)
+            not_spaced(part, f)
             for kind in ("frozen", "bulk"):
                 conf += ["%s %s %s %s %s" % (part, primary.hostname, d, d, kind) for d in f[kind]]
                 conf += ["%s %s %s vol:%s %s" % (part, primary.hostname, there[v], v, kind) for v in f[kind + "_volumes"]]

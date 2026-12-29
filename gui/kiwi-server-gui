@@ -301,7 +301,7 @@ def pill(text, kind, tip=None):
 # the document
 # ---------------------------------------------------------------------------
 # the warnings a machine may leave out (kiwi-server's facts.QUIETABLE, its setting `quiet`)
-QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
+QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
              "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
 
 
@@ -10692,14 +10692,30 @@ class Window(Adw.ApplicationWindow):
         dlg = Adw.AlertDialog(heading="Write USB stick?", body=body)
         pick = Gtk.DropDown.new_from_strings(["%s (%s)" % s for s in sticks])
 
+        # one with something on it is written only with its name typed (as `kiwi-server stick` and Write SD card ask)
+        typed = Gtk.Entry()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.append(pick)
+        box.append(typed)
+
+        def ready(*_):
+            dev = sticks[pick.get_selected()][0]
+            dlg.set_response_enabled("go", not typed.get_visible() or typed.get_text().strip() == os.path.basename(dev))
+
         def picked(*_):
-            fixed = about.get(sticks[pick.get_selected()][0], ("", "", ""))[1]
-            dlg.set_body(body + ("\nThis drive is not removable: %s." % fixed if fixed else ""))
-        pick.connect("notify::selected", picked)
-        picked()
-        dlg.set_extra_child(pick)
+            dev = sticks[pick.get_selected()][0]
+            _name, fixed, _drive, on = about.get(dev, ("", "", "", []))
+            dlg.set_body(body + ("\nThis drive is not removable: %s." % fixed if fixed else "") + ("\nOn it: %s." % ", ".join(on) if on else ""))
+            typed.set_visible(bool(on or fixed))
+            typed.set_placeholder_text("Type %s" % os.path.basename(dev))
+            typed.set_text("")
+            ready()
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Write")
+        pick.connect("notify::selected", picked)
+        typed.connect("changed", ready)
+        picked()
+        dlg.set_extra_child(box)
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("cancel")
 
@@ -10712,7 +10728,7 @@ class Window(Adw.ApplicationWindow):
                 if dev not in about:            # (which drive it is was not said: another one may have its name by now)
                     self.toast("The USB sticks could not be listed", "warning")
                     return
-                name, _fixed, drive = about[dev]
+                name, _fixed, drive, _on = about[dev]
                 self.spawn(["stick", media, name, "--erase", "--sha256", sha, "--drive", drive], "Writing %s's install media to %s…" % (h, dev))
         dlg.connect("response", resp)
         dlg.present(self)
@@ -12986,6 +13002,8 @@ class Window(Adw.ApplicationWindow):
             "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
             "update-all": self.update_all, "settings-save": self.save,
             # a machine that keeps itself current: what waits for its maintenance window now, what failed once more
+            "updates-skip": lambda: self.spawn(["updates", path, host, "--skip" if rest.startswith("on:") else "--undo"],
+                                              "Changing the next update on %s…" % host),
             "held-now": lambda: self.spawn(["control", "order", path, host, "held"], "Restarting what waits on %s…" % host),
             "again": lambda: self.spawn(["control", "order", path, host, "again"], "Trying again on %s…" % host),
             "settings-apply": lambda: self.save_and_apply(host),
@@ -13000,6 +13018,7 @@ class Window(Adw.ApplicationWindow):
             "delete-old-store": lambda: LockDialog(self).present(self), "kept-on": self.kept_on_dialog, "lost": self.rotate_dialog if CLASSIC_UI else (lambda: RotateDialog(self).present(self)),
             "logins": lambda: LoginsDialog(self, host).present(self), "move": lambda: MoveDialog(self, host).present(self),
             "snapshots": lambda: SnapshotsDialog(self, host).present(self),
+            "backup-open": lambda: self.control_page("/backups"),       # (its files: on the control page so far, backlog 604)
             "render-all": lambda: self.render(None), "build-all": lambda: self.confirm_build(None),
             "copy": lambda: (self.get_clipboard().set(rest), self.toast("Address copied")),
             "restore": lambda: CopyDialog(self, restore=True).present(self),

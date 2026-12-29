@@ -1,10 +1,15 @@
 #!/usr/bin/with-contenv bash
-# kiwi-server: at most {{ ratelimit }} new SSH connections a minute from one address on {{ hostname }};
-# runs in the host's network each time the container starts, and adds the rule once
+# The host keeps these rules when the container goes. Replace our own, also when the port or the limit changed.
+for table in iptables ip6tables; do
+    command -v "$table" >/dev/null || continue
+    # A host without IPv6 can still have ip6tables installed.
+    rules=$("$table" -S INPUT) || continue
+    while read -r -a old; do
+        [[ "${old[*]}" == "-A INPUT "*' --hashlimit-name kiwi_ssh '*'-j DROP' ]] || continue
+        "$table" -D INPUT "${old[@]:2}"
+    done <<< "$rules"
 {% if ratelimit | int > 0 %}
-rule=(-p tcp --dport {{ ssh_port }} -m conntrack --ctstate NEW -m hashlimit --hashlimit-above {{ ratelimit }}/minute
-      --hashlimit-burst {{ ratelimit }} --hashlimit-mode srcip --hashlimit-name kiwi_ssh -j DROP)
-iptables -C INPUT "${rule[@]}" 2>/dev/null || iptables -I INPUT 1 "${rule[@]}"
-{% else %}
-true
+    "$table" -I INPUT 1 -p tcp --dport {{ ssh_port }} -m conntrack --ctstate NEW -m hashlimit --hashlimit-above {{ ratelimit }}/minute \
+        --hashlimit-burst {{ ratelimit }} --hashlimit-mode srcip --hashlimit-name kiwi_ssh -j DROP
 {% endif %}
+done

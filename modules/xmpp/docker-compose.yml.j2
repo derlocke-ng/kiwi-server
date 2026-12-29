@@ -54,12 +54,17 @@ services:
     network_mode: "service:{{ container_prefix }}-{{ door }}"
     depends_on:
       - {{ container_prefix }}-{{ door }}
+{% if one_public %}
+      - {{ container_prefix }}-nginx
+{% endif %}
 {% endcall %}
 {% if two %}
 {# the public instance: a container of its own. A master publishes its ports on the machine's
    own address; a node's are reached through the master only #}
 {% call service(container_prefix ~ '-xmpp-public', 'ejabberd-public.yml', 'public', xmpp_domain, (onion or {}).get('xmpp', ''),
                 '/acme/' ~ xmpp_domain) %}
+    depends_on:
+      - {{ container_prefix }}-nginx
     networks:
       {{ network_name }}:
         ipv4_address: {{ container_ip }}
@@ -87,6 +92,8 @@ services:
     image: {{ join_image }}
     container_name: {{ container_prefix }}-xmpp-join
     restart: unless-stopped
+    environment:
+      - KIWI_PROXY={{ proxy_netns_ip }}
     # the sign-up page answers
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/join/healthz', timeout=5)"]

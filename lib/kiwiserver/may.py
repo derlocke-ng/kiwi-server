@@ -212,7 +212,7 @@ ROUTES.update(_routes(
     "POST:/unlock/all",
     # a job's log: what a machine printed (kept in memory only for that reason). Its state and summary: read
     "GET:/api/jobs/{jid}/log"))
-ROUTES.update(_routes("updates", "POST:/hosts/{name}/now"))
+ROUTES.update(_routes("updates", "POST:/hosts/{name}/now POST:/updates/skip POST:/api/updates/skip"))
 ROUTES.update(_routes(
     "settings",
     # settings: the forms and their saves (a form shows what is written free-form, which may be a secret)
@@ -294,6 +294,8 @@ ROUTES.update(_routes(
     "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/hosts/{name}/logins",
     "GET:/api/machines/{name}/logins GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
     "POST:/api/sshca/sign",
+    # what a backup holds (openbackup.py): other people's files and their names, deleted ones too
+    "POST:/api/machines/{name}/backups/open POST:/api/machines/{name}/backups/ls POST:/api/machines/{name}/backups/download",
     # a device's VPN configuration (its keys are in it)
     "GET:/api/devices/{name}"))
 

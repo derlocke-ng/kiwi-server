@@ -194,6 +194,9 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.w("bin/systemctl", "#!/bin/sh\nexit 0\n", 0o755)
         self.w("bin/cat", '#!/bin/bash\n[ $# = 0 ] || exec /bin/cat "$@"\nIFS= read -r line || exit 0\n'
                'if [ "$line" = "-----BEGIN CERTIFICATE-----" ]; then echo partial; exit 1; fi\necho "$line"; /bin/cat\n', 0o755)
+        for tool in ("curl", "openssl", "sha256sum", "flock", "ip", "lsblk", "base64"):
+            if not shutil.which(tool):          # (the installer only asks whether they are there: the control image lacks one)
+                self.w("bin/" + tool, "#!/bin/sh\nexit 0\n", 0o755)
         self.w("agent/ca.pem", "previous")
         self.w("bin/kiwi-client-agent", "previous", 0o755)
         env = dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"])

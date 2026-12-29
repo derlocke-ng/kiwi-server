@@ -192,8 +192,9 @@ if [ -f /run/kiwi-server/restart-held ]; then kv restart_held "$(head -c 200 /ru
 if [ -s /etc/kiwi-server/silenced ]; then
     grep -v '^#' /etc/kiwi-server/silenced | head -n 5 | cut -c1-300 | tr -cd '[:print:]\n' | while read -r line; do kv silenced "$line"; done
 fi
-# (podman's health checks are transient units of their own: one left failed by a container's restart is not the machine's)
-kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
+# (podman's health checks are transient units of their own: one left failed by a container's restart is not the machine's.
+# A login that ended before systemd had made its scope is no service: session-N.scope)
+kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '$1 !~ /^session-.*[.]scope$/ && !/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
 """ + CA_EXPIRY + firmware.PROBE + osimage.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
@@ -461,6 +462,7 @@ _HEALTH = re.compile(r"\((?:health: )?(healthy|unhealthy|starting)\)")
 # while its container starts or restarts is not a broken machine, and the container says so itself (backlog 93;
 # the facts script leaves them out by their description, "[systemd-run] /usr/bin/podman healthcheck run", too)
 _HEALTHCHECK_UNIT = re.compile(r"^(libpod-healthcheck-)?[0-9a-f]{64}(-startup)?(-[0-9a-f]+)?\.(service|timer)$")
+_SESSION_UNIT = re.compile(r"^session-.*\.scope$")       # a login, ended before systemd had made its scope (backlog 712; the script too)
 RUNNING = ("active", "running")
 BOOTING = 300     # seconds after boot in which a stack that is not up yet is only late
 BACKUP_LATE = 36 * 3600      # a nightly backup that missed a night
@@ -1039,7 +1041,7 @@ def parse(data, local_now=None):
         # what its updates found: a container that went back to its earlier image, or is not well on its new one
         "went_back": went_back_of(raw.get("went_back")),
         # a game server asleep whose stop ended with an error code of its own is no failure (Zandronum)
-        "failed_units": [u for u in raw.get("failed", "").split() if not _HEALTHCHECK_UNIT.match(u)
+        "failed_units": [u for u in raw.get("failed", "").split() if not _HEALTHCHECK_UNIT.match(u) and not _SESSION_UNIT.match(u)
                          and u[:-len(".service")] not in {s["name"] for s in services if s["asleep"]}
                          and not (u == "bootloader-update.service" and raw.get("secureboot_ca") == "missing")],
         # its own problem below, with the way out, not a bare failed unit

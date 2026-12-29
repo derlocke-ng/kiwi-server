@@ -123,7 +123,7 @@ WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", 
            "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "peer-remove", "ai-load", "remove-erase", "card", "erase", "export"}
 WITH_MODULE = {"remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
                "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export"}
-WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
+WHOLE = {"backup", "check", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
          "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
 # Unlock disk's ways that only the control node takes, around a planned restart (_tang_ask_seen, _tang_planned_over, recover):
 # never a person's job through /run or /api/jobs, where "over" ended an Unlock disk somebody had pressed
@@ -594,7 +594,7 @@ class Control:
         self.clock = clock
         self._no_ones, self._over_ids, self._ids = set(), set(), {}     # (_nobodys, persons_over, _persons_ids)
         self._allowing = threading.Lock()     # one run at a time tells the masters who may allow an address (allow_follow)
-        self._boot_keys_due = False           # a boot-keys job that did not start (set_unlock_key): the next key asks again
+        self._boot_keys_at = 0                # not before: the boot systems' SSH keys (boot_keys_tick)
         self._watch_lock = threading.Lock()   # watch.json (watch_token): no job reads it, so nothing waits for one
         self.lock = Gate(self._change_begins, self._change_ends)       # alone for what changes the fleet; jobs on different machines side by side
         self._ending = threading.Lock()       # what a job does when it ends, one job at a time
@@ -2852,7 +2852,9 @@ class Control:
             window = pieces.window_of(h.updates())
             row = {"window": pieces.window_words(window), "switches": None, "finishes": None, "switch_waits": [], "waits": []}
             if not e.get("switched") or e.get("put"):      # (a way back that did not end has both)
-                sw = rotatemod.switch_waits(fleet, master, self.reports_dir, self._seen_path(), self._phones_path(), now)
+                row["runs_new"] = rotatemod.says_new(e, machines.get(master))       # (nobody more is cut off by ending the switch)
+                sw = [] if row["runs_new"] else rotatemod.switch_waits(
+                    fleet, master, self.reports_dir, self._seen_path(), self._phones_path(), now)
                 row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
                 if e.get("switch") == "window" and not sw:
                     # (one that did not end goes on at once: the master may have the new key already)
@@ -3401,11 +3403,15 @@ class Control:
         for master, row in sorted((steps.get("wireguard") or {}).items()):
             key = "wireguard:" + master
             if row.get("switches") is not None and now >= row["switches"] and due(key):
-                self.audit("control", "%s switches to its new WireGuard key by itself%s: every machine and desktop with a "
-                                      "tunnel to it has the key" % (master, " in its maintenance window (%s)" % row["window"]
-                                                                    if row.get("window") else ""))
-                started.append(self.start("rotate-wireguard", [], user="control", at="switch", module=master,
-                                          why="switched by the control node%s" % (" in its maintenance window" if row.get("window") else "")))
+                if row.get("runs_new"):
+                    self.audit("control", "%s has its new WireGuard key already: the switch that was cut off is finished" % master)
+                    why = "finished by the control node: the switch was cut off, and the master has its new key"
+                else:
+                    self.audit("control", "%s switches to its new WireGuard key by itself%s: every machine and desktop with a "
+                                          "tunnel to it has the key" % (master, " in its maintenance window (%s)" % row["window"]
+                                                                        if row.get("window") else ""))
+                    why = "switched by the control node%s" % (" in its maintenance window" if row.get("window") else "")
+                started.append(self.start("rotate-wireguard", [], user="control", at="switch", module=master, why=why))
             elif row.get("finishes") and now >= row["finishes"] and due(key):
                 self.audit("control", "the rotation of %s's WireGuard key finishes by itself: every machine and desktop has "
                                       "answered through the new key for %s" % (master, _hours(self.finish_after)))
@@ -5105,7 +5111,9 @@ class Control:
 
     def remove(self, name, user="admin"):
         """Its key leaves the store: it reads nothing newer. What it read before, it knows
-        (design/controllers.md, Rotation)."""
+        (design/controllers.md, Rotation). What is said beside "removed": the machines that are away and whose boot system still
+        has its SSH key, or ""."""
+        from . import unlock
         if name == user and user not in OWN_USERS:      # (the page's own login is called admin, and so may a controller be: web.py asks which)
             raise KiwiError("that is the computer asking: remove it from another one")
         if name == "control":
@@ -5125,18 +5133,21 @@ class Control:
                 raise util.NamedError("no-such-controller", "no such controller: %s" % name)
             if name in self.controller_kinds():
                 self.note_kind(name)
+            device = (self.own_device(name) or {}).get("name") or ""
             self._whose_put(lambda got: got["controllers"].pop(name, None))      # (another of this name is asked about anew)
-        self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery plan: "
-                         "Controller lost)" % name)
+        still = ""
+        try:                            # its SSH key leaves every boot system too (the unlock kit)
+            still = unlock.still_in(self.set_unlock_key(name, None, user=user, device=device))
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("control: the unlock key of %s was not removed: %s" % (name, e))
+        self.audit(user, "removed controller %s: %sit gets nothing new; what it saw before it knows (Recovery plan: "
+                         "Controller lost)" % (name, still[:1].lower() + still[1:] + "; " if still else ""))
         self._joins_used = {h: j for h, j in self._joins_used.items() if j["name"] != name}     # (its invite answers no more)
         with self._watch_lock:          # its watch token: gone from watch.json, not only refused (watch_of)
             got = self._watch_load()
             if got.pop(name, None) is not None:
                 util.write_text(self._watch_file(), json.dumps(got, sort_keys=True), 0o600)
-        try:                            # its SSH key leaves every boot system too (the unlock kit)
-            self.set_unlock_key(name, None, user=user)
-        except (KiwiError, OSError, ValueError) as e:
-            util.warn("control: the unlock key of %s was not removed: %s" % (name, e))
+        return still
 
     def challenge(self, name):
         """A token only that controller can read: encrypted to its key. None when there is no
@@ -5720,7 +5731,7 @@ class Control:
                 raise KiwiError("which address?")
             return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--allow-address", at]
         if action == "boot-keys":
-            return list(self.kiwi) + ["unlock", self.fleet_path, "--boot-keys"]
+            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + ["--boot-keys"]
         if action == "self-update":         # this node's machine alone, to the newest release: the network's update follows
             if len(hosts) != 1:             # (none would be every machine)
                 raise KiwiError("which machine?")
@@ -6504,7 +6515,7 @@ class Control:
                 os.remove(path)
 
     # the jobs that work on the machines they name and on nothing the others share: they run side by side
-    SIDE_BY_SIDE = ("apply", "status", "plan", "reboot", "self-unlock-on", "self-unlock-off", "poweroff", "firmware", "firmware-now", "service", "desk-build",
+    SIDE_BY_SIDE = ("apply", "boot-keys", "status", "plan", "reboot", "self-unlock-on", "self-unlock-off", "poweroff", "firmware", "firmware-now", "service", "desk-build",
                     "vps-snapshot", "prune",     # prune: its backup servers only (restic locks the repository itself)
                     "old-data")                  # old-data: folders of its one machine that nothing there uses any more
 
@@ -8305,36 +8316,97 @@ class Control:
                 self.allow_follow()
         threading.Thread(target=work, daemon=True).start()
 
-    def set_unlock_key(self, name, public, user=None):
-        """A controller's SSH key for the boot systems (None: it goes), kept in the secret store; the boot systems get
-        it by a job of this node at once (no apply, nothing restarts). The job's id, or "" when nothing changed or no
-        machine has a boot system yet."""
-        from . import cli, config, unlock
+    def set_unlock_key(self, name, public, user=None, device=""):
+        """A controller's SSH key for the boot systems (None: it goes), kept in the secret store. The boot systems get
+        it by jobs of this node behind this (boot_keys_tick; no apply, nothing restarts). For a key that went: the machines that
+        are away and still have it. `device`: its own device, where the controller is out of the records already."""
+        from . import config, unlock
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if public is not None and (name not in dict(self.controllers()) or name == storemod.EMERGENCY):
             raise KiwiError("no such controller: %s" % name)
+        still, device = [], device or ((self.own_device(name) or {}).get("name") if public is None else "")
         with self.lock:
-            changed = unlock.set_controller_key(config.Fleet.load(self.fleet_path), name, public)
+            fleet = config.Fleet.load(self.fleet_path)
+            changed = unlock.set_controller_key(fleet, name, public, **({"device": device} if device else {}))
             if changed:
+                self._boot_keys_at = self.clock() + self.BOOT_KEYS_AFTER
+                if public is None:
+                    still = self._boot_key_still(fleet, name)
+                    if still:
+                        unlock.boot_keys_named(fleet, name, still)
                 self._sync_store()
-        if not changed and not self._boot_keys_due:
-            return ""
         if changed:
             self.audit(user or name, "unlock key of the controller %s %s" % (name, "removed" if public is None else "set"))
             self._allow_soon()
-        if not cli.boot_systems(config.Fleet.load(self.fleet_path)):
-            return ""                   # (no boot system to write it to: each machine's first apply does)
-        try:
-            jid = self.start("boot-keys", user="control")
-        except KiwiError as e:
-            # saved, and not written yet: said so, never as done; the same key again asks for the job once more
-            self._boot_keys_due = True
-            util.warn("control: the boot systems' SSH keys were not written at once: %s" % e)
-            raise util.NamedError("boot-keys-not-started", "the key is saved; writing it into the boot systems did not "
-                                  "start: %s. Send it again, or each machine's next apply writes it" % e)
-        self._boot_keys_due = False
-        return jid
+        return still
+
+    # ---- the boot systems' SSH keys (docs/design/unlock-kit.md) --------------------------------------------------------
+    BOOT_KEYS_AFTER = 30    # seconds after a change: removing a phone is several requests, and each waits for a job that runs
+    BOOT_KEYS_AGAIN = 1800  # one that did not work is tried again after this, then twice as long, up to an hour (a key that
+    #                         has to go) or a day (one that comes)
+
+    def _answering(self):
+        """The machines that answered at the last look. Off, asleep and waiting at boot are none of these."""
+        return {h.get("host") for h in (self.status() or {}).get("hosts") or [] if h.get("state") in ("ok", "warn", "bad")}
+
+    def _boot_keys_left(self, fleet):
+        from . import cli, unlock
+        return unlock.boot_keys_left(fleet, [h.name for h in cli.boot_systems(fleet)])
+
+    def _boot_key_still(self, fleet, who):
+        """The machines that are away and whose boot system still has the SSH key of this removed controller or device."""
+        here = self._answering()
+        return [m for m, left in sorted(self._boot_keys_left(fleet).items()) if who in left["go"] and m not in here]
+
+    def boot_keys_tick(self, now=None):
+        """Every boot system has the controllers' SSH keys of now, as soon as its machine answers: a job for one machine at a time,
+        first those that still have a key that went. Which are due says the record of what each has, so a restart forgets none. One
+        that is off, asleep or waits at boot is left alone: no job, no failure. The job, or None."""
+        from . import config, unlock
+        if self.locked() or self.restored() is not None:
+            return None
+        now = self.clock() if now is None else now
+        stamp = []
+        for rel in (unlock.CONTROLLER_KEYS, unlock.CONTROLLER_KEYS_IN, unlock.CONTROLLER_KEYS_GONE, ".kiwi-state.json", os.path.basename(self.fleet_path)):
+            try:
+                stamp.append(os.stat(os.path.join(self.fleet_dir, rel)).st_mtime_ns)
+            except OSError:
+                stamp.append(None)
+        if stamp == self.__dict__.get("_boot_keys_done"):       # (nothing was due, and nothing changed since: every minute)
+            return None
+        fleet = config.Fleet.load(self.fleet_path)
+        if stamp[2] and self.lock.acquire(blocking=False):
+            try:
+                out = unlock.boot_keys_out(fleet)
+                if out:
+                    self._sync_store()
+            finally:
+                self.lock.release()
+            for who, machine in out:
+                self.audit("control", "the unlock key of %s is out of %s's boot system" % (who, machine), hosts=[machine])
+        tried, left, here = self.__dict__.setdefault("_boot_keys_tried", {}), self._boot_keys_left(fleet), self._answering()
+        for name in [n for n in tried if n not in left or n not in here]:       # (one that is back gets it at once)
+            del tried[name]
+        if not left and not unlock._json_at(fleet, unlock.CONTROLLER_KEYS_GONE):
+            self._boot_keys_done = stamp
+        if now < self._boot_keys_at or (self.job(self.__dict__.get("_boot_keys_job") or "-") or {}).get("state") in ("waiting", "running"):
+            return None
+        for name, what in sorted(left.items(), key=lambda x: (not x[1]["go"], x[0])):
+            at, times, was = tried.get(name, (-1e12, 0, what))
+            if was != what:
+                at, times = -1e12, 0
+            if name not in here or now - at < min(3600 if what["go"] else 86400, self.BOOT_KEYS_AGAIN * 2 ** max(0, times - 1)):
+                continue
+            tried[name] = (now, times + 1, what)
+            try:
+                self._boot_keys_job = self.start("boot-keys", [name], user="control")
+            except KiwiError as e:          # (the next look tries it again)
+                del tried[name]
+                util.warn("control: the SSH keys of %s's boot system: %s" % (name, e))
+                return None
+            return self._boot_keys_job
+        return None
 
     ALLOW_AGAIN = 60        # a master that did not answer is asked again after so many seconds
 
@@ -10322,12 +10394,14 @@ class Control:
         # A machine still off or left alone to carry the network had no try of its own.
         off = set(re.findall(r"^:: (\S+) is switched off: skipped", said, re.M))
         left = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
-        kept = off | left | waiting
+        # (nor one that sleeps by its window or runs on demand: nobody wakes it, its update comes when it is back)
+        asleep = set(re.findall(r"^(?:warning: |:: )(\S+) is asleep: skipped", said, re.M))
+        kept = off | left | asleep | waiting
         # ... nor had one the job stopped before
         stopped = {n for names in re.findall(r"Not touched: ([a-z0-9, -]+?)\.?\s*$", said, re.M) for n in re.split(r",\s*", names)}
         skips = set(re.findall(r"^:: (\S+) skips this maintenance window\.", said, re.M))
         kept |= stopped | skips
-        away = off | left | set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
+        away = off | left | asleep | set(re.findall(r"^(?:warning: |:: )(\S+) is unreachable: skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
@@ -10349,8 +10423,8 @@ class Control:
         for h in wanted:
             if h in done:
                 continue
-            # An automatic network update can find a machine off for the first time. A retry cancelled meanwhile stays cancelled.
-            if own and h not in data and (h not in off | left | waiting or h in self._retrying):
+            # An automatic network update can find a machine off or asleep for the first time. A retry cancelled meanwhile stays cancelled.
+            if own and h not in data and (h not in off | left | asleep | waiting or h in self._retrying):
                 continue
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
             persons = own and e.get("action") != "update" and e.get("user") != "control"
@@ -13981,8 +14055,13 @@ class Control:
             raise util.failed(r.stderr or r.stdout, "the master did not remove the device")
         with self.lock:
             self._own_put(name, key=None, until=0)      # (a controller's own phone: its place is gone, what an admin said of it stays)
-        self.audit(user, "removed the device %s" % name)
-        return " ".join(ln[len("warning: "):].rstrip(".") + "." for ln in util.said(r.stderr).splitlines() if ln.startswith("warning: "))
+        from . import config, unlock
+        still = ""
+        with contextlib.suppress(KiwiError, OSError, ValueError):       # (the phone was a controller too; the device is gone already)
+            still = unlock.still_in(self._boot_key_still(config.Fleet.load(self.fleet_path), name))
+        self.audit(user, "removed the device %s%s" % (name, ": " + still[:1].lower() + still[1:] if still else ""))
+        return " ".join([ln[len("warning: "):].rstrip(".") + "." for ln in util.said(r.stderr).splitlines() if ln.startswith("warning: ")] +
+                        ([still + "."] if still else []))
 
     # ---- one "Add a phone or computer" (addone.py) ------------------------------------------
     def group_choices(self):
@@ -14487,6 +14566,10 @@ class Control:
                     self.bind_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the master's Tang server: %s" % e)
+                try:                            # a controller's SSH key that came or went: the boot systems whose machines answer
+                    self.boot_keys_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the boot systems' SSH keys: %s" % e)
                 try:                            # a disk its agent bound anew: the Tang servers before let it go
                     self.applied_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

@@ -2187,7 +2187,11 @@ def cmd_remove(args):
         unlocks, words = {}, ["whether it unlocked other machines could not be worked out: %s" % e]
     file_without(fleet, name, unlocks, roles)
     # (not the first of two masters in use: the devices' own configs are the ones it issued)
+    first = len(fleet.masters()) > 1 and name == fleet.masters()[0].name
     vpn_files = mastersmod.files_of(fleet, name) if is_master(h) and name not in [m.name for m in fleet.masters()[:1]] else []
+    if first and not (getattr(args, "porcelain", False) and getattr(args, "dry_run", False)):        # (said, never refused: nothing moves them yet)
+        util.warn("%s is the first of the masters: the WireGuard configs of the machines, desktops and phones name it, and %s does not take "
+                  "them over. Each of them needs a new WireGuard config" % (name, fleet.masters()[1].name))
     erase, lose = getattr(args, "erase", None), []
     if erase is not None:
         if wipe.never(h) and not getattr(args, "dry_run", False):
@@ -2382,7 +2386,10 @@ def cmd_remove(args):
     if on_boot:
         util.warn("%s keeps a network backup on its boot partition (%s/%s/%s), encrypted for the secret store's keys: it stays there"
                   % (name, backupmod.BOOT, backupmod.BOOT_FOLDER, on_boot))
-    if is_master(h):            # (they take its key, and the other master its link, until they have their new files)
+    if first:                   # (an apply gives them the config that is kept: the one of the master that is gone)
+        util.warn("Do not apply the other machines before each has a new WireGuard config from %s: the one they have names %s"
+                  % (fleet.masters()[1].name, name))
+    elif is_master(h):          # (they take its key, and the other master its link, until they have their new files)
         util.say("Now apply the other machines: until then they still take %s for a master" % name)
 
 
@@ -7365,7 +7372,8 @@ def cmd_apply(args):
             except KiwiError as e:
                 if mine:
                     state[h.name] = "is unreachable"
-                if asleepmod.now_asleep(h) or h.cfg.get("on_demand"):
+                if isinstance(e, remote.Unreachable) and (asleepmod.now_asleep(h) or h.cfg.get("on_demand")):
+                    # (one that refuses the login is not asleep: the control node would try it again for ever)
                     # off as it should be (its sleep window, or it runs on demand): no failure of the update (research,
                     # 13 Dec 2026: one such machine made every update end "failed"); the control node brings it its
                     # update when it is back
@@ -14709,8 +14717,8 @@ def cmd_unlock(args):
         # the boot systems' SSH keys as the network has them now (a controller phone's key came or went:
         # docs/design/unlock-kit.md): written and the boot system rebuilt, nothing else of the machine touched
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
-        todo = boot_systems(fleet, [args.host] if args.host else ())
-        failed = []
+        todo = boot_systems(fleet, [args.host] + list(getattr(args, "more", None) or []) if args.host else ())
+        failed, back = [], "when it is back" if os.environ.get("KIWI_CONTROL_JOB") else "with its next apply"
         for h in todo:
             try:
                 if unlock._initramfs_ssh(h, remote.reach(h), servers):     # (a kernel's boot system not made: said by its kernel)
@@ -14718,6 +14726,9 @@ def cmd_unlock(args):
                 else:
                     util.say("%s: its boot system has the SSH keys of now" % h.name)
             except KiwiError as e:
+                if isinstance(e, remote.Unreachable) or unlock.waiting_place(h):    # (off, asleep, or it waits at boot: no failure)
+                    util.say("%s does not answer: its boot system gets the SSH keys %s" % (h.name, back))
+                    continue
                 failed.append(h.name)
                 util.warn("%s: its boot system's SSH keys were not written: %s" % (h.name, str(e).splitlines()[-1][:160]))
         store.Store.for_fleet(fleet.path).sync()
@@ -17225,7 +17236,7 @@ def build_parser():
     s.add_argument("--sha256", help="the image's SHA-256 as its build named it: another file is not written")
     s = sub("stick", cmd_stick); s.add_argument("file", help="the install media: an .iso or .img file")
     s.add_argument("device", nargs="?", help="the USB stick, as /dev/sdX (without: the sticks plugged in now)")
-    s.add_argument("--erase", action="store_true", help="write without asking first: everything on the stick is erased")
+    s.add_argument("--erase", action="store_true", help="write without asking first, also a drive that is not empty: no name is typed, everything on it is erased")
     s.add_argument("--sha256", help="the expected SHA-256 of the install media")
     s.add_argument("--drive", help=argparse.SUPPRESS)       # which drive the app's question was about (stick.which)
     sub("doctor", cmd_doctor)

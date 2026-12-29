@@ -4051,6 +4051,14 @@ def copy_rows(copies):
     return [row(n, DELETE_COPIES[c], info=DELETE_COPIES_INFO[c]) for n, c in sorted((copies or {}).items()) if c in DELETE_COPIES]
 
 
+DELETE_ISO = "ISO stays at its hosting provider"
+
+
+def iso_rows(isos):
+    """The ISOs that a machine's hosting provider still has after its erase (the deletion's record, wipe.isos_gone: {machine: [names]})."""
+    return [row(n, DELETE_ISO, info="Not deleted: %s. Delete it there." % k) for n, ks in sorted((isos or {}).items()) for k in ks]
+
+
 def disk_row(title, sub):
     """A row of disk_rows. A disk named by its whole LUKS UUID is longer than a row's title: there it is named by the UUID's first
     part, as such ids are shortened, and the whole of it is behind the ⓘ."""
@@ -4060,12 +4068,13 @@ def disk_row(title, sub):
     return row(short, sub, info=title) if short != title else row(title, sub)
 
 
-def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=False, stayed=None, copies=None):
+def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=False, stayed=None, copies=None, isos=None):
     """The same window while it runs and when it has ended. `states`: {machine: begins, done, kept, left}; `ended`: "" (it runs), "done", "stopped"
     (`said`: why); `kept`: the file of the network backup, `opened`: whether the recovery key opened it; `stayed`: {machine: the data disks
     its erase did not take} (the deletion's record, wipe.kept); `copies`: {machine: what stays of its network backup on the boot partition}
-    (the deletion's record, copy_rows)."""
+    (the deletion's record, copy_rows); `isos`: {machine: [its ISOs that its hosting provider still has]} (the same, iso_rows)."""
     stayed = stayed or {}
+    beside = copy_rows(dict(_copies_of(q), **(copies or {}))) + iso_rows(isos)
     left = {r["host"]: ("unsure" if r.get("unsure") else "stays") if r["host"] in leave else ("kept" if r.get("kept") else "done") if r["erased"] else "waits"
             for r in q["rows"]}
     now = {n: states.get(n, s) for n, s in left.items()}
@@ -4082,15 +4091,15 @@ def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=Fals
         parts.insert(0, {"kind": "note", "text": "Stopped: %s" % said if said else "Stopped.", "links": []})
         if stayed:
             parts.append(group("Not erased", [x for n, disks in sorted(stayed.items()) for x in kept_rows(disks, n)]))
-        if copy_rows(dict(_copies_of(q), **(copies or {}))):
-            parts.append(group("Left", copy_rows(dict(_copies_of(q), **(copies or {})))))
+        if beside:
+            parts.append(group("Left", beside))
         parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
         return place
     parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})
     key = row("Recovery key", DELETE_KEY_CHECKED if opened else DELETE_KEY_NOT, dot="ok" if opened else "warn")
     parts.append(group("Left", ([row("Network backup", kept, info=DELETE_OPENED if opened else DELETE_KEPT), key] if kept else []) +
                        [row("Network folder", q["folder"])] +
-                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave, stayed) + copy_rows(dict(_copies_of(q), **(copies or {}))) +
+                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave, stayed) + beside +
                        [row(n, "Rented: cancel it at its hosting provider") for n in q["rented"]]))
     return place
 

@@ -1359,6 +1359,19 @@ def _confirmed(h, tgt, reach, want, number, off=False, away=None):
                 tgt = reach(h)              # (to where it answers now)
 
 
+def _runs_new(h, entry, reach):
+    """After a switch that was cut off: does the master run with the new key, and has it saved? Ending it cuts nobody more off then. Only
+    the master's own answer now says so, never a report."""
+    from . import wgplain
+    if (entry.get("put") or {}).get("to") != "new":
+        return False
+    try:
+        running, saved, _number = wgplain.ask(h, reach(h))
+    except KiwiError:
+        return False
+    return running == saved == entry["new"]
+
+
 def _change_key(fleet, state, entry, h, to, reach, runner, say, keep):
     """The master, and all that follows it, onto one of its rotation's two keys: `to` "new" (the switch) or "old" (the way back).
     entry["put"] = {to, number, at} is on the disk before the master is touched, and stands until the network's data name the same key:
@@ -1383,8 +1396,14 @@ def _change_key(fleet, state, entry, h, to, reach, runner, say, keep):
         running, saved, number = "", "", 0
     if to == "new" and before:              # (for the way back: the network's data have it only until the switch)
         util.write_text(_wg_key(fleet, name, "old"), before + "\n", 0o600)
-    lost = None
-    if not (running == saved == want and was.get("to") == to and was.get("number") == number):      # (else it has it: only its answer was lost)
+    # It has it: only its answer was lost, or what follows here was cut off. Its number may be lower than the record's (a second try cut
+    # off before its push): the data take the record's then, so that a push on its way is no newer key. Not on the way back, where a push
+    # of the new key can still be on its way: that one goes out again.
+    lost, put = None, int(was.get("number") or 0)
+    has = running == saved == want and was.get("to") == to and (number == put or to == "new" and number < put)
+    if has:
+        number = put
+    else:
         number = max(number, int(wgplain.Peers(fleet, h).state["server"].get("number") or 0), int(was.get("number") or 0)) + 1
         hand = entry.get("switch")
         entry["put"] = {"to": to, "number": number, "at": _stamp()}
@@ -1407,7 +1426,8 @@ def _change_key(fleet, state, entry, h, to, reach, runner, say, keep):
             except KiwiError as e:
                 lost = e                    # (it can have it all the same: the master says)
     try:
-        _confirmed(h, tgt, reach, want, number)
+        if not has:
+            _confirmed(h, tgt, reach, want, number)
     except KiwiError as e:
         says = "%s did not confirm its %s WireGuard key: %s%s. It may have either one" % (
             name, to, e, " (%s)" % lost if lost and str(lost) != str(e) else "")
@@ -1569,7 +1589,8 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
             _standbys_take(fleet, state, entry, h, reach, runner, say)
             return plain_devices(fleet, entry["new"])
         waiting = behind() if behind and not anyway else []
-        if any(n not in named for n, _why in waiting):
+        # (one that was cut off on the new key is ended whoever is away; before anything is sent they are asked about again: kept)
+        if any(n not in named for n, _why in waiting) and not _runs_new(h, entry, reach):
             raise not_fetched(master, waiting)
 
         def kept():
@@ -1824,6 +1845,13 @@ def switch_waits(fleet, master, reports_dir, seen, phones, now=None):
     machines, desktops = agent_reports(fleet, reports_dir, agents_seen(seen, fleet, now), sure=True)
     return wireguard_waits(fleet, master, machines, desktops, step="switch") + phone_waits(
         fleet, phones_kept(phones, fleet, now), e["old"], e["new"], now)
+
+
+def says_new(entry, report):
+    """Does the master's last report say that it runs with the new key, after a switch that was cut off? Then the control node plans its
+    end whoever is away. The job asks the master itself before it believes it (_runs_new)."""
+    t = told(report)
+    return (entry.get("put") or {}).get("to") == "new" and t["server"] == t["runs"] == entry["new"]
 
 
 def _agent_why(t, desktop):

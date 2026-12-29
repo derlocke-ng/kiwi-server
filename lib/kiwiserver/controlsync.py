@@ -762,6 +762,8 @@ def controllers_api(fleet_dir, remove=None, key=None, person=None, admin_here=No
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or use its control page (Controllers)")
     if status != 200:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    if remove and out.get("warning"):       # (a boot system that still has its SSH key)
+        util.warn(out["warning"])
     return out.get("controllers") or []
 
 

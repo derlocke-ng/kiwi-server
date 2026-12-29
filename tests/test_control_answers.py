@@ -241,7 +241,7 @@ class TestAnswersWhileAJobRuns(QueueBase):
         answered 503 at once. /healthz, the reports and the reads go on (before: the page's 40 threads filled up)."""
         self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): []))
         name, _public, _code = self.joined()
-        self.assertEqual(self.c.set_unlock_key(name, KEYS[0]), "")          # (no boot system: no job)
+        self.assertEqual(self.c.set_unlock_key(name, KEYS[0]), [])
         jid = self.c.start("apply", ["a"], user="admin")
         self.began("apply-a")
         n, got = self.c.lock.WAITERS + 4, []
@@ -534,23 +534,6 @@ class TestAnswersWhileAJobRuns(QueueBase):
         self.assertNotIn(name, json.loads(util.read_text(os.path.join(self.c.dir, "watch.json"))))
         with self.assertRaises(KiwiError):
             self.c.watch_token(name)
-
-    def test_a_key_whose_job_did_not_start_is_said_and_asked_again(self):
-        self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): [1]))
-        name, _public, _code = self.joined()
-        real = self.c.start
-        with mock.patch.object(self.c, "start", mock.Mock(side_effect=KiwiError("another master holds the network"))):
-            st, _t, got = self.call("POST", "/api/unlock/key", {"public": KEYS[0]}, {"Authorization": "Bearer tok-" + name})
-        self.assertEqual(st, 503)
-        self.assertIn("the key is saved", json.loads(got)["error"])
-        with mock.patch.object(self.c, "start", side_effect=real) as start:
-            st, _t, got = self.call("POST", "/api/unlock/key", {"public": KEYS[0]}, {"Authorization": "Bearer tok-" + name})
-        self.assertEqual(st, 200)
-        self.assertTrue(json.loads(got)["job"])                     # the same key again: the job it did not get
-        self.assertEqual(start.call_args[0][0], "boot-keys")
-        self.began("unlock")
-        self.let("unlock")
-        self.ended(json.loads(got)["job"])
 
     def test_an_asker_that_hangs_up_is_one_line_and_no_traceback(self):
         err = io.StringIO()

@@ -64,17 +64,16 @@ class ActivityTest(StoreBase):
                 self.c.arm_auto()
         self.assertIn("Clevis binding was not set up: ", self.c.audit_tail(1)[0]["what"])
 
-    def test_no_job_for_boot_systems_that_do_not_exist(self):
+    def test_a_key_for_the_boot_systems_starts_no_job_itself(self):         # (boot_keys_tick does: tests/test_boot_keys.py)
         started = []
         with mock.patch.object(self.c, "start", lambda action, **kw: started.append(action) or "job1"), \
                 mock.patch.object(self.c, "locked", return_value=False), \
                 mock.patch.object(self.c, "controllers", lambda: [("phone", "age1x")]), \
                 mock.patch.object(self.c.store, "sync"):
             with mock.patch.object(cli, "boot_systems", lambda fleet: []):
-                self.assertEqual(self.c.set_unlock_key("phone", PHONE), "")
-            with mock.patch.object(cli, "boot_systems", lambda fleet: ["damson"]):
-                self.assertEqual(self.c.set_unlock_key("phone", None), "job1")
-        self.assertEqual(started, ["boot-keys"])
+                self.assertEqual(self.c.set_unlock_key("phone", PHONE), [])
+                self.assertEqual(self.c.set_unlock_key("phone", None), [])
+        self.assertEqual(started, [])
 
 
 if __name__ == "__main__":

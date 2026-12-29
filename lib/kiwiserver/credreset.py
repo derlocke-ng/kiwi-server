@@ -216,12 +216,14 @@ class CredentialReset:
         key, last = dict(c.controllers()).get(name), w.last or {}
         asked = {(w.request or {}).get("name"), last.get("name"), last.get("by")} - set(storemod.OWN_WAYS)
         if not c.locked() or key is None or name not in asked:
-            c.remove(name, by)
+            said = c.remove(name, by)
         else:
             w.put_out(name, key, by)
             c.withdraw_invites_of(name)
             self.audit(by, "removed controller %s: refused from now on, its key leaves the secret store when it opens" % name)
+            said = ""
         self.look()
+        return said
 
     def _take_out(self):
         """The store is open again: the controllers removed meanwhile leave it."""

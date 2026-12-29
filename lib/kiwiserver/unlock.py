@@ -1460,6 +1460,9 @@ def authorized_line(host):
 # in the boot systems, and a kit: where each machine waits, the key its boot system shows, its LUKS password.
 CONTROLLER_KEYS = "secrets/unlock_controllers.json"                 # {controller: "ssh-ed25519 AAAA…"}, in the secret store
 CONTROLLER_KEYS_IN = "secrets/unlock_controllers.installed.json"    # {machine: [key prints its boot system has]}
+# {key print: {name, device, still}}: the controllers' keys that went, whose they were, while a boot system still has one of them.
+# `still`: the machines that were away then, as the audit log named them
+CONTROLLER_KEYS_GONE = "secrets/unlock_controllers.gone.json"
 BOOT_DROPBEAR = "secrets/boot_dropbear.json"                          # {machine: dropbear's version in its boot system}
 # Kiwi's SSH takes hybrid post-quantum key exchange only (the owner, 13 Dec 2026: "post quantum+asymmetric algos
 # combined"): sntrup761x25519-sha512 since dropbear 2022.83 (Debian 12), mlkem768x25519-sha256 since 2025.88
@@ -1486,9 +1489,61 @@ def controller_keys(fleet):
     return {str(k): str(v) for k, v in _json_at(fleet, CONTROLLER_KEYS).items() if _SSH_PUBLIC.match(str(v))}
 
 
-def set_controller_key(fleet, name, public):
+def _keep_json(fleet, rel, got):
+    util.write_text(fleet.resolve_path(rel), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
+
+
+def boot_keys_left(fleet, names):
+    """{machine: {"go": [who], "come": [who]}} of `names`: the boot systems that do not have the controllers' SSH keys of now, by the
+    record of what each has (_initramfs_ssh writes it with every set-up of a boot system, so a machine installed anew or restored is
+    judged by its new one). go: a key that went is still in it, by the controllers and devices it was of ("?": not known)."""
+    now = {key_print(k): n for n, k in controller_keys(fleet).items()}
+    has, gone, out = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), {}
+    for m in names:
+        there = set(has.get(m) or [])
+        if there != set(now):
+            whose = [gone.get(p) or {"name": "?"} for p in there - set(now)]
+            out[m] = {"go": sorted({w[k] for w in whose for k in ("name", "device") if w.get(k)}), "come": sorted(now[p] for p in set(now) - there)}
+    return out
+
+
+def boot_keys_out(fleet):
+    """The keys that went, looked through again: [(whose, machine)] of those that are out of a boot system that was named with them
+    (`still`). A key that no machine of the network has any more is forgotten."""
+    has, gone, out = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), []
+    keep = {}
+    for p, e in gone.items():
+        there = [m for m in fleet.hosts if p in (has.get(m) or [])]
+        out += [(e.get("name") or "", m) for m in e.get("still") or [] if m in fleet.hosts and m not in there]
+        if there:
+            keep[p] = dict(e, still=[m for m in e.get("still") or [] if m in there])
+    if keep != gone:
+        _keep_json(fleet, CONTROLLER_KEYS_GONE, keep)
+    return sorted(out)
+
+
+def boot_keys_named(fleet, who, machines):
+    """The audit log names these machines with the key of `who` that went: it says so again when it is out (boot_keys_out)."""
+    gone = _json_at(fleet, CONTROLLER_KEYS_GONE)
+    for e in gone.values():
+        if who in (e.get("name"), e.get("device")):
+            e["still"] = sorted(set(e.get("still") or []) | set(machines))
+    _keep_json(fleet, CONTROLLER_KEYS_GONE, gone)
+
+
+def still_in(machines):
+    """"Its key is still in node1's boot system", or "" for none."""
+    from . import facts
+    if not machines:
+        return ""
+    return "Its key is still in %s's boot system" % machines[0] if len(machines) == 1 else \
+        "Its key is still in the boot systems of %s" % facts.listed(machines, 60)
+
+
+def set_controller_key(fleet, name, public, device=""):
     """A controller's SSH key for the boot systems (None: it goes). True when something changed. Only an Ed25519
-    public key, as OpenSSH writes it: the line goes into authorized_keys files."""
+    public key, as OpenSSH writes it: the line goes into authorized_keys files. `device`: the controller's own device, for what is
+    said of a key that went (CONTROLLER_KEYS_GONE)."""
     keys = controller_keys(fleet)
     if public is not None:
         one = str(public).strip()
@@ -1497,6 +1552,12 @@ def set_controller_key(fleet, name, public):
             raise KiwiError("not an Ed25519 SSH public key (ssh-ed25519 AAAA…)")
     if keys.get(name) == public or (public is None and name not in keys):
         return False
+    was = keys.get(name)
+    if was and any(key_print(was) in (x or []) for x in _json_at(fleet, CONTROLLER_KEYS_IN).values()):
+        # (before the keys: a cut between the two names a key that is still one of the network's, which nobody asks about)
+        gone = _json_at(fleet, CONTROLLER_KEYS_GONE)
+        gone[key_print(was)] = {"name": name, "device": device or "", "still": []}
+        _keep_json(fleet, CONTROLLER_KEYS_GONE, gone)
     if public is None:
         del keys[name]
     else:
@@ -1618,6 +1679,7 @@ def _initramfs_ssh(host, tgt, servers=None, images=None):
     else:
         part, say = bootrelay.coreos_part(host, relay)
         script = PREPARE_DRACUT_SSHD.replace("# KIWI_RELAY_PART", part).replace("# KIWI_RELAY_SAY", say)
+    now = sorted(key_print(k) for k in controller_keys(host.fleet).values())        # (as written: one that goes meanwhile is in it)
     keys = ("\n".join(authorized_lines(host, servers)) + "\n").encode()
     if not debian_like(host):       # CoreOS: the script leaves early when it set the machine up with exactly this before
         script = "MARK=%s\n" % hashlib.sha256(script.encode() + b"\0" + keys).hexdigest()[:32] + script
@@ -1644,7 +1706,6 @@ def _initramfs_ssh(host, tgt, servers=None, images=None):
     # before, and may still let a controller in that is gone)
     if takes_password(host) and not left:
         got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
-        now = sorted(key_print(k) for k in controller_keys(host.fleet).values())
         if got.get(host.name) != now:
             got[host.name] = now
             util.write_text(host.fleet.resolve_path(CONTROLLER_KEYS_IN), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)

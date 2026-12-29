@@ -426,6 +426,45 @@ class TestClientProfileAndOrders(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
         self.assertIn("is unenrolled", r.stdout)
 
+    def test_leave_takes_what_only_restricts_and_keeps_every_way_in(self):
+        """Backlog 649: a managed computer kept its locks after it left the network. Its logins and sudo stay, and it says so: whoever
+        has no local password would be locked out without them."""
+        self.managed_stubs()
+        self.w("bin/dconf", 'echo "dconf $*" >> %s/said\n' % self.t, 0o755)
+        self.w("bin/fagenrules", 'echo "fagenrules $*" >> %s/said\n' % self.t, 0o755)
+        restricts = ("polkit-1/rules.d/49-kiwi-managed.rules", "polkit-1/rules.d/49-kiwi-kvm.rules", "fapolicyd/rules.d/05-kiwi-roles.rules",
+                     "dconf/db/local.d/50-kiwi", "dconf/db/local.d/locks/50-kiwi")
+        stays = ("sudoers.d/kiwi-network", "kanidm/unixd", "authselect/custom/kanidm/system-auth", "polkit-1/rules.d/50-own.rules",
+                 "fapolicyd/rules.d/90-own.rules", "dconf/db/local.d/10-own")
+        script = self.script.replace('[ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }', ":")
+        path = os.path.join(self.t, "bin", "kiwi-client-agent")
+        shutil.copytree(os.path.join(self.t, "agent"), os.path.join(self.t, "agent-was"))
+        for ours in (True, False):          # (fapolicyd switched on by the agent, or by somebody else: that one goes on)
+            shutil.copytree(os.path.join(self.t, "agent-was"), os.path.join(self.t, "agent"), dirs_exist_ok=True)
+            for f in restricts + stays:
+                os.makedirs(os.path.dirname(os.path.join(self.t, "sys", f)), exist_ok=True)
+                self.w("sys/" + f, "x\n")
+            os.makedirs(os.path.join(self.t, "state"), exist_ok=True)
+            self.w("said", "")
+            if ours:
+                self.w("state/fapolicyd.on", "")
+            with open(path, "w") as f:
+                f.write(script)
+            r = subprocess.run(["bash", path, "leave"], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]),
+                               capture_output=True, text=True, timeout=60)
+            with self.subTest(ours=ours):
+                self.assertEqual(r.returncode, 0, r.stderr)
+                there = [f for f in restricts + stays if os.path.exists(os.path.join(self.t, "sys", f))]
+                self.assertEqual(there, list(stays))
+                said = self.read("said")
+                self.assertEqual("disable --now -q fapolicyd" in said, ours)
+                if ours:            # (stopped first: without these rules it would deny more, not less)
+                    self.assertLess(said.index("disable --now -q fapolicyd"), said.index("fagenrules --load"))
+                self.assertIn("dconf update", said)
+                self.assertNotIn("authselect select", said)
+                self.assertNotIn("kanidm-unixd", said)
+                self.assertIn("logins with the network's accounts and its admins' sudo stay", r.stdout)
+
     def test_a_profile_not_signed_by_the_control_node_is_left(self):
         import hashlib
         self.w("profile.sign", desktop_keys.answer("profile", "desk", self.profile, "other"))

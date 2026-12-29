@@ -17327,6 +17327,21 @@ peers=4 3
                          ["failed units: kiwi-backup.service, kn-cloud.service"])
         self.assertEqual(facts.parse("now=1000\nfailed=libpod-%s.scope\n" % cid)["failed_units"], ["libpod-%s.scope" % cid])   # the container itself
 
+    def test_a_login_that_ended_at_once_is_not_a_failed_unit(self):
+        """Backlog 712: 206 failed session-N.scope of short SSH logins (systemd: "No PIDs left to attach to the scope's control group")
+        hid the units that had failed. One service among 200 of them is seen, also from an agent's script from before."""
+        listed = ["session-%d.scope" % n for n in range(200)] + ["session-c7.scope", "kiwi-backup.service", "session-mine.service"]
+        bin_dir = os.path.join(self.tmp, "bin")
+        write(os.path.join(bin_dir, "systemctl"), "#!/bin/sh\ncat <<'EOF'\n%sEOF\n" % "".join(
+            "%s loaded failed failed %s\n" % (n, "Session of User kiwi-relay" if n.endswith(".scope") else n) for n in listed))
+        os.chmod(os.path.join(bin_dir, "systemctl"), 0o755)
+        line = next(x for x in facts.SCRIPT.splitlines() if x.startswith("kv failed "))
+        r = subprocess.run(["bash", "-c", "kv() { printf '%s=%s\\n' \"$1\" \"$2\"; }\n" + line], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"]))
+        self.assertEqual(r.stdout, "failed=kiwi-backup.service session-mine.service \n", r.stderr)
+        f = facts.parse("now=1000\nfailed=%s\n" % " ".join(listed), local_now=1000)
+        self.assertEqual(f["failed_units"], ["kiwi-backup.service", "session-mine.service"])
+
     def test_kiwis_own_units_are_listed_and_can_be_run_again(self):
         """The owner, 23 Nov 2026: the update unit failed, and nothing showed it as a service to
         restart or its log."""

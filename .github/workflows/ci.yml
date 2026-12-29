@@ -65,7 +65,7 @@ jobs:
           shellcheck -S warning -s bash roles/common/lib.sh roles/common/kiwi-stack roles/*/apply.sh tests/check-version.sh
       - name: python compiles
         if: steps.what.outputs.short != 'true' && matrix.part == 1
-        run: python3 -m py_compile gui/kiwi-server-gui lib/kiwiserver/*.py lib/kiwiserver/targets/*.py lib/kiwimodules/*.py tests/*.py
+        run: python3 -m py_compile gui/kiwi-server-gui lib/kiwiserver/*.py lib/kiwiserver/targets/*.py lib/kiwiserver/targets/*/*.py lib/kiwimodules/*.py tests/*.py
       - name: version agrees everywhere
         run: bash tests/check-version.sh
       - name: the tree carries the pinned kiwi-modules and kiwi-stack releases

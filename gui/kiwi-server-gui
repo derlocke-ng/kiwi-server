@@ -2390,7 +2390,7 @@ class RebuildDialog(Adw.Dialog):
             host, st.get("modules") or [], role), self.follow))
         g = Adw.PreferencesGroup()
         self.address = None
-        self.ram = providersmod.ram_boot(st.get("scratch_disk")) if st.get("target") == "coreos-ram" else ""
+        self.ram = providersmod.ram_boot(st.get("scratch_disk")) if systems.get(st.get("target")).IN_RAM else ""
         if "backup" in (st.get("modules") or []):
             row = long_row("First: back up its data", "If the machine still answers. Installed anew, it gets back what "
                                                     "its last backup holds; what changed since would be gone.")
@@ -4928,7 +4928,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, install as installmod, jobsummary, machtable, partstandby, providers as providersmod, wgconf  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, install as installmod, jobsummary, machtable, partstandby, providers as providersmod, targets as systems, wgconf  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, machtable, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
@@ -9558,7 +9558,7 @@ class Window(Adw.ApplicationWindow):
         """A board's disk image on this computer, when it is built: {path, file, size}, or None."""
         st = self.status.get(h) or {}
         path = st.get("iso") or ""
-        if st.get("target") != "armbian" or not (st.get("status") or {}).get("iso") or not os.path.isfile(path):
+        if systems.get(st.get("target")).MEDIA != "board" or not (st.get("status") or {}).get("iso") or not os.path.isfile(path):
             return None
         return {"path": path, "file": os.path.basename(path), "size": os.path.getsize(path)}
 
@@ -9721,7 +9721,7 @@ class Window(Adw.ApplicationWindow):
         text, or a sentence of kiwiserver.ui with its links (a list)."""
         phase = self.phase_of(h)
         st0 = self.status.get(h) or {}
-        if st0.get("target") == "armbian" and phase in ("build", "install"):
+        if systems.get(st0.get("target")).MEDIA == "board" and phase in ("build", "install"):
             # a board (backlog 539): its image built, saved and written with any image writer; its first start unlocked by Set up
             if phase == "build" or not self.board_image(h):
                 title, line, _info = addflow.board_build(st0.get("builder") or "", st0.get("kernel_build"))
@@ -9746,7 +9746,7 @@ class Window(Adw.ApplicationWindow):
         if phase in ("build", "install") and provider:
             # a hoster kiwi-server installs at by itself: `next` makes the media, installs the server and
             # starts it. (The guide spoke of a USB stick for every machine: the review of 1 Dec 2026.)
-            words = (providersmod.ram_boot(st.get("scratch_disk")) if st.get("target") == "coreos-ram" else
+            words = (providersmod.ram_boot(st.get("scratch_disk")) if systems.get(st.get("target")).IN_RAM else
                      "The Kiwi Server app installs it at %s for you: it makes the install media, installs the server from them "
                      "and starts it. Everything on that server is erased." % provider)
             return words, "Install at %s…" % provider, lambda: self.install_at(h, provider)
@@ -9762,7 +9762,7 @@ class Window(Adw.ApplicationWindow):
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
             # (a machine: its install media go onto a USB stick first, Write stick… beside the button does it)
             words = [] if master else ["Write its install media to a USB stick (Write stick…). "]
-            words += ([providersmod.ram_boot(image["scratch"])] if image and image["target"] == "coreos-ram" else
+            words += ([providersmod.ram_boot(image["scratch"])] if image and systems.get(image["target"]).IN_RAM else
                       uimod.install_done_words(h, on_done, "the install media" if master else "the USB stick"))
             return (words + [" When it is on again:"],
                     "Set up", lambda: self.confirm_apply(h))
@@ -9779,7 +9779,7 @@ class Window(Adw.ApplicationWindow):
         """Its install media on this computer (output/NAME/NAME.iso, .img of a board: its target's, never the file a
         target before left), or None."""
         target = self.doc.get(h, ("target",)) or self.doc.get("defaults", ("target",)) or "coreos"
-        f = os.path.join(self.doc.dir, "output", h, h + (".img" if target == "armbian" else ".iso"))
+        f = os.path.join(self.doc.dir, "output", h, h + (".img" if systems.get(target).MEDIA == "board" else ".iso"))
         return f if os.path.isfile(f) else None
 
     def add_stick(self, row, h):
@@ -9795,7 +9795,7 @@ class Window(Adw.ApplicationWindow):
         hand; Install at … (asks, then erases it) where one is. None for any other."""
         st = self.status.get(h) or {}
         provider = providersmod.installs(st.get("provider") or "")
-        if self.phase_of(h) != "install" or not provider or st.get("target") == "armbian":
+        if self.phase_of(h) != "install" or not provider or systems.get(st.get("target")).MEDIA == "board":
             return None
         label, act = (("Install at %s…" % provider, lambda: self.install_at(h, provider)) if st.get("installed") else
                       ("Set up", lambda: self.confirm_apply(h)))
@@ -15074,7 +15074,7 @@ class Window(Adw.ApplicationWindow):
     def confirm_build(self, host):
         if not self.ensure_saved():
             return
-        if host and (self.status.get(host) or {}).get("target") == "armbian":
+        if host and systems.get((self.status.get(host) or {}).get("target")).MEDIA == "board":
             # a board: nothing is wiped by its image; it is built on its builder, or Armbian's own is fetched (backlog 539)
             st = self.status.get(host) or {}
             words = addflow.board_build(st.get("builder") or "", st.get("kernel_build"))     # (minutes, or why it may stop)

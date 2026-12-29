@@ -21,17 +21,12 @@ import time
 
 import yaml
 
+from . import targets as systems
 from . import util
 from .util import KiwiError
 from kiwimodules.util import deep_merge as _deep_merge
 
-TARGETS = {
-    "coreos": "Fedora CoreOS, stable stream — Zincati applies updates in your maintenance window",
-    "ucore":  "uCore — Fedora CoreOS that rebases itself onto a ghcr.io/ublue-os/ucore image",
-    "debian": "Debian stable (trixie) netinst with a preseed — unattended-upgrades",
-    "armbian": "Armbian on a board (Odroid, Banana Pi): the board's own disk image with the first boot written in",
-    "coreos-ram": "Fedora CoreOS live, in RAM: every boot starts from the OS image, nothing stays on a disk (masters)",
-}
+TARGETS = {s.NAME: s.ABOUT for s in systems.every()}
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
@@ -549,7 +544,7 @@ class Host:
         if isinstance(c.get("unlock"), dict) and c["unlock"].get("ssh") is None:
             # Boot SSH on for every encrypted machine that can have it, unless it is turned off (unlock.ssh: false). A copy:
             # the merged block may be the defaults' own
-            c["unlock"] = dict(c["unlock"], ssh=self.target in ("debian", "armbian", "coreos", "ucore") and self._disk_encrypted())
+            c["unlock"] = dict(c["unlock"], ssh=bool(systems.get(self.target).BOOT) and self._disk_encrypted())
         for where, block in (("defaults.%s" % self.role, fleet.defaults.get(self.role)),
                              ("hosts.%s.%s" % (name, self.role), overrides.get(self.role))):
             if self.role and block is not None and not isinstance(block, dict):      # (`node: cloud`: a Python error)
@@ -569,10 +564,9 @@ class Host:
 
     def _disk_encrypted(self):
         """Its disk is encrypted, by the fleet file (unlock._way says the rest, with the LUKS password on record)."""
-        c = self.cfg
-        d, a = c.get("debian") or {}, c.get("armbian") or {}
-        return bool((c.get("unlock") or {}).get("rings")) or (self.target == "debian" and bool(d.get("encrypt") or d.get("partitioning") == "crypto")) \
-            or (self.target == "armbian" and isinstance(a, dict) and bool(a.get("encrypt"))) or self.target in ("coreos", "ucore")
+        c, s = self.cfg, systems.get(self.target)
+        # (CoreOS and uCore: whatever `encryption` says, unlike atrest.written)
+        return bool((c.get("unlock") or {}).get("rings")) or s.BOOT == "dracut" or bool(s.BOOT) and s.encrypted(c)
 
     # ---- derived values -------------------------------------------------
     @property
@@ -688,7 +682,7 @@ class Host:
             keys = []
         if not keys and not (a.get("password") or a.get("password_hash")):
             errs.append("admin: no ssh_keys and no password — nobody could log in")
-        if self.target in ("debian", "armbian") and a.get("user") == "root":
+        if systems.get(self.target).UPDATES == "apt" and a.get("user") == "root":
             errs.append("admin.user must not be root on debian (root login is disabled by the preseed)")
         n = c["network"]
         if not n.get("dhcp", True):
@@ -726,7 +720,7 @@ class Host:
         ov = (c.get("install") or {}).get("over_vpn", False)
         if not isinstance(ov, bool):
             errs.append("install.over_vpn must be true or false")
-        elif ov and self.target not in ("debian", "coreos", "ucore"):
+        elif ov and not systems.get(self.target).INSTALLS:
             errs.append("install.over_vpn is for Debian, CoreOS and uCore machines")
         from . import asleep as asleepmod, pagelock, privacy as privacymod
         errs += asleepmod.problems(c)
@@ -757,9 +751,9 @@ class Host:
         if self.cfg.get("disk") and str(self.cfg["disk"]) != "auto" and not str(self.cfg["disk"]).startswith("/dev/"):
             errs.append("disk must be auto (the machine's one disk) or a device path like /dev/sda or /dev/nvme0n1")
         ab = c["armbian"]
-        if self.target == "armbian" and not isinstance(ab, dict):
+        if systems.get(self.target).MEDIA == "board" and not isinstance(ab, dict):
             errs.append("armbian must be a mapping with the board's settings")
-        elif self.target == "armbian":
+        elif systems.get(self.target).MEDIA == "board":
             why = armbian_builder_problem(ab.get("builder_dir"))
             if why:
                 self.warnings.append(why)
@@ -792,10 +786,10 @@ class Host:
                 else:
                     self.warnings.append("armbian.passphrase puts the LUKS password in plain text in the fleet file")
         elif not self.cfg.get("disk"):
-            if self.target != "coreos-ram":     # it touches no disk
+            if not systems.get(self.target).IN_RAM:     # it touches no disk
                 self.warnings.append("no disk: set — configs render, but no install media can be built")
-        if self.target == "coreos-ram":
-            from .targets import ram
+        if systems.get(self.target).IN_RAM:
+            from .targets.coreos_ram import live as ram
             errs += ram.problems(self)
         d = c["debian"]
         if d.get("partitioning") not in ("regular", "lvm", "crypto"):
@@ -805,12 +799,13 @@ class Host:
         if (d.get("encrypt") or d.get("partitioning") == "crypto") and d.get("passphrase"):
             self.warnings.append("debian.passphrase is a LUKS password in the fleet file and on all install media, and nothing replaces it: "
                                  "without it kiwi-server makes a one-time LUKS password and replaces it at the first apply")
-        for target, block in (("debian", d), ("armbian", ab)):
+        for s in (s for s in systems.every() if s.PASSPHRASE):
+            block = c[s.BLOCK]
             value = block.get("reencrypt") if isinstance(block, dict) else None
             if value is not None and not isinstance(value, bool):
                 # 0 and 1 already work as switches. An unused Armbian block never stopped another system either.
-                warn = value in (0, 1) or (target == "armbian" and self.target != target)
-                (self.warnings if warn else errs).append("%s.reencrypt must be true or false" % target)
+                warn = value in (0, 1) or (s.MEDIA == "board" and self.target != s.NAME)
+                (self.warnings if warn else errs).append("%s.reencrypt must be true or false" % s.BLOCK)
         u = c["unlock"]
         if not isinstance(u.get("rings"), list):
             errs.append("unlock.rings must be a list of Tang server names")
@@ -828,19 +823,19 @@ class Host:
         if u["rings"]:
             if not isinstance(u.get("threshold"), int) or not 1 <= u["threshold"] <= len(u["rings"]):
                 errs.append("unlock.threshold must be between 1 and the number of Tang servers")
-            if self.target == "debian" and not (d.get("encrypt") or d.get("partitioning") == "crypto"):
+            if systems.get(self.target).MEDIA == "preseed" and not systems.get(self.target).encrypted(c):
                 errs.append("unlock.rings is set but debian.encrypt is off: there is no disk to bind")
             # its own Tang server, refused here as Disk unlock's row refuses it (unlockset.typed), not first at an apply
             from .machtable import ring_holders
             held = ring_holders(getattr(self.fleet, "raw", None) or {})
             if any(held.get(str(r)) == self.name for r in u["rings"]):
                 errs.append("unlock.rings: %s runs this Tang server: it cannot unlock itself" % self.name)
-        if u.get("ssh_from") and self.target in ("debian", "armbian"):
+        if u.get("ssh_from") and systems.get(self.target).BOOT == "initramfs-tools":
             errs.append("unlock.ssh_from works on CoreOS only: Dropbear has no from= and ignores a key that names it")
         leash = u.get("leash")
         if not (leash is None or isinstance(leash, bool)) and (not isinstance(leash, int) or not (leash == 0 or 5 <= leash <= 60)):
             errs.append("unlock.leash is 0 (off) or 5 to 60 minutes")
-        if self.target == "ucore" and "/" not in str(c["ucore"].get("image") or ""):
+        if systems.get(self.target).SWITCHES and "/" not in str(c["ucore"].get("image") or ""):
             errs.append("ucore.image must be a full image reference like ghcr.io/ublue-os/ucore:stable")
         for key in ("files", "directories", "units"):
             if not isinstance(c["coreos"].get(key) or [], list):

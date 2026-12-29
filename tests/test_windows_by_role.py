@@ -288,7 +288,7 @@ class TestWindowsByRole(unittest.TestCase):
     def test_fedora_coreos_with_an_app_with_a_warm_standby_reboots_in_its_own_window(self):
         # Zincati asks nobody: such a machine stages its updates with rpm-ostree, and its window's restart reboots it, as one
         # whose disk opens through Tang servers (coreos.stages)
-        from kiwiserver.targets import coreos
+        from kiwiserver.targets.coreos import install as coreos
         f = self.fleet({"kumquat": {}, "medlar": ready({"git": "kumquat"}), "plain": {}}, target="coreos")
         self.assertEqual((coreos.stages(f.hosts["medlar"]), coreos.stages(f.hosts["plain"])), (True, False))
         files = [p for p, *_ in targets.window_files(f.hosts["medlar"])]

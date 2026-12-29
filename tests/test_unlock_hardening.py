@@ -21,7 +21,8 @@ import test_tang_keys
 import test_unlock_review as ur
 import test_unlock_set as us
 from kiwiserver import bootrelay, cli, config, control as controlmod, tangkeys, unlock, util
-from kiwiserver.targets import armbian_build, debian
+from kiwiserver.targets.armbian import build as armbian_build
+from kiwiserver.targets.debian import install as debian
 
 
 class TestATangServersSwitchOnItsSettingsTab(us.Controls):
@@ -707,8 +708,23 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
 
     def test_its_default_stays(self):
         """On for an encrypted machine, off for one whose disk is not (config.Host), as before."""
-        src = util.read_text(os.path.join(ur.ROOT, "lib", "kiwiserver", "config.py"))
-        self.assertIn('ssh=self.target in ("debian", "armbian", "coreos", "ucore") and self._disk_encrypted()', src)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "fleet.yaml")
+            util.write_text(path, """
+defaults: {role: bare, domain: home, admin: {password_hash: $6$x$y}}
+hosts:
+  debian-crypt: {target: debian, debian: {encrypt: true}}
+  debian-parts: {target: debian, debian: {partitioning: crypto}}
+  board-crypt: {target: armbian, armbian: {board: odroidm1, encrypt: true}}
+  coreos: {target: coreos}
+  ucore: {target: ucore}
+  off: {target: ucore, unlock: {ssh: false}}
+  debian: {target: debian}
+  board: {target: armbian, armbian: {board: odroidm1}}
+  ram: {target: coreos-ram}
+""")
+            on = [n for n, h in config.Fleet.load(path).hosts.items() if h.cfg["unlock"]["ssh"]]
+        self.assertEqual(on, ["debian-crypt", "debian-parts", "board-crypt", "coreos", "ucore"])
 
 
 # ---- Boot SSH on: in every kernel's boot system (backlog 535, 26 Dec 2026) ---------------------------------------------------

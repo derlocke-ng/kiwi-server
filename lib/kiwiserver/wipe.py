@@ -26,6 +26,7 @@ import re
 import socket
 import time
 
+from . import targets as systems
 from . import atrest, backup, config, facts, luks, partmove, providers, recovery, remote, roles as rolesmod, timeline, util
 from .util import KiwiError
 
@@ -1428,7 +1429,7 @@ def isos(state, host, server=None):
     from . import install, renew
     sid = server["id"] if server is not None else install.number(state, host.name, _ref(host), host.provider())
     rec, out = (state.get("server_installs") or {}).get(providers.server_key(host.provider(), sid)) or {}, []
-    if rec.get("name", host.name) == host.name and (rec.get("pending") or rec.get("target") == "coreos-ram" or rec.get("updated")):
+    if rec.get("name", host.name) == host.name and (rec.get("pending") or systems.get(rec.get("target")).IN_RAM or rec.get("updated")):
         out = [rec.get("key"), rec.get("replaces")] + [(rec.get(k) or {}).get("key") for k in ("updated", "fallback", "finished")]
     new = renew.record(state, host.name)            # (an update of its OS image that broke off)
     if sid is not None and str(new.get("server")) == str(sid) and new.get("provider", providers.DEFAULT) == (host.provider() or providers.DEFAULT):

@@ -173,7 +173,8 @@ class TestOneWindow(Base):
         self.assertEqual(windows.parse(dict(WED, days=None))[0], list(range(7)))
 
     def test_a_short_window_caps_the_delay(self):
-        from kiwiserver.targets import coreos, debian
+        from kiwiserver.targets.coreos import install as coreos
+        from kiwiserver.targets.debian import install as debian
         h = self.net(updates=dict(WED, length_minutes=1)).hosts["sh3"]
         for timer in (coreos.staged_reboot_units(h)[1]["contents"], debian.reboot_units(h)[1]):
             self.assertIn("RandomizedDelaySec=0min", timer)

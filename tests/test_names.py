@@ -28,7 +28,7 @@ from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import backup, cli, config, control as controlmod, controlsync, form as formmod, machtable, merge, providers, remote, store, takeover, util  # noqa: E402
+from kiwiserver import backup, cli, config, control as controlmod, controlsync, form as formmod, machtable, merge, providers, remote, store, takeover, targets, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -839,7 +839,7 @@ class TestNames(unittest.TestCase):
 
             def connect(self, _signal, act):
                 self.press = act
-        ns = {"Gtk": mock.Mock(Button=Button), "providersmod": providers, "machtable": machtable}
+        ns = {"Gtk": mock.Mock(Button=Button), "providersmod": providers, "systems": targets, "machtable": machtable}
         for name in ("guide_step", "beside_button"):
             node = next(n for n in window.body if isinstance(n, ast.FunctionDef) and n.name == name)
             exec(compile(ast.Module(body=[node], type_ignores=[]), "kiwi-server-gui", "exec"), ns)

@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import config, form, logins, luks, remote, unlock, util  # noqa: E402
-from kiwiserver.targets import armbian_build  # noqa: E402
+from kiwiserver.targets.armbian import build as armbian_build  # noqa: E402
 
 MISS = ("Artifact is not available in remote cache [ ghcr.io/armbian/os/kernel-rockchip64-current:"
         "7.3.11-S5e35-D5c86-P6e54-C5da1-H3dcb-HK01ba-Vc222-Bfbba-R448a ]")
@@ -420,7 +420,7 @@ esac
 import os, sys
 sys.path.insert(0, os.path.abspath('../lib'))
 from kiwiserver import config, unlock
-from kiwiserver.targets import armbian_build
+from kiwiserver.targets.armbian import build as armbian_build
 unlock.authorized_line = lambda h: 'key'
 d = os.environ['HOME']
 h = config.Fleet(d + '/fleet.yaml', {'hosts': {'opi': {'target': 'armbian', 'armbian': %r}}}).hosts['opi']

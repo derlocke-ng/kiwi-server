@@ -28,8 +28,8 @@ import shlex
 import subprocess
 import time
 
-from .. import bootrelay, config, luks, util
-from ..util import KiwiError
+from ... import bootrelay, config, luks, util
+from ...util import KiwiError
 
 CONTAINER = "kiwi-armbian-build"
 IMAGE = "docker.io/library/ubuntu:24.04"
@@ -222,7 +222,7 @@ class Builder:
         elif name in fleet.hosts:
             machine = fleet.hosts[name]
         if machine is not None:
-            from .. import remote
+            from ... import remote
             self.argv, self.name, self.root = ["ssh"] + remote.ssh_opts() + [remote.reach(machine)], machine.name, True
         else:
             self.argv, self.name, self.root = list(SSH) + [name], name, False
@@ -307,7 +307,7 @@ def image(host, out_img):
             if p.wait() == 75:
                 raise KiwiError("%s: a build is already running on %s" % (host.name, builder.name))
             raise KiwiError("%s: the builder %s is not ready" % (host.name, builder.name))
-        from .. import unlock
+        from ... import unlock
         keys = unlock.authorized_line(host)      # kiwi-server's unlock key, as apply writes it later (22 Nov 2026: the admin's was refused)
         key = luks.install_key(host)             # the one-time key: the first apply replaces it
         try:
@@ -358,7 +358,7 @@ def image(host, out_img):
     os.replace(part, out_img)
     size = os.path.getsize(out_img)
     util.say("%s: its disk image is ready, %s (%d MB, SHA-256 %s)" % (host.name, os.path.basename(out_img), size >> 20, digest.hexdigest()))
-    from .. import addflow          # (the lines Image ready shows after it, built once: addflow.BOARD_STEPS)
+    from ... import addflow          # (the lines Image ready shows after it, built once: addflow.BOARD_STEPS)
     util.say(util.do("%s: %s" % (host.name, " ".join(addflow.BOARD_STEPS)),
                      "%s: write it to its SD card (balenaEtcher, or xzcat %s | sudo dd of=/dev/sdX bs=4M conv=fsync); at its first "
                      "start its initramfs asks for the LUKS password in %s: kiwi-server unlock <network> %s --manual, then "

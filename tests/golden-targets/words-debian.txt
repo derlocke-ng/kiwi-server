@@ -1,0 +1,59 @@
+name: Debian
+about: Debian stable (trixie) netinst with a preseed — unattended-upgrades
+sections: Debian, Firewall
+field: {"default": true, "doc": "docs/machines-reference.md", "help": "On: only SSH, the ports of its apps and what listened there when it came on are open to its networks. Off: no firewall from the network", "label": "Firewall", "on": ["debian", "armbian", "coreos", "coreos-ram"], "path": ["firewall"], "type": "bool"}
+field: {"default": false, "doc": "docs/design/ram-master.md", "help": "On: image copied to RAM (+900 MB, min 3 GiB), medium removable. Off: medium stays attached.", "label": "OS in RAM", "path": ["ram", "copy_to_ram"], "type": "bool"}
+field: {"default": "", "doc": "docs/design/ram-master.md", "help": "e.g. /dev/vda: wiped and re-encrypted every boot; holds container images. Empty: RAM only.", "label": "Scratch disk", "path": ["ram", "scratch_disk"], "type": "string"}
+field: {"default": "trixie", "help": "The Debian release the installer installs, e.g. trixie", "label": "Release", "path": ["debian", "release"], "type": "string"}
+field: {"default": "deb.debian.org", "help": "Where packages come from; deb.debian.org picks a near one", "label": "Mirror", "path": ["debian", "mirror"], "type": "string"}
+field: {"default": "lvm", "help": "LVM: volumes that can grow later. Regular: plain partitions. LVM in LUKS: as LUKS encryption does", "label": "Partitioning", "labels": {"crypto": "LVM in LUKS", "lvm": "LVM", "regular": "Regular"}, "options": ["regular", "lvm", "crypto"], "path": ["debian", "partitioning"], "type": "enum"}
+field: {"default": false, "help": "LUKS with a one-time password, replaced at first apply; unlocked by its Tang servers (NBDE) or its LUKS password.", "label": "LUKS encryption", "path": ["debian", "encrypt"], "type": "bool"}
+field: {"default": "", "help": "Empty: a one-time LUKS password from the network, replaced at the first apply. Set: this LUKS password stays", "label": "LUKS password", "path": ["debian", "passphrase"], "type": "secret"}
+field: {"default": [], "help": "Space separated", "label": "Extra packages", "path": ["debian", "packages"], "type": "list"}
+field: {"default": "", "help": "An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none", "label": "APT proxy", "path": ["debian", "proxy"], "type": "string"}
+field: {"default": "stable", "help": "Fedora CoreOS' update stream: stable, testing or next", "label": "Stream", "path": ["coreos", "stream"], "type": "string"}
+field: {"default": [], "help": "Added to the kernel command line, space separated, e.g. mitigations=auto", "label": "Kernel arguments", "path": ["coreos", "kernel_arguments"], "type": "list"}
+field: {"default": [], "help": "docker podman cockpit tailscale nfs samba libvirtd, or any systemd unit", "label": "Units to enable", "path": ["coreos", "services"], "type": "list"}
+field: {"default": "", "help": "e.g. ttyS0,115200n8", "label": "Console", "path": ["coreos", "console"], "type": "string"}
+media row: {"back": {"label": "x", "to": "/hosts/x"}, "key": "media", "parts": [{"desc": "", "info": "", "kind": "group", "link": "", "rows": [{"off": true, "sub": "No disk in its settings: set one first", "title": "Make install media"}], "title": ""}, {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}], "sub": "x", "title": "Install media"}
+media row: {"back": {"label": "x", "to": "/hosts/x"}, "key": "media", "parts": [{"desc": "", "info": "", "kind": "group", "link": "", "rows": [{"buttons": [{"ask": ["Make install media for x?", "They install without asking and wipe /dev/sda. They carry the base system only: Apply brings its role afterwards.", "Make media"], "do": "run:build:x", "icon": "", "label": "Make", "style": ""}], "sub": "/dev/sda is wiped when it starts from them", "title": "Make install media"}], "title": ""}, {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}], "sub": "x", "title": "Install media"}
+a new machine:
+    defaults:
+      domain: home
+      admin:
+        ssh_keys:
+        - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+          golden@kiwi
+    hosts:
+      gate:
+        role: master
+        target: debian
+        address: 198.51.100.7
+      new:
+        role: node
+        target: debian
+        node:
+          preset: cloud
+        disk: auto
+        network: { dhcp: false, address: 192.0.2.20/24, gateway: 192.0.2.1 }
+        debian: { encrypt: true }
+        unlock: { ssh: true }
+a new machine, as it runs:
+    defaults:
+      domain: home
+      admin:
+        ssh_keys:
+        - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+          golden@kiwi
+    hosts:
+      gate:
+        role: master
+        target: debian
+        address: 198.51.100.7
+      new:
+        role: node
+        target: debian
+        node:
+          preset: cloud
+        network: { dhcp: false, address: 192.0.2.20/24, gateway: 192.0.2.1 }
+Add: [["ucore", "uCore"], ["debian", "Debian 13"]]

@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.parse
 
+from . import targets as systems
 from . import atrest, bootopen, bootrelay, luks, remote, selfunlock, unitsh, util
 from .util import KiwiError
 
@@ -690,7 +691,6 @@ fi
 '''
 
 _CONNECTED = "kiwi-unlock-connected"
-SSH_PORT = {"debian": 2222, "armbian": 2222}      # else 22: CoreOS's initramfs sshd takes the normal port
 
 
 # why boot_images did not make a kernel's boot system, as a person reads it
@@ -759,11 +759,11 @@ def _boot_run(host, tgt, script, data=None):
 def debian_like(host):
     """Debian's way of unlocking at boot (initramfs-tools, dropbear, clevis-initramfs): Debian, and
     an Armbian board whose image was built encrypted (armbian.encrypt)."""
-    return host.target in ("debian", "armbian")
+    return systems.get(host.target).BOOT == "initramfs-tools"
 
 
 def ssh_port(host):
-    return SSH_PORT.get(host.target, 22)
+    return systems.get(host.target).BOOT_SSH_PORT
 
 
 OPERATOR = "operator"
@@ -845,7 +845,7 @@ def wanted(host):
 def ssh_only(host):
     """Encrypted, no ring, its LUKS password over SSH at boot: its boot system's key goes on record at
     every apply, as for a machine with rings (kiwi2, 13 Dec 2026: crumble-b's was from before its reinstall)."""
-    return (bool(host.cfg["unlock"].get("ssh")) and not wanted(host) and host.target in ("debian", "armbian", "coreos", "ucore")
+    return (bool(host.cfg["unlock"].get("ssh")) and not wanted(host) and bool(systems.get(host.target).BOOT)
             and _way(host) != "not encrypted")
 
 
@@ -1598,7 +1598,7 @@ def minutes_until(state, name):
 
 def takes_password(host):
     """Its boot system has SSH, and the command that takes the password: every system with a disk of its own."""
-    return bool(host.cfg["unlock"].get("ssh")) and host.target in ("debian", "armbian", "coreos", "ucore")
+    return bool(host.cfg["unlock"].get("ssh")) and bool(systems.get(host.target).BOOT)
 
 
 def _boot_key_of(host):
@@ -1878,7 +1878,7 @@ fi
 def boot_network_kargs(host):
     """The kargs that bring up the network in a CoreOS machine's initramfs, as its install would have them (the same
     static address its settings give it, or DHCP)."""
-    from .targets import coreos as coreos_t
+    from .targets.coreos import install as coreos_t
     return coreos_t._unlock_kargs(host, [True])
 
 
@@ -1988,7 +1988,7 @@ def boot_ssh_off(host, tgt, images=None):
     said, and the next apply tries again: a kernel's boot system that was not made by its kernel (images_said, `images` as
     there)."""
     from . import bootrelay
-    if host.cfg["unlock"].get("ssh") or host.target not in ("debian", "armbian", "coreos", "ucore") or _way(host) == "not encrypted":
+    if host.cfg["unlock"].get("ssh") or not systems.get(host.target).BOOT or _way(host) == "not encrypted":
         return False            # (a disk that is not encrypted never had it)
     script = (REMOVE_DROPBEAR if debian_like(host) else REMOVE_DRACUT_SSHD).replace("@ON_MACHINE@", bootrelay.ON_MACHINE) \
         .replace("@LOOPBACK@", LOOPBACK_PATH).replace("@POST_UPDATE@", bootrelay.POST_UPDATE_PATH)
@@ -2053,7 +2053,7 @@ def bind(host, tgt, servers, force=False):
     # had Tang servers; the first-use walk, 16 December 2026)
     if b"removed" in remote.run(tgt, REMOVE_KEY_ONLY):
         util.say("%s: its disk unlocks automatically again: it reboots for updates in its maintenance window again" % host.name)
-    if host.target == "armbian":        # the encrypted volume to the size of its disk, once
+    if systems.get(host.target).MEDIA == "board":        # the encrypted volume to the size of its disk, once
         grow(host, tgt, key)
     if forwarded(host) and not opened_unasked(host) and not selfunlock.updates(host):
         # it waits at boot for someone to forward the ring: it must not reboot unasked
@@ -3156,7 +3156,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             # (the first of an option counts: remote.ssh_opts brings accept-new again, for the running system)
             strict = next((i for i, x in enumerate(argv) if x.startswith("StrictHostKeyChecking=")), 0)
             pinned = _known_hosts(host)
-            if (host.target == "debian" and os.path.isfile(pinned)
+            if (systems.get(host.target).PASSWORD_ON_MEDIA and os.path.isfile(pinned)
                     and (luks.supplied_key(host) or luks.current_key(host) or luks.earlier_keys(host))):
                 argv[strict] = "StrictHostKeyChecking=yes"
             on_record, first_meeting = (argv[strict] == "StrictHostKeyChecking=" + x for x in ("yes", "accept-new"))
@@ -3174,7 +3174,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             else:
                 r = _send_password(host, runner, argv, sent)
             # Never give another password to a boot key that SSH just accepted for the first time.
-            if host.target == "debian" and on_record and r.returncode not in (0, 255):
+            if systems.get(host.target).PASSWORD_ON_MEDIA and on_record and r.returncode not in (0, 255):
                 others = [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)]
                 for other in dict.fromkeys(others + luks.earlier_keys(host)[::-1]):
                     if r.returncode in (0, 255) or "Timeout reached" in _last_words(r, sent):
@@ -3293,16 +3293,13 @@ def _way(host):
     """How a machine's disk opens at boot, from the fleet: by itself (rings), by a person (a key
     and no ring), in RAM (nothing on a disk), or not at all (not encrypted)."""
     cfg = host.cfg.get("unlock") or {}
-    if host.target == "coreos-ram":
+    if systems.get(host.target).IN_RAM:
         return "in RAM"
     if cfg.get("rings"):
         return "by itself"
-    d = host.cfg.get("debian") or {}
-    if host.target == "debian" and (d.get("encrypt") or d.get("partitioning") == "crypto"):
+    if debian_like(host) and atrest.written(host):
         return "by a person"            # encrypted, no ring: its key at the screen or over SSH
-    if host.target == "armbian" and (host.cfg.get("armbian") or {}).get("encrypt"):
-        return "by a person"
-    if host.target in ("coreos", "ucore") and _password_on_record(host):
+    if systems.get(host.target).BOOT == "dracut" and _password_on_record(host):
         # a disk the starter stick encrypted, whose TPM gave way to its LUKS password (drop_standin): typed at its
         # screen. The fleet file does not say it; the password on record does (the research of 13 Dec 2026: such a
         # machine was called "not encrypted" here, and an update would have rebooted it into its prompt)
@@ -3314,7 +3311,7 @@ def plain_system(host):
     """The machine's system disk is not encrypted: nothing secret may lie on it, a data disk's key among it. A CoreOS or uCore
     machine that was never applied has no LUKS password on record yet and is encrypted all the same, as its settings say: its
     first role made its data disk without encryption, for good. (One whose plain disk a person accepted is not.)"""
-    if host.target in ("coreos", "ucore") and _way(host) == "not encrypted":
+    if systems.get(host.target).BOOT == "dracut" and _way(host) == "not encrypted":
         return not atrest.written(host) or atrest.accepted(host)
     return _way(host) == "not encrypted"
 
@@ -3330,7 +3327,7 @@ def _password_on_record(host):
 def _ssh_nets(fleet, host):
     """The networks Boot SSH may be limited to from Disk unlock, each with its word: the VPN and the machine's LAN. CoreOS and
     uCore only (Dropbear on Debian has no such limit: form.py's Allowed networks)."""
-    if host.target not in ("coreos", "ucore"):
+    if systems.get(host.target).BOOT != "dracut":
         return []
     out = [[fleet.mesh_default(), "VPN"]]
     lan = _lan(host)

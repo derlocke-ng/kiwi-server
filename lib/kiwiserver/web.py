@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
+from . import targets as systems
 from . import addflow, addone, adopt
 from . import areas as areasmod
 from .areas import ICONS, NAV
@@ -537,7 +538,7 @@ and installs it there by itself. <strong>{{ m.ram_boot or "Everything on that se
 {% set ask, confirmed = install_ask(m.name) %}<form method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="confirmed" value="{{ confirmed }}"><input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button class="primary">Install at {{ m.installs_at }}</button></form>
-{% elif m.phase == "build" and m.target == "armbian" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
+{% elif m.phase == "build" and system(m.target).MEDIA == "board" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">{{ board_words.build }}</button></form>
 {% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes.</span></p>
@@ -557,7 +558,7 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>
 <div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, m.control_url) }}{% else %}Set up {{ m.name }} now? The control page moves to {{ m.control_url }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set up</button></form></div>
-{% elif m.phase == "install" %}{% if m.media and m.target == "armbian" %}{% set im = media_info(m.name) %}<p><strong>{{ board_words.ready }}</strong></p>
+{% elif m.phase == "install" %}{% if m.media and system(m.target).MEDIA == "board" %}{% set im = media_info(m.name) %}<p><strong>{{ board_words.ready }}</strong></p>
 <p>{{ im.file }} <span class="muted">{{ (m.media / 1048576) | round | int }} MB</span><br><span class="muted">SHA-256</span> <code style="word-break:break-all">{{ im.sha256 or "" }}</code></p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/media" download>Download</a>
 <a class="btn" href="/hosts/{{ m.name }}/card">Write card…</a>
@@ -577,9 +578,9 @@ from your computer afterwards.</span></p>
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
 router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }}" name="at" required>{% endif %}
 <button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set up</button></form>
-{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ board_words.build if m.target == "armbian" else "Make install media" }}</button></form>{% endif %}
+{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ board_words.build if system(m.target).MEDIA == "board" else "Make install media" }}</button></form>{% endif %}
 {#- a rented server whose installation failed, or is wanted again: Retry and Set up never install it -#}
-{% if m.installs_at and m.target != "armbian" %}{% set ask, confirmed = install_ask(m.name) %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
+{% if m.installs_at and system(m.target).MEDIA != "board" %}{% set ask, confirmed = install_ask(m.name) %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="confirmed" value="{{ confirmed }}"><input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button>Install at {{ m.installs_at }}</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
@@ -2963,7 +2964,7 @@ def make_app(control: Control):
                               rented=bool(m.get("provider")), self_unlock=self_unlock)
         return "%s %s%s? %s" % ("Reboot" if action == "restart" else "Power off", m.get("name") or "it",
                                 " with self-unlock" if self_unlock else "", " ".join(said))
-    env.globals.update(power_ask=power_ask)
+    env.globals.update(power_ask=power_ask, system=systems.get)
 
     def join_card(name, code):
         """How a person's computer joins, as the page shows it: its join code, to copy into Kiwi Agent. Never
@@ -3808,7 +3809,7 @@ def make_app(control: Control):
                         "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "installs_at": providersmod.installs(h.get("provider") or ""), "address": h.get("address") or "",
                         "target": h.get("target") or "",       # (a board's steps are its own: an image for its SD card)
-                        "ram_boot": providersmod.ram_boot(image.get("scratch", h.get("scratch_disk"))) if image.get("target") == "coreos-ram" else "",
+                        "ram_boot": providersmod.ram_boot(image.get("scratch", h.get("scratch_disk"))) if systems.get(image.get("target")).IN_RAM else "",
                         "installed": bool(h.get("installed")),
                         "builder": h.get("builder") or "",
                         "kernel_build": bool(h.get("kernel_build")),
@@ -3832,7 +3833,7 @@ def make_app(control: Control):
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("answered") or 0,       # its last answer
                         "media": 0 if media["outdated"] else media["size"],
                         "media_old": media["outdated"], "media_wrong": media["outdated"] and media["state"] == "none",
-                        "on_done": "" if h.get("target") == "armbian" else h.get("on_done") or "poweroff",     # (a board: none)
+                        "on_done": "" if systems.get(h.get("target")).MEDIA == "board" else h.get("on_done") or "poweroff",     # (a board: none)
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [], "details": (s or {}).get("details") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or "",
@@ -8594,7 +8595,7 @@ def make_app(control: Control):
             title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
             text = (m["ram_boot"] or "Everything on that server is erased.") + " The first time, the job shows a page of %s to log in at." % p
             acts = install
-        elif ph == "build" and m.get("target") == "armbian":
+        elif ph == "build" and systems.get(m.get("target")).MEDIA == "board":
             title, text, info = addflow.board_build(m.get("builder"), m.get("kernel_build"))
             if info:
                 more["info"] = info
@@ -8623,7 +8624,7 @@ def make_app(control: Control):
                 title = "First put the phone or PC you hold on the VPN."
                 text = reach_words(reach, to)
                 acts = [acts[1], dict(acts[0], label="Set up anyway", confirm=REACH_ASK % to)]
-        elif ph == "install" and m["media"] and m.get("target") == "armbian":
+        elif ph == "install" and m["media"] and systems.get(m.get("target")).MEDIA == "board":
             # Image ready (backlog 539): the file, its size and SHA-256, Download (Kiwi fetches media.url with its token), then
             # the three lines; never written to a card by the network unasked
             more["media_mb"] = int(round(m["media"] / 1048576))
@@ -8658,9 +8659,9 @@ def make_app(control: Control):
         elif ph == "install":
             title = without_media(m)
             text = "When the machine is installed and on:"
-            acts = [setup, {"label": addflow.BUILD_IMAGE if m.get("target") == "armbian" else "Make install media",
+            acts = [setup, {"label": addflow.BUILD_IMAGE if systems.get(m.get("target")).MEDIA == "board" else "Make install media",
                             "job": job("build")}]     # /hosts/NAME/media/make: a build
-            acts += install if m.get("target") != "armbian" else []
+            acts += install if systems.get(m.get("target")).MEDIA != "board" else []
         else:
             return None                             # set up, or a machine the fleet file no longer names
         if ph == "build" and m.get("media_wrong"):
@@ -9765,7 +9766,7 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         row = next((h for h in (control.fleet_info() or {}).get("hosts") or [] if h.get("name") == name), None)
-        if not HOST.fullmatch(name) or row is None or row.get("target") != "armbian":
+        if not HOST.fullmatch(name) or row is None or systems.get(row.get("target")).MEDIA != "board":
             return RedirectResponse("/machines", status_code=303)
         image, machines = control.card_drives(name)
         if image is None:

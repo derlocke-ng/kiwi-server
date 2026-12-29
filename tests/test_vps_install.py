@@ -13,7 +13,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import cli, config, control, controlsync, fleetstate, install as installmod, machtable, netcup, providers, recovery, remote, roles, ui, util  # noqa: E402
+from kiwiserver import cli, config, control, controlsync, fleetstate, install as installmod, machtable, netcup, providers, recovery, remote, roles, targets, ui, util  # noqa: E402
 import kiwi_test  # noqa: E402
 from test_names import FLEET  # noqa: E402
 
@@ -1424,7 +1424,7 @@ class TestRebuild(unittest.TestCase):
             def __init__(self, **kw):
                 self.set_child, self.get_child, self.close = mock.Mock(), mock.Mock(), mock.Mock()
         self.adw, self.gtk, self.row = mock.Mock(Dialog=Dialog), mock.Mock(), mock.Mock()
-        ns = dict(os=os, Adw=self.adw, Gtk=self.gtk, GLib=mock.Mock(), uimod=ui, providersmod=providers, installmod=installmod, machtable=machtable, KiwiError=util.KiwiError, long_row=self.row, said_label=mock.Mock())
+        ns = dict(os=os, Adw=self.adw, Gtk=self.gtk, GLib=mock.Mock(), uimod=ui, providersmod=providers, systems=targets, installmod=installmod, machtable=machtable, KiwiError=util.KiwiError, long_row=self.row, said_label=mock.Mock())
         tree = ast.parse(util.read_text(os.path.join(ROOT, "gui", "kiwi-server-gui")))
         classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
         nodes = [classes["RebuildDialog"]] + [n for n in classes["Window"].body if isinstance(n, ast.FunctionDef)

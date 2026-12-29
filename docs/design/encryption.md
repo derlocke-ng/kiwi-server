@@ -131,7 +131,7 @@ wants that. Without it the first machine at home is unlocked with its LUKS passw
 the Tang server runs in the VPN server's namespace, which publishes its port behind the gate of the
 Tang port forward: only the addresses the machines last connected to the VPN from get through, so
 the home's own address does and a machine carried elsewhere does not. A RAM master keeps the Tang
-server's Tang keys with the network data (`targets/ram.py`, KEPT). A standby master serves no Tang
+server's Tang keys with the network data (`targets/coreos_ram/live.py`, KEPT). A standby master serves no Tang
 server. Tried on kiwi2: crumble serves it, damson (a Debian VM at home) is unlocked by it after a
 reboot.
 

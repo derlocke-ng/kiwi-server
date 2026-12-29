@@ -21,7 +21,7 @@ from unittest import mock
 import test_kiwiserver as tk
 import test_moved_data as md
 from kiwiserver import backup, cli, config, control as controlmod, facts, offsite, partstandby, remote, util, wgplain
-from kiwiserver.targets import ram as ram_t
+from kiwiserver.targets.coreos_ram import live as ram_t
 from kiwiserver.util import KiwiError
 from test_kiwiserver import Base, StoreBase, have, write
 

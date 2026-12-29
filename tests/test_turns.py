@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from kiwiserver import careful, facts, roles as rolesmod, targets, turns, util, windows  # noqa: E402
-from kiwiserver.targets import coreos  # noqa: E402
+from kiwiserver.targets.coreos import install as coreos  # noqa: E402
 from test_firmware import BASE  # noqa: E402
 from test_kiwiserver import Base, write  # noqa: E402
 

@@ -12,6 +12,7 @@ They count while the machine runs: one that is switched off meanwhile unlocks it
 """
 import re
 
+from . import targets as systems
 from . import atrest, bootopen, luks, remote, unitsh, util
 from .util import KiwiError
 
@@ -328,7 +329,7 @@ echo installed
 def install_text(host):
     """What puts Self-unlock's script and unit on a machine (and what Debian's boot system lacks for it)."""
     from . import unlock
-    return INSTALL.replace("PREPARE_HERE", unlock.BOOT_IMAGES + PREPARE_DEBIAN if host.target in ("debian", "armbian") else "")
+    return INSTALL.replace("PREPARE_HERE", unlock.BOOT_IMAGES + PREPARE_DEBIAN if systems.get(host.target).BOOT == "initramfs-tools" else "")
 
 
 def updates(host):
@@ -369,7 +370,7 @@ def turn_on(host, tgt, for_hours=None, why=RESTART, question="", run=remote.run)
     seconds = UPDATE_SECONDS if why == UPDATE else hours(host, for_hours) * 3600
     if question and not re.fullmatch(QUESTION, question):
         raise KiwiError("%r is no question of a maintenance window" % question)
-    if host.target == "coreos-ram":
+    if systems.get(host.target).IN_RAM:
         raise KiwiError("%s: Self-unlock is not on. %s" % (host.name, WHY_NOT["ram"]))
     key = luks.current_key(host)
     if not key:

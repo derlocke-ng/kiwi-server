@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import addflow, cli, config, fleetstate, install, machtable, netcup, providers, renew, setup, ui, util, watchdog, wipe  # noqa: E402
+from kiwiserver import addflow, cli, config, fleetstate, install, machtable, netcup, providers, renew, setup, targets, ui, util, watchdog, wipe  # noqa: E402
 import test_api_provision as provision  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
 import kiwi_test  # noqa: E402
@@ -282,7 +282,7 @@ class TestShed(unittest.TestCase):
         self.assertIsNone(win.ui_action("machine:vps-server:papaya"))
         win.ui_action("machine:vps-restart:papaya")()
         self.assertEqual(win.did, [("vps_restart_ask", ("papaya",))])
-        guide = window_part("guide_step", dict(providersmod=providers, machtable=machtable))
+        guide = window_part("guide_step", dict(providersmod=providers, systems=targets, machtable=machtable))
         win.status["papaya"] = gate
         win.phase_of, win.group_of = lambda h: "build", lambda h: "Masters"
         self.assertEqual(guide(win, "papaya")[1], "Make install media")
@@ -295,7 +295,7 @@ class TestShed(unittest.TestCase):
             adw = mock.Mock()
             snapshots, rescue = mock.Mock(), mock.Mock()
             adw.PreferencesGroup.side_effect = [snapshots, rescue]
-            env = dict(Gtk=mock.Mock(), Adw=adw, plain_row=mock.Mock(), providersmod=providers, GLib=mock.Mock(), run_cli=mock.Mock(return_value=(0, "[]", "")), json=json)
+            env = dict(Gtk=mock.Mock(), Adw=adw, plain_row=mock.Mock(), providersmod=providers, systems=targets, GLib=mock.Mock(), run_cli=mock.Mock(return_value=(0, "[]", "")), json=json)
             bind(dialog, env, "ServerDialog", "load", "show_list")
             dialog.load()
             self.assertEqual(env["run_cli"].called, group == "snapshots")
@@ -306,7 +306,7 @@ class TestShed(unittest.TestCase):
     def test_the_app_carries_the_id_from_all_three_questions(self):
         win, adw = mock.Mock(), mock.Mock()
         win.doc.path = self.path
-        env = dict(Adw=adw, providersmod=providers, KiwiError=util.KiwiError)
+        env = dict(Adw=adw, providersmod=providers, systems=targets, KiwiError=util.KiwiError)
         bind(win, env, "Window", "vps_restart_ask")
         dialog = mock.Mock(host="gate", win=win, path=self.path, server="shed:west-7")
         bind(dialog, env, "ServerDialog", "ask_back", "ask_rescue")
@@ -351,7 +351,7 @@ class TestShed(unittest.TestCase):
         rows = mock.Mock(return_value=(0, json.dumps(self.shed.servers()), ""))
         dialog = types.SimpleNamespace(win=mock.Mock())
         bind(dialog, dict(Gtk=gtk, GLib=glib, Adw=mock.Mock(), os=os, json=json, subprocess=sub, threading=threads,
-                          run_cli=rows, providersmod=providers), "AddMachineDialog", "hoster")
+                          run_cli=rows, providersmod=providers, systems=targets), "AddMachineDialog", "hoster")
         first, second = {}, {}
         for picked in (first, second):
             dialog.hoster({"title": "", "desc": ""}, self.shed, picked, mock.Mock())

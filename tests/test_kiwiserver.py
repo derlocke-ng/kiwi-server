@@ -45,7 +45,9 @@ import yaml  # noqa: E402
 
 from kiwiserver import VERSION, backup, certs, cli, config, federation as fedmod, iso, modules as modmod, remote, roles as rolesmod, router, wgconf, wgplain  # noqa: E402
 from kiwiserver import address as addressmod, adopt as adoptmod, atrest, control as controlmod, controlsync, facts, form as formmod, luks, mtu, plan as planmod, recovery, setup as setupmod, sshca, sshport, store, unlock  # noqa: E402
-from kiwiserver.targets import armbian as armbian_t, coreos as coreos_t, debian as debian_t  # noqa: E402
+from kiwiserver.targets.armbian import image as armbian_t  # noqa: E402
+from kiwiserver.targets.coreos import install as coreos_t  # noqa: E402
+from kiwiserver.targets.debian import install as debian_t  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver import util  # noqa: E402
 from kiwiserver import tangkeys, wake as wakemod  # noqa: E402
@@ -2406,10 +2408,10 @@ class TestArmbian(Base):
         self.assertEqual((parts[0][1], os.path.exists(parts[0][0])), (0o600, False))
 
     def test_an_encrypted_image_built_on_a_builder(self):
-        """armbian.builder (targets/armbian_build.py): Armbian's framework on a machine with Docker,
+        """armbian.builder (targets/armbian/build.py): Armbian's framework on a machine with Docker,
         the board's one-time key on a tmpfs there, public keys and the fixed address only; the
         first apply replaces the key."""
-        from kiwiserver.targets import armbian_build
+        from kiwiserver.targets.armbian import build as armbian_build
         h = self.host(armbian={"board": "rockpi-e", "encrypt": True, "builder": "sh3"},
                       network={"dhcp": False, "address": "192.168.2.5/16", "gateway": "192.168.2.1"},
                       unlock={"ssh": True})
@@ -7293,7 +7295,7 @@ class TestLocalCache(Base):
         self.assertEqual(got["gate"], (copy, ""))                                         # a master: the copy only
         self.assertEqual(got["friend"], (copy, ""))                                       # another site, the same numbers
         # its installer too (install media, netboot): the same cache, used only when it answers then (backlog 43)
-        from kiwiserver.targets import debian as debian_t
+        from kiwiserver.targets.debian import install as debian_t
         self.assertEqual({n: f.hosts[n].install_cache for n in got},
                          {"gate": None, "store": None, "near": "http://192.168.7.30:3142", "far": None, "friend": None})
         seed = debian_t.preseed(f.hosts["near"], "test")
@@ -9780,7 +9782,8 @@ class TestJoinOverVpn(Base):
         puts it in place, and its key), which the first role's unit runs once, after a role that worked, and removes:
         the machine reports from its first start and keeps itself current, no first push over SSH."""
         from kiwiserver import targets
-        from kiwiserver.targets import armbian as armbian_t, debian as debian_t
+        from kiwiserver.targets.armbian import image as armbian_t
+        from kiwiserver.targets.debian import install as debian_t
         unit = targets.role_unit(types.SimpleNamespace(role="node", hostname="nashi.home"))
         self.assertIn("ExecStartPost=-/usr/bin/bash -c '[ -f %s ] || exit 0; /usr/bin/bash %s < %s && rm -f %s %s'"
                       % ((targets.AGENT_INSTALL, targets.AGENT_INSTALL, targets.AGENT_INSTALL_KEY) + (targets.AGENT_INSTALL,
@@ -32945,7 +32948,7 @@ class TestRecovery(Base):
         self.assertIs(checks["master-watch:sorbet"]["ok"], False)
         self.assertIn("A control node does it automatically", checks["master-watch:sorbet"]["fix"])
         self.assertIn("by hand", checks["master-install:sorbet"]["text"])
-        from kiwiserver.targets import ram as ram_t
+        from kiwiserver.targets.coreos_ram import live as ram_t
         write(os.path.join(self.units, ram_t._unit(f.path) + ".timer"), "[Timer]\n")
         _r, checks = self.report(f)
         self.assertIs(checks["master-watch:sorbet"]["ok"], True)

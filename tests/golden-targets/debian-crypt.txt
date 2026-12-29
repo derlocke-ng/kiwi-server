@@ -1,0 +1,651 @@
+======== file .build-debian 0600
+======== file .build-debian-crypt 0600
+======== file debian-crypt/README.txt 0644
+debian-crypt — debian-crypt.home
+OS: debian    role: bare    install disk: the machine's one disk (found at the install)
+
+debian-crypt.role.sh
+    The first-boot script: runs once as root on the installed machine
+    (kiwi-role.service). Also usable on an existing Debian system:
+        scp debian-crypt.role.sh MACHINE:  &&  ssh MACHINE sudo bash debian-crypt.role.sh
+    It contains this machine's secrets — keep it private.
+
+debian-crypt.preseed.cfg + debian-crypt.kiwi-server/
+    What the Debian installer reads. The preseed is written for the ISO:
+    its late command copies the files from /cdrom/kiwi-server.
+
+debian-crypt.iso
+    Boot it and walk away: it installs to the machine's one disk (found at the install) WITHOUT ASKING, reboots, and
+    the role runs on first boot. Write it with:
+        kiwi-server stick debian-crypt.iso /dev/sdX
+
+On the machine:
+    journalctl -u kiwi-role -f            follow the first boot
+    cat /var/lib/kiwi-server/role.done    when it finished
+From this controller:
+    kiwi-server apply <network> debian-crypt    run the role again (the machine keeps no copy of it: its secrets)
+======== file debian-crypt/debian-crypt.iso 0600
+golden iso
+======== file debian-crypt/debian-crypt.iso.id 0644
+golden-media-id
+======== file debian-crypt/debian-crypt.iso.install 0600
+{"name": "debian-crypt", "target": "debian", "disk": "auto", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file debian-crypt/debian-crypt.kiwi-server/20auto-upgrades 0644
+(the same as debian: file debian/debian.kiwi-server/20auto-upgrades 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/52kiwi-updates 0644
+(the same as debian: file debian/debian.kiwi-server/52kiwi-updates 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/agent-install.key 0600
+golden-agent-key
+(no line break at its end)
+======== file debian-crypt/debian-crypt.kiwi-server/agent-install.sh 0600
+THE AGENT
+======== file debian-crypt/debian-crypt.kiwi-server/authorized_keys 0600
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+======== file debian-crypt/debian-crypt.kiwi-server/dropbear-authorized_keys 0600
+no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+======== file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644
+DROPBEAR_OPTIONS="-p 2222 -s -j -k -T 3 -I 600"
+# who logs in here, for the audit log: in memory only, and the system that starts takes it over (kiwi-server)
+if mkdir -m 0700 /run/kiwi-boot 2>/dev/null \
+    && mount -t tmpfs -o nodev,noexec,nosuid,size=256k,mode=0700 tmpfs /run/kiwi-boot 2>/dev/null \
+    && ( read -r up rest < /proc/uptime && echo "start $up $(date +%s)" >> /run/kiwi-boot/ssh ) 2>/dev/null; then
+    DROPBEAR_OPTIONS="$DROPBEAR_OPTIONS -E"; exec 2>> /run/kiwi-boot/ssh
+fi
+======== file debian-crypt/debian-crypt.kiwi-server/guard.sh 0755
+#!/bin/sh
+# kiwi-server: the guard. This install media installed this machine already: not again.
+S=/cdrom/kiwi-server
+[ -e $S/media-id ] || exit 0
+id=$(cat $S/media-id) && [ -n "$id" ] || exit 1
+case " $(cat /proc/cmdline) " in *" kiwi.reinstall "*) exit 0 ;; esac
+modprobe ext4 2>/dev/null || true
+m=/tmp/kiwi-guard; mkdir -p $m
+hit=
+for p in $(list-devices partition 2>/dev/null); do
+    grep -q "^$p " /proc/mounts && continue
+    mount -t ext4 -o ro "$p" $m 2>/dev/null || continue
+    for f in $m/kiwi-installed $m/boot/kiwi-installed; do
+        if [ -f "$f" ] && grep -q " $id " "$f"; then hit=$(head -n 1 "$f"); fi
+    done
+    umount $m 2>/dev/null || true
+    [ -n "$hit" ] && break
+done
+[ -n "$hit" ] || exit 0
+logger -t kiwi-server "debian-crypt is installed already (${hit##* }) by this install media: nothing is installed again"
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    for t in /dev/console /dev/tty1 /dev/ttyS0; do
+        printf '\n\nkiwi-server: debian-crypt is installed already (%s), by this install media: nothing is installed again.\nTake the install media out, then switch the machine on. It is switched off in a minute.\nTo install it again on purpose: make the install media again.\n' "${hit##* }" > $t 2>/dev/null || true
+    done
+    sleep 5
+done
+sync
+poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger
+sleep 3600
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-loopback 0755
+#!/bin/sh
+[ "$1" = prereqs ] && exit 0
+ip link set lo up
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-reboot-if-required.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-reboot-if-required.timer 0644
+[Unit]
+Description=Kiwi Server: update reboot window
+
+[Timer]
+OnCalendar=Sat,Sun *-*-* 02:15:00
+Persistent=false
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-role.service 0644
+[Unit]
+Description=Kiwi Server first-boot role setup (bare on debian-crypt.home)
+Documentation=https://github.com/derlocke-ng/kiwi-server
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/var/lib/kiwi-server/role.done
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/bash /var/lib/kiwi-server/role.sh
+SuccessExitStatus=76
+ExecStartPost=-/usr/bin/bash -c '[ -f /var/lib/kiwi-server/agent-install.sh ] || exit 0; /usr/bin/bash /var/lib/kiwi-server/agent-install.sh < /var/lib/kiwi-server/agent-install.key && rm -f /var/lib/kiwi-server/agent-install.sh /var/lib/kiwi-server/agent-install.key'
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target
+======== file debian-crypt/debian-crypt.kiwi-server/kiwi-unlock-ip 0644
+IP=192.0.2.10::192.0.2.1:255.255.255.0::IFACE:off
+======== file debian-crypt/debian-crypt.kiwi-server/late.sh 0755
+#!/bin/sh
+# kiwi-server late command — runs inside the installer, /target is the new system
+set -e
+S=/cdrom/kiwi-server
+T=/target
+U=core
+
+mkdir -p $T/var/lib/kiwi-server
+cp $S/role.sh $T/var/lib/kiwi-server/role.sh
+chmod 0700 $T/var/lib/kiwi-server $T/var/lib/kiwi-server/role.sh
+if [ -f $S/agent-install.sh ]; then cp $S/agent-install.sh $T/var/lib/kiwi-server/agent-install.sh; cp $S/agent-install.key $T/var/lib/kiwi-server/agent-install.key; chmod 0700 $T/var/lib/kiwi-server/agent-install.sh; chmod 0600 $T/var/lib/kiwi-server/agent-install.key; fi
+cp $S/kiwi-role.service $T/etc/systemd/system/kiwi-role.service
+cp $S/kiwi-reboot-if-required.service $T/etc/systemd/system/
+cp $S/kiwi-reboot-if-required.timer $T/etc/systemd/system/
+cp $S/window-restart.sh $T/var/lib/kiwi-server/window-restart.sh
+chmod 0755 $T/var/lib/kiwi-server/window-restart.sh
+cp $S/sshd-kiwi.conf $T/etc/ssh/sshd_config.d/50-kiwi.conf
+cp $S/sudoers-kiwi $T/etc/sudoers.d/kiwi-admin
+chmod 0440 $T/etc/sudoers.d/kiwi-admin
+if [ -s $S/motd ]; then cp $S/motd $T/etc/motd; fi
+if [ -s $S/authorized_keys ]; then
+    mkdir -p $T/home/$U/.ssh
+    cp $S/authorized_keys $T/home/$U/.ssh/authorized_keys
+    chmod 0700 $T/home/$U/.ssh
+    chmod 0600 $T/home/$U/.ssh/authorized_keys
+    in-target chown -R "$U:$U" "/home/$U/.ssh"
+fi
+cp $S/20auto-upgrades $T/etc/apt/apt.conf.d/20auto-upgrades
+cp $S/52kiwi-updates $T/etc/apt/apt.conf.d/52kiwi-updates
+in-target systemctl enable kiwi-reboot-if-required.timer
+sed -i 's/^KEYMAP=.*/KEYMAP=y/' $T/etc/initramfs-tools/initramfs.conf
+in-target sh -ec '
+it=/etc/initramfs-tools
+pu=/etc/initramfs/post-update.d/zz-kiwi-relay
+relay_put() {       # PATH MODE: stdin becomes PATH, unless it is that already
+    cat > "$1.new"
+    if cmp -s "$1.new" "$1" && [ "$(stat -c %a "$1")" = "${2#0}" ]; then rm -f "$1.new"; else chmod "$2" "$1.new"; mv -f "$1.new" "$1"; changed=1; fi
+}
+mkdir -p $it/conf.d "$(dirname $pu)"
+relay_put $it/conf.d/kiwi-relay 0644 <<'"'"'KIWI_EOF'"'"'
+UMASK=0077
+KIWI_EOF
+relay_put $pu 0755 <<'"'"'KIWI_EOF'"'"'
+#!/bin/sh
+# kiwi-server: Boot SSH'"'"'s host key is in the boot system: its images for root only (backlog 209, 18 Dec 2026)
+for f in /boot/initrd.img-* /boot/uInitrd-* /boot/uInitrd /boot/initrd.img; do
+    if [ -e "$f" ]; then chmod 0600 "$f"; fi
+done
+exit 0
+KIWI_EOF
+sh $pu          # (the images there now: a rebuild below runs it again)
+'
+D=$T/etc/dropbear/initramfs
+cp $S/dropbear-authorized_keys $D/authorized_keys
+chmod 0600 $D/authorized_keys
+cp $S/dropbear.conf $D/dropbear.conf
+cp $S/kiwi-loopback $T/etc/initramfs-tools/scripts/init-premount/kiwi-loopback
+chmod 0755 $T/etc/initramfs-tools/scripts/init-premount/kiwi-loopback
+dev=eth0
+case "$dev" in *[!A-Za-z0-9._:-]*) dev= ;; esac
+[ -n "$dev" ] || dev=$(ip -4 route show default | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)
+sed "s/IFACE/$dev/" $S/kiwi-unlock-ip > $T/etc/initramfs-tools/conf.d/kiwi-unlock
+in-target update-initramfs -u
+in-target systemctl enable kiwi-role.service
+# this media's id on the installed system's /boot: its guard finds it when the media starts here again
+if [ -s $S/media-id ]; then echo "debian-crypt $(cat $S/media-id) $(date -u +%Y-%m-%dT%H:%MZ)" > $T/boot/kiwi-installed || true; fi
+exit 0
+======== file debian-crypt/debian-crypt.kiwi-server/media-id 0644
+golden-media-id
+======== file debian-crypt/debian-crypt.kiwi-server/motd 0644
+golden
+======== file debian-crypt/debian-crypt.kiwi-server/role.sh 0600
+THE ROLE SCRIPT
+======== file debian-crypt/debian-crypt.kiwi-server/sshd-kiwi.conf 0644
+(the same as debian: file debian/debian.kiwi-server/sshd-kiwi.conf 0644)
+======== file debian-crypt/debian-crypt.kiwi-server/sudoers-kiwi 0644
+core ALL=(ALL) NOPASSWD: ALL
+======== file debian-crypt/debian-crypt.kiwi-server/window-restart.sh 0755
+#!/bin/sh
+# kiwi-server: the update window's restart (kiwi-window-restart 6; targets/__init__.py). Its timer starts it at the window's
+# beginning. Never after the window's end; while fwupd writes a firmware update, or one of its backup jobs runs, it
+# waits, until that end at most. With Self-unlock for updates it has that turned on first (selfunlock.py).
+
+skip_file=${KIWI_AGENT_STATE:-/var/lib/kiwi-server/agent}/updates-skip
+kiwi_skipped() (
+    [ -f "$skip_file" ] || exit 1
+    t=$(head -c 13 "$skip_file" 2>/dev/null | LC_ALL=C awk '
+        NR != 1 || length > 11 || !/^[1-9][0-9]*$/ { exit 1 }
+        { print $0 }
+    ') || exit 1
+    [ -n "$t" ] || exit 1
+    now=$(date +%s) || exit 1
+    [ "$now" -lt "$t" ] && [ "$t" -le $((now + 15 * 86400)) ] || exit 1
+    echo "$t"
+)
+kiwi_skipped >/dev/null && exit 0
+self=
+timer=${1:-kiwi-staged-reboot}
+why=""
+if command -v rpm-ostree >/dev/null 2>&1 && rpm-ostree status --json 2>/dev/null | grep -Eq '"staged" *: *true'; then
+    why="staged update found"
+elif [ -e /run/reboot-required ]; then
+    why="an update waits for a restart (/run/reboot-required)"
+fi
+if [ -z "$why" ]; then rm -f /var/lib/kiwi-server/window-skipped; echo "no reboot required"; exit 0; fi
+# the window: its timer's own time (as it was installed), else the settings', and how long it lasts
+at=$(systemctl show -p TimersCalendar --value "$timer.timer" 2>/dev/null \
+     | sed -n 's/.*OnCalendar=[^;]* \([0-2][0-9]:[0-5][0-9]\):[0-5][0-9] ;.*/\1/p' | head -n 1)
+begin=$(date -d "today ${at:-02:15}" +%s) || exit 0
+[ "$begin" -le "$(date +%s)" ] || begin=$((begin - 86400))
+end=$((begin + 90 * 60))
+# its backup jobs are waited for, unless they held the restart of a window before this one back to its end
+jobs=1
+if [ -s /var/lib/kiwi-server/window-skipped ] && [ "$(cut -d' ' -f1 /var/lib/kiwi-server/window-skipped)" != "$begin" ]; then jobs=0; fi
+held() { busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors 2>/dev/null | awk '
+{ s = s $0 " " }
+END {
+    n = 0; i = 1; len = length(s)
+    while (i <= len) {
+        c = substr(s, i, 1)
+        if (c == "\"") {
+            if (!match(substr(s, i + 1), /^([^"\\]|\\.)*"/)) break
+            n++; tok[n] = substr(s, i + 1, RLENGTH - 1); i += RLENGTH + 1
+        } else if (c == " " || c == "\t") i++
+        else { match(substr(s, i), /^[^ \t]+/); n++; tok[n] = substr(s, i, RLENGTH); i += RLENGTH }
+    }
+    if (tok[1] != "a(ssssuu)") exit
+    for (j = 3; j + 5 <= n; j += 6) {
+        if (index(":" tok[j] ":", ":shutdown:") && tok[j + 3] == "block" && (tok[j + 1] == "fwupd" || tok[j + 1] == "fwupdmgr")) {
+            print tok[j + 1] " (" tok[j + 2] ")"
+            exit
+        }
+    }
+}'; }
+# its own backup jobs while they run (not one that waits to try again): "kn-backup.service", or nothing
+busy() { [ "$jobs" = 1 ] || return 0; systemctl list-units --no-legend --plain --state=activating,active,deactivating kn-backup.service kn-backup-test.service '*-backup-offsite.service' 2>/dev/null \
+         | awk '$4 != "auto-restart" && $4 != "exited" { print $1; exit }'; }
+# Self-unlock for updates: this machine's report asks, and the control node turns it on. It answers within minutes or not at
+# all (it is away, no TPM, no room): then its Tang servers and its LUKS password count, as without it. Not before a firmware
+# update, which its TPM may take for another machine
+self_on() { [ -x /usr/local/sbin/kiwi-self-unlock ] && /usr/local/sbin/kiwi-self-unlock ready >/dev/null; }
+self_ask() {
+    if [ -x /usr/local/sbin/kiwi-agent ] && [ ! -e /run/kiwi-server/firmware-waits ] && [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" = 2 ] \
+            && lsblk -n -s -o TYPE "$(findmnt -n -o SOURCE --target /var/lib | sed 's/\[.*//')" 2>/dev/null | grep -qx crypt && ! self_on; then
+        # (a question of its own: turned on for this one alone, not once this window has given up)
+        mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > /run/kiwi-server/self-unlock.ask
+        systemctl start --no-block kiwi-agent.service 2>/dev/null
+        n=0; while [ $n -lt 600 ] && [ -e /run/kiwi-server/self-unlock.ask ] && [ "$(left)" -gt 0 ]; do sleep 5; n=$((n + 5)); done
+        rm -f /run/kiwi-server/self-unlock.ask
+    fi
+    if self_on; then echo "$why: Self-unlock is on"; return; fi
+    n=$(left); [ "$n" -lt 1800 ] || n=1800
+    if [ -x /usr/local/sbin/kiwi-rings-answer ] && [ "$n" -gt 0 ]; then /usr/local/sbin/kiwi-rings-answer "$n"; fi
+}
+left() { echo $((end - 60 - $(date +%s))); }       # seconds until its window's last minute
+stay() { [ ! -x /usr/local/sbin/kiwi-self-unlock ] || /usr/local/sbin/kiwi-self-unlock off update; exit 0; }
+# an app here with a warm standby waits after the boot for the word of its standby or the control node (partstandby.py): the
+# restart only while one of them answers. Asked of a gate that knows the question (kiwi-standby heard 2; an older one, until its next apply,
+# is not asked: as before). 0: they answer, or nothing here waits for them; 1: silent, $told the apps (APP:STANDBY, as many
+# as fit the held line); 2: the check failed, $told its exit status
+ask() {
+    [ -x /usr/local/sbin/kiwi-standby ] && grep -qF 'kiwi-standby heard 2' /usr/local/sbin/kiwi-standby 2>/dev/null || return 0
+    told=$(/usr/local/sbin/kiwi-standby heard 2>/dev/null); rc=$?
+    case $rc in
+        0) [ "$(cut -d' ' -f2 /run/kiwi-server/restart-held 2>/dev/null)" != standby ] || rm -f /run/kiwi-server/restart-held; return 0 ;;     # (that reason is gone)
+        3) apps=''; for a in $told; do [ $((${#apps} + ${#a})) -lt 90 ] || break; apps="$apps $a"; done
+           told=${apps# }; [ -n "$told" ] || told="?:?"; return 1 ;;
+        *) told=$rc; return 2 ;;
+    esac
+}
+# the window left out for them (HELD_FILE "FIRST standby N BEGIN APP:STANDBY..." or "... BEGIN failed STATUS": since when, how
+# many windows in a row, each window once; gone with the next boot or with an answer), and why
+left_out() {
+    first=$(date +%s) n=1 t='' k='' c='' b=''
+    [ ! -f /run/kiwi-server/restart-held ] || read -r t k c b _ < /run/kiwi-server/restart-held
+    if [ "$k" = standby ]; then case "$t$c$b" in ''|*[!0-9]*) ;; *) first=$t n=$c; [ "$b" = "$begin" ] || n=$((c + 1)) ;; esac; fi
+    if [ "$1" = 1 ]; then what=$told; else what="failed $told"; fi
+    mkdir -p /run/kiwi-server && echo "$first standby $n $begin $what" > /run/kiwi-server/restart-held.new && mv -f /run/kiwi-server/restart-held.new /run/kiwi-server/restart-held
+    if [ "$1" = 1 ]; then echo "$why, but neither the warm standby ($told) nor the control node answers: the next window"
+    else echo "$why, but the check whether its warm standby answers failed (kiwi-standby heard: exit $told): the next window"; fi
+    stay
+}
+# waited for first, until the window's last minute, before its turn among two masters or Self-unlock is asked for
+while ask; r=$?; [ "$r" != 0 ] && [ "$(left)" -gt 0 ]; do sleep 30; done
+[ "$r" = 0 ] || left_out "$r"
+while :; do
+    kiwi_skipped >/dev/null && stay
+    who=$(held); job=$(busy)
+    [ -n "$who$job" ] || break
+    if [ "$(date +%s)" -ge $((end - 60)) ]; then
+        if [ -n "$who" ]; then
+            mkdir -p /run/kiwi-server && echo "$(date +%s) $who" > /run/kiwi-server/restart-held.new && mv -f /run/kiwi-server/restart-held.new /run/kiwi-server/restart-held
+            echo "$why, but $who held the restart back until the window's end: the next window"
+        else
+            mkdir -p /run/kiwi-server && echo "$(date +%s) $job" > /run/kiwi-server/restart-held.new && mv -f /run/kiwi-server/restart-held.new /run/kiwi-server/restart-held
+            echo "$begin $job" > /var/lib/kiwi-server/window-skipped
+            echo "$why, but $job still ran at the window's end: the next window, which does not wait for it"
+        fi
+        stay
+    fi
+    sleep 30
+done
+if [ "$(date +%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
+# its warm standby or the control node, asked again now: they may have gone while it waited (what it claimed is given back)
+ask; r=$?
+[ "$r" = 0 ] || left_out "$r"
+# its rings, asked again now (0: none needed, or enough answer); a disk with its LUKS password only. Where they are silent for
+# it, its report asks first (Planned restarts, docs/design/unlock.md): the control node has them answer for it for some minutes
+# where its At boot lets it, and every required one must then give its key
+if [ -x /usr/local/sbin/kiwi-rings-answer ] && ! /usr/local/sbin/kiwi-rings-answer >/dev/null && [ -x /usr/local/sbin/kiwi-agent ]; then
+    mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > /run/kiwi-server/tang.ask
+    systemctl start --no-block kiwi-agent.service 2>/dev/null
+    /usr/local/sbin/kiwi-rings-answer 90 >/dev/null || true
+    rm -f /run/kiwi-server/tang.ask
+fi
+if [ -x /usr/local/sbin/kiwi-rings-answer ] && ! /usr/local/sbin/kiwi-rings-answer; then echo "$why, but the rings that open its disk do not answer: a later window"; stay; fi
+if [ -x /usr/local/sbin/kiwi-key-only ] && ! /usr/local/sbin/kiwi-key-only; then echo "$why, but nobody would unlock its disk: a later window"; stay; fi
+if [ "$(date +%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
+# an apply over SSH or the machine agent's own (they hold /run/kiwi-apply.lock) ends first, and none begins until the reboot: one cut off
+# in its middle left a disk's binding or its boot system half made (the review of 26 Dec 2026)
+if command -v flock >/dev/null 2>&1; then
+    exec 8>>/run/kiwi-apply.lock
+    n=$(left); [ "$n" -gt 0 ] || n=1
+    if ! flock -w "$n" 8; then echo "$why, but an apply ran until the window's end: the next window"; stay; fi
+fi
+kiwi_skipped >/dev/null && stay
+rm -f /run/kiwi-server/restart-held /var/lib/kiwi-server/window-skipped
+echo "$why, rebooting"
+mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
+systemctl reboot && exit 0
+rm -f /run/kiwi-server/going-down
+echo "$why, but the reboot was refused: the next window"
+stay
+======== file debian-crypt/debian-crypt.preseed.cfg 0600
+# kiwi-server 2.449.0 — Debian preseed for host debian-crypt (debian-crypt.home)
+# Made for the ISO built next to it: the late command reads /cdrom/kiwi-server.
+
+### localisation
+d-i debian-installer/locale string en_US.UTF-8
+d-i keyboard-configuration/xkb-keymap select us
+d-i hw-detect/load_firmware boolean true
+
+### network
+d-i netcfg/enable boolean true
+d-i netcfg/choose_interface select eth0
+d-i netcfg/link_wait_timeout string 15
+d-i netcfg/dhcp_timeout string 60
+d-i netcfg/wireless_wep string
+d-i netcfg/disable_autoconfig boolean true
+d-i netcfg/get_ipaddress string 192.0.2.10
+d-i netcfg/get_netmask string 255.255.255.0
+d-i netcfg/get_gateway string 192.0.2.1
+d-i netcfg/get_nameservers string 192.0.2.1 192.0.2.2
+d-i netcfg/confirm_static boolean true
+d-i netcfg/get_hostname string debian-crypt
+d-i netcfg/get_domain string home
+d-i netcfg/hostname string debian-crypt
+
+### mirror
+d-i mirror/country string manual
+d-i mirror/http/hostname string deb.debian.org
+d-i mirror/http/directory string /debian
+d-i mirror/http/proxy string
+d-i mirror/suite string trixie
+
+### accounts — root is disabled; the admin user has passwordless sudo,
+### the same as the core user on Fedora CoreOS
+d-i passwd/root-login boolean false
+d-i passwd/user-fullname string core
+d-i passwd/username string core
+d-i passwd/user-password-crypted password $6$golden$notarealpasswordhash
+d-i passwd/user-default-groups string sudo
+d-i user-setup/allow-password-weak boolean true
+
+### clock
+d-i clock-setup/utc boolean true
+d-i time/zone string Europe/Berlin
+d-i clock-setup/ntp boolean true
+
+### partitioning — THE WHOLE DISK IS WIPED WITHOUT ASKING
+d-i partman/early_command string [ -s /cdrom/kiwi-server/guard.sh ] && sh /cdrom/kiwi-server/guard.sh || { for t in /dev/console /dev/tty1 /dev/ttyS0; do echo 'kiwi-server: not installed: its install files cannot be read. Nothing was erased.' > $t; done 2>/dev/null; sleep 60; poweroff -f; while :; do sleep 60; done; }; D=$(for d in $(list-devices disk); do grep -q "^$d" /proc/mounts || readlink -f /sys/block/${d##*/} | grep -q /usb || echo $d; done); case $(echo $D | wc -w) in 1) debconf-set partman-auto/disk "$D" && debconf-set grub-installer/bootdev "$D" ;; 0) { for t in /dev/console /dev/tty1 /dev/ttyS0; do echo 'kiwi-server: not installed: disk auto found no disk, USB disks do not count. Nothing was erased.' > $t; done 2>/dev/null; sleep 60; poweroff -f; while :; do sleep 60; done; } ;; esac
+d-i partman-auto/method string crypto
+d-i partman-auto-lvm/guided_size string max
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-auto/choose_recipe select atomic
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+d-i partman-efi/non_efi_system boolean true
+d-i partman-crypto/passphrase password golden-one-time
+d-i partman-crypto/passphrase-again password golden-one-time
+d-i partman-auto-crypto/erase_disks boolean false
+
+### packages
+d-i base-installer/kernel/image string linux-image-amd64
+d-i apt-setup/non-free-firmware boolean true
+d-i apt-setup/services-select multiselect security, updates
+d-i apt-setup/security_host string security.debian.org
+tasksel tasksel/first multiselect standard, ssh-server
+d-i pkgsel/include string sudo curl ca-certificates git gnupg openssh-server htop dropbear-initramfs
+d-i pkgsel/upgrade select full-upgrade
+d-i pkgsel/update-policy select unattended-upgrades
+popularity-contest popularity-contest/participate boolean false
+
+### boot loader
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/with_other_os boolean false
+d-i grub-installer/bootdev string default
+d-i debian-installer/add-kernel-opts string quiet
+
+### finish — role script, first-boot unit, ssh keys, update policy
+d-i preseed/late_command string sh /cdrom/kiwi-server/late.sh
+d-i finish-install/reboot_in_progress note
+d-i cdrom-detect/eject boolean true
+======== file debian-crypt/debian-crypt.role.sh 0600
+THE ROLE SCRIPT
+======== file debian/README.txt 0644
+(the same as debian: file debian/README.txt 0644)
+======== file debian/debian.iso 0600
+golden iso
+======== file debian/debian.iso.id 0644
+golden-media-id
+======== file debian/debian.iso.install 0600
+{"name": "debian", "target": "debian", "disk": "/dev/sda", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file debian/debian.kiwi-server/20auto-upgrades 0644
+(the same as debian: file debian/debian.kiwi-server/20auto-upgrades 0644)
+======== file debian/debian.kiwi-server/52kiwi-updates 0644
+(the same as debian: file debian/debian.kiwi-server/52kiwi-updates 0644)
+======== file debian/debian.kiwi-server/agent-install.key 0600
+golden-agent-key
+(no line break at its end)
+======== file debian/debian.kiwi-server/agent-install.sh 0600
+THE AGENT
+======== file debian/debian.kiwi-server/authorized_keys 0600
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+======== file debian/debian.kiwi-server/guard.sh 0755
+(the same as debian: file debian/debian.kiwi-server/guard.sh 0755)
+======== file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== file debian/debian.kiwi-server/kiwi-reboot-if-required.timer 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== file debian/debian.kiwi-server/kiwi-role.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-role.service 0644)
+======== file debian/debian.kiwi-server/late.sh 0755
+(the same as debian: file debian/debian.kiwi-server/late.sh 0755)
+======== file debian/debian.kiwi-server/media-id 0644
+golden-media-id
+======== file debian/debian.kiwi-server/motd 0644
+======== file debian/debian.kiwi-server/role.sh 0600
+THE ROLE SCRIPT
+======== file debian/debian.kiwi-server/sshd-kiwi.conf 0644
+(the same as debian: file debian/debian.kiwi-server/sshd-kiwi.conf 0644)
+======== file debian/debian.kiwi-server/sudoers-kiwi 0644
+core ALL=(ALL) NOPASSWD: ALL
+======== file debian/debian.kiwi-server/window-restart.sh 0755
+(the same as debian: file debian/debian.kiwi-server/window-restart.sh 0755)
+======== file debian/debian.preseed.cfg 0600
+(the same as debian: file debian/debian.preseed.cfg 0600)
+======== file debian/debian.role.sh 0600
+THE ROLE SCRIPT
+======== commands
+$ xorriso -osirrox on -indev TMP/cache/debian-amd64.iso -extract /install.amd/initrd.gz TMP/out/debian-crypt/.work/initrd.gz
+$ xorriso -osirrox on -indev TMP/cache/debian-amd64.iso -extract /boot/grub/grub.cfg TMP/out/debian-crypt/.work/grub.cfg
+$ xorriso -osirrox on -indev TMP/cache/debian-amd64.iso -extract /isolinux/isolinux.cfg TMP/out/debian-crypt/.work/isolinux.cfg
+$ xorriso -osirrox on -indev TMP/cache/debian-amd64.iso -extract /isolinux/txt.cfg TMP/out/debian-crypt/.work/txt.cfg
+$ xorriso -osirrox on -indev TMP/cache/debian-amd64.iso -extract /md5sum.txt TMP/out/debian-crypt/.work/md5sum.txt
+$ gzip -d -f TMP/out/debian-crypt/.work/initrd.gz
+$ sh -c 'echo preseed.cfg | cpio -H newc -o -A -F initrd'
+$ gzip -9 -f TMP/out/debian-crypt/.work/initrd
+$ xorriso -indev TMP/cache/debian-amd64.iso -outdev TMP/out/debian-crypt/debian-crypt.iso -boot_image any replay -map TMP/out/debian-crypt/.work/initrd.gz /install.amd/initrd.gz -map TMP/out/debian-crypt/.work/grub.cfg /boot/grub/grub.cfg -map TMP/out/debian-crypt/debian-crypt.preseed.cfg /preseed.cfg -map TMP/out/debian-crypt/debian-crypt.kiwi-server /kiwi-server -map TMP/out/debian-crypt/.work/isolinux.cfg /isolinux/isolinux.cfg -map TMP/out/debian-crypt/.work/txt.cfg /isolinux/txt.cfg -map TMP/out/debian-crypt/.work/md5sum.txt /md5sum.txt -end
+    < TMP/out/debian-crypt/.work/grub.cfg
+    | set default=kiwi-auto
+    | set timeout=1
+    | menuentry 'Install' {
+    | }
+    | 
+    | menuentry 'Install debian-crypt.home (kiwi-server, unattended: wipes its disk)' --id kiwi-auto {
+    |     set background_color=black
+    |     linux    /install.amd/vmlinuz vga=788 auto=true priority=critical --- quiet
+    |     initrd   /install.amd/initrd.gz
+    | }
+    < TMP/out/debian-crypt/.work/isolinux.cfg
+    | include menu.cfg
+    | default kiwi-auto
+    | prompt 0
+    | timeout 10
+    < TMP/out/debian-crypt/.work/txt.cfg
+    | label kiwi-auto
+    |     menu label ^Install debian-crypt.home (kiwi-server, unattended: wipes its disk)
+    |     kernel /install.amd/vmlinuz
+    |     append vga=788 initrd=/install.amd/initrd.gz auto=true priority=critical --- quiet
+    | default install
+    | label install
+
+said:
+======== window /var/lib/kiwi-server/window-restart.sh 0755 unit= beside=/etc/systemd/system/kiwi-reboot-if-required.service
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/window-restart.sh 0755)
+======== window /etc/systemd/system/kiwi-reboot-if-required.service 0644 unit= beside=
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== window /etc/systemd/system/kiwi-reboot-if-required.timer 0644 unit=kiwi-reboot-if-required.timer beside=
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== OS updates: apt
+(the same as debian: OS updates: apt)
+======== skipped update units
+/etc/systemd/system/kiwi-stack-update.service
+/usr/lib/systemd/system/apt-daily-upgrade.service
+======== Self-unlock
+Debian's boot system is made ready: True
+======== adopted as it runs
+debian-crypt: a machine that runs CoreOS is adopted as target: coreos (its target is debian)
+======== adopted over SSH: 20auto-upgrades 0644
+(the same as debian: file debian/debian.kiwi-server/20auto-upgrades 0644)
+======== adopted over SSH: 52kiwi-updates 0644
+(the same as debian: file debian/debian.kiwi-server/52kiwi-updates 0644)
+======== adopted over SSH: adopt.sh 0700
+
+set -e
+D=$(dirname "$0")
+U=core
+[ -f /etc/debian_version ] || { echo "not a Debian system: adopt takes Debian and its derivatives" >&2; exit 3; }
+export DEBIAN_FRONTEND=noninteractive
+hostnamectl set-hostname debian-crypt 2>/dev/null || echo debian-crypt > /etc/hostname
+if grep -q '^127\.0\.1\.1' /etc/hosts; then
+    sed -i 's/^127\.0\.1\.1.*/127.0.1.1\tdebian-crypt.home debian-crypt/' /etc/hosts
+else
+    printf '127.0.1.1\t%s %s\n' debian-crypt.home debian-crypt >> /etc/hosts
+fi
+id -u "$U" >/dev/null 2>&1 || useradd -m -s /bin/bash "$U"
+usermod -aG sudo "$U"
+for g in ; do getent group "$g" >/dev/null && usermod -aG "$g" "$U"; done
+usermod -p '$6$golden$notarealpasswordhash' "$U"
+H=$(getent passwd "$U" | cut -d: -f6)
+install -d -m 0700 -o "$U" -g "$U" "$H/.ssh"
+install -m 0600 -o "$U" -g "$U" "$D/authorized_keys" "$H/.ssh/authorized_keys"
+command -v sudo >/dev/null || apt-get -y -q install sudo
+install -m 0440 "$D/sudoers-kiwi" /etc/sudoers.d/kiwi-admin
+# our file only: a board's own file with loose permissions fails the whole check (Armbian's
+# armbian-newt-colors, 0644, 23 Nov 2026), and sudo itself reads ours anyway
+visudo -cqf /etc/sudoers.d/kiwi-admin
+install -d /etc/ssh/sshd_config.d
+grep -qi '^Include /etc/ssh/sshd_config.d/' /etc/ssh/sshd_config || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+install -m 0644 "$D/sshd-kiwi.conf" /etc/ssh/sshd_config.d/50-kiwi.conf
+[ -s "$D/motd" ] && install -m 0644 "$D/motd" /etc/motd
+install -m 0644 "$D/kiwi-reboot-if-required.service" "$D/kiwi-reboot-if-required.timer" /etc/systemd/system/
+install -d -m 0700 /var/lib/kiwi-server
+install -m 0755 "$D/window-restart.sh" /var/lib/kiwi-server/window-restart.sh
+apt-get -y -q update
+apt-get -y -q install unattended-upgrades
+install -m 0644 "$D/20auto-upgrades" "$D/52kiwi-updates" /etc/apt/apt.conf.d/
+systemctl enable kiwi-reboot-if-required.timer
+
+
+dev=eth0
+[ -n "$dev" ] || dev=$(ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
+if [ -n "$dev" ] && systemctl is-active -q systemd-networkd; then
+    install -d /etc/systemd/network
+    printf '%s\n' '# kiwi-server: the fixed address of this machine, as the fleet file says (network.address)' \
+        '[Match]' "Name=$dev" '' '[Network]' 'Address=192.0.2.10/24' 'Gateway=192.0.2.1' DNS=192.0.2.1 DNS=192.0.2.2 'DHCP=no' \
+        > /etc/systemd/network/05-kiwi-static.network
+    chmod 0644 /etc/systemd/network/05-kiwi-static.network
+    :
+    echo "its fixed address 192.0.2.10/24 is set (systemd-networkd, $dev): it takes it with its next reboot"
+elif [ -n "$dev" ] && systemctl is-active -q NetworkManager && con=$(nmcli -g GENERAL.CONNECTION device show "$dev" 2>/dev/null) && [ -n "$con" ]; then
+    nmcli connection modify "$con" ipv4.method manual ipv4.addresses 192.0.2.10/24 ipv4.gateway 192.0.2.1 ipv4.dns '192.0.2.1 192.0.2.2'
+    :
+    echo "its fixed address 192.0.2.10/24 is set (NetworkManager, $con): it takes it with its next reboot"
+else
+    echo "its fixed address 192.0.2.10/24 is NOT set: neither systemd-networkd nor NetworkManager runs its card. Set it by hand" >&2
+fi
+
+systemctl daemon-reload
+sshd -t
+systemctl reload ssh 2>/dev/null || systemctl reload sshd
+echo "adopted: $U has the fleet's keys"
+======== adopted over SSH: authorized_keys 0600
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+======== adopted over SSH: kiwi-reboot-if-required.service 0644
+(the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== adopted over SSH: kiwi-reboot-if-required.timer 0644
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== adopted over SSH: motd 0644
+golden
+======== adopted over SSH: sshd-kiwi.conf 0644
+(the same as debian: file debian/debian.kiwi-server/sshd-kiwi.conf 0644)
+======== adopted over SSH: sudoers-kiwi 0644
+core ALL=(ALL) NOPASSWD: ALL
+======== adopted over SSH: window-restart.sh 0755
+(the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/window-restart.sh 0755)
+======== answers
+atrest.written: true
+config._disk_encrypted: true
+unlock.ssh: true
+unlock._way: "by a person"
+unlock.plain_system: false
+unlock.debian_like: true
+unlock.ssh_port: 2222
+unlock.takes_password: true
+unlock.ssh_only: true
+unlock._ssh_nets: []
+luks.uses_one_time_key: true
+luks.on_media: ["golden-one-time", ""]
+luks.supplied_key: ""
+luks.current_key: ""
+luks.at_first_boot: true
+luks.unasked: true
+luks.shown_key: "golden-one-time"
+luks.wants_reencrypt: false
+netboot.KINDS: true
+netboot.takes_noswap: true
+netboot.holder_refusal: "debian-crypt: its disk is bound to no Tang server (unlock.rings, opening by itself), so it holds no other machine's installer: bind it to Tang servers, or run the netboot app on a machine whose disk is encrypted and bound to Tang servers"
+baseline.sysctl: true
+baseline.nftables: true
+baseline lines: ["KS_BASELINE_FIREWALL=1"]
+firmware.restart: ["It reboots in its maintenance window (Saturday and Sunday from 02:15) to finish them.", true]
+wake.is_board: null
+careful._not_waited: "asked"
+compliance._disk: "encrypted"
+install.disks: {"data": [], "disk": "auto", "erase": [], "mirror": [], "name": "debian-crypt", "scratch": "", "target": "debian"}
+machtable.as_it_runs: true
+ui.boot_ssh_can: true
+cli.built_image_end: ".img"
+status: {"config": true, "ignition": false, "iso": true, "iso_size": 11, "script": true, "stack": false}
+roles: ["bare", "master", "node", "node-cloud", "node-gw"]
+validate: [[], []]

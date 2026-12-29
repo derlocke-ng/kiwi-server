@@ -24,7 +24,8 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 import yaml  # noqa: E402
 
 from kiwiserver import cli, control as controlmod, facts, firmware, remote, targets, timeline, unlock  # noqa: E402
-from kiwiserver.targets import coreos as coreos_t, debian as debian_t  # noqa: E402
+from kiwiserver.targets.coreos import install as coreos_t  # noqa: E402
+from kiwiserver.targets.debian import install as debian_t  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+0000000000000000000 test@kiwi"
 BASE = "now=1000\napplied=x\nos=Debian GNU/Linux 13 (trixie)\nclock=yes\nuptime=99999\n"

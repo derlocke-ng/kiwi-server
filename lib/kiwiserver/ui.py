@@ -61,6 +61,7 @@ import re
 import time
 import urllib.parse
 
+from . import targets as systems
 from . import addflow, addone, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
@@ -1627,7 +1628,7 @@ def first_step(m, first=""):
     for and the button that leads there. No warning: nothing is wrong with it. `first`: a master that is not installed
     either, which gives it its WireGuard config."""
     name, phase = m["name"], m["phase"]
-    board = m.get("target") == "armbian"        # (a board: its disk image, written to its SD card; backlog 539)
+    board = systems.get(m.get("target")).MEDIA == "board"        # (a board: its disk image, written to its SD card; backlog 539)
     media = button("Disk image" if board else "Install media", "machine:media:%s" % name, "suggested")
     words, act = {"build": ("Waits for its %s" % ("disk image" if board else "install media"), media),
                   "install": ("Next: write its image to its SD card" if board else "Next: boot its install media", media)}.get(
@@ -3356,7 +3357,7 @@ def media_place(name, media, disk="", target="", job="", builder="", kernel_buil
     that makes them now; `builder`: a board's (board_image_parts). Kiwi Server makes them on the computer and opens their
     folder instead."""
     title, _line, words = submenu("media")
-    if target == "armbian":
+    if systems.get(target).MEDIA == "board":
         return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
                 "parts": board_image_parts(name, media, builder, job, kernel_build) + [
                     {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
@@ -3374,7 +3375,7 @@ def media_place(name, media, disk="", target="", job="", builder="", kernel_buil
                         icon=["dialog-warning-symbolic", "warn", "Make it again"] if media.get("outdated") else None,
                         buttons=[button("Fetch", "media-file:%s" % name, "suggested"), button("Remove", "media-drop:%s" % name, "flat")]))
     if state != "building":
-        wipes = target not in ("armbian", "coreos-ram")
+        wipes = systems.get(target).MEDIA not in ("board", "live")
         if wipes and not disk:
             rows.append(row(make, "No disk in its settings: set one first", off=True))
         else:
@@ -3382,7 +3383,7 @@ def media_place(name, media, disk="", target="", job="", builder="", kernel_buil
                    ("They install without asking and wipe %s. " % disk if wipes else "") +
                    "They carry the base system only: Apply brings its role afterwards.", "Make media"]
             rows.append(row(make, "%s is wiped when it starts from them" % disk if wipes else
-                            "A disk image for its board" if target == "armbian" else "It starts from them every time",
+                            "A disk image for its board" if systems.get(target).MEDIA == "board" else "It starts from them every time",
                             buttons=[button("Make again" if state == "ready" else "Make", "run:build:%s" % name, ask=ask)]))
     return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
             "parts": [group("", rows), {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
@@ -3515,7 +3516,7 @@ def at_boot_row(m):
 def boot_ssh_can(m):
     """Is Boot SSH a setting of this machine (a system with a boot system of its own: unlock.takes_password)? A row of
     unlock.picture from before has no `target`: then only what it said."""
-    return m.get("target") in ("debian", "armbian", "coreos", "ucore") and m.get("way") not in ("in RAM", "not encrypted")
+    return bool(systems.get(m.get("target")).BOOT) and m.get("way") not in ("in RAM", "not encrypted")
 
 
 def tang_controls(machines, m):

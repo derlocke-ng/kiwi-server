@@ -9,8 +9,8 @@ readable — and the same directory is what `render` leaves next to it.
 import ipaddress
 import shlex
 
-from .. import bootrelay, datadisk, luks, unlock
-from . import AGENT_INSTALL, AGENT_INSTALL_KEY, ROLE_DIR, ROLE_SCRIPT, WINDOW_SCRIPT, agent_files, on_calendar, role_unit, window_restart_sh
+from ... import bootrelay, datadisk, luks, unlock
+from .. import AGENT_INSTALL, AGENT_INSTALL_KEY, REBOOT_UNIT, ROLE_DIR, ROLE_SCRIPT, WINDOW_SCRIPT, agent_files, on_calendar, role_unit, window_restart_sh
 
 CDROM_DIR = "/cdrom/kiwi-server"
 KERNEL_ARGS = "auto=true priority=critical"
@@ -351,6 +351,16 @@ def reboot_units(host):
              "[Timer]\nOnCalendar=%s\nPersistent=false\nRandomizedDelaySec=%dmin\n\n"
              "[Install]\nWantedBy=timers.target\n" % (on_calendar(u["days"], u["time"]), max(0, min(5, int(u["length_minutes"]) - 1))))
     return svc, timer
+
+
+def window_files(host):
+    """targets.window_files, for Debian and Armbian. A machine installed before 2.338.0 has a unit that restarts at once, in
+    one line, and no script (two of kiwi2's, 14 Dec 2026): it gets the script, then the unit that runs it. Its guards are the
+    unit's drop-ins (unlock.py's rings and key-only), which stay."""
+    svc, timer = reboot_units(host)
+    return [(WINDOW_SCRIPT, window_restart_sh(host), 0o755, "", REBOOT_UNIT),
+            (REBOOT_UNIT, svc, 0o644, "", ""),
+            ("/etc/systemd/system/kiwi-reboot-if-required.timer", timer, 0o644, "kiwi-reboot-if-required.timer", "")]
 
 
 # its OS updates: unattended-upgrades installs them every day (late_script with updates on, adopt), never reboots

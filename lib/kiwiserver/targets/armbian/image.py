@@ -18,10 +18,10 @@ import re
 import shlex
 import tempfile
 
-from .. import adopt as adoptmod
-from .. import iso as isomod, util
-from ..util import KiwiError
-from . import ROLE_DIR, ROLE_SCRIPT, agent_files, role_unit
+from ... import adopt as adoptmod
+from ... import iso as isomod, util
+from ...util import KiwiError
+from .. import ROLE_DIR, ROLE_SCRIPT, agent_files, role_unit
 
 DL = "https://dl.armbian.com/%s/%s_%s_%s"
 ADOPT_DIR = ROLE_DIR + "/adopt"

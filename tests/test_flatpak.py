@@ -17,8 +17,8 @@ from kiwi_test import own_network
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kiwiserver import backup, card, cli, connect, setup, stick, store, toolchain, unlock, util  # noqa: E402
-from kiwiserver.targets import ram  # noqa: E402
+from kiwiserver import backup, card, cli, connect, setup, stick, store, targets, toolchain, unlock, util  # noqa: E402
+from kiwiserver.targets.coreos_ram import live as ram  # noqa: E402
 from test_app_changes import window_part  # noqa: E402
 from test_first_use import answers  # noqa: E402
 
@@ -641,7 +641,7 @@ class WriteAStick(unittest.TestCase):
         os.makedirs(out)
         for ext in (".iso", ".img"):
             open(os.path.join(out, "papaya" + ext), "w").close()
-        media_file = window_part("media_file", {"os": os})
+        media_file = window_part("media_file", {"os": os, "systems": targets})
         win = mock.Mock(doc=mock.Mock(dir=self.tmp, get=lambda h, path: "armbian" if h == "papaya" else None))
         self.assertEqual(media_file(win, "papaya"), os.path.join(out, "papaya.img"))
         win.doc.get = lambda h, path: None

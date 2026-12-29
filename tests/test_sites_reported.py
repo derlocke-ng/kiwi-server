@@ -245,24 +245,37 @@ class LanUnlockTest(Base):
         self.assertEqual(sorted(r._relays), ["home"])
         self.assertEqual(f.hosts["lime"].cfg["unlock"]["via"]["home"], "http://vpn.example.org:%d" % unlock.relay_port("home"))
 
-    def binding(self, second=True, both=False, via=None, target="debian", forwards=None):
+    def binding(self, second=True, both=False, via=None, target="debian", forwards=None, single="", broken="", endpoint="198.51.100.8"):
         from kiwiserver import modules, tangkeys
         hosts = self.hosts("office")
         hosts["lime"]["target"] = target
         if target == "armbian":
             hosts["lime"]["armbian"] = {"encrypt": True, "board": "rockpi-4b"}
         if second:
-            hosts["gate2"] = {"role": "master", "master": {"vpn-server": {"wg_host": "198.51.100.8", "unlock_relay": forwards or {}}}}
+            hosts["gate2"] = {"role": "master", "master": {"vpn-server": {"wg_host": endpoint, "unlock_relay": forwards or {}}}}
         if both:
             hosts["pear"] = {"network": lan("192.168.2.40/24"), "node": {"vpn_ip": "10.8.0.40", "modules": ["tang"],
                                                                         "tang": {"rings": {"other": "7501"}}}}
             hosts["lime"]["unlock"] = {"rings": ["home", "other"], "threshold": 2}
         if via:
             hosts["lime"]["unlock"]["via"] = {"home": via}
+        for i, name in enumerate(("papaya", "lime", "pear"), 30):
+            if name in hosts:
+                node = hosts[name].setdefault("node", {})
+                node["modules"] = ["vpn-client" if name == single else "mesh"] + node.get("modules", [])
+                for suffix in ("", "@gate2"):
+                    util.write_text(os.path.join(self.tmp, "secrets", name + ".home" + suffix + ".conf"), "[Interface]\nAddress = 10.8.0.%d/32\n" % i)
         f = self.fleet(hosts)
         h, roles, ms = f.hosts["lime"], rolesmod.discover(), modules.discover()
         r = cli.Renderer(f, roles, os.path.join(self.tmp, "out"), None, ms)
-        r.scan()
+        prepare = r.prepare
+
+        def render(host, **kw):
+            if host.name == broken:
+                raise util.KiwiError("cannot render it now")
+            return prepare(host, **kw)
+        with mock.patch.object(r, "prepare", render):
+            r.scan()
         servers = unlock.ring_servers(f, r.prepare)
         keys = {s.name + "/" + ring: {n: json.dumps({"key": n + "/" + ring}) for n in ("lime", "lime.now")}
                 for ring, (s, port) in servers.items() if ring != unlock.OPERATOR}
@@ -286,6 +299,19 @@ class LanUnlockTest(Base):
         self.assertEqual(unlock.tang_urls(self.binding(second=False)[1]), urls[:1])
         self.assertEqual(unlock.tang_urls(self.binding(via="http://chosen:7500")[1]), ["http://chosen:7500"])
         self.assertEqual(unlock.tang_urls(self.binding(forwards={str(port): "10.8.0.40:7500"})[1]), urls[:1])
+
+    def test_both_machines_must_reach_the_second_master_themselves(self):
+        for name in ("papaya", "lime"):
+            with self.subTest(single=name), mock.patch.object(util, "warn") as warn:
+                h, tree = self.binding(single=name)
+                self.assertEqual(unlock.tang_urls(tree), [h.cfg["unlock"]["via"]["home"]])
+                self.assertEqual(sum("Tang" in call.args[0] and name in call.args[0] for call in warn.call_args_list), 1)
+        self.assertEqual(len(unlock.tang_urls(self.binding(endpoint="192.168.2.1")[1])), 1)
+
+    def test_a_master_that_did_not_render_is_still_in_use(self):
+        both = self.binding()[1]
+        for master in ("gate", "gate2"):
+            self.assertEqual(self.binding(broken=master)[1], both)
 
     def test_two_masters_are_still_one_response(self):
         h, tree = self.binding(both=True, target="ucore")

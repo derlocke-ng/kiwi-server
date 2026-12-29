@@ -351,15 +351,18 @@ def restarts(state, events, restarted, last, now=None):
             told[e["host"]] = now
         else:
             out.append(e)
-    back = {}
+    back, leash = {}, []
     for r in restarted or []:
         h = r.get("host")
         if not h or h in waits:
             continue
         if h in told:               # (told as waiting: this is that restart, it came back)
             del told[h]
-            continue
+            if not r.get("why"):    # a wait for unlock did not say what caused it
+                continue
         back[h] = (r.get("at") or now, HOW.get(r.get("how") or "", "It runs again."))
+        if r.get("why") == "Reboot on Tang loss":
+            leash.append(h)
     if not waits and not back:
         return out
     at = min([t for t in waits.values()] + [t for t, _w in back.values()])
@@ -367,6 +370,8 @@ def restarts(state, events, restarted, last, now=None):
     names = sorted(waits) + sorted(back)
     if len(names) == 1 and waits:
         title, text = "%s waits for unlock" % names[0], "Restarted %s. Tap to unlock." % when
+    elif len(names) == 1 and leash:
+        title, text = "%s restarted" % names[0], "%s. Reboot on Tang loss. %s" % (when, back[names[0]][1])
     elif len(names) == 1:
         title, text = "%s restarted" % names[0], "%s, not planned. %s" % (when, back[names[0]][1])
     else:
@@ -376,6 +381,8 @@ def restarts(state, events, restarted, last, now=None):
                         (["Unlocked: %s." % ", ".join(sorted(back))] if back else []) +
                         ([hows.pop()] if len(hows) == 1 and back and not waits else []))
     go = ("/hosts/%s" % names[0]) if len(names) == 1 else "/unlock" if waits else "/machines"
+    if leash and len(names) > 1:
+        text += " Reboot on Tang loss restarted %s." % ", ".join(sorted(leash))
     return [{"kind": "restart", "level": "bad" if waits else "info", "title": title, "text": text, "go": go,
              "hosts": names}] + out
 

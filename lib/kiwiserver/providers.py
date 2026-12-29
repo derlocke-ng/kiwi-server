@@ -7,6 +7,7 @@ import copy
 import errno
 import functools
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -455,7 +456,15 @@ class Plugin(Provider):
         d = self._rows([value])[0]
         if not isinstance(d.get("id"), str) or not isinstance(d.get("addresses"), list):
             raise self._error("away", "Its plug-in gave an answer of another form.")
-        return dict(d, addresses=[a for a in d["addresses"] if isinstance(a, str)])
+        try:        # they go into known_hosts, and its fixed network into the machine's settings
+            if d.get("network"):
+                net = d["network"]
+                ipaddress.ip_interface(net["address"])
+                for a in [net["gateway"], *(net.get("dns") or [])]:
+                    ipaddress.ip_address(a)
+        except (KeyError, TypeError, ValueError):
+            raise self._error("away", "Its plug-in gave an answer of another form.") from None
+        return dict(d, addresses=[a for a in d["addresses"] if isinstance(a, str) and _is_ip(a)])
 
     # ---- the interface ----
     def sign_in_with(self, keys):
@@ -849,6 +858,13 @@ def lookup(h, client, ref, expected=None):
     if expected is not None and server_key(where, sid) != expected:
         raise Changed("%s now names %s server %s. You chose %s. Check the server again." % (ref, where, sid, expected))
     return dict(server, id=sid)
+
+
+def _is_ip(text):
+    try:
+        return bool(ipaddress.ip_address(text))
+    except ValueError:
+        return False
 
 
 def before(h, client, sid, override=None):

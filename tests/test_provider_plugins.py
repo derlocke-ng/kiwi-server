@@ -228,6 +228,18 @@ class TestLoader(unittest.TestCase):
         self.assertEqual(rc, 0, said)
         self.assertIn(card, said)
 
+    def test_only_addresses_come_through_as_addresses(self):
+        """They go into known_hosts, and a fixed network into the machine's settings."""
+        odd = ["203.0.113.7", "203.0.113.8\n@cert-authority * ssh-ed25519 AAAA", "*", "west.example", "", 7, "2001:db8::7"]
+        net = {"address": "203.0.113.7/24", "gateway": "203.0.113.1", "dns": ["203.0.113.2"]}
+        self.answers(server=[{"ok": dict(SERVER, addresses=odd, network=net)}])
+        got = self.p.server("7")
+        self.assertEqual((got["addresses"], got["network"]), (["203.0.113.7", "2001:db8::7"], net))
+        for wrong in ({"address": "west"}, {"gateway": "203.0.113.1\nhosts:"}, {"gateway": None}, {"dns": ["one"]}):
+            self.answers(server=[{"ok": dict(SERVER, network=dict(net, **wrong))}])
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(util.KiwiError, "answer of another form"):
+                self.p.server("7")
+
     def test_offers_say_what_the_provider_does_not_name(self):
         self.answers(offers=[{"ok": [{"id": "a", "title": "Small", "price": None, "memory_mb": None, "disk_gb": 75, "arch": None, "places": ["EU"]},
                                      {"id": "b", "title": "Large", "price": {"west": "3.79", "east": "5.2"}, "memory_mb": 4096, "disk_gb": None},

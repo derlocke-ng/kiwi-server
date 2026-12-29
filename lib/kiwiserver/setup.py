@@ -536,7 +536,7 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
     if role == "master":
         address = str(address or "").strip()     # one YAML string, even a name like yes or 123
         debian = not target or systems.get(target).MEDIA == "preseed"
-        if debian or master_target(provider):   # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
+        if debian or master_target(provider) and not systems.get(target).IN_RAM:   # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
             rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
             lines += ["    debian: { encrypt: true }"] if debian else []
             lines += ["    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (

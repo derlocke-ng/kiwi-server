@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest import mock
 
-from kiwiserver import cli, config, fleetstate, install, luks, reinstall, remote, util
+from kiwiserver import cli, config, fleetstate, install, luks, reinstall, remote, setup, util
 from reinstall_world import KEY, World
 
 
@@ -276,3 +276,12 @@ hosts:
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_a_master_in_ram_has_no_disk_to_unlock(self):
+        import tempfile
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        for provider in ("hetzner", "netcup"):
+            path = os.path.join(d, provider + ".yaml")
+            util.write_text(path, "defaults: { domain: example.test }\nhosts:\n")
+            setup.add_host(path, "gate", "master", target="coreos-ram", provider=provider)
+            self.assertNotIn("unlock", util.read_text(path))

@@ -141,7 +141,7 @@ CLOSED = """{% extends "base.html" %}{% block main %}<div class="lk"><div class=
 <h1>The secret store is closed</h1><p class="muted">Kiwi{% if domain %} · .{{ domain }}{% endif %}</p></div>
 {% if keys_wait %}<p class="warn">{{ keys_wait }}</p>{% endif %}
 {{ parts }}
-<div class="lk-h small"><p class="muted">This page goes on once it is open.</p>
+<div class="lk-h small" style="margin-top:1.2em"><p class="muted">This page goes on once it is open.</p>
 <a id="use-key" href="/login/recovery">Use recovery key</a></div></div>
 <noscript><meta http-equiv="refresh" content="5"></noscript>
 <script>(function(){

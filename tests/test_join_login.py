@@ -240,6 +240,7 @@ class TestJoins(Joins):
         self.assertNotIn("pixel", dict(self.c.controllers()))
         added = self.adds(ident, body)
         self.assertIn("<h1>Added</h1>", added)
+        self.assertNotIn('class="card"', added)          # (Kiwi closes its web view itself: nothing to say, and no empty card)
         self.assertNotIn("Go back to", added)                                   # (Kiwi closes its own window; a browser stays open)
         self.assertEqual(self.comes_in(ident=ident), "admin")
         self.assertEqual(self.c.controller_persons()["pixel"], "mira")

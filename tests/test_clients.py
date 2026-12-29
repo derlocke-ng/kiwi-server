@@ -611,6 +611,19 @@ case $1 in status) [ ! -s silent ] || { [ "$(cat silent)" = after ] && [ -e sys/
         self.assertIn("sudo kiwi-client-agent bind", self.read("logged"))
         self.assertNotIn("luks bind", self.read("clevis"))                 # nothing bound without the person
 
+    def test_a_debian_pc_gets_no_network_argument_for_its_kernel(self):
+        """With ip= a laptop without a network waited for DHCP after its typed password too (lab, 29 Dec 2026)."""
+        bind = self.script[self.script.index('if [ "${1:-}" = bind ]'):self.script.index('if [ "${1:-}" = update ]')]
+        apt = bind[bind.index("command -v apt-get"):]
+        self.assertIn("clevis-initramfs", apt)
+        self.assertNotIn("GRUB_CMDLINE_LINUX", bind)
+        os.makedirs(os.path.join(self.t, "grub.d"))
+        self.w("grub.d/kiwi-clevis.cfg", 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX ip=::::::dhcp"\n')         # one of before
+        step = apt[apt.index("        if [ -e "):]
+        step = step[:step.index("; fi\n") + 4]
+        subprocess.run(["bash", "-euc", "update-grub() { echo again > %s/grub; }\n%s" % (self.t, step)], check=True)
+        self.assertEqual((self.read("grub.d/kiwi-clevis.cfg"), self.read("grub")), ("", "again\n"))
+
     def test_the_luks_password_the_network_keeps_binds_the_rings(self):
         """install: disk_key: network (the default): the disk is bound to the rings with its LUKS password from the
         profile, nobody types anything; the password stays what it is."""

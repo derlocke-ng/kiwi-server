@@ -51,7 +51,7 @@ h["network"] = {"dhcp": True}
 h["install"] = {"on_done": "poweroff"}
 h["debian"] = {"encrypt": True, "passphrase": sys.argv[2],
                "packages": ["clevis", "clevis-luks", "clevis-initramfs"],
-               "kernel_arguments": ["ip=::::::dhcp", "console=tty0", "console=ttyS0,115200n8"]}
+               "kernel_arguments": ["console=tty0", "console=ttyS0,115200n8"]}
 open(sys.argv[1], "w").write(yaml.safe_dump(d, sort_keys=False))
 EOF
     "${ks[@]}" build fleet/fleet.yaml desk >build.log 2>&1; check $? "its install media built"
@@ -67,8 +67,8 @@ EOF
 fi
 admin=$(python3 -c "import yaml; print(yaml.safe_load(open('fleet/fleet.yaml'))['defaults']['admin']['user'])")
 
-# ip=::::::dhcp, not ip=dhcp: clevis-initramfs (20) takes field 6 of ip= as the device to wait
-# for, and `cut -d: -f6` of "dhcp" is "dhcp" (it waited for a device of that name, 20 Nov 2026)
+# No ip= for the kernel, as Kiwi Agent's bind leaves it: clevis-initramfs asks for an address by itself where there is a link. With one,
+# a start without a network waited for DHCP after the typed password too, more than five minutes (lab, Debian 13, 29 Dec 2026)
 # ---- first boot: the passphrase at its console, then clevis bound to the policy -----------------
 if ! vh '[ -s bound ]'; then
     rings health1 health2 auto emergency          # binding asks every ring for its key once

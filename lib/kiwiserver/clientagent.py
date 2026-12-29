@@ -234,11 +234,11 @@ if [ "${1:-}" = bind ]; then
         rpm-ostree kargs --append-if-missing=rd.neednet=1 --append-if-missing=ip=dhcp >/dev/null || exit 1
         command -v clevis >/dev/null 2>&1 || { echo "that counts from the next start: reboot the computer, then run this again"; exit 0; }
     elif command -v apt-get >/dev/null 2>&1; then
-        echo "clevis and its initramfs part, and the network at boot (apt, grub)"
+        echo "clevis and its initramfs part (apt)"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q clevis clevis-luks clevis-initramfs >/dev/null || exit 1
-        # ip=::::::dhcp, not ip=dhcp: clevis-initramfs takes field 6 of ip= as the device to wait for
-        mkdir -p /etc/default/grub.d && printf 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX ip=::::::dhcp"\n' > /etc/default/grub.d/kiwi-clevis.cfg
-        update-grub >/dev/null 2>&1 || echo "update-grub did not run: the initramfs may find no network" >&2
+        # No ip= for the kernel: clevis-initramfs asks for an address by itself where a cable is plugged in. With one, a laptop
+        # without a network waited for DHCP after its typed password too, more than five minutes (lab, Debian 13, 29 Dec 2026)
+        if [ -e /etc/default/grub.d/kiwi-clevis.cfg ]; then rm -f /etc/default/grub.d/kiwi-clevis.cfg; update-grub >/dev/null 2>&1; fi
     else
         command -v clevis >/dev/null 2>&1 || { echo "no rpm-ostree, no apt-get here: install clevis with its initramfs part, then run this again" >&2; exit 2; }
     fi

@@ -374,7 +374,8 @@ t_status() { vh "$V list --all | grep -E 'Id|$N-'; du -sh $D; du -sh $D/* | sort
 
 case ${1:-} in
 vms|network|devices|standby|status|down) c=$1; shift; "t_$c" "$@" ;;
-case) c=$2; shift 2; fits || { say "FAIL no room for a case"; exit 1; }; clocks; since=$(vh 'date +%s'); "t_$c" "$@"
+case) c=$2; shift 2; fits || { say "FAIL no room for a case"; exit 1; }; clocks; since=$(vh 'date +%s'); 
+    ! on desk "timeout 5 bash -c 'exec 3<>/dev/tcp/${IP[quince]}/443'" </dev/null >/dev/null 2>&1; check $? "the desktop is away: nothing of the site answers it outside the VPN"; "t_$c" "$@"
     undisturbed "$since"; check $? "no VM was paused meanwhile (else this run does not count)" ;;
 do) shift; "$@" ;;
 on) shift; on "$@"; exit ;;

@@ -898,10 +898,7 @@ def try_key(fleet_dir, store, typed, now=None):
     """The recovery key typed in to try it: True and the day is kept (its public half with it, nothing secret), or
     False. Nothing is opened and nothing else changes (docs/design/ways-in.md)."""
     from . import fleetstate
-    try:
-        if not store.is_recovery(typed):
-            return False
-    except storemod.NotAKey:                # (a typo: age-keygen takes no such key. Backlog 503)
+    if not store.is_recovery(typed):
         return False
     public = dict(store.ways())["recovery"]
     fleetstate.change(fleet_dir, lambda state: state.update(recovery_tried={"key": public, "at": int(now or time.time())}))

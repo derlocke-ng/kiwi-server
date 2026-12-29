@@ -402,7 +402,10 @@ def password_identity(password, salt_hex, pq=False):
 def public_of(identity):
     r = _age(["age-keygen", "-y"], is_pq(identity), identity + "\n", text=True)
     if r.returncode != 0 or not r.stdout.startswith("age1"):
-        raise NotAKey("age-keygen did not take the key")
+        if "parse" in r.stderr or "malformed" in r.stderr:          # (what it says for every typo; measured with age 1.4.0)
+            raise NotAKey("age-keygen did not take the key")
+        raise KiwiError("The key could not be checked: age-keygen ended with %d: %s"
+                        % (r.returncode, (r.stderr.strip().splitlines() or ["no message"])[0][:160]))
     return r.stdout.strip()
 
 
@@ -852,7 +855,10 @@ class Store:
     def is_recovery(self, typed):
         """Is `typed` this store's recovery key (its public half is on the list)? Opens nothing. KiwiError: age cannot say."""
         key = "".join(str(typed or "").split()).upper()
-        return is_identity(key) and public_of(key) == dict(self.ways()).get("recovery")
+        try:
+            return is_identity(key) and public_of(key) == dict(self.ways()).get("recovery")
+        except NotAKey:                     # (a typo: its checksum does not match)
+            return False
 
     def ways(self):
         """[(name, public key)] in the order of secrets.recipients."""

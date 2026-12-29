@@ -141,6 +141,8 @@ class TestNames(unittest.TestCase):
         with open(self.path, "w") as f:
             f.write(FLEET)
         os.makedirs(os.path.join(self.tmp, "secrets"))
+        # (the hoster's own answer: `next` asks it which server the name means before it asks about an install; `vps login` is a stand-in here)
+        self.enterContext(mock.patch("kiwiserver.providers.Netcup.find", lambda _self, word: {"id": "4711", "name": word}))
 
     def run_cli(self, *args, names=True, main=None):
         """(rc, stdout, stderr as a Said) of `kiwi-server ARGS`, with KIWI_NAMES=1 unless names=False."""

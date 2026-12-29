@@ -10126,7 +10126,11 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
-        if control.try_recovery(recovery, u, address(request)):
+        try:
+            good = control.try_recovery(recovery, u, address(request))
+        except KiwiError as e:              # (not looked at, or it could not be checked: never "not this network's")
+            return try_page(request, error=str(e))
+        if good:
             return try_page(request, good=True)
         time.sleep(1)
         return try_page(request, error=WRONG_KEY)
@@ -10141,7 +10145,11 @@ def make_app(control: Control):
         body = await api_body(request)
         if body is None or not isinstance(body.get("recovery"), str):
             return JSONResponse({"error": "a JSON object: {recovery}"}, status_code=400)
-        if await run_in_threadpool(control.try_recovery, body["recovery"], who, address(request)):
+        try:
+            good = await run_in_threadpool(control.try_recovery, body["recovery"], who, address(request))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        if good:
             return {"good": True}
         await run_in_threadpool(time.sleep, 1)
         return JSONResponse({"error": WRONG_KEY}, status_code=400)

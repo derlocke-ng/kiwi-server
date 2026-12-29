@@ -2202,19 +2202,19 @@ class Control:
 
     def reset_password(self, recovery, new, address="?", user=None):
         """The recovery key in place of a forgotten password: it opens the store, and the page
-        gets a new password. A session token for the page, True for a controller, None when the key is not the store's."""
+        gets a new password. A session token for the page, True for a controller, None when the key is not the store's.
+        Whatever else is in the way is said as what it is: whoever reads "not the recovery key" looks for another paper."""
         page = user is None                  # a controller itself may be called admin
         if page:
             user = "admin"
         now = self.clock()
-        recent = self._tries(address, now)
-        if len(recent) >= 5 or not self.ready():
-            return None
+        if len(self._tries(address, now)) >= 5:
+            raise KiwiError("Five wrong tries from here. The key was not looked at. Wait ten minutes.")
+        if not self.ready():
+            raise KiwiError("The network data on this control node is not complete.")
         recovery = "".join((recovery or "").split()).upper()
-        try:
-            if not self.store.is_recovery(recovery):
-                raise KiwiError("not the recovery key")
-        except KiwiError:
+        self.store.recover_move()           # (a change of keys that was cut off: the list is the one that counts)
+        if not self.store.is_recovery(recovery):
             self._failed(address)
             self.audit(user, "recovery failed", address=address)
             return None
@@ -2243,13 +2243,11 @@ class Control:
         is kept, else False. The store stays open or closed as it is. Counted with a forgotten password's five tries."""
         from . import recovery
         now = self.clock()
-        recent = self._tries(address, now)
-        if len(recent) >= 5 or not self.ready():
-            return False
-        try:
-            good = recovery.try_key(self.fleet_dir, self.store, typed)
-        except KiwiError:
-            good = False
+        if len(self._tries(address, now)) >= 5:
+            raise KiwiError("Five wrong tries from here. The key was not looked at. Wait ten minutes.")
+        if not self.ready():
+            raise KiwiError("The network data on this control node is not complete.")
+        good = recovery.try_key(self.fleet_dir, self.store, typed)
         if not good:
             self._failed(address)
         self._reads.pop("recovery", None)       # (the plan says the day)

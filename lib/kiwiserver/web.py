@@ -537,10 +537,12 @@ and installs it there by itself. <strong>{{ m.ram_boot or "Everything on that se
 {% set ask, confirmed = install_ask(m.name) %}<form method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="confirmed" value="{{ confirmed }}"><input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button class="primary">Install at {{ m.installs_at }}</button></form>
+{% elif m.phase in ("build", "install") and not m.here and no_iso(m.provider) %}<p>{{ iso_words(m.provider) }}</p>
+<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
 {% elif m.phase == "build" and m.target == "armbian" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">{{ board_words.build }}</button></form>
-{% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes.</span></p>
+{% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes. {{ iso_words(m.provider) }}</span></p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Make install media</button></form>
 {% elif m.phase == "install" and m.here and m.lost and unpublished() %}<p><strong>This machine can take the place of {{ m.name }}.</strong></p><p>{{ look_first }}</p>
@@ -563,9 +565,9 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 <a class="btn" href="/hosts/{{ m.name }}/card">Write card…</a>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove image</button></form></div>
 {% for line in board_steps(m.builder) %}<p>{{ line }}</p>{% endfor %}
-{% elif m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
-{% if m.role == "master" %}and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
-{% else %}and write them to a USB stick.{% endif %}
+{% elif m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB){% if iso_words(m.provider) %}. {{ iso_words(m.provider) }}
+{% elif m.role == "master" %} and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
+{% else %} and write them to a USB stick.{% endif %}
 <span class="muted">Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it
 from your computer afterwards.</span></p>
 <div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch install media</a>
@@ -615,8 +617,8 @@ TEMPLATES = {
 <option value="{{ o.value }}"{% if o.value == value %} selected{% endif %}>{{ o.short or o.label }}</option>{% endfor %}</optgroup>{% endfor %}</select>
 {% else %}<input id="f-{{ name }}" name="{{ name }}" value="{{ value }}"{% if q.secret %} type="password" autocomplete="off"{% endif %}>{% endif %}
 {% if err %}<p class="bad">{{ err }}</p>{% endif %}</div>{% endif %}{% endmacro %}
-{% macro lookup(q) %}<div class="q lookup" data-when="{{ q.when }}" data-names="{{ q.names | tojson | forceescape }}" data-by="{{ q.lookup }}" data-keys="{{ (q["keys"] or {}) | tojson | forceescape }}">
-<label>{{ q.label }}</label><p class="muted" style="margin:0 0 4px">{{ q.help }}</p>
+{% macro lookup(q) %}<div class="q lookup" data-when="{{ q.when }}" data-names="{{ q.names | tojson | forceescape }}" data-by="{{ q.lookup }}" data-keys="{{ (q["keys"] or {}) | tojson | forceescape }}" data-installs="{{ (q["installs"] or {}) | tojson | forceescape }}">
+<label>{{ q.label }}</label><p class="muted" style="margin:0 0 4px">{{ q.help }}</p><p class="hoster-installs" style="margin:0 0 4px"></p>
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
 <div class="hoster-ask"><label for="h-code">Setup code</label><p class="muted" style="margin:0 0 4px">The same as below: it
 proves that this is your machine.</p><input id="h-code" autocomplete="off"><div class="hoster-keys"></div>
@@ -792,13 +794,14 @@ the secret store after every reboot of this machine.</p>
       say.textContent = hosterSaid(r); hosterForget(box);
     }
     list.addEventListener("change", take);
-    var ask = JSON.parse(box.dataset.keys || "{}"), round = 0;
+    var ask = JSON.parse(box.dataset.keys || "{}"), installs = JSON.parse(box.dataset.installs || "{}"), round = 0;
+    function shown() { hosterKeys(box, ask[by()] || []); box.querySelector(".hoster-installs").textContent = installs[by()] || ""; }
     function other() {              // another provider: its own fields, and no pick of the one before
       round += 1; field("hoster").value = ""; field("provider_server").value = ""; list.style.display = "none"; go.disabled = false;
-      box.querySelector(".hoster-ask").style.display = ""; say.textContent = ""; hosterKeys(box, ask[by()] || []);
+      box.querySelector(".hoster-ask").style.display = ""; say.textContent = ""; shown();
     }
     document.querySelector('[name="' + box.dataset.by + '"]').addEventListener("change", other);
-    hosterKeys(box, ask[by()] || []);
+    shown();
     function poll(handle, name, opened, at) {
       if (at !== round) return;
       fetch("/setup/hoster/" + encodeURIComponent(handle), {cache: "no-store"}).then(function (r) { return r.json(); }).then(function (s) {
@@ -2253,7 +2256,7 @@ HOSTER_JS = """
 # "hoster" of its form (ui.add_machine_place)
 TEMPLATES["hoster.html"] = """{% for p, pname in hosters.items() %}<div class="lookup-m card" data-provider="{{ p }}" data-name="{{ pname }}" data-keys="{{ (keys[p] or []) | tojson | forceescape }}">
 <input type="hidden" name="hoster" value=""><input type="hidden" name="provider_server" value="">
-<div class="hoster-keys"></div><div class="actions" style="margin-top:0"><button type="button" class="hoster-go">{{ pname }} login</button></div>
+<div class="hoster-keys"></div><div class="actions" style="margin-top:0"><button type="button" class="hoster-go">Log in</button></div>
 <select class="hoster-list" style="display:none" aria-label="Your server at {{ pname }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endfor %}
 <script>""" + HOSTER_JS + """
@@ -8550,7 +8553,7 @@ def make_app(control: Control):
 
     env.globals.update(replacement=installmod.REPLACEMENT, board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
                        board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
-    env.globals.update(adopt_href=adopt_href, adopted_words=uimod.ADOPTED_WORDS, not_adopted_words=uimod.NOT_ADOPTED_WORDS, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=install_ask, without_media=without_media, moving_words=moving_words,
+    env.globals.update(adopt_href=adopt_href, adopted_words=uimod.ADOPTED_WORDS, not_adopted_words=uimod.NOT_ADOPTED_WORDS, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=install_ask, without_media=without_media, iso_words=providersmod.iso_words, no_iso=providersmod.takes_no_iso, moving_words=moving_words,
                        media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
@@ -8605,13 +8608,16 @@ def make_app(control: Control):
             title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
             text = (m["ram_boot"] or "Everything on that server is erased.") + " The first time, the job shows a page of %s to log in at." % p
             acts = install
+        elif ph in ("build", "install") and not m["here"] and providersmod.takes_no_iso(m["provider"]):
+            title, text, acts = providersmod.iso_words(m["provider"]), "", [settings]
         elif ph == "build" and m.get("target") == "armbian":
             title, text, info = addflow.board_build(m.get("builder"), m.get("kernel_build"))
             if info:
                 more["info"] = info
             acts = [{"label": addflow.BUILD_IMAGE, "job": job("build")}]
         elif ph == "build":
-            title, text = "Next: its install media, a file of about 1 GB.", "Making it takes a few minutes."
+            title, text = "Next: its install media, a file of about 1 GB.", " ".join(
+                x for x in ("Making it takes a few minutes.", providersmod.iso_words(m["provider"])) if x)
             acts = [{"label": "Make install media", "job": job("build")}]
         elif ph == "install" and m["here"] and m.get("lost") and control.restored() is not None:
             title, text, acts = "This machine can take the place of %s." % name, LOOK_FIRST, []
@@ -8654,7 +8660,8 @@ def make_app(control: Control):
             master = m["role"] == "master"
             done = [m["ram_boot"]] if m["ram_boot"] else uimod.install_done_words(name, m["on_done"], "them" if master else "the USB stick")
             more["links"] = uimod.said_links(done)
-            title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
+            there = providersmod.iso_words(m["provider"])
+            title = "1. Fetch its install media (%d MB). %s" % (mb, there) if there else "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
                                                               "site: write them to a USB stick)." if master
                                                               else "and write them to a USB stick.")
             text = "\n".join([
@@ -9761,7 +9768,7 @@ def make_app(control: Control):
         job = next((j["id"] for j in control.jobs(40) if j.get("action") == "build" and name in (j.get("hosts") or [])
                     and j.get("state") in ("waiting", "running")), "")
         media = control.media_state(name, building={name} if job else set())
-        return shared_place(request, "/machines", uimod.media_place(name, media, disk=str(row.get("disk") or ""),
+        return shared_place(request, "/machines", uimod.media_place(name, media, provider=str(row.get("provider") or "") if row.get("role") == "master" else "", disk=str(row.get("disk") or ""),
                                                                     target=str(row.get("target") or ""), job=job,
                                                                     builder=str(row.get("builder") or ""), kernel_build=row.get("kernel_build")))
 

@@ -2395,13 +2395,16 @@ class RebuildDialog(Adw.Dialog):
                            "The Kiwi Server app makes its install media, installs it there and starts it. Everything on that server is erased."))
             row.add_suffix(self.button("Install…", self.install, provider))
             g.add(row)
+        elif providersmod.takes_no_iso(st.get("provider") or ""):
+            g.add(long_row(providersmod.NO_INSTALL, providersmod.iso_words(st["provider"])))
         else:
             row = long_row("1. Make install media", "One file of about 1 GB.")
             row.add_suffix(self.button("Make…", lambda: (self.close(), win.confirm_build(host))))
             g.add(row)
             on_done = (win.doc.get(host, ("install", "on_done")) or win.doc.get("defaults", ("install", "on_done"))
                        or "poweroff")
-            g.add(said_row(["2. Upload them as an ISO at your hosting provider, or write them to a USB stick. "] +
+            there = providersmod.iso_words(st.get("provider") or "")
+            g.add(said_row(["2. %s " % there if there else "2. Upload them as an ISO at your hosting provider, or write them to a USB stick. "] +
                            ([self.ram] if self.ram else uimod.install_done_words(host, on_done, "them")), self.follow))
             if st.get("address") == "dhcp" and role != "master":
                 self.address = Adw.EntryRow(title="IP address")
@@ -5795,7 +5798,7 @@ class AddMachineDialog(Adw.Dialog):
                 set_address(str(r.get("address") or ""))
                 pick.set_subtitle("Installed for you later: everything on it is erased then" if providersmod.installs(at.id) else
                                   " · ".join(w for w in (r.get("note") or "", "Login user: %s" % r["login"] if r.get("login") not in (None, "", "root") else "",
-                                                         "ISO to upload") if w))
+                                                         providersmod.iso_way(at.id)) if w))
             names.connect("notify::selected", take)
             pick.remove(go)
             pick.add_suffix(names)
@@ -6014,11 +6017,13 @@ class SetupWizard(Adw.Dialog):
         """Looked up, not typed: sign in at the hoster in the browser, pick the server from its
         list. The address then stands in the address row; the login becomes the network's.
         Which hoster is another question's answer (q["lookup"]); netcup is the first."""
-        row = Adw.ActionRow(use_markup=False, title=q["label"], subtitle="Not chosen. You can also type the address below.")
+        def none_yet():
+            return " ".join(w for w in ("Not chosen. You can also type the address below.", (q.get("installs") or {}).get(where(), "")) if w)
+        where = self.get[q["lookup"]]
+        row = Adw.ActionRow(use_markup=False, title=q["label"], subtitle=none_yet())
         btn = Gtk.Button(label="Log in, pick…", valign=Gtk.Align.CENTER)
         row.add_suffix(btn)
         picked = {}
-        where = self.get[q["lookup"]]
 
         def changed(*_):
             # A login and its choice belong together, even if the answer changes while the browser is open.
@@ -6028,7 +6033,9 @@ class SetupWizard(Adw.Dialog):
                     row.add_suffix(btn)
                 picked.clear()
                 btn.set_sensitive(True)
-                row.set_subtitle("Not chosen. You can also type the address below.")
+                row.set_subtitle(none_yet())
+            elif not picked:
+                row.set_subtitle(none_yet())
         self.entries[q["lookup"]].connect("notify::selected", changed)
 
         def failed(why):
@@ -9743,8 +9750,11 @@ class Window(Adw.ApplicationWindow):
                      "The Kiwi Server app installs it at %s for you: it makes the install media, installs the server from them "
                      "and starts it. Everything on that server is erased." % provider)
             return words, "Install at %s…" % provider, lambda: self.install_at(h, provider)
+        there = providersmod.iso_words(st.get("provider") or "")
+        if phase in ("build", "install") and providersmod.takes_no_iso(st.get("provider") or ""):
+            return there, "Open settings", lambda: self.open_settings(h, "")
         if phase == "build":
-            return ("Make its install media: one file. " + (
+            return ("Make its install media: one file. " + (there if there else
                 "Your hosting provider starts the server from it (uploaded as an ISO), and it installs itself." if master else
                 "From a USB stick with it, the machine installs itself."), "Make install media", lambda: self.confirm_build(h))
         if phase == "install":         # (the page's sentence, its After install a link: 514 step 3)
@@ -9754,7 +9764,7 @@ class Window(Adw.ApplicationWindow):
                 return (installmod.MAKE_AGAIN, "Set up", lambda: self.confirm_apply(h))
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
             # (a machine: its install media go onto a USB stick first, Write stick… beside the button does it)
-            words = [] if master else ["Write its install media to a USB stick (Write stick…). "]
+            words = [there + " "] if there else [] if master else ["Write its install media to a USB stick (Write stick…). "]
             words += ([providersmod.ram_boot(image["scratch"])] if image and image["target"] == "coreos-ram" else
                       uimod.install_done_words(h, on_done, "the install media" if master else "the USB stick"))
             return (words + [" When it is on again:"],

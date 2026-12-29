@@ -2,6 +2,7 @@
 programs talk to a stand-in on this machine, or are stand-ins themselves."""
 import ast
 import contextlib
+import html
 import http.server
 import io
 import json
@@ -34,6 +35,7 @@ status: %s
 sign_in: keys
 fields: [{"key": "token", "title": "Project token", "secret": true, "help": "Made in the panel."}, {"key": "user", "title": "User", "secret": false, "help": "Your login."}]
 ids: "[0-9]+"
+iso: {"way": "ISO by pigeon", "how": "Send it by pigeon.", "cost": "The pigeon costs extra."}
 can: [servers, power, snapshots, rescue, create]
 api: []
 """
@@ -284,6 +286,33 @@ class TestWords(unittest.TestCase):
             place = json.dumps(ui.add_machine_place("rented", way, True, fields=fields))
             self.assertEqual("Untested: nobody has tried %s" % way["title"] in place, key in SHIPPED)
 
+    def test_the_way_of_an_iso_is_the_providers_own(self):
+        text = {w["key"]: w["text"] for w in addflow.ways("rented", True)}
+        self.assertEqual(text, {"netcup": "Installed for you", "aws": "No install yet", "contabo": "ISO from a web address", "digitalocean": "No install yet",
+                                "hetzner": "ISO through Hetzner's support", "ionos": "ISO by FTP", "elsewhere": "ISO to upload"})
+        self.assertTrue(all(len(t) <= 50 for t in text.values()))
+        self.assertIn("costs extra every month", providers.iso_words("contabo"))
+        for name in ("aws", "digitalocean"):
+            self.assertRegex(providers.iso_words(name), r"^Kiwi lists and restarts your servers at .+ and takes server snapshots\. It cannot install a master there yet\.$")
+        self.assertEqual([providers.iso_words(x) for x in ("netcup", "", None, "nowhere")], [""] * 4)
+        questions = next(s for s in setup.questions() if s["id"] == "master")["questions"]
+        labels = {o["value"]: o["label"] for o in questions[0]["options"]}
+        self.assertEqual(labels["aws"], "A rented server at Amazon EC2 (untested). No install yet")
+        self.assertEqual(next(q for q in questions if q["id"] == "provider_server")["installs"], {k: providers.iso_words(k) for k in SHIPPED})
+        for key, says in ((k, providers.iso_words(k)) for k in SHIPPED):
+            way = addflow.way("rented", key, True)
+            place = ui.add_machine_place("rented", way, True, fields=addflow.fields("master", provider=(key, way["title"])))
+            self.assertIn(says, place["parts"][0]["parts"][0]["desc"])
+            self.assertEqual("its install" in place["parts"][0]["note"], not providers.takes_no_iso(key))
+
+    def test_the_next_step_leads_to_no_iso_that_cannot_be_used(self):
+        m = dict(name="gate", role="master", phase="build", provider="aws", target="coreos")
+        (r,) = ui.first_step(m)["rows"]
+        self.assertEqual((r["sub"], r["buttons"][0]["label"]), ("No install at Amazon EC2 yet", "Settings"))
+        (r,) = ui.first_step(dict(m, provider="hetzner"))["rows"]
+        self.assertEqual(r["buttons"][0]["label"], "Install media")
+        self.assertIn(providers.iso_words("ionos"), json.dumps(ui.media_place("gate", {"state": "none"}, provider="ionos", disk="/dev/sda", target="coreos")))
+
     def test_the_app_gives_the_keys_on_standard_input(self):
         tree = ast.parse(util.read_text(os.path.join(ROOT, "gui", "kiwi-server-gui")))
         sub, listed = mock.Mock(), json.dumps([{"id": "7"}])
@@ -324,10 +353,12 @@ class TestPage(tk.WebBase):
         self.assertIn("nobody has tried Pear Hosting", body)
         rented = next(k for k in self.call("GET", "/api/machines/add")[1]["kinds"] if k["kind"] == "rented")
         ways = {w["way"]: w for w in rented["ways"]}
-        self.assertEqual((ways["pear"]["text"], ways["pear"]["untested"]), ("Untested. ISO to upload", True))
+        self.assertEqual((ways["pear"]["text"], ways["pear"]["untested"]), ("Untested. ISO by pigeon", True))
         self.assertEqual((ways["netcup"]["text"], ways["netcup"]["untested"]), ("Installed for you", False))
         self.assertEqual([k["key"] for k in ways["pear"]["fields"][0]["keys"]], ["token", "user"])
         self.assertNotIn("keys", ways["netcup"]["fields"][0])
+        self.assertIn("Send it by pigeon. The pigeon costs extra.", body)
+        self.assertIn('class="hoster-go">Log in</button>', body)
         status, said, _ = self.call("POST", "/api/hosters/pear/login", {})
         self.assertEqual(status, 400)
         self.assertIn("Project token", said["error"])
@@ -343,6 +374,19 @@ class TestPage(tk.WebBase):
             threading.Event().wait(0.05)
         self.assertEqual(got["servers"], [{"id": "7", "name": "west", "address": "", "note": "No network card yet."}])
         self.assertNotIn(SECRET, json.dumps(got) + str(self.c._hoster))
+
+    def test_the_card_of_a_machine_at_a_provider(self):
+        gate = dict(name="gate", hostname="gate.kiwi", role="master", modules=[], sites=[], phase="build", target="coreos", address="203.0.113.7")
+        with mock.patch.object(self.c, "media", return_value=None):
+            for provider, words, acts in (("aws", "It cannot install a master there yet.", ["Open settings"]),
+                                          ("hetzner", "Send Hetzner's support a direct link to the ISO.", ["Make install media"])):
+                with mock.patch.object(self.c, "fleet_info", return_value={"hosts": [dict(gate, provider=provider)]}):
+                    (card,) = self.call("GET", "/api/steps")[1]["steps"]
+                    page = html.unescape(self.ask("/hosts/gate")[1])
+                self.assertIn(words, card["title"] + " " + card["text"])
+                self.assertEqual([a["label"] for a in card["actions"]], acts)
+                self.assertIn(words, page)
+                self.assertEqual("Make install media</button>" in page, provider == "hetzner")
 
 
 if __name__ == "__main__":

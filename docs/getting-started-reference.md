@@ -358,13 +358,13 @@ from the public descriptions of the providers' APIs and tested against
 stand-ins. Nobody has tried them with an account yet. The word *untested*
 stands beside their names until somebody has.
 
-| `--provider` | Log in with | What Kiwi can do there |
-|---|---|---|
-| `hetzner` (Hetzner Cloud) | a project token | list servers, restart, server snapshots, rescue system |
-| `contabo` (Contabo) | client ID, client secret, API user, API password | list servers, restart, server snapshots, rescue system |
-| `digitalocean` (DigitalOcean) | an access token | list servers, restart, server snapshots |
-| `aws` (Amazon EC2) | an access key, its secret, a region | list servers, restart, server snapshots |
-| `ionos` (IONOS Cloud) | an API token, or user and password | list servers, restart |
+| `--provider` | Log in with | What Kiwi can do there | How a master is installed there |
+|---|---|---|---|
+| `hetzner` (Hetzner Cloud) | a project token | list servers, restart, server snapshots, rescue system | ISO through Hetzner's support: send them a direct link, they add it to your project |
+| `contabo` (Contabo) | client ID, client secret, API user, API password | list servers, restart, server snapshots, rescue system | ISO from a web address. Needs the add-on Custom Image Storage, which costs extra every month |
+| `digitalocean` (DigitalOcean) | an access token | list servers, restart, server snapshots | No install yet: DigitalOcean takes no ISO, only disk images |
+| `aws` (Amazon EC2) | an access key, its secret, a region | list servers, restart, server snapshots | No install yet: EC2 takes no ISO of a Linux system, only disk images |
+| `ionos` (IONOS Cloud) | an API token, or user and password | list servers, restart | ISO by FTP over TLS, to the server of your data center's location |
 
 ```bash
 kiwi-server vps login fleet.yaml --provider hetzner    # asks for the token
@@ -372,10 +372,14 @@ kiwi-server vps list fleet.yaml --provider hetzner
 kiwi-server vps offers fleet.yaml --provider hetzner   # what it rents, as its API names it
 ```
 
-Rent the server at the provider. Kiwi does not order one. Kiwi does not install
-these servers either: make the install media, upload the ISO at the provider and
-start the server from it. Not every provider takes an ISO of your own. Check
-that before you rent a server.
+Rent the server at the provider. Kiwi does not order one, and it does not install
+these servers for you. Where the provider takes an ISO of your own, make the
+install media, bring the ISO there and start the server from it. The last column
+is what the providers' own documentation said on 29 December 2026.
+
+An ISO that Kiwi makes holds secrets of that machine. For Hetzner and Contabo it
+has to lie at a web address for a while: use an address that nobody can guess,
+and take the file away as soon as the provider has it.
 
 - The key is kept in the secret store of the network, as netcup's login is. A
   script gives it to `vps login` as JSON on standard input, for example

@@ -34,7 +34,7 @@ def ways(kind, alone=False, master=""):
     if kind == "rented":
         if alone:
             # (`untested`: nobody tried it with an account yet. Its text says so too, for an app that shows only that)
-            return [dict(key=p.id, title=p.name, form="master", text="Installed for you" if providers.installs(p.id) else "ISO to upload",
+            return [dict(key=p.id, title=p.name, form="master", text="Installed for you" if providers.installs(p.id) else providers.iso_way(p.id),
                          **({"untested": True} if p.untested else {}))
                     for p in providers.hosters().values()] + [
                 dict(key="elsewhere", title="Other provider", form="master", text="ISO to upload")]
@@ -254,7 +254,8 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
             pid, pname = provider
             keys = {"keys": [dict(f) for f in providers.get(pid).fields]} if providers.get(pid).fields else {}
             picked = [_f("hoster", "Log in at %s and pick it" % pname, "sign-in", provider=pid, **keys,
-                         help="Its servers are listed after your login there." + (" The one you pick is erased and installed for you." if providers.installs(pid) else "")),
+                         help="Its servers are listed after your login there." + (" The one you pick is erased and installed for you." if providers.installs(pid) else
+                                                                                 " " + providers.iso_words(pid) if providers.iso_words(pid) else "")),
                       _f("provider_server", "Your server at %s" % pname, "server", provider=pid)]
         return picked + [
             _f("address", "Public IP address", required=not provider,

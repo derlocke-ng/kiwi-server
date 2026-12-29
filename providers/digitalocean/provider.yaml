@@ -6,5 +6,7 @@ status: untested
 sign_in: keys
 fields: [{"key": "token", "title": "Access token", "secret": true, "help": "Use a token from Apps & API with Droplet read access and the scopes needed for the actions you use."}]
 ids: "[1-9][0-9]*"
+# https://docs.digitalocean.com/products/custom-images/details/limits/, read 2026-12-29
+iso: {"way": "", "how": "DigitalOcean takes no ISO, only disk images.", "cost": ""}
 can: [servers, power, snapshots, create]
 api: https://api.digitalocean.com

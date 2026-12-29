@@ -864,7 +864,8 @@ def questions(found=None):
              **({"help": "No master yet needs this machine's static IP address at home, and it could not find it here (it is "
                          "reached through a forwarded port): give it under On site."}
                 if os.environ.get("KIWI_STARTER") == "1" and not found.get("this") else {}),
-             "options": [{"value": p.id, "label": "A rented server at %s (%s%s)" % (p.name, "untested: " if p.untested else "", "Kiwi Server installs it for you" if providers.installs(p.id) else "you start it from the install media")}
+             "options": [{"value": p.id, "label": "A rented server at %s (untested). %s" % (p.name, providers.iso_way(p.id)) if p.untested else
+                          "A rented server at %s (%s)" % (p.name, "Kiwi Server installs it for you" if providers.installs(p.id) else "you start it from the install media")}
                          for p in hosters.values()] + [
                 {"value": "vps", "label": "A rented server somewhere else (you start it from the install media)"},
                 {"value": "home", "label": "A machine on site (your router must pass a port on to it)"},
@@ -873,6 +874,7 @@ def questions(found=None):
              "when": "master_where in %s" % ",".join(hosters),
              "names": {p.id: p.name for p in hosters.values()},
              "keys": {p.id: [dict(f) for f in p.fields] for p in hosters.values() if p.fields},
+             "installs": {k: providers.iso_words(k) for k in hosters if providers.iso_words(k)},
              "help": "Log in at the hosting provider, in your browser or with an API key. Kiwi Server then lists your servers and takes the address "
                      "of the one you pick; nothing is changed there yet. Without it, type the address below."},
             {"id": "master_address", "label": "Public IP address", "required": True, "when": "master_where in %s" % ",".join(list(hosters) + ["vps", "home"]),
@@ -1622,6 +1624,8 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                 if q.get("help"):
                     show(_wrap(q["help"], "   "))
                 who = providers.get(answers[q["lookup"]])
+                if providers.iso_words(who.id):
+                    show(_wrap(providers.iso_words(who.id), "   "))
                 if not yes("Log in to %s now and pick your server from a list? [Y/n]: " % who.name, True):
                     continue
                 try:

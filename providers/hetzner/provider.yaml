@@ -6,5 +6,7 @@ status: untested
 sign_in: keys
 fields: [{"key": "token", "title": "Project token", "secret": true, "help": "Use a token for the project that owns the servers."}]
 ids: "[1-9][0-9]*"
+# https://docs.hetzner.com/cloud/servers/faq/, read 2026-12-29
+iso: {"way": "ISO through Hetzner's support", "how": "Send Hetzner's support a direct link to the ISO. They add it to your project. Then take the file off that address.", "cost": ""}
 can: [servers, power, media, snapshots, rescue, create]
 api: https://api.hetzner.cloud

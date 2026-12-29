@@ -30,6 +30,7 @@ class Provider:
     login_lasts = ""
     fields = ()         # what a person types to sign in: ({key, title, secret, help}, …). None: a page and a code in the browser
     untested = False    # nobody has tried it with an account yet: said beside its name everywhere
+    iso = None          # how an ISO of one's own gets there, where Kiwi does not install: {way, how, cost}. An empty way: it takes none
 
     def is_id(self, word):
         # A provider with text ids that also accepts nicknames can say how to tell them apart.
@@ -305,6 +306,7 @@ class Plugin(Provider):
         self.can = tuple(g for g in GROUPS if g in about["can"])
         self.fields = tuple(dict(f) for f in about["fields"])
         self.untested = about["status"] != "ready"
+        self.iso = {k: str(about["iso"][k]) for k in ("way", "how", "cost")}
         self._ids = re.compile(about["ids"])
         self._program = os.path.join(folder, "provider.py")
 
@@ -580,6 +582,34 @@ def require(name, action):
     if not allows(name, action):
         raise KiwiError("Kiwi cannot %s at %s" % (action, who.name))
     return who
+
+
+NO_INSTALL = "No install yet"
+NO_MASTER = "Kiwi lists and restarts your servers at %s. It cannot install a master there yet."
+NO_MASTER_SNAPSHOTS = "Kiwi lists and restarts your servers at %s and takes server snapshots. It cannot install a master there yet."
+
+
+def takes_no_iso(name):
+    """A provider where neither Kiwi nor a person can install a master: nothing leads to an ISO there."""
+    p = PROVIDERS.get(name)
+    return bool(p and p.iso and not p.iso["way"])
+
+
+def iso_way(name):
+    """The line under a provider's name where Kiwi does not install by itself."""
+    p = PROVIDERS.get(name)
+    return p.iso["way"] or NO_INSTALL if p and p.iso else "ISO to upload"
+
+
+def iso_words(name):
+    """What a person has to know of an install there, in whole sentences: how the ISO gets there and what costs extra, or that
+    there is no install yet. "" for one Kiwi installs at, and for a provider it knows nothing about."""
+    p = PROVIDERS.get(name)
+    if not p or not p.iso:
+        return ""
+    if takes_no_iso(name):
+        return (NO_MASTER_SNAPSHOTS if "snapshots" in p.can else NO_MASTER) % p.name
+    return " ".join(x for x in (p.iso["how"], p.iso["cost"]) if x)
 
 
 def installs(name):

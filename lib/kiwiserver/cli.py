@@ -2975,6 +2975,9 @@ def cmd_next(args):
         raise KiwiError("%s is not adopted yet. %s" % (h.name, text[:1].upper() + text[1:]))
     # A rented server may answer even if its install media were made elsewhere.
     built = phase == "build" and not only and not providers.installs(h.provider())
+    if built and is_master(h) and providers.takes_no_iso(h.provider()):
+        util.say("%s: %s" % (h.name, providers.iso_words(h.provider())))
+        return
     if built and not make_media():
         return
     if starter_host(fleet) == h.name:
@@ -3135,7 +3138,8 @@ def cmd_next(args):
         return
     util.say("the install media for %s: %s" % (h.name, iso))
     if is_master(h):
-        util.say("a rented server: upload the file as an ISO at your hosting provider and start the server from it")
+        util.say("a rented server: " + (providers.iso_words(h.provider()) or
+                                        "upload the file as an ISO at your hosting provider and start the server from it"))
     else:
         sticks = stickmod.usb_sticks()
         dev = sticks[0][0] if sticks and len(sticks) == 1 else "/dev/sdX"
@@ -3798,6 +3802,8 @@ def next_step(fleet, roles, host, errors, out):
             if at:
                 return "build", util.do("Make install media, then Install or start it from them", "kiwi-server build %s %s, then "
                                         "kiwi-server vps install (%s) or boot the ISO" % (fname, host.name, at))
+            if providers.takes_no_iso(host.provider()):
+                return "build", providers.iso_words(host.provider())
             return "build", util.do("Make install media, then start it from them", "kiwi-server build %s %s, then boot the ISO" % (fname, host.name))
         return "build", util.do("Build its disk image, then write it to its SD card" if board else
                                 "Make install media, write them to a USB stick and start it from it",

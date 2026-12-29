@@ -1077,7 +1077,9 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     for h, p in at:
         if h.name in ram and providers.installs(p):
             you.append("Choose Install at %s for %s. %s" % (providers.get(p).name, h.name, providers.ram_boot(ram_t.settings(h)["scratch_disk"])))
-    if [h for h, p in at if not providers.installs(p)]:
+    for name in sorted({p for h, p in at if providers.iso_words(p)}):
+        you.append(providers.iso_words(name))
+    if [h for h, p in at if not providers.installs(p) and not providers.takes_no_iso(p)]:
         you.append("Make its install media, start the server from them (at a hosting provider: upload them as an ISO), then Set up.")
     you.append("A new server with another public IP address: change the master's address in its settings first. Your "
                "devices find it again automatically only when that address is a name you point to the new server.")

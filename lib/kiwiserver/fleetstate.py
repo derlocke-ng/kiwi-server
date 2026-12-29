@@ -171,6 +171,8 @@ def apply(state, steps, stamps=None, now=None):
         follows = False
         if old and op == "set":
             new = step[2]
+            if new.get("pending") and not old["pending"] and new.get("key") == old["key"]:
+                continue                # (its own start, come late: every start has a key of its own)
             if new.get("pending") is False:
                 if new.get("key") != old["key"]:
                     continue
@@ -181,6 +183,8 @@ def apply(state, steps, stamps=None, now=None):
                 if new.get("replaces") != old["key"]:
                     continue
                 follows = True
+            elif new.get("key") != old["key"] and new.get("finished") == {"key": old["key"], "media": old["media"]}:
+                follows = True          # (it names the finished install it came after: the clock of its computer may be slow)
         if stamps is not None:
             if op in ("add", "remove") and len(step) < 3:
                 continue

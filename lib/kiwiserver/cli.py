@@ -2304,6 +2304,10 @@ def cmd_remove(args):
     # what this computer keeps of it. The files go by its name: a new machine of that name would take the keys of this one, which
     # may still run. (The passwords for its console and its rescue system stay while its disk does: the only ways into it then.)
     own = [accounts_file(fleet, name, m, public) for m in list(ms.modules) + list(SSO_MODULE) for public in (False, True)]
+    clients = []                # (its sign-ins with the network's accounts: accounts.sh makes a client and has nothing to delete one with)
+    for p in own:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            clients.append(str(json.loads(util.read_text(p))["client"]))
     own += [p % name for p in OF_A_MACHINE] + ([p % name for p in ("secrets/admin.%s.password", "secrets/rescue/%s.password")]
                                              if erase is not None else [])      # (an erase of another day: it may have been installed anew since)
     for rel in ["secrets/ram/%s" % name] + own + (vpn_confs(fleet, h) if not h.standby_of else []):
@@ -2312,6 +2316,8 @@ def cmd_remove(args):
             shutil.rmtree(p)
         elif os.path.isfile(p):
             os.remove(p)
+    for c in sorted(set(clients)):
+        util.warn("the accounts (Kanidm) still have the sign-on client %s of %s: its secret counts until the client is deleted there" % (c, name))
     known = fleet.resolve_path("secrets/known_hosts")
     if os.path.isfile(known):
         port, stay = remote.ssh_port(h), {a for x in others for a in remote.addresses(x)}
@@ -2326,10 +2332,7 @@ def cmd_remove(args):
     # may still run with them (it is not wiped here), so they stay in the store under removed/
     from . import rotate
     day = time.strftime("%Y-%m-%d")
-    mine = rotate.set_aside(fleet, ms, h) if not h.standby_of else 0
-    if mine:
-        util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
-                 "later under its name does not get them" % (mine, name, day))
+    aside = rotate.aside_of(fleet, ms, h) if not h.standby_of else lambda: 0        # (worked out here, done once it is out of the file)
     # and its disk's keys, the same way (until 2.328.1 they stayed, and a new machine of that name took them)
     # (a data disk that the erase did not reach still opens with them)
     moved = luks.drop(fleet, name) if erased and not wipe.luks_stays(rest) else luks.set_aside(fleet, name)
@@ -2337,13 +2340,20 @@ def cmd_remove(args):
         util.say("its LUKS passwords set aside in the secret store (secrets/luks/removed/%s/: %s): %s" % (
             name, ", ".join(moved), "a LUKS disk that was not erased may still unlock with them" if erased
             else "the disk still unlocks with them until it is wiped"))
-    # its report key with it: the machine removed may still run, and a new one of its name gets another (17 Dec 2026)
-    if not h.standby_of:
-        fleet.name_is_free("machine", h.hostname)
     forget_tang_keys(fleet, roles, ms, name)
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
     util.write_text(fleet.path, file_without(fleet, name, unlocks, roles), 0o600)      # (as the file is now: another change since stays in it)
+    # Its kept secrets, its report key and its onion services' keys: the machine removed may still run, and a new one of its name gets
+    # others (17 Dec 2026). Only now: still in the file after a cut, it would get another onion address itself and could not report any more.
+    mine = aside()
+    if mine:
+        util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
+                 "later under its name does not get them" % (mine, name, day))
+    if not h.standby_of:
+        fleet.name_is_free("machine", h.hostname)
+    fleet.name_is_free("onion", name)
+    store.Store.for_fleet(fleet.path).sync()
     if vpn_files:           # (only now: a master in the file without its key is refused everywhere, wgplain.there)
         mastersmod.taken_out(config.Fleet.load(fleet.path), vpn_files)
         store.Store.for_fleet(fleet.path).sync()
@@ -4948,7 +4958,7 @@ def cmd_vps(args):
             vps_snapshot(client, server, label, args.name, "kiwi-server %s, by hand" % VERSION, check_only=dry, before=before)
             vps_only_say(args, label)
         elif args.action == "revert":
-            vps_revert(args, client, server, label, before)
+            vps_revert(args, fleet, client, server, label, before)
         elif args.action == "rescue":
             vps_rescue(args, fleet, client, server, label, before)
         elif args.action == "install":
@@ -5087,7 +5097,7 @@ def vps_rescue(args, fleet, client, server, label, before):
     util.say("%s: its own system starts; an encrypted disk unlocks by its Tang servers as after any reboot" % label)
 
 
-def vps_revert(args, client, server, label, before):
+def vps_revert(args, fleet, client, server, label, before):
     """The server's disk back to a snapshot: what it wrote since is gone."""
     name = args.name
     if not name:
@@ -5103,9 +5113,11 @@ def vps_revert(args, client, server, label, before):
         if input("%s (%s server %s) goes back to %s; what it wrote since is gone. Type its name to go ahead: " % (
                 label, client.id, server["id"], name)).strip() != label:
             raise KiwiError("not confirmed, nothing touched")
-    util.say("%s: back to %s" % (label, name))
-    before()
-    client.revert(server["id"], name)
+    with one_install(fleet, server, args.target, client.id):        # (never under an installer that writes the disk, nor into one)
+        installmod.check_attached(fleet, client, server["id"], restart=True)
+        util.say("%s: back to %s" % (label, name))
+        before()
+        client.revert(server["id"], name)
     util.say("%s: its disk is as it was at %s; it starts as it was then" % (label, name))
 
 
@@ -9024,6 +9036,12 @@ def cmd_accounts(args):
             change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), left, time.time(), "play_ended"))
         if not public and (ends or left):
             state_told(fleet)
+        if ends and not public and not args.later:          # (the control page asks before it, and a directory is refused)
+            from . import ui
+            with contextlib.suppress(KiwiError, OSError, ValueError, TypeError, AttributeError):
+                now = ui.account_people(json.loads(remote.run(remote.reach(h, args.ssh), script + 'sudo sh "$S" list').decode(errors="replace")))
+                if now and not any(p["admin"] and not p["off"] for p in now):
+                    util.warn("no account is an admin of the network now. To make one: kiwi-server accounts %s member admins NAME on" % args.fleet)
         if not args.later:
             try:                    # (done already: what an app did not take is said, and is no failure of this)
                 accounts_access(args, fleet, roles, h)
@@ -10800,8 +10818,19 @@ def cmd_client(args):
         return drop_desk_join(fleet, roles, ms, name)
     if args.action == "remove":
         if args.ssh:
-            remote.run(args.ssh, clientagent.REMOVE)
-            util.say("%s's kiwi-client-agent is gone from %s" % (name, args.ssh))
+            ca = ""
+            with contextlib.suppress(OSError, ValueError):
+                ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
+            said = remote.run(args.ssh, clientagent.leave_there(name, agentmod.url(fleet, ms) or "", ca)).decode(errors="replace").strip()
+            if said != "leaves":
+                why = ("%s has no /etc/kiwi-client/conf: it is not known to be %s" % (args.ssh, name) if not said else
+                       "kiwi-client-agent on %s is missing or too old to leave the network" % args.ssh if said == "old" else
+                       "%s is a desktop %s that knows neither this network's control page nor its CA (it reports to %s)" % (
+                           args.ssh, name, said.partition(" ")[2][:80]) if said.startswith("other ") else
+                       "%s is the desktop %s, not %s" % (args.ssh, said.partition(" ")[2][:80], name))
+                raise KiwiError(why + ". Nothing was removed. Without --ssh, the network alone forgets the desktop.")
+            util.say("%s: kiwi-client-agent leave runs on %s and takes away what the network put there. What it did: "
+                     "journalctl -u %s there" % (name, args.ssh, clientagent.LEAVE_UNIT))
         # a network with a control node: it takes the desktop out (its data, not this copy), and the copy follows
         if to_control_node(fleet.dir):
             def told(out):
@@ -10822,10 +10851,11 @@ def cmd_client(args):
         text = fleettext.put(before, ["clients"], rest) if rest else fleettext.drop(before, ["clients"])
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
-        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own
         forget_tang_keys(fleet, roles, ms, name)
         store.Store.for_fleet(fleet.path).sync()
         util.write_text(path, text, 0o600)
+        fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own (only now: as cmd_remove)
+        store.Store.for_fleet(fleet.path).sync()
         d = fleet.resolve_path("secrets/devices")
         if any(re.fullmatch(re.escape(name) + r"(@[a-z0-9-]+)?\.conf", f) for f in (os.listdir(d) if os.path.isdir(d) else [])):     # its places on the VPN too
             rc = main(["enroll", args.fleet, name, "--remove"])

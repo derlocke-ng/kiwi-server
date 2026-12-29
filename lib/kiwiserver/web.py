@@ -35,7 +35,7 @@ from .access import DeviceError
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
-from . import VERSION, charge as chargemod, credreset, datadisk, emergencylogin, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, joinlogin, pagelock, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
+from . import VERSION, charge as chargemod, credreset, datadisk, emergencylogin, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, logins as loginsmod, machtable, joinlogin, pagelock, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgconf
 from . import facts, may as maymod, openbackup, scim as scimmod, store as storemod, storeopen, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
@@ -6775,11 +6775,13 @@ def make_app(control: Control):
                 if tab == "overview" and request.query_params.get("show") == "luks" and not net["locked"]:
                     # Show of its LUKS password: in its group now, once, and in the audit log
                     need(request, "secrets")
-                    pw = control.machine_password(name)
-                    if pw:
+                    pws = control.machine_passwords(name)
+                    if pws:
                         control.audit(user(request), "LUKS password shown", hosts=[name], address=address(request))
-                        place = dict(place, parts=[uimod.group("LUKS password", [uimod.row(pw, "Each time is in the audit log",
-                                                                                         copy=True, lines=0, password=True)],
+                        place = dict(place, parts=[uimod.group("LUKS password", [uimod.row(pw, loginsmod.PENDING if i else
+                                                                                         "Each time is in the audit log",
+                                                                                         copy=True, lines=0, password=True)
+                                                                                for i, pw in enumerate(pws)],
                                                                info=uimod.MACHINE_LUKS_INFO)] + list(place["parts"]))
                 to = {"overview": "/hosts/%s" % name, "settings": "/hosts/%s/settings" % name}
                 marks = {k: lambda _p, k=k: markupsafe.Markup("<!--kiwi:%s-->" % k) for k in ("details", "extras")}
@@ -9286,7 +9288,8 @@ def make_app(control: Control):
         if not classic(request) or v["mode"] == "accounts":        # Accounts from kiwiserver.ui, as Kiwi Server draws it
             place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable, export=True,
                                         shown=kw.get("shown")), now)
-            ctx = PageCtx(request, page_net()[0], {}, "/accounts")
+            place["confirmed"] = uimod.only_admin(v["people"])      # (whom its questions call the last admin: page_act)
+            ctx = PageCtx(request, page_net()[0], {}, "/accounts", place["confirmed"])
             place = lists(request, "/accounts", place)
             body = uihtml.draw(place["parts"], ctx)
             resp = page("ui.html", request, "/accounts", adw=True, place=place, body=body, error=wrong,
@@ -9318,15 +9321,16 @@ def make_app(control: Control):
             return JSONResponse({"error": "no such machine"}, status_code=404)
         try:
             desk = control.desk_password(name)
-            pw = desk or control.machine_password(name)
+            pws = [desk] if desk else control.machine_passwords(name)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=503)
-        if not pw:
+        if not pws:
             return JSONResponse({"error": "%s has no LUKS password kept here" % name}, status_code=404)
         control.audit(who, "LUKS password shown", hosts=[name], address=address(request))
         return JSONResponse({"place": None, "said": "", "here": ("/desktops/%s" if desk else "/hosts/%s") % name, "acts": {},
-                             "shown_once": [{"title": "%s: LUKS password" % name,
-                                             "text": uimod.DESK_LUKS_INFO if desk else uimod.MACHINE_LUKS_INFO, "code": pw}]},
+                             "shown_once": [{"title": "%s: %s" % (name, "New LUKS password" if i else "LUKS password"),
+                                             "text": loginsmod.PENDING if i else uimod.DESK_LUKS_INFO if desk else uimod.MACHINE_LUKS_INFO,
+                                             "code": pw} for i, pw in enumerate(pws)]},
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/accounts/new")
@@ -9428,11 +9432,15 @@ def make_app(control: Control):
             v = control.offboarding().view(name)
         except KiwiError as e:
             return accounts_page(request, error=str(e))
-        return shared_place(request, "/accounts", uimod.offboard_place(v), error=error)
+        return shared_place(request, "/accounts", dict(uimod.offboard_place(v), confirmed=name.strip().lower() if v.get("last_admin") else ""),
+                            error=error)
 
-    def offboard_begin(name, chosen, who):
+    def offboard_begin(name, chosen, who, last=False):
         """Their access now; the keys out of the store and the first rotation with the look right after it (offboard.py)."""
-        control.offboarding().begin(name, chosen, who)
+        came = control.clock()
+        with control.accounts_alone():
+            last_admin_first(name.strip().lower(), who, last, came)
+            control.offboarding().begin(name, chosen, who)
         control.offboarding().soon()
 
     @app.get("/accounts/offboard/{name}")
@@ -9448,10 +9456,11 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
-        chosen = [k[7:] for k in (await request.form()) if k.startswith("rotate:")]
+        form = await request.form()
+        chosen = [k[7:] for k in form if k.startswith("rotate:")]
         place = "/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe="")
         try:
-            await run_in_threadpool(offboard_begin, name, chosen, u)
+            await run_in_threadpool(offboard_begin, name, chosen, u, form.get("last") == "1")
         except KiwiError as e:
             return went(request, place, error=str(e))
         return went(request, place, "%s is being offboarded: their access ends now." % name.strip().lower())
@@ -9496,7 +9505,7 @@ def make_app(control: Control):
         def do():
             o = control.offboarding()
             if "rotate" in body:
-                offboard_begin(name, body["rotate"], who)
+                offboard_begin(name, body["rotate"], who, body.get("last") is True)
             elif body.get("what"):
                 rec = o.mark(name, str(body.get("key") or ""), str(body["what"]), who)
                 o.soon()
@@ -9612,6 +9621,38 @@ def make_app(control: Control):
                     "note": "Nothing changes for people who already have a %s user of the same name: they are linked at their first login." % label}
         raise KiwiError("not a thing to do here")
 
+    last_asked = {}                         # {(who, account): when it was told that this account is the last admin}
+
+    def last_admin_first(name, who, sure, came):
+        """Before `name` is no admin any more, in accounts_alone: when the accounts say now that nobody else is one, that is asked first.
+        `sure`: the question of the page that was clicked said so. One that cannot say it (a controller's own screen, the classic page)
+        says it by choosing the same again after the answer (`came`: when it chose). True: it is the last one."""
+        control.accounts_anew("list")
+        people = uimod.account_people(control.accounts_read("list") or [])
+        if uimod.only_admin(people, control.barred()[1]) != name:
+            return False
+        asked = last_asked.pop((who, name), None)
+        if sure or asked is not None and 0 < came - asked < 600:
+            return True
+        last_asked[who, name] = control.clock()
+        mode = {"mode": control.network_mode(), "emergency_only": control.password_emergency()}
+        raise util.NamedError("last-admin", "%s is the last admin now%s.%s Nothing was changed. Choose it again to go ahead." % (
+            name, "" if mode["mode"] == "accounts" else ": " + uimod.last_admin(mode).partition(": ")[2],
+            control.recovery_warnings(people).get("remove_admin", {}).get(name, "")))
+
+    def accounts_done(what, u, name="", note="", last=False, **kw):
+        """(what is shown once, else what to say) of one of its buttons. `last`: its question said that this is the last admin."""
+        came, was = control.clock(), False
+        ends = what in ("delete", "disable") or what == "admins" and note.strip() == "off" or what == "role" and note.strip() != "admin"
+        with control.accounts_alone() if ends else contextlib.nullcontext():
+            if ends:
+                was = last_admin_first(name.strip().lower(), u, last, came)
+            shown = accounts_act(what, u, name=name, note=note, **kw)
+        said = "" if shown else accounts_said(what, name, note)
+        if said and was:
+            said += " No admin is left%s." % ("" if control.network_mode() == "accounts" else ": only the network password logs in now")
+        return shown, said
+
     def accounts_said(what, name="", note=""):
         """What one of the Accounts page's buttons did, in one sentence, where nothing is shown once."""
         name, off = name.strip().lower(), note.strip() == "off"
@@ -9633,15 +9674,15 @@ def make_app(control: Control):
 
     @app.post("/accounts/{what}")
     def accounts_do(request: Request, what: str, hint: str = Form(""), name: str = Form(""), note: str = Form(""),
-                    uses: int = Form(1), days: int = Form(14), csrf: str = Form("")):
+                    uses: int = Form(1), days: int = Form(14), last: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            shown = accounts_act(what, u, hint, name, note, uses, days)
+            shown, said = accounts_done(what, u, name, note, last=last == "1", hint=hint, uses=uses, days=days)
         except KiwiError as e:
-            return accounts_page(request, error=str(e))
-        return accounts_page(request, shown=shown) if shown else went(request, "/accounts", accounts_said(what, name, note))
+            return accounts_page(request, error=str(e))     # (drawn anew: its question names the last admin of now)
+        return accounts_page(request, shown=shown) if shown else went(request, "/accounts", said)
 
     @app.get("/api/accounts")
     def api_accounts(request: Request):
@@ -9698,12 +9739,11 @@ def make_app(control: Control):
                 return JSONResponse({"error": str(e)}, status_code=400)
             return JSONResponse({"done": "erase", "job": jid})
         try:
-            shown = accounts_act(body["op"], who, str(body.get("hint") or ""), str(body.get("name") or ""),
-                                 str(body.get("note") or ""), uses, days)
+            shown, said = accounts_done(body["op"], who, str(body.get("name") or ""), str(body.get("note") or ""),
+                                        last=body.get("last") is True, hint=str(body.get("hint") or ""), uses=uses, days=days)
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
-        return JSONResponse({"done": body["op"], "shown": shown or None, "said": "" if shown else accounts_said(
-            body["op"], str(body.get("name") or ""), str(body.get("note") or ""))}, headers={"Cache-Control": "no-store"})
+            return JSONResponse(dict({"error": str(e)}, **({"reason": e.name} if getattr(e, "name", None) else {})), status_code=400)
+        return JSONResponse({"done": body["op"], "shown": shown or None, "said": said}, headers={"Cache-Control": "no-store"})
 
     @app.post("/devices/{what}")
     def devices_do(request: Request, what: str, name: str = Form(""), group: str = Form(""), csrf: str = Form(""),
@@ -11324,6 +11364,7 @@ def make_app(control: Control):
             # (XMPP's sign-up or the public accounts, on Accounts: what `accounts_act` calls them)
             kind = {"xmpp": "jabber-", "public": "public-"}.get(uimod.account_kind(rest)[0] or rest if verb in ("invite-make", "account-new")
                                                                 else uimod.account_kind(rest)[0], "")
+            last = {"last": "1"} if listed and listed == host and not kind else {}      # (its question here says: the last admin)
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
             if action in ("vps-restart", "vps-revert", "vps-rescue", "vps-snapshot"):
                 # Every snapshot button on this page is about the same server.
@@ -11558,20 +11599,20 @@ def make_app(control: Control):
                 "invite-revoke": {"post": "/accounts/%srevoke" % kind, "fields": {"hint": host}},
                 "invite-make": {"post": "/accounts/%sinvite" % kind},
                 "account-new": {"post": "/accounts/%screate" % kind}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/%slink" % kind, "fields": {"name": host}},
-                "account-disable": {"post": "/accounts/%sdisable" % kind, "fields": {"name": host}},
+                "account-disable": {"post": "/accounts/%sdisable" % kind, "fields": dict({"name": host}, **last)},
                 "account-enable": {"post": "/accounts/%senable" % kind, "fields": {"name": host}},
                 "scim-make": {"post": "/accounts/scim"}, "scim-drop": {"post": "/accounts/scim/drop"},
-                "account-delete": {"post": "/accounts/%sdelete" % kind, "fields": {"name": host}},
+                "account-delete": {"post": "/accounts/%sdelete" % kind, "fields": dict({"name": host}, **last)},
                 "account-offboard": {"href": "/accounts/offboard/%s" % host},
-                "account-offboard-go": {"post": "/accounts/offboard/%s" % host},
+                "account-offboard-go": dict({"post": "/accounts/offboard/%s" % host}, **({"fields": last} if last else {})),
                 "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"),
                 "offboard-job": {"href": "/jobs/%s" % rest},
                 "account-export": {"post": "/run", "fields": {"action": "export", "at": host}},
                 "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},
-                "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": {"name": host, "note": rest.split(":")[1] if ":" in rest else ""}},
+                "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": dict({"name": host, "note": rest.split(":")[1] if ":" in rest else ""}, **last)},
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}
                                          if rest.startswith("admins:on:") else {})),
-                "account-role": {"post": "/accounts/role", "fields": {"name": host, "note": rest.split(":")[0]}},
+                "account-role": {"post": "/accounts/role", "fields": dict({"name": host, "note": rest.split(":")[0]}, **last)},
                 "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "sso-public": {"post": "/accounts/public-connect", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "incident-make": {"get": "/compliance/incident.md"}}
@@ -13024,7 +13065,7 @@ def make_app(control: Control):
             raise scimmod.ScimError(423, credreset.FROZEN)
 
     scim_api = scimmod.Scim(lambda *argv: control.accounts(*argv, user="scim"), lambda *argv: control.accounts_read(*argv),
-                            before_change=before_scim_change, anew=lambda: control.accounts_anew())
+                            before_change=before_scim_change, anew=lambda: control.accounts_anew(), turn=getattr(control, "accounts_alone", None))
 
     def scim_url(request):
         """The tenant URL Entra ID and Okta are given: https://control.<domain>/scim/v2, by the page's name on the network."""

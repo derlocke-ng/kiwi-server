@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -885,6 +886,59 @@ class TestRemoveAndErase(Base):
         self.assertEqual(rc, 0, said)
         self.assertEqual(self.m.slots()[SYS], 2)
         self.assertIn("still has what it had", said)
+
+    def test_the_next_machine_of_its_name_has_another_onion_address(self):
+        """The one removed can still run with the address and its people's keys: both came from the seed and the name alone."""
+        from kiwiserver import onion
+        def of(fleet, name):
+            return onion.service_key(fleet, name, "cloud")[1], onion.client_key(fleet, name, "cloud", "anna")[0]
+        f = self.net()
+        was, other = of(f, "quince"), of(f, "a")
+        sso = f.resolve_path("secrets/accounts/quince-git.json")
+        util.make_folder(os.path.dirname(sso))
+        util.write_text(sso, json.dumps({"client": "git-quince", "secret": "s3cret-of-it"}), 0o600)
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertIn("still have the sign-on client git-quince of quince", said)     # (accounts.sh has nothing to delete it with)
+        self.assertNotIn("s3cret", said)
+        self.assertFalse(os.path.exists(sso))
+        f = cli.config.Fleet.load(f.path)
+        now = of(f, "quince")
+        self.assertFalse(set(was) & set(now))
+        self.assertEqual((of(f, "quince"), of(f, "a")), (now, other))
+        # what a new seed keeps of them is what they are made from now, each round of an address too
+        h = types.SimpleNamespace(name="quince", role_settings_raw={"onion": {"services": {"cloud": {"clients": ["anna"], "round": 3}}}})
+        pins = onion.kept(f, h)
+        self.assertEqual((len(pins), [k for k in pins if not k.startswith("onion/quince/cloud/")]), (2, []))
+        later = types.SimpleNamespace(seed=lambda: b"another", pins=lambda: pins, name_mark=f.name_mark)
+        self.assertEqual((onion.service_key(later, "quince", "cloud", 3), onion.client_key(later, "quince", "cloud", "anna")),
+                         (onion.service_key(f, "quince", "cloud", 3), onion.client_key(f, "quince", "cloud", "anna")))
+
+    def test_a_removal_that_was_cut_off_changes_no_key_of_the_machine(self):
+        """Still in the fleet file, with the mark of the next one of its name: its next apply gave it another onion address, and its
+        reports were refused until then."""
+        from kiwiserver import machineagent, onion
+        f = self.net()
+        keys = lambda f: (onion.service_key(f, "quince", "cloud")[1], machineagent.key(f, f.hosts["quince"]))     # noqa: E731
+        # (after a new seed its onion keys are pins: they were set aside before the file was written)
+        f.change_pins(lambda pins: pins.update(onion.kept(f, types.SimpleNamespace(name="quince", role_settings_raw={"onion": {"services": {"cloud": {}}}}))))
+        self.assertTrue([k for k in f.pins() if k.startswith("onion/quince/")])
+        was, write = keys(f), util.write_text
+
+        def full(path, *args, **kw):
+            if path == f.path:
+                raise OSError(28, "No space left on device")
+            return write(path, *args, **kw)
+        with mock.patch.object(util, "write_text", full), contextlib.suppress(OSError):
+            self.cli("remove", f.path, "quince", "--yes")
+        f = cli.config.Fleet.load(f.path)
+        self.assertIn("quince", f.hosts)
+        self.assertEqual(keys(f), was)
+        self.assertTrue([k for k in f.pins() if k.startswith("onion/quince/")])
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual([k for k in f.pins() if k.startswith("onion/quince/")], [])
+        self.assertEqual(rc, 0, said)
+        self.assertTrue(f.name_mark("onion", "quince") and f.name_mark("machine", f.hosts["quince"].hostname))
 
     def test_a_silent_machine_stays_and_what_is_on_its_disk_is_said(self):
         f, self.up = self.net(), False

@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -123,6 +124,26 @@ class TestChange(Base):
         self.assertEqual(fs.receive(self.dir, fs._timed(steps, 300))["server_installs"]["netcup:7"], two)
         steps[0][2] = dict(one, replaces="two")
         self.assertEqual(fs.receive(self.dir, fs._timed(steps, 300))["server_installs"]["netcup:7"], dict(one, pending=False))
+
+    def test_a_start_after_a_finished_install_counts_from_a_slow_clock_too(self):
+        """Dropped, the finished one came back to the controller as the newest: a restart then started the installer still attached."""
+        line, now = ["server_installs", "netcup:7"], int(time.time())       # (times of long ago are not kept)
+        one = dict(name="gate", key="one", target="ucore", media="first", pending=False)
+        two = dict(one, key="two", media="second", pending=True, finished={"key": "one", "media": "first"})
+        for start, left in ((two, two), (dict(two, finished={"key": "none", "media": "older"}), one)):
+            with self.subTest(start=start):
+                fs._write(self.dir, {})
+                fs.receive(self.dir, fs._timed([["set", line, one]], now))
+                self.assertEqual(fs.receive(self.dir, fs._timed([["set", line, start]], now - 10))["server_installs"]["netcup:7"], left)
+        # the same start once more, after its own end, changes nothing
+        fs._write(self.dir, {"server_installs": {"netcup:7": one}})
+        ended = dict(one, key="two", media="second")
+        for step in (two, ended, two):
+            state = fs.receive(self.dir, fs._timed([["set", line, step]], now + 5 if step is ended else now - 10))
+        self.assertEqual(state["server_installs"]["netcup:7"], ended)
+        for at in (now + 5, now + 50):          # (nor in the same second, nor from a clock that is fast, nor without a time)
+            self.assertEqual(fs.receive(self.dir, fs._timed([["set", line, two]], at))["server_installs"]["netcup:7"], ended)
+        self.assertEqual(fs.apply({"server_installs": {"netcup:7": dict(ended)}}, [["set", line, two]])["server_installs"]["netcup:7"], ended)
 
     def test_a_sync_cannot_drop_a_pending_install(self):
         line = ["server_installs", "netcup:7"]

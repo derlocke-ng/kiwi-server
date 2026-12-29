@@ -1505,6 +1505,12 @@ class OffboardTest(WebBase):
         self.c.password_emergency = lambda: True
         self.assertFalse(offboard.Offboarding(self.c).view("carla")["last_admin"])
 
+    def test_c_the_other_admin_went_since_the_page_was_drawn(self):
+        self.people = [person("anna"), person("carla", "admins")]
+        status, got = self.call("annas-pixel", {"rotate": []})
+        self.assertEqual((status, "carla is the last admin now" in got["error"], self.states()), (400, True, None), got)
+        self.assertEqual(self.call("annas-pixel", {"rotate": [], "last": True})[0], 200)
+
     def test_10_the_command_says_what_the_page_says(self):
         from kiwiserver import cli
         v = offboard.Offboarding(self.c).view("carla")

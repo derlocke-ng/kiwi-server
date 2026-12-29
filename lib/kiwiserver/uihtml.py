@@ -1339,7 +1339,7 @@ header.hb h1{font-size:1em;font-weight:700}.hb-t small{font-size:smaller;opacity
 .adw-spages{min-width:0}.adw-spage[hidden]{display:none}.adw-spage .boxed-list>*+*{border-top:1px solid var(--adw-shade)}
 .adw-sbar{grid-column:1/-1;position:sticky;bottom:0;display:flex;gap:12px;align-items:center;justify-content:flex-end;padding:12px 0;margin-top:18px;
 background:var(--adw-bg);border-top:1px solid var(--adw-shade)}.adw-sbar>span{flex:1}
-label.adw-set,label.adw-set .title,.adw-set summary .title{font-weight:400}.adw-set .adw-rs{gap:6px}.adw-set select.adw-combo{max-width:260px;width:auto;margin:0}
+label.adw-set,label.adw-set .title,.adw-set summary .title{font-weight:400}.adw-set .adw-rs{gap:6px}.adw-set select.adw-combo{max-width:clamp(180px,42vw,420px);width:auto;margin:0}
 .adw-set textarea{width:100%;box-sizing:border-box;font-family:monospace;margin:6px 0}
 .adw-entry.adw-set{flex-direction:row;align-items:center}.adw-entry.adw-set>.adw-rt{display:flex;flex-direction:column;flex:1;min-width:0;cursor:text}
 .adw-entry.adw-set>.adw-rt{position:relative}.adw-ehint{max-width:28ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

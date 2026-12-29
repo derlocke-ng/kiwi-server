@@ -202,16 +202,16 @@ def hosts(n):
 
 
 class BackUpToTest(tk.WebBase):
-    """Back up to… (backlog 710): from nine machines on, one entry in the ⋮ and a list with the search; fewer stay in the ⋮."""
+    """Back up to… (backlog 710): from five machines on, one entry in the ⋮ and a list (from nine on with the search); fewer stay in the ⋮."""
 
     @staticmethod
     def net(n):
         return {"machines": [dict(h, standby_of="") for h in hosts(n)], "info": {"hosts": hosts(n)}}
 
-    def test_one_entry_from_nine_machines_on(self):
-        few = ui.backup_places(self.net(8), "papaya")
+    def test_one_entry_from_five_machines_on(self):
+        few = ui.backup_places(self.net(4), "papaya")
         self.assertEqual([e["label"] for e in few], ["Back up to %s too" % n for n in ("m3", "m0", "m1", "m2")])
-        many, = ui.backup_places(self.net(9), "papaya")
+        many, = ui.backup_places(self.net(5), "papaya")
         self.assertEqual((many["label"], many["do"], many["ask"]), ("Back up to…", "/backups/papaya/to", None))
         place = ui.backup_to_place(self.net(60), "papaya")
         rows = place["parts"][0]["rows"]

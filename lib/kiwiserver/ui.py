@@ -2578,9 +2578,9 @@ def backup_entry(name, to, is_one, has):
 def backup_places(net, name):
     """Where else this machine could back up to, for its ⋮: one entry per machine; where a list has its search, the way to it."""
     to, has = backup_targets(net, name)
-    if len(to) > LONG:
+    if len(to) > 4:         # (a short menu)
         return [button("Back up to…", "/backups/%s/to" % name)]
-    return [backup_entry(name, n, is_one, has) for is_one, n in to][:4]     # (a short menu: the rest by its settings)
+    return [backup_entry(name, n, is_one, has) for is_one, n in to]
 
 
 def backup_to_place(net, name):

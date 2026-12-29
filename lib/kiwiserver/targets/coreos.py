@@ -204,14 +204,14 @@ def _unlock_kargs(host, pins):
     return ["rd.neednet=1", "ip=%s::%s:%s::%s:none%s" % (addr.ip, net["gateway"] or "", addr.netmask, net["interface"], dns)]
 
 
-def admin_user(host, password_hash=None):
+def admin_user(host):
     """The admin user: keys, the console password, sudo through wheel unless it is core."""
     a = host.admin
     user = {"name": a["user"]}
     keys = host.ssh_keys()
     if keys:
         user["ssh_authorized_keys"] = keys
-    ph = host.password_hash() if password_hash is None else password_hash
+    ph = host.password_hash()
     if ph:
         user["password_hash"] = ph
     groups = list(a.get("groups") or [])

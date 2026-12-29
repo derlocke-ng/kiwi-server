@@ -27,7 +27,7 @@ class Downloads(unittest.TestCase):
                 return run(argv, **kw)
             url = argv[-1]
             self.calls.append(url)
-            if "-w" in argv:
+            if "-w" in argv and self.redirect:
                 return subprocess.CompletedProcess(argv, 0, self.redirect, "")
             if url not in self.urls:
                 if kw.get("check", True):
@@ -46,11 +46,15 @@ class Downloads(unittest.TestCase):
             url = self.redirect = "https://example.org/mine." + end
             self.urls[url] = b"by hand"
             cfg = {key + "_url": url}
-            with mock.patch.object(util, "warn") as warn, mock.patch.object(iso, "through_cache") as lan:
+            with mock.patch.object(util, "warn") as warn:
                 path = build(self.tc, cfg, self.cache)
                 warn.assert_called_once()
                 self.assertIn("unchecked", warn.call_args.args[0])
-                lan.assert_not_called()
+                other = self.redirect = url.replace("example.org", "another.org")
+                self.urls[other] = b"other"
+                self.assertEqual(util.read_bytes(build(self.tc, {key + "_url": other}, self.cache)), b"other")
+                self.redirect = url
+                self.assertFalse(any(u.endswith((".asc", ".sign")) for u in self.calls))
             self.assertEqual(util.read_bytes(path), b"by hand")
             cfg[key + "_sha256"] = hashlib.sha256(b"by hand").hexdigest()
             with mock.patch.object(util, "warn") as warn:
@@ -60,17 +64,24 @@ class Downloads(unittest.TestCase):
             with self.assertRaisesRegex(util.KiwiError, "checksum"):
                 build(self.tc, cfg, self.cache)
 
+    def test_personal_iso_from_lan(self):
+        iso.LAN_CACHE = dict(name="cache", address="192.0.2.1", ca="ca")
+        self.urls["https://cache/files/example.org/old.iso"] = b"old"
+        path = iso.debian_base_iso(self.tc, {"iso_url": "https://example.org/old.iso"}, self.cache)
+        self.assertEqual(util.read_bytes(path), b"old")
+
     def test_a_sum_beside_an_image_of_ones_own_finds_a_broken_download(self):
         url = self.redirect = "https://example.org/mine.img.xz"
+        cfg = {"image_url": "https://example.org/latest"}
         self.urls[url] = b"by hand"
         self.urls[url + ".sha"] = (hashlib.sha256(b"by hand").hexdigest() + "  mine.img.xz\n").encode()
         with mock.patch.object(util, "warn"):
-            self.assertEqual(util.read_bytes(armbian.base_image(self.tc, {"image_url": url}, self.cache)), b"by hand")
+            self.assertEqual(util.read_bytes(armbian.base_image(self.tc, cfg, self.cache)), b"by hand")
             self.urls[url + ".sha"] = b"0" * 64
             with self.assertRaisesRegex(util.KiwiError, "checksum"):
-                armbian.base_image(self.tc, {"image_url": url}, self.cache)
+                armbian.base_image(self.tc, cfg, self.cache)
             self.urls[url + ".sha"] = b"<html>not here</html>"
-            armbian.base_image(self.tc, {"image_url": url}, self.cache)
+            armbian.base_image(self.tc, cfg, self.cache)
 
     def test_a_file_supplied_by_hand_needs_no_download(self):
         for build, key in ((iso.debian_base_iso, "iso"), (armbian.base_image, "image")):
@@ -132,36 +143,52 @@ class Signed(unittest.TestCase):
         self.urls[base + name] = b"iso"
         def build():
             return iso.debian_base_iso(self.tc, {}, self.cache)
-        with self.assertRaisesRegex(util.KiwiError, "signature"):
+        with self.assertRaisesRegex(util.KiwiError, "signature|\\.asc|\\.sign"):
             build()
         self.urls[base + "SHA256SUMS.sign"] = self.sign(sums)
         self.assertEqual(util.read_bytes(build()), b"iso")
+        with mock.patch.dict(self.urls, clear=True):
+            self.assertEqual(util.read_bytes(build()), b"iso")
+            with mock.patch.object(util, "which", return_value=None), self.assertRaisesRegex(util.KiwiError, "gpgv"):
+                build()
+        del self.urls[base + "SHA256SUMS.sign"]
+        self.assertEqual(util.read_bytes(build()), b"iso")
         self.urls[base + "SHA256SUMS.sign"] = self.sign(sums, "Armbian")
-        with self.assertRaisesRegex(util.KiwiError, "signature"):
+        with self.assertRaisesRegex(util.KiwiError, "signature|\\.asc|\\.sign"):
             build()
         self.urls[base + "SHA256SUMS.sign"] = self.sign(sums)
         self.urls[base + "SHA256SUMS"] += b"extra\n"
-        with self.assertRaisesRegex(util.KiwiError, "signature"):
-            build()
-        with mock.patch.object(util, "which", return_value=None), self.assertRaisesRegex(util.KiwiError, "gpgv"):
+        with self.assertRaisesRegex(util.KiwiError, "signature|\\.asc|\\.sign"):
             build()
 
     def test_netboot_sums_from_a_mirror(self):
         root = "https://mirror.example/debian/dists/trixie/"
         rel = "main/installer-amd64/current/images/SHA256SUMS"
-        host = types.SimpleNamespace(cfg={"debian": {"mirror": "mirror.example", "release": "trixie"}})
-        data = b"no installer here\n"
+        host = types.SimpleNamespace(name="test", target="debian", cfg={"debian": {"mirror": "mirror.example", "release": "trixie"}})
+        self.enterContext(mock.patch.object(netboot, "ca_hash", return_value="01234567"))
+        data = "".join("abc  netboot/debian-installer/amd64/%s\n" % f for f in ("linux", "initrd.gz", "bootnetx64.efi", "grubx64.efi")).encode()
         release = ("Codename: trixie\nSHA256:\n %s %d %s\n" % (hashlib.sha256(data).hexdigest(), len(data), rel)).encode()
         self.urls[root + rel] = data
         def piece():
             return netboot.debian_piece(self.tc, host, "", self.cache, self.cache, "", "", b"")
-        with self.assertRaisesRegex(util.KiwiError, "signature"):
+        with self.assertRaisesRegex(util.KiwiError, "signature|\\.asc|\\.sign"):
             piece()
+        for number in (12, "12", "oldstable", "13"):
+            host.cfg["debian"]["release"] = number
+            mirror = root.replace("trixie", str(number))
+            self.urls[mirror + rel] = data
+            self.urls[mirror + "Release"] = text = b"Suite: oldstable\nVersion: 12.9\n" + release
+            self.urls[mirror + "Release.gpg"] = self.sign(text)
+            if number == "13":
+                with self.assertRaisesRegex(util.KiwiError, "does not match|is not Debian"):
+                    piece()
+            else:
+                self.assertEqual(len(piece()["fetch"]), 4)
+        host.cfg["debian"]["release"] = "trixie"
         self.urls["https://deb.debian.org/debian/dists/trixie/InRelease"] = self.sign(release, clear=True)
-        with self.assertRaisesRegex(util.KiwiError, "names no netboot"):
-            piece()
+        self.assertEqual(len(piece()["fetch"]), 4)
         self.urls[root + "InRelease"] = self.sign(release, "Armbian", clear=True)
-        with self.assertRaisesRegex(util.KiwiError, "signature"):
+        with self.assertRaisesRegex(util.KiwiError, "signature|\\.asc|\\.sign"):
             piece()
         self.urls[root + "InRelease"] = self.sign(release, clear=True)
         self.urls[root + rel] += b"extra"
@@ -176,19 +203,27 @@ class Signed(unittest.TestCase):
         self.urls[url + ".sha"] = hashlib.sha256(b"image").hexdigest().encode()
         def build():
             return armbian.base_image(self.tc, cfg, self.cache)
-        with self.assertRaisesRegex(util.KiwiError, "signature"):
+        with self.assertRaisesRegex(util.KiwiError, "signature|\\.asc|\\.sign"):
             build()
-        self.assertFalse(os.path.exists(os.path.join(self.cache, "arm.img.xz")))
+        self.assertFalse(os.listdir(self.cache))
         self.urls[own + ".asc"] = self.sign(b"image", "Armbian")
         self.assertEqual(util.read_bytes(build()), b"image")
+        del self.urls[own + ".asc"]
+        self.assertEqual(util.read_bytes(build()), b"image")
         self.urls[url + ".asc"] = self.sign(b"other", "Armbian")
-        with self.assertRaisesRegex(util.KiwiError, "signature"):
+        with self.assertRaisesRegex(util.KiwiError, "signature|\\.asc|\\.sign"):
             build()
         self.urls[url] = b"other"
         self.urls[url + ".sha"] = hashlib.sha256(b"other").hexdigest().encode()
         self.urls[url + ".asc"] = self.sign(b"image", "Armbian")
-        with self.assertRaisesRegex(util.KiwiError, "signature"):
+        with self.assertRaisesRegex(util.KiwiError, "signature|\\.asc|\\.sign"):
             build()
+        with mock.patch.dict(self.urls, clear=True), mock.patch.object(self, "redirect", None):
+            path = build()
+            self.assertEqual(util.read_bytes(path), b"image")
+            util.write_bytes(path + ".asc", b"broken")
+            with self.assertRaisesRegex(util.KiwiError, "signature|\\.asc|\\.sign"):
+                build()
 
 
 if __name__ == "__main__":

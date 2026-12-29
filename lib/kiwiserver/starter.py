@@ -189,6 +189,12 @@ describe() {    # every disk, for a message: name, size, model, and why it is le
     done < <(disks)
 }
 
+declare -A inspected
+disk_id() {
+    cat "/sys/class/block/${1##*/}/diskseq" 2>/dev/null || return 1
+    lsblk -dnro SERIAL "$1"
+}
+
 decide() {  # one line: install DISK | ask DISK | installed DISK | none | small DISK... | several DISK...
     local live name _type rm ro tran size model cands=() small=() d
     live=$(live_device)
@@ -197,6 +203,7 @@ decide() {  # one line: install DISK | ask DISK | installed DISK | none | small 
         [[ $name == */zram* || $name == */loop* ]] && continue
         [ "$rm" = 1 ] || [ "$tran" = usb ] || [ "$ro" = 1 ] && continue
         if [ "$size" -lt "$MIN_BYTES" ]; then small+=("$name"); continue; fi
+        inspected[$name]=$(disk_id "$name") || inspected[$name]=''
         cands+=("$name")
     done < <(disks)
     for d in "${cands[@]}"; do
@@ -396,13 +403,17 @@ fail() {
 @OTHER_DISKS_SH@
 
 install_to() {
-    local disk=$1 part m other
+    local disk=$1 part m other current
     if other=$(other_system_disk "$disk" "$(live_device)"); then
         fail "${other#/dev/} has a boot or root partition of another Linux system, and CoreOS could take it for its own and erase it. Take that disk out, or erase it if it is not needed"
         return 1
     fi
     choose_encryption
     say "kiwi: installing on ${disk#/dev/}: everything on it is erased$([ "$IGNITION" = "$IGNITION_PLAIN" ] && echo ", NOT encrypted" || echo ", encrypted")"
+    if ! current=$(disk_id "$disk") || [ -z "$current" ] || [ "${inspected[$disk]}" != "$current" ]; then
+        fail "The disk changed or Kiwi could not identify it. Nothing was erased."
+        return 1
+    fi
     coreos-installer install "$disk" --offline -i "$IGNITION" --console tty0 --console ttyS0,115200n8 \
         "${INSTALL_ARGS[@]}" || { fail "coreos-installer install $disk failed (journalctl -u kiwi-starter-install says why)"; return 1; }
     udevadm settle
@@ -446,7 +457,8 @@ main() {
     udevadm settle 2>/dev/null
     start_page || { fail "could not make the install code"; return 1; }
     show "Kiwi is checking the disks. Wait for the check to finish."
-    read -r what disks < <(decide)
+    decide > "$PAGE_DIR/decision"     # run in this shell to keep the disk identities
+    read -r what disks < "$PAGE_DIR/decision"
     echo info > "$PAGE_DIR/state"
     case $what in
         ask)

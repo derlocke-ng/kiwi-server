@@ -270,7 +270,7 @@ def host_readme(host, o, bundle=None):
     if host.target == "coreos-ram":
         L += ["%s.bu / %s.ign" % (host.name, host.name),
               "    Butane and Ignition of the live system. " + providers.ram_boot(ram_t.settings(host)["scratch_disk"]),
-              "    It carries the SSH host key and its own console password hash. Find the password in Logins.", "",
+              "    It carries the SSH host key and the administrator password hash. Find the password in Logins.", "",
               "%s.iso" % host.name,
               "    The whole system: boot from it every time (a hosting provider's CD-ROM, a USB stick).",
               "    After every boot it waits; kiwi-server ram-watch (or apply) applies its role.",
@@ -1467,7 +1467,7 @@ class Renderer:
         if host.target == "coreos-ram":
             os.makedirs(o.media, exist_ok=True)
             ram_t.iso(self.tc, host, o.ign, o.iso, cache_dir)
-            util.write_text(o.bare_mark, "This ISO carries no role. It has the SSH host key and its own console password hash.\n", 0o644)
+            util.write_text(o.bare_mark, "This ISO carries no role. It has the SSH host key and the administrator password hash.\n", 0o644)
             return o
         if host.target != "armbian" and not host.cfg.get("disk"):
             raise KiwiError("%s: disk: is required to build an ISO (it is wiped on boot)" % host.name)
@@ -4786,9 +4786,7 @@ def vps_install(args, fleet, client, server):
             raise KiwiError("Could not record the installation of %s (%s). The installer did not start." % (h.name, e)) from e
         say = lambda m: util.say("%s: %s" % (h.name, m))    # noqa: E731
         if ram:
-            deleted = installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
-            if deleted:
-                ram_t.retired(h, deleted)
+            installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
         else:
             installmod.install(client, current, media, key, say, check_start, digest, check_provider)
             # the system in RAM this server ran before is over: the ISO it started from is on no record after `finish`

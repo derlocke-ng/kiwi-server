@@ -25,11 +25,9 @@ The SSH host key lets home know it is talking to this master. Kiwi makes it once
 in `secrets/ram/<host>/` and pins it in the network's `known_hosts`. Replacing the key revokes
 every older live image.
 
-Each image carries the hash of its own random console password. Open the machine's Logins
-and match the image number on the screen. The secret store keeps each password with its
-image number and CoreOS version. The audit records who looked. During an update the old
-password stays available until the provider removes that image. Copies you make yourself
-can still boot, so Kiwi keeps their passwords.
+The image carries the hash of the machine's administrator password.
+Open Logins to find the console password in the secret store.
+The audit records who looked.
 
 ## Every boot: home pushes
 

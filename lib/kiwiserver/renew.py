@@ -283,8 +283,6 @@ class Renewal:
         self._check_server(str(server))          # the build and the checks above can have taken minutes
         # A name chosen for the upload is no receipt. The provider can still refuse it because somebody else got there first.
         until = os.environ.get("KIWI_UNTIL") or ""      # (kept with it: also for whoever goes on with it later)
-        if os.path.isfile(iso + ".renewal"):
-            ram.temporary_console(self.host, image["id"], key)
         self.note(phase="upload", server=server, new=key, old=old or "", version=version, had=had, drop=[], tries=0,
                   since=int(self.clock()), pending_images=pending_images or {}, attached=attached, before=[careful.which(x) for x in before],
                   image=dict(image, key=key, ref=providers.reference(self.host)),
@@ -307,7 +305,6 @@ class Renewal:
         if self.rec().get("new") != key:        # (an upload takes a while: somebody else took it for ended)
             if self.provider.attached(str(server)) != key:
                 self.provider.delete_media(key)
-                ram.retired(self.host, key)
             raise KiwiError("another controller changes the OS image of %s now. Nothing was changed from here" % self.host.name)
         self.note(phase="switch", since=int(self.clock()), update=update)
 
@@ -571,7 +568,6 @@ class Renewal:
                     left.append(key)
                     self.say("the OS image %s stays in the provider's storage for now: %s" % (key, str(e).splitlines()[-1][:120]))
                     continue
-            ram.retired(self.host, key)
         if rec.get("phase") == "chosen":
             self.note(drop=left, refused=int(self.clock()) if left else 0)
             return not left

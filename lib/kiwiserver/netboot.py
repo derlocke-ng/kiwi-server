@@ -415,9 +415,10 @@ def debian_piece(tc, host, preseed_text, files_dir, cache_dir, mac, https, ca_pe
     its late command reads), then sets up the network again as the preseed says (a static address)."""
     d = host.cfg["debian"]
     arch = d.get("arch") or "amd64"
+    release = str(d.get("release") or "stable")
     base = "https://%s%s/dists/%s/main/installer-%s/current/images/" % (
-        d.get("mirror") or "deb.debian.org", (d.get("directory") or "/debian").rstrip("/"), d.get("release") or "stable", arch)
-    signed = isomod.debian_sums(tc, base, cache_dir, d.get("release") or "stable", arch)
+        d.get("mirror") or "deb.debian.org", (d.get("directory") or "/debian").rstrip("/"), release, arch)
+    signed = isomod.debian_sums(tc, base, cache_dir, release, arch)
     sums = {}
     for line in signed.splitlines():
         parts = line.split()
@@ -457,7 +458,7 @@ def debian_piece(tc, host, preseed_text, files_dir, cache_dir, mac, https, ca_pe
     url = {k: base + w for k, w in want.items()}
     kargs = (debian_t.KERNEL_ARGS.split() + ["url=%s/m/%s/preseed.cfg" % (https, mac), bootif(mac)]
              + consoles(d.get("kernel_arguments")) + ["---"])
-    ipxe, grub = scripts(host, "Debian %s" % (d.get("release") or "stable"), shared(url["kernel"]), kargs,
+    ipxe, grub = scripts(host, "Debian %s" % release, shared(url["kernel"]), kargs,
                          [("initrd", shared(url["initrd"])), ("stub", "m/%s/stub.img" % mac)])
     return {"boot.ipxe": ipxe, "grub.cfg": grub, "id": mid, "loader": "debian", "https": https,
             "efi": {"shim": url["shim"], "grub": url["grub"]},

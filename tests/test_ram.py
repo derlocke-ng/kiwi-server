@@ -11,7 +11,7 @@ from unittest import mock
 import yaml
 
 from test_kiwiserver import KEY, Base, have, write
-from kiwiserver import baseline, cli, config, install, iso, logins, renew, sshca, util
+from kiwiserver import baseline, cli, config, install, logins, sshca, util
 from kiwiserver.targets import ram
 from kiwiserver.util import KiwiError
 
@@ -34,49 +34,26 @@ class TestRam(Base):
     def files(self, bu):
         return {fl["path"]: fl for fl in bu["storage"]["files"]}
 
-    def test_console_password_belongs_to_one_image_even_on_the_same_release(self):
+    def test_older_ram_image(self):
         f = self.ram_fleet()
-        write(f.resolve_path("secrets/admin.password"), "network password")
+        h = f.hosts["trifle"]
         path = f.resolve_path("output/trifle/trifle.iso")
         write(path, "live")
         write(path + ".bare", "")
-        version = "44.20261201.3.0"
-        passwords = set()
-        for i in range(2):
-            h, bu = self.butane(f)
-            ph = bu["passwd"]["users"][0]["password_hash"]
-            self.assertNotIn(h.password_hash(), str(bu))
-            base = "fedora-coreos-%s-live-iso.x86_64.iso" % version
-            with mock.patch.object(iso, "fcos_base_iso", return_value=base), mock.patch.object(iso, "customized"):
-                ram.iso(None, h, "live.ign", path, self.tmp)
-            install.made(h, path)
-            mid = install.media_id(path)
-            self.assertIn(mid, self.files(bu)["/etc/issue.d/50-kiwi-ram.issue"]["contents"]["inline"])
-            rows = logins.console(config.Fleet.load(f.path).hosts[h.name])
-            self.assertEqual(len(rows), i + 1)
-            row, = [r for r in rows if mid in r["label"] and version in r["label"]]
-            pw = row["password"]
-            self.assertNotIn(pw, passwords | {"pw", "network password"})
-            self.assertEqual(ph, util.sha512_crypt(pw, ph.split("$")[2]))
-            passwords.add(pw)
-            self.assertEqual(passwords, {r["password"] for r in rows})
-            self.assertNotIn(pw, str(bu) + str(logins.public(rows)) + util.read_text(path + ".install"))
-            self.assertEqual(os.stat(ram.console_file(h, mid)).st_mode & 0o777, 0o600)
-            h.admin.update(password=None, password_hash="$6$network$alreadyhashed")
-        # A previous release of Kiwi may have used the network's hash. Rebuild before another upload.
-        self.assertFalse(install.plan(h, f.resolve_path("output"))["build"])
-        old = install.built(path)
-        old.pop("ram_console")
-        install.keep(path, old)
-        self.assertEqual(install.built(path), old)      # a local stick can still use the checked bytes
-        self.assertTrue(install.plan(h, f.resolve_path("output"))["build"])
-        self.assertFalse(install.manual(h, path))
+        write(path + ".id", "old")
+        install.keep(path, dict(install.disks(h), id="old", bare=True, sha256=util.sha256_file(path)))
+        self.assertFalse(install.plan(h, f.resolve_path("output"), sid=7)["build"])
+        self.assertTrue(install.manual(h, path, sha=True))
 
-    def test_showing_the_image_password_is_audited(self):
-        f = self.ram_fleet()
-        h, _ = self.butane(f)
+    def test_ram_uses_the_machine_password(self):
+        f = self.ram_fleet(admin={"user": "core", "password_hash": util.sha512_crypt("pw", "salt"), "ssh_keys": [KEY]})
+        write(f.resolve_path("secrets/admin.trifle.password"), "pw")
+        h, bu = self.butane(f)
+        self.assertEqual(bu["passwd"]["users"][0]["password_hash"], h.password_hash())
+        pw, = [x["password"] for x in logins.console(h)]
+        self.assertEqual(pw, "pw")
+        self.assertFalse(any(name.endswith(".json") for name in os.listdir(ram.key_dir(h))))
         audit = f.resolve_path("control/audit.jsonl")
-        pw = logins.console(h)[0]["password"]
         self.assertNotIn(pw, json.dumps(logins.listed(h, self.roles, self.ms)))
         self.assertFalse(os.path.exists(audit))
         with mock.patch.object(cli, "load", return_value=(f, self.roles, self.ms)), contextlib.redirect_stdout(io.StringIO()) as out:
@@ -86,32 +63,6 @@ class TestRam(Base):
         self.assertEqual(json.loads(line)["what"], "logins shown")
         self.assertEqual(json.loads(line)["hosts"], [h.name])
         self.assertNotIn(pw, line)
-
-    def test_keep_the_rollback_password_until_the_provider_removes_the_image(self):
-        f = self.ram_fleet()
-        h, _ = self.butane(f)
-        old = logins.console(h)[0]["password"]
-        key = "kiwi-trifle-123.iso"
-        path = f.resolve_path("trifle.iso")
-        for suffix in ("", ".bare", ".renewal"):
-            write(path + suffix, "live")
-        install.made(h, path)
-        state = {}
-        client = mock.Mock()
-        client.attached_iso.return_value = "first.iso"
-        client.stored_isos.return_value = ["first.iso"]
-        r = renew.Renewal(f, h, client, lambda: state, lambda fn: fn(state), None, lambda: [])
-        r.begin(7, path, key, "44.20261201.3.0", "44.20261101.3.0")
-        self.assertNotIn(old, str(state))
-        self.butane(f)
-        r.note(phase="clean")
-        client.attached_iso.return_value = "new.iso"
-        client.delete_iso.side_effect = [KiwiError("busy"), None]
-        self.assertFalse(r.clean([key]))
-        self.assertIn(old, [x["password"] for x in logins.console(h)])
-        self.assertTrue(r.clean([], force=True))
-        new, = logins.console(h)
-        self.assertNotEqual(old, new["password"])
 
     def test_the_image_holds_the_host_key_and_no_role(self):
         h, bu = self.butane(self.ram_fleet())
@@ -258,7 +209,8 @@ class TestRam(Base):
         util.write_bytes(os.path.join(tar, "km-tang", "k.jwk"), b"OLD", 0o600)
         util.write_bytes(os.path.join(ram.key_dir(h), "kept.tar"),
                          subprocess.run(["tar", "-cf", "-", "-C", tar, "km-tang"], capture_output=True, check=True).stdout, 0o600)
-        local = lambda argv, input=None, **kw: subprocess.run(["sh", "-c", argv[-1]], input=input, capture_output=True)  # noqa: E731
+        def local(argv, input=None, **kw):
+            return subprocess.run(["sh", "-c", argv[-1].removeprefix("sudo ")], input=input, capture_output=True)
         self.assertTrue(ram.put_back(h, "core@trifle", runner=local))                    # booted empty: put back
         util.write_bytes(os.path.join(stack, "km-tang", "k.jwk"), b"LIVE", 0o600)
         self.assertFalse(ram.put_back(h, "core@trifle", runner=local))                   # its own keys there: left alone

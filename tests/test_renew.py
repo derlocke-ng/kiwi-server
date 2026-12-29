@@ -6,7 +6,6 @@ import contextlib
 import datetime
 import functools
 import io
-import json
 import os
 import shutil
 import sys
@@ -1844,11 +1843,10 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual((rc, self.log), (1, ["gate: role"]))
         self.assertIn("listed in KIWI_NEVER", err)
 
-    def test_an_update_in_ram_keeps_the_password_with_the_uploaded_image(self):
+    def test_an_update_can_upload_thin_media(self):
         # A control node keeps only the changed bytes in .thin. Its id and the update's own mark stay beside the ISO name.
         made = cli.installmod.made
         def in_ram(host, path):
-            ram.build_butane(host)
             stock = os.path.join(self.tmp, "stock.iso")
             tk.write(stock, "stock")
             image = types.SimpleNamespace(stdout=io.BytesIO(b"its image"), stderr=io.BytesIO(), wait=lambda: 0)
@@ -1857,19 +1855,7 @@ class TestUpdateNetwork(tk.Base):
         with mock.patch.dict(os.environ, KIWI_MEDIA_DIR=os.path.join(self.tmp, "output")), mock.patch.object(cli.installmod, "made", in_ram):
             rc, out, err = self.update("gate")
         self.assertEqual(rc, 0, out + err)
-        (_, console), = ram.consoles(self.f.hosts["gate"])
-        self.assertEqual(console["temporary"], self.w["gate"].attached)
-        self.assertNotIn(console["password"], out + err)
-
-    def test_a_render_without_an_image_leaves_no_password_behind(self):
-        host = self.f.hosts["gate"]
-        for _ in range(3):
-            ram.build_butane(host)
-        path = ram.console_file(host, host.ram_id)
-        self.assertEqual([p for p, _ in ram.consoles(host)], [path])
-        util.write_text(path, json.dumps({"id": host.ram_id, "user": "core", "password": "a", "version": "44"}), 0o600)
-        ram.build_butane(host)
-        self.assertEqual(len(list(ram.consoles(host))), 2)          # an image was made with that one: it can still start
+        self.assertEqual(self.w["gate"].runs, NEW)
 
     def test_the_media_it_made_go_and_a_persons_stay(self):
         media = os.path.join(self.tmp, "output", "gate", "gate.iso")

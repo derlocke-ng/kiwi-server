@@ -1061,9 +1061,32 @@ print("\n".join(d.get("sigs", [])))
         self.assertNotIn("zram", text)
         self.assertIn("too small", self.decide({"/dev/vda": {"SIZE": 8 * self.G}}, call="describe"))
 
+    def test_replacement_disk(self):
+        call = """
+            show() { :; }; say() { :; }; other_system_disk() { return 1; }
+            fail() { echo "$*"; }; coreos-installer() { echo WRITING; return 1; }
+            seq=1 serial=A
+            cat() { echo "$seq"; }; lsblk() { echo "$serial"; }
+            live_device() { :; }; disks() { echo '/dev/vda|disk|0|0||20000000000|'; }
+            holds_kiwi() { return 1; }; is_blank() { %s; }
+            choose_encryption() { %s; }
+            main
+        """
+        for look, later in (("seq=2", ":"), (":", "serial=B"), (":", ":")):
+            r = self.live_sh({}, call=call % (look, later))
+            self.assertIn("WRITING" if look == later else "disk changed", r.stdout, r.stderr)
+
+    def test_starter_drill_messages(self):
+        drill = util.read_text(os.path.join(os.path.dirname(__file__), "drills", "starter-vm.sh"))
+        waits = re.findall(r"wait_log serial-\S+ '([^']*stick out)'", drill)
+        self.assertEqual(len(waits), 4)
+        for message in waits:
+            self.assertIn(message, starter.install_script())
+        self.assertIn('--data "n=$n" ', drill)
+
     def test_raw_disk(self):
         path = os.path.join(self.tmp, "disk")
-        for data, answer in ((bytes(4096), "install"), (os.urandom(4096), "ask"), (bytes(2048) + b"x" + bytes(2047), "ask"),
+        for data, answer in ((bytes(4096), "install"), (b"x" * 4096, "ask"), (bytes(2048) + b"x" + bytes(2047), "ask"),
                              (bytes(4095) + b"x", "ask")):
             util.write_bytes(path, data, 0o600)
             self.assertEqual(self.decide({path: {"SIZE": 20 * self.G}}), answer + " " + path)
@@ -1077,7 +1100,7 @@ print("\n".join(d.get("sigs", [])))
                 f.truncate(size)
                 for off, n in places:
                     f.seek(off)
-                    f.write(os.urandom(n))
+                    f.write(b"x" * n)
             began = time.monotonic()
             r = subprocess.run(["bash", "-c", '. "$0"; zeros "$1" "$2"', os.path.join(self.tmp, "live.sh"), path, str(size)],
                                capture_output=True, text=True, timeout=60)
@@ -1196,10 +1219,12 @@ print("\n".join(d.get("sigs", [])))
         status, body, yes, state = self.page(post % (len(form), form))
         self.assertEqual((status, yes, state), ("HTTP/1.0 200 OK", True, "installing"))
         self.assertIn("Installing. This page changes when the machine has started again.", body)
+        wrong = "n=1&code=0ab1ce"
+        missing = "x=$(reboot)&code=0ab1ce"
         # no yes: a GET of the button's address, another number, no number, a page with nothing to ask
         for request, kw in (("GET /erase HTTP/1.1\r\n\r\n", {}),
-                            (post % (len("n=1"), "n=1"), {}),
-                            (post % (len("x=$(reboot)"), "x=$(reboot)"), {}),
+                            (post % (len(wrong), wrong), {}),
+                            (post % (len(missing), missing), {}),
                             (post % (len(form), form), {"state": "info"}),
                             (post % (len(form), form), {"nonce": None}),
                             ("POST /erase HTTP/1.1\r\n\r\n", {})):
@@ -1212,7 +1237,7 @@ print("\n".join(d.get("sigs", [])))
         self.assertNotIn("Erase this disk", body)
         status, body, yes, state = self.page(post % (len(form), form), state="plain")
         self.assertEqual((status, yes, state), ("HTTP/1.0 200 OK", True, "installing"))
-        self.assertFalse(self.page(post % (len("n=1"), "n=1"), state="plain")[2])
+        self.assertFalse(self.page(post % (len(wrong), wrong), state="plain")[2])
         status, body, yes, _ = self.page("GET / HTTP/1.1\r\n\r\n", state="info")
         self.assertNotIn("<button>", body)                              # several disks: nothing to press
         self.assertIn("refresh", self.page("GET / HTTP/1.1\r\n\r\n", state="installing")[1])
@@ -1309,11 +1334,12 @@ print("\n".join(d.get("sigs", [])))
         self.assertIn("<button>Erase nvme0n1 and install</button>", body)
         self.assertIn("<input type=hidden name=d value=2>", body)
         post = "POST /erase HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s"
-        for bad in ("n=%s&d=3" % nonce, "n=1&d=2", "n=%s" % nonce, "n=%s&d=x" % nonce):
-            self.assertIn("403 Forbidden", ask(post % (len(bad), bad)), bad)         # no such disk, not this page's number
-        self.assertFalse(os.path.exists(os.path.join(d, "yes")))
         code = util.read_text(os.path.join(d, "code")).strip()
         self.assertNotIn(code, body)
+        for bad in ("n=%s&d=3" % nonce, "n=1&d=2", "n=%s" % nonce, "n=%s&d=x" % nonce):
+            bad += "&code=" + code
+            self.assertIn("403 Forbidden", ask(post % (len(bad), bad)), bad)         # no such disk, not this page's number
+        self.assertFalse(os.path.exists(os.path.join(d, "yes")))
         old = "n=%s&d=2" % nonce
         self.assertIn("403 Forbidden", ask(post % (len(old), old)))
         good = old + "&code=" + code
@@ -2332,9 +2358,10 @@ class TestArmbian(Base):
 
         def run(argv, **kw):
             if "-w" in argv:
-                return types.SimpleNamespace(stdout="https://example.org/base.img.xz")
-            if "-o" not in argv:
-                return types.SimpleNamespace(stdout="0" * 64)
+                return types.SimpleNamespace(returncode=0, stdout="https://example.org/base.img.xz")
+            if argv[-1].endswith(".sha"):
+                write(argv[argv.index("-o") + 1], "0" * 64)
+                return types.SimpleNamespace(returncode=0)
             path = argv[argv.index("-o") + 1]
             write(path, "half")
             parts.append((path, os.stat(path).st_mode & 0o777))

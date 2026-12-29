@@ -325,7 +325,7 @@ install)
     t0=$(date +%s)
     vm serial-install.log disk disk.qcow2
     wait_log serial-install.log 'kiwi: installing on vda' 300; check $? "the live system installs on vda, not on the stick or the USB disk"
-    wait_log serial-install.log 'kiwi: installed: take the stick out' 600; check $? "it says: installed: take the stick out ($(( $(date +%s) - t0 )) s)"
+    wait_log serial-install.log 'kiwi: installed: take the starter stick out' 600; check $? "Kiwi asked to remove the starter stick after $(( $(date +%s) - t0 )) seconds."
     up_checks serial-install.log
     if [ "${TPM:-1}" = 1 ]; then
         grep -aq 'everything on it is erased, encrypted' serial-install.log; check $? "it installs encrypted: the machine has a TPM 2.0"
@@ -348,7 +348,7 @@ again)
     sh_vm 'systemctl poweroff' >/dev/null 2>&1; sleep 15; stop
     t0=$(date +%s)
     vm serial-again.log stick disk.qcow2
-    wait_log serial-again.log 'kiwi: this machine is installed already: take the stick out' 300
+    wait_log serial-again.log 'kiwi: this machine is installed already: take the starter stick out' 300
     check $? "the live system says: installed already ($(( $(date +%s) - t0 )) s)"
     ! grep -aq 'kiwi: installing on' serial-again.log; check $? "it did not install again"
     up_checks serial-again.log
@@ -382,13 +382,15 @@ windows)
     n=$(grep -o 'name=n value=[0-9]*' page-live.html | grep -o '[0-9]*$')
     [ "$r" = 200 ] && grep -q 'Erase this disk and install' page-live.html && grep -q 'it holds Windows' page-live.html && [ -n "$n" ]
     check $? "port 80 shows the page with its button"
-    r=$(curl -s -o page-wrong.html -w '%{http_code}' --max-time 10 --data n=1 "http://127.0.0.1:$P80/erase"); say "a wrong number: $r"
-    sleep 3; [ "$r" = 403 ] && ! grep -aq 'kiwi: installing on' serial-windows.log; check $? "a POST with another number erases nothing"
     code=$(grep -aoE 'Install code: [0-9a-f]{6}' serial-windows.log | tail -1 | cut -d' ' -f3)
     [ -n "$code" ] && ! grep -q "$code" page-live.html; check $? "the install code is on the console only"
+    r=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --data "n=1&code=$code" "http://127.0.0.1:$P80/erase")
+    [ "$r" = 403 ]; check $? "Kiwi refused a different form number."
+    r=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --data "n=$n" "http://127.0.0.1:$P80/erase")
+    [ "$r" = 403 ] && ! grep -aq 'kiwi: installing on' serial-windows.log; check $? "Kiwi refused to install without the code."
     r=$(curl -s -o page-yes.html -w '%{http_code}' --max-time 10 --data "n=$n&code=$code" "http://127.0.0.1:$P80/erase"); say "the button: $r"
     [ "$r" = 200 ] && grep -q 'Installing. This page changes when the machine has started again.' page-yes.html; check $? "the button's POST: the page says it installs"
-    wait_log serial-windows.log 'kiwi: installed: take the stick out' 600; check $? "it installed ($(( $(date +%s) - t0 )) s)"
+    wait_log serial-windows.log 'kiwi: installed: take the starter stick out' 600; check $? "it installed ($(( $(date +%s) - t0 )) s)"
     up_checks serial-windows.log
     say "up after $(( $(date +%s) - t0 )) s"
     stop
@@ -403,7 +405,7 @@ typed)
     check $? "\"erase\" in lower case: nothing erased, it says so"
     type_serial ERASE
     wait_log serial-typed.log 'kiwi: installing on vda' 60; check $? "\"ERASE\": it installs"
-    wait_log serial-typed.log 'kiwi: installed: take the stick out' 600; check $? "it installed ($(( $(date +%s) - t0 )) s)"
+    wait_log serial-typed.log 'kiwi: installed: take the starter stick out' 600; check $? "it installed ($(( $(date +%s) - t0 )) s)"
     wait_log serial-typed.log 'Setup code: [0-9a-f]{4}-[0-9a-f]{4}' 900; check $? "the installed system shows its setup code"
     stop
     ;;

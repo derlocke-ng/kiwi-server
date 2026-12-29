@@ -6927,7 +6927,13 @@ def proven_first(args, h):
         return
     if args.no_run:
         raise KiwiError("%s was just installed: its first apply also puts its LUKS password in place and has to run whole, without --no-run" % h.name)
-    reinstallmod.first_login(h, lambda: remote.address_of(args.ssh) if args.ssh else remote.public_address(h) or h.hostname)
+    at = reinstallmod.first_login(h, lambda: remote.address_of(args.ssh) if args.ssh else remote.public_address(h) or h.hostname)
+    try:
+        remote.run(remote.target(h, "%s@%s" % (h.admin["user"], at)), "true", strict=True, timeout=60)
+    except KiwiError as e:
+        if util.named(e, "host-key-changed"):       # (its usual words say how to forget the key on record)
+            raise KiwiError("What answers at %s is not %s: it has another SSH host key than the one proven at its install. Nothing was sent to it."
+                            % (at, h.name)) from e
 
 
 def own_keys_heard(args, fleet, names):

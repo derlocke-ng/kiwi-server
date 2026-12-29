@@ -154,7 +154,8 @@ def record(host):
                 and rec.get("stage") in (ERASING, ERASED, INSTALLED, PROVEN) and (rec["stage"] != PROVEN or rec.get("keys"))):
             return rec
     except (FileNotFoundError, NotADirectoryError):
-        if not any(r.get("first") and r.get("name") == host.name for r in _installs(fleetstate.read(host.fleet.dir))):
+        if not providers.reinstalls(host.provider()) or not any(
+                r.get("first") and r.get("name") == host.name for r in _installs(fleetstate.read(host.fleet.dir))):
             return {}
         why = "is gone"
     except (OSError, ValueError):

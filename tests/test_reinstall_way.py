@@ -55,6 +55,7 @@ class TestWay(unittest.TestCase):
             rc, said = self.set_up()
             self.assertNotEqual(rc, 0, said)
             self.assertEqual(self.w.sent(), [], said)
+            self.assertIn("is not gate: it has another SSH host key than the one proven at its install. Nothing was sent to it.", said)
         # The page names another address, a name of its own: the proven key counts there too.
         self.w.at("fresh.example.test", self.w.other)
         rc, said = self.w.run("next", "NET", "gate", "--set-up", "--yes", "--at", "fresh.example.test")

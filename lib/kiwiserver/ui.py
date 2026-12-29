@@ -55,6 +55,7 @@ has no way for a `do` leaves the button out.
 The data is one dict, `net`, made by each side from what it has (Kiwi Server from `list`/`status --porcelain`, the
 page from the control node's state): see `machine()` for a machine's fields.
 """
+import calendar
 import datetime
 import json
 import re
@@ -800,6 +801,12 @@ def standby_app_rows(m, move=True):
     return rows
 
 
+def _written(utc):
+    """kiwi-stack's "2026-12-27 08:10" (UTC) in the network's time, and how long ago: the choice goes by it."""
+    t = calendar.timegm(time.strptime(utc, "%Y-%m-%d %H:%M"))
+    return "%s ago (%s)" % (facts.lasts_s(max(0, time.time() - t)), util.at(t, "%d %b %Y, %H:%M"))
+
+
 def which_data_place(name, asks):
     """Choose data…: the data each runtime has for an app, as the apply that stopped said it, the runtime the app is on first. One
     app: a button for each. Several: one form, since the next apply wants to know it of all of them."""
@@ -813,7 +820,7 @@ def which_data_place(name, asks):
             has, other = d["sides"][rt], next(x for x in applyask.RUNTIMES if x != rt).capitalize()
             answer = applyask.spec(applyask.full(asks, dict(applyask.none(), data_from={d["app"]: rt})))
             ask = ["Go on with the data of %s?" % rt.capitalize(), "%s on %s starts with it. The data of %s is kept.%s" % (d["app"], name, other, also), "Apply"]
-            rows.append(row(rt.capitalize(), "%s, last written %s UTC" % (has["size"], has["last"]) if has else "No data", mark=("runtime", rt),
+            rows.append(row(rt.capitalize(), "%s, last written %s" % (has["size"], _written(has["last"])) if has else "No data", mark=("runtime", rt),
                             buttons=[button("Use this data", "answer:%s:%s" % (answer, name), "", ask)] if len(data) == 1 else []))
         parts.append(group(d["app"], rows, desc="It runs on %s now" % d["now"].capitalize(), info="What you do not choose is kept." if d is data[0] else ""))
     if len(data) > 1:

@@ -221,7 +221,9 @@ class TestWhatIsShown(unittest.TestCase):
         place = ui.which_data_place("quince", ASKS)
         group, = place["parts"]
         self.assertEqual([r["title"] for r in group["rows"]], ["Podman", "Docker"])
-        self.assertIn("3.0 KB, last written 2026-12-27 08:10 UTC", json.dumps(group["rows"][0]))
+        with mock.patch.object(ui.time, "time", lambda: 1798531800.0), mock.patch.dict(os.environ, {"TZ": "UTC"}):      # 29 Dec 2026, 08:10 UTC
+            group = ui.which_data_place("quince", ASKS)["parts"][0]
+        self.assertRegex(group["rows"][0]["sub"], r"^3\.0 KB, last written 2 days ago \(27 Dec 2026, \d\d:10\)$")
         b = group["rows"][1]["buttons"][0]
         self.assertEqual((b["label"], b["do"]), ("Use this data", "answer:data-from:paste:docker:quince"))
         self.assertIn("The data of Podman is kept.", b["ask"][1])

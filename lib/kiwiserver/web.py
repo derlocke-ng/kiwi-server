@@ -7300,6 +7300,38 @@ def make_app(control: Control):
         return went(request, "/hosts/" + name, {"held": "%s restarts what waits, within a minute.",
                                                 "again": "%s tries it again within a minute."}[what] % name)
 
+    @app.post("/updates/skip")
+    def updates_skip(request: Request, machine: str = Form(""), on: str = Form(""), csrf: str = Form("")):
+        who = posted(request, csrf)
+        if not who:
+            return login_page()
+        if not HOST.fullmatch(machine) or on not in ("1", ""):
+            return went(request, "/", error="Choose a machine and an action.", status=400)
+        back = "/hosts/" + machine
+        try:
+            control.skip_updates(machine, on == "1", who)
+        except (KiwiError, OSError) as e:
+            return went(request, back, error=str(e))
+        return RedirectResponse(back, status_code=303)
+
+    @app.post("/api/updates/skip")
+    async def api_updates_skip(request: Request):
+        """{machine, on} -> {machine, until}. Zero ends the skip."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "Log in."}, status_code=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if (not isinstance(body, dict) or set(body) != {"machine", "on"} or not isinstance(body["machine"], str)
+                or not HOST.fullmatch(body["machine"]) or not isinstance(body["on"], bool)):
+            return JSONResponse({"error": "Give a machine name and set on to true or false."}, status_code=400)
+        try:
+            return await run_in_threadpool(control.skip_updates, body["machine"], body["on"], who)
+        except (KiwiError, OSError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
     @app.post("/hosts/{name}/now")
     def host_now(request: Request, name: str, csrf: str = Form("")):
         """What waits for the machine's update window restarts now: an order for its agent (held)."""
@@ -8041,6 +8073,13 @@ def make_app(control: Control):
         peers = (h.get("facts") or {}).get("unknown_peers")
         return dict(h, facts=dict(h["facts"], unknown_peers=[dict(p, key=p["key"][:8], remove=False) for p in peers])) if peers else h
 
+    def api_windows(request, info):
+        windows = control.update_windows(info)
+        if not allowed(request, "updates"):
+            for row in windows.values():
+                row["updates_allowed"] = False
+        return windows
+
     @app.get("/api/status")
     @app.get("/api/v1/status")
     def api_status(request: Request):
@@ -8057,7 +8096,11 @@ def make_app(control: Control):
                   if not x.get("ok") and x.get("host") in up]
         asking = set(control.asking())
         engine = {n: e for n, e in control.engine().items() if n not in asking}
-        hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
+        windows = api_windows(request, control.fleet_info())
+        hosts = [dict(h, **windows.get(h.get("host"), {})) for h in st.get("hosts") or []]
+        for h in hosts:
+            if h.get("host") in engine:
+                h["engine"] = engine[h["host"]]
         if not allowed(request, "settings"):      # Kiwi Server draws these rows from this answer
             hosts = [shown_peers(h) for h in hosts]
         return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), emergency_logins=emergency_seen(request), silent=silent, locked=control.locked(), down=control.down(),
@@ -8104,6 +8147,9 @@ def make_app(control: Control):
                              **({"netboot": {k: nb[h["name"]][k] for k in ("state", "until", "node", "why", "job")}}
                                 if h.get("name") in nb else {}))
                         for h in info.get("hosts") or []]
+        windows = api_windows(request, info)
+        for h in out["hosts"]:
+            h.update(windows.get(h["name"], {}))
         if "module_sources" in out:
             out["module_sources"] = [{k: v for k, v in x.items() if k != "path"} for x in out["module_sources"] or []]
         games_shown(request, out["hosts"])
@@ -10412,6 +10458,7 @@ def make_app(control: Control):
             reinstalls = {}
         out = []
         raw = {h.get("name"): h for h in (info or {}).get("hosts") or []}
+        windows = control.update_windows(info)
         ranges = machtable.mesh_of(machtable.masters_in_use(info))     # (two masters in use: a master's range for phones)
         for m in ms:
             if not m.get("role"):
@@ -10420,11 +10467,10 @@ def make_app(control: Control):
             listed["netboot"] = reinstalls.get(m["name"])
             listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
             # (its settings the System fold says, as the listing has them: ui.system_settings)
-            listed.update({k: (raw.get(m["name"]) or {}).get(k) for k in ("target", "disk", "updates", "updates_why", "updates_overlap", "vpn_open")})
+            listed.update({k: (raw.get(m["name"]) or {}).get(k) for k in ("target", "disk", "updates", "timezone", "updates_why", "updates_overlap", "vpn_open")})
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
             x["mesh"] = ranges.get(m["name"], "")
-            if os.environ.get("KIWI_DRAFT"):
-                x["updates_next"], x["updates_skipped"] = 1798943400 + (604800 if m["name"] == "lime" else 0), m["name"] == "lime"
+            x.update(windows.get(m["name"], {}))
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
             x["logins"] = logins_of(info, m["name"])
@@ -10745,7 +10791,7 @@ def make_app(control: Control):
                 "switch-gone": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0], "gone": "1"}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
-                "updates-skip": {"post": "/updates/skip", "fields": {"on": "1" if rest.startswith("on:") else ""}},
+                "updates-skip": {"post": "/updates/skip", "fields": {"machine": host, "on": "1" if rest.startswith("on:") else ""}},
                 "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},
                 "at-boot": {"post": "/unlock/at-boot", "fields": {"at": rest.split(":")[0], "name": host if ":" in rest else ""}},
                 "unlock-all": {"post": "/unlock/all", "fields": {"hosts": rest}},
@@ -12118,6 +12164,7 @@ def make_app(control: Control):
         row = next((h for h in info.get("hosts") or [] if h.get("name") == name), None)
         if row is None:
             return JSONResponse({"error": "no such machine"}, status_code=404)
+        row = dict(row, **api_windows(request, {"hosts": [row]}).get(name, {}))
         seen = next((h for h in (control.status() or {}).get("hosts") or [] if h.get("host") == name), None)
         if seen and not allowed(request, "settings"):
             seen = shown_peers(seen)

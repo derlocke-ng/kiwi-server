@@ -2662,7 +2662,7 @@ def cmd_list(args):
                      # its maintenance window as it keeps it (after its Tang servers' machines', its apps' warm standbys'
                      # and the control node's, windows.py), and why when it is not as set: the ⓘ beside it. Where it stays
                      # in a window another one needs: that warning's title and line, for its Updates row
-                     "updates": h.updates(), "updates_why": windowsmod.why(windowsmod.of(h)),
+                     "updates": h.updates(), "timezone": h.cfg.get("timezone") or "UTC", "updates_why": windowsmod.why(windowsmod.of(h)),
                      "updates_overlap": windowsmod.of(h)["overlap"],
                      "errors": errs, "warnings": h.warnings})
     # what each machine's stop does to its parts (policy.py): the page and the app show the sentence
@@ -7301,7 +7301,16 @@ def cmd_apply(args):
             if rec.get("phase") == "return":
                 raise KiwiError("%s is on the OS image before: the newer one did not work there (%s). Stopped here. Not touched: %s"
                                 % (h.name, rec.get("why") or "no reason noted", left))
+        # A network update can run for hours. Someone may have skipped this
+        # machine's window since the control node picked the machines to update.
+        automatic = (r.updating and os.environ.get("KIWI_CONTROL_OWN") == "1"
+                     and (getattr(args, "network_update", False) or os.environ.get("KIWI_UNTIL")))
         for i, h in enumerate(todo):
+            if automatic:
+                from . import updateskip
+                if updateskip.held(fleet, h.name, time.time()):
+                    util.say("%s skips this maintenance window." % h.name)
+                    continue
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
             mine = h.name in [m.name for m in in_use]
             reboot = getattr(args, "reboot", False)     # (a missed update that a plain apply brings restarts no machine: nobody asked for that)
@@ -16006,6 +16015,18 @@ def device_cut(fleet, name, run=None, undo=False):
     return dict({m.name: ok for (m, _of), ok in zip(asked, done[:len(masters)])}, **{b.name: ok for b, ok in zip(left, there)})
 
 
+def cmd_updates(args):
+    """Not this time and Undo, on the control node that answers the machine."""
+    from . import controlsync
+    result = controlsync.skip_updates_api(os.path.dirname(os.path.abspath(args.fleet)), args.machine, args.skip)
+    if args.porcelain:
+        print(json.dumps(result))
+    elif result["until"]:
+        util.say("%s resumes updates on %s." % (args.machine, util.at(result["until"], "%d %B at %H:%M")))
+    else:
+        util.say("%s takes the next window." % args.machine)
+
+
 def cmd_update(args):
     """`update [machine…]`: Update network, as the control page's button and Kiwi Server's. With a control node, its
     update job there (its own newer release first, then the machines one after the other). Without one, here what that
@@ -16222,6 +16243,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server openwrt <network> --wireguard FILE [--full] | --via NODE|IP
                                                 a uci script that puts an OpenWrt router on the VPN
   kiwi-server apply <network> <machine...>      render again and run the role script on a running machine (SSH)
+  kiwi-server updates <network> <machine> --skip | --undo    Skip one maintenance window or undo the skip.
   kiwi-server update <network> [machine...]     Update network: on its control node, else here (apply --update --careful --reboot)
   kiwi-server next <network> [machine] [--yes]
                                                 the next step of building the network, done: run it again until all runs
@@ -16404,7 +16426,7 @@ COMMON = {
                  "take-in toolchain update",
     "porcelain": "access ai apply backups ca card control delete-network desktop device disks doctor enroll firmware history list logins masters modules "
                  "move mtu nbde netboot network notify onion parts power preview recovery remove renumber roles rotate runbook "
-                 "secrets show sources status targets toolchain unlock update validate vps warm-standby",
+                 "secrets show sources status targets toolchain unlock update updates validate vps warm-standby",
     "verbose": "modules roles",     # (and where --toolchain means something: the build tools' command lines)
 }
 COMMON["image"] = COMMON["toolchain"]
@@ -17160,6 +17182,10 @@ def build_parser():
     s.add_argument("--name", help="add: the source's name (default: the repository's); new: the example module's")
     s.add_argument("--path", help="add: a folder on this computer instead of a link (while you write a module)")
     s.add_argument("--check", action="store_true", help="list: ask each repository for its newest version")
+    s = sub("updates", cmd_updates); s.add_argument("fleet", metavar="network"); s.add_argument("machine")
+    choice = s.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--skip", action="store_true", help="skip one more maintenance window, up to 14 days")
+    choice.add_argument("--undo", action="store_true", help="take the next window again")
     s = sub("update", cmd_update); s.add_argument("fleet", metavar="network")
     s.add_argument("hosts", nargs="*", metavar="machine",
                    help="only these, one after the other (without: every machine that is set up, and a control node "

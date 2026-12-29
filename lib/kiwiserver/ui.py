@@ -254,6 +254,9 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             # `mesh`: a second master's range for phones (each side puts it in: it needs the masters in use)
             "target": listed.get("target") or "", "disk": str(listed.get("disk") or ""),
             "updates": listed.get("updates") if isinstance(listed.get("updates"), dict) else None,
+            "timezone": listed.get("timezone"),
+            **{key: source[key] for source in (listed, said) for key in ("updates_next", "updates_skipped", "updates_skip_full",
+                "updates_until", "updates_reported", "updates_pending", "updates_allowed") if key in source},
             "updates_why": listed.get("updates_why") or "",
             "updates_overlap": listed.get("updates_overlap") if isinstance(listed.get("updates_overlap"), dict) else None,
             "vpn_open": list(listed.get("vpn_open") or []), "mesh": ""}
@@ -1530,8 +1533,10 @@ def machine_overview(m, first="", titles=None):
     details = [x for x in [opened_row(m) if m["ok"] else None] if x] + [note_row(n, name) for n in ([] if m["state"] in machtable.RESTS else m["details"])] \
         + [silenced_row(s) for s in (f or {}).get("silenced") or [] if s.get("name")]
     if m.get("updates_skipped"):        # (only while it is so: Not this time itself stands with its maintenance window, under System)
-        details.insert(0, row("Update skipped", "Next one: %s" % day_clock(m["updates_next"]),
-                              buttons=[button("Undo", "updates-skip:off:%s" % name, "flat")]))
+        details.insert(0, row("Update skipped", "It resumes on %s." % day_clock(m["updates_reported"], m.get("timezone")),
+                              info=skip_info(m) if m.get("updates_pending") else "",
+                              buttons=[button("Undo", "updates-skip:off:%s" % name, "flat")]
+                              if m.get("updates_until") and m.get("updates_allowed", True) else []))
     if details:
         parts.append(group("Details", details))
     moved = site_row(m)
@@ -1612,13 +1617,22 @@ def window_days(days):
     return " ".join(d for d in DAY_NAMES if d in have) or " ".join(DAY_NAMES)
 
 
-SKIP_INFO = "Not this time leaves out one maintenance window: no OS update, no app update, no restart. 14 days at most."
+SKIP_INFO = "Not this time skips one window. OS and app updates and restarts wait. You can skip up to 14 days."
 
 
-def day_clock(at):
-    """"Sunday 3 January, 03:30": a moment some days away."""
-    t = time.localtime(at)
-    return "%s %d %s, %s" % (time.strftime("%A", t), t.tm_mday, time.strftime("%B", t), util.at(at))
+def skip_info(m):
+    if m.get("updates_pending"):
+        return ("The machine has yet to confirm the new time." if m.get("updates_until") else
+                "The machine has yet to confirm Undo.") + " It gets the change with its next report."
+    if m.get("updates_skip_full"):
+        return "Skipping another window would take it past 14 days."
+    return SKIP_INFO
+
+
+def day_clock(at, zone=None):
+    """Sunday 3 January at 03:30, on the machine's clock."""
+    t = util.local(at, util.zone_named(zone))
+    return "%s %d %s" % (t.strftime("%A"), t.day, t.strftime("%B at %H:%M"))
 
 
 def window_rows(m):
@@ -1656,9 +1670,12 @@ def window_rows(m):
                         row("Length", choice={"value": str(length), "options": [(str(x), duration(x * 60)) for x in lengths],
                                               "do": set_here("updates.length_minutes", "%s", name)}),
                         row("OS updates settings", "All of them, on its Settings tab", go=settings_at(name, "base:OS updates"))]))
-    if m.get("updates_next"):       # (backlog 551, the owner's yes of 29 Dec 2026: one click, fourteen days at most)
-        rows.insert(1, row("Next update", day_clock(m["updates_next"]), mark=("set", "updates-next"), info=SKIP_INFO,
-                           buttons=[button("Not this time", "updates-skip:on:%s" % name)] if not m.get("updates_skip_full") else []))
+    if m.get("updates_next"):
+        buttons = [] if m.get("updates_skip_full") else [button("Not this time", "updates-skip:on:%s" % name)]
+        if m.get("updates_until") and not m.get("updates_skipped"):
+            buttons.append(button("Undo", "updates-skip:off:%s" % name, "flat"))
+        rows.insert(1, row("Next update", "It starts on %s." % day_clock(m["updates_next"], m.get("timezone")),
+                           mark=("set", "updates-next"), info=skip_info(m), buttons=buttons if m.get("updates_allowed", True) else []))
     over = m.get("updates_overlap")
     if isinstance(over, dict) and over.get("title"):        # (its window stays where another one it needs restarts: windows.overlap_words)
         rows.append(row(over["title"], over.get("line") or "", icon=["dialog-warning-symbolic", "warn", ""], info=over.get("info") or "",

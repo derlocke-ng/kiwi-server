@@ -36,7 +36,7 @@ import urllib.parse
 import yaml
 
 from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, pagelock, partmove, selfupdate, spare, store as storemod, thin, util
-from . import shape as shapemod
+from . import shape as shapemod, updateskip
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -665,6 +665,8 @@ class Control:
         self._pieces_stamp = None             # the network as it was when they were made last
         self._pieces_missing = set()          # the machines whose bundles could not be made at the last run
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
+        self.skips = updateskip.Skips(self.dir)
+        self._skip_reported = {}
         self._orders_lock = threading.Lock()  # orders.json
         self._kept_seen = {}                  # machine -> what it said it keeps of an app's data from before (_note_kept)
         self._down_lock = threading.Lock()    # _down and boots.json
@@ -2851,7 +2853,9 @@ class Control:
                 row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
                 if e.get("switch") == "window" and not sw:
                     # (one that did not end goes on at once: the master may have the new key already)
-                    row["switches"] = now if window == "-" or e.get("put") else pieces.window_next(window, now, h.cfg.get("timezone") or "UTC")
+                    earliest = self.skips.current(now).get(master, {}).get("until", now)
+                    row["switches"] = earliest if window == "-" or e.get("put") else pieces.window_next(
+                        window, earliest, h.cfg.get("timezone") or "UTC")
             else:
                 fw = rotatemod.wireguard_waits(fleet, master, machines, desktops, step="finish")
                 row["waits"] = [{"name": n, "why": w} for n, w in fw]
@@ -3257,6 +3261,8 @@ class Control:
         if not (updates or {}).get("release"):
             return None
         tz = (me.cfg.get("timezone") if me is not None else None) or fleet.defaults.get("timezone") or "UTC"
+        if me is not None and me.name in self.skips.current(now):
+            return None
         if not pieces.window_open(pieces.window_of(updates), now, tz):
             return None
         self._release_started = state["newest"]
@@ -3290,7 +3296,10 @@ class Control:
             return None
         fleet = config.Fleet.load(self.fleet_path)
         state, masters, tried = cli.fleet_state(fleet), self._masters(), self.__dict__.setdefault("_image_tried", {})
+        skipped = self.skips.current(now)
         for name, version in sorted(waits.items()):
+            if name in skipped:
+                continue
             h = fleet.hosts.get(name)
             if h is None or not renew.can(fleet, h) or not h.provider() or renew.record(state, name) or renew.held(state, name, version, now):
                 continue
@@ -6090,6 +6099,9 @@ class Control:
             if not HOST.match(h):
                 raise KiwiError("not a machine's name: %r" % h)
         me = os.environ.get("KIWI_CONTROL_HOST")    # this node last: its own apply may restart this page
+        automatic = action in ("update", "self-update") and user == "control"
+        if automatic and (action == "self-update" or not hosts and self_first) and me in self.skips.current(self.clock()):
+            raise KiwiError("The control node skips this window.")
         if action == "update" and not hosts and self_first and me:
             to = self.newest_release()
             if to and selfupdate.takes(VERSION, to):
@@ -6109,6 +6121,15 @@ class Control:
                         if (selfupdate.read(self.dir) or {}).get("self_job") == first:
                             selfupdate.done(self.dir)
                     raise
+        # Also after a self-update handed the network job to the new control node. Never
+        # pass an empty selection to apply: that would mean every machine again.
+        if automatic and action == "update" and not hosts:
+            skipped = self.skips.current(self.clock())
+            if skipped:
+                network_update = True
+                hosts = [n for n in update_hosts((self.fleet_info() or {}).get("hosts")) if n not in skipped]
+                if not hosts:
+                    raise KiwiError("Every machine skips this window.")
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
         jid = job or self.job_id()
@@ -6560,6 +6581,15 @@ class Control:
             # (a hold that ended without what it waited for: _turn; and who may do it is asked again: a controller is
             # removed under the lock this job waited for)
             refuse = refuse or meta.pop("refused", None) or self._may_no_more(meta) or ("" if free else self._waits()) or None
+            # A skip may have come while the job was in the queue. A network
+            # update checks again at each machine (cmd_apply).
+            if not refuse and meta["user"] == "control":
+                ask = meta.get("ask") or {}
+                if meta["action"] == "self-update" and set(meta["hosts"]) & self.skips.current(self.clock()).keys():
+                    refuse = "The control node skips this window."
+                if (meta["action"] == "rotate-wireguard" and ask.get("at") == "switch"
+                        and ask.get("module") in self.skips.current(self.clock())):
+                    refuse = "The master skips this window."
             meta.update(state="running", started=self.clock())
             self._write(meta)
             if meta["action"].startswith("rotate") and not refuse:      # what somebody knew is made new: the spare knows first
@@ -9629,6 +9659,8 @@ class Control:
                     if self.opened().pop(n, None) is not None:
                         util.write_text(os.path.join(self.dir, "opened.json"), json.dumps(self._opened, sort_keys=True) + "\n", 0o600)
                 self._keep_held(n, False)
+                self.skips.forget(n)
+                self._skip_reported.pop(n, None)
 
     def _write(self, meta):
         """A job's state into its file; kept in memory when the RAM disk refuses it, so that its thread goes on to its
@@ -10091,6 +10123,8 @@ class Control:
                 mark.append("%s.%d" % (name, os.stat(os.path.join(self.jobs_dir, name)).st_mtime_ns))
         except OSError:
             pass
+        now = self.clock()
+        mark.extend("%s:%d" % (n, t) for n, t in sorted(self._skip_reported.copy().items()) if updateskip.active(t, now))
         return hashlib.sha256("|".join(mark + self.asking()).encode()).hexdigest()[:16]
 
     def status(self):
@@ -10226,8 +10260,10 @@ class Control:
         if not data or self.locked():
             return None
         busy = self._busy
+        skipped = self.skips.current(self.clock())
         with self._book:                    # two looks at once must not both start a try for one machine
             back = [h for h in sorted(data) if (rows.get(h) or {}).get("state") in ("ok", "warn", "bad")
+                    and not (h in skipped and data[h].get("action") == "update" and data[h].get("user") == "control")
                     and data[h].get("after", 0) <= self.clock() and h not in self._retrying and busy is not EVERY and h not in (busy or ())]
             # two masters in use: one waits while the other does not answer (it carries everyone: never both away at once);
             # when that one is back both go in one job, one after the other (careful.py)
@@ -10847,6 +10883,8 @@ class Control:
             # outside review of 25 Dec 2026, 4.2: whoever has its agent's key kept its Tang servers open for it)
             now, tz = self.clock(), host.cfg.get("timezone") or fleet.defaults.get("timezone") or "UTC"
             ends = pieces.window_ends(pieces.window_of(host.updates()), now, tz)
+            if name in self.skips.current(now):
+                return
             if ends is None or self.__dict__.setdefault("_tang_window", {}).get(name) == ends:
                 util.warn("control: %s asked for its planned restart %s: nothing opened" % (
                     name, "again in its maintenance window" if ends is not None else "outside its maintenance window"))
@@ -11975,6 +12013,51 @@ class Control:
             out.append(o)
         return out
 
+    def skip_updates(self, name, on, user):
+        """One more maintenance window, or Undo. A machine that is off gets it on its next report."""
+        from . import config
+        if self.locked():
+            raise KiwiError("The secret store is closed.")
+        host = config.Fleet.load(self.fleet_path).hosts.get(name)
+        if host is None:
+            raise KiwiError("There is no machine of that name.")
+        if on:
+            until = self.skips.skip(host, self.clock())
+            self.audit(user, "skipped a maintenance window", hosts=[name], until=until)
+        else:
+            self.skips.forget(name)
+            until = 0
+            self.audit(user, "undid the update skip", hosts=[name])
+        return {"machine": name, "until": until}
+
+    def update_windows(self, info):
+        """For the page, the phone and Kiwi Server. The report alone says what the machine has taken."""
+        now = self.clock()
+        wanted = self.skips.current(now)
+        out = {}
+        for h in (info or {}).get("hosts") or []:
+            name = h["name"]
+            record = wanted.get(name, {})
+            opening, more = updateskip.openings(h.get("updates"), h.get("timezone"), now, record)
+            if opening is None:
+                continue
+            held = self._skip_reported.get(name, 0)
+            if not updateskip.active(held, now):
+                held = 0
+            until = record.get("until", 0)
+            out[name] = {"updates_next": opening, "updates_skipped": bool(held), "updates_skip_full": more is None,
+                         "updates_until": until, "updates_reported": held, "updates_pending": until != held}
+        return out
+
+    def _skip_line(self, name, body):
+        from . import machineagent, pieces
+        now = int(self.clock())
+        until = self.skips.current(now).get(name, {}).get("until", 0)
+        if not until and not pieces.said(body).get("updates_skip"):
+            return None
+        sign = machineagent.skip_signature(self._agent_keys()[name], name, until, now)
+        return "updates-skip %d %d %s" % (until, now, sign)
+
     def answer(self, name, body):
         """What a machine's agent is told after its report was taken (report() gave None): the
         lines of its orders. Nothing for a last report: the machine goes down."""
@@ -11982,6 +12065,9 @@ class Control:
             return []
         try:
             out = self._orders_out(name, body)
+            skip = self._skip_line(name, body)
+            if skip:
+                out.append(skip)
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the jobs for %s: %s" % (name, e))
             return None             # the machine drops its results when we answer
@@ -12314,6 +12400,10 @@ class Control:
             except (KiwiError, OSError, ValueError) as e:
                 util.warn("control: the SSH logins %s told: %s" % (name, e))
         self._reported_at[name] = now
+        if updateskip.active(engine.get("updates_skip"), now):
+            self._skip_reported[name] = engine["updates_skip"]
+        else:
+            self._skip_reported.pop(name, None)
         self._note_runs(name, engine, boot)
         self._note_role_failed(name, body)
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
@@ -12614,6 +12704,8 @@ class Control:
                 # only while its maintenance window is open, as its window's restart asks it: at another time whoever had its
                 # agent's key had its TPM open the disk at the next start (_tang_ask_seen holds its Tang servers so too)
                 tz = (host.cfg.get("timezone") or fleet.defaults.get("timezone") or "UTC") if window else "UTC"
+                if window and name in self.skips.current(self.clock()):
+                    window = None
                 if window and pieces.window_ends(pieces.window_of(host.updates()), self.clock(), tz) is None:
                     util.warn("control: %s asked for Self-unlock outside its maintenance window: not turned on" % name)
                     window = None

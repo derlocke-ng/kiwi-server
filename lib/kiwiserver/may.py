@@ -206,7 +206,7 @@ ROUTES.update(_routes(
     "POST:/unlock/all",
     # a job's log: what a machine printed (kept in memory only for that reason). Its state and summary: read
     "GET:/api/jobs/{jid}/log"))
-ROUTES.update(_routes("updates", "POST:/hosts/{name}/now"))
+ROUTES.update(_routes("updates", "POST:/hosts/{name}/now POST:/updates/skip POST:/api/updates/skip"))
 ROUTES.update(_routes(
     "settings",
     # settings: the forms and their saves (a form shows what is written free-form, which may be a secret)

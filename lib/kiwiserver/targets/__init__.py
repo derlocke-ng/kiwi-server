@@ -34,7 +34,7 @@ ROLE_MARKER = ROLE_DIR + "/role.done"
 # copy: BACKUP_JOBS): how long they take nobody knows beforehand, so the window cannot be placed around them, and a
 # window moved after its Tang servers' machines' (windows.py) may land on them; at the window's end the restart
 # waits for the next one, says who held it (HELD_FILE), and that one does not wait for them (SKIPPED_FILE). Its rings are asked again right before the restart: they may have gone while it waited.
-WINDOW_MARK = "kiwi-window-restart 5"       # what an older machine's copy lacks (firmware.prepare_script)
+WINDOW_MARK = "kiwi-window-restart 6"       # what an older machine's copy lacks (firmware.prepare_script)
 WINDOW_SCRIPT = ROLE_DIR + "/window-restart.sh"
 HELD_FILE = "/run/kiwi-server/restart-held"
 # a window whose restart a backup job held back to its end: "BEGIN JOB". The next window does not wait for backup
@@ -76,6 +76,7 @@ WINDOW_RESTART = r'''#!/bin/sh
 # kiwi-server: the update window's restart (%(mark)s; targets/__init__.py). Its timer starts it at the window's
 # beginning. Never after the window's end; while fwupd writes a firmware update, or one of its backup jobs runs, it
 # waits, until that end at most. With Self-unlock for updates it has that turned on first (selfunlock.py).
+%(check)skiwi_skipped >/dev/null && exit 0
 self=%(self)s
 timer=${1:-kiwi-staged-reboot}
 why=""
@@ -147,6 +148,7 @@ left_out() {
 while ask; r=$?; [ "$r" != 0 ] && [ "$(left)" -gt 0 ]; do sleep 30; done
 [ "$r" = 0 ] || left_out "$r"
 %(turn)swhile :; do
+    kiwi_skipped >/dev/null && stay
     who=$(held); job=$(busy)
     [ -n "$who$job" ] || %(free)s
     if [ "$(date +%%s)" -ge $((end - 60)) ]; then
@@ -185,6 +187,7 @@ if command -v flock >/dev/null 2>&1; then
     n=$(left); [ "$n" -gt 0 ] || n=1
     if ! flock -w "$n" 8; then echo "$why, but an apply ran until the window's end: the next window"; stay; fi
 fi
+kiwi_skipped >/dev/null && stay
 rm -f %(held)s %(skipped)s
 echo "$why, rebooting"
 mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
@@ -205,6 +208,7 @@ turn() {
         stay
     }
     trap '/bin/bash %(path)s done' EXIT
+    kiwi_skipped >/dev/null && stay
     who=$(held); job=$(busy)        # (that may have taken an hour)
     [ -z "$who$job" ] || { /bin/bash %(path)s done; return 1; }
 }
@@ -213,7 +217,7 @@ turn() {
 
 def window_restart_sh(host):
     """The update window's restart for this machine: its window's time and length from its settings."""
-    from .. import selfunlock, turns
+    from .. import selfunlock, turns, updateskip
     u, two, itself = host.updates(), turns.other(host) is not None, selfunlock.updates(host)
     # what comes once nothing holds it back: its turn (it may take an hour), then Self-unlock (minutes), and who holds it back is asked again
     free = {(False, False): "break",
@@ -221,7 +225,7 @@ def window_restart_sh(host):
             (False, True): "{ [ \"$self\" = updates ] || break; self=asked; self_ask; continue; }",
             (True, True): "{ turn || continue; [ \"$self\" = updates ] || break; self=asked; self_ask; [ -n \"$(held)$(busy)\" ] || break; "
                           "/bin/bash %s done; continue; }" % turns.PATH}[two, itself]
-    return WINDOW_RESTART % {"mark": WINDOW_MARK, "time": u["time"], "minutes": int(u["length_minutes"]),
+    return WINDOW_RESTART % {"mark": WINDOW_MARK, "check": updateskip.CHECK, "time": u["time"], "minutes": int(u["length_minutes"]),
                              "self": "updates" if itself else "", "unlock": selfunlock.PATH,
                              "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY, "agent": AGENT,
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "tang_ask": TANG_ASK, "jobs": BACKUP_JOBS,

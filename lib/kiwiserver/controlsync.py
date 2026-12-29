@@ -1651,6 +1651,14 @@ def watch_api(fleet_dir, key=None):
     return api.events()
 
 
+def skip_updates_api(fleet_dir, machine, on):
+    api, _key = api_for(fleet_dir)
+    status, out = api.call("POST", "/api/updates/skip", {"machine": machine, "on": on})
+    if status != 200 or not isinstance(out, dict):
+        raise KiwiError(_said(status, out))
+    return out
+
+
 def order_api(fleet_dir, host, what, target="", key=None):
     """An order for a machine's agent, through the control node (machineagent.py): the order."""
     api, _key = api_for(fleet_dir, key)

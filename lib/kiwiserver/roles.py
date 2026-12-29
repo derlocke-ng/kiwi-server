@@ -708,9 +708,9 @@ def window_file_lines(host):
     Then how its OS updates are installed (targets.os_updates): KS_WINDOW_UPDATES, and KS_WINDOW_APT[path]=$'its text'.
     Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone, or updates
     switched on or off, runs these small steps, not the whole role."""
-    from . import turns, windows
+    from . import turns, updateskip, windows
     from .targets import os_updates, window_files
-    files = window_files(host)
+    files = updateskip.services(host) + window_files(host)
     if (getattr(host, "role_settings", None) or {}).get("weekly_update"):
         # its apps' weekly image update inside its maintenance window (windows.images): a drop-in for kiwi-stack's timer,
         # made where that timer is; one that changes nothing only where a drop-in is there already
@@ -753,6 +753,11 @@ def window_lines():
             '    for path in "${KS_WINDOW_ORDER[@]}"; do',
             '        read -r mode unit beside <<< "${KS_WINDOW_HOW[$path]:-0644 - -}"',
             "        f=$root$path",
+            "        # A vendor unit may also be installed under /lib, or replaced under /etc.",
+            '        if [[ $beside == /usr/lib/systemd/system/*.service && ! -f $root$beside ]]; then',
+            '            beside=/lib/systemd/system/${beside##*/}',
+            '            [[ -f $root$beside ]] || beside=/etc/systemd/system/${beside##*/}',
+            '        fi',
             '        [[ -f $f || ( $beside != - && -f $root$beside ) ]] || continue',
             "        # (a unit's drop-in: its folder is made with it)",
             '        [[ $path != /etc/systemd/system/*.d/* || -d ${f%/*} ]] || mkdir -p "${f%/*}" || break',

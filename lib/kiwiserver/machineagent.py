@@ -15,7 +15,7 @@ import re
 import secrets as pysecrets
 import time
 
-from . import atrest, facts, modules as modmod, names as namesmod, remote, spare, unitsh, util
+from . import atrest, facts, modules as modmod, names as namesmod, remote, spare, unitsh, updateskip, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/agent"
@@ -106,6 +106,43 @@ first_key() {
     mv -f "$d/key.new" "$d/key" && sync "$d" && rm -f "$d/media-key" "$d/media-id" && logger -t kiwi-agent "its own key came: the install media's is gone"
 }
 [ -s "$d/key" ] || first_key || exit 0
+''' + updateskip.CHECK + r'''# Zincati is already running between windows. Its service condition covers a boot.
+# Check again on every agent tick, even when the control node cannot be reached.
+skip_check() {
+    if skip_until=$(kiwi_skipped); then
+        if systemctl is-active -q zincati.service 2>/dev/null; then systemctl stop zincati.service; fi
+    elif [ -f "$skip_file" ]; then
+        skip_clear
+    fi
+}
+skip_clear() {
+    if systemctl is-enabled -q zincati.service 2>/dev/null; then
+        # The condition must see the cleared time before the service starts.
+        : > "$skip_file" || return 1
+        systemctl start --no-block zincati.service || return 1
+    fi
+    rm -f "$skip_file"
+}
+skip_take() {
+    local kind until at sign want now
+    while read -r kind until at sign; do
+        [ "$kind" = updates-skip ] || continue
+        [[ $until =~ ^(0|[1-9][0-9]{0,10})$ && $at =~ ^[1-9][0-9]{0,10}$ ]] || continue
+        want=$(printf 'updates-skip\n%s\n%s\n%s' "$NAME" "$until" "$at" | sig)
+        [ -n "$want" ] && [ "$want" = "$sign" ] || continue
+        now=$(date +%s) || return
+        (( now - at <= 900 && at - now <= 300 )) || continue
+        if (( until > now && until <= now + 15 * 86400 )); then
+            [ "$until" != "$skip_until" ] || return
+            (umask 077; echo "$until" > "$skip_file.new") && chmod 0600 "$skip_file.new" &&
+                sync "$skip_file.new" && mv -f "$skip_file.new" "$skip_file" && sync "$st" || return 1
+            skip_check
+        elif [ -f "$skip_file" ]; then
+            skip_clear
+        fi
+        return
+    done < "$1"
+}
 orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGNATURE"
     local kind id what target at sign want now services said rc
     while read -r kind id what target at sign; do
@@ -201,6 +238,7 @@ fetch() {       # KIND CHECKSUM FILE: one piece from the control node, signed fo
 }
 in_window() {   # "Sun,Sat@03:30+90": is it one of those days, within that many minutes after that time?
     local w=$1 days at len start now s d
+    kiwi_skipped >/dev/null && return 1
     case $w in *@*+*) ;; *) return 1 ;; esac
     days=${w%%@*}; at=${w#*@}; len=${at#*+}; at=${at%+*}
     case $len in ""|*[!0-9]*) return 1 ;; esac
@@ -849,6 +887,7 @@ if [ "${1:-}" = last ]; then
     wait=8; quick=1
 else
     exec 9>"${KIWI_AGENT_RUN:-/run}/kiwi-agent.lock"; flock -n 9 || exit 0
+    skip_check
     (wg_next) || true               # (in a subshell: the stack's settings it reads stay there)
     timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
     echo >> "$body" || exit 1
@@ -867,6 +906,7 @@ else
     # agent 9: it reports to the control page's address before while a new one does not take its reports;
     # agent 10 and 11: the WireGuard keys its tunnels and its VPN server run with; agent 12: it checks the answer to this report)
     echo "kiwi-engine agent 12" >> "$body"
+    echo "kiwi-engine updates-skip ${skip_until:-0}" >> "$body"
     goodbye=$(cat "$st/goodbye" 2>/dev/null)
     if [ -n "$boot" ] && [ -n "$goodbye" ] && [ "${goodbye%% *}" != "$boot" ]; then
         printf 'kiwi-goodbye %s\n' "$goodbye" >> "$body"
@@ -944,6 +984,7 @@ if [ "$out" = 200 ]; then
     if [ -n "$boot" ] && [ -n "$goodbye" ] && [ "$goodbye" = "$(cat "$st/goodbye" 2>/dev/null)" ]; then
         rm -f "$st/goodbye"
     fi
+    skip_take "$resp"
     logins_taken
     near_take "$resp"   # the machines and PCs at its site, for the mesh app's direct connections. First: one that lost its
     #                     rights is out now, not after an order or an apply that takes minutes
@@ -1061,6 +1102,12 @@ def order_signature(key_text, name, oid, what, target, at):
 def standby_signature(key_text, name, part, what, at):
     """What signs whether an app with a warm standby may run on a machine ("may") or runs elsewhere ("no"): 'standby' first."""
     return hmac.new(key_text.encode(), ("standby\n%s\n%s\n%s\n%s" % (name, part, what, at)).encode(), hashlib.sha256).hexdigest()
+
+
+def skip_signature(key_text, name, until, at):
+    """The machine, the first window it may take (zero for Undo), and when this answer was sent."""
+    text = "updates-skip\n%s\n%s\n%s" % (name, until, at)
+    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
 
 
 def opens_signature(key_text, name, at):

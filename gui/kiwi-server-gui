@@ -12102,6 +12102,8 @@ class Window(Adw.ApplicationWindow):
             "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
             "update-all": self.update_all, "settings-save": self.save,
             # a machine that keeps itself current: what waits for its maintenance window now, what failed once more
+            "updates-skip": lambda: self.spawn(["updates", path, host, "--skip" if rest.startswith("on:") else "--undo"],
+                                              "Changing the next update on %s…" % host),
             "held-now": lambda: self.spawn(["control", "order", path, host, "held"], "Restarting what waits on %s…" % host),
             "again": lambda: self.spawn(["control", "order", path, host, "again"], "Trying again on %s…" % host),
             "settings-apply": lambda: self.save_and_apply(host),

@@ -1,0 +1,354 @@
+"""Not this time, from a press through the control node to the machine's timers."""
+import datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unittest
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "lib")]
+import test_kiwiserver as tk
+import test_app_changes
+import test_may
+import test_orders
+import test_renew
+import test_windows_restart_asks as restart
+from kiwiserver import auditwords, cli, control, controlsync, machineagent, pieces, roles, rotate, selfupdate, ui, updateskip, util
+
+DAY = 86400
+WEEK = 7 * DAY
+SUNDAY = int(datetime.datetime(2026, 12, 27, 3, 30, tzinfo=datetime.timezone.utc).timestamp())
+WINDOW = {"days": ["Sun"], "time": "03:30", "length_minutes": 90, "release": True}
+
+
+class Skip(tk.Base):
+    def setUp(self):
+        super().setUp()
+        self.now = SUNDAY - 60
+        self.f = self.fleet({"defaults": self.base_defaults(updates=WINDOW, timezone="UTC"),
+                             "hosts": {"quince": {}, "pear": {"updates": {"days": []}}, "off": {"updates": {"enabled": False}}}})
+        self.info = {"hosts": [{"name": h.name, "phase": "applied", "updates": h.updates(), "timezone": "UTC"}
+                               for h in self.f.hosts.values()]}
+        self.c = c = control.Control(self.f.path, kiwi_cmd=["true"], clock=lambda: self.now, run_dir=self.tmp + "/ram")
+        c.locked = lambda: False
+        c.fleet_info = lambda **kw: self.info
+        c._agent_keys = lambda: {"quince": test_orders.KEY}
+        c._agent_was = lambda n: (n, [])
+        c._back = mock.Mock()
+        c.newest_release = lambda: ""
+        c._pushed = lambda: False
+
+    def press(self, name="quince", on=True):
+        return self.c.skip_updates(name, on, "anna")["until"]
+
+    def row(self, name="quince"):
+        return self.c.update_windows(self.info)[name]
+
+    def test_one_window_offline_then_the_next_starts_at_the_second(self):
+        before = Path(self.f.path).read_bytes()
+        self.assertEqual(self.row()["updates_next"], SUNDAY)
+        until = self.press()
+        self.assertEqual(until, SUNDAY + WEEK)
+        self.assertEqual(Path(self.f.path).read_bytes(), before)
+        self.assertEqual(updateskip.Skips(self.c.dir).current(self.now)["quince"]["until"], until)
+        self.assertFalse(self.row()["updates_skipped"])
+        self.assertTrue(self.row()["updates_pending"])
+        self.assertTrue(self.row()["updates_skip_full"])
+        self.assertNotIn("off", self.c.update_windows(self.info))
+        self.assertEqual(updateskip.openings(None, "UTC", self.now), (None, None))
+        for name in ("off", "missing", "quince"):
+            with self.assertRaises(util.KiwiError):
+                self.press(name)
+        self.now = SUNDAY + 1
+        self.assertIn("updates-skip %d " % until, self.c.answer("quince", b"")[0])
+        self.now = until
+        self.assertEqual(self.c.answer("quince", b""), [])
+        self.assertEqual(self.c.skips.current(self.now), {})
+        self.assertEqual(self.row()["updates_next"], until)
+        self.assertFalse(self.row()["updates_pending"])
+
+    def test_two_windows_and_the_first_press_sets_the_limit(self):
+        self.now = SUNDAY
+        self.assertEqual(self.press(), SUNDAY + WEEK)
+        self.now += 3 * DAY
+        self.assertEqual(self.press(), SUNDAY + 14 * DAY)
+        self.now += WEEK
+        self.assertTrue(self.row()["updates_skip_full"])
+        with self.assertRaisesRegex(util.KiwiError, "14 days"):
+            self.press()
+        self.assertEqual(self.press(on=False), 0)
+        self.assertEqual(self.row()["updates_next"], SUNDAY + 2 * WEEK)
+        self.assertEqual(self.press(), SUNDAY + 3 * WEEK)
+
+    def test_daily_extension_and_undo(self):
+        for day in range(1, 14):
+            self.assertEqual(self.press("pear"), SUNDAY + day * DAY)
+        self.assertTrue(self.row("pear")["updates_skip_full"])
+        self.assertFalse(self.row()["updates_skip_full"])
+        self.press("pear", False)
+        self.assertEqual(self.row("pear")["updates_next"], SUNDAY)
+        entries = [e for e in self.c.audit_tail(30) if e["user"] == "anna"]
+        self.assertEqual({n for e in entries for n in e["hosts"]}, {"pear"})
+        self.assertTrue(all("pear" in auditwords.said(e)["line"] for e in entries))
+        self.assertEqual({auditwords.said(e)["title"] for e in entries}, {"Update skipped", "Skip undone"})
+
+    def test_summer_time_and_an_hour_that_never_opens(self):
+        def at(day, hour=3):
+            return int(datetime.datetime(2026, 3, day, hour, 30, tzinfo=ZoneInfo("Europe/Berlin")).timestamp())
+        a, b = updateskip.openings(WINDOW, "Europe/Berlin", at(21))
+        self.assertEqual((a, b, b - a), (at(22), at(29), WEEK - 3600))
+        self.assertEqual(updateskip.openings(dict(WINDOW, time="02:30"), "Europe/Berlin", at(21)), (at(22, 2), None))
+        self.assertIn("03:30", ui.day_clock(b, "Europe/Berlin"))
+
+    def test_machine_report_and_signed_undo(self):
+        c = self.c
+        until = self.press()
+        def report(t):
+            body = ("kiwi-engine agent 12\nkiwi-engine updates-skip %d\n" % t).encode()
+            sign = machineagent.signature(test_orders.KEY, "quince", self.now, "", body)
+            self.assertIsNone(c.report("quince", self.now, "", sign, body))
+            self.now += 1
+            return c.answer("quince", body)
+        def model():
+            return ui.machine("quince", self.info["hosts"][0], dict(self.row(), ok=True, state="ok"))
+        def details():
+            return [r for p in ui.machine_overview(model()) for r in p.get("rows", []) if r.get("title") == "Update skipped"]
+        report(0)
+        self.assertEqual(details(), [])
+        row = ui.window_rows(model())[1]
+        self.assertIn("next report", row["info"])
+        self.assertEqual([b["label"] for b in row["buttons"]], ["Undo"])
+        report(until)
+        self.assertFalse(self.row()["updates_pending"])
+        self.assertEqual(details()[0]["buttons"][0]["do"], "updates-skip:off:quince")
+        self.press(on=False)
+        answer = report(until)
+        self.assertEqual(answer, ["updates-skip 0 %d %s" % (self.now, machineagent.skip_signature(test_orders.KEY, "quince", 0, self.now))])
+        report(0)
+        self.assertEqual(details(), [])
+
+    def test_automatic_release_and_manual_update(self):
+        c = self.c
+        c.release_state = lambda: {"newer": True, "newest": "2.99.0"}
+        c._start_job = mock.Mock()
+        self.press()
+        self.now = SUNDAY
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST="quince"):
+            self.assertIsNone(c.release_tick())
+            c._start_job.assert_not_called()
+            for hosts in (["quince"], []):
+                c.start("update", hosts, user="anna")
+                self.assertIn("quince", c._start_job.call_args.args[0]["hosts"])
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST="pear"):
+            self.assertIsNotNone(c.release_tick())
+            meta, argv = c._start_job.call_args.args[:2]
+            self.assertEqual(meta["hosts"], ["off", "pear"])
+            self.assertNotIn("quince", argv)
+            self.assertIn("--network-update", argv)
+
+    def test_handed_update_and_automatic_retry(self):
+        c = self.c
+        c._start_job = mock.Mock()
+        self.press()
+        selfupdate.hand_over(c.dir, "control", "0.1.0", "0.2.0", self.now)
+        self.assertIsNotNone(c.handed_tick(self.now))
+        self.assertNotIn("quince", c._start_job.call_args.args[0]["hosts"])
+        rows = {"quince": {"state": "ok"}}
+        c._write_waiting({"quince": {"user": "control", "action": "update"}})
+        self.assertIsNone(c._apply_who_is_back(rows))
+        c._write_waiting({"quince": {"user": "anna", "action": "update"}})
+        self.assertIsNotNone(c._apply_who_is_back(rows))
+        self.assertEqual(c._start_job.call_args.args[0]["hosts"], ["quince"])
+
+    def test_key_switch_in_the_window(self):
+        state = {"wireguard": {"quince": {"switch": "window"}}}
+        with mock.patch.object(rotate, "agent_reports", return_value=({}, {})), mock.patch.object(rotate, "switch_waits", return_value=[]):
+            def when():
+                return self.c.rotation_steps(state, self.now)["wireguard"]["quince"]["switches"]
+            self.assertEqual(when(), SUNDAY)
+            until = self.press()
+            self.now = SUNDAY
+            self.assertEqual(when(), until)
+            self.now = until
+            self.assertEqual(when(), self.now)
+
+    def test_cli(self):
+        api = mock.Mock()
+        with mock.patch.object(controlsync, "api_for", return_value=(api, None)):
+            for arg, on in (("--skip", True), ("--undo", False)):
+                api.call.return_value = (200, {"machine": "quince", "until": SUNDAY if on else 0})
+                args = cli.build_parser().parse_args(["updates", self.f.path, "quince", arg])
+                args.fn(args)
+                api.call.assert_called_with("POST", "/api/updates/skip", {"machine": "quince", "on": on})
+
+    def test_desktop_actions(self):
+        act = test_app_changes.window_part("ui_action", {"CLASSIC_UI": False})
+        win = mock.Mock(ui_local={})
+        win.doc.path = self.f.path
+        for on, flag in (("on", "--skip"), ("off", "--undo")):
+            act(win, "updates-skip:%s:quince" % on)()
+            self.assertEqual(win.spawn.call_args.args[0], ["updates", self.f.path, "quince", flag])
+
+
+class Shell(tk.Base):
+    def test_services_installed_by_the_window_step(self):
+        root = Path(self.tmp)
+        clock = root / "date"
+        clock.write_text('#!/bin/sh\necho "$NOW"\n')
+        clock.chmod(0o755)
+        env = dict(os.environ, NOW=str(SUNDAY), PATH=self.tmp + ":" + os.environ["PATH"], KIWI_AGENT_STATE=self.tmp)
+        file = root / "updates-skip"
+        for target, service in (("ucore", "rpm-ostreed-automatic"), ("coreos", "zincati"),
+                                ("debian", "apt-daily-upgrade"), ("armbian", "apt-daily-upgrade"),
+                                ("coreos", "kiwi-stack-update")):
+            with self.subTest(target=target, service=service):
+                path = Path("systemd/system", service + ".service")
+                unit = root / ("etc" if service == "kiwi-stack-update" else "usr/lib") / path
+                unit.parent.mkdir(parents=True, exist_ok=True)
+                unit.touch()
+                h = self.fleet({"defaults": self.base_defaults(target=target), "hosts": {"lime": {}}}).hosts["lime"]
+                sh = ["set -eu", "ks_say() { :; }", "systemctl() { :; }"] + roles.window_file_lines(h) + roles.window_lines()
+                subprocess.run(["bash", "-c", "\n".join(sh + ["ks_update_window"])], check=True, env=dict(env, KS_WINDOW_ROOT=self.tmp))
+                drop = Path(str(root / "etc" / path) + ".d/05-kiwi-skip.conf")
+                script = json.loads(drop.read_text().split("ExecCondition=+:/bin/sh -c ")[1]).replace("%%", "%")
+                for contents, status in ((str(SUNDAY + 1), 1), (str(SUNDAY), 0), (str(SUNDAY - 1), 0), ("bad", 0),
+                                         (str(SUNDAY + 1) + "\n2", 0), (str(SUNDAY + 15 * DAY) + "\n", 1),
+                                         (str(SUNDAY + 15 * DAY + 1), 0), ("9" * 100, 0), ("", 0)):
+                    file.write_text(contents)
+                    self.assertEqual(subprocess.run(["sh", "-c", script], env=env).returncode, status, contents)
+
+    def test_reboot_timer(self):
+        r = restart.TestTheRestartAsksFirst()
+        r.setUp()
+        self.addCleanup(r.doCleanups)
+        path = Path(r.tmp, "lib/agent/updates-skip")
+        path.parent.mkdir()
+        path.write_text(str(r.BEGIN + 121))
+        self.assertFalse(r.window(0, at=120)[1])
+        self.assertEqual(r.calls, [])
+        self.assertTrue(r.window(0, at=121)[1])
+
+    def test_agent_holds_services_stops_zincati_and_still_runs_a_persons_update(self):
+        a = test_orders.TestAgentOrders()
+        a.setUp()
+        self.addCleanup(a.doCleanups)
+        a.w("bin/date", '#!/bin/sh\ncase "$*" in *%a*) echo Sun;; *) echo %d;; esac\n'.replace("%d", str(SUNDAY)), 0o755)
+        a.w("no-kiwi-stack", '#!/bin/sh\necho "stack $*" >> %s/said\n' % a.t, 0o755)
+        a.script = a.script.replace("/etc/kiwi-server/restart-pending", a.t + "/pending")
+        a.w("pending", "kn-app\n")
+        Path(a.t, "engine").mkdir()
+        a.w("engine/window", "Sun@03:30+90\n")
+        path = Path(a.t, "state/updates-skip")
+        def order(until):
+            return "updates-skip %d %d %s\n" % (until, SUNDAY, machineagent.skip_signature(test_orders.KEY, "quince", until, SUNDAY))
+        a.w("answer", order(SUNDAY + WEEK) + a.order("one", "update", "-", SUNDAY))
+        a.run_agent()
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(int(path.read_text()), SUNDAY + WEEK)
+        said = a.said()
+        self.assertIn("systemctl stop zincati.service", said)
+        self.assertNotIn("stack held", said)
+        self.assertIn("stack update", said)
+        a.w("answer", "updates-skip 0 %d forged\n" % SUNDAY)
+        a.run_agent()
+        self.assertTrue(path.exists())
+        self.assertEqual(pieces.said(a.sent(1))["updates_skip"], SUNDAY + WEEK)
+        a.w("answer", order(0))
+        a.run_agent()
+        self.assertFalse(path.exists())
+        said = a.said()
+        self.assertIn("systemctl start --no-block zincati.service", said)
+        self.assertIn("stack held", said)
+        a.w("hold", "")
+        for t in (SUNDAY, SUNDAY + 15 * DAY + 1):
+            path.write_text(str(t))
+            a.run_agent()
+            self.assertFalse(path.exists())
+            self.assertIn("systemctl start --no-block zincati.service", a.said())
+
+
+class Ram(unittest.TestCase):
+    def test_skip_while_a_network_job_waits_then_update_by_hand(self):
+        n = test_renew.TestUpdateNetwork()
+        n.setUp()
+        self.addCleanup(n.doCleanups)
+        skips = updateskip.Skips(os.path.join(n.f.dir, "control"))
+        skips.skip(n.f.hosts["gate"], time.time())
+        with mock.patch.dict(os.environ, KIWI_CONTROL_OWN="1"):
+            rc, out, err = n.update("--network-update", "gate")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(n.log, [])
+        self.assertIn("gate skips this maintenance window.", out)
+        rc, out, err = n.update("gate")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(n.w["gate"].runs, test_renew.NEW)
+
+    def test_skip_during_the_upload(self):
+        n = test_renew.TestUpdateNetwork()
+        n.setUp()
+        self.addCleanup(n.doCleanups)
+        w = n.w["gate"]
+        upload = w.upload_iso
+        def while_up(*args, **kw):
+            upload(*args, **kw)
+            updateskip.Skips(os.path.join(n.f.dir, "control")).skip(n.f.hosts["gate"], n.now[0])
+        with mock.patch.object(w, "upload_iso", while_up), mock.patch.dict(os.environ, KIWI_CONTROL_OWN="1", KIWI_UNTIL=str(2 ** 40)):
+            rc, out, err = n.update("gate")
+        self.assertIn("skips this maintenance window", err, out)
+        self.assertEqual((rc, w.runs, w.power_on), (1, test_renew.OLD, True))
+        self.assertNotIn("gate: reboot", " ".join(n.log))
+
+    def test_images(self):
+        n = test_renew.TestInItsWindow()
+        n.setUp()
+        self.addCleanup(n.doCleanups)
+        n.c.skip_updates("gate", True, "anna")
+        self.assertEqual(n.tick(1), "job")
+        self.assertEqual(n.jobs[0][1], ["gate-b"])
+        n.now[0] += WEEK
+        self.assertEqual(n.tick(), "job")
+        self.assertEqual(n.jobs[-1][1], ["gate"])
+
+
+@unittest.skipUnless(tk.have("age") and tk.have("age-keygen") and tk._have_web(), "age, fastapi or uvicorn not installed")
+class Routes(tk.WebBase):
+    call = test_may.RoutesTest.call
+
+    def test_operator_and_admin(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.c.store.add("pixel", tk.store.keygen(self.c.store.pq())[1])
+        csrf = self.c.csrf(self.cookie.split("=", 1)[1])
+        data = {"machine": "a", "on": True}
+        api = "/api/updates/skip"
+        info = {"hosts": [{"name": "a", "hostname": "a.home", "role": "node", "phase": "applied", "modules": [],
+                           "sites": [], "updates": self.f.hosts["a"].updates(), "timezone": self.f.hosts["a"].cfg.get("timezone")}]}
+        self.c.fleet_info = lambda **kw: info
+        self.c.status = lambda: {"hosts": [{"host": "a", "state": "off", "facts": {}}]}
+        self.c.look = mock.Mock()
+        page = "/hosts/a?look=shared"
+        with mock.patch.object(self.c, "role_of", return_value="viewer"):
+            self.assertNotIn('action="/updates/skip"', self.ask(page)[1])
+            row = self.call("GET", "/api/status")[1]["hosts"][0]
+            self.assertFalse(ui.window_rows(ui.machine("a", info["hosts"][0], row))[1]["buttons"])
+            self.assertEqual(self.call("POST", api, data)[0], 403)
+            self.assertEqual(self.ask("/updates/skip", dict(data, csrf=csrf, on="1"))[0], 403)
+        with mock.patch.object(self.c, "role_of", return_value="operator"):
+            code, html = self.ask(page)
+            self.assertEqual(code, 200)
+            self.assertIn('action="/updates/skip"', html)
+            self.assertIn('name="machine" value="a"', html)
+            self.assertEqual(self.call("POST", api, dict(data, on="false"))[0], 400)
+            status, result = self.call("POST", api, data)
+            self.assertEqual(status, 200, result)
+            self.assertGreater(result["until"], self.c.clock())
+            self.assertIn("next report", self.ask(page)[1])
+            row = self.call("GET", "/api/status")[1]["hosts"][0]
+            self.assertTrue(row["updates_pending"])
+            self.assertEqual(row["updates_next"], result["until"])
+        self.assertEqual(self.ask("/updates/skip", {"machine": "a", "on": "", "csrf": csrf})[0], 303)
+        self.assertFalse(self.c.skips.current(self.c.clock()))

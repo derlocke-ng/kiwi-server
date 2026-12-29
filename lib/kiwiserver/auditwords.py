@@ -11,6 +11,8 @@ import re
 from .facts import listed
 
 WORDS = (
+    (r"skipped a maintenance window", "Update skipped", "{host} skips one more window."),
+    (r"undid the update skip", "Skip undone", "{host} takes the next window."),
     # the control page, its logins and the secret store
     (r"changed the control password", "Network password changed", ""),
     (r"the recovery key set a new control password", "Network password changed", "With the recovery key"),

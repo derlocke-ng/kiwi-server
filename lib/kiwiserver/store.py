@@ -138,6 +138,7 @@ OLD = ".classic"                    # beside each file a move to combined keys r
 OLD_LIST = "secrets.classic.json"   # which those are, so they are deleted together
 NEW = ".pq-new"                     # a file of a move, written whole beside the one it replaces
 KEPT = ".before-move"               # a key file's content of before, beside it while a move is under way
+CONTROL_OWN = "The control node has its own key."       # (in the list of keys, where admins have accounts: no network password makes it)
 SWAP = "secrets.swap"               # a folder: files on their way to their places, all in one step (Store.swap)
 JOURNAL = "secrets.move.json"       # a move under way: what it replaces and how far it got (no secret in it)
 BEFORE = ":before-move"             # in the keyring beside this computer's key: its key of before, until a move is settled
@@ -1054,7 +1055,7 @@ class Store:
             note = "its secret key is in the keyring" if name == "desktop" else (
                 "kept by the owner" if name == "recovery" else
                 "its secret key is in parts on paper, nowhere whole" if name == EMERGENCY else
-                "The control node has its own key." if name == "control" and accounts else
+                CONTROL_OWN if name == "control" and accounts else
                 "the network password makes its secret key" if name == "control" else
                 "its secret key is in that controller's keyring")
             lines += ["# %s (%s)" % (name, note), key]

@@ -1669,7 +1669,7 @@ def _say_who(fleet_dir, now, here, there=None):
     """Whom the synced folder let into the secret store, and who is out of it, now that its list is the one of the tree `now`: `here` is
     this copy as it was, `there` what it was merged with."""
     from . import merge
-    own = {merge.way_words(n) for n in merge.NEVER_OUT}
+    own = {merge.OWN_KEY, *(merge.way_words(n) for n in merge.NEVER_OUT)}
     new, out = merge.new_ways(now, here), merge.left_out(now, here, there or {})
     says = [w + " is the folder's now: the one of before opens nothing that is saved from now on" for w in new if w in own] + [
         w + " of this controller stays: the one in the folder opens nothing that is saved from now on" for w in merge.new_ways(there or {}, now) if w in own]

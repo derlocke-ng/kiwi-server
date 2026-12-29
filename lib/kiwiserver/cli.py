@@ -8355,7 +8355,8 @@ def cmd_control(args):
             return
         for p in got.get("people") or []:
             print("%-20s %s" % (p["name"], ("last login " + p["last"]) if p.get("last") else "no login yet"))
-        print("network password: %s" % ("emergency only" if got.get("emergency_only") else "daily login"))
+        print("network password: %s" % ("none, admins log in with accounts" if got.get("mode") == "accounts" else
+                                        "emergency only" if got.get("emergency_only") else "daily login"))
         print("controller roles: %s" % ("on" if got.get("roles") else "off (every controller is an admin)"))
         return
     if args.action == "offboard":       # a person who managed the network leaves (offboard.py, on the control node)
@@ -16782,10 +16783,10 @@ def build_parser():
                         "scim: the SCIM token for Entra ID and Okta; spare: the machine that can become the control node; "
                         "former: the control page's names from before that desktops still use; "
                         "publish: a network restored from a network backup reaches the machines (without --yes: only shown); "
-                        "take-over: that machine becomes the control node now (asks for the network password); "
-                        "new-password: a new network password, with the recovery key; "
+                        "take-over: that machine becomes the control node now (asks for the network password, or takes this controller's key or the recovery key); "
+                        "new-password: a new network password, with the recovery key (where the network has a password); "
                         "credential-reset: that password and the recovery key both lost: a controller asks for new ones; "
-                        "emergency-logins: the network password's emergency logins that nobody confirmed; "
+                        "emergency-logins: emergency logins that nobody confirmed; "
                         "joins: the devices that ask to join by a login, and those that did lately; "
                         "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
     s.add_argument("fleet", metavar="network")
@@ -16802,7 +16803,7 @@ def build_parser():
                    help="add, device: everything (full tunnel) or network (split tunnel); add without it: full for a phone or device, split for a desktop")
     s.add_argument("--tunnel-choice", choices=["on", "off"], help="add, device: the person of a managed desktop, or of a phone that is a controller, may change its tunnel (off unless given)")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
-    s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password for emergencies only (on), or the daily login (off)")
+    s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password, where there is one, for emergencies only (on), or the daily login (off)")
     s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
     s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (not the one asking); "
                                                     "publish: remove these first (NAME,NAME)")

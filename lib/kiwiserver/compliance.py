@@ -31,7 +31,7 @@ import zipfile
 
 import jinja2
 
-from . import VERSION, atrest, config, cyberrisiko, erase, privacy, providers, recovery, riseup, titles as titlesmod, util
+from . import VERSION, atrest, config, controlsync, cyberrisiko, erase, privacy, providers, recovery, riseup, titles as titlesmod, util
 from .util import KiwiError
 
 LANGS = ("de", "en")
@@ -421,7 +421,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
             s = _set(h, "control")
             control = {"machine": h.name, "hours": controlmod.SESSION_HOURS, "idle": controlmod.SESSION_IDLE_MINUTES,
                        "min_password": controlmod.MIN_PASSWORD, "status_page": bool(s.get("status_page", True)),
-                       "more": bool(s.get("allow_from"))}
+                       "more": bool(s.get("allow_from")), "accounts": controlsync.by_accounts(fleet.dir)}
             break
     keys = set()
     for h in fleet.hosts.values():

@@ -6155,8 +6155,8 @@ class Control:
             text = ""
         new, here = dict(self.store.ways_checked(text)), dict(self.store.ways()) if self.store.exists() else {}
         if new.get("control") != here.get("control"):
-            raise util.NamedError("push-control-key", "the pushed network data has another key for the control node: nothing was taken. The network password "
-                                                      "is changed on the control page (Controllers)")
+            raise util.NamedError("push-control-key", "the pushed network data has another key for the control node: nothing was taken. That key "
+                                                      "is changed on the control page only (Controllers)")
         if new.get("recovery") != here.get("recovery"):
             raise util.NamedError("push-recovery-key", "the pushed network data has another recovery key: nothing was taken. A new recovery key goes "
                                                        "through the control node: %s" % util.do("Controllers, New recovery key", "kiwi-server secrets recovery"))

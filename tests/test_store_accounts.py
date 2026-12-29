@@ -565,6 +565,21 @@ class Accounts(tk.StoreBase):
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.main(["serve", c.fleet_path, "--set-password"]), 1)
         self.assertIn("There is no network password", err.getvalue())
+        out = io.StringIO()
+        with mock.patch("kiwiserver.controlsync.admins_api", return_value={"mode": "accounts", "roles": True}), contextlib.redirect_stdout(out), \
+                mock.patch("kiwiserver.controlsync.remote_of", return_value={"url": "x"}):
+            cli.main(["control", "admins", c.fleet_path])
+        self.assertIn("network password: none, admins log in with accounts", out.getvalue())
+
+    def test_a_key_of_the_control_nodes_own_is_named_so_in_a_sync(self):
+        from kiwiserver import merge
+        before = {merge.WAYS: util.read_bytes(self.c.store.recipients)}
+        self.assertEqual(merge.way_words("control", before), "the network password")
+        self.c.switch_to_accounts()
+        after = {merge.WAYS: util.read_bytes(self.c.store.recipients)}
+        self.assertEqual([merge.way_words("control", *t) for t in ((after,), (before, after), (None, after))], ["the control node's key"] * 3)
+        self.assertIn("the control node's key", merge.new_ways(after, before))
+        self.assertEqual(merge.way_words("recovery", after), "the recovery key")
 
     def test_a_new_recovery_key_opens_and_the_old_one_does_not(self):
         c = self.c

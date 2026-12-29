@@ -27,6 +27,7 @@ KINDS = (
     ("phone", "Smartphone", "VPN, or a controller"),
     ("pc", "PC or laptop", "Desktop or VPN only"),
 )
+KINDS_ALONE = (("phone", "Smartphone", "A controller, with the Kiwi app"), ("pc", "PC or laptop", "Desktop"))   # without a master: no VPN
 
 PC_WAYS = (
     ("desktop", "Desktop", "Kiwi Agent; its person is admin"),
@@ -77,17 +78,17 @@ NEXT = {"desktop": "Next: its enrolment code.", "managed": "Next: its enrolment 
 ROUTES = {"phone": "/add/phone", "vpn": "/add/vpn", "desktop": "/devices/computer-add", "managed": "/devices/computer-add"}
 
 
-def fields(way, groups=(), pick="", name=""):
+def fields(way, groups=(), pick="", name="", alone=False):
     """The fields of a way's form (`phone`, or one of PC_WAYS), as addflow.fields has a machine's: the control page
     (ui.add_device_place), Kiwi Server (DeviceDialog) and Kiwi draw these. `groups`: groups(); `pick`: the group chosen
-    first."""
+    first; `alone`: the network has no master, so a desktop is asked nothing about a VPN."""
     f = lambda n, label, kind, help="", default=None, **more: dict(    # noqa: E731
         {"name": n, "label": label, "type": kind, "help": help, "required": False, "default": default}, **more)
     phone, agent = way == "phone", way in ("desktop", "managed")
     out = [f("name", "Name", "text", default=name, required=True, pattern="[a-z0-9][a-z0-9-]*",
              placeholder="annas-phone" if phone else "work-laptop" if way == "vpn" else "annas-laptop",
              **({"most": 28} if phone else {}))]
-    if agent:
+    if agent and not alone:
         out.append(f("vpn", "On the VPN", "check", ON_VPN_INFO, True))
     if groups:
         out.append(f("group", GROUP, "choice", GROUP_INFO, pick or None, choices=[
@@ -95,8 +96,9 @@ def fields(way, groups=(), pick="", name=""):
             for g in groups] + [{"value": "none", "label": "No group", "sub": "Reaches nothing until it is in one", "admin": False}]))
     if way != "managed":
         out.append(f("manage", MANAGE, "check", MANAGE_INFO_PHONE if phone else MANAGE_INFO_PC, phone and opens_admin(groups, pick)))
-    out.append(f("traffic", TRAFFIC, "choice", TUNNEL_INFO_PHONE if phone else TRAFFIC_INFO, traffic_default(way),
-                 choices=[{"value": k, "label": t} for k, t in TRAFFIC_CHOICES]))
+    if not (agent and alone):
+        out.append(f("traffic", TRAFFIC, "choice", TUNNEL_INFO_PHONE if phone else TRAFFIC_INFO, traffic_default(way),
+                     choices=[{"value": k, "label": t} for k, t in TRAFFIC_CHOICES]))
     if phone:           # (shown while Controller is on: the Kiwi app is what changes it)
         out.append(f("tunnel_choice", TUNNEL_CHOICE, "check", TUNNEL_CHOICE_INFO, False, sub=TUNNEL_CHOICE_SAYS))
     return out

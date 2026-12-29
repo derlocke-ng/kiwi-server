@@ -11,7 +11,7 @@ import urllib.parse
 from unittest import mock
 
 import test_ui as t
-from kiwiserver import areas, card, cli, controlsync, machtable, qr, ui, util
+from kiwiserver import addone, areas, card, cli, controlsync, install, machtable, qr, rotate, ui, util
 
 
 APP = os.path.join(t.ROOT, "gui", "kiwi-server-gui")
@@ -58,7 +58,7 @@ def actions(x):
 
 class AppPlaces(unittest.TestCase):
     def setUp(self):
-        self.env = dict(os=os, urllib=urllib, json=json, CLASSIC_UI=False, uimod=ui, areasmod=areas, machtable=machtable,
+        self.env = dict(os=os, urllib=urllib, json=json, CLASSIC_UI=False, uimod=ui, areasmod=areas, addone=addone, machtable=machtable,
                         Gtk=mock.Mock(), Adw=mock.Mock(), GLib=mock.Mock(idle_add=lambda f, *a: f(*a)), Column=mock.Mock(),
                         KiwiError=util.KiwiError, DeviceDialog=type("DeviceDialog", (), {}), shared_column=mock.Mock(),
                         menu_button=mock.Mock(), svg_picture=mock.Mock(), threading=mock.Mock())
@@ -164,6 +164,50 @@ class AppPlaces(unittest.TestCase):
                     if verb in ("add", "ticked"):        # a second lookup used to raise only when clicked
                         then()
 
+    def test_a_desktops_install_media_have_their_buttons(self):
+        """The control page has Download and Delete for the ones it made; the app made its own and said nothing of them (backlog 578)."""
+        w = types.SimpleNamespace(doc=self.w.doc, busy=False, toast=mock.Mock(), write_stick=mock.Mock(), render_current=mock.Mock(),
+                                  clients_of=lambda: {"annas-laptop": {}})
+        env = dict(self.env, util=util, rotatemod=rotate, installmod=install)
+        bind(w, env, "Window", "desk_media_file", "desk_media_old", "desk_stick", "desk_media_drop", "has_record")
+        out = os.path.join(w.doc.dir, "output")
+        self.assertIsNone(w.desk_media_file("annas-laptop"))
+        for n, name in enumerate(("annas-laptop-silverblue.iso", "annas-laptop-bluefin.iso", "annas-laptop-2-bluefin.iso")):
+            util.write_text(os.path.join(out, name), "x")
+            os.utime(os.path.join(out, name), (1766500000 + n, 1766500000 + n))
+        newest = os.path.join(out, "annas-laptop-bluefin.iso")
+        self.assertEqual(w.desk_media_file("annas-laptop"), newest)
+        self.assertFalse(w.desk_media_old("annas-laptop", newest))
+        util.write_text(os.path.join(w.doc.dir, "secrets", "rotation.json"), json.dumps({"last": {"seed": "2025-12-24T12:00:00+00:00"}}))
+        self.assertTrue(w.desk_media_old("annas-laptop", newest))
+        self.assertEqual((w.has_record("annas-laptop", newest), w.has_record("fig", "fig.iso"), w.has_record("board", "board.img")), (False, True, False))
+        w.busy = True                                       # (a job may be writing them)
+        self.assertIsNone(w.desk_media_file("annas-laptop"))
+        w.desk_media_drop("annas-laptop")
+        self.assertEqual((os.path.exists(newest), w.toast.call_args[0][1]), (True, "warning"))         # (never "deleted" while they are there)
+        w.busy = False
+        self.w.desk_stick, self.w.desk_media_drop = w.desk_stick, w.desk_media_drop
+        place = ui.desktop_place(t.made_up_desktop(media_here=1400 << 20))
+        row, = [r for p in ui.for_side(place["parts"], "app") if p.get("title") == "Install media" for r in p["rows"]]
+        self.assertEqual([b["label"] for b in row["buttons"]], ["Write stick…", "Delete"])
+        write, drop = (self.w.ui_action(b["do"]) for b in row["buttons"])
+        write()
+        w.write_stick.assert_called_once_with("annas-laptop", newest)
+        drop()
+        self.assertEqual(os.listdir(out), ["annas-laptop-2-bluefin.iso"])
+        self.assertEqual([p["where"] for p in place["parts"] if p.get("title") == "Install media"], ["app"])     # (the page's: its own)
+
+    def test_a_desktop_is_added_without_a_master(self):
+        """Its form asks nothing about a VPN there (backlog 728): what is not asked is no fault."""
+        for kind, values, full in (("desktop", {}, False), ("managed", {}, True), ("desktop", {"vpn": True, "traffic": "everything"}, True)):
+            said = []
+            d = types.SimpleNamespace(clean=lambda: "desk", go=mock.Mock(**{"get_label.return_value": "Add desktop"}), note=mock.Mock(), form_kind=kind,
+                                      form=mock.Mock(**{"values.return_value": dict(values, name="desk")}),
+                                      add_computer=lambda *a, said=said, **kw: said.append((a[:4], kw)))
+            bind(d, self.env, "DeviceDialog", "add_agent")
+            d.add_agent()
+            self.assertEqual(said, [(("desk", bool(values.get("vpn")), full, None), {"managed": kind == "managed"})])
+
     def test_the_persons_menu(self):
         """Whose window it is (backlog 670): in a network with one password "admin", and no word of accounts."""
         w = types.SimpleNamespace(me={}, **{k: k for k in ("lock_window", "switch_user", "log_out")})
@@ -211,6 +255,18 @@ class AppPlaces(unittest.TestCase):
             ran.clear()
             w.open_store()
             self.assertEqual(ran, what)
+
+    def test_the_banner_while_the_accounts_are_silent(self):
+        w = types.SimpleNamespace(doc=types.SimpleNamespace(path="/n/fleet.yaml", dir="/n"), store={"store": True}, store_banner=mock.Mock(), locked=lambda: False,
+                                  STORE_CLOSED="here", NODE_CLOSED="there", ACCOUNTS_SILENT="silent", update_person=mock.Mock(), delete_banner=mock.Mock(),
+                                  busy=False, store_icon=mock.Mock(), store_button=mock.Mock(), store_label=mock.Mock(), store_detail=lambda: "")
+        bind(w, dict(self.env, fleetstate=mock.Mock(**{"read.return_value": {}})), "Window", "update_store")
+        for node, opens, title, label, shown in (("open", True, "silent", "Emergency login", True), ("closed", True, "there", "Open secret store", True),
+                                                 ("closed", False, "there", "", True), ("open", False, "there", "", False)):
+            w.me = {"kind": "accounts", "node": node, "opens": opens}
+            w.update_store()
+            self.assertEqual([getattr(w.store_banner, x).call_args.args[0] for x in ("set_title", "set_button_label", "set_revealed")],
+                             [title, label, shown])
 
     def locked_window(self, *names, **more):
         w = types.SimpleNamespace(covered=None, held=[], file_dialogs=[], endings=[], busy=False, doc=types.SimpleNamespace(dirty=False, path="/n/fleet.yaml"),

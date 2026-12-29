@@ -1566,6 +1566,60 @@ class TestListOfKeys(TestMoveThroughTheNode):
         self.assertIn("another key for the control node: nothing was taken", out + err)
         self.assertEqual(self.opens_with("the network password", "the controller's password"), ["the network password"])
 
+    def test_a_second_network_password_is_not_made_here(self):
+        """serve --set-password at a controller that joined: the control node would refuse everything from here on (backlog 699)."""
+        before = {n: util.read_bytes(os.path.join(self.pc, n)) for n in controlsync.AS_IS}
+        rc, out, err = self.cli_in("the controller's password\n", "serve", self.pc_fleet, "--set-password")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("The control node has a network password already. Change it on the control page", err)
+        self.assertEqual({n: util.read_bytes(os.path.join(self.pc, n)) for n in controlsync.AS_IS}, before)
+        self.assertFalse(os.path.exists(os.path.join(self.pc, "control", "salt.next")))
+        self.changed("sent as before")
+        self.push()
+        self.assertIn("sent as before", util.read_text(self.c.fleet_path))
+
+    def test_the_control_nodes_keys_taken_after_another_password_here(self):
+        """The refused push names its way back, and that loses no other change of this controller, nor decides one."""
+        tablet = store.keygen(False)[1]
+        self.control(self.pc_fleet).set_password("the controller's password")
+        self.pc_store.add("tablet", tablet)
+        self.changed("made here")
+        rc, out, err = self.cli_in("", "control", "push", self.pc_fleet)
+        self.assertEqual(rc, 1)
+        self.assertIn("nothing was taken", err)
+        self.assertIn("kiwi-server control push fleet.yaml --take-keys", err)
+        self.assertNotIn("made here", util.read_text(self.c.fleet_path))
+        self.push("--take-keys")
+        self.assertIn("made here", util.read_text(self.c.fleet_path))
+        self.assertIn("made here", util.read_text(self.pc_fleet))
+        self.assertEqual(dict(self.c.store.ways())["tablet"], tablet)
+        self.assertEqual(self.listed(), ["control", "desktop", "laptop", "recovery", "tablet"])
+        self.assertEqual(util.read_text(os.path.join(self.pc, "control", "salt")), util.read_text(self.c.salt_file))
+        self.assertEqual(self.opens_with(PW, "the controller's password"), [PW])
+
+    def test_taking_the_keys_answers_no_other_question(self):
+        self.control(self.pc_fleet).set_password("the controller's password")
+        for path, value in ((self.pc_store.link, "from here"), (self.c.store.link, "from there")):
+            util.write_text(os.path.join(path, "both"), value, 0o600)
+        self.c.store.sync()
+        rc, _out, err = self.cli_in("", "control", "push", self.pc_fleet, "--take-keys")
+        self.assertEqual(rc, 1)
+        self.assertIn("changed on both sides since the last sync: secrets/both. Which counts", err)
+        rc, _out, err = self.cli_in("", "control", "push", self.pc_fleet, "--keep", "here")
+        self.assertIn("--take-keys --keep here", err)       # (that answer alone does not bring it there)
+        self.push("--take-keys", "--keep", "here")
+        self.assertEqual(util.read_text(os.path.join(self.c.store.link, "both")), "from here")
+        self.assertEqual(self.opens_with(PW, "the controller's password"), [PW])
+
+    def test_the_keys_only_with_a_key_on_the_list(self):
+        """Who was taken out gets no list from there."""
+        self.control(self.pc_fleet).set_password("the controller's password")
+        self.c.remove("desktop")
+        rc, _out, err = self.cli_in("", "control", "push", self.pc_fleet, "--take-keys")
+        self.assertEqual(rc, 1)
+        self.assertIn("does not know a controller", err)
+        self.assertNotEqual(dict(self.pc_store.ways())["control"], dict(self.c.store.ways())["control"])
+
     def test_an_older_copy_put_back(self):
         """In a synced folder and at the control node, with a change here and without: merged, never taken whole."""
         folder, old = os.path.join(self.tmp, "shared"), os.path.join(self.tmp, "older")

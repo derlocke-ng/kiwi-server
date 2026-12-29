@@ -11,6 +11,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -170,7 +171,7 @@ class Accounts(tk.StoreBase):
         self.assertIn("PATH", ran[0])
 
     def test_what_is_said_beside_a_new_recovery_key(self):
-        """After ADMIN_KEPT_HOURS without an answer of Accounts no device has an admin's role any more, and the recovery key still opens."""
+        """After ADMIN_KEPT_HOURS without an answer of Accounts no device has an admin's role before it opened the store, and the recovery key still opens."""
         from kiwiserver import ui
         c = self.c
         c.switch_to_accounts()
@@ -180,6 +181,112 @@ class Accounts(tk.StoreBase):
         c.lock_store()
         self.assertTrue(c.open_with_recovery(self.recovery))
         self.assertIn("for %d days" % (c.ADMIN_KEPT_HOURS // 24), ui.KEY_ALONE)
+
+    def silent(self, hours=None):
+        """The accounts do not answer from here on, and `hours` pass."""
+        c, clock = self.c, self.c.clock
+        c.switch_to_accounts()
+        down = mock.Mock(side_effect=util.KiwiError("Accounts does not answer"))
+        self.enterContext(mock.patch.object(c, "accounts_read", down))
+        self.enterContext(mock.patch.object(c, "tell_all", mock.Mock(return_value=[])))
+        c.clock = lambda: clock() + (c.ADMIN_KEPT_HOURS + 1 if hours is None else hours) * 3600
+        return down
+
+    def opened(self, who="pixel"):
+        """`who` opens the store with its own key, as POST /api/store/open does."""
+        return self.c.open_with_key(who, **self.request_key(self.c, who)) and self.c.stand_in(who, "10.9.1.5")
+
+    def quiet(self):
+        for _ in range(200):
+            if not self.c.emergency_logins._running:
+                return
+            time.sleep(0.02)
+        self.fail("the emergency login is still being told")
+
+    def test_an_admins_own_device_while_the_accounts_are_silent(self):
+        """Backlog 708: a device that reads every secret anyway, after ADMIN_KEPT_HOURS without an answer."""
+        c = self.c
+        self.silent()
+        self.assertEqual(c.role_of("pixel", controller=True), "")
+        self.assertTrue(c.may_stand_in("pixel"))
+        row = self.opened()
+        self.assertEqual((row["name"], row["known"], row["why"], row["controller"]), ("mira", True, "own-device", "pixel"))
+        self.assertEqual([c.role_of(n, controller=True) for n in ("pixel", "laptop")], ["admin", ""])       # (who opened it, nobody else)
+        self.assertEqual(c.role_of("account:mira"), "")
+        self.assertFalse(c.may_stand_in("pixel"))
+        self.assertIsNone(self.opened())                    # one emergency login, not one for each request
+        self.quiet()
+        said = [e for e in c.audit_tail(20) if e["what"].startswith("emergency login: ")]
+        self.assertEqual([(e["user"], e["what"], e["address"]) for e in said],
+                         [("emergency (mira)", "emergency login: the accounts were silent for 7 days, on pixel", "10.9.1.5")])
+        c.tell_all.assert_called_once_with("Emergency login with an admin's device", "pixel, while Accounts has not answered for 7 days.")
+        # the accounts answer again: their word counts at once
+        people = [{"name": ["mira"], "memberof": ["operators@x"]}, {"name": ["anna"], "memberof": ["admins@x"]}]
+        with mock.patch.object(c, "accounts_read", return_value=people):
+            self.assertTrue(c.roles_read())
+        self.assertEqual([c.role_of(n, controller=True) for n in ("pixel", "laptop")], ["operator", "admin"])
+        self.assertFalse(c.stands_in("pixel"))
+
+    def test_a_store_that_was_closed_all_the_time(self):
+        """Opened by its device after seven days: the accounts are asked first, and answered all along."""
+        c = self.c
+        down = self.silent()
+        c.lock_store()
+        request = self.request_key(c)
+        self.assertTrue(c.open_with_key("pixel", **request))
+        self.assertEqual(c.role_of("pixel", controller=True), "")
+        down.side_effect, down.return_value = None, [{"name": ["mira"], "memberof": ["admins@x"]}]
+        self.assertIsNone(c.stand_in("pixel"))
+        self.assertEqual((c.role_of("pixel", controller=True), c.stands_in("pixel"), c.emergency_logins.rows()), ("admin", False, []))
+
+    def test_no_emergency_login_before_the_seven_days(self):
+        self.silent(self.c.ADMIN_KEPT_HOURS - 1)
+        self.assertIsNone(self.opened())
+        self.assertEqual((self.c.role_of("pixel", controller=True), self.c.emergency_logins.rows()), ("admin", []))
+
+    def never(self, change):
+        """`change`, once the device stands in: that is over, and it cannot open the store for it anew. As this node knew it last."""
+        c = self.c
+        self.silent()
+        self.assertTrue(self.opened())
+        self.assertEqual(c.role_of("pixel", controller=True), "admin")
+        change(c)
+        for _ in range(2):
+            self.assertNotEqual(c.role_of("pixel", controller=True), "admin")
+            self.assertFalse(c.may_stand_in("pixel") or c.stand_in("pixel"))
+            c._stood_in = {}
+        self.assertEqual(len(c.emergency_logins.rows()), 1)
+
+    def test_no_admin_any_more(self):
+        self.never(lambda c: (c.role_note("mira", "operators", True), c.role_note("mira", "admins", False)))
+        self.assertEqual(self.c.role_of("pixel", controller=True), "operator")
+
+    def test_disabled_or_deleted(self):
+        self.never(lambda c: c.role_note("mira"))
+
+    def test_stopped_since_not_me(self):
+        self.never(lambda c: c.join_logins._keep(lambda got: got["stopped"].update(mira={"at": 1, "by": "anna", "credential": None}), anyway=True))
+
+    def test_offboarded(self):
+        self.never(lambda c: setattr(c, "_barred", (frozenset(), frozenset({"mira"}))))
+
+    def test_a_shared_computer(self):
+        self.never(lambda c: (c.set_person("pixel", c.SHARED), c.set_admin_here("pixel", True)))
+
+    def test_a_removed_key(self):
+        self.never(lambda c: c.remove("pixel"))
+
+    def test_not_me_ends_it(self):
+        c = self.c
+        self.silent()
+        row = self.opened()
+        c.emergency_logins.answer(row["id"], "not-mine", "tablet", person="mira", controller="tablet")
+        self.assertEqual(c.role_of("pixel", controller=True), "")
+        self.assertIsNone(self.opened())                    # nor anew, until another admin has dismissed that
+        self.assertEqual(self.opened("laptop")["name"], "anna")
+        self.assertEqual(c.role_of("laptop", controller=True), "admin")
+        self.quiet()
+        c.tell_all.assert_any_call("Emergency login denied", "The person it names says: not me. Remove the controller pixel.")
 
     def test_what_fetches_the_network_backup(self):
         """With one password the machines take the recovery key and that password together. The key alone only while admins have
@@ -745,7 +852,7 @@ class Accounts(tk.StoreBase):
         self.assertIn((row["user"], row["person"]), (("pixel", "mira"), ("laptop", "anna")))
         c.lock_store()
         with mock.patch.object(api, "call", wraps=api.call) as call:
-            self.assertTrue(api.open_store(self.keys["pixel"], self.network))
+            self.assertEqual(api.open_store(self.keys["pixel"], self.network), {})
             self.assertEqual(set(call.call_args.args[2]), {"gen", "key"})
             self.assertNotIn(self.keys["pixel"], str(call.call_args_list))
         c.role_note("mira")

@@ -350,7 +350,7 @@ class TestApiForms(FormsBase):
             self.assertNotIn(secret, text)
 
     def test_a_forgotten_password_with_the_recovery_key(self):
-        """As the login page's Forgot the password?, for a controller: the store may be closed; what is wrong changes nothing."""
+        """As Recovery key under the login page's Can't log in?, for a controller: the store may be closed; what is wrong changes nothing."""
         everything = self.caught()
         self.closed_again()
         good = {"recovery": self.recovery, "new": NEW_PW}

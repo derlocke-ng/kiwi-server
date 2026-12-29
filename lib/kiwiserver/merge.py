@@ -335,6 +335,23 @@ def own_ways(merged, here, there):
     return _finished(now, storemod.list_removed(_text(merged)), dict.fromkeys(NEVER_OUT, here), here, there, ways)
 
 
+def with_own_keys(tree, there):
+    """The tree with the other side's network password, recovery key and emergency key, and what goes with each. A side that moved to
+    another kind of key stays as it is: the two lists cannot become one (merge_ways asks)."""
+    mine, theirs = [storemod.list_ways(_text(x)) for x in (tree, there)]
+    if {storemod.is_pq(k) for _n, k in mine} != {storemod.is_pq(k) for _n, k in theirs}:
+        return tree
+    out = dict(tree)
+    out[WAYS] = _finished([w for w in mine if w[0] not in NEVER_OUT] + _keys_of(there, *NEVER_OUT), storemod.list_removed(_text(tree)), {
+        n: there for n in NEVER_OUT}, tree, there)[0]
+    for path, name in WITH.items():
+        if _keys_of(tree, name) != _keys_of(there, name):
+            out.pop(path, None)
+            if path in there:
+                out[path] = there[path]
+    return out
+
+
 def _finished(ways, removed, sides, here, there, before=()):
     lines = storemod.list_removals(list(before) or ways, ways, removed)
     for x in (here, there):                         # (as the side has it which holds the same)

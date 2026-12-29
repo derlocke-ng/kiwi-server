@@ -5047,7 +5047,7 @@ def cmd_vps(args):
         label = providers.label(client, server)
         key = providers.server_key(client.id, server["id"])
         if args.action != "install" and args.confirmed is not None:
-            if not providers.agrees(fleet.path, h.name if h else None, args.confirmed, key):
+            if not providers.agrees(args.confirmed, key):
                 raise KiwiError("The server changed. Check %s again." % args.target)
         if args.action not in ("probe", "snapshots") or args.delete:
             providers.protect(server)
@@ -7231,6 +7231,7 @@ def cmd_apply(args):
             remote.put(tgt, script.encode(), "/var/lib/kiwi-server/role.sh", "0700")
             if args.no_run:
                 util.say("%s: in place at /var/lib/kiwi-server/role.sh — run it with: sudo bash /var/lib/kiwi-server/role.sh --force" % h.name)
+                util.say("%s: it holds this machine's passwords and keys and only root can read it. The next apply deletes it" % h.name)
                 return
             def follow_ups(tgt):
                 """What an apply does after the role script, over SSH, that the pieces do not carry yet (one-time
@@ -8451,6 +8452,8 @@ def cmd_control(args):
         key = store.key_in_file(args.identity, st_here.pq() if st_here.exists() else None)
     me = args.name or controlsync.own_name()
     folder = args.dir or (None if args.ssh else controlsync.folder_of(fleet_dir))
+    if args.take_keys and (args.action != "push" or args.dir or args.ssh or args.by_ssh or not controlsync.remote_of(fleet_dir)):
+        raise KiwiError("--take-keys is for control push at a controller that joined a control node")
     if args.action == "join" and args.dir:      # through a synced folder: ask, then (once accepted) fetch
         if controlsync.folder_of(fleet_dir):
             if args.identity and os.path.isfile(args.identity):
@@ -8488,13 +8491,18 @@ def cmd_control(args):
             print(json.dumps(out))
             return
         util.say("%s%s" % (out["person"] or ("admin" if out["kind"] == "password" else "nobody"), ", " + out["role"] if out["role"] else ""))
-        util.say({"open": "the control node's secret store is open", "away": "the control node does not answer",
+        util.say({"open": "the control node's secret store is open%s" % (
+                      ". Accounts has not answered for 7 days. To go on as an admin: kiwi-server control open-store %s" % typed_path(args.fleet) if out["opens"] else ""),
+                  "away": "the control node does not answer",
                   "closed": "the control node's secret store is closed%s" % (": kiwi-server control open-store %s" % typed_path(args.fleet) if out["opens"] else ""),
                   "none": "this network has no control node"}[out["node"]])
         return
     if args.action == "open-store":
-        controlsync.open_there(fleet_dir, key)
+        late = controlsync.open_there(fleet_dir, key)
         util.say("the control node's secret store is open")
+        if late:
+            util.say("Accounts has not answered for 7 days: this controller is an admin's until it answers. It is an emergency login, and the "
+                     "other admins are told")
         return
     if args.action == "settings":   # Kiwi Server's Save: what a person changed, as the page's Settings sends it
         control_settings(args, fleet_dir, fleet_name, key)
@@ -8896,7 +8904,8 @@ def cmd_control(args):
     if controlsync.remote_of(fleet_dir) and not args.ssh and not getattr(args, "by_ssh", False):    # joined: its API
         if args.action == "push":
             try:
-                n = controlsync.push_api(fleet_dir, fleet_name, args.force, key, keep=getattr(args, "keep", None))
+                n = controlsync.push_api(fleet_dir, fleet_name, args.force, key, keep=getattr(args, "keep", None),
+                                         take_keys=args.take_keys)
             except KiwiError as e:
                 if util.named(e, "unknown-controller", "does not know a controller"):
                     # a node whose copy is damaged (or was installed anew) knows no computer any more
@@ -9026,6 +9035,7 @@ def cmd_serve(args):
         import getpass
         if c.network_mode() != "password":
             raise KiwiError(controlsync.ON_PAGE["password"])
+        controlsync.no_second_password(c.fleet_dir)
         pw = getpass.getpass("network password: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
         c.set_password(pw)
         util.say("the network password opens the secret store now; kiwi-server control push %s takes it to the control node" % typed_path(args.fleet))
@@ -17572,7 +17582,7 @@ def build_parser():
                    help="this apply only: APP gets its new version although the backup before it failed (several: once each)")
     s.add_argument("--data-from", action="append", metavar="APP:docker|podman",
                    help="this apply only: which data APP goes on with when Docker and Podman both have some (several: once each)")
-    s.add_argument("--no-run", action="store_true", help="only put the script in place")
+    s.add_argument("--no-run", action="store_true", help="upload the role script, with the machine's passwords and keys in it, and do not run it")
     s.add_argument("--new-host-key", action="store_true",
                    help="with --ssh: the machine was installed anew, forget the SSH host key it showed before")
     s.add_argument("--update", action="store_true", help="afterwards, restart the containers a newer container image came for (kiwi-stack update)")
@@ -17679,6 +17689,8 @@ def build_parser():
     s.add_argument("--force", action="store_true", help="overwrite a side that changed since the last sync")
     s.add_argument("--keep", choices=["here", "there"], help="push, pull: of a file both sides changed, keep this controller's "
                                                              "(here) or the other's (there); everything else is merged")
+    s.add_argument("--take-keys", action="store_true", help="push: the control node's network password, recovery key and emergency key "
+                                                            "count, where this controller has others; its other changes stay")
     s.add_argument("--identity", metavar="FILE",
                    help="a file with this controller's controller key (an age secret key), instead of the keyring (join writes it)")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the control node")

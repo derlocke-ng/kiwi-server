@@ -25,7 +25,7 @@ For a computer whose person looks after it themselves, choose **Desktop** instea
 3. Under **Disk**, select a Tang server at the site for automatic unlock. For a first start away from
    your sites, turn on **Install over VPN** under **Installation**. Press **Save**.
 4. In the desktop's ⋮ menu, choose **Make install media…**. When the job finishes, press **Download**
-   on **Overview** and write the file to a USB stick.
+   on **Overview** and write the file to a USB stick. In Kiwi Server, **Write stick…** on **Overview** writes it.
 5. Start the computer from the stick. When it switches off, remove the stick and start the computer
    again within 14 days of making the media to enrol it. Delete the ISO and wipe the stick. They contain the LUKS password
    and, with **Install over VPN**, a one-time VPN key with the desktop's group access.

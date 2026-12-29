@@ -3352,6 +3352,10 @@ class DiffDialog(Adw.Dialog):
                                       child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER)))
 
         def done(rc, out, err):
+            if rc != 0 and told(err, err, controlsync.OTHER_KEYS):
+                self.close()
+                self.win.other_keys(path, keep)
+                return
             if rc != 0:
                 self.win.toast("Out of sync: %s" % ((err or out).replace("error: ", "").strip().splitlines() or ["?"])[-1][:160])
                 self.load()
@@ -6685,7 +6689,7 @@ class DeviceDialog(Area):
         """What it is, or how a PC is managed; the last choice opens the form."""
         if way or kind == "phone":
             return self.show_form(way or kind)
-        place = uimod.add_device_place(kind)
+        place = uimod.add_device_place(kind, alone=self.win.no_master())
         here = {r["go"]: lambda _rest, r=r: self.step(*[x.partition("=")[2] for x in r["go"].partition("?")[2].split("&")])
                 for r in place["parts"][0]["rows"]}
         self.nav.push(self.step_page(place["sub"] or place["title"], self.win.ui_draw(place["parts"], local=here)))
@@ -6950,8 +6954,9 @@ class DeviceDialog(Area):
             note.set_label(why)
             note.set_visible(True)
         if v.get("manage"):
-            return self.by_control_node("desktop", name, v.get("group"), v["traffic"], failed)
-        self.add_computer(name, bool(v["vpn"]), v["traffic"] == "everything", v.get("group"), failed, managed=self.form_kind == "managed")
+            return self.by_control_node("desktop", name, v.get("group"), v.get("traffic"), failed)
+        traffic = v.get("traffic") or addone.traffic_default(self.form_kind)        # (without a master neither is asked)
+        self.add_computer(name, bool(v.get("vpn")), traffic == "everything", v.get("group"), failed, managed=self.form_kind == "managed")
 
     def client_command(self, args, name, added, then):
         """`kiwi-server client add` or `remove`, beside the window. Both write the network's file, and with
@@ -7000,8 +7005,8 @@ class DeviceDialog(Area):
         control node, which also checks that its group opens the admin pages. Then this copy is brought up to date,
         and its join code or its config is shown with its invite."""
         win = self.win
-        args = ["control", "add", win.doc.path, kind, name, "--manage", "--traffic", traffic, "--porcelain"] + \
-            (["--group", group] if group else [])
+        args = ["control", "add", win.doc.path, kind, name, "--manage", "--porcelain"] + \
+            (["--traffic", traffic] if traffic else []) + (["--group", group] if group else [])
 
         def work():
             rc, out, err = run_cli(win.cli, args, timeout=600)
@@ -8621,6 +8626,7 @@ def whole_choice(row):
 class Window(Adw.ApplicationWindow):
     STORE_CLOSED = "The secret store is closed: nothing can be built, applied or asked until it is open"
     NODE_CLOSED = "The control node's secret store is closed: its jobs wait until it is open"
+    ACCOUNTS_SILENT = "Accounts has not answered for 7 days. This admin's computer can still log in: the other admins are told"
 
     def __init__(self, app, cli):
         super().__init__(application=app, title="Kiwi Server")
@@ -9313,6 +9319,8 @@ class Window(Adw.ApplicationWindow):
                 return False
             if rc != 0 and told(text, text, "changed-both-sides", "changed on both sides"):
                 self.both_changed(path, text)
+            elif rc != 0 and told(text, text, controlsync.OTHER_KEYS):
+                self.other_keys(path)
             elif rc != 0 and (told(text, text, ("folder-not-signed", "removed-here")) or say and told(text, text, "folder-not-complete")):
                 self.this_ones(path, text)
             elif rc != 0 and told(text, text, "join-not-accepted"):
@@ -9368,7 +9376,36 @@ class Window(Adw.ApplicationWindow):
         else:
             self.toast(words, "ok")
 
-    def both_changed(self, path, text):
+    def other_keys(self, path, keep=None):
+        """The control node refused the network data: it has another network password, recovery key or emergency key here, and only the
+        control node changes those. This controller takes its keys. `keep`: the answer to "Which side counts?" before that."""
+        dlg = Adw.AlertDialog(heading="Keys differ", body="The control node keeps its own keys of the secret store and took nothing. "
+                                                          "Take its keys here? Your other changes stay and are sent.")
+        dlg.add_response("later", "Decide later")
+        dlg.add_response("take", "Take its keys")
+        dlg.set_default_response("later")
+        dlg.connect("response", lambda _d, r: self.push_with(path, keep, True) if r == "take" else None)
+        dlg.present(self)
+
+    def push_with(self, path, keep=None, take_keys=False):
+        """A sync with a person's answers; a question that is still open is asked."""
+        self.toast("Merging…")
+
+        def done(rc, out, err):
+            text = split_names((err or out).strip().replace("error: ", ""), getattr(err, "names", ()))
+            if rc != 0 and told(text, text, "changed-both-sides", "changed on both sides"):
+                self.both_changed(path, text, take_keys)
+            elif rc != 0 and told(text, text, controlsync.OTHER_KEYS):
+                self.other_keys(path, keep)
+            elif rc != 0:
+                self.toast("Out of sync: %s" % (text.splitlines() or ["?"])[-1][:160])
+            else:
+                self.open_path(path, sync=False)
+                self.merged(err, "In sync: merged")
+        run_cli_then(self.cli, ["control", "push", path] + (["--keep", keep] if keep else []) + (["--take-keys"] if take_keys else []),
+                     done, timeout=180)
+
+    def both_changed(self, path, text, take_keys=False):
         """This computer and another changed the same thing: a person says which counts."""
         what = re.split(r"since the last sync: |another value on each side: ", text, maxsplit=1)[-1].split(". Which", 1)[0].strip()
         what = what.replace("fleet.yaml", "the settings").replace("secrets/", "")
@@ -9385,17 +9422,8 @@ class Window(Adw.ApplicationWindow):
             if r == "show":
                 DiffDialog(self, both=True).present(self)
                 return
-            if r not in ("mine", "theirs"):
-                return
-            self.toast("Merging…")
-
-            def done(rc, out, err):
-                if rc != 0:
-                    self.toast("Out of sync: %s" % ((err or out).replace("error: ", "").strip().splitlines() or ["?"])[-1][:160])
-                else:
-                    self.open_path(path, sync=False)
-                    self.merged(err, "In sync: merged")
-            run_cli_then(self.cli, ["control", "push", path, "--keep", "here" if r == "mine" else "there"], done, timeout=180)
+            if r in ("mine", "theirs"):
+                self.push_with(path, "here" if r == "mine" else "there", take_keys)
         dlg.connect("response", answer)
         dlg.present(self)
 
@@ -10564,6 +10592,10 @@ class Window(Adw.ApplicationWindow):
         b.connect("clicked", lambda *_: self.write_stick(h, media))
         return b
 
+    def has_record(self, h, media):
+        """A machine's .iso has its build's record beside it; a board's image and a desktop's .iso are read for their sum."""
+        return media.endswith(".iso") and h not in self.clients_of()
+
     def write_stick(self, h, media):
         """The sticks are asked of the computer beside the window (lsblk, UDisks2), then the question."""
         from kiwiserver import stick as stickmod
@@ -10574,7 +10606,7 @@ class Window(Adw.ApplicationWindow):
             # and the size and model of a drive the system does not call removable (a USB disk)
             about = stickmod.about([d for d, _ in sticks]) if sticks else {}
             try:
-                sha = installmod.digest(media) if sticks and not media.endswith(".iso") else None
+                sha = installmod.digest(media) if sticks and not self.has_record(h, media) else None
             except OSError:
                 GLib.idle_add(lambda: (self.toast(installmod.MAKE_AGAIN, "warning"), False)[1])
                 return
@@ -10588,7 +10620,7 @@ class Window(Adw.ApplicationWindow):
         if not sticks:
             self.toast("No USB stick is plugged in", "warning")
             return
-        if media.endswith(".iso"):
+        if self.has_record(h, media):
             sha = installmod.saved_media(self.doc.path, h, media).get("sha256")
         body = "%s's install media onto the stick. Everything on it is erased." % h
         dlg = Adw.AlertDialog(heading="Write USB stick?", body=body)
@@ -10623,7 +10655,7 @@ class Window(Adw.ApplicationWindow):
 
         def resp(_d, r):
             if r == "go":
-                if not sha or media.endswith(".iso") and installmod.saved_media(self.doc.path, h, media, sha=True).get("sha256") != sha:
+                if not sha or self.has_record(h, media) and installmod.saved_media(self.doc.path, h, media, sha=True).get("sha256") != sha:
                     self.toast(installmod.MAKE_AGAIN, "warning")
                     return
                 dev = sticks[pick.get_selected()][0]
@@ -11474,6 +11506,9 @@ class Window(Adw.ApplicationWindow):
              "locked": self.locked(), "orders": None, "why": "Loading…" if not self.locked() and self.doc.path
              else "The secret store is closed: open it to ask the control node."}
         v["luks_kept"] = not self.locked() and clientagent.disk_by_network(block)
+        media = self.desk_media_file(name)
+        if media:
+            v.update(media_here=os.path.getsize(media), media_here_old=self.desk_media_old(name, media))
         if v["on_vpn"] and not self.locked():       # its VPN groups, and the ones there are (vpn_group_form)
             v.update(vpn=self.vpn_row(name),
                      groups=self.vpn_choices(), exits=(self.fleet_info or {}).get("group_exits"))
@@ -11650,6 +11685,39 @@ class Window(Adw.ApplicationWindow):
         if stack is not None:
             stack.set_visible_child_name(tab)
 
+    def desk_media_file(self, name):
+        """The newest install media this controller made for a desktop (desk_media), or None; none while a job runs, which may be
+        writing them."""
+        from kiwiserver import clientiso
+        made = [os.path.join(self.doc.dir, "output", "%s-%s.iso" % (name, k)) for k, _label in clientiso.LABELS]
+        made = [f for f in made if os.path.isfile(f)]
+        return max(made, key=os.path.getmtime) if made and not self.busy else None
+
+    def desk_media_old(self, name, media):
+        """Made before a key they carry was rotated (as the control node says it of its own: control.media_outdated)."""
+        try:
+            with open(os.path.join(self.doc.dir, "secrets", "rotation.json"), encoding="utf-8") as fh:
+                state = json.load(fh)
+            return rotatemod.media_outdated(state or {}, name, os.path.getmtime(media))
+        except (OSError, ValueError):       # (never rotated, or the secret store is closed)
+            return False
+
+    def desk_stick(self, name):
+        media = self.desk_media_file(name)
+        self.write_stick(name, media) if media else self.toast(installmod.MAKE_AGAIN, "warning")
+
+    def desk_media_drop(self, name):
+        """Every one of them goes, also those of another system: the row shows the newest."""
+        if self.busy:           # (desk_media_file names none then)
+            return self.toast("A job is running: delete them when it is done", "warning")
+        try:
+            while self.desk_media_file(name):
+                os.unlink(self.desk_media_file(name))
+        except OSError as e:
+            return self.toast("The install media were not deleted: %s" % (e.strerror or e), "warning")
+        self.toast("Install media deleted")
+        self.render_current()
+
     def desk_media(self, *_a):
         """Install media for this desktop: Fedora's installer (fetched once) with what its settings say (its
         system, disk, network, keys) and a one-time join code, made by `kiwi-server client iso` into the
@@ -11678,6 +11746,7 @@ class Window(Adw.ApplicationWindow):
             if r != "make":
                 return
             out = os.path.join(self.doc.dir, "output", "%s-%s.iso" % (name, inst["system"]))
+            self._after_spawn = self.render_current         # (its page has them then: Write stick…)
             self.spawn(["client", "iso", self.doc.path, name, "--output", out],
                        "Making the install media of %s (%s)…" % (name, inst["system"]))
         dlg.connect("response", resp)
@@ -13013,7 +13082,8 @@ class Window(Adw.ApplicationWindow):
             (lambda: self.area_do("devices", lambda a: a.join_command(host))),
             "desk-remove": (lambda: self.desk_remove()) if self.desk_now() == host else
             (lambda: self.area_do("devices", lambda a: a.ask_remove_computer(host))),
-            "desk-media": lambda: self.desk_now() == host and self.desk_media(), "desk-save": lambda: self.desk_save(host),
+            "desk-media": lambda: self.desk_now() == host and self.desk_media(),
+            "desk-stick": lambda: self.desk_stick(host), "desk-media-drop": lambda: self.desk_media_drop(host), "desk-save": lambda: self.desk_save(host),
             "add-admin": lambda: self.select_scope(":accounts"),
             "account-group": lambda: self.area_do("accounts", lambda a: a.right(rest)),
             "account-role": lambda: self.area_do("accounts", lambda a: a.role(rest)),
@@ -14952,9 +15022,10 @@ class Window(Adw.ApplicationWindow):
         # with accounts the control node's store is opened from here too, by this computer's key. (With one password it is as it was:
         # the banner is about this computer's own.)
         accounts, there = self.me.get("kind") == "accounts", self.me.get("node") == "closed"
-        self.store_banner.set_title(self.STORE_CLOSED if self.locked() or not accounts else self.NODE_CLOSED)
-        self.store_banner.set_button_label("Open secret store" if self.locked() or self.me.get("opens") else "")
-        self.store_banner.set_revealed(known and (self.locked() or accounts and there))
+        late = accounts and not there and bool(self.me.get("opens"))        # (its person's role is over: the accounts are silent)
+        self.store_banner.set_title(self.STORE_CLOSED if self.locked() or not accounts else self.ACCOUNTS_SILENT if late else self.NODE_CLOSED)
+        self.store_banner.set_button_label("Open secret store" if self.locked() or self.me.get("opens") and not late else "Emergency login" if late else "")
+        self.store_banner.set_revealed(known and (self.locked() or accounts and (there or late)))
         self.update_person()
         rec = (fleetstate.read(self.doc.dir).get("delete") or {}) if self.doc.path else {}
         self.delete_banner.set_revealed(bool(rec) and not rec.get("done") and not self.busy)
@@ -15035,9 +15106,10 @@ class Window(Adw.ApplicationWindow):
                 return
             if rc != 0:
                 return self.alert("Store not opened", app_words((err or out).replace("error: ", "").strip()))
+            late = self.me.get("node") != "closed"
             self.me = dict(self.me, node="open", opens=False)
             self.update_store()
-            self.toast("The secret store is open", "ok")
+            self.toast("Admin until Accounts answers" if late else "The secret store is open", "ok")
             self.poll()
         run_cli_then(self.cli, ["control", "open-store", path], done, timeout=120)
 
@@ -17134,10 +17206,17 @@ class Window(Adw.ApplicationWindow):
     def vps_restart_ask(self, name):
         """A rented server that hangs: off and on at its hosting provider, as the control page's ⋮ does."""
         path = self.doc.path
-        try:
-            server, key = providersmod.named(path, name)
-        except (OSError, KiwiError) as e:
-            self.toast(str(e), "bad")
+
+        def look():         # (which server that is only its provider can say, where the settings have its address or name)
+            try:
+                key = providersmod.known(path, name) or providersmod.confirmed(path, name)
+                GLib.idle_add(self.vps_restart_question, path, name, providersmod.called(path, name, key), key)
+            except (OSError, KiwiError) as e:
+                GLib.idle_add(self.toast, str(e), "bad")
+        threading.Thread(target=look, daemon=True).start()
+
+    def vps_restart_question(self, path, name, server, key):
+        if self.doc.path != path:
             return
         dlg = Adw.AlertDialog(heading="Restart %s at %s?" % (name, server),
                               body="It is switched off and on: what it was doing stops, as with a power cut.")

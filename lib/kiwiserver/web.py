@@ -597,7 +597,7 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 {% else %}<p><strong>The control page moves then.</strong> Like every service of your network it opens on your VPN only, at
 <code>{{ m.control_url }}</code>: put the phone or PC you hold on the VPN first
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>{% endif %}
-<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, m.control_url) }}{% else %}{{ (home_ask if no_vpn() else vpn_ask) % (m.name, m.control_url) }}{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
+<div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ (lost_home_ask if no_vpn() else lost_ask) % (m.name, m.control_url) }}{% else %}{{ (home_ask if no_vpn() else vpn_ask) % (m.name, m.control_url) }}{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set up</button></form></div>
 {% elif m.phase == "install" %}{% if m.media and system(m.target).MEDIA == "board" %}{% set im = media_info(m.name) %}<p><strong>{{ board_words.ready }}</strong></p>
 <p>{{ im.file }} <span class="muted">{{ (m.media / 1048576) | round | int }} MB</span><br><span class="muted">SHA-256</span> <code style="word-break:break-all">{{ im.sha256 or "" }}</code></p>
@@ -3314,6 +3314,9 @@ def make_app(control: Control):
             if bearer(request) and control.network_mode() == "password" and request.method == "POST":
                 return
             if not allowed(request, rule):
+                # an admin's own device whose role is over, since the accounts are silent: the route checks its key (Control.stand_in)
+                if bearer(request) and await run_in_threadpool(control.opens_it, bearer(request)):
+                    return
                 control._failed(address(request))
         if rule == maymod.WATCH:            # its watch token is no login: the controller it belongs to may read
             auth = request.headers.get("authorization") or ""
@@ -5330,7 +5333,6 @@ def make_app(control: Control):
                     error=error, out=out, accounts_out=there, keys_wait=control.OPENING_DUE if control._opening_due() else "", names=names,
                     accounts=accounts, password=not account or not accounts and control.password_shown(),
                     emergency=account and not accounts and control.password_emergency(), typed=typed,
-                    help=not account and not damage and bool(control.admin_accounts()),
                     same_site=len(here) > 2 and here[1:] == (urllib.parse.urlsplit(there).hostname or "").split(".")[1:],
                     domain=(control.fleet_info() or {}).get("domain") or "")
         if names:
@@ -5341,17 +5343,24 @@ def make_app(control: Control):
     def login_help(request: Request):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
-        accounts = control.network_mode() == "accounts"
+        accounts, account = control.network_mode() == "accounts", control.account_login()
+        shown = not accounts and control.password_shown()
         # (nobody is logged in: the same rows for everybody, by what the login page shows, never how many admins or devices there are)
         rows = [uimod.row("Another admin", "Sends you a reset link",
                           info="In Accounts, choose your name and Reset link. It sets a new password and second factor."),
                 uimod.row("Your phone or computer", "Makes a reset link in Kiwi or Kiwi Server",
                           info="Use your own device in Controllers. In Kiwi or Kiwi Server, choose your name and Reset link."),
-                ] if accounts or control.account_login() else []
+                ] if accounts or account else []
         recover = "/login/recovery" if accounts else "/recover"
         rows.append(uimod.row("Recovery key", "Logs you in once. All admins are told." if accounts else "Sets a new network password", go=recover))
+        if not accounts:
+            rows += [uimod.row("Kiwi Server", "Controllers, Network password, New…", info="On a controller. It asks for the recovery key and a new network password."),
+                     uimod.row("No recovery key", "Kiwi Server: Controllers, Credential reset",
+                               info="An admin's controller asks for a new network password and a new recovery key. Any controller can stop it.")]
+        if not accounts and not shown:
+            rows.append(uimod.row("Network password", "For an emergency only"))
         return page("login-help.html", parts=uihtml.draw([uimod.group(rows=rows)], PageCtx(request, {"machines": []})), recover=recover,
-                    domain=(control.fleet_info() or {}).get("domain"), password=not accounts and control.password_shown(), accounts_out=accounts_out())
+                    domain=(control.fleet_info() or {}).get("domain"), password=shown and (account or control.locked() or bool(control.admin_accounts())), accounts_out=accounts_out())
 
     @app.get("/login")
     def login_form(request: Request, out: str = ""):
@@ -8940,7 +8949,7 @@ def make_app(control: Control):
         if control.network_mode() == "accounts":
             if not await run_in_threadpool(control.open_with_key, who, (body or {}).get("gen"), (body or {}).get("key"), address(request)):
                 return JSONResponse({"error": "The store did not open."}, status_code=403)
-            return {"open": True}
+            return dict({"open": True}, **emergency_said(await run_in_threadpool(control.stand_in, who, address(request))))
         password = str((body or {}).get("password") or "")
         if not password:
             return JSONResponse({"error": "a JSON object: {password}"}, status_code=400)
@@ -8976,6 +8985,7 @@ def make_app(control: Control):
     LOOK_FIRST = "First look whether these are your machines as they were last, and publish the restored network."
     LOST_WORDS = "It gets the name, the apps and the data of %s, from the backups. The lost machine must stay switched off from now on."
     LOST_ASK = "Set up this machine as %s now? The lost one must not come back onto the network. The control page moves to %s, on your VPN."
+    LOST_HOME_ASK = LOST_ASK.replace("on your VPN", "in your local network")
     MEDIA_OLD = "Its install media are outdated: they were made before its keys were rotated."
     OVER_VPN = "3. At its first start it comes onto the VPN by itself. A few minutes later:"
     # (Debian: installed with a one-time password. Fedora CoreOS and uCore get theirs with the first apply)
@@ -9030,7 +9040,7 @@ def make_app(control: Control):
     env.globals.update(replacement=installmod.REPLACEMENT, board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
                        board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
     env.globals.update(adopt_href=adopt_href, adopted_words=uimod.ADOPTED_WORDS, not_adopted_words=uimod.NOT_ADOPTED_WORDS, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=install_ask, without_media=without_media, moving_words=moving_words,
-                       media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, iso_words=providersmod.iso_words, no_iso=providersmod.takes_no_iso, no_vpn=alone, moves_home=MOVES_HOME, home_ask=HOME_ASK, vpn_ask=VPN_ASK, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
+                       media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, iso_words=providersmod.iso_words, no_iso=providersmod.takes_no_iso, no_vpn=alone, lost_home_ask=LOST_HOME_ASK, moves_home=MOVES_HOME, home_ask=HOME_ASK, vpn_ask=VPN_ASK, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
@@ -9111,7 +9121,7 @@ def make_app(control: Control):
             if m.get("lost"):
                 title = "This machine takes the place of %s." % name
                 text = LOST_WORDS % name + "\n" + text.split("\n", 1)[1]
-                acts[0]["confirm"] = LOST_ASK % (name, to)
+                acts[0]["confirm"] = (LOST_HOME_ASK if alone() else LOST_ASK) % (name, to)
             reach = control.page_reach()
             more["reach"] = reach
             if not reach["ok"]:         # nothing could open the page there: the way onto the VPN comes first
@@ -10286,7 +10296,7 @@ def make_app(control: Control):
 
     @app.get("/hosts/{name}/server")
     def server_page(request: Request, name: str):
-        """A rented machine at its provider (kiwiserver.ui.server_place): its server snapshots and its rescue system.
+        """A rented machine at its provider (kiwiserver.ui.server_place): its server snapshots, its rescue system and its restart there.
         A place: the page draws it, Kiwi reads it (a controller's token, Accept: application/json)."""
         if not user(request):
             return login_page()
@@ -10296,7 +10306,7 @@ def make_app(control: Control):
             server = control.vps_server(name)
         except (KiwiError, OSError) as e:
             server = {"error": str(e)}
-        if "provider" in server and not providersmod.allows(server["provider"], "server"):
+        if "provider" in server and not (providersmod.allows(server["provider"], "server") or providersmod.allows(server["provider"], "restart")):
             return JSONResponse({"error": "No server snapshots or rescue system here."}, status_code=404) if wants_json(request) else RedirectResponse("/hosts/" + name, status_code=303)
         shown = None
         if request.query_params.get("show") == "rescue" and server.get("rescue_password") and not wants_json(request):
@@ -11542,11 +11552,14 @@ def make_app(control: Control):
                 # Every snapshot button on this page is about the same server.
                 if host not in servers:
                     try:
-                        servers[host] = (listed, listed) if listed else providersmod.named(control.fleet_path, host)
-                    except (OSError, KiwiError):        # (the job says why)
+                        key = listed or providersmod.known(control.fleet_path, host)
+                        servers[host] = key and providersmod.called(control.fleet_path, host, key), key
+                    except (OSError, KiwiError):        # (its page says why)
                         servers[host] = "", ""
                 server, key = servers[host]
-                machine = "%s (%s)" % (host, server) if server else host
+                if not key:         # which server that is only its provider says: its page asks it, and comes back with the question
+                    return {"href": "/hosts/%s/server" % host}
+                machine = "%s (%s)" % (host, server)
                 fields = dict(action=action, host=host, confirmed=key)
                 if action == "vps-snapshot":
                     ask = "Take a snapshot of %s?" % machine
@@ -13020,8 +13033,9 @@ def make_app(control: Control):
         controller that waits for its person, `may` is empty then); `may`: every word of may.MAY that role has, all that this person can do
         here (an app hides by it and keeps no table); `name`: the controller, or the page's login; `person`: the
         account behind it, or "". `why`: "store-closed" when there is no role because whose the controllers are is in the
-        closed secret store and in no copy: POST /api/store/open first. `opens`: while the store is closed, whether this controller's
-        own key opens it there. `csrf`: only for a login of the page, what its forms send
+        closed secret store and in no copy: POST /api/store/open first. `opens`: while the store is closed, or the accounts have not
+        answered for so long that an admin's role is over, whether this controller's own key opens the store: that makes it an
+        admin's again (Control.stand_in). `csrf`: only for a login of the page, what its forms send
         along. 401 when nobody is logged in."""
         who = asking(request)
         if not who:
@@ -13041,6 +13055,8 @@ def make_app(control: Control):
                  "password": {"taken": bool(why), "why": why}, "lock_after": control.lock_after()}
         if controller and control.locked():
             shown["opens"] = control.opens_it(name)
+        elif controller and not mine and control.may_stand_in(name):
+            shown["opens"] = True
         if not controller:              # (for a program that posts the page's forms with this login: Kiwi Server on a shared computer)
             shown["csrf"] = control.csrf(request.cookies.get(COOKIE))
         return JSONResponse(dict({"role": mine or None, "may": maymod.may(mine), "name": name, "person": person, **shown},
@@ -13603,7 +13619,7 @@ def make_app(control: Control):
         except (ValueError, KiwiError) as e:
             if util.error_name(e) == "push-closed":
                 return JSONResponse({"error": str(e), "closed": True, "why": "store-closed"}, status_code=423)
-            return JSONResponse({"error": str(e)}, status_code=400)
+            return JSONResponse({"error": str(e), "why": util.error_name(e) or ""}, status_code=400)
         if new is None:
             return JSONResponse({"error": "the fleet here is another than the one you built on"}, status_code=409)
         # (`spare`: a rotation on that controller goes on once the spare control node has this too)

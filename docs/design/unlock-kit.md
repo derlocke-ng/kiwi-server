@@ -338,6 +338,12 @@ Nothing of it is on the phone's storage in plain text.
   DNS name, or until an admin allows the new address once. A machine at another site has no names
   of its own yet. A machine whose own last handshake is more than a day old counts only through
   its site's gateway.
+- **No limit on logins with a copied tunnel key.** Whoever copied one can log in to a master with it again and again. Each login
+  ends at once, opens no port and no session, and takes one of the machine's three places in the gate's list at most. It costs
+  the master what a stranger's connection without any key costs, and sshd's `MaxStartups` counts both until the login. A limit
+  would keep a real machine out. By address: after a power cut a whole site dials every 20 s from one address, together with
+  the admins there. By key: the machine and whoever copied its key are one to sshd, so filling the limit locks the machine out. By
+  both: after a power cut the machine's own address is a new one, as unknown as the copy's.
 - **The control node waits too.** Then there is no page and no API, and nobody is told. An admin's
   phone asks the master itself ([the masters' login](#the-masters-login-for-allow-once)), and so does a
   computer with the network's data: `kiwi-server unlock NAME --addresses` and

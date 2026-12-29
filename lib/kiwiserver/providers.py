@@ -827,25 +827,34 @@ def confirmed(path, name):
     return server_key(*identity(h, for_host(h), reference(h)))
 
 
-def named(path, name):
-    """(what a question calls the server, the answer the job compares: agrees). The provider is not asked: a page is drawn while it
-    is away too. Settings that name the server by its address or a name: the question says that, and the job looks it up."""
+def called(path, name, key):
+    """What a question calls the server: the name or address the settings give it, its address, and its permanent id."""
+    from . import config, remote
+    h = config.Fleet.load(path).select([name])[0]
+    ref, address = str(reference(h)), str(remote.public_address(h) or "")
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:                  # (a name, which says nothing beside its id)
+        address = ""
+    said = ["" if for_host(h).is_id(ref) else ref, address, key]
+    return ", ".join(x for x in dict.fromkeys(said) if x and x != name)
+
+
+def known(path, name):
+    """The permanent id of the server as the settings or its install have it, "" where only its provider can say which one its address or
+    name means. That one is not asked here: a page is drawn while it is away too. A question waits for the answer (confirmed)."""
     from . import config, fleetstate
     h = config.Fleet.load(path).select([name])[0]
     p, ref = for_host(h), reference(h)
     if p.is_id(str(ref)):
-        key = server_key(*identity(h, p, ref))
-        return key, key
-    known = recorded(fleetstate.read(h.fleet.dir, strict=True), name, p.id)
-    if len(known) == 1:
-        key = server_key(p.id, known[0])
-        return "%s (%s)" % (ref, key), key
-    return "%s: %s" % (p.name, ref), "?%s %s" % (p.id, ref)
+        return server_key(*identity(h, p, ref))
+    ones = recorded(fleetstate.read(h.fleet.dir, strict=True), name, p.id)
+    return server_key(p.id, ones[0]) if len(ones) == 1 else ""
 
 
-def agrees(path, name, answer, key):
-    """Does the answer to a question still mean the server `key`?"""
-    return canonical_key(answer) == key or bool(name and answer.startswith("?") and answer == named(path, name)[1])
+def agrees(answer, key):
+    """Does the answer to a question still mean the server `key`? It names the permanent id: a name or an address can be another server's by now."""
+    return canonical_key(answer) == key
 
 
 def lookup(h, client, ref, expected=None):

@@ -676,6 +676,7 @@ class Control:
         self._ends_here = {}                  # job -> what it says of this node's own restart, which it ends with (ending())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
         self._links_new, self._links_refused = set(), {}      # linked networks heard since links_tick; what was not taken of each
+        self._links_took, self._links_late = {}, {}           # when each one changed something here; what it said beyond LINK_CHANGES, its sum
         self._links_said, self._links_other = {}, False       # what each one, and each machine's alias_cert, said last; something else since
         self._page_name = ("", 0)             # (the page's name as the network's file has it, since when) (old_address)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
@@ -4362,6 +4363,57 @@ class Control:
         self._arm_after_open()
         return True
 
+    _stood_lock = threading.Lock()
+    _stood_in = {}              # {controller: _stand_mark}: an admin's own devices that count as admin while the accounts are silent
+    ACCOUNTS_ASKED = 15         # seconds they get to answer before that
+
+    def _stand_mark(self, who, whose=None):
+        """(its key, when the accounts last answered) for an admin's own controller that opens the secret store, as this node knew its person
+        last; None for any other: a shared one, a person who is offboarded, disabled or stopped, a key that was replaced."""
+        try:
+            key = self._open_devices(whose).get(who) if self.network_mode() == "accounts" else None
+            if not key or key != dict(self.store.ways()).get(who) or self.join_logins.stops(self.controller_persons(whose).get(who)):
+                return None
+        except (KiwiError, OSError):
+            return None
+        return self._key_sum(key), self._roles_read
+
+    def stands_in(self, who, whose=None):
+        got = self._stood_in.get(who)
+        return got is not None and got == self._stand_mark(who, whose)
+
+    def may_stand_in(self, who):
+        return not self.locked() and self._stand_mark(who) is not None and not self.role_of(who, controller=True) \
+            and not self.emergency_logins.refused(who)
+
+    def stand_in(self, who, address="?"):
+        """After `who` opened the secret store with its own key (open_with_key): its role is over where the accounts have not answered for
+        ADMIN_KEPT_HOURS, and who can read every secret is needed to mend them. It is an admin's until they answer again, and an emergency
+        login: in the audit log, and the others are told. The login's row; None where nothing of that was needed or may be."""
+        if not self.may_stand_in(who):
+            return None
+        done, got = threading.Event(), []       # (asked first: the store may have been closed for days while they answered)
+
+        def ask():
+            try:
+                got.append(self.roles_read())
+            except (KiwiError, OSError, ValueError):
+                pass
+            finally:
+                done.set()
+        threading.Thread(target=ask, daemon=True).start()
+        done.wait(self.ACCOUNTS_ASKED)
+        mark = None if any(got) or not self.may_stand_in(who) else self._stand_mark(who)
+        with self._stood_lock:
+            if not mark or self._stood_in.get(who) == mark:
+                return None
+            self._stood_in = dict(self._stood_in, **{who: mark})
+        return self.controller_emergency("own-device", who, address)
+
+    def stand_in_ends(self, who):
+        with self._stood_lock:
+            self._stood_in = {n: m for n, m in self._stood_in.items() if n != who}
+
     def _note_open(self, who, address):
         self._held_closed = False
         try:
@@ -6514,7 +6566,7 @@ class Control:
         role = self.account_role(person, kept)
         if person in self._roles_limited and self._key_sums(whose).get(who) not in self._roles_limited[person]:
             return ""
-        return role
+        return role or ("admin" if self.stands_in(who, whose) else "")
 
     # ---- audit ----------------------------------------------------------------------
     AUDIT_LOOK_EVERY = 3600     # seconds: how often a written line also looks for lines older than privacy.audit_days
@@ -6755,7 +6807,7 @@ class Control:
             if h:
                 providers.require(h.provider() or providers.DEFAULT, action[4:])
                 key = providers.server_key(*providers.identity(h, providers.for_host(h), providers.reference(h)))
-                if confirmed is not None and not providers.agrees(self.fleet_path, hosts[0], confirmed, key):
+                if confirmed is not None and not providers.agrees(confirmed, key):
                     raise KiwiError("The server changed. Check %s again." % hosts[0])
                 argv.append("--confirmed=" + key)
             elif job or confirmed is not None:
@@ -8060,6 +8112,8 @@ class Control:
             found = fedmod.partners(self.fleet_dir)
         except (yaml.YAMLError, KiwiError):
             raw, found = None, {}
+        for name in found:
+            self._links_forget(name)
         said, apply = link_said(said, raw if isinstance(raw, dict) else {}, found, info,
                                 (tmp, self.run, self.fleet_dir, os.path.realpath(self.fleet_dir)))
         return said, signed, apply
@@ -8139,6 +8193,7 @@ class Control:
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(self.links_dir, name + ".json"))
             self._links_new.discard(name)
+            self._links_forget(name)
             self._links_refused.pop(name, None)
             self._links_said.pop(("network", name), None)
         self.audit(user, "ended the link with another network", partners=[name])
@@ -10253,7 +10308,7 @@ class Control:
         return {"text": r.stdout}
 
     def vps_server(self, name):
-        """Only the snapshots need the provider. The page comes back for them, also when the first look failed."""
+        """Its permanent id and its snapshots, from its provider. The page comes back for them, also when the first look failed."""
         from . import config, providers
         if self.locked():
             return {"error": "the secret store is closed: log in"}
@@ -10268,7 +10323,7 @@ class Control:
                 return {"error": "No such machine."}
             at = fleet.hosts[name].provider() or providers.DEFAULT
             rescue = providers.allows(at, "rescue") and os.path.isfile(kept)
-            if not providers.allows(at, "snapshots"):
+            if not (providers.allows(at, "snapshots") or providers.allows(at, "restart")):
                 return {"provider": at, "rescue_password": rescue}
             look = self._vps_looks.get(name)
             if not look:
@@ -10277,7 +10332,7 @@ class Control:
                 def work():
                     try:
                         key = providers.confirmed(self.fleet_path, name)
-                        result = dict(self._vps_snapshots(name, key), confirmed=key)
+                        result = dict(self._vps_snapshots(name, key) if providers.allows(at, "snapshots") else {}, confirmed=key)
                     except subprocess.TimeoutExpired:
                         result = {"error": "Its provider took too long to answer."}
                     except Exception as e:      # even a bad reply must end the page's wait
@@ -14027,8 +14082,26 @@ class Control:
         for partner, what in got:
             if partner in linked:
                 linkinfo.keep(self.links_dir, partner, what, self.clock())
+                self._links_late[partner] = hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()
+        self._links_due()
+
+    LINK_CHANGES = 6            # an hour: how often what one linked network says changes this one's data, which is encrypted anew each time
+
+    def _links_due(self):
+        """What a linked network said is taken now, or, where it changed something here LINK_CHANGES times within the hour, later: then what it
+        said last (one that says each minute that the link ended, and that it did not)."""
+        now = self.clock()
+        for partner, what in list(self._links_late.items()):
+            took = self._links_took[partner] = [t for t in self._links_took.get(partner, ()) if 0 <= now - t < 3600]
+            if len(took) < self.LINK_CHANGES:
+                del self._links_late[partner]
                 self._links_new.add(partner)
-                self._links_hears(("network", partner), hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest())
+                self._links_hears(("network", partner), what)
+
+    def _links_forget(self, name):
+        """A person took its link file, or ended the link: what it says next is taken at once."""
+        self._links_took.pop(name, None)
+        self._links_late.pop(name, None)
 
     def _links_hears(self, who, what):
         """Something else than before is told to the linked networks after it: what they have is not said again, and the next is."""
@@ -14048,6 +14121,7 @@ class Control:
         """What linked networks said since, taken: a rotated CA, the certificates it signed for this network's machines,
         its machines' requests (linkinfo.take). The networks something changed for."""
         from . import config, linkinfo
+        self._links_due()
         if not self._links_new or self.locked() or self.restored() is not None:
             return []
         if not self.lock.acquire(blocking=False):       # a job has the network: the next round
@@ -14066,9 +14140,11 @@ class Control:
                 except (KiwiError, OSError, ValueError) as e:       # (what it had taken of it by then is kept too)
                     util.warn("control: what the linked network %s said: %s" % (partner, e))
                     broke = True
+                    self._links_took.setdefault(partner, []).append(self.clock())
                     continue
                 if done:
                     changed[partner] = done
+                    self._links_took.setdefault(partner, []).append(self.clock())
                 if bad:
                     refused[partner] = bad
             if changed or broke:

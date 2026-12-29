@@ -1294,7 +1294,7 @@ def as_line(bits, most=TEXT_LIMITS["line"]):
 
 
 def server_title(at):
-    return "Server snapshots" if providers.allows(at, "snapshots") else "Rescue system"
+    return "Server snapshots" if providers.allows(at, "snapshots") else "Rescue system" if providers.allows(at, "rescue") else "Restart at provider"
 
 
 def machine_menu(m):
@@ -3320,13 +3320,13 @@ def boot_key_place(name, seen):
 
 def server_place(name, server, shown=None):
     """A rented machine at its hosting provider (its ⋮, Server snapshots…): its server snapshots, Take, Go back… per
-    snapshot (asked first), its provider's rescue system on and off, its root password shown once on asking. `server`:
+    snapshot (asked first), its provider's rescue system on and off, off and on there, its root password shown once on asking. `server`:
     control.vps_server; `shown`: the rescue password, the page's after its Show (Kiwi asks the group's `secret`)."""
     parts = []
     if server.get("error"):
         parts.append({"kind": "banner", "title": server["error"], "level": "bad"})
     elif server.get("waiting"):
-        parts.append({"kind": "note", "text": "Waiting for the server snapshots from the hosting provider."})
+        parts.append({"kind": "note", "text": "Waiting for the hosting provider."})
     rows = [row("New server snapshot", "A copy of its disk now, while it runs", buttons=[button("Take", "run:vps-snapshot:%s" % name)])]
     for s in server.get("snapshots") or []:
         when = timeline.said_at(s.get("creationTime"))
@@ -3341,6 +3341,8 @@ def server_place(name, server, shown=None):
                   buttons=[button("Leave" if on else "Start…", "vps-rescue:%s:%s" % ("off" if on else "on", name))])]
     if providers.allows(at, "rescue"):
         parts.append(group("Rescue system", rescue))
+    if providers.allows(at, "restart"):
+        parts.append(group("", [row("Restart at provider", "Off and on at its hosting provider", buttons=[button("Restart…", "machine:vps-restart:%s" % name)])]))
     if on and providers.allows(at, "rescue"):      # (a group of its own: a group with a secret gives Kiwi only that address)
         parts.append(group("Root password", [row(shown, "Each time in the audit log", copy=True, lines=0, password=True) if shown else
                                              row("Show", "Each time in the audit log", buttons=[button("Show", "rescue:%s" % name)])],
@@ -4085,6 +4087,8 @@ def devices(net, q="", now=None):
     [{name, kind, report, why}]."""
     from . import machtable
     now = now or time.time()
+    machines = (net.get("info") or {}).get("hosts") or []
+    alone = bool(machines) and not any(h.get("role") == "master" for h in machines)     # (no VPN: docs/design/no-master.md)
     t = machtable.device_table(net.get("devices") or [], q)
     words = t["q"].lower().split()
 
@@ -4102,6 +4106,8 @@ def devices(net, q="", now=None):
               for g in (t["sites"] if by_site else [{"site": "", "slug": "", "devices": t["devices"]}])]
     if net.get("locked"):
         empty, groups = "The secret store is closed: open it and the devices show.", []
+    elif not t["all"] and alone:
+        empty, groups = "No VPN without a master. %s makes a phone a controller." % areas.add_label("device"), []
     elif not t["all"]:
         empty, groups = "No device yet: %s puts a phone or a PC on the VPN." % areas.add_label("device"), []
     elif not t["shown"]:
@@ -4131,7 +4137,7 @@ def devices(net, q="", now=None):
     # the network's CA, for a phone or PC that has only the VPN (plain WireGuard): its sites' certificates check out
     # (the research of 13 Dec 2026: offered only while a CA rotation ran)
     parts.append(group("", [go_row("Use this network", "QR code for a person who only uses its services", "Show…", "/devices/use", "flat")]))
-    parts.append(group("", [row("CA certificate", "For a device with only the VPN",
+    parts.append(group("", [row("CA certificate", "For devices without a Kiwi app" if alone else "For a device with only the VPN",
                                 buttons=[button("Download", "/api/client/ca?download=1", "flat")])]))
     parts.append(group("This controller", [go_row("Connect this controller", "Split tunnel: network only",
                                                   "Connect…", "connect")], where="app"))
@@ -4550,15 +4556,16 @@ def desktop_overview(v, said, now):
     name, rep, row_ = v["name"], v.get("report"), v.get("row") or {}
     f = (rep or {}).get("facts") or {}
     parts = []
-    if v.get("media"):
-        old = v.get("media_old")
-        parts.append(group("Install media", [
-            row("Its install media, %d MB" % round(v["media"] / 1048576), "Outdated: made before its keys were rotated" if old else
-                "For a USB stick to start %s from" % name, lines=0, icon=["dialog-warning-symbolic", "warn", "Make it again"] if old else None,
-                info="It installs its OS on an encrypted disk and is enrolled at its first start, within 14 days.",
-                buttons=[button("Download", "/desktops/%s/media" % name, "suggested"),
-                         button("Delete", "desk-media-drop:" + name, ask=["Delete its install media here?", "Make install media… makes "
-                                                                                "them again.", "Delete"])])], where="page"))
+    # the control node's (the page: a download), and the ones this controller made itself (Kiwi Server: `media_here`)
+    for size, old, where, first in ((v.get("media"), v.get("media_old"), "page", button("Download", "/desktops/%s/media" % name, "suggested")),
+                                    (v.get("media_here"), v.get("media_here_old"), "app", button("Write stick…", "desk-stick:" + name, "suggested"))):
+        if size:
+            parts.append(group("Install media", [
+                row("Its install media, %d MB" % round(size / 1048576), "Outdated: made before its keys were rotated" if old else
+                    "For a USB stick to start %s from" % name, lines=0, icon=["dialog-warning-symbolic", "warn", "Make it again"] if old else None,
+                    info="It installs its OS on an encrypted disk and is enrolled at its first start, within 14 days.",
+                    buttons=[first, button("Delete", "desk-media-drop:" + name, ask=["Delete its install media here?", "Make install media… makes "
+                                                                                     "them again.", "Delete"])])], where=where))
     if said["takes"]:
         acts = [row("Update OS", "Its OS update, now: rpm-ostree or apt", go="desk-order:update:" + name, act=True),
                 row("Apply profile", "Reapply CA and VPN", go="desk-order:profile:" + name, act=True)]
@@ -5504,14 +5511,14 @@ def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", a
     title = next((t for k, t, _x in addone.KINDS if k == kind), "")
     place = {"key": "add-device", "title": "Add device", "sub": title, "back": {"to": "/devices", "label": "Devices"}}
     if not title:
-        return dict(place, parts=[group(addone.ASK["kind"], add_choice(addone.KINDS, "/add?kind=")),
+        return dict(place, parts=[group(addone.ASK["kind"], add_choice(addone.KINDS_ALONE if alone else addone.KINDS, "/add?kind=")),
                                   {"kind": "note", "text": "A server, a board or a router:", "links": [("Add machine", "/machines/add")]},
-                                  {"kind": "note", "text": "A PC on your VPN already:", "links": [("Add controller", "/controllers")]}])
+                                  {"kind": "note", "text": "A PC in your network already:" if alone else "A PC on your VPN already:", "links": [("Add controller", "/controllers")]}])
     if kind == "pc" and not way:
         return dict(place, back={"to": "/add", "label": addone.ASK["kind"]}, parts=[
-            group(addone.ASK["way"], add_choice(addone.PC_WAYS, "/add?kind=pc&way="))])
+            group(addone.ASK["way"], add_choice([w for w in addone.PC_WAYS if w[0] != "vpn" or not alone], "/add?kind=pc&way="))])
     what, title = way or kind, next((t for k, t, _x in addone.PC_WAYS if k == way), title)
-    parts = [group(title, [add_rows(f) for f in addone.fields(what, groups, pick, name)])]
+    parts = [group(title, [add_rows(f) for f in addone.fields(what, groups, pick, name, alone)])]
     if missing:
         lacks, _dot, then = missing.partition(". ")
         parts.insert(0, group("", [row(lacks, then.rstrip("."), icon=["dialog-warning-symbolic", "warn", ""], go="/machines")]))
@@ -5598,7 +5605,7 @@ LAST_ADMIN = "The last admin: only the network password logs in then"
 
 
 # (beside a new recovery key where admins have accounts. The days: Control.ADMIN_KEPT_HOURS)
-KEY_ALONE = "Only this key opens the closed secret store without an admin's device, or lets you in when Accounts has not answered for 7 days."
+KEY_ALONE = "Without an admin's device only this key opens the closed secret store, or lets you in when Accounts has not answered for 7 days."
 
 
 def ways_in(admins, enrolled, own, tried, remove_admin="", remove_device="", remove_factor=""):

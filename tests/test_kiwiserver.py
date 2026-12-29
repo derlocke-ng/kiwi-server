@@ -14563,6 +14563,7 @@ class TestManage(Base):
             self.assertTrue(data.startswith(b"#!/usr/bin/env bash"), data[:40])
             self.assertIn(b"KS_HOSTNAME=", data)
             self.assertIn("sudo bash /var/lib/kiwi-server/role.sh --force", out)
+            self.assertIn("holds this machine's passwords and keys", out)       # (uploaded on purpose, so that somebody can run it there: said)
             rc, out, err = self.run_cli("apply", f.path, "sh3", "--ssh", "admin@192.168.1.7")
             self.assertEqual(rc, 0, err)
             # the role, then a look whether the starter's TPM still opens the disk (a CoreOS machine without rings)

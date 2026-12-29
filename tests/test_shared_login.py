@@ -97,6 +97,6 @@ class TestBothHalves(Joins):
             self.c.keys_follow()
             self.c.lock_store("mira")
             self.assertTrue(controlsync.me_api(here, key)["opens"])
-            self.assertTrue(controlsync.open_there(here, key))
+            self.assertEqual(controlsync.open_there(here, key), {})
             self.assertEqual(controlsync.me_api(here, key)["node"], "open")
         self.assertFalse(self.c.locked())

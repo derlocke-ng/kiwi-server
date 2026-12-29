@@ -10,11 +10,12 @@ the page has to lock soon, "like 5 minutes". Kiwi on the phone and Kiwi Server l
 - **What was typed stays.** The page underneath is kept, only not shown. After unlocking it goes on where it was.
 - **Unlocking** takes what the login took: the network password, or *Log in* with the account, in a tab of its own that closes
   itself. A different person or an ended login starts a new login at Overview.
-- **Switch user** is for a computer that several admins share: it ends the login that is locked and shows the login page. The next
+- **Switch user** is for a computer that several admins share (with one network password there is nobody else: *Log out*): it ends the login that is locked and shows the login page. The next
   one logs in with an account of their own and gets their own rights and their own name in the audit log. Nothing the one before
   typed is left.
 - **It says who is logged in** and what unlocks: "Logged in as admin" with the field *Network password* (the one password of the
   network, whoever knows it is "admin"), or "Logged in as mira" with *Unlock with account* (her own password and second factor).
+  An emergency login where admins have accounts has nothing of its own to unlock with: *Unlock with account* starts a new login.
 - **No line of explanation** on the lock screen. If a form with unsaved input is underneath, it says *Unsaved input is kept*.
 - **12 hours after the login** it ends for good, as today. A locked page can be unlocked until then.
 - **Every tab of the same browser** locks and unlocks together.
@@ -58,8 +59,16 @@ domain: the accounts' cookie is sent only then (`SameSite=Lax`). Elsewhere the l
 
 ## An emergency login belongs to a person
 
-With *Emergency only* on, the page asks *Who are you?* after the right password. It offers the admins it knows.
-A person can type another name. An empty name and `no name` both leave the question open.
+There are three kinds:
+
+| Where | What it is |
+|---|---|
+| Admins have accounts (*Use accounts…*) | no network password exists. *Can't log in?*, **Recovery key** logs in once |
+| Admins have accounts, and Accounts has not answered for 7 days | an admin's own device that opens the secret store with its key is an admin's until Accounts answers ([controllers.md](controllers.md), Roles) |
+| One network password, *Emergency only* on | the network password, while the store is closed, the accounts are down or no admin can log in |
+
+After the right recovery key or network password the page asks *Who are you?*. It offers the admins it knows.
+A person can type another name. An empty name and `no name` both leave the question open. A device's login has its person's name.
 
 Opening the closed store or setting a new password with the recovery key makes an entry at once, even without a name.
 The page fills in the name on the same entry. A controller uses its person's name or gives one later.
@@ -77,9 +86,10 @@ proven to be that person's without the accounts, and one person's code can be ta
 
 ## The login page
 
-It looks like the lock screen: *Log in with account*, and under it *Network password*, folded. No list of people: whoever logs in
+It looks like the lock screen. *Use accounts…* under *Controllers* decides whether a network password exists at all
+([controllers.md](controllers.md)): with it on, *Log in with account* stands alone. Before, *Network password* is folded under it. No list of people: whoever logs in
 types their name at the accounts' page, so the page tells no stranger who exists. Any account can be an admin, whatever its name.
-*Controllers, Network password, Emergency only* puts the login "admin" to sleep: it is refused, and the refusal is in the audit log,
+On a network that keeps its password, *Controllers, Network password, Emergency only* puts the login "admin" to sleep: it is refused, and the refusal is in the audit log,
 unless the store is closed, the accounts are down, or no admin who has logged in here can still log in (`Control.login`). It cannot go away
 altogether: it opens the network's secrets after a restart, and it is the way in when the accounts fail.
 
@@ -90,6 +100,10 @@ What the page shows (the owner, 28 December 2026: where every login has to belon
 | No accounts | the network password only |
 | Accounts | *Log in with account*, under it *Network password*, folded. While the secret store is closed: *Network password* alone, open |
 | Accounts, *Emergency only* | *Log in with account* alone. The network password appears only while it would be taken |
+| Admins have accounts | *Log in with account* alone. While the secret store is closed no login: *Open it with* an admin's own phone or computer, or the recovery key |
+
+One link, *Can't log in?*, leads to every way back in, for each of these networks: another admin's reset link, one's own phone or
+computer, the recovery key, and with a network password also Kiwi Server's *New…* and *Credential reset* (`/login/help`).
 
 The page decides this as the login does, by the same function, so nothing is hidden that would be accepted.
 
@@ -99,7 +113,7 @@ They count as wrong logins do (the same limit for each address and account). The
 
 ## What is told of an emergency login
 
-Every notification channel and every controller get "Emergency login with the network password", without a name: it can land on a lock
+Every notification channel and every controller get "Emergency login with the network password" (or "with the recovery key", "with an admin's device"), without a person's name: it can land on a lock
 screen. The name, the address and the reason are on the Overview and in the audit log.
 
 ## Built from this list

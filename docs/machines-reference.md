@@ -619,7 +619,7 @@ an app, renew a certificate, then:
 
 ```bash
 kiwi-server apply fleet.yaml papaya            # re-render, send the role script over SSH, run it
-kiwi-server apply fleet.yaml papaya --no-run   # only put it at /var/lib/kiwi-server/role.sh
+kiwi-server apply fleet.yaml papaya --no-run   # upload it to /var/lib/kiwi-server/role.sh, and do not run it
 kiwi-server status fleet.yaml               # when each role was applied, uptime, kiwi-stack status
 ```
 
@@ -628,6 +628,10 @@ own SSH key when there is one (an `admin.ssh_keys` entry like `secrets/admin_ed2
 whose private key lies next to it) and your SSH agent otherwise. Nothing asks for
 a password; the install gave the local admin user passwordless sudo.
 `--ssh core@192.168.1.7` reaches a machine whose name does not resolve yet.
+
+The role script holds the machine's passwords and private keys. `--no-run` uploads it whole: it is there so that you
+can read it on the machine or run it yourself. Only root can read it, and it stays until the next `apply`, which
+deletes it after its run. `kiwi-server render` writes the same script into `output/` on this computer and sends nothing.
 
 The script runs with `--force`, so the apps' files are rewritten and their
 containers restarted with whatever changed; the disk and the OS are not touched.

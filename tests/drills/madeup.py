@@ -808,7 +808,8 @@ def send_backup(host, asked, out, breaks=False):
     out.flush()
     for n, piece in enumerate(pieces):
         if breaks and n == 3:
-            break
+            sys.stdout.flush()
+            os._exit(11 if breaks == "pruned" else 1)
         out.buffer.write(piece)
     out.buffer.flush()
 

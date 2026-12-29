@@ -2320,7 +2320,7 @@ def backup_apps_place(name, got, titles=None, error=""):
     parts = []
     if rows:
         newest = max(got["apps"], key=lambda a: a["newest"])
-        parts.append(group("Apps", rows, info=OPENS_INFO, desc="Last backup %s, on %s" % (backup_day(newest["newest"]), facts.listed(newest["sources"])),
+        parts.append(group("Apps", rows, info=OPENS_INFO, desc="Last backup %s, on %s" % (backup_day(newest["newest"]), newest["on"]),
                            key="apps"))
     elif not missed and not error:
         parts.append({"kind": "status", "icon": "drive-harddisk-symbolic", "title": "No backups", "desc": "Its backup server keeps none of it."})
@@ -2399,13 +2399,20 @@ def backup_files_place(name, got, titles=None, error=""):
         jump.append({"label": "Older", "q": to(cursor=years[5][1]), "on": first in [y for y, _c in years[5:]]})
     many = len({x["source"] for x in got["backups"]}) > 1
 
+    said = [(x["source"], backup_day(x["time"])) for x in got["backups"]]
+
+    def day(x):
+        """Its time; to the second where two of one server are of one minute."""
+        d = backup_day(x["time"])
+        return d + util.at(timeline._ts(x["time"]), ":%S") if said.count((x["source"], d)) > 1 else d
+
     def then(x):
         """The same folder in another backup; from the top where that one does not have the shared folder."""
         at = next((r["root"] for r in x["roots"] if r["label"] == label.get(got["root"])), None)
         return to(source=x["source"], id=x["id"], root=at, path=path if at is not None else [])
     part = {"kind": "files", "do": "backup-ls:%s" % name, "get": "backup-get:%s" % name, "here": here,
             "day": backup_day(b["time"]),
-            "days": [{"label": backup_day(x["time"]), "sub": "On %s" % x["source"] if many else "",
+            "days": [{"label": day(x), "sub": "On %s" % x["source"] if many else "",
                       "q": then(x), "on": (x["id"], x["source"]) == (b["id"], b["source"])} for x in got["backups"]],
             "crumbs": [{"label": said, "q": q if i < len(crumbs) - 1 else None} for i, (said, q) in enumerate(crumbs)],
             "count": " · ".join([format(n["files"], ",") + (" file" if n["files"] == 1 else " files"), size_short(n["size"])]) if n["files"] else "",

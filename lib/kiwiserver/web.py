@@ -2900,7 +2900,7 @@ class BackupFiles(Response):
                 piece = await piece
                 sent += len(piece)
                 if not piece or sent > got.length:
-                    self.broke()
+                    await run_in_threadpool(lambda: self.broke(got.pruned()))
                     raise ConnectionError("a download from a backup broke off")
                 await send({"type": "http.response.body", "body": piece, "more_body": sent < got.length})
             if not got.length:
@@ -6460,7 +6460,8 @@ def make_app(control: Control):
                 try:
                     if what == "download":
                         return attached(control.download_backup(name, asked, stop=gone), mark,
-                                        lambda: control.audit(u, "download from a backup broke off", **where))
+                                        lambda pruned: control.audit(u, "download from a backup " + (
+                                            "stopped: the backups are being pruned" if pruned else "broke off"), **where))
                     got = control.open_backup(name, asked, stop=gone)
                 except (openbackup.Refused, KiwiError, OSError) as e:
                     with contextlib.suppress(OSError):
@@ -6479,8 +6480,8 @@ def make_app(control: Control):
             place = (uimod.backup_apps_place if what == "open" else uimod.backup_files_place)(name, got, titles, error)
             if program:
                 return JSONResponse(dict(got, place=place), headers=head)
-            r = shared_place(request, "/backups", place, error=error or None, said="" if what == "download" else
-                             markupsafe.Markup(uihtml.files_js(request.url.path, raw.decode("utf-8", "replace"))))
+            r = shared_place(request, "/backups", place, error=error or None, said="" if what == "download" else markupsafe.Markup(
+                uihtml.files_js(request.url.path, raw.decode("utf-8", "replace") if len(raw) <= openbackup.ASKED_MOST else "{}")))
             r.status_code = status
             r.headers.update(head)
             return r
@@ -6492,9 +6493,9 @@ def make_app(control: Control):
             if re.fullmatch(r"[0-9a-f]{16}", mark):       # (tells the page that the browser has it now)
                 head["Set-Cookie"] = "kiwi-download=%s; Path=/; Max-Age=60; SameSite=Strict" % mark
 
-            def said():
+            def said(pruned):
                 with contextlib.suppress(OSError):
-                    broke()
+                    broke(pruned)
             return BackupFiles(got, head, said)
         # Cancel, or a closed tab: restic on the backup server ends too. (The body is read, so the next message is the end of the
         # connection. request.is_disconnected() never sees it here: the middlewares between lose the message it peeks for)

@@ -43,6 +43,7 @@ WORDS = (
     (r"files of a backup downloaded: (.+?)(?: on (.+))?", "Backup files downloaded", "{0} of {host}"),
     (r"backup not opened", "Backup not opened", "{host}"),
     (r"download from a backup broke off", "Download broken off", "Backup of {host}"),
+    (r"download from a backup stopped: the backups are being pruned", "Download stopped", "Backups of {host} being pruned"),
     (r"a person's data downloaded", "Data export downloaded", ""),
     (r"LUKS password shown", "LUKS password shown", "{host}"),
     (r"own LUKS password set", "LUKS password chosen", "{host}"),

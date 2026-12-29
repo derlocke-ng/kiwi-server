@@ -7623,40 +7623,61 @@ class Control:
         return {"parts": parts, "missed": [sv["server"] for sv in data.get("servers") or [] if not sv.get("ok")]}
 
     OPEN_MOST = 285         # seconds of one look into a backup (the proxy waits five minutes)
+    LOOKS = threading.BoundedSemaphore(4)       # at a time: each holds one of the page's 40 threads while it waits
 
-    def _open_command(self, host, errors):
-        """`kiwi-server backups … --open`, which waits for its question, in a process group of its own (its ssh too)."""
+    def _open_command(self, host, ask, stop):
+        """`kiwi-server backups … --open` with its question, in a process group of its own (its ssh too). The question lies in a file in
+        memory, never on a disk: read whole however late the command begins to read, which a pipe is not."""
         from . import openbackup
         if self.locked():
             raise openbackup.Refused(423, "The secret store is closed: log in.")
+        if stop is not None and stop.is_set():
+            raise openbackup.Refused(504, "Stopped.")
         if not HOST.match(host or "") or host not in {h.get("name") for h in (self.fleet_info() or {}).get("hosts") or []}:
             raise openbackup.Refused(404, "No such machine.")
-        return subprocess.Popen(list(self.kiwi) + ["backups", self.fleet_path, host, "--open", "--porcelain"], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=errors, cwd=self.fleet_dir, env=self._env(), start_new_session=True)
+        with os.fdopen(os.memfd_create("question"), "w+b") as asked:
+            asked.write(json.dumps(ask).encode())
+            asked.seek(0)
+            if stop is not None and stop.is_set():
+                raise openbackup.Refused(504, "Stopped.")
+            return subprocess.Popen(list(self.kiwi) + ["backups", self.fleet_path, host, "--open", "--porcelain"], stdin=asked,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), start_new_session=True)
+
+    def _one_of_few(self):
+        from . import openbackup
+        if not self.LOOKS.acquire(blocking=False):
+            raise openbackup.Refused(429, "Other backups are being opened. Try again in a moment.")
 
     def download_backup(self, host, ask, stop=None):
-        """Files out of a backup: an openbackup.Download, whose bytes are read as they come. `ask` and `stop` as open_backup's."""
+        """Files out of a backup: an openbackup.Download, whose bytes are read as they come. `ask` and `stop` as open_backup's. It counts
+        as a look until its first byte."""
         from . import openbackup
-        return openbackup.Download(self._open_command(host, subprocess.DEVNULL), ask, host, self.OPEN_MOST, stop)
+        self._one_of_few()
+        try:
+            return openbackup.Download(self._open_command(host, ask, stop), host, self.OPEN_MOST, stop)
+        finally:
+            self.LOOKS.release()
 
     def open_backup(self, host, ask, stop=None):
         """What a machine's backups hold, read on its backup servers (openbackup.py): the answer to `ask` ({what: open|ls, source,
         app, id, root, path, sort, cursor}); openbackup.Refused with its words and status. `stop`: an Event; set, the look ends
         (who asked is gone), and with it the command, its SSH connection and restic there."""
         from . import openbackup
-        p = self._open_command(host, subprocess.PIPE)
-        until, data = time.monotonic() + self.OPEN_MOST, json.dumps(ask).encode()
+        self._one_of_few()
         try:
-            while True:
-                try:
-                    out, _err = p.communicate(data, timeout=0.5)
-                    break
-                except subprocess.TimeoutExpired:
-                    data = None                 # (communicate goes on with what it has: the input is given once)
-                    if time.monotonic() > until or (stop is not None and stop.is_set()):
-                        raise openbackup.Refused(504, "The backup server did not answer in time.") from None
+            p, until = self._open_command(host, ask, stop), time.monotonic() + self.OPEN_MOST
+            try:
+                while True:
+                    try:
+                        out, _none = p.communicate(timeout=0.5)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() > until or (stop is not None and stop.is_set()):
+                            raise openbackup.Refused(504, "The backup server did not answer in time.") from None
+            finally:
+                openbackup.end(p)
         finally:
-            openbackup.end(p)
+            self.LOOKS.release()
         try:
             said = json.loads(out)
             if "answer" in said:

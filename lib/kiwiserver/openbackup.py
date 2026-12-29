@@ -18,6 +18,7 @@ import hashlib
 import itertools
 import json
 import os
+import posixpath
 import re
 import select
 import shlex
@@ -39,7 +40,7 @@ FEW = 5                         # so many come one by one, whatever else is in t
 SKIP = 60 << 20                 # bytes read for nothing that take as long as a run of restic (measured: 0.65 s, 230 MB/s; a disk is slower)
 SKIP_MOST = 4 << 30             # ...in one download: the browser hears nothing meanwhile
 LINE_MOST = 1 << 20             # of one record of restic's
-LIST_MOST = 32 << 20            # of its list of backups
+LIST_MOST = 32 << 20            # of its list of backups, and of the names in one folder
 PATH_MOST = 4096                # of a path in a backup (the script takes no more)
 SECONDS = {"snapshots": 100, "ls": 175, "tree": 175}    # an answer may take: both come before control.OPEN_MOST, so that a server that
                                 # hangs is said beside the good answer of another
@@ -75,10 +76,12 @@ def cloud(host):
     data = (s.get("nextcloud_datadir") or own + "/knnc-data").rstrip("/")
     shared = s.get("shared_folders") if isinstance(s.get("shared_folders"), dict) else {}
     out = [(data, "", "people")]
+    # (compared as the machine reads them: /mnt/x/../data is /mnt/data; named as the backup has them)
+    whole = lambda p: posixpath.normpath("/" + p.lstrip("/")).rstrip("/") + "/"      # noqa: E731
     for label, path in sorted(shared.items()):
         path = str(path).rstrip("/")
-        if path and not any((x + "/").startswith(path + "/") for x in (data, own)) and not (path + "/").startswith(data + "/"):
-            out.append((path, str(label), "all"))
+        if path.startswith("/") and not any(whole(x).startswith(whole(path)) for x in (data, own)) and not whole(path).startswith(whole(data)):
+            out.append((path, str(label) or path, "all"))
     return out
 
 
@@ -185,7 +188,7 @@ def begin(host, q):
 # ---- the backup servers ------------------------------------------------------------------------------------------------
 
 # what backup-open.sh and restic end with -> (HTTP status, what it says of the server {on} and the machine {of})
-ENDS = {10: (404, "{on} holds no backups of {of}."), 11: (409, "The backups on {on} are being pruned. Try again in some minutes."),
+ENDS = {10: (404, "{on} holds no backups of {of}."), 11: (409, "Stopped: the backups on {on} are being pruned. Try again later."),
         12: (502, "The password of {of}'s backups on {on} is another one than the network's."),
         66: (503, "The backup disk of {on} is not mounted."), 67: (503, "{on} does not have restic yet. Apply {on}, then try again."),
         75: (429, "{on} is reading another backup. Try again when that is done."),
@@ -208,6 +211,18 @@ def why(e, server, host):
     return Refused(status, text.format(**names))
 
 
+class Budget:
+    """So many bytes for several who read at the same time."""
+
+    def __init__(self, left):
+        self.left, self.lock = left, threading.Lock()
+
+    def take(self, n):
+        with self.lock:
+            self.left -= n
+            return self.left >= 0
+
+
 class Source:
     """One backup server's copy of a machine's backups."""
 
@@ -219,7 +234,7 @@ class Source:
 
     def pieces(self, mode, ident="", path=""):
         """What backup-open.sh writes in this mode: a remote.Pieces."""
-        if not self.password or "\n" in self.password:
+        if not self.password or set("\n\0") & set(self.password):
             raise Refused(503, "The password of %s's backups is not here." % self.host.name)
         data = "%s\0%s\0%s\0%s\n" % (self.host.hostname, ident, path, self.password)
         self.tgt = self.tgt or remote.reach(self.server)
@@ -227,15 +242,17 @@ class Source:
         return remote.Pieces(self.tgt, "exec bash %s %s" % (shlex.quote(self.script), mode), data.encode("utf-8"),
                              **({"first": most, "quiet": most, "total": most} if most else {}))
 
-    def backups(self):
+    def backups(self, budget=None):
         """Its finished backups of the machine, newest first: [{id, time, app, kind, paths, size}]. One that is not as the backup
-        app writes them (another machine's, other tags) is no backup of an app and is left out."""
+        app writes them (another machine's, other tags) is no backup of an app and is left out. `budget`: what the lists of all
+        servers may have together."""
+        budget = budget or Budget(LIST_MOST)
         text = bytearray()
         try:
             with self.pieces("snapshots") as out:
                 for piece in out:
                     text += piece
-                    if len(text) > LIST_MOST:
+                    if not budget.take(len(piece)):
                         raise Refused(413, "%s holds too many backups of %s to list. Prune them first." % (self.server.name, self.host.name))
             found = json.loads(text.decode("utf-8", "replace"))
             if not isinstance(found, list):
@@ -291,12 +308,15 @@ class Source:
         """What is right in a folder of a backup, record by record as restic says it: {name, type, size, mtime}. Refused (404)
         where there is no such folder: restic goes through folders only, so its record of the folder itself says that every
         step to it is one, and none a link."""
-        there = False
+        there, names = False, 0
         with contextlib.closing(self.nodes("ls", ident, top)) as nodes:
             for path, name, e in nodes:
                 if path == top:
                     there = e["type"] == "dir"
-                elif there and path == "%s/%s" % (top.rstrip("/"), name):
+                elif there and "/" not in name and path == "%s/%s" % (top.rstrip("/"), name):
+                    names += len(name.encode("utf-8", "replace"))       # (a backup is what its machine wrote, also one that somebody broke into)
+                    if names > LIST_MOST:
+                        raise Refused(413, "The names in this folder are too long to show.")
                     yield e
         if not there:
             raise Refused(404, "This folder is not in this backup.")
@@ -387,9 +407,10 @@ def answer_open(host, found, missed, q):
         every = [x for x in every if x[2]["app"] == q["app"]]
     apps = {}
     for at, s, r in every:
-        a = apps.setdefault(r["app"], {"app": r["app"], "runs": set(), "parts": {}, "sources": [], "opens": False})
+        a = apps.setdefault(r["app"], {"app": r["app"], "runs": set(), "parts": {}, "sources": [], "opens": False, "on": s.server.name})
         a["runs"].add(r["time"])
-        a["parts"].setdefault(r["kind"], r["size"])             # (its newest one: the list is newest first)
+        if a["on"] == s.server.name:                            # (the newest one, and the other part of it there: newest first)
+            a["parts"].setdefault(r["kind"], r["size"])
         if s.server.name not in a["sources"]:
             a["sources"].append(s.server.name)
         a["newest"], a["oldest"] = max(at, a.get("newest", at)), min(at, a.get("oldest", at))
@@ -397,7 +418,7 @@ def answer_open(host, found, missed, q):
     at = begin(host, q)
     return {"backups": [listed(host, s, r) for _at, s, r in every[at:at + ROWS]], "missed": missed,
             "next": cursor(host, q, at + ROWS) if len(every) > at + ROWS else None,
-            "apps": [{"app": a["app"], "backups": len(a["runs"]), "newest": a["newest"], "oldest": a["oldest"], "sources": a["sources"],
+            "apps": [{"app": a["app"], "backups": len(a["runs"]), "newest": a["newest"], "oldest": a["oldest"], "sources": a["sources"], "on": a["on"],
                       "size": sum(x or 0 for x in a["parts"].values()) or None, "opens": a["opens"]} for _n, a in sorted(apps.items())]}
 
 
@@ -434,7 +455,8 @@ def answer_ls(host, found, missed, q):
     for e in files:
         try:
             t = backup.taken({"time": e["mtime"]})
-            e["at"], e["month"] = t.timestamp(), t.astimezone(zone).strftime("%Y-%m")
+            here = t.astimezone(zone)
+            e["at"], e["month"] = t.timestamp(), "%04d-%02d" % (here.year, here.month)
         except (ValueError, OverflowError, OSError):
             e["at"], e["month"], e["mtime"] = 0.0, "", None
         months[e["month"]] = months.get(e["month"], 0) + 1
@@ -453,7 +475,7 @@ def answer_ls(host, found, missed, q):
              "opens": e["type"] == "dir" and name_ok(e["name"]), "download": taken(root["whose"], q["path"], e)} for e in rows[at:at + ROWS]]
     return {"backup": listed(host, source, row), "root": q["root"], "path": q["path"], "sort": q["sort"], "whose": root["whose"],
             "entries": page, "begin": at, "count": {"folders": len(folders), "files": len(files), "size": sum(e["size"] or 0 for e in files)},
-            "months": {k: v for k, v in months.items() if k}, "years": [[y, cursor(host, q, i) if n else ""] for n, (y, i) in enumerate(years)],
+            "months": {k: v for k, v in months.items() if k}, "years": [[y, cursor(host, q, i) if n or i >= ROWS else ""] for n, (y, i) in enumerate(years)],
             "before": None if not at else cursor(host, q, at - ROWS) if at > ROWS else "",
             "next": cursor(host, q, at + ROWS) if len(rows) > at + ROWS else None,
             "backups": [listed(host, s, r) for _at, s, r in every[:ROWS]], "missed": missed}
@@ -795,9 +817,11 @@ def answer(fleet, roles, ms, host, q):
         every = [s for s in every if s.server.name == q["source"]]
         if not every:
             raise Refused(404, "%s does not take %s's backups." % (q["source"], host.name))
+    budget = Budget(LIST_MOST)
+
     def asked(s):
         try:
-            return s.backups()
+            return s.backups(budget)
         except Refused as e:
             return e
         except KiwiError as e:              # (no address of it answers)
@@ -813,6 +837,9 @@ def answer(fleet, roles, ms, host, q):
     if q["what"] == "download":
         return download(host, found, q)
     return (answer_open if q["what"] == "open" else answer_ls)(host, found, missed, q)
+
+
+PRUNED = 11             # what the command ends with where a prune stopped the download
 
 
 def command(fleet, roles, ms, host, data, out):
@@ -842,9 +869,9 @@ def command(fleet, roles, ms, host, data, out):
                 for piece in itertools.chain((first,), pieces):
                     out.buffer.write(piece)
             out.buffer.flush()
-        except KiwiError:
+        except KiwiError as e:
             util.warn("open a backup: the download broke off")
-            return 1
+            return PRUNED if getattr(e, "status", 0) == ENDS[11][0] else 1
     return 0
 
 
@@ -853,15 +880,18 @@ def command(fleet, roles, ms, host, data, out):
 def end(p, reading=None):
     """End a `backups --open` and what it started, and wait for it. `reading`: the lock of who reads from it: its pipe closes after
     that (another file could get its number meanwhile)."""
-    if p.poll() is None:
-        with contextlib.suppress(OSError):
-            os.killpg(p.pid, signal.SIGTERM)
+    # (its whole group, also where it is over itself: an ssh that ends slowly is no member it waits for)
+    for sig, most in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+        until = time.monotonic() + most
         try:
-            p.wait(5)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(OSError):
-                os.killpg(p.pid, signal.SIGKILL)
-            p.wait()
+            os.killpg(p.pid, sig)
+            while time.monotonic() < until:
+                p.poll()
+                os.killpg(p.pid, 0)
+                time.sleep(0.02)
+        except OSError:                     # (nobody of it is left)
+            break
+    p.wait()
     with reading or contextlib.nullcontext():
         for f in (p.stdin, p.stdout, p.stderr):
             if f:
@@ -876,13 +906,10 @@ class Download:
     STALLS = 600
     SILENT = 300            # seconds without a byte from the backup server (it says so itself after 60)
 
-    def __init__(self, p, ask, host, most, stop=None):
+    def __init__(self, p, host, most, stop=None):
         self.p, self.used, self.shut = p, time.monotonic(), threading.Event()
         self.reading = threading.Lock()
         try:
-            with contextlib.suppress(BrokenPipeError):
-                p.stdin.write(json.dumps(ask).encode())
-                p.stdin.close()
             said, until = b"", time.monotonic() + most
             while not said.endswith(b"\n"):
                 if select.select([p.stdout], [], [], 0.5)[0]:
@@ -919,6 +946,11 @@ class Download:
                 return os.read(self.p.stdout.fileno(), remote.PIECE)
             finally:
                 self.used = time.monotonic()
+
+    def pruned(self):
+        """Once it broke off: did a prune stop it, which goes first?"""
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            return self.p.wait(5) == PRUNED
 
     def close(self):
         self.shut.set()

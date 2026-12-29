@@ -1220,6 +1220,14 @@ def snapshots_in(tgt, runtime, repo, image, password, host, part, runner=subproc
 BUSY = "kiwi-offsite-busy"
 
 
+def readers_out(repo):
+    """The shell line that has a repository's readers end (Open files… and downloads: kiwi/backup-open.sh) before what needs it alone:
+    a large download to somebody slow would hold a prune up for hours. They see the first lock within a second, nothing new
+    begins while it is held, and the second is free once they are gone. One that does not go: restic's own locks decide."""
+    at = "/run/kiwi-backup-%s-" + re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(repo.rstrip("/"))) + ".lock"
+    return "{ exec 7>>%s 6>>%s; } 2>/dev/null && { flock -w 60 7; flock -w 120 6; }\n" % (shlex.quote(at % "want"), shlex.quote(at % "read"))
+
+
 def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), fewer="", lock="", runner=subprocess.run):
     """Forget what the rules no longer keep in one machine's repository and free the space.
 
@@ -1235,6 +1243,9 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
     restic = _restic(runtime, repo, image)
     held = ("exec 8>>%s && flock -w 600 8 || { echo '%s: the offsite copy of this store runs' >&2; exit 75; }\n" % (shlex.quote(lock), BUSY)
             if lock and not dry_run else "")
+
+    if not dry_run:
+        held += readers_out(repo)
 
     def run(script):
         try:

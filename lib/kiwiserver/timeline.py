@@ -85,6 +85,7 @@ KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "c
            "poweroff": "start", "self-unlock-on": "change", "self-unlock-off": "change", "self-unlock over": "change", "unlock": "start", "address-allow": "change", "boot-key-accept": "change", "router": "change", "rotate-ca": "change", "rotate-wireguard": "change", "vps-revert": "change", "vps-rescue": "change", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
            "netboot": "change", "netboot-cancel": "change", "ai-load": "change", "card": "change",
            "ssh login": "task", "ssh sudo": "task"}     # (somebody at a machine: no change of the network's own)
+OPENED = re.compile(r"(list of backups|folder of a backup) opened|files of a backup downloaded|backup not opened|download from a backup ")
 # what a machine told of who logged in there (Control.ssh_logins): folded in a list for people (fold), and with what is
 # said about them not counted where the newest lines are asked for (Control.audit_tail): they push nothing else out
 SSH = ("ssh login", "ssh sudo")
@@ -220,7 +221,7 @@ def _logged(e):
     else:
         line = line or _set(a, e)
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
-            "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": detail,
+            "kind": KIND_OF.get(a, "backup" if OPENED.match(a) else "task"), "state": e.get("result") or "", "detail": detail,
             "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts")),
             "line": line, "info": info, "named": bool(said and said["named"]),
             "device": str(e.get("user") or "") if e.get("person") else ""}

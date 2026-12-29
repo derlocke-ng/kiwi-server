@@ -1,6 +1,7 @@
 """Open a backup (openbackup.py, backlog 604): what a machine's backups hold, read on the backup server, with restic's answers
 made up here as restic 0.20.0 gives them. The real restic: kiwi-modules' tests/apps/backup-open.sh."""
 import io
+import contextlib
 import json
 import os
 import re
@@ -218,6 +219,7 @@ class TestWhoKeepsThem(Net):
         got, seen = self.ask(what="open"), []
         while True:
             seen += [b["id"] for b in got["backups"]]
+            self.assertLessEqual(len(got["backups"]), 200)
             if not got["next"]:
                 break
             got = self.ask(what="open", cursor=got["next"])
@@ -254,6 +256,11 @@ class TestWhichFolders(Net):
         for root in (3, 4, 999):
             self.assertEqual(self.ls("x", root=root)["status"], 403, root)
         self.assertEqual(self.ls("x", root=0)["status"], 403)
+
+    def test_a_shared_folder_is_compared_as_the_machine_reads_it(self):
+        host = unittest.mock.Mock(module_settings={"cloud": {"nextcloud_datadir": "/mnt/data/cloud", "shared_folders": {
+            "a": "/mnt/x/../data/cloud/anna", "b": "//mnt/data", "c": "/mnt/data/family", "d": "mnt/data/none", "": "/mnt/films/"}}}, role_settings={"docker_dir": "/home/user/docker"})
+        self.assertEqual(openbackup.cloud(host), [("/mnt/data/cloud", "", "people"), ("/mnt/films", "/mnt/films", "all"), ("/mnt/data/family", "c", "all")])
 
     def test_a_shared_folder_that_restic_lists_first(self):
         """restic sorts a backup's folders by their path, so a shared one can be number 0: it opens, and is not taken for "none named"."""
@@ -319,7 +326,8 @@ class TestWhichFolders(Net):
     def test_what_restic_did_not_say_of_this_folder_is_not_shown(self):
         """A record of another folder, or one whose name is not the end of its path (a repository made to mislead)."""
         top = DATA + "/anna/files"
-        self.folder(top, node(top + "/a"), node(top + "/deep/b"), node(DATA + "/ben k./files/c"), node(top + "/d", name="e"), node(top + "/x", name="../x"))
+        self.folder(top, node(top + "/a"), node(top + "/deep/b"), node(DATA + "/ben k./files/c"), node(top + "/d", name="e"), node(top + "/x", name="../x"),
+                    node(top + "/deep/y", name="deep/y"))
         self.assertEqual(self.names(self.ls("anna", "files")), ["a"])
 
     def test_names_that_cannot_be_a_step_are_shown_and_do_not_open(self):
@@ -378,6 +386,44 @@ class TestPages(Net):
     def test_a_folder_too_large_is_refused_and_not_read_on(self):
         with unittest.mock.patch.object(openbackup, "ENTRIES", 100):
             self.assertIn("more than 100", self.refused(413, what="ls", app="cloud", source="pear", id=A, root=1, path=["anna", "files", "Photos"]))
+
+    def test_a_year_where_folders_fill_the_first_page(self):
+        self.folder(self.TOP, *([node("%s/d%03d" % (self.TOP, i), "dir") for i in range(201)] + [node(self.TOP + "/a.jpg"), node(self.TOP + "/old", at="0001-01-01T00:00:00Z")]))
+        got = self.ls()
+        self.assertEqual([y for y, _c in got["years"]], ["2026", "0001"])
+        self.assertEqual([e["name"] for e in self.ls(cursor=got["years"][0][1])["entries"]], ["a.jpg", "old"])
+        ui.backup_files_place("lime", self.ls(cursor=got["years"][0][1]))           # (a date that no calendar has, as some cameras write)
+
+    def test_the_lists_of_all_servers_have_one_limit(self):
+        one = len(json.dumps(SNAPS)) + 10
+        with unittest.mock.patch.object(openbackup, "LIST_MOST", one):
+            self.assertEqual([m["error"].split(" holds")[1] for m in self.ask(what="open")["missed"]], [" too many backups of lime to list. Prune them first."])
+
+    def test_the_newest_copy_its_place_and_its_size_are_one_servers(self):
+        self.snaps = {"pear": [snap(A, "2026-12-26T02:14:00Z", ["cloud", "bulk"], ROOTS, size=7)],
+                      "plum": [snap(B, "2026-12-20T02:14:00Z", ["cloud", "frozen"], ["/volume/x"], size=10)]}
+        a, = self.ask(what="open")["apps"]
+        self.assertEqual((a["size"], a["on"], sorted(a["sources"])), (7, "pear", ["pear", "plum"]))
+
+    def test_two_of_one_minute_have_two_names(self):
+        self.snaps["pear"] = [snap(i, "2026-12-26T02:14:%sZ" % s, ["cloud", "bulk"], ROOTS) for i, s in ((A, "01"), (B, "40"))]
+        place = ui.backup_files_place("lime", self.ls())
+        self.assertEqual([d["label"] for d in place["parts"][0]["days"]], ["26 Dec 2026, 03:14:40", "26 Dec 2026, 03:14:01"])
+
+    def test_names_without_end_are_not_kept(self):
+        """What a machine wrote that somebody broke into: every record may be long, all of them together may not."""
+        top = DATA + "/anna/files"
+        self.folder(top, *[node(top + "/" + c * 60) for c in "abc"])
+        with unittest.mock.patch.object(openbackup, "LIST_MOST", 100000):
+            self.assertEqual(len(self.ask(what="ls", app="cloud", source="pear", id=A, root=1, path=["anna", "files"])["entries"]), 3)
+        with unittest.mock.patch.object(openbackup.Source, "backups", lambda s: [], create=False), unittest.mock.patch.object(openbackup, "LIST_MOST", 150):
+            src = openbackup.Source.__new__(openbackup.Source)
+            src.server = src.host = unittest.mock.Mock()
+            src.pieces = lambda *a: contextlib.nullcontext([b'{"message_type": "snapshot", "id": "%s"}\n' % A.encode()] + [
+                json.dumps(x).encode() + b"\n" for x in [dict(node(top, "dir"), message_type="node")] + [dict(node(top + "/" + c * 60), message_type="node") for c in "abc"]])
+            with self.assertRaises(openbackup.Refused) as e:
+                list(src.folder(A, top))
+        self.assertEqual((e.exception.status, str(e.exception)), (413, "The names in this folder are too long to show."))
 
     def test_the_place(self):
         """The drafts of 28 Dec 2026: the crumbs without the word files, the months with their counts, the years, the ⋮."""
@@ -698,11 +744,12 @@ class TestPieces(unittest.TestCase):
 
     def test_noisy_errors_neither_stall_it_nor_are_kept(self):
         with self.assertRaises(util.KiwiError) as e:
-            with self.pieces("sys.stderr.write('noise\\n' * 200000); print('one'); sys.stdout.flush(); sys.exit(12)") as out:
+            with self.pieces("sys.stderr.write('noise\\n' * 200000 + 'no space left'); print('one'); sys.stdout.flush(); sys.exit(12)") as out:
                 list(self.until_it_fails(out))
         self.assertEqual(e.exception.status, 12)
         self.assertEqual(self.seen, [b"one\n"])
         self.assertLessEqual(len(out.said), remote.SAID)
+        self.assertIn("no space left", str(e.exception))            # (its last words count, not its first)
 
     def until_it_fails(self, out):
         self.seen = []
@@ -727,6 +774,36 @@ class TestPieces(unittest.TestCase):
         self.assertFalse(out.errors.is_alive() or out.writes.is_alive())
 
 
+class TestEnds(unittest.TestCase):
+    """How the page's process ends a look or a download: with everything it started, also what does not end at the first word."""
+
+    def test_nobody_of_its_group_is_left(self):
+        child = "import signal, time; signal.signal(signal.SIGTERM, lambda *_a: (time.sleep(1), exit())); print('here', flush=True); time.sleep(60)"
+        p = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', %r]); time.sleep(60)" % child],
+                             stdout=subprocess.PIPE, start_new_session=True)
+        p.stdout.readline()
+        openbackup.end(p)
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(p.pid, 0)
+
+    def test_a_long_question_reaches_a_command_that_reads_late(self):
+        """In a pipe the rest of it was lost where the command began to read after half a second (review of 29 Dec 2026)."""
+        import types
+        from kiwiserver import control
+        c = types.SimpleNamespace(LOOKS=control.Control.LOOKS, OPEN_MOST=20, locked=lambda: False, fleet_info=lambda: {"hosts": [{"name": "lime"}]}, fleet_path="/x",
+                                  fleet_dir="/", _env=lambda: dict(os.environ),
+                                  kiwi=[sys.executable, "-c", "import json, sys, time; time.sleep(1.2); print(json.dumps({'answer': len(sys.stdin.read())}))"])
+        for name in ("_open_command", "_one_of_few"):
+            setattr(c, name, getattr(control.Control, name).__get__(c))
+        ask = {"what": "ls", "path": ["x" * 200000]}
+        self.assertEqual(control.Control.open_backup(c, "lime", ask), len(json.dumps(ask)))
+        gone = __import__("threading").Event()
+        gone.set()
+        c.kiwi = ["/nothing/to/start"]
+        with self.assertRaises(Refused):                # (who asked is gone before it began: nothing is started)
+            control.Control.open_backup(c, "lime", ask, stop=gone)
+
+
 STAND_IN = r"""import json, os, sys, time
 sys.path.insert(0, %(lib)r); sys.path.insert(0, %(drills)r)
 if "--open" not in sys.argv: print("{}"); sys.exit()
@@ -735,7 +812,7 @@ open(%(log)r, "a").write(json.dumps([sys.argv[1:], asked, os.getpid()]) + "\n")
 if os.path.exists(%(log)r + ".hang"): time.sleep(60)
 if os.path.exists(%(log)r + ".bad"): print(open(%(log)r + ".bad").read()); sys.exit(1)
 import madeup
-madeup.send_backup(sys.argv[3], asked, sys.stdout, breaks=os.path.exists(%(log)r + ".breaks"))
+madeup.send_backup(sys.argv[3], asked, sys.stdout, breaks=os.path.exists(%(log)r + ".breaks") and open(%(log)r + ".breaks").read() or "")
 """
 
 
@@ -813,6 +890,9 @@ class TestRoutes(WebBase):
         self.assertEqual(len({x["request"] for x in lines}), 5)
         for word in ("anna", "Photos", "Gone"):
             self.assertNotIn(word, json.dumps(lines))
+        from kiwiserver import timeline
+        more = [{"what": x} for x in ("files of a backup downloaded: cloud on lychee", "download from a backup broke off")]
+        self.assertEqual({timeline._logged(x)["kind"] for x in lines + more}, {"backup"})       # (Activity > Backups has them)
 
     def test_nothing_is_read_when_activity_cannot_be_written(self):
         with unittest.mock.patch.object(self.c, "audit", side_effect=OSError(28, "No space left on device")):
@@ -894,13 +974,14 @@ class TestRoutes(WebBase):
 
     def test_a_download_that_breaks_off_is_a_broken_one(self):
         import http.client
-        with open(self.log + ".breaks", "w"):
-            pass
-        _s, _h, (_c, r) = self.fetch(self.photo("IMG_2071.jpg"), read=False)
-        with self.assertRaises(http.client.IncompleteRead) as got:
-            r.read()
-        self.assertLess(len(got.exception.partial), 3700000)
-        self.until(lambda: self.activity()[-1]["what"] == "download from a backup broke off")
+        for why, said in (("cut", "broke off"), ("pruned", "stopped: the backups are being pruned")):
+            with open(self.log + ".breaks", "w") as f:
+                f.write(why)
+            _s, _h, (_c, r) = self.fetch(self.photo("IMG_2071.jpg"), read=False)
+            with self.assertRaises(http.client.IncompleteRead) as got:
+                r.read()
+            self.assertLess(len(got.exception.partial), 3700000)
+            self.until(lambda said=said: self.activity()[-1]["what"] == "download from a backup " + said)
 
     def until(self, there):
         for _ in range(150):
@@ -940,6 +1021,18 @@ class TestRoutes(WebBase):
         with unittest.mock.patch.object(self.c, "locked", return_value=True):
             self.assertIn(self.send("open", {})[0], (423, 503))
         self.assertEqual(self.ran(), [])
+
+    def test_a_few_looks_at_a_time(self):
+        """One waits up to five minutes in one of the page's threads: many of them must not stop the page."""
+        held = 0
+        while self.c.LOOKS.acquire(blocking=False):
+            held += 1
+        try:
+            self.assertEqual((held, self.send("open", {})[0], self.ran()), (4, 429, []))
+        finally:
+            for _ in range(held):
+                self.c.LOOKS.release()
+        self.assertEqual(self.send("open", {})[0], 200)
 
     def test_the_server_says_no_in_its_words(self):
         with open(self.log + ".bad", "w") as f:

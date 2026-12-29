@@ -44,7 +44,7 @@ P
 python3 - "$j2" "$tmp" "$image" <<'P'
 import sys
 s = open(sys.argv[1]).read().replace("{% raw %}", "").replace("{% endraw %}", "")
-for k, v in {"data_path": sys.argv[2] + "/store", "runtime": "podman", "restic_image": sys.argv[3], "container_prefix": "drill"}.items(): s = s.replace("{{ %s }}" % k, v)
+for k, v in {"data_path": sys.argv[2] + "/store", "runtime": "podman", "restic_image": sys.argv[3], "container_prefix": "drill"}.items(): s = s.replace("{{ %s }}" % k, v).replace("{{ %s | shquote }}" % k, v).replace("{{ %s | trim | shquote }}" % k, v)
 open(sys.argv[2] + "/docker/kiwi/backup-open.sh", "w").write(s)
 P
 podman pull -q "$image" >/dev/null || exit 1

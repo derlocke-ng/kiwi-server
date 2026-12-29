@@ -30,7 +30,7 @@ class AdminRow(unittest.TestCase):
         place = ui.controllers(dict(side="page", admins=a, session="account:mira"))
         self.assertNotIn("network password", str(place).lower())
         rows = place["parts"][0]["rows"]
-        self.assertIn(ui.row("Admins log in with accounts", go="/controllers/accounts"), rows)
+        self.assertIn(ui.row("Admins log in with accounts", go="/controllers/accounts", stays=True), rows)
         self.assertFalse(rows[-1]["switch"])
         self.assertNotIn("Network password", str(ui.rotate_keys(dict(side="page", mode="accounts"), {})))
 
@@ -564,7 +564,7 @@ class WaysLeft(SwitchBase):
         self.assertNotIn(">Network password<", self.ask("/controllers?look=classic")[1])
         self.assertNotIn(">Network password<", self.ask("/controllers/lost")[1])
         self.assertIn("only known way back in", c.admins()["remove_device"]["pixel"])
-        c.set_unlock_key = mock.Mock()
+        c.set_unlock_key = mock.Mock(return_value=[])
         status, _ = self.ask("/controllers/remove", dict(name="pixel", csrf=c.csrf(self.token)))
         self.assertEqual(status, 303)
         self.assertNotIn("pixel", dict(c.controllers()))

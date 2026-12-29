@@ -56,7 +56,7 @@ class Accounts(tk.StoreBase):
     def node(self, folder):
         c = control.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "run-node"))
         c.accounts_answer = c.has_accounts = lambda: True
-        c.set_unlock_key = mock.Mock()
+        c.set_unlock_key = mock.Mock(return_value=[])
         return c
 
     def request_key(self, c, name="pixel"):

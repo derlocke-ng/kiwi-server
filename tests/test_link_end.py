@@ -182,6 +182,19 @@ class TestThisSide(Base):
                 break
         self.assertGreater(ended, 4)
 
+    def test_nothing_is_finished_while_a_control_node_still_opens_its_files(self):
+        """federation.yaml not decrypted yet: the note stays, or the network came back with the encrypted file and nobody ended it."""
+        path, note = os.path.join(self.tmp, "federation.yaml"), self.f.resolve_path(leaving.NOTE)
+        write(note, json.dumps({"network/corp": {}}))
+        os.rename(path, path + ".kept")
+        write(path + ".age", "x")
+        leaving.finish(self.path)
+        self.assertTrue(leaving.waits(self.tmp))
+        os.rename(path + ".kept", path)
+        leaving.finish(self.path)
+        self.assertFalse(leaving.waits(self.tmp))
+        self.assertEqual(sorted(federation.partners(self.tmp)), ["beet", "dill"])
+
     def test_linked_again_afterwards_nobody_gets_anothers_address(self):
         had = self.addresses()
         self.cli("link", self.path, "--end", "beet", "--yes")

@@ -12107,7 +12107,13 @@ def cmd_rotate(args):
         if args.waive and not (args.finish or args.cancel):
             raise KiwiError("--skip goes with --finish and --cancel")
         step = next((k for k in ("switch", "finish", "back", "cancel") if getattr(args, k)), "")
-        away = rotate.new_key_words(fleet, args.hosts[0]) if args.switch and not args.waive and to_control_node(fleet.dir) else ""
+        away = ""
+        if args.switch and not args.waive and to_control_node(fleet.dir) and rotate.new_key_words(fleet, args.hosts[0]):
+            from . import controlsync
+            only = None
+            with contextlib.suppress(KiwiError, OSError):
+                only = next((w.get("devices") for w in controlsync.rotation_api(fleet.dir).get("wireguard") or [] if w.get("name") == args.hosts[0]), None)
+            away = rotate.new_key_words(fleet, args.hosts[0], only)
         if away:
             util.say(away)
         if not args.waive and forward_to_control(fleet, "rotate-wireguard", [], args.hosts[0], away=away, at="switch-anyway" if args.anyway else
@@ -12127,7 +12133,8 @@ def cmd_rotate(args):
         try:
             devices = rotate.wireguard(fleet, args.hosts[0], switch=args.switch, finish=args.finish, back=args.back, cancel=args.cancel,
                                        why=args.why or "", waits=waits, window=window, keep=keep, skip=args.waive or (), anyway=args.anyway,
-                                       behind=lambda: _switch_waits(fleet, args.hosts[0]), named=(args.named or "").split(","))
+                                       behind=lambda: _switch_waits(fleet, args.hosts[0]), named=(args.named or "").split(","),
+                                       kiwi=rotate.carried_by_kiwi(os.environ.get("KIWI_PHONES") or "", fleet))
         except BaseException:
             if kept:                    # (how it ended goes where its record went)
                 try:

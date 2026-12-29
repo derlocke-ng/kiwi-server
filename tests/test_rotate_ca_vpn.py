@@ -675,6 +675,24 @@ class TestWireguardRotation(Base):
         rotate.wireguard(self.f, "gate", say=said.append)
         self.assertIn("after the switch, devices with a plain WireGuard app need their new WireGuard config: phone", said)
 
+    def test_a_phone_that_kiwi_carries_is_no_device_with_a_plain_wireguard_app(self):
+        path = self.f.resolve_path("secrets/kiwi-phones.json")
+        self.assertEqual(rotate.carried_by_kiwi("", self.f), [])
+        write(path, json.dumps({"phone": {"unsure": time.time()}}))         # (a lost list: it only may be one)
+        self.assertEqual(rotate.carried_by_kiwi(path, self.f), [])
+        write(path, json.dumps({"phone": {"seen": time.time(), "told": []}}))
+        kiwi, said = rotate.carried_by_kiwi(path, self.f), []
+        self.assertEqual(kiwi, ["phone"])
+        self.assertEqual(self.rotate(say=said.append, kiwi=kiwi), [])
+        self.assertEqual(self.rotate(switch=True, say=said.append, kiwi=kiwi), [])
+        self.assertEqual([x for x in said if "plain WireGuard app" in x], [])
+        self.assertEqual(self.rotate(switch=True), ["phone"])
+
+    def test_the_words_before_a_switch_leave_out_whom_the_control_node_does_not_list(self):
+        self.rotate()
+        self.assertIn("phone has a plain WireGuard app", rotate.new_key_words(self.f, "gate", ["phone"]))
+        self.assertEqual(rotate.new_key_words(self.f, "gate", []), "")
+
     def test_manual_configs_still_need_attention_if_the_desktop_list_is_invalid(self):
         self.f.raw["clients"] = ["invalid"]
         self.assertIn("phone", rotate.plain_devices(self.f, self.old))
@@ -1685,7 +1703,13 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         st["wireguard"]["gate"]["put"] = {"to": "new", "number": 1, "at": "2026-12-13T03:31:00"}
         rotate._save(self.f, st)
         self.now += 6 * 3600
+        jobs, self.c.jobs = self.c.jobs, lambda n=40: [{"id": "j", "action": "rotate-wireguard", "state": "running"}]
+        self.assertEqual(self.c.rotation_tick(), [])                    # a person's Switch now runs at this moment: nothing was cut off
+        self.assertNotIn("goes on with the switch", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
+        self.c.jobs = jobs                                              # (cut off now: at once, that look was no try)
         self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][4], "the switch was cut off: the control node goes on with it")       # (no window is open now)
+        self.assertIn("gate goes on with the switch to its new WireGuard key that was cut off", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
         st = rotate.load(self.f)
         st["wireguard"]["gate"]["put"] = None
         rotate._save(self.f, st)
@@ -1769,6 +1793,42 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.assertIn("gate has its new WireGuard key already", audit)
         self.assertNotIn("every machine and desktop with a tunnel", audit)
         self.assertEqual([x for x in self.c.argv("rotate-wireguard", [], "switch", "gate") if "named" in x], [])
+
+    def test_a_master_gets_no_pieces_with_the_other_key_while_its_change_did_not_end(self):
+        """The pieces are made of the network's data, which name the key from before: one fetch put that back on the master, half a minute
+        after the switch (a power cut of the control node in the lab, 29 Dec 2026). They wait until the master says which key it has."""
+        from kiwiserver import pieces
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new, sent = rotate.wireguard_under_way(self.f)["gate"]["new"], time.time() - 600
+        sums = {"plain": "1" * 64, "secret": "2" * 64, "how": "now", "window": "-"}
+        kept = [mock.patch.object(self.c, "publish", lambda *a, **kw: None), mock.patch.object(pieces, "read_sums", lambda *a: sums),
+                mock.patch.object(self.c, "_agent_keys", lambda: {"gate": "k", "gateb": "k"})]
+        for k in kept:
+            k.start()
+            self.addCleanup(k.stop)
+
+        def offered(put, came, *keys):
+            st = rotate.load(self.f)
+            st["wireguard"]["gate"]["put"] = put
+            rotate._save(self.f, st)
+            path = os.path.join(self.reports, "gate.txt")
+            if came is None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(path)
+            else:
+                self.report("gate", "kiwi-engine agent 3", "kiwi-engine wg", " ".join(("kiwi-engine server",) + keys))
+                os.utime(path, (sent + came, sent + came))
+            return bool(self.c.want("gate"))
+        at = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(sent))
+        put, back = {"to": "new", "number": 1, "at": at}, {"to": "old", "number": 1, "at": at}
+        for want, was, came, keys in (
+                (True, None, 60, (new, new)), (False, put, None, ()), (False, put, -5, (self.old, self.old)), (False, put, 3, (self.old, self.old)),
+                (False, put, 60, (new, new)), (False, put, 60, (new, self.old)), (False, put, 60, (new, "off")), (True, put, 60, (self.old, self.old)),
+                (True, put, 60, (self.old, "off")), (False, back, 60, (self.old, self.old)), (True, back, 60, (new, new))):
+            with self.subTest(put=was and was["to"], came=came, keys=keys):
+                self.assertEqual(offered(was, came, *keys), want)
+        self.assertFalse(offered(put, None))
+        self.assertTrue(self.c.want("gateb"))           # (the other master's pieces do not wait)
 
     def cut_off(self, hand=True, **put):
         """A switch that ended after the new key was sent, half an hour ago; deb2 is away, and the master runs with the new key."""

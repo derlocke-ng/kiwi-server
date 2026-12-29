@@ -73,7 +73,8 @@ LIMIT = 64 * 1024
 # 67: leave takes the locks of a managed computer away too; its logins and sudo stay
 # 68: says that it is a laptop (Disk unlock names a VPN group's PCs and laptops, backlog 460); leave waits for a run under way, and switches
 #     a kill switch off that the network had switched on (on its own word alone)
-VERSION = 68        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 69: a connection that wg_next turned to a key the network has forgotten since is made anew from its profile
+VERSION = 69        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -2221,6 +2222,16 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     mkdir -m 0700 "$wst" 2>/dev/null
     ( flock -w 30 7 || say "its VPN waited 30 s for Auto-connect's watch, and is set up all the same"; vpn_part "$p" ) 7>"$wst/lock"
 }
+peer_key() {    # CONNECTION: the WireGuard key of its master as NetworkManager has it now (wg_next may have turned it), or nothing
+    local kf; kf=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$1" '$1 == n {print $2; exit}')
+    [ -n "$kf" ] && [ -f "$kf" ] && sed -n 's/^\[wireguard-peer\.\([A-Za-z0-9+/=]*\)\]$/\1/p' "$kf" | head -n 1
+}
+forgotten_key() { # CONNECTION LETTER VPN: does it name a master's key that neither its profile's config (VPN, base64) nor an announcement
+    # names? wg_next turned it, and the network went back and forgot that key: the config is the one of before, so nothing else puts it right
+    local k; k=$(peer_key "$1"); [ -n "$k" ] || return 1
+    awk -v l="$2" -v k="$k" '$1 == l && ($3 == k || $4 == k) {f = 1} END {exit !f}' "$st/vpn-next" 2>/dev/null && return 1
+    ! printf '%%s' "$3" | base64 -d 2>/dev/null | grep -E '^[[:space:]]*PublicKey[[:space:]]*=' | tr -d ' \t' | grep -qxF "PublicKey=$k"
+}
 vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connections, one for each master, and the kill switch's file with them.
     # `again`: from what it kept of its last profile, inside a look (conns_again); LETTERS: these masters' connections are made anew at
     # the address follow found, all else as it was
@@ -2259,7 +2270,8 @@ vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connectio
         [ "$first" = full ] || echo none > "$st/exit"
     fi
     sum=$(printf '%%s%%s' "$vpn" v2 | sha256sum | cut -d' ' -f1)
-    if [ "$sum" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] || [ "${anew//[!a]/}" = a ] || ! nmcli -t -f NAME connection show | grep -qx "$con"; then
+    forgotten_key "$con" a "$vpn" && anew=${anew}a
+    if [ "$sum" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] || [ -n "${anew//[!a]/}" ] || ! nmcli -t -f NAME connection show | grep -qx "$con"; then
         tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1       # nmcli names the connection after the file; in memory only
         printf '%%s' "$vpn" | base64 -d > "$tmp/$con.conf" && chmod 0600 "$tmp/$con.conf"
         every_way "$tmp/$con.conf"
@@ -2304,7 +2316,8 @@ vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connectio
     # gone, the other answers, and its answers lead through it
     if [ -n "$vpnb" ]; then
         sum=$(printf '%%s%%s%%s' "$vpnb" "$mode" v2 | sha256sum | cut -d' ' -f1)
-        if [ "$sum" != "$(cat "$st/vpn-b.sum" 2>/dev/null)" ] || [ "${anew//[!b]/}" = b ] || ! nmcli -t -f NAME connection show | grep -qx "$conb"; then
+        forgotten_key "$conb" b "$vpnb" && anew=${anew}b
+        if [ "$sum" != "$(cat "$st/vpn-b.sum" 2>/dev/null)" ] || [ -n "${anew//[!b]/}" ] || ! nmcli -t -f NAME connection show | grep -qx "$conb"; then
             tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1
             printf '%%s' "$vpnb" | base64 -d > "$tmp/$conb.conf" && chmod 0600 "$tmp/$conb.conf"
             every_way "$tmp/$conb.conf"
@@ -2582,10 +2595,6 @@ cards_out() {   # CARDS: the cards with a default route that are none of the mas
         [ "$to$mask" = 0000000000000000 ] || continue
         case " $CARDS " in *" $d "*) ;; *) CARDS="$CARDS${CARDS:+ }$d" ;; esac
     done 2>/dev/null < /proc/net/route
-}
-peer_key() {    # CONNECTION: the WireGuard key of its master as NetworkManager has it now (wg_next may have turned it), or nothing
-    local kf; kf=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$1" '$1 == n {print $2; exit}')
-    [ -n "$kf" ] && [ -f "$kf" ] && sed -n 's/^\[wireguard-peer\.\([A-Za-z0-9+/=]*\)\]$/\1/p' "$kf" | head -n 1
 }
 ks_found() {    # LETTER NAME: the address the kill switch found for this master (from STAT): kiwi-killswitch 0.8.0 asks a master's `server` itself,
     # past the VPN, once no master has had a session for 20 s, and says `network_master_found = NAME ADDRESS[, NAME ADDRESS]`, NAME

@@ -216,6 +216,7 @@ WORDS = (
     (r"the rotation of the CA finishes by itself: .*", "CA rotation finishes", "Every machine and desktop trusts the new CA"),
     (r"undoing the CA rotation was cut off: it goes on", "CA rotation undone", "It was cut off and goes on"),
     (r"(\S+) switches to its new WireGuard key by itself.*", "New WireGuard key", "{0} switches to it"),
+    (r"(\S+) goes on with the switch to its new WireGuard key that was cut off", "New WireGuard key", "{0} goes on, the switch was cut off"),
     (r"(\S+) has its new WireGuard key already: .*", "New WireGuard key", "{0} has it, the switch is finished"),
     (r"the rotation of (\S+)'s WireGuard key finishes by itself: .*", "Key rotation finishes", "WireGuard key of {0}"),
     (r"the rotation of the WireGuard keys of (.+) goes on by itself: .*", "Key rotation continues", "WireGuard keys of {0}"),

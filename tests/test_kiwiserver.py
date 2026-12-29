@@ -4324,7 +4324,8 @@ class TestModules(Base):
         self.assertIn("url='https://raw.githubusercontent.com/derlocke-ng/mullvad-socks5/list/mullvad-socks.hosts'", script)
         self.assertIn("short='mullvad.kiwi'", script)
         self.assertIn("dir='/home/user/docker/km-pihole/mullvad-socks'", script)
-        self.assertEqual(sorted(b.units), ["km-mullvad-socks.service", "km-mullvad-socks.timer", "km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service",
+        self.assertEqual(sorted(b.units), ["km-mullvad-socks-first.service", "km-mullvad-socks-first.timer", "km-mullvad-socks.service",
+                                           "km-mullvad-socks.timer", "km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service",
                                            "km-pihole-blocklist.timer", "kn-fail2ban-own.service", "kn-fail2ban-own.timer", "kn-sshd-log.service", "kn-wg-conntrack.service"])
         self.assertIn("ExecStart=/usr/bin/bash /home/user/docker/kiwi/mullvad-socks.sh", b.units["km-mullvad-socks.service"])
         self.assertIn("TimeoutStartSec=", b.units["km-mullvad-socks.service"])
@@ -4333,7 +4334,8 @@ class TestModules(Base):
         # the role script carries and enables them like any host unit
         full = rolesmod.render_script(host, role, VERSION, bundle=b)
         units = re.search(r"^KS_STACK_UNITS=\((.*)\)$", full, re.M).group(1).replace("'", "").split()
-        self.assertEqual(sorted(units), ["km-mullvad-socks.service", "km-mullvad-socks.timer", "km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service",
+        self.assertEqual(sorted(units), ["km-mullvad-socks-first.service", "km-mullvad-socks-first.timer", "km-mullvad-socks.service", "km-mullvad-socks.timer",
+                                         "km-nginx-logs.service", "km-nginx-logs.timer", "km-pihole-blocklist.service",
                                          "km-pihole-blocklist.timer", "kn-fail2ban-own.service", "kn-fail2ban-own.timer", "kn-sshd-log.service", "kn-wg-conntrack.service"])
         self.assertIn("'kiwi/mullvad-socks.sh:0755'", full)
 

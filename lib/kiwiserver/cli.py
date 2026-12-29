@@ -445,6 +445,11 @@ def stack_errors(ms, host, role):
                 and any(h.role == "master" for h in host.fleet.hosts.values()))
     if stand_in:
         rp["via"] = "192.0.2.1"
+    # a virtual IP without a password of its own: the pair gets one when it is rendered (Renderer.fill_vip)
+    vip = host.module_settings.get("vip") if "vip" in host.modules else None
+    word = isinstance(vip, dict) and not vip.get("password")
+    if word:
+        vip["password"] = "stand-in"
     # https at its hidden services: the certificate is issued at the render; here something stands in for it
     files, cert = host.module_files, []
     if rp is not None and "onion" in host.modules and (host.module_settings.get("onion") or {}).get("tls"):
@@ -458,6 +463,8 @@ def stack_errors(ms, host, role):
     finally:
         if stand_in:
             rp.pop("via", None)
+        if word:
+            vip["password"] = ""
         for k in cert:
             files.pop(k, None)
     return []

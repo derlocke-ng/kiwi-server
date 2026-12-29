@@ -407,6 +407,7 @@ if [ "${1:-}" = leave ]; then
             if [ -z "$(ks_is "$now" armed)" ] || [ -n "$(ks_is "$now" network)" ]; then
                 echo "the kill switch did not say that the network's policy is gone, and stays on. If it blocks everything: sudo kiwi-killswitch disarm"
             elif ! ks_yes "$now" armed; then :
+            elif [ -z "$(ks_is "$was" network)" ]; then echo "the kill switch stays on: the network's policy was not in force, it was turned on here (kiwi-killswitch disarm turns it off)"
             elif [ -n "$own" ]; then echo "the kill switch stays on for your own connection $own: it blocks while that is not up, until you turn it off (kiwi-killswitch disarm)"
             elif ! ks_yes "$was" network_locked && [ "$(ks_is "$was" network_mode)" != "$(ks_is "$was" network_default)" ]; then
                 echo "the kill switch stays on, as it was set here: it blocks until you pick a connection or turn it off (kiwi-killswitch disarm)"
@@ -2959,8 +2960,8 @@ def leave_there(name, url="", ca=""):
             "[ -x %(script)s ] && grep -qF '= leave ]' %(script)s 2>/dev/null || { echo old; exit 0; }\n"
             "systemd-run --quiet --collect --unit=%(unit)s %(script)s leave || exit\necho leaves\n"
             % {"dir": DIR, "name": shlex.quote(name), "script": SCRIPT_PATH, "unit": LEAVE_UNIT,
-               "same": "[ \"$at\" = %s ] || [ ! -s %s/ca.pem ] || grep -qxF %s %s/ca.pem || { echo \"other $at\"; exit 0; }\n" % (
-                   shlex.quote(url), DIR, " ".join("-e " + shlex.quote(x) for x in lines), DIR) if url and lines else ""})
+               "same": "[ \"$at\" = %s ] || grep -qsxF %s %s/ca.pem || { echo \"other $at\"; exit 0; }\n" % (
+                   shlex.quote(url), " ".join("-e " + shlex.quote(x) for x in lines), DIR) if url and lines else ""})
 
 
 def names(fleet):

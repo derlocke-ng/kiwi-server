@@ -9515,7 +9515,8 @@ def make_app(control: Control):
         try:
             return JSONResponse(await run_in_threadpool(do), headers={"Cache-Control": "no-store"})
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-account") else 400)
+            return JSONResponse(dict({"error": str(e)}, **({"reason": e.name} if getattr(e, "name", None) else {})),
+                                status_code=404 if util.named(e, "no-such-account") else 400)
 
     @app.post("/accounts/erase/list")
     def accounts_erase_list(request: Request, name: str = Form(""), csrf: str = Form("")):

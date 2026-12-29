@@ -2368,7 +2368,7 @@ class Control:
             return True
         half, was = self._half, not self.locked()
         try:
-            mine = {n: util.read_bytes(self._fleet_file(n)) for n in self._saved} if was else {}
+            mine = {n: util.read_bytes(self._fleet_file(n)) for n in self._saved if os.path.isfile(self._fleet_file(n))} if was else {}
             if not self.store.finish_swap():
                 return not self.store.swap_begun()
         except (KiwiError, OSError) as e:
@@ -12248,7 +12248,8 @@ class Control:
         (.kiwi-state.json), which no job holds; then every Tang server hears it at once. The group as it is then."""
         import types
         from . import tangkeys, unlock
-        rows = {g["name"]: g for g in self.unlock_groups()}
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
         if self.charge.over is not None and self.charge.holds():        # (another one is the control node now: start() refuses so too)
             raise util.NamedError("not-in-charge", self.charge.holds())
         if self.restored() is not None:
@@ -12259,6 +12260,7 @@ class Control:
                 raise KiwiError("%s: no time is running" % group)
             self.audit(user, "unlock-group-stop", group=group)
         else:
+            rows = {g["name"]: g for g in self.unlock_groups()}         # (a Stop does not need them: a file that cannot be read never holds it back)
             if group not in rows:
                 raise KiwiError("There is no VPN group %s with a PC or laptop" % group)
             if not rows[group]["can"]:
@@ -12266,7 +12268,7 @@ class Control:
             entry = tangkeys.set_group_time(here, group, hours, self.person_of(user) or str(user).split(":")[-1], self.clock())
             self.audit(user, "unlock-group", group=group, hours=entry["hours"], until=entry["until"])
         self._settle_tang()
-        return next((g for g in self.unlock_groups() if g["name"] == group), {"name": group, "members": [], "until": None})
+        return next((g for g in self.unlock_groups_shown() if g["name"] == group), {"name": group, "members": [], "until": None})
 
     def _tang_peers(self):
         """{machine with Tang servers: [the other ones of its site, in its LAN]} (tangkeys.peers)."""

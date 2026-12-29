@@ -9047,7 +9047,7 @@ def cmd_accounts(args):
             from . import ui
             with contextlib.suppress(KiwiError, OSError, ValueError, TypeError, AttributeError):
                 now = ui.account_people(json.loads(remote.run(remote.reach(h, args.ssh), script + 'sudo sh "$S" list').decode(errors="replace")))
-                if now and not any(p["admin"] and not p["off"] for p in now):
+                if not any(p["admin"] and not p["off"] for p in now):
                     util.warn("no account is an admin of the network now. To make one: kiwi-server accounts %s member admins NAME on" % args.fleet)
         if not args.later:
             try:                    # (done already: what an app did not take is said, and is no failure of this)
@@ -15392,7 +15392,7 @@ def unlock_group(args, fleet, roles, ms):
         got = controlsync.unlock_group_api(fleet.dir, group, hours)
     else:
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
-        rows = {g["name"]: g for g in unlock.groups_now(unlock.group_rows(fleet, servers), {})}
+        rows = {g["name"]: g for g in unlock.groups_now(unlock.group_rows(fleet, servers), {})} if hours is not None else {}
         if hours is None:
             if not tangkeys.stop_group_time(fleet, group):
                 raise KiwiError("%s: no time is running" % group)
@@ -15402,7 +15402,7 @@ def unlock_group(args, fleet, roles, ms):
             import getpass
             tangkeys.set_group_time(fleet, group, hours, getpass.getuser())
         _settle(fleet.path, servers)
-        got = next((g for g in unlock.groups_now(list(unlock.group_rows(fleet, servers)), tangkeys.group_times(fleet)) if g["name"] == group), {})
+        got = next((g for g in unlock_groups(fleet, roles, ms) if g["name"] == group), {})
     from . import ui
     util.say("%s: %s" % (group, ui.unlock_group_line(got) if got.get("members") else "stopped"))
 

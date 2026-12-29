@@ -447,6 +447,16 @@ class TestOnTheControlNode(Network):
                                        ("account:mira", "unlock-group-stop", {"group": "secure-dev"})])
         self.assertEqual(self.settled, [["dev-1@%d" % got["until"], "dev-2", "fig", "lychee"], ["dev-2", "fig", "lychee"]])
 
+    def test_a_file_that_cannot_be_read_never_holds_a_stop_back(self):
+        f = self.network()
+        c = self.control(f)
+        c.unlock_group("secure-dev", 0, user="account:mira")
+        broken = mock.Mock(side_effect=KiwiError("desk-1: its VPN address cannot be read"))
+        with mock.patch.object(c, "unlock_groups", broken):
+            self.assertRaises(KiwiError, c.unlock_group, "secure-dev", 8)
+            self.assertIsNone(c.unlock_group("secure-dev", user="account:mira", stop=True)["until"])
+        self.assertEqual(tangkeys.group_times(config.Fleet.load(f.path)), {})
+
     def test_the_answer_to_a_report_has_the_list_of_every_release_first(self):
         f = self.network()
         c = self.control(f)
@@ -550,6 +560,14 @@ class TestTheCommandLine(Network):
         self.assertEqual(config.Fleet.load(f.path).defaults["unlock"]["groups"], {"secure-dev": "on-demand"})
         self.run_cli(f, "--group", "secure-dev", "--for", "on")
         self.assertEqual(tangkeys.group_times(f)["secure-dev"]["until"], 0)
+
+    def test_stop_with_a_file_that_cannot_be_read(self):
+        f = self.network()
+        self.run_cli(f, "--group", "secure-dev", "--for", "on")
+        with mock.patch.object(unlock, "group_rows", mock.Mock(side_effect=KiwiError("desk-1: its VPN address cannot be read"))):
+            said, _asked = self.run_cli(f, "--group", "secure-dev", "--stop")
+        self.assertEqual((self.rc or 0, said[-1]), (0, "secure-dev: stopped"))
+        self.assertEqual(tangkeys.group_times(config.Fleet.load(f.path)), {})
 
     def test_a_groups_at_boot_leaves_every_computers_own_one(self):
         own = {"rings": ["infra"], "at_boot": "automatic"}

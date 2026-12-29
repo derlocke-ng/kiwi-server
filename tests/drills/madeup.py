@@ -395,6 +395,21 @@ def nbde():
     return rows
 
 
+def unlock_groups():
+    """The VPN groups with PCs and laptops on Disk unlock (unlock.groups_now), with KIWI_PREVIEW_GROUPS: one On demand, one Automatic
+    for some hours."""
+    if not SEVERAL:
+        return []
+    from kiwiserver import unlock
+
+    def pc(name, rings=1, acts="on-demand", off=False):
+        return {"name": name, "rings": rings, "off": off, "acts": acts}
+    rows = [{"name": "office", "at_boot": "on-demand", "members": [pc("desk-1"), pc("desk-2")]},
+            {"name": "secure-dev", "at_boot": "on-demand", "members": [pc("dev-1"), pc("dev-2", off=True), pc("dev-book", rings=0)]}]
+    until = -(-(int(time.time()) + 8 * 3600) // 60) * 60
+    return unlock.groups_now(rows, {"office": {"until": until, "hours": 8, "by": "mira"}}, {"dev-book": {"chassis": "laptop"}})
+
+
 def nbde_settings():
     """quince's and papaya's NBDE settings, as nbde() shows them: for pictures of Settings, NBDE (page and
     Kiwi Server: tests/drills/settings-section-files.py, settings-section-app-shots.py)."""

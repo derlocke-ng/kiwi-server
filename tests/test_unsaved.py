@@ -133,6 +133,10 @@ class PlaceOfTheLink(WebBase):
         """Half-written files are in no snapshot, somebody may still write, a disk may be full: then the folder stays, named."""
         def full(*_a, **_kw):
             raise OSError(28, "No space left on device")
+        mkdtemp = tempfile.mkdtemp
+        no_room = mock.patch.object(storemod.tempfile, "mkdtemp", lambda *a, **kw: (full if kw.get("dir") == self.c.fleet_dir else mkdtemp)(*a, **kw))
+        no_room.start()                     # (a new folder has no place on a full disk either)
+        self.addCleanup(no_room.stop)
         for what, name, patch in (("half", "key.123-123456789.tmp", contextlib.nullcontext()),
                                   ("written", "seed", mock.patch.object(storemod, "_unused", return_value=False)),
                                   ("full", "seed", mock.patch.object(storemod.Store, "keep", full))):
@@ -144,6 +148,13 @@ class PlaceOfTheLink(WebBase):
                 now, = [n for n in self.left() if n not in had]
                 self.assertEqual(util.read_bytes(os.path.join(self.c.fleet_dir, now, name)), b"mine")
                 self.assertIn("kept, not encrypted, in ", " ".join(e["what"] for e in self.c.audit_tail(9)))
+
+    def test_a_store_that_cannot_be_read_is_said_and_no_error_page(self):
+        self.stray(seed=b"mine")
+        with mock.patch.object(storemod, "decrypt_file", side_effect=OSError(5, "Input/output error")), \
+                self.assertRaisesRegex(KiwiError, "could not be read: .*Input/output error"):
+            self.c._stray_aside(self.c._password_key(self.PW))
+        self.assertEqual(util.read_bytes(os.path.join(self.link, "seed")), b"mine")
 
     def test_a_cut_on_the_way_is_made_good_at_the_next_opening(self):
         """Moved, and the power went before it was encrypted: until the next opening only."""

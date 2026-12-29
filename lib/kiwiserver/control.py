@@ -1550,7 +1550,10 @@ class Control:
         if not (os.path.isdir(link) and not os.path.islink(link) or any(storemod.LEFT.fullmatch(n) for n in os.listdir(self.fleet_dir))):
             return
         self.store.recover_move()               # (its keys, after a change of them that was cut off: the copy is for those)
-        storemod.decrypt_file(identity, self.store.file)
+        try:
+            storemod.decrypt_file(identity, self.store.file)
+        except OSError as e:
+            raise KiwiError("the secret store could not be read: %s" % e)
         try:
             with self.store.alone():
                 got = storemod.put_aside(self.store)

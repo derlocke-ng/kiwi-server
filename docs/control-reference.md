@@ -1408,7 +1408,7 @@ have logged in to that app before can be chosen.
 3. Only then the app disables the person's user and ends its sessions, API keys and SSH keys. All other apps do it at once, and so does the account.
 
 If a hand-over fails, its row says why. The person can still use this app then, until **Retry** works or you choose **Skip**. Nothing is
-deleted: **Retry** goes on with what is left. A restart of the control node does the same by itself.
+deleted: **Retry** goes on with what is left. After a restart the control node goes on with the open steps.
 
 *Nobody* leaves everything with the disabled user. Colleagues then lose what that person shared with them. You can hand it over later:
 choose **Offboard…** again.

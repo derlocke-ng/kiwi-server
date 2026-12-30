@@ -224,17 +224,18 @@ def needs(fleet, state, name):
     return sorted(out)
 
 
+NO_LOGIN = ("recovery", storemod.EMERGENCY, "control")      # the paper key and the network password: keys, no devices with an address
+
+
 def logs_in_at(fleet, state, name):
-    """The controllers (Kiwi Server, phones with Kiwi) that logged in at the page's name `name` last. One that never did is none:
-    it joined at the name it has."""
+    """The controllers (Kiwi Server, phones with Kiwi) that may know the page by `name` only: they logged in there last, or
+    nobody noted where. Such a one was away since before the notes began, and stays locked out when its name goes."""
     at = state.get("controller_at") or {}
-    if name not in at.values():
-        return []
     try:
         ways = storemod.list_ways(util.read_text(os.path.join(fleet.dir, storemod.RECIPIENTS)))
     except (OSError, ValueError):
         return sorted(c for c in at if at[c] == name)
-    return sorted(c for c, _key in ways if at.get(c) == name)
+    return sorted(c for c, _key in ways if at.get(c, "" if c in NO_LOGIN else name) == name)
 
 
 def former(fleet, page):

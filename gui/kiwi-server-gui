@@ -3902,7 +3902,7 @@ class AccountsDialog(OffboardPages, Area):
             col = Column()
             col.show(self.win.ui_draw(place["parts"], local=self.handlers))
             tb = Adw.ToolbarView(content=col.widget)
-            tb.add_top_bar(Adw.HeaderBar(title_widget=Adw.WindowTitle(title=place["title"], subtitle=place["subtitle"])))
+            tb.add_top_bar(Adw.HeaderBar(title_widget=Adw.WindowTitle(title=place["title"], subtitle=place["sub"])))
             self.push(Adw.NavigationPage(child=tb, title=place["title"]))
         threading.Thread(target=work, daemon=True).start()
 

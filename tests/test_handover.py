@@ -406,7 +406,7 @@ class StepsTest(Base):
         self.assertEqual(self.states()["account"], "ok")
         o = offboard.Offboarding(self.c)
         self.jobs["j1"]["state"] = "failed"
-        self.c.log = lambda jid, offset=0: (":: x\nerror: 3 files of theirs are still there\n", 0)
+        self.c.log = lambda jid, offset=0: (":: x\nerror: core@192.168.1.30: 3 files of theirs are still there\n", 0)
         o.tick()
         s = next(s for s in o.under_way("carla")["steps"] if s["key"] == "over:cloud@fig")
         self.assertEqual((s["state"], s["error"]), ("failed", "3 files of theirs are still there"))
@@ -457,6 +457,15 @@ class StepsTest(Base):
         self.assertEqual((code, v["take"], v["take_error"]), (200, [], "the apps did not answer in time"))
         self.assertIn("They could not be asked now", self.ask("/accounts/offboard/carla")[1])
         self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
+
+        # one of them is away: it is said, a choice for it is refused with that, and the others go on
+        self.look[1].update(user="", has="", people=[], error="Forgejo does not run")
+        self.c.handover_look = lambda name: [dict(x) for x in self.look]
+        self.assertIn("No answer: look there first", self.ask("/accounts/offboard/anna")[1])
+        self.asked.clear()
+        with self.assertRaisesRegex(KiwiError, "does not answer now: Forgejo does not run. Nothing was begun"):
+            offboard.Offboarding(self.c).begin("anna", [], over={"git@fig": "ben"})
+        self.assertEqual(self.asked, [])
 
     def test_without_accounts_the_apps_own_user_goes(self):
         self.without_accounts()

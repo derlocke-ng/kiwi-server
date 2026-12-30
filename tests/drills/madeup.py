@@ -1135,9 +1135,9 @@ def accounts(*argv, user="admin"):
     if "--public" in argv and what == "list":
         return [{"name": [n], "displayname": [d], "memberof": []} for n, d in (("ida", "Ida Example"), ("jonas", "Jonas"))]
     if what == "list":
-        return [{"name": [n], "displayname": [d], "memberof": (["jabber@id.papaya.example"] if j else []) + ([r + "@id.papaya.example"] if r else [])}
-                for n, d, j, r in (("anna", "Anna Berg", True, "admins"), ("bert", "Bert", False, "operators"),
-                                   ("carla", "Carla from the club", False, ""), *(staff() if LARGE else ()))]
+        return [{"name": [n], "uuid": ["%08d-1111-4111-8111-111111111111" % (i + 1)], "displayname": [d], "memberof": (["jabber@id.papaya.example"] if j else []) + ([r + "@id.papaya.example"] if r else [])}
+                for i, (n, d, j, r) in enumerate((("anna", "Anna Berg", True, "admins"), ("bert", "Bert", False, "operators"),
+                                   ("carla", "Carla from the club", False, ""), *(staff() if LARGE else ())))]
     if what == "invites":
         return [{"hint": "9c21", "uses": 3, "used": 1, "until": now + 9 * 86400, "note": "the climbing club", "live": True},
                 {"hint": "b0d4", "uses": 1, "used": 1, "until": now + 2 * 86400, "note": "Dora", "live": False}]
@@ -1155,6 +1155,22 @@ def accounts(*argv, user="admin"):
             {"part": "immich", "label": "Immich", "machine": "papaya", "key": "immich@papaya", "found": True, "what": "86 photos", "tick": True},
             {"part": "git", "label": "Forgejo", "machine": "medlar", "key": "git@medlar", "found": False, "what": ""},
             {"part": "accounts", "label": "Accounts (Kanidm)", "machine": "papaya", "key": "accounts@papaya", "found": True, "what": "the account"}]}
+    if what == "handover":                  # Offboard, Who takes over?: what the apps have of a person, and who has a user there
+        alone, who = bool(os.environ.get("KIWI_PREVIEW_ALONE")), argv[1] if len(argv) > 1 else "carla"
+        people = [[n, n] for n in ("anna", "bert", "carla") if n != who]
+        return {"name": who, "apps": [
+            {"key": "%s@%s" % (a, m), "machine": m, "app": a, "title": t, "user": who if alone else "made-up-id", "has": has, "own": "", "error": "",
+             "people": people if a != "immich" else []} for a, m, t, has in (
+                 ("cloud", "papaya", "Files (Nextcloud)", "212 files, 1 calendar"), ("git", "medlar", "Git (Forgejo)", "3 repositories"),
+                 ("paperless", "papaya", "Documents (Paperless)", "38 documents"), ("immich", "papaya", "Photos (Immich)", "86 photos"))]}
+    if what == "users":                     # Enable single sign-on for an app that people use already
+        app, machine = argv[1].split("@")
+        return {"key": argv[1], "title": {"cloud": "Files (Nextcloud)", "git": "Git (Forgejo)", "immich": "Photos (Immich)"}.get(app, "Documents (Paperless)"),
+                "connected": bool(os.environ.get("KIWI_PREVIEW_SSO")), "admin": "admin", "accounts": ["anna", "bert", "carla"],
+                "users": [{"user": u, "name": u.title(), "has": has, "how": {"git": "asks", "immich": "email"}.get(app, "join"), "noted": "",
+                           "account": u if u in ("anna", "bert") else ""} for u, has in {
+                    "git": (("anna", "3 repositories"), ("bert", "1 repository"), ("office", "")), "cloud": (("anna", "212 files, 1 calendar"), ("bert", "64 files")),
+                    "immich": (("anna@home.example", "86 photos"),)}.get(app, (("anna", "212 documents"), ("bert", "38 documents"), ("office", "1904 documents")))]}
     if what == "import":                    # the CSV as the real one reads it; anna, bert and carla are there already
         from kiwiserver import cli
         with open(argv[1], encoding="utf-8-sig") as f:

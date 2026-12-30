@@ -299,7 +299,8 @@ class Offboarding:
             desktops = {d["name"] for d in self.c.clients()}
         said = whose.of_devices()
         take, take_error = self._take(name)
-        asked = {x["key"] for x in take if x["user"] and not x["error"]}        # (what there is of theirs in it is known)
+        # (what there is of theirs in it is known, and the user goes with it; one of Immich's own has to be ended there by hand)
+        asked = {x["key"] for x in take if x["user"] and not x["error"] and x["app"] in handover.GIVES}
         desks_theirs = {d: "Desktop they added on %s" % day for d, day in seen["desktops"].items() if d in desktops and d not in said}
         desks_theirs.update({d: "Their desktop" for d in things["devices"] if d in desktops})
         return {"name": name, "display": person.get("display") or name, "account": account is not None, "record": None, "admin": bool(person.get("admin")),
@@ -519,12 +520,14 @@ class Offboarding:
         its line By hand in a network without accounts."""
         rows, out, left = {x["key"]: x for x in v.get("take") or [] if x["app"] in handover.GIVES}, [], []
         for key, to in (over or {}).items():
-            if key not in rows or rows[key]["error"] or not rows[key]["user"]:
+            if key in rows and rows[key]["error"] and to not in ("", "-"):
+                raise KiwiError("%s does not answer now: %s. Nothing was begun" % (rows[key]["title"], rows[key]["error"].rstrip(".")))
+            if key not in rows or not rows[key]["user"] and not rows[key]["error"]:
                 raise KiwiError("%s has nothing of %s to hand over" % (str(key)[:80], v["name"]))
             if to not in ("", "-") and to not in [p[0] for p in rows[key]["people"]]:
                 raise KiwiError("%s cannot take over in %s: they log in there once first" % (str(to)[:64], rows[key]["title"]))
         for key, x in rows.items():
-            to = (over or {}).get(key) or ""
+            to = "" if x["error"] else (over or {}).get(key) or ""
             if to in ("", "-") and (v["account"] or not to):
                 if not v["account"] and x["user"]:
                     left.append({"key": "user:" + key, "group": "users", "title": x["title"], "why": short("User %s: %s" % (x["user"], x["has"] or "nothing yet"), "User " + x["user"]),
@@ -795,9 +798,9 @@ class Offboarding:
     def _job_said(self, jid):
         """What a hand-over ended with, from its log: which file or user it was, a person has to know."""
         with contextlib.suppress(KiwiError, OSError, ValueError, TypeError, AttributeError):
-            lines = [x[len("error: "):].strip() for x in self.c.log(jid)[0].splitlines() if x.startswith("error: ")]
+            lines = [x for x in self.c.log(jid)[0].splitlines() if x.startswith("error: ")]
             if lines:
-                return lines[-1][:300]
+                return handover.said(lines[-1].removeprefix("error: "))
         return "See its job"
 
     @staticmethod

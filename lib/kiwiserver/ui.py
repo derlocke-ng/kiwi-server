@@ -5770,14 +5770,15 @@ def sign_on_place(v):
             rows.append(field(u["user"], "join:" + u["user"], "choice", u.get("noted") or u["account"] or "-", sub=beside(has)[0],
                               options=[("-", "Nobody")] + [(a, a) for a in v["accounts"]]))
         else:
-            rows.append(row(u["user"], beside("%s. %s" % (has, "Asks to link it at the first login" if u["how"] == "asks" else "The account with its email joins it"))[0]
+            rows.append(row(u["user"], beside("%s. %s" % (has, "Forgejo asks to link at the first login" if u["how"] == "asks" else "The account of this email joins it"))[0]
                             or has, lines=0))
-    admins = ([row(facts.listed(v["admins"], TEXT_LIMITS["title"]), "The network's admins")] if v.get("admins") else []) + (
+    admins = ([row(facts.listed(v["admins"], TEXT_LIMITS["title"]), "The network's admin%s" % ("" if len(v["admins"]) == 1 else "s"))] if v.get("admins") else []) + (
         [row(v["admin"], "%s's own admin" % app, pills=[(LOGIN_CHIPS["emergency"], "dim")])] if v.get("admin") else [])
     parts = [group("Users there now", rows or [row("None", "Everybody there has an account", lines=0)], desc="Which account takes over?" if asks else "",
                    info=SIGN_ON_INFO if asks else ""), group("Admins", admins)]
     parts = [p for p in parts if p["rows"]]
-    head = {"title": "Own users" if foot else "Enable single sign-on", "subtitle": "%s · %s" % (v["title"], v["host"])}
+    head = {"key": "account-sign-on", "back": BACK_TO_ACCOUNTS, "title": "Own users" if foot else "Enable single sign-on",
+            "sub": "%s · %s" % (v["title"], v["host"])}
     if foot and not asks:
         return dict(head, parts=parts)
     return dict(head, parts=[sheet(parts, "sso-go:%s:%s" % (v["app"], v["host"]), "Hand over" if foot else "Enable single sign-on",

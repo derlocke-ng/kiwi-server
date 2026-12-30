@@ -377,6 +377,11 @@ class Asker:
             raise KiwiError("%s still lets them in" % APPS[app])
 
 
+def said(e):
+    """An error's first line without the login it came over (remote.run: "core@192.168.1.30: Forgejo does not run")."""
+    return re.sub(r"^(?:error: )?\S+@[\w.:\[\]-]+: ", "", (str(e).strip().splitlines() or ["no answer"])[0])[:200] or "no answer"
+
+
 def words(app, had):
     """"212 files, 1 calendar", "" for nothing."""
     n = {"cloud": (("files", "file"), ("calendars", "calendar"), ("books", "address book")), "git": (("repos", "repository"), ("orgs", "organisation")),
@@ -405,7 +410,7 @@ def look(machines, name, ids=(), names=None, run=None, reach=None):
         try:
             got = Asker(m, run, reach).look(app, ids, name)
         except (KiwiError, OSError, ValueError, KeyError, TypeError) as e:
-            return dict(out, error=(str(e).splitlines() or ["no answer"])[0][:200])
+            return dict(out, error=said(e))
         mine, own = whose(got, ids, name)
         if app not in GIVES and not (mine and got["has"].get(mine["user"], {}).get("photos")):
             return None

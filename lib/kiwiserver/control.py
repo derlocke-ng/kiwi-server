@@ -5664,7 +5664,7 @@ class Control:
             got = None
         if got is None:
             raise util.failed(r.stderr, "the apps did not answer")
-        self._handover_kept = (name, self.clock(), got)
+        self._handover_kept = (name, self.clock(), got) if not any(x["error"] for x in got) else None      # (one that was away is asked again)
         return got
 
     def offboarding(self):
@@ -8322,6 +8322,8 @@ class Control:
             if erased:      # (outside the job's lock: the invites it made end under the join lock, which comes before it)
                 with contextlib.suppress(OSError, ValueError, KiwiError):
                     self.role_note(erased)
+        if meta["action"] == "handover":
+            self._handover_kept = None      # (what was read before it is not so any more)
         if meta["action"] == "handover" and meta.get("step"):       # (the next one now, and the app ends them: not with the next minute's look)
             self.offboarding().soon(0)
         said = kept.get("summary") or {}

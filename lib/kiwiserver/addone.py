@@ -79,8 +79,8 @@ ROUTES = {"phone": "/add/phone", "vpn": "/add/vpn", "desktop": "/devices/compute
 
 
 PERSON = "Person"
-PERSON_INFO = "Offboard… removes the device with this person."
-PERSON_INFO_CONTROLLER = "Activity names this person. Offboard… removes the controller with them."
+PERSON_INFO = "If this person leaves, this device is removed too."
+PERSON_INFO_CONTROLLER = "Activity names this person. If they leave, this controller is removed too."
 PERSON_RULE = "[a-z0-9][a-z0-9._-]{0,63}"           # (control.PERSON)
 
 

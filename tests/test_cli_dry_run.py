@@ -172,7 +172,7 @@ class TestNothingIsChanged(Base):
         self.assertEqual(set(cli.ACCOUNT_KNOWN), set(actions.ACTIONS["accounts"]))      # every action, and no other word
         self.assertNotIn("lst", cli.ACCOUNT_KNOWN)
         src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py"))
-        self.assertIn('if getattr(args, "dry_run", False) and what in ACCOUNT_KNOWN and what not in ACCOUNT_READS + ("erase",):', src)
+        self.assertIn('if getattr(args, "dry_run", False) and what in ACCOUNT_KNOWN and what not in ACCOUNT_READS + ("erase", "handover"):', src)
 
     def test_next_for_a_machine_that_is_set_up_says_what_it_would_do(self):
         """`next MACHINE --dry-run` on a machine with nothing left to do said "its next step: ." (the review of #987)."""
@@ -201,7 +201,7 @@ class TestNothingIsChanged(Base):
 
     def test_accounts_runs_what_reads_and_says_the_rest(self):
         src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py"))
-        guard = src.index('if getattr(args, "dry_run", False) and what in ACCOUNT_KNOWN and what not in ACCOUNT_READS + ("erase",):')
+        guard = src.index('if getattr(args, "dry_run", False) and what in ACCOUNT_KNOWN and what not in ACCOUNT_READS + ("erase", "handover"):')
         body = src[src.index("def cmd_accounts(args):"):src.index("def import_rows(")]
         first_act = min(body.index(w) for w in ("accounts_erase(", "accounts_export(", "remote.run("))
         self.assertLess(guard - src.index("def cmd_accounts(args):"), first_act)       # before anything is asked of a machine

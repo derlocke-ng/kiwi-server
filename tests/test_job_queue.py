@@ -129,8 +129,9 @@ class TestJobQueue(QueueBase):
         self.let("apply-b", "unlock-b")
         self.ended(apply_b)
         self.ended(second)
-        self.assertIsNone(self.c.boot_keys_tick())
-        self.assertEqual(said(), ["the unlock key of pixel is still in c's boot system"])
+        # (what the job still writes when it is over holds the network's data for a moment: the next look says it, a minute later)
+        self.assertEqual(eventually(lambda: (self.c.boot_keys_tick(), said()), lambda got: got[0] is not None or got[1]),
+                         (None, ["the unlock key of pixel is still in c's boot system"]))
 
     def test_stopping_a_waiter_does_not_hide_the_install(self):
         first = self.c.start("setup", ["a"], again=True)

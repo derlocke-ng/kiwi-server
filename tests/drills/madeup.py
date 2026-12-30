@@ -13,6 +13,7 @@ answer, and the desktop's agent says its Internet goes through gelato.
 KIWI_PREVIEW_BROKE=1: papaya's Paperless stays down, its restore broke off.
 KIWI_PREVIEW_SELF=on|update|stuck: quince's Self-unlock is on, on for its update, or its key slot did not go.
 KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every backup is of last night.
+KIWI_PREVIEW_ALONE=1: a network without accounts, for one admin: papaya has no accounts app.
 KIWI_PREVIEW_WAIT=NAME: that machine waits for unlock at boot (Disk unlock, its page, Overview, Machines).
 KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on.
 KIWI_PREVIEW_ME=mira: a network where admins have accounts, on mira's computer (else: one password, "admin").
@@ -453,14 +454,49 @@ def worded(p):
     return dict(_facts().problem(p["level"], p["text"], p["key"], p.get("line"), who=p.get("part") or ""), **p)
 
 
+# what each app's module.yaml says of its login (LOGINS): (label, the site's first name, user, whose it is, signed in to with accounts, its note)
+WAS_SET = "This password was set when %s first started. If someone changed it inside %s, the new one is not known here."
+LOGINS = {
+    "cloud": [("Files (Nextcloud)", "cloud", "admin", "shared", True, WAS_SET % (("Nextcloud",) * 2))],
+    "immich": [("Photos (Immich)", "photos", "admin@photos.papaya.example", "shared", True, WAS_SET % (("Immich",) * 2))],
+    "paperless": [("Documents (Paperless)", "paperless", "admin", "shared", True, WAS_SET % (("Paperless",) * 2))],
+    "vault": [("Passwords (Vaultwarden)", "vault", "", "own", True, "Everyone makes their own account here. The network keeps no password for it."),
+              ("Vaultwarden admin page", "vault", "", "shared", False, "The admin page asks for this token only.")],
+    "git": [("Git (Forgejo)", "git", "kiwi", "shared", True, "The admin of Forgejo. Every start of the container sets this password again, so a password changed "
+                                                             "inside Forgejo goes back to this one.")],
+    "portainer": [("Portainer", "portainer", "admin", "shared", False, WAS_SET % (("Portainer",) * 2))],
+    "dns": [("DNS server (Pi-hole)", "pihole", "", "shared", False, "Pi-hole asks for the password only.")],
+    "control": [("Control page", "control", "", "own", False, "It opens with the password chosen when the page was set up. The network keeps no copy of it.")],
+    "accounts": [("Accounts (Kanidm)", "id", "", "own", False, "Everyone logs in here with their own account. Accounts and admins are made under Accounts.")],
+    "ai": [("Local AI (llama.cpp)", "ai", "", "program", False, "The key for its API and for its chat page, which asks for it when it opens.")],
+    "backup-server": []}
+
+
+def logins(name, modules, accounts):
+    """A machine's logins as `list` says them, without passwords: its apps', then its console's and its disk's."""
+    from kiwiserver import logins as loginsmod
+    rows = [{"module": m, "label": what, "address": "https://%s.%s.example%s" % (site, name, "/admin" if what == "Vaultwarden admin page" else ""), "user": user,
+             "has_password": kind != "own", "note": note, "sso": sso and accounts, "kind": "emergency" if sso and accounts and kind == "shared" else kind,
+             "changed": m == "paperless" and bool(os.environ.get("KIWI_PREVIEW_CHANGED"))} for m in modules for what, site, user, kind, sso, note in LOGINS.get(m, [])]
+    if name == "papaya":        # (a scanner in the hall puts its pages there)
+        rows.append({"module": "sftp", "label": "File transfer (SFTP)", "address": "sftp://papaya.example:2224", "user": "scan", "has_password": True,
+                     "note": "Not a web page. Open the address in a file manager, or in an SFTP program such as FileZilla.", "kind": "program", "used_by": "scanner in the hall"})
+    rows += [{"module": "console", "label": "Console password", "address": "", "user": "core", "has_password": True, "kind": "emergency",
+              "note": loginsmod.CONSOLE_NOTE},
+             {"module": "disk", "label": "LUKS password", "address": "", "user": "", "has_password": True, "kind": "emergency", "note": loginsmod.DISK_NOTE}]
+    return loginsmod.whose(rows)
+
+
 def answers():
     hosts, said = [], []
+    accounts = not os.environ.get("KIWI_PREVIEW_ALONE")
     for name, role, modules, sites, state, problems, f in MACHINES:
         problems = [worded(p) for p in problems]
+        modules = [m for m in modules if accounts or not m.startswith("accounts")]
         hosts.append({"name": name, "hostname": name + ".example", "role": role, "modules": modules, "phase": "applied",
                       "sites": ["%s.%s.example" % (s, name) for s in sites],
                       "site_labels": {"%s.%s.example" % (s, name): label(s) for s in sites}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1),
-                      "next": "", "errors": [], "target": "ucore", "provider": "", "address": "192.168.1.%d" % (30 + len(hosts)), "logins": [],
+                      "next": "", "errors": [], "target": "ucore", "provider": "", "address": "192.168.1.%d" % (30 + len(hosts)), "logins": logins(name, modules, accounts),
                       "updates": dict(UPDATES), "at_boot": "on-demand" if name == "quince" else "automatic"})
         if f:           # what a machine that answers always says, from its parts
             f = dict(f, encryption="bound", tpm2=name not in ("sorbet", "lychee"), tunnel={"container": "kn-vpn-client", "running": True, "mtu": 1376, "forward": True},

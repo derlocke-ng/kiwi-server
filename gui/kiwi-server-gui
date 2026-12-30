@@ -164,7 +164,7 @@ def agent_reads(args):
         return False
     if args[0] == "sources":       # a missing network moves the action one place, and new takes no network
         return len(args) >= 3 and not args[1].startswith("-") and args[1].endswith((".yaml", ".yml")) and args[2] == "list"
-    return (args[0],) in AGENT_READS or tuple(args[:2]) in AGENT_READS
+    return ((args[0],) in AGENT_READS or tuple(args[:2]) in AGENT_READS) and "--only" not in args      # (a login shown is noted: no read)
 
 
 def agent_ask(message, timeout):
@@ -2469,87 +2469,48 @@ class RebuildDialog(Adw.Dialog):
 
 
 class LoginsDialog(Adw.Dialog):
-    """What a person types to get into a machine's services (`kiwi-server logins`): the address,
-    the user name and the password of each. A password shows as dots until it is asked for."""
-    DOTS = "\u2022" * 8
+    """What a person types to get into a machine's services, as the control page's own page has it (kiwiserver.ui.logins_place):
+    whose each login is, and a password once it is asked for (`kiwi-server logins --only`, which the audit log notes)."""
 
     def __init__(self, win, host):
-        super().__init__(title="Logins of %s" % host, content_width=620, content_height=640)
+        super().__init__(title="Logins", content_width=620, content_height=640)
         self.win, self.host = win, host
-        self.page = Adw.PreferencesPage()
-        self.status = Adw.StatusPage(title="Looking them up…", child=Adw.Spinner())
         self.stack = Gtk.Stack()
-        self.stack.add_named(self.status, "wait")
-        self.stack.add_named(self.page, "list")
         self.toasts = Adw.ToastOverlay(child=self.stack)
         tb = Adw.ToolbarView(content=self.toasts)
-        tb.add_top_bar(Adw.HeaderBar())
+        bar = Adw.HeaderBar()
+        bar.set_title_widget(Adw.WindowTitle(title="Logins", subtitle=host))
+        tb.add_top_bar(bar)
         self.set_child(tb)
-        threading.Thread(target=self.load, daemon=True).start()
+        self.draw()
 
-    def load(self):
-        rc, out, err = run_cli(self.win.cli, ["logins", self.win.doc.path, self.host, "--porcelain"])
-        try:
-            found = next(h["logins"] for h in json.loads(out)["hosts"] if h["name"] == self.host) if rc == 0 else None
-        except (ValueError, KeyError, TypeError, StopIteration):
-            found = None
-        GLib.idle_add(self.show_list, found, err.strip())
+    def draw(self, shown=None):
+        place = uimod.logins_place(self.win.ui_net(), self.host, shown)
+        shared_column(self.stack, self.win.ui_draw(place["parts"], local={"login-show": self.show_one, "logins": lambda *_a: self.draw(),
+                                                                          "copy": self.copy}))
 
-    def copy_button(self, text, what):
-        b = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Copy the %s" % what,
-                       css_classes=["flat"])
-        b.update_property([Gtk.AccessibleProperty.LABEL], ["Copy the %s" % what])
-        b.connect("clicked", lambda *_: (Gdk.Display.get_default().get_clipboard().set(text),
-                                         self.toasts.add_toast(Adw.Toast(title="Copied the %s" % what, timeout=2))))
-        return b
+    def copy(self, text, *_a):
+        Gdk.Display.get_default().get_clipboard().set(text)
+        self.toasts.add_toast(Adw.Toast(title="Copied", timeout=2))
 
-    def value_row(self, title, value, what):
-        row = Adw.ActionRow(use_markup=False, title=title, subtitle=value, subtitle_selectable=True,
-                            css_classes=["property"])
-        row.add_suffix(self.copy_button(value, what))
-        return row
+    def show_one(self, rest, *_a):
+        key, path = rest.split(":")[0], self.win.doc.path
 
-    def password_row(self, password):
-        row = Adw.ActionRow(use_markup=False, title="Password", subtitle=self.DOTS, css_classes=["property"])
-        eye = Gtk.ToggleButton(icon_name="view-reveal-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Show the password",
-                               css_classes=["flat"])
-        eye.update_property([Gtk.AccessibleProperty.LABEL], ["Show the password"])
+        def work():
+            rc, out, err = run_cli(self.win.cli, ["logins", path, self.host, "--only", key, "--porcelain"], timeout=60)
+            try:
+                found = json.loads(out)["hosts"][0]["logins"][0] if rc == 0 else None
+            except (ValueError, KeyError, TypeError, IndexError):
+                found = None
+            GLib.idle_add(done, found, (err.strip().replace("error: ", "").splitlines() or ["No answer"])[-1])
 
-        def toggled(b):
-            on = b.get_active()
-            row.set_subtitle(password if on else self.DOTS)
-            row.set_subtitle_selectable(on)
-            b.set_icon_name("view-conceal-symbolic" if on else "view-reveal-symbolic")
-            b.set_tooltip_text("Hide the password" if on else "Show the password")
-        eye.connect("toggled", toggled)
-        row.add_suffix(eye)
-        row.add_suffix(self.copy_button(password, "password"))
-        return row
-
-    def show_list(self, found, err):
-        if not found:
-            self.status.set_title("No answer" if found is None else "Nothing to log in to")
-            self.status.set_description((err.replace("error: ", "").splitlines() or [""])[-1] if found is None
-                                        else "No service on %s has a login." % self.host)
-            self.status.set_child(None)
+        def done(found, said):
+            if found:
+                self.draw(found)
+            else:
+                self.toasts.add_toast(Adw.Toast(title=esc(said), timeout=5))
             return False
-        for x in found:
-            g = Adw.PreferencesGroup(title=esc(x["label"]), description=esc(x["note"]))
-            address = x["address"]
-            if address:
-                row = self.value_row("Address", address, "address")
-                if address.startswith(("https://", "http://")):
-                    row.set_activatable(True)
-                    row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
-                    row.connect("activated", lambda _r, a=address: Gtk.UriLauncher.new(a).launch(self.win, None, None))
-                g.add(row)
-            if x["user"]:
-                g.add(self.value_row("User name", x["user"], "user name"))
-            if x["password"]:
-                g.add(self.password_row(x["password"]))
-            self.page.add(g)
-        self.stack.set_visible_child_name("list")
-        return False
+        threading.Thread(target=work, daemon=True).start()
 
 
 class FederationDialog(Area):
@@ -3947,10 +3908,10 @@ class AccountsDialog(Area):
                         "%s %s the game page" % (n, "may use" if s.get_active() else "no longer uses")))
                     row.add_suffix(Gtk.Label(label="Game page", css_classes=["dim-label"]))
                     row.add_suffix(sw)
-                # the network's admins: an admin in Forgejo, Nextcloud and Immich at the next sign-in
+                # the network's admins: an admin in Forgejo, Nextcloud, Immich and Paperless at the next sign-in
                 boss = any(str(x).startswith("admins@") for x in p_.get("memberof") or [])
                 sw2 = Gtk.Switch(active=boss, valign=Gtk.Align.CENTER,
-                                 tooltip_text="An admin of Forgejo, Nextcloud and Immich, from the next login there")
+                                 tooltip_text="An admin of Forgejo, Nextcloud, Immich and Paperless, from the next login there")
                 if boss and self.remove_admin.get(name):
                     ask = ["Remove %s from admins?" % name, "The account stays." + self.remove_admin[name], "Remove"]
                     sw2.connect("notify::active", lambda s, _p, n=name, q=ask: not s.get_active() and self.win.ui_ask(
@@ -13701,7 +13662,7 @@ class Window(Adw.ApplicationWindow):
         lines = r.get("lines")
         if r.get("expand"):                 # a row that opens to the rows inside (AdwExpanderRow)
             row = Adw.ExpanderRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", title_lines=lines or 0,
-                                  subtitle_lines=0)
+                                  subtitle_lines=0, expanded=bool(r.get("open")))
             for x in r["expand"]:
                 w = self.ui_row(x)
                 if w is not None:

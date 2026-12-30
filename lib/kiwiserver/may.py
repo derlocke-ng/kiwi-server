@@ -189,9 +189,10 @@ ROUTES.update(_routes(
     "GET:/backups/{name} GET:/backups/{name}/to GET:/recovery GET:/unlock GET:/compliance GET:/compliance/incident GET:/compliance/incident.md",
     "GET:/settings/documents.zip GET:/activity GET:/help GET:/find GET:/federation/{name}/ca.pem",
     # a machine (?show=luks: secrets), what its settings make with every secret masked, its server at its hosting
-    # provider (?show=rescue: secrets), its install media as a row (the file: secrets)
+    # provider (?show=rescue: secrets), its install media as a row (the file: secrets), its logins (?show=LOGIN: secrets)
     "GET:/hosts/{name} GET:/hosts/{name}/inspect GET:/hosts/{name}/boot-key GET:/hosts/{name}/server",
-    "GET:/hosts/{name}/install-media GET:/desktops/{name} GET:/jobs/{jid}",
+    "GET:/hosts/{name}/install-media GET:/hosts/{name}/logins GET:/desktops/{name} GET:/jobs/{jid}",
+    "GET:/api/hosts/{name}/logins GET:/api/machines/{name}/logins",         # (whose they are; a password: the next one's address)
     # the same as data
     "GET:/api/status GET:/api/v1/status GET:/api/home GET:/api/services GET:/api/steps GET:/api/areas",
     "GET:/api/machines GET:/api/v1/machines GET:/api/machines/{name} GET:/api/machine-table",
@@ -298,8 +299,8 @@ ROUTES.update(_routes(
     "GET:/api/fleet GET:/backups/network.tar GET:/hosts/{name}/media GET:/desktops/{name}/media",
     # Write card…: the drives a board's image may go to, and the write itself (its job's own rule, JOBS["card"])
     "GET:/hosts/{name}/card POST:/hosts/{name}/card",
-    "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/hosts/{name}/logins",
-    "GET:/api/machines/{name}/logins GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
+    "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/hosts/{name}/logins/{key}",
+    "GET:/api/machines/{name}/logins/{key} GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
     "POST:/api/sshca/sign",
     # what a backup holds (openbackup.py): other people's files and their names, deleted ones too
     "POST:/api/machines/{name}/backups/open POST:/api/machines/{name}/backups/ls POST:/api/machines/{name}/backups/download",
@@ -315,7 +316,7 @@ OWN = frozenset([("POST", "/api/devices"), ("GET", "/api/devices/{name}"), ("PUT
 
 # places that show more only when asked to: the word that takes (the route asks for it itself, too)
 SHOWS = {"/hosts/{name}": {"luks": "secrets"}, "/desktops/{name}": {"luks": "secrets"},
-         "/hosts/{name}/server": {"rescue": "secrets"}}
+         "/hosts/{name}/server": {"rescue": "secrets"}, "/hosts/{name}/logins": {"*": "secrets"}}      # (*: whichever it names)
 # folds of a place that lead to a change: a button to one is for who may make it
 MARKS = {"rebuild": "settings", "remove": "settings", "move": "settings", "link": "settings"}
 
@@ -369,7 +370,8 @@ def takes(method, path, params=None, fields=None, query=None, mark="", job=""):
         return ""
     if rule == WATCH:
         return "read"
-    return (SHOWS.get(path) or {}).get((query or {}).get("show")) or MARKS.get(mark) or rule or WORDS[-1]
+    asked, shows = (query or {}).get("show"), SHOWS.get(path) or {}
+    return shows.get(asked) or (asked and shows.get("*")) or MARKS.get(mark) or rule or WORDS[-1]
 
 
 def problems(routes, actions, orders):

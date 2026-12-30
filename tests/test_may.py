@@ -554,7 +554,11 @@ class RoutesTest(WebBase):
                     self.assertIn("Needs an admin", body)
                     self.refused(self.call("GET", "/hosts/%s?show=luks" % self.machine), "admin")
                     self.refused(self.call("GET", "/api/hosts/%s/luks-password" % self.machine), "admin")
-                    self.refused(self.call("GET", "/api/hosts/%s/logins" % self.machine), "admin")
+                    # its logins: whose they are, as its page; a password for an admin only
+                    status, body = self.ask("/hosts/%s/logins" % self.machine)
+                    self.assertEqual((status, "Show password" in body), (200, False))
+                    self.refused(self.call("GET", "/hosts/%s/logins?show=x.y" % self.machine), "admin")
+                    self.refused(self.call("GET", "/api/hosts/%s/logins/x.y" % self.machine), "admin")
                     # its server at the hosting provider, and its rescue password
                     self.assertEqual(self.ask("/hosts/%s/server" % self.machine)[0], 200)
                     status, body = self.ask("/hosts/%s/server?show=rescue" % self.machine)
@@ -830,7 +834,7 @@ class WhoHasWhichRoleTest(WebBase):
             for path in ("/api/status", "/api/machines", "/api/jobs", "/api/timeline", "/api/devices", "/api/access"):
                 self.assertNotIn(self.get(path, way)[0], (401, 403), path)
             for path, needs in (("/api/jobs/%s/log" % JOB, "operator"), ("/api/settings", "admin"), ("/api/accounts", "admin"),
-                                ("/api/hosts/papaya/logins", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
+                                ("/api/hosts/papaya/logins/files.cloud", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
                 self.assertEqual(self.get(path, way), (403, {"error": "role", "needs": needs}), path)
         self.assertEqual(self.get("/api/controllers", {"Cookie": vik}), (403, {"error": "role", "needs": "admin"}))
         status, got = self.get("/api/controllers", token)                   # (their own device: test_join_login.TestOwnDevice)

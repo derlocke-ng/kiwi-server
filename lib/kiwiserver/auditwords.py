@@ -60,6 +60,7 @@ WORDS = (
     (r"deleted the secret store as it was .*", "Old store deleted", "From before the rekey"),
     (r"secrets kept in the store", "Secrets stored", "{name}"),
     (r"logins shown", "Logins shown", "{host}"),
+    (r"login shown: (.+)", "Password shown", "{0} on {host}"),
     (r"list of backups opened", "Backups opened", "{host}"),
     (r"folder of a backup opened: (.+?)(?: on (.+))?", "Backup files opened", "{0} of {host}"),
     (r"files of a backup downloaded: (.+?)(?: on (.+))?", "Backup files downloaded", "{0} of {host}"),

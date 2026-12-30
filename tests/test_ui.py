@@ -24,13 +24,20 @@ MASTER_USE = {"name": "crumble-b", "first": "crumble", "subnet": "10.11.0.0/16",
               "places": {"machines": ["papaya", "quince"], "desktops": [], "devices": ["anna-phone"]}}
 
 
+def alone_net():
+    """The made-up network without accounts: one admin, who has every login."""
+    with mock.patch.dict(os.environ, {"KIWI_PREVIEW_ALONE": "1"}):
+        return made_up_net()
+
+
 def made_up_net(**more):
     listed, status = madeup.answers()
     said = {h["host"]: h for h in status["hosts"]}
     ms = [ui.machine(h["name"], h, said.get(h["name"]), changed=["papaya"], last_seen=1) for h in listed["hosts"]]
     sites = {h["name"]: h.get("sites") or [] for h in listed["hosts"]}
+    logins = {h["name"]: h["logins"] for h in listed["hosts"]}
     for m in ms:
-        m["sites"] = {x: "" for x in sites.get(m["name"]) or []}
+        m["sites"], m["logins"] = {x: "" for x in sites.get(m["name"]) or []}, logins[m["name"]]
     return dict({"machines": ms, "info": listed, "store": {"kind": "age", "open": True}, "locked": False, "checked": 0,
                  "here": {"on_vpn": False}, "emergencies": [{"key": "x", "text": "sorbet is gone"}],
                  "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
@@ -331,6 +338,10 @@ def places():
     # a desktop with its place on the VPN in a group, and a device's VPN group page
     yield ui.desktop_place(made_up_desktop(vpn={"address": "10.9.3.9", "group": "family", "split": True},
                                            groups=made_up_choices()), "settings"), ("app", "page")
+    for shown in (None, {"key": "files-nextcloud.cloud", "password": "made-up"}):      # its logins, one of them shown
+        yield ui.logins_place(net, "papaya", shown), ("app", "page")
+        yield ui.logins_place(alone_net(), "papaya", shown), ("app", "page")
+    yield ui.logins_place(net, "papaya", api=True), ("controller",)
     yield ui.vpn_group_place("annas-phone", {"address": "10.9.3.2", "group": "family", "split": False}, made_up_choices()), ("app", "page")
     yield ui.audit_log(made_up_log(), "all", ["quince did not answer"], "quince"), ("app", "page")
     yield ui.access(*made_up_access(), loose=["lone-phone"]), ("app", "page")
@@ -414,7 +425,7 @@ def places():
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},
-             {"key": "seed", "title": "Service secrets", "why": "Not seen by them", "on": False}]
+             {"key": "seed", "title": "Service secrets", "why": "Not known yet", "on": False}]
     hand = [{"key": "ssh-keys", "title": "Added SSH keys", "why": "Is one theirs? anna@lime", "do": "/settings"},
             {"key": "xmpp", "title": "XMPP account", "why": "Kept apart from this account", "do": ""}]
     hand.append({"key": "added:carlas-ipad", "title": "carlas-ipad", "why": "VPN device they added on 2026-12-20", "do": "device-remove:carlas-ipad"})
@@ -467,6 +478,38 @@ def places():
 
 
 class PlacesTest(unittest.TestCase):
+    def test_logins_says_whose_each_is(self):
+        """Backlog 742: everybody's own, shared, a program's or for emergencies; the passwords one at a time; nothing of it where
+        one admin has no accounts."""
+        def flat(place):
+            return [(r["title"], r["sub"], [t for t, _k in r.get("pills") or []], r.get("value") or "", [b["label"] for b in r.get("buttons") or []])
+                    for p in place["parts"] for x in p["rows"] for r in [x] + list(x.get("expand") or [])]
+        got = flat(ui.logins_place(made_up_net(mode="accounts"), "papaya"))
+        self.assertEqual(got[:2], [("Files (Nextcloud)", "Single sign-on", ["Yours"], "", []), ("admin", "", ["Emergency"], "admins", ["Show password"])])
+        self.assertIn(("Passwords (Vaultwarden)", "Single sign-on", ["Yours"], "", []), got)
+        self.assertIn(("Vaultwarden admin page", "Password only", ["Shared"], "admins", ["Show password"]), got)
+        self.assertIn(("Control page", "Single sign-on", ["Yours"], "", []), got)
+        self.assertIn(("File transfer (SFTP)", "scan · sftp://papaya.example:2224", ["Program"], "scanner in the hall", ["Show password"]), got)
+        self.assertEqual([x[2:4] for x in got[-2:]], [(["Emergency"], "admins")] * 2)
+        # one admin: no chip, no holder but the one she wrote herself, no info mark on the group
+        place = ui.logins_place(alone_net(), "papaya")
+        self.assertEqual([x[2] for x in flat(place) if x[2]], [])
+        self.assertEqual({x[3] for x in flat(place)}, {"", "scanner in the hall"})
+        self.assertNotIn("Single sign-on", str(place))
+        self.assertEqual([p["info"] for p in place["parts"]], ["", ""])
+        self.assertEqual([x[:2] for x in flat(place)][:2], [("Files (Nextcloud)", "admin"), ("Passwords (Vaultwarden)", "")])
+        # the one that was asked for, and no other
+        place = ui.logins_place(made_up_net(), "papaya", {"key": "files-nextcloud.cloud", "password": "made-up"})
+        self.assertEqual(str(place).count("'title': 'made-up'"), 1)
+        self.assertTrue(place["parts"][0]["rows"][0]["open"])
+        self.assertIn(("made-up", "Password", [], "", ["Copy", "Hide"]), flat(place))
+        # one that somebody changed in the app: said, and the password kept here stays to be seen
+        with mock.patch.dict(os.environ, {"KIWI_PREVIEW_CHANGED": "1"}):
+            got = flat(ui.logins_place(made_up_net(), "papaya"))
+        i = [x[0] for x in got].index("Documents (Paperless)")
+        self.assertEqual((got[i][2], got[i + 1]), (["Changed in the app", "Yours"], (
+            "Password kept here", "Set it in the app, then it works again", ["Emergency"], "admins", ["Show password"])))
+
     def test_a_standby_master_is_put_in_use_from_its_menu(self):
         """Backlog 204: its ⋮ alone has it; then the machines without a VPN address on the second master are one row there."""
         net = made_up_net(checked=1)
@@ -2047,7 +2090,7 @@ class PlacesTest(unittest.TestCase):
                      "/hosts/%s/inspect?show=%s", "/desktops/%s/media",         # (Kiwi Server's own windows and submenus)
                      "/devices/%s/group", "/accounts/new",                      # (device-group:, account-new there)
                      "/recover", "/controllers/recovery", "/login/account?unlock=1&back=/controllers/accounts",      # (a login of the page)
-                     "/api/hosts/%s/rescue-password", "/api/hosts/%s/luks-password"}
+                     "/api/hosts/%s/rescue-password", "/api/hosts/%s/luks-password", "/api/machines/%s/logins/%%s"}
         found = set()
         for name in ("ui", "offboard", "conformity", "facts"):
             with open(os.path.join(ROOT, "lib", "kiwiserver", name + ".py")) as fh:

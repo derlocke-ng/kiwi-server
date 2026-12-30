@@ -33,16 +33,23 @@ JOBS = {"ssh": ("rotate", ""), "seed": ("rotate-seed", ""), "ring": ("rotate-rin
         "ca": ("rotate-ca", ""), "wireguard": ("rotate-wireguard", "module")}
 LONG = ("ca", "wireguard")      # a job only begins these: every machine takes the new one, then the control node finishes it
 TIED = "Desktops' LUKS passwords derive from it"
+UNKNOWN = "Not known yet"       # what they knew, while a controller has no person: it may be theirs, with all of the network's data
+# the apps where whoever logged in as the app's own admin can make an API key that no rotation ends (tried 29 Dec 2026, backlog 742)
+API_KEYS = {"git": "Forgejo", "immich": "Immich", "paperless": "Paperless"}
+# the apps whose users can be made in the app itself, apart from the accounts app: one of them may be this person's. Those that
+# sign people in with their account have only the ones from before
+OWN_USERS = {"cloud": "Nextcloud", "git": "Forgejo", "immich": "Immich", "paperless": "Paperless", "vault": "Vaultwarden", "opencloud": "OpenCloud",
+             "portainer": "Portainer", "btcpay": "BTCPay", "authenticator": "2FAuth"}
 
 
 def knew(name, controllers, log):
     """What the audit log says `name` saw: {"luks": {machine: day}, "logins": {machine: day}, "media": {machine: day},
-    "rescue": {machine: day}, "devices": {device: day}, "signed": day, "copy": day, "fleet": day, "worked": day,
+    "rescue": {machine: day}, "console": {machine: day}, "devices": {device: day}, "signed": day, "copy": day, "fleet": day, "worked": day,
     "recovery": day, "onion": day, "scim": day, "provider": day}, each with the last day. Theirs is an entry that names
     them, their account's login, or one of their controllers (entries from before controllers had a person name the
     controller only). `worked`: they did something at a controller, their own or a shared one: it held the network's
     data. `log`: the newest first, as Control.audit_tail gives it."""
-    out = {"luks": {}, "logins": {}, "media": {}, "rescue": {}, "devices": {}, "desktops": {}, "at": {}, "signed": "", "copy": "",
+    out = {"luks": {}, "logins": {}, "console": {}, "media": {}, "rescue": {}, "devices": {}, "desktops": {}, "at": {}, "signed": "", "copy": "",
            "fleet": "", "worked": "", "recovery": "", "onion": "", "scim": "", "provider": ""}
     for e in reversed(log or []):
         # (an emergency login in their name counts: too much is rotated then, never too little)
@@ -55,7 +62,9 @@ def knew(name, controllers, log):
             out["at"][str(e.get("user") or "")] = day           # (the controller they did it at)
         if what in ("LUKS password shown", "unlock kit fetched"):
             out["luks"].update({str(h): day for h in hosts})
-        elif what == "logins shown":
+        elif what.startswith("login shown: Console password"):         # (typed by somebody: no rotation changes it)
+            out["console"].update({str(h): day for h in hosts})
+        elif what == "logins shown" or what.startswith("login shown: "):
             out["logins"].update({str(h): day for h in hosts})
         elif what == "install media fetched":
             out["media"].update({str(h): day for h in hosts})
@@ -82,43 +91,51 @@ def knew(name, controllers, log):
     return out
 
 
-def rotations(all_data, seen, rot, disks, desks=()):
+def rotations(all_data, seen, rot, disks, desks=(), unset=False):
     """What is made new: [{key, title, why, on, hosts, with}] in the order it is done. `all_data`: they had a controller, or a
     copy of the network's data. `rot`: the control node's rotation (Control.rotation); `disks`: the machines and desktops
     whose LUKS password the network keeps, `desks`: the desktops among them. `on`: they could know it. `with`: the step
     this one always goes with. A desktop's LUKS password is made from the seed: for who held the network's data a new
-    one says nothing while the seed is the old one, so the service secrets are rotated whenever those are (TIED)."""
+    one says nothing while the seed is the old one, so the service secrets are rotated whenever those are (TIED).
+    `unset`: a controller has no person: whether they held the network's data is not known."""
     held = "They held the network's data" if all_data else ""
+    no = UNKNOWN if unset else "Not seen by them"
+    logins = sorted(seen["logins"])         # (a shared login that was shown to them: the seed gives it anew)
+    known = held or ("Logins shown to them: %s" % ", ".join(logins) if len(", ".join(logins)) < 18 else
+                     "Logins of %d machines shown to them" % len(logins)) if held or logins else ""
     tied = bool(held and desks)
     out = [{"key": "ssh", "title": "SSH keys", "on": bool(held or seen["signed"]),
-            "why": held or ("They had an SSH key signed on %s" % seen["signed"] if seen["signed"] else "Not seen by them")},
-           dict({"key": "seed", "title": "Service secrets", "on": bool(held),
-                 "why": (TIED if tied else held) + ". Some apps restart" if held else "Not seen by them"}, **({"with": "luks"} if tied else {}))]
+            "why": held or ("They had an SSH key signed on %s" % seen["signed"] if seen["signed"] else no)},
+           dict({"key": "seed", "title": "Service secrets", "on": bool(known),
+                 "why": (TIED if tied else known) + ". Some apps restart" if known else no}, **({"with": "luks"} if tied else {}))]
     for r in rot.get("rings") or []:
-        out.append({"key": "ring:%s" % r["name"], "title": "Tang keys: %s" % r["name"], "on": bool(held), "why": held or "Not seen by them"})
+        out.append({"key": "ring:%s" % r["name"], "title": "Tang keys: %s" % r["name"], "on": bool(held), "why": held or no})
     shown = [d for d in disks if d in seen["luks"]]
     if disks:
         which = list(disks) if held or not shown else shown
         out.append({"key": "luks", "title": "LUKS passwords", "hosts": which, "on": bool(held or shown),
                     "why": ("%d disks: they held them all" % len(which) if len(which) > 1 else "1 disk: they held it") if held else
-                    "Shown to them: %s" % ", ".join(shown) if shown else "Not shown to them"})
+                    "Shown to them: %s" % ", ".join(shown) if shown else UNKNOWN if unset else "Not shown to them"})
     if (rot.get("ca") or {}):
         out.append({"key": "ca", "title": "CA certificate", "on": bool(held),
-                    "why": "They held it. The old one stays trusted a while" if held else "Not seen by them"})
+                    "why": "They held it. The old one stays trusted a while" if held else no})
     for w in rot.get("wireguard") or []:
         out.append({"key": "wireguard:%s" % w["name"], "title": "WireGuard key: %s" % w["name"], "on": bool(held),
-                    "why": held or "Not seen by them"})
+                    "why": held or no})
     return out
 
 
 def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept=(), added=None, desks=None, others=(), offsite=(),
-            password=True):
+            password=True, own=(), api=(), users=()):
     """What only a person can change: [{key, title, why, do}]. `keys`: the names of the SSH keys somebody put into the
     settings (admin.ssh_keys): the rotation leaves them in, and one of them may be this person's own. `apps`, `kept`:
     the apps whose own admin password no rotation changes, and the other generated secrets none changes (rotate.kept),
     for who held the network's data. `added`: {device: day}, the VPN devices they added that are still there; `others`: the
     ones somebody else added, one of which may be theirs. `offsite`: the backup servers with an offsite copy: its login is
-    the provider's, and was in the data they held. `password`: does the network have one?"""
+    the provider's, and was in the data they held. `password`: does the network have one? `own`: [(machine, app)] whose admin
+    password somebody set in the app (rotate.theirs); `api`: [(machine, app)] of API_KEYS; `users`: the names of the apps whose
+    users are not the accounts app's (OWN_USERS)."""
+    admins = all_data or seen["logins"]         # (they could log in to the apps as their admin)
     out = []
     if keys:
         said = ", ".join(keys)
@@ -138,6 +155,17 @@ def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept
         out.append({"key": "desk:%s" % d, "title": d, "why": "Desktop they added on %s" % day, "do": "/desktops/%s" % d})
     for h, day in sorted(seen["logins"].items()):
         out.append({"key": "logins:%s" % h, "title": "Logins: %s" % h, "why": "Shown to them on %s" % day, "do": "logins:%s" % h})
+    for h, day in sorted(seen["console"].items()):
+        out.append({"key": "console:%s" % h, "title": "Console password: %s" % h, "why": "Shown to them on %s" % day, "do": "/settings"})
+    for h, a in own if admins else ():
+        out.append(own_word(h, a))
+    for h, a in api if admins else ():
+        out.append({"key": "api:%s/%s" % (h, a), "title": "API keys: %s" % API_KEYS[a], "why": "Made as its admin, no rotation ends them", "do": "logins:%s" % h,
+                    "info": "Log in to %s as its admin and delete the API keys nobody knows." % API_KEYS[a]})
+    if users:
+        said = ", ".join(users)
+        out.append({"key": "users", "title": "Users in the apps", "why": "Is one theirs? %s" % said if len(said) < 34 else "Is one theirs, in one of %d apps?" % len(users), "do": "",
+                    "info": "" if len(said) < 34 else "Made there, apart from the account: %s." % said})
     for a in apps if all_data else ():
         out.append({"key": "app:%s" % a, "title": "Admin login: %s" % a, "why": "Change its password in the app", "do": ""})
     if all_data:            # (each machine makes its new one itself, machinekey.py: no step of its own until that ran on real machines)
@@ -165,6 +193,11 @@ def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept
     for c in shared:
         out.append({"key": "shared:%s" % c, "title": c, "why": "Shared controller: its data stays on it", "do": "/controllers"})
     return out
+
+
+def own_word(host, app):
+    """The line of an app whose admin password somebody set in the app itself: no rotation changes it."""
+    return {"key": "own:%s/%s" % (host, app), "title": "Admin login: %s" % app, "why": "Set in the app: change it there", "do": "logins:%s" % host}
 
 
 class Offboarding:
@@ -236,13 +269,15 @@ class Offboarding:
         devices = self.c.devices()
         machines, desks = self._disks()
         apps, kept = self._kept() if all_data else ((), ())
+        own, api, users = self._apps()
+        unset = [n for n in have if persons.get(n) in (None, "", self.c.NOBODY)]
         desktops = set()
         with contextlib.suppress(KiwiError, OSError, ValueError):
             desktops = {d["name"] for d in self.c.clients()}
         people = ui_people(self.c.accounts_read("list") or [])
         return {"name": name, "display": person.get("display") or name, "record": None, "admin": bool(person.get("admin")),
                 "controllers": [{"name": n, "kind": kinds.get(n) or ""} for n in theirs], "shared": shared,
-                "unset": [n for n in have if persons.get(n) in (None, "", self.c.NOBODY)],
+                "unset": unset,
                 # the audit log names them at it, and it is somebody else's now: an admin gave it on; said, to judge
                 "named": [{"name": n, "person": persons[n], "day": seen["at"][n]} for n in have
                           if n in seen["at"] and persons.get(n) not in (None, "", name, self.c.SHARED, self.c.NOBODY)],
@@ -252,13 +287,37 @@ class Offboarding:
                 "mode": self.c.network_mode(), "emergency_only": bool(self.c.password_emergency()),
                 "warning": self.c.recovery_warnings(people).get("remove_admin", {}).get(name, ""),
                 "devices": [d for d in devices if d in theirs],
-                "steps": rotations(all_data, seen, self.c.rotation(), machines + desks, desks),
+                "steps": rotations(all_data, seen, self.c.rotation(), machines + desks, desks, bool([n for n in unset if persons.get(n) != self.c.NOBODY])),
                 "hand": by_hand(all_data, seen, bool(person.get("admin")), shared, bool(person.get("jabber")),
                                 any(os.path.isfile(os.path.join(self.c.fleet_dir, p.token_file())) for p in providers.PROVIDERS.values()), self._keys(), apps, kept,
                                 {d: day for d, day in seen["devices"].items() if d in devices and d not in theirs},
                                 {d: day for d, day in seen["desktops"].items() if d in desktops},
                                 [d for d in devices if d not in seen["devices"] and d not in have and d not in desktops and not d.endswith("-join")],
-                                self._offsite() if all_data else (), self.c.network_mode() == "password")}
+                                self._offsite() if all_data else (), self.c.network_mode() == "password", own, api, users)}
+
+    def _apps(self):
+        """([(machine, app)] whose admin password somebody set in the app, [(machine, app)] that hold API keys of their admin,
+        the names of the apps with users of their own)."""
+        from . import rotate
+        with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
+            fleet = self.c.with_apps()[0]
+            here = [(h, m) for h in sorted(fleet.hosts.values(), key=lambda h: h.name) if not h.standby_of for m in h.modules or []]
+            return ([(n, m) for n, m, _key in rotate.theirs(fleet)], [(h.name, m) for h, m in here if m in API_KEYS],
+                    sorted({OWN_USERS[m] for h, m in here if m in OWN_USERS and not (h.module_settings.get(m) or {}).get("accounts_client")}))
+        return [], [], []
+
+    def _found(self, rec):
+        """What the rotation of the service secrets found: an app whose admin password somebody set in the app keeps it. Its line
+        goes on By hand, before this offboarding can be over."""
+        from . import rotate
+        s = next((s for s in rec["steps"] if s["key"] == "seed" and s["state"] == "ok" and not s.get("looked")), None)
+        if s is None:
+            return
+        with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
+            from . import config
+            there = {h["key"] for h in rec["hand"]}
+            rec["hand"] += [dict(own_word(n, m), done=False) for n, m, _key in rotate.theirs(config.Fleet.load(self.c.fleet_path)) if own_word(n, m)["key"] not in there]
+            s["looked"] = True
 
     def _offsite(self):
         """The backup servers with an offsite copy. With the apps worked out: a network's file alone does not say which are on."""
@@ -577,6 +636,7 @@ class Offboarding:
                     if away is not None:
                         s["waits"] = [n for n in s["waits"] if n in away]
                         s["error"] = self._old_words(s["pins"], s["waits"])
+            self._found(rec)
             devices = self.c.devices() if any(h["key"].startswith("added:") and not h["done"] for h in rec["hand"]) else []
             for h in rec["hand"]:
                 if h["key"].startswith("added:") and not h["done"] and h["key"][6:] not in devices and not self.c.left_on(h["key"][6:]):

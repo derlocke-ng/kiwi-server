@@ -1510,7 +1510,7 @@ def script(win):
         if d is None:                               # (this passed with nothing opened: the review of this walk)
             nothing.append(name)
         if isinstance(d, gui.LoginsDialog):
-            yield from until(lambda: d.stack.get_visible_child_name() == "list" or d.status.get_child() is None, "the logins")
+            yield from until(lambda: d.stack.get_visible_child_name() == "shared", "the logins")
         if d is not None and isinstance(d.get_child(), gui.ActivityDialog):   # a machine's History: each of its filters
             yield from until(lambda: hasattr(d.get_child(), "items"), "the audit log")
             for label in [x.get_label() for x in walk(d) if isinstance(x, Gtk.ToggleButton)]:

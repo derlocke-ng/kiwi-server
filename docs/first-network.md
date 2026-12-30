@@ -134,9 +134,11 @@ On virtual machines with a fast connection it took about 20 minutes:
 1. **The admin account.** Once Accounts is applied, *Controllers → Admins* lists it: *Set password* within a day,
    set up the second factor and log in with it. *No admins yet*: *Add admin…*. The network password stays for
    *Daily login* unless you switch it to *Emergency only*.
-2. **Nextcloud.** *Services → Logins…* (`kiwi-server logins ~/kiwi/fleet.yaml`) lists the logins Kiwi made; *Show password* shows one.
-   Open `https://cloud.papaya.home` and log in as `admin`. Passwords you change in an app, and Vaultwarden
-   accounts, are not in that list.
+2. **Nextcloud.** Under *Accounts*, *Enable single sign-on* for Nextcloud and apply `papaya`. Open
+   `https://cloud.papaya.home` and log in with your own account: your files belong to it.
+   *Services → Logins…* (`kiwi-server logins ~/kiwi/fleet.yaml`) lists the logins Kiwi made; *Show password* shows
+   one. Nextcloud's `admin` is for managing, not for your files. Without accounts, log in as `admin` and add a
+   user for yourself. Passwords you change in an app, and Vaultwarden accounts, are not in that list.
 3. **A machine backup.** On *Backups*, press *Back up now* for `papaya`, then check that the job succeeded and that
    *Restore…* lists the new backup. It runs every night around 03:00; a weekly test restores one app.
 4. **A network backup.** The network's settings and keys, not your files: *Network backup → Back up now*

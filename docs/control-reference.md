@@ -382,15 +382,24 @@ about 1 GB each. Two of those fit at a time with the control node's default memo
 
 ### Logins
 
-The *Services* tab of a machine's page has a card *Logins* with one row for each service: its
-name as a link to it, and its user name. *Show password* fetches the password
-and *Copy* copies it. The password is not in the page before you ask for
-it. The audit log then records that the logins of that machine were shown. It
-does not record the passwords.
+**Logins…** on the *Services* tab of a machine's page, or in a service's ⋮ menu under **Services**,
+opens the logins of that machine: a row for each service with its user name, then the machine's
+console and LUKS password. *Show password* shows one password, with *Copy* and *Hide*. No password is in the
+page before you ask for it. The audit log records which login of which service was shown, to whom and
+from which address. It does not record the password.
 
-In **Services**, open the service's ⋮ menu and choose **Logins…**. What the list
-holds and where the passwords come from:
-[Log in to a service](machines-reference.md#log-in-to-a-service).
+Where people have [accounts](accounts.md), each row says whose the login is:
+
+| Chip | Whose it is |
+|---|---|
+| Yours | Each person's own account. It ends with the account |
+| Shared | The admins'. *Offboard…* rotates it when it was shown to the person who leaves |
+| Program | A script's or a device's. At File transfer (SFTP), the setting *Used by* names it |
+| Emergency | The admins', for when an account does not work. A row with single sign-on opens to it |
+
+*Changed in the app* means that somebody set another password in the app itself. The last rotation of the
+service secrets found that. The password kept here works again once you set it in the app.
+Where the passwords come from: [Log in to a service](machines-reference.md#log-in-to-a-service).
 
 ### A warning on purpose
 
@@ -918,7 +927,8 @@ and its next proved login clears any earlier capabilities.
 | `POST /api/charge/again` | the other control node is off: automatic jobs start on this one. `{again: true}`, or `false` when they run already |
 | `POST /api/spare` | `{machine}`: the spare control node from now on, `""` for none. Gives the state and `job`, the apply it takes |
 | `GET /api/hosts/{name}/erase` | what a person reads before *Remove and erase*: `disks` with the `fate` of each (`goes`, `stays`, `readable`), `lost` (what no other place has now), `others` (who counts on the machine), and `can`, why it cannot be erased, or `""`. The machines are asked first, which can take a minute. Changes nothing |
-| `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the audit log says which controller was shown them |
+| `GET /api/machines/{name}/logins` | a machine's logins without their passwords: `{host, accounts, logins: [{key, label, module, address, user, note, has_password, kind, sso, who, changed}]}`. `kind`: `own`, `shared`, `program`, `emergency` or empty (not a login); `accounts`: people have accounts here |
+| `GET /api/machines/{name}/logins/{key}` | for admins: one login with its password, `{host, login: {key, module, label, user, password}, shown_once}`, never cached. The audit log says which login was shown, and to whom |
 | `GET /api/hosts/{name}/snapshots` | a machine's backups, as *Restore…* shows them: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup servers that did not answer. It asks the backup servers, so it takes a moment. An app is restored to one of these times by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
 | `POST /api/machines/{name}/backups/open` | what the backup servers keep of a machine, which is not asked: JSON `{}`, or `{source, app, cursor}` for less. `{backups: [{source, app, time, kind, id, roots}], apps, missed, next, place}`, newest first, 200 at a time (`next` goes back as `cursor`). Needs `secrets` (admins). Every request is in the audit log before anything is read; 507 where that cannot be written |
 | `POST /api/machines/{name}/backups/ls` | a folder of a backup, for apps whose files open (Nextcloud): `{app}` for the newest one, or `{source, app, id, root, path: ["anna", "files"], sort, cursor}`. `{backup, entries: [{name, type, size, mtime, month, opens, download}], count, months, years, next, place}`. Errors as `{error}`: 400, 403 a folder that holds keys or settings, 404, 409 pruned at the moment, 413 more than 100,000 entries, 423 closed store, 429 busy, 502 to 504 the backup server |
@@ -1235,17 +1245,25 @@ In Accounts, at the person: ⋮, **Disable…**; **Enable** undoes it. `kiwi-ser
 disable NAME` does the same. Delete, SCIM and an offboarding end the access in the same way. No
 step here deletes data.
 
-An app keeps sessions, API tokens and SSH keys of its own. Kiwi ends them in each app, by the
+An app keeps sessions, API keys and SSH keys of its own. Kiwi ends them in each app, by the
 account's id:
 
 | App | What ends | After Enable |
 |---|---|---|
 | Nextcloud | Sessions, app passwords, public links. What they shared stops for colleagues too | Files and shares are back; sync clients sign in again |
-| Forgejo | Login, sessions, API tokens, Git over HTTPS and SSH | The login, SSH keys and open sessions work again; API tokens are made anew |
+| Forgejo | Login, sessions, API keys, Git over HTTPS and SSH | The login, SSH keys and open sessions work again; API keys are made anew |
 | Immich | Sessions, API keys, public links | They sign in again; their links open as they were |
-| Paperless | Sessions, the API token, share links | They sign in again; their links open as they were |
+| Paperless | Sessions, the API key, share links | They sign in again; their links open as they were |
 | Vaultwarden | Every login and device. Needs a plain `vault.admin_token` | They sign in again |
 | Control page, game page | Open logins | They sign in again |
+
+What a person shared in Nextcloud stops for colleagues the moment the account is disabled. Hand it over
+first: the person can do it in Nextcloud, under *Settings → Sharing*, *Transfer ownership*. For an account that is
+disabled already, this moves the files to another person on the Nextcloud machine:
+
+```bash
+sudo podman exec --user www-data nextcloud-aio-nextcloud php occ files:transfer-ownership USER OTHER-USER
+```
 
 Whoever is taken out of the game page's group loses an open login there too, and keeps the one at
 the control page.
@@ -1263,7 +1281,7 @@ Accounts shows what is left under **App access**:
 - *check*: the account is active again, but nobody enabled it. A restored older copy of the
   accounts app looks like that. The apps stay closed until somebody presses **Enable**.
 
-Whoever is taken out of `admins` loses the admin rights in Nextcloud, Forgejo and Immich at once,
+Whoever is taken out of `admins` loses the admin rights in Nextcloud, Forgejo, Immich and Paperless at once,
 in open sessions too. When the accounts app does not answer, or has no accounts, nobody's access
 is changed. The control node looks at the accounts every hour, for accounts disabled or taken out
 of `admins` in Kanidm itself. An account deleted in Kanidm itself is only missing there: the apps
@@ -1302,7 +1320,10 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
      everything. That is the SSH keys, the service secrets, the Tang keys, the LUKS
      passwords, the CA certificate and the masters' WireGuard keys.
    - They had only a login at the control page: what the audit log says was shown to them,
-     such as the LUKS password of one machine.
+     such as the LUKS password of one machine. For the login of a service it is *Service secrets*.
+
+   *Not known yet* means that a controller has no person: say whose it is first, then this page
+   knows what they held.
 
    A rotation counts when it is finished and the control node had not seen it in any
    form when the offboarding began. One that was under way then is finished first, and
@@ -1336,7 +1357,11 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    **Remove…**), the other VPN devices, one of which may be theirs, the machines' own WireGuard
    keys and the login of an offsite copy for who held the network's data, desktops they added, install media and a rescue password they fetched, a login that was shown
    to them, the hosting provider's API token, and shared controllers, which keep their
-   data. **Done** ticks one off.
+   data. **Done** ticks one off. No rotation changes these either:
+   - API keys that somebody made in Forgejo, Immich or Paperless while logged in as the app's shared admin.
+     They keep working. Log in as that admin and delete the ones nobody knows.
+   - An admin password that somebody set in the app itself. A rotation that finds one adds a line for it.
+   - Users that were made in an app itself, apart from the accounts.
 
 While it is under way, Accounts has a row for it with how much is done. A rotation that
 failed, or whose job you stopped, has **Retry** and **Job**. The audit log records the

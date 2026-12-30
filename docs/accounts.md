@@ -109,13 +109,13 @@ Press **Reset link** at their account and send them the link. It sets a new pass
 
 Under **Accounts**, turn on **Admin** at the person's account. This adds them to `admins` and gives them full access
 to the control page, including all secrets, and `sudo` on managed desktops. **Desktop login** allows them to sign in there.
-At their next login they are also an admin in Nextcloud, Forgejo and Immich. Turning off **Admin** removes these rights
-as soon as each app receives the change. Paperless and Vaultwarden have their own admins.
+At their next login they are also an admin in Nextcloud, Forgejo, Immich and Paperless. Turning off **Admin** removes these rights
+as soon as each app receives the change. The other apps have an admin login that the admins share: *Logins…*.
 
 ## When someone leaves
 
 - To revoke access to the network and rotate keys, open the person's ⋮ and choose [**Offboard…**](control-reference.md#offboard-a-person).
-- **Disable…** ends the login and what is open in the apps: sessions, API tokens, SSH keys. **Enable** undoes it.
+- **Disable…** ends the login and what is open in the apps: sessions, API keys, SSH keys. **Enable** undoes it.
   [What ends in each app](control-reference.md#disable-an-account).
 - **Delete…** removes the account, and ends the same. Their files, photos and documents stay in the services.
 - **Erase everywhere…** can delete data from Nextcloud, Immich, Paperless, Forgejo and XMPP, and records from the sign-up page.

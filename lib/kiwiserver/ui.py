@@ -2434,6 +2434,56 @@ def service_rows(m, known, onion, n=None, domain=".home", now=None):
     return rows
 
 
+KINDS_INFO = ("Yours ends with your account. Shared changes when an admin leaves. Program: a script or device. "
+              "Emergency: when your account fails.")
+LOGIN_CHIPS = {"own": "Yours", "shared": "Shared", "program": "Program", "emergency": "Emergency"}
+
+
+def logins_place(net, name, shown=None, api=False):
+    """Logins of a machine, a page of its own (backlog 742): what a person types to get into each of its apps and into the
+    machine itself, whose each login is, and the passwords one at a time. `shown`: the one just asked for, {key, password};
+    `api`: for a controller that draws the page, whose button asks the control node for that one password. Where nobody has
+    an account every login is the admins', and nothing is said about it."""
+    m, shown = next((x for x in net.get("machines") or [] if x["name"] == name), {}), shown or {}
+    accounts = any("accounts" in (x.get("modules") or []) for x in net.get("machines") or [])
+    ask = "/api/machines/%s/logins/%%s" % name if api else "login-show:%%s:%s" % name
+
+    def of(x, title="", what=None, chips=(), plain=False):
+        """The rows of one login: itself, and its password once it was asked for."""
+        web = (x.get("address") or "").startswith(("https://", "http://"))
+        user = x["user"] or ("Password only" if x["has_password"] else "")
+        there = x["address"] if x.get("address") and not web else ""
+        on = shown.get("key") == x["key"]
+        head = row(title or x["label"], " · ".join(w for w in (user if what is None else what, there) if w), info=info_of(x["note"]) if not plain else "",
+                   pills=list(chips), mark=("login", x["key"]), anchor=x["key"], buttons=[] if on or not x["has_password"] else [button("Show password", ask % x["key"])],
+                   **dict({"value": x["who"]} if x.get("who") and (accounts or x["kind"] == "program") else {}, **({"go": x["address"], "link": True} if web else {})))
+        return [head] + ([row(shown["password"], "Password", copy=True, lines=0, password=True, follows=True, buttons=[
+            button("Copy", "copy:" + shown["password"], "flat"), button("Hide", "logins:%s" % name, "flat")])] if on else [])
+    apps, machine = [], []
+    for x in m.get("logins") or []:
+        chip = [(LOGIN_CHIPS[x["kind"]], "dim")] if accounts and x["kind"] in LOGIN_CHIPS else []
+        if x["module"] in ("console", "disk"):
+            machine += of(x, what=x["user"], chips=chip)
+        elif x["module"] in ("gateway", "dns") and not x["has_password"]:       # (no login: what the devices at home are pointed at)
+            machine.append(row(x["label"], "For the devices at home", info=x["note"], lines=0))
+        elif x["module"] == "control" and net.get("mode") == "accounts":
+            apps.append(row(x["label"], "Single sign-on", pills=chip, mark=("login", x["key"]), go=x["address"] or None, link=bool(x["address"])))
+        elif x.get("changed"):          # (as the last rotation found: only what a person types back into the app makes it fit)
+            whose = [("Yours", "dim")] if x["sso"] else chip
+            apps.append(row(x["label"], "Single sign-on" if x["sso"] else x["user"] or "Password only", pills=[("Changed in the app", "warn")] + whose, mark=("login", x["key"]),
+                            info="The app has another password than the one kept here.",
+                            open=shown.get("key") == x["key"], expand=of(x, "Password kept here", "Set it in the app, then it works again", chip if x["sso"] else (), True)))
+        elif x["sso"] and x["kind"] == "emergency":
+            apps.append(row(x["label"], "Single sign-on", pills=[("Yours", "dim")], mark=("login", "sso-" + x["key"]), open=shown.get("key") == x["key"],
+                            expand=of(x, x["user"] or "Password only", "", chip)))
+        else:
+            apps += of(x, what="Single sign-on" if x["sso"] else None, chips=chip)
+    parts = [group("Apps", apps, info=KINDS_INFO if accounts else "", key="logins", few=1000)] if apps else []
+    parts += [group("Machine", machine)] if machine else []
+    return {"key": "logins", "title": "Logins", "sub": name, "back": {"to": "/hosts/%s?tab=services" % name, "label": name}, "parts": parts or [
+        {"kind": "status", "icon": "dialog-password-symbolic", "title": "No logins", "desc": "Nothing on %s asks for a password." % name}]}
+
+
 def onion_words(address):
     """An onion address as a line says it: without http://, its middle left out where it is longer than a line (Copy
     takes the whole)."""
@@ -2976,8 +3026,6 @@ def machine_services(m, net, now=None):
     rows = service_rows(m, known, onion, None, domain, now)
     if rows:
         parts.append(group("Open a service", rows, desc="From a device that is on your network"))
-    if m.get("logins"):             # (the page shows them here, each password fetched when asked; Kiwi Server in a dialog)
-        parts.append({"kind": "slot", "name": "logins", "where": "page"})
     parts += ai_model_parts(m)
     f = m["facts"]
     if f.get("services") is not None or f.get("kiwi_units"):
@@ -5688,12 +5736,15 @@ def offboard_place(v):
     if v.get("last_admin") and v.get("mode") != "accounts":
         gone = v.get("emergency_only")
         access.insert(0, row("Last admin", last_admin(v), lines=0, dot="bad" if gone else "warn", go="/controllers"))
-    access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES))
+    access.append(row("Apps", "Sessions, API keys and SSH keys end. Files stay", info=LOSES))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
     if not v["controllers"]:
         access.append(row("No controllers", OFFBOARD_NONE, lines=0, go="/controllers"))
     # (a controller nobody was asked about may be theirs: it stays, unless a person says whose it is first)
+    from . import offboard
+    if v.get("unset") and any(s["why"] == offboard.UNKNOWN for s in v["steps"]):
+        access.append(row("Whose controllers?", "First say whose these are: one may be theirs", dot="warn", go="/controllers"))
     access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
     access += [row(c["name"], offboard_named(c), lines=0, go="/controllers") for c in v.get("named") or []]
     go = button("Offboard…", "account-offboard-go:" + name, "destructive", [
@@ -5864,10 +5915,10 @@ def role_menu(p, last="", warning=""):
             continue
         e = {"label": label, "line": line, "do": "account-role:%s:%s" % (role, p["name"])}
         if role == "admin":
-            e["ask"] = ["Make %s an admin?" % p["name"], "Here at once; in Forgejo, Nextcloud and Immich from the next login there.", "Make admin"]
+            e["ask"] = ["Make %s an admin?" % p["name"], "Here at once; in Forgejo, Nextcloud, Immich and Paperless from the next login there.", "Make admin"]
         elif has == "admin":
             e["ask"] = ["Remove the last admin?", last, label] if last else [
-                "Is %s no admin any more?" % p["name"], "%s At once, in Forgejo, Nextcloud and Immich too." % (
+                "Is %s no admin any more?" % p["name"], "%s At once, in Forgejo, Nextcloud, Immich and Paperless too." % (
                     {"operator": "An operator from now on.", "viewer": "A viewer from now on."}.get(role, "No role from now on.")), label]
             e["ask"][1] += warning
             e["label"] = label + "…"
@@ -5875,7 +5926,7 @@ def role_menu(p, last="", warning=""):
     return out
 
 
-LOSES = "Their public links close, and what they shared in Nextcloud stops for colleagues too."
+LOSES = "Their public links close, and what they shared in Nextcloud stops for colleagues too: hand it over first."
 OPEN_INFO = ("The account is off. What an app keeps apart from it stays until you end it there. Looked at once a day.")
 
 
@@ -5990,8 +6041,8 @@ def accounts(v, now=None):
         ask = ["Remove the last admin?", last + warning, "Remove"] if last else [
             "Remove %s from admins?" % p["name"], "The account stays." + warning, "Remove"] if warning else None
         rights = [x for x, on in ((p.get("role") or "admin", p.get("role") or p["admin"]), ("tech", p.get("tech")), ("desktop login", p["computers"]), ("game page", p.get("games"))) if on]
-        inside = [row("Admin", "Forgejo, Nextcloud, Immich, desktops",
-                      info="An admin of Forgejo, Nextcloud and Immich from the next login there; sudo on the managed desktops. Off: at once.",
+        inside = [row("Admin", "Forgejo, Nextcloud, Immich, Paperless, desktops",
+                      info="From the next login there; sudo on the managed desktops. Off: at once. In the other apps admins use the shared login.",
                       switch=dict({"on": p["admin"], "do": "account-group:admins:%s:%s" % ("off" if p["admin"] else "on", p["name"])},
                                   **({"ask": ask} if ask else {}))),
                   row("Desktop login", "Logs in to the managed desktops with this account",
@@ -6191,7 +6242,7 @@ def admins_add_place(people):
     """Add admin: the accounts that are no admin yet, each with Make admin; New account… for someone without one."""
     rows = [row(p["name"], p["display"] if p.get("display") != p["name"] else "", mark=("account", p["name"]),
                 buttons=[button("Make admin", "account-group:admins:on:%s" % p["name"], "", [
-                    "Make %s an admin?" % p["name"], "Manages the network; admin in Forgejo, Nextcloud, Immich.", "Make admin"])])
+                    "Make %s an admin?" % p["name"], "Manages the network; admin in Forgejo, Nextcloud, Immich and Paperless.", "Make admin"])])
             for p in people or [] if not p.get("admin")]
     return {"key": "admins-add", "title": "Add admin", "sub": "", "back": {"to": "/controllers", "label": "Controllers"},
             "parts": [group("Accounts", rows or [row("No other accounts", "New account… makes one", lines=0)],

@@ -808,6 +808,12 @@ def seed_again(fleet, ms, apply, before, names=(), say=util.say, keep=lambda: No
     return [n for n in fleet.hosts if n in [m for m, _s in left] + behind(fleet)]
 
 
+def theirs(fleet):
+    """[(machine, app, setting)] whose password is another one than any the network had: somebody set it in the app (THEIRS)."""
+    names = {h.hostname: h.name for h in fleet.hosts.values()}
+    return sorted((names[k[1]], k[2], k[3]) for k in (x.split("/") for x in fleet.pins() if x.startswith(THEIRS)) if len(k) == 4 and k[1] in names)
+
+
 def seed_kept_words(fleet, ms):
     """What is left when every machine runs with a new seed, said once at the end: [line]."""
     from . import clientagent, onion
@@ -815,8 +821,7 @@ def seed_kept_words(fleet, ms):
     desks = seed_desktops(fleet.pins(), clientagent.names(fleet))
     if desks:
         out.append("the desktops take their new LUKS passwords while they are on: %s" % ", ".join(desks))
-    own = {h.hostname: h.name for h in fleet.hosts.values()}
-    own = ["%s %s.%s" % (own[k[1]], k[2], k[3]) for k in (x.split("/") for x in sorted(fleet.pins()) if x.startswith(THEIRS)) if k[1] in own]
+    own = ["%s %s.%s" % x for x in theirs(fleet)]
     if own:
         out.append("another one than any the network had, look in the app: %s" % ", ".join(own))
     old = left_behind(fleet, ms)

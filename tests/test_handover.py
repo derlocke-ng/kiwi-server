@@ -540,8 +540,10 @@ class StepsTest(Base):
         for words in ("Users there now", "Which account takes over?", "38 documents", "Then apply fig.", "Paperless&#x27;s own admin", "Emergency", 'name="join:office"'):
             self.assertIn(words.replace("&#x27;", "'"), page.replace("&#x27;", "'").replace("&#39;", "'"))
         self.asked.clear()
-        code, _to = self.ask("/accounts/sign-on/fig/paperless", {"join:carla": "carla", "join:office": "-", "csrf": csrf})
-        self.assertEqual((code, self.asked[1:]), (303, [("join", "paperless@fig", "carla=carla", "office=-"), ("connect", "fig", "paperless")]))
+        code, said = self.ask("/accounts/sign-on/fig/paperless", {"join:carla": "carla", "join:office": "-", "csrf": csrf})
+        self.assertIn("Single sign-on for Paperless on fig is enabled", said)
+        self.assertNotIn("starts with a new one", said)                 # (that was just asked)
+        self.assertEqual((code, [a for a in self.asked if a[0] in ("join", "connect")]), (200, [("join", "paperless@fig", "carla=carla", "office=-"), ("connect", "fig", "paperless")]))
         self.assertEqual(self.jobs, {})
         self.asked.clear()
         for join in ({"join:carla": "dora"}, {"join:admin": "carla"}):      # (an account that is none, a user that is not offered)

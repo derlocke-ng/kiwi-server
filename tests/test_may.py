@@ -291,6 +291,8 @@ class RoutesTest(WebBase):
                             del started[:]
                             form = dict({"action": action, "at": at, "csrf": self.csrf}, **({"host": names[0]} if names else {}))
                             body = {"action": action, "hosts": names, "at": at}
+                            if action == "remove-left":
+                                form["confirmed"], body["confirmed"] = "1", True
                             if action == "peer-remove":
                                 form["peer_confirmed"], body["confirmed"] = "1", True
                             page = self.ask("/run", form)
@@ -308,6 +310,33 @@ class RoutesTest(WebBase):
                             self.assertIn("Needs %s" % ui.ROLE_WORDS[may.needs(word)], page[1])
                             self.refused(api, may.needs(word))
                             self.assertEqual(started, [], "%s %s as %s" % (action, at, role))
+
+    def test_old_app_folders_need_one_admin_confirmation(self):
+        from kiwiserver import volumeleft
+        path = "/var/lib/docker/volumes/paste_data.left-2026-12-29T101122Z"
+        folders = [{"path": path, "id": "1:2:3", "kib": 2048}]
+        seen = volumeleft.seen(self.machine, folders)
+        status = {"hosts": [{"host": self.machine, "state": "ok", "ok": True, "facts": {"volume_left": folders}}]}
+        self.enterContext(mock.patch.object(self.c, "status", lambda: status))
+        form = {"action": "remove-left", "at": seen, "host": self.machine, "csrf": self.csrf}
+        body = {"action": "remove-left", "at": seen, "hosts": [self.machine]}
+        with mock.patch.object(self.c, "fleet_info", lambda fresh=False: self.info), mock.patch.object(self.c, "look"):
+            for role in may.ROLES:
+                with self.as_role(role):
+                    code, html = self.ask("/hosts/%s?look=shared" % self.machine)
+                    self.assertEqual(code, 200)
+                    self.assertIn(path, html)
+                    self.assertEqual('value="remove-left"' in html, role == "admin")
+                    if role == "admin":
+                        self.assertEqual(html.count("Remove the old app data on %s?" % self.machine), 1)
+                        self.assertIn('name="at" value="%s"' % seen, html)
+            with self.as_role("admin"), mock.patch.object(self.c, "start", return_value=JOB) as start:
+                self.ask("/run", form)
+                self.ask("/run", dict(form, csrf="bad", confirmed="1"))
+                self.assertEqual(self.call("POST", "/api/jobs", dict(body, confirmed="false"))[0], 400)
+                start.assert_not_called()
+                self.assertEqual(self.ask("/run", dict(form, confirmed="1")), (303, "/jobs/" + JOB))
+                self.assertEqual(start.call_args.kwargs["at"], seen)
 
     def test_only_an_admin_can_confirm_one_unknown_vpn_peer_and_the_job_records_who(self):
         self.assertIn("peer-remove", controlmod.ACTIONS)

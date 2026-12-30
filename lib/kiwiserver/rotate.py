@@ -1434,20 +1434,30 @@ def _change_key(fleet, state, entry, h, to, reach, runner, say, keep):
         entry["put"] = {"to": to, "number": number, "at": _stamp()}
         if to == "old":
             entry["switch"] = "hand"        # (the control node does not switch again by itself: a person went back)
-        _save(fleet, state)
-        if keep:
+
+        def keep_put():
+            _save(fleet, state)
             try:
-                keep()
+                if keep:
+                    keep()
             except BaseException:
                 # We have not touched the master, but somebody may have put the new key there by hand.
                 if was or to != "new" or entry["new"] not in (running, saved):
                     entry.update({"switch": hand}, put=was or None)
                     _save(fleet, state)
                 raise
+
+        keep_put()
         with wgplain.vpn_lock(fleet):       # (nobody's peer is added or taken out between the look at them and the push)
             now = wgplain.Peers(fleet, h).state
-            entry["put"]["at"] = _stamp()       # (keep() can take a minute: a report from before this says nothing of the key sent now)
-            _save(fleet, state)
+            # Saving to the spare can take a minute. Keep the updated time in the store too, before sending the key.
+            at = _stamp()
+            if at != entry["put"]["at"]:
+                entry["put"]["at"] = at
+                keep_put()
+                # The spare may be slow every time. Record the send time locally without another network round trip.
+                entry["put"]["at"] = _stamp()
+                _save(fleet, state)
             try:
                 wgplain.push(h, tgt, runner, state=dict(now, server=dict(now["server"], **wgplain.server_key(private, number))))
             except KiwiError as e:
@@ -1905,7 +1915,12 @@ def keeps_its_key(entry, report, came):
     The network's data and so its pieces name the other one: they would put that back on the master. Its pieces wait until the change
     ended, or until the master says that the key never arrived. Not a report that was on its way while the key was sent, nor one that
     does not say which key it has (its VPN server was just starting)."""
+    from . import facts
     put, t = entry.get("put") or {}, told(report)
+    # The probe begins before the report is signed. A slow probe or delivery must not age its evidence.
+    made = re.search(r"^now=([0-9]{1,12})\r?$", facts.directives(report or ""), re.M)
+    if made and came:
+        came = min(came, int(made[1]))
     return bool(put) and (not came or came < put_at(entry) + TAKES or None in (t["runs"], t["server"])
                           or entry.get(put.get("to")) in (t["runs"], t["server"]))
 

@@ -65,7 +65,7 @@ from collections import Counter
 
 from . import targets as systems
 from .form import ADVANCED_SECTIONS, SECTION_LABELS
-from . import addflow, addone, applyask, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util
+from . import addflow, addone, applyask, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util, volumeleft
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -1804,6 +1804,12 @@ def machine_overview(m, first="", titles=None):
                               info=skip_info(m) if m.get("updates_pending") else "",
                               buttons=[button("Undo", "updates-skip:off:%s" % name, "flat")]
                               if m.get("updates_until") and m.get("updates_allowed", True) else []))
+    if f.get("volume_left"):
+        folders = f["volume_left"]
+        words = facts.volume_left_words(folders)
+        ask = ["Remove the old app data on %s?" % name, words + " This permanently deletes the data inside.", "Remove"]
+        details.append(row("Old app data", words, lines=0, buttons=[
+            button("Remove…", "remove-left:%s:%s" % (volumeleft.seen(name, folders), name), "destructive", ask)] if m["ok"] else []))
     if details:
         parts.append(group("Details", details))
     moved = site_row(m)

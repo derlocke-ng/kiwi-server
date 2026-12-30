@@ -100,6 +100,7 @@ ACTIONS = {
     "move-gone": ("move", True),        # the same from a machine that is dead: the part from its newest backup
     "switch": ("switch", True),         # a part to the machine that keeps it ready: hosts [where it runs], module: the part
     "switch-gone": ("switch", True),    # the same while the machine it runs on does not answer: a person starts it there
+    "remove-left": ("remove-left", True),  # at: the mark of the folders confirmed on this machine
     "old-data": ("old-data", True),     # what a move left on the machine it left, removed: hosts [it], module: the part;
                                         # the record on stdin (old_data_tick, partmove.py)
     "desk-joined": ("client", True),    # a desktop installed over the VPN is in: its one-time VPN key goes: hosts [it]
@@ -123,7 +124,7 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
 WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
-           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "peer-remove", "ai-load", "remove-erase", "card", "erase", "export"}
+           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "peer-remove", "remove-left", "ai-load", "remove-erase", "card", "erase", "export"}
 WITH_MODULE = {"apply", "at-boot", "remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
                "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export"}
 WHOLE = {"backup", "check", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
@@ -140,7 +141,7 @@ AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "u
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock",
            "ring-off", "ring-on", "at-boot", "unlock-pause", "nbde-bind", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "switch-gone", "erase",
-           "old-data",
+           "old-data", "remove-left",
            "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "peer-remove", "router", "card",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
@@ -4054,6 +4055,9 @@ class Control:
         path, text, came = os.path.join(self.reports_dir, master + ".txt"), "", 0
         with contextlib.suppress(OSError):
             text, came = clientagent.read_report(path), os.path.getmtime(path)
+        # Its signed time can be earlier than delivery. A fast clock must not make an older report newer either.
+        if asks == "keeps_its_key":
+            came = min(came, self._sent.get(master, came))
         return getattr(rotatemod, asks)(entry, text, came)
 
     def _key_change_runs(self):
@@ -6892,6 +6896,10 @@ class Control:
             if action in ("vps-revert", "vps-rescue"):
                 argv += ["--name", at, "--yes"]
             return argv
+        if action == "remove-left":
+            if len(hosts) != 1 or not re.fullmatch("[0-9a-f]{64}", at or ""):
+                raise KiwiError("Confirm the folders on one machine first.")
+            return list(self.kiwi) + ["remove-left", self.fleet_path, hosts[0], "--confirmed", at]
         if action == "peer-remove":
             from . import wgconf
             if len(hosts) != 1 or not wgconf.is_public_key(at):
@@ -7706,7 +7714,7 @@ class Control:
     # the jobs that work on the machines they name and on nothing the others share: they run side by side
     SIDE_BY_SIDE = ("apply", "boot-keys", "status", "plan", "reboot", "self-unlock-on", "self-unlock-off", "poweroff", "firmware", "firmware-now", "service", "desk-build",
                     "vps-snapshot", "prune",     # prune: its backup servers only (restic locks the repository itself)
-                    "old-data")                  # old-data: folders of its one machine that nothing there uses any more
+                    "remove-left", "old-data")   # old-data: folders of its one machine that nothing there uses any more
 
     def _machines_of(self, meta):
         """The machines a job works on, or EVERY: a job without names, or one that changes more
@@ -7989,7 +7997,7 @@ class Control:
                     self.media_sum(made[0])
                 except OSError as e:
                     util.warn("control: the install media of %s could not be read: %s" % (meta["hosts"][0], e))
-        if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "address-allow", "peer-remove", "firmware"):
+        if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "address-allow", "peer-remove", "remove-left", "firmware"):
             self.look()                         # what the pages show is what is true now
 
     def _erase_said(self, meta):

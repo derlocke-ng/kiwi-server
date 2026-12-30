@@ -7979,6 +7979,8 @@ def make_app(control: Control):
             return went(request, from_page, error="unknown action")
         at, module = at.strip(), module.strip()         # (once, before the role is asked: " self" is "self" to the job)
         need_job(request, action, at, module)
+        if action == "remove-left" and confirmed != "1":
+            return went(request, from_page, error="Confirm the folders on the machine page first.")
         if action == "peer-remove" and peer_confirmed != "1":
             return went(request, from_page, error="Confirm removal of this VPN peer first.")
         if len(hosts) > 1 and action not in MANY:       # (the last one was taken alone, without a word: Kiwi's session, 20 Dec 2026)
@@ -8211,7 +8213,7 @@ def make_app(control: Control):
         said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
         if j["action"] == "card" and len(j["hosts"]) == 2:          # (the board's image, the machine with the card reader)
             what = "%s in %s" % tuple(j["hosts"])
-        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("card", "status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "remove-erase", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load") else "")
+        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("card", "status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "remove-erase", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load", "remove-left") else "")
         if j["action"] == "update" and j.get("network_update") is False:
             title = "Updating %s" % what
         say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
@@ -8406,6 +8408,8 @@ def make_app(control: Control):
             return JSONResponse({"error": "unknown action"}, status_code=400)
         at, module = str(body.get("at") or "").strip(), str(body.get("module") or "").strip()     # (before the role is asked, as in /run)
         need_job(request, action, at, module)
+        if action == "remove-left" and body.get("confirmed") is not True:
+            return JSONResponse({"error": "Confirm the folders on the machine page first."}, status_code=400)
         if action == "peer-remove" and body.get("confirmed") is not True:
             return JSONResponse({"error": "Confirm removal of this VPN peer first."}, status_code=400)
         if action in ("adopt-debian", "router"):        # only their own routes carry a login password
@@ -11619,6 +11623,8 @@ def make_app(control: Control):
                     machine, q = q, json.dumps({"app": machine})
                 return {"post": "/api/machines/%s/backups/%s" % (machine, "open" if verb == "backup-open" else "ls"),
                         "fields": {"q": q or "{}"} if q or verb == "backup-open" else {}}
+            if verb == "remove-left":
+                return run(verb, at=rest.partition(":")[0], confirmed="")
             if verb == "peer-remove":
                 return run(verb, at=rest.partition(":")[0], peer_confirmed="")
             if verb == "rotate":            # Rotate keys' steps (kiwiserver.ui.rotate_job): /run as the page's buttons

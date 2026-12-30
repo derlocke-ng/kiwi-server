@@ -106,8 +106,8 @@ reads it and says what an answer is.
   answer, so its signature covers it. An older agent refuses the order's name: an answer in a field beside `again` would have made it apply without it.
 - The agent ties the answer to the two checksums that failed, deletes it before the apply begins and drops it after 15 minutes. Other bundles never get it.
 - With an answer nothing is held for the maintenance window: `kiwi-stack held` would want the backup again.
-- When an apply with an answer stops at the next question, the agent waits. Tried again without the answer, it would ask the first
-  question again. The next answer brings the earlier one along, and the question says so.
+- When an apply stops with a question, the agent waits after the first try. It uses the answer as soon as it arrives with a report.
+  If that apply asks another question, the next answer brings the earlier one along, and the question says so.
 
 ## A new machine
 
@@ -232,7 +232,7 @@ disk itself as well).
   key) holds its restarts for the machine's update window (`KS_HOLD_RESTARTS`, `kiwi-stack held`), which the
   agent runs then or at once when a person says so. A machine's first bundle is never held. (`pieces.keep`:
   `how` now or hold; `ks_stack_hold` in kiwi-stack.)
-- **Failing bundles:** a bundle whose apply ran and failed is tried three times, once per report, then the
+- **Failing bundles:** unless the apply stopped with a question, a bundle whose apply failed is tried three times, once per report, then the
   machine waits for other bundles; *Try again* (the order `again`) clears the count. A bundle that could not be
   fetched (the control node locked or away) does not count and is asked for again with the next report. After a
   failed apply the machine goes back to the folder it ran before. An apply over SSH that goes through ends all of this:

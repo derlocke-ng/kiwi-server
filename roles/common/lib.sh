@@ -3790,7 +3790,12 @@ ks_volumes_undo() { # stack.env still names the old runtime: the new one's volum
     ! command -v "$KS_STACK_RUNTIME" >/dev/null || ks_copies_drop
 }
 ks_volumes_said() { # stack.env names the runtime the copies are for: said once, also by the next apply after a power cut
-    local app rt from to state sum
+    local app rt from to state sum c how
+    # Choosing the empty side also left a folder beside this volume. There is no copy or checksum in this case.
+    for c in "${KS_COPIES[@]}"; do
+        IFS=$'\t' read -r app how from to _ <<<"$c"
+        [[ $how != clear ]] || ks_copy_note "$app" "$from" "$to" done - || ks_warn "The old folder for $app could not be recorded."
+    done
     grep -qsE $'\t(copied|chosen)\t' "$KS_COPIED" || return 0
     while IFS=$'\t' read -r app rt from to _ state sum; do
         [[ $rt == "$KS_STACK_RUNTIME" && ( $state == copied || $state == chosen ) ]] || continue

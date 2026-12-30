@@ -34,6 +34,10 @@ SCAN = r'''asks_of() {
         }
         END {if (n) {if (had != "") print had; for (i = 0; i < n; i++) print l[i]}}'
 }
+# A warning about data can precede an unrelated failure. Only the error that asks for a choice stops retries.
+asks_person() {
+    grep -Eq '^error: (the backup before the new version of .* failed .*KIWI_NO_BACKUP_FOR=|.*: (Docker|Podman) has data too \(above\), .*KIWI_DATA_FROM=)' "$1" 2>/dev/null
+}
 '''
 # what a machine says of it, in its report and right after an apply that did not go through (plain sh: part of facts.SCRIPT). The
 # machine agent keeps what its own apply asked (engine/asks): it goes back to the pieces before then, and that is the newest apply

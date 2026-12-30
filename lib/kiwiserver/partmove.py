@@ -611,6 +611,23 @@ def removal_script(env=STACK_ENV):
 
 
 # Runs as root through `sh -c` (remote.run): POSIX sh, no bash.
+MOUNTS = r'''ids=$("$rt" ps -aq 2>/dev/null) || { echo "kiwi-stop $rt does not answer"; exit 0; }
+used=''
+if [ -n "$ids" ]; then
+    used=$("$rt" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids 2>/dev/null) || {
+        echo "kiwi-stop $rt does not answer"; exit 0; }
+fi
+busy() {    # a container uses $1, something in it, or a folder around it (but /, the stack folder, its kiwi/)
+    printf '%s\n' "$used" | while IFS= read -r s; do
+        [ -n "$s" ] || continue
+        s=$(realpath -m -- "$s")
+        case $s/ in "$1"/*) echo y; break ;; esac
+        if [ "$s" = / ] || [ "$s" = "$base" ] || [ "$s" = "$base/kiwi" ]; then continue; fi
+        case $1/ in "$s"/*) echo y; break ;; esac
+    done
+}
+'''
+
 REMOVE = r'''# kiwi-server: the old data of an app that moved away, off this machine (partmove.py). Only what the control
 # node's record names (standard input: "path P", "volume V", "container C", one a line), only while none of the app's
 # containers is here any more, and only what lies under the stack's folder and no container uses: never /, a home,
@@ -646,22 +663,7 @@ for c in $cons; do
     fi
 done
 [ -z "$ran" ] || exit 0
-ids=$("$rt" ps -aq 2>/dev/null) || { echo "kiwi-stop $rt does not answer"; exit 0; }
-used=''
-if [ -n "$ids" ]; then
-    used=$("$rt" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids 2>/dev/null) || {
-        echo "kiwi-stop $rt does not answer"; exit 0; }
-fi
-busy() {    # a container uses $1, something in it, or a folder around it (but /, the stack folder, its kiwi/)
-    printf '%s\n' "$used" | while IFS= read -r s; do
-        [ -n "$s" ] || continue
-        s=$(realpath -m -- "$s")
-        case $s/ in "$1"/*) echo y; break ;; esac
-        if [ "$s" = / ] || [ "$s" = "$base" ] || [ "$s" = "$base/kiwi" ]; then continue; fi
-        case $1/ in "$s"/*) echo y; break ;; esac
-    done
-}
-for p in $paths; do
+''' + MOUNTS + r'''for p in $paths; do
     case $p in /*) ;; *) echo "kiwi-kept path $p plain"; continue ;; esac
     case $p in *[!A-Za-z0-9._@+/-]*|*/../*|*/..|*/./*|*/.|*//*) echo "kiwi-kept path $p plain"; continue ;; esac
     if [ -L "$p" ]; then echo "kiwi-kept path $p link"; continue; fi

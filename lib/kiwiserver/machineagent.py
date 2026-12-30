@@ -30,7 +30,7 @@ ENGINE = "/var/lib/kiwi-server/engine"  # the pieces the agent ran, and what bec
 # after an apply over SSH that went through: pieces of the agent's that had failed are tried anew, and `current` is what ran before that
 # apply, so pieces of that name count as others too (by-ssh). Without this a person's answer over SSH left the agent with its question,
 # and a change back to what it had run before was never made (29 Dec 2026)
-OVER_SSH = "if [ -s %(e)s/failed ]; then : > %(e)s/by-ssh && rm -f %(e)s/failed %(e)s/asks %(e)s/answer; fi" % {"e": ENGINE}
+OVER_SSH = "if [ -d %(e)s ]; then : > %(e)s/by-ssh && rm -f %(e)s/failed %(e)s/asks %(e)s/answer; fi" % {"e": ENGINE}
 ORDERS = ("restart", "start", "stop", "update", "held", "again", "answer")   # what the agent takes; nothing else, never a command
 ORDER_AGE = 900     # seconds an order counts; older ones are answered "too old" and not run
 
@@ -501,8 +501,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         # (a person answered: tried once more, and nothing of it waits for the window. `kiwi-stack held` would want the backup again)
         [ -z "$answered" ] || { tries=0; hold=0; }
         [ "$tries" -ge 3 ] && return 0          # these failed three times: it waits for other ones
-        # an apply with an answer asked the next thing: it waits for a person. Without that answer it would only ask the first again
-        [ -z "$answered" ] && [ "$tries" -ge 1 ] && grep -qs '^kiwi-server: answered ' "$eng/asks" && return 0
+        # These pieces already asked. An answer or an explicit retry resets tries above.
+        [ "$tries" -ge 1 ] && asks_person "$eng/asks" && return 0
         apply_lock || { logger -t kiwi-agent "an apply over SSH runs: its pieces wait for the next report"; return 0; }
         new="$eng/$plain-$secret"
         rm -rf "$new.new"; mkdir -m 0700 "$new.new" || return 0
@@ -983,7 +983,7 @@ else
     fi
     (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
-    [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
+    [ ! -e "$eng/by-ssh" ] && [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
     # where the machines at its site reach it (its mesh app listens for them: kiwi-modules' mesh.sh writes the port and how

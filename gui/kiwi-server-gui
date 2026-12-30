@@ -3376,7 +3376,7 @@ class ActivityDialog(Area):
              "firmware": "Installed firmware updates on", "firmware-now": "Installed firmware updates and rebooted",
              "move": "Moved an app between", "switch": "Switched an app over, from",
              "switch-gone": "Started an app on its warm standby, instead of on", "mtu": "Measured the MTU of",
-             "old-data": "Removed the old data of a moved app from",
+             "old-data": "Removed the old data of a moved app from", "remove-left": "Removed old app folders from",
              "rotate-ring": "Rotated the keys of a Tang server",
              "rotate-machine-key": "Rotated the machines' WireGuard keys", "ai-load": "Loaded a model on"}
     STATE = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "did not work"}
@@ -8539,6 +8539,8 @@ class NodeView:
             self.copy(act["copy"])
         elif "post" in act:
             fields = dict(act.get("fields") or {}, **(typed or {}))
+            if fields.get("action") == "remove-left":
+                fields["confirmed"] = "1"
             self.ask(lambda: self.login.post(act["post"], fields), self.went)
         elif act.get("type") == "download":
             if where.startswith("data:"):       # (the file itself, sent with the place)
@@ -13018,6 +13020,8 @@ class Window(Adw.ApplicationWindow):
             return self.machine_ways(m).get(key) if key in [e[0] for e in uimod.machine_menu(m)] else None
         table = {
             "check": self.refresh, "preview": lambda: (self.select_scope(host), self.preview_host()),
+            "remove-left": lambda: self.spawn(["remove-left", path, host, "--confirmed", rest.partition(":")[0]],
+                                              "Removing old app folders from %s…" % host),
             "peer-remove": lambda: self.spawn(["masters", path, host, "--remove-peer", rest.partition(":")[0], "--yes"],
                                               "Removing the VPN peer from every master…"),
             "netboot-cancel": lambda: (self.netboot_forget(host), self.spawn(

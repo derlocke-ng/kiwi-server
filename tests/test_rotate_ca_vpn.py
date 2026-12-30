@@ -530,19 +530,52 @@ class TestWireguardRotation(Base):
         """What comes before it (the store to the other control node) can take a minute; a report of that minute names the old key."""
         from kiwiserver import wgplain
         self.rotate()
-        clock, seen, push = ["2026-12-30T00:30:00+0100"], [], wgplain.push
+        clock, seen, saved, push = ["2026-12-30T00:30:00+0100"], [], [], wgplain.push
 
         def later():
-            seen.append(rotate.load(self.f)["wireguard"]["gate"]["put"]["at"])
+            saved.append(rotate.load(self.f)["wireguard"]["gate"]["put"]["at"])
             clock[0] = "2026-12-30T00:31:00+0100"
 
         def sent(*a, **kw):
             put = rotate.load(self.f)["wireguard"]["gate"]["put"]
-            seen.append(put and put["at"])
+            if put:
+                seen.append((put["at"], saved[-1]))
             return push(*a, **kw)
         with mock.patch.object(rotate, "_stamp", lambda: clock[0]), mock.patch.object(wgplain, "push", sent):
             self.rotate(switch=True, keep=later)
-        self.assertEqual(seen[:2], ["2026-12-30T00:30:00+0100", "2026-12-30T00:31:00+0100"])
+        self.assertEqual(seen, [(clock[0], clock[0])])
+        self.assertEqual(saved, ["2026-12-30T00:30:00+0100", "2026-12-30T00:31:00+0100"])
+
+    def test_the_local_time_stays_current_even_when_every_save_to_the_spare_is_slow(self):
+        from kiwiserver import wgplain
+        self.rotate()
+        clock, seen, push = [30], [], wgplain.push
+
+        def later():
+            clock[0] += 1
+
+        def sent(*a, **kw):
+            put = rotate.load(self.f)["wireguard"]["gate"]["put"]
+            if put:
+                seen.append((put["at"], rotate._stamp()))
+            return push(*a, **kw)
+        with mock.patch.object(rotate, "_stamp", lambda: "2026-12-30T00:%02d:00+0100" % clock[0]), mock.patch.object(wgplain, "push", sent):
+            self.rotate(switch=True, keep=later)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(*seen[0])
+
+    def test_no_key_goes_out_if_its_updated_time_cannot_be_saved(self):
+        self.rotate()
+        clock = ["2026-12-30T00:30:00+0100"]
+
+        def keep():
+            if clock[0].endswith("31:00+0100"):
+                raise OSError("the disk is full")
+            clock[0] = "2026-12-30T00:31:00+0100"
+        with mock.patch.object(rotate, "_stamp", lambda: clock[0]), self.assertRaises(OSError):
+            self.rotate(switch=True, keep=keep)
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+        self.assertFalse(self.entry().get("put"))
 
     def test_the_record_is_kept_before_the_master_is_touched(self):
         self.rotate()
@@ -550,7 +583,8 @@ class TestWireguardRotation(Base):
 
         def keep():
             kept.append((rotate.wireguard_under_way(self.f)["gate"]["put"]["to"], self.gate.keys()[0], self.data()[0]))
-        self.rotate(switch=True, keep=keep)
+        with mock.patch.object(rotate, "_stamp", return_value=rotate._stamp()):
+            self.rotate(switch=True, keep=keep)
         self.assertEqual(kept, [("new", self.old, self.old)])
         with self.assertRaises(OSError):
             self.rotate(back=True, keep=mock.Mock(side_effect=OSError("the disk is full")))
@@ -1837,7 +1871,7 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
             k.start()
             self.addCleanup(k.stop)
 
-        def offered(put, came, *keys):
+        def offered(put, came, *keys, made=None):
             st = rotate.load(self.f)
             st["wireguard"]["gate"]["put"] = put
             rotate._save(self.f, st)
@@ -1846,7 +1880,8 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(path)
             else:
-                self.report("gate", "kiwi-engine agent 3", "kiwi-engine wg", " ".join(("kiwi-engine server",) + keys))
+                self.report("gate", "now=%d" % (sent + made) if made is not None else "", "kiwi-engine agent 3",
+                            "kiwi-engine wg", " ".join(("kiwi-engine server",) + keys))
                 os.utime(path, (sent + came, sent + came))
             return bool(self.c.want("gate"))
         at = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(sent))
@@ -1858,11 +1893,26 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
                 (False, put, 60, (self.old,)), (False, put, 60, ())):           # (its VPN server was just starting: it does not say)
             with self.subTest(put=was and was["to"], came=came, keys=keys):
                 self.assertEqual(offered(was, came, *keys), want)
+        for change, key in ((put, self.old), (back, new)):
+            for made in (-5, 3, rotate.TAKES - 1, rotate.TAKES, 50):
+                with self.subTest(made=made, to=change["to"]):
+                    self.assertEqual(offered(change, 60, key, key, made=made), made >= rotate.TAKES)
         self.assertFalse(offered(put, None))
         with mock.patch.object(self.c, "jobs", lambda n=20: [{"id": "j", "action": "rotate-wireguard", "state": "running"}]):
             self.assertFalse(offered(put, 60, self.old, self.old))      # (the key goes out at this moment)
             self.assertTrue(offered(None, 60, self.old, self.old))
         self.assertTrue(self.c.want("gateb"))           # (the other master's pieces do not wait)
+
+        # A report without probe lines still has its signed time. The file is written a minute after the switch.
+        self.assertFalse(offered(put, None))
+        self.now = int(sent) + 60
+        body = ("kiwi-engine server %s %s\n" % (self.old, self.old)).encode()
+        with mock.patch.object(self.c, "_back"):
+            for made, want in ((-5, False), (30, True)):
+                when = str(int(sent) + made)
+                sign = machineagent.signature("k", "gate", when, "boot", body)
+                self.assertIsNone(self.c.report("gate", when, "boot", sign, body))
+                self.assertEqual(bool(self.c.want("gate")), want)
 
     def test_an_unreadable_list_of_desktops_refuses_no_step(self):
         self.f.raw["clients"] = ["invalid"]

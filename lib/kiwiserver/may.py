@@ -86,7 +86,7 @@ JOBS = {
     "start-anyway": "settings", "backup-to": "settings", "prune": "settings", "mtu-write": "settings",
     "vps-revert": "settings", "peer-remove": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",
-    "move": "settings", "move-gone": "settings", "switch": "settings", "switch-gone": "settings", "old-data": "settings",
+    "move": "settings", "move-gone": "settings", "switch": "settings", "switch-gone": "settings", "old-data": "settings", "remove-left": "settings",
     "desk-joined": "settings", "desk-build": "settings",
     # how disks open at boot
     "at-boot": "settings", "unlock-pause": "settings", "nbde-bind": "settings", "nbde-tang": "settings",

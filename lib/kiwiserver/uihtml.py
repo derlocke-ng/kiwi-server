@@ -1598,6 +1598,7 @@ d.addEventListener('close',function(){go=null});window.adwAsk=ask;
 document.addEventListener('submit',function(e){var f=e.target;if(!f.dataset||!f.dataset.ask)return;e.preventDefault();var s=e.submitter;
 ask(JSON.parse(f.dataset.ask),function(){if(s&&s.name){var h=document.createElement('input');h.type='hidden';h.name=s.name;h.value=s.value;f.appendChild(h)}
 if(f.elements.peer_confirmed)f.elements.peer_confirmed.value='1';
+if(f.elements.action&&f.elements.action.value==='remove-left')f.elements.confirmed.value='1';
 put(f);HTMLFormElement.prototype.submit.call(f)})},true);
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-ask]');if(!b||b.form&&b.form.dataset.ask)return;
 if(b.dataset.asked){delete b.dataset.asked;return}e.preventDefault();e.stopPropagation();ask(JSON.parse(b.dataset.ask),function(){put(b.form);b.dataset.asked=1;b.click()})},true)})()</script>"""

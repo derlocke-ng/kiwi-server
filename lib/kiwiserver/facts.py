@@ -10,7 +10,7 @@ import ipaddress
 import json
 import re
 import time
-from . import applyask, atrest, bootopen, card, diskhealth, firmware, osimage, selfunlock, util
+from . import applyask, atrest, bootopen, card, diskhealth, firmware, osimage, selfunlock, util, volumeleft
 
 MARK = "--- kiwi-facts ---"
 MARK_LINE = "^" + MARK + r"(?:\r?\n|\Z)"
@@ -92,8 +92,8 @@ kv applied "$(cat /var/lib/kiwi-server/role.done 2>/dev/null)"
 if [ -f /var/lib/kiwi-server/role.failed ]; then
     kv role_failed "$(head -n 3 /var/lib/kiwi-server/role.failed | tr '\n' ' ' | cut -c1-300)"
 fi
-# what its last apply asked a person (applyask.py)
-""" + applyask.SAYS + r"""apply_asks
+# Folders kept after a runtime change and what the last apply asked a person.
+""" + volumeleft.PROBE + applyask.SAYS + r"""apply_asks
 (. /etc/os-release 2>/dev/null; kv os "${PRETTY_NAME:-}")
 # the box, summed as the network's clients sum theirs (docs/design/clients.md): a person's system
 # booted on this hardware (a pentest SSD) is shown on it. Only with the agent's salt: x86 boards
@@ -830,6 +830,7 @@ def parse(data, local_now=None):
     vpn_firewall = {}               # a master whose VPN server's rules were refused: {closed, groups, links, without, at} (kiwi-modules' start.sh)
     masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
     handshakes, addresses = [], []
+    left = []
     asked = []                      # what its last apply asked a person (applyask.py)
     here_now = int(local_now if local_now is not None else time.time())
     for line in directives(data).splitlines():
@@ -842,6 +843,8 @@ def parse(data, local_now=None):
             continue
         if key in ("apply_ask", "backup_waits"):
             asked.append(line)
+        elif key == "volume_left":
+            left.append(value)
         elif key == "vpn_handshake":
             handshakes.append(value)
         elif key == "vpn_ips":
@@ -1010,6 +1013,7 @@ def parse(data, local_now=None):
     out = {
         "applied": raw.get("applied", ""),
         "role_failed": raw.get("role_failed", ""),
+        **({"volume_left": volumeleft.read(left)} if left else {}),
         "asks": applyask.raw_read("\n".join(asked + ["apply_asks_by=" + raw.get("apply_asks_by", "")])),
         "os": raw.get("os", ""),
         "box": raw.get("box", ""),
@@ -1536,6 +1540,12 @@ def listed(names, most=50):
     return str(len(names)) if names else ""
 
 
+def volume_left_words(folders):
+    return "Switching between Docker and Podman left %s (%s). %s %s." % (
+        util.count(len(folders), "folder"), human(sum(f["kib"] for f in folders)),
+        "The folder is" if len(folders) == 1 else "The folders are", applyask.names(f["path"] for f in folders))
+
+
 def asked_of(asks):
     """What the last apply asked a person, as problems with their answer (applyask.py)."""
     out = []
@@ -1568,6 +1578,8 @@ def assess(f, quiet=(), now=None):
     elif not f.get("applied"):
         problems.append(warn("no role has been applied here yet", "not-applied"))
     problems += asked_of(f.get("asks"))
+    if f.get("volume_left"):
+        notes.append(Note(volume_left_words(f["volume_left"]), "Old app data", shown=False))
     waiting = {c: g for g in f.get("gate") or [] if g["waits"] for c in g["containers"]}
     for g in f.get("gate") or []:       # (the word comes within the first minute, normally)
         if g.get("runs_on"):

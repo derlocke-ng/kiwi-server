@@ -349,9 +349,9 @@ cat %(t)s/question; exit 1
     OLD, NONE, YES = "old backup= data= hold=0", "new backup= data= hold=0", "new backup=immich data= hold=0"
 
     def test_the_answer_goes_with_one_apply_of_these_pieces(self):
-        for _ in range(3):
-            self.assertEqual(self.tick(self.want()), [self.NONE, self.OLD])     # (it stops, and the pieces before run again)
-        self.assertEqual(self.tick(self.want()), [])                            # three times: it waits for a person
+        self.assertEqual(self.tick(self.want()), [self.NONE, self.OLD])
+        self.assertEqual(self.tick(self.want()), [])
+        self.assertEqual(self.tries(), 1)
         with open(self.t + "/engine/asks") as f:
             self.assertEqual(applyask.read(f.read().splitlines())["backup"][0]["app"], "immich")
         said = bash(applyask.SAYS + "apply_asks", KIWI_ENGINE_DIR=self.t + "/engine", KIWI_ROLE_LOG="/none", KIWI_BACKUP_WAITS="/none")
@@ -361,6 +361,21 @@ cat %(t)s/question; exit 1
         self.assertEqual([self.there(x) for x in ("failed", "asks", "answer")], [False] * 3)
         with open(self.t + "/engine/current") as f:
             self.assertEqual(f.read().split(), [self.B, self.B])
+
+    def test_a_data_choice_waits_after_one_try(self):
+        self.w("question", said_there(self.t))
+        self.assertEqual(self.tick(self.want()), [self.NONE, self.OLD])
+        self.assertEqual(self.tick(self.want()), [])
+        self.assertEqual(self.tries(), 1)
+        self.assertEqual(self.tick(self.order("n-1", "answer", "data-from:paste:docker"), self.want()),
+                         ["new backup= data=paste:docker hold=0", self.OLD])
+
+    def test_a_warning_before_an_unrelated_error_does_not_stop_retries(self):
+        self.w("question", said_there(self.t).splitlines()[0] + "\nerror: something else\n")
+        for _ in range(3):
+            self.assertEqual(self.tick(self.want()), [self.NONE, self.OLD])
+        self.assertEqual(self.tick(self.want()), [])
+        self.assertEqual(self.tries(), 3)
 
     def test_it_asks_again_when_that_apply_fails_too(self):
         self.tick(self.want())
@@ -382,9 +397,15 @@ cat %(t)s/question; exit 1
         self.assertTrue(said.startswith("applying them ended with 1: error: the backup before the new version of immich failed"), said)
         self.assertEqual(applyask.plain(said), "the backup before the new version of immich failed")
         self.w("question", "no word that begins with it\nthe last line\n")
-        self.tick(self.want())
+        self.tick(self.order("n-1", "again", "-"), self.want())
         with open(self.t + "/engine/failed") as f:
             self.assertEqual(f.read().split(" ", 3)[3], "applying them ended with 1: the last line\n")
+
+    def apply_over_ssh(self, rc, flags=""):
+        over_ssh = cli.run_role(flags).replace("/var/lib/kiwi-server/role.sh", self.t + "/role.sh").replace(
+            machineagent.APPLY_LOCK, self.t + "/lock").replace(machineagent.ENGINE, self.t + "/engine")
+        self.w("role.sh", "exit %d\n" % rc)
+        self.assertEqual(subprocess.run(["bash", "-c", over_ssh + "; exit $rc"]).returncode, rc)
 
     def test_an_apply_over_ssh_ends_its_question(self):
         """The lab, 29 Dec 2026: its pieces stopped with a question, a person answered over SSH, and later the network said again what the
@@ -394,18 +415,22 @@ cat %(t)s/question; exit 1
         for _ in range(3):
             self.tick(self.want())
         self.assertEqual(self.tick(self.want(self.A)), [])
-        over_ssh = cli.run_role().replace("/var/lib/kiwi-server/role.sh", self.t + "/role.sh").replace(machineagent.APPLY_LOCK, self.t + "/lock").replace(
-            machineagent.ENGINE, self.t + "/engine")
         for rc, kept in ((1, True), (0, False)):
-            self.w("role.sh", "exit %d\n" % rc)
-            self.assertEqual(subprocess.run(["bash", "-c", over_ssh]).returncode, rc)
+            self.apply_over_ssh(rc)
             self.assertEqual((self.there("failed"), self.there("asks")), (kept, kept))      # (one that failed too leaves the question)
+            self.assertEqual(self.there("by-ssh"), not kept)
         self.w("no-kiwi-stack", "#!/bin/bash\n[ \"$1\" != apply ] || echo applied >> %s/applied\n" % self.t, 0o755)
         self.assertEqual(self.tick(self.want(self.A)), ["applied"])
         self.assertEqual(self.tick(self.want(self.A)), [])                      # now it does run them
-        self.w("role.sh", "exit 0\n")
-        self.assertEqual(subprocess.run(["bash", "-c", over_ssh]).returncode, 0)    # an apply over SSH while nothing failed: as before
-        self.assertEqual(self.tick(self.want(self.A)), [])
+
+    def test_ssh_while_nothing_failed_and_back_before_the_next_report(self):
+        self.w("no-kiwi-stack", "#!/bin/bash\n[ \"$1\" != apply ] || echo applied >> %s/applied\n" % self.t, 0o755)
+        self.assertEqual(self.tick(self.want()), ["applied"])
+        self.apply_over_ssh(0)
+        self.assertEqual(self.tick(self.want()), ["applied"])
+        self.assertNotIn(b"kiwi-engine runs ", self.sent(1))
+        self.assertEqual(self.tick(self.want()), [])
+        self.assertIn(b"kiwi-engine runs ", self.sent(2))
 
     def test_a_change_back_after_an_apply_over_ssh_brings_the_whole_role(self):
         """`current` is what ran before that apply: the same role as there is another one than the machine has now."""
@@ -415,7 +440,7 @@ cat %(t)s/question; exit 1
         subprocess.run(["tar", "-czf", self.t + "/new.tgz", "-C", self.t + "/new", "."], check=True)
         self.w("no-kiwi-stack", "#!/bin/bash\n[ \"$1\" != apply ] || echo stack >> %s/applied\n" % self.t, 0o755)
         self.assertEqual(self.tick(self.want()), ["stack"])
-        self.w("engine/by-ssh", "")
+        self.apply_over_ssh(cli.NOT_UP, " --stack-only")
         self.assertEqual(self.tick(self.want("c" * 64)), ["whole"])
         self.assertFalse(self.there("by-ssh"))
         self.assertEqual(self.tick(self.want("d" * 64)), ["stack"])
@@ -437,8 +462,8 @@ cat %(t)s/question; exit 1
         good = self.order("n-1", "answer", "without-backup:immich")
         for bad in (good.replace("immich", "docs"), good.replace("answer", "again"), self.order("n-2", "answer", "without-backup:immich", key="f" * 64),
                     self.order("n-3", "answer", "without-backup:$(id)"), self.order("n-4", "answer", "immich"), self.order("n-5", "answer", "data-from:x:rkt")):
-            tried = self.tries()
-            self.assertEqual(self.tick(bad, self.want()), [self.NONE, self.OLD] if tried < 3 else [], bad)
+            self.assertEqual(self.tick(bad, self.want()), [], bad)
+            self.assertEqual(self.tries(), 1)
             self.assertFalse(self.there("answer"), bad)
 
     def tries(self):

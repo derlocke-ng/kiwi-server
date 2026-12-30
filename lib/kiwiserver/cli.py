@@ -15012,6 +15012,37 @@ def cmd_move(args):
         raise SystemExit(1)
 
 
+def cmd_remove_left(args):
+    """The machine page's confirmed list, checked again over SSH before anything goes."""
+    from . import controlsync, partmove, volumeleft
+    name = args.host
+    if not re.fullmatch("[0-9a-f]{64}", args.confirmed or ""):
+        raise KiwiError("Confirm the folders on the machine page first.")
+    folder = os.path.dirname(os.path.abspath(args.fleet))
+    if not os.environ.get("KIWI_CONTROL_JOB") and controlsync.remote_of(folder):
+        if not controlsync.run_api(folder, os.path.basename(args.fleet), "remove-left", [name], at=args.confirmed,
+                                   bare=True, confirmed=True, again=False):
+            raise SystemExit(1)
+        return
+    fleet, _, _ = load(args)
+    if name not in fleet.hosts:
+        raise KiwiError("There is no machine named %s." % name)
+    tgt = remote.reach(fleet.hosts[name])
+    said = remote.run(tgt, volumeleft.PROBE, strict=True).decode(errors="replace")
+    folders = facts.parse(said).get("volume_left")
+    if not folders or volumeleft.seen(name, folders) != args.confirmed:
+        raise KiwiError(volumeleft.CHANGED)
+    util.say(facts.volume_left_words(folders))
+    result = remote.run(tgt, volumeleft.removal_script(), volumeleft.record(folders).encode(), strict=True)
+    out = partmove.read_removal(result.decode(errors="replace"), dict(removed=[], absent=[], kept=[], runs=[], stop=""))
+    for path in out["removed"]:
+        util.say("Removed %s from %s." % (path, name))
+    if out["stop"]:
+        raise KiwiError(out["stop"])
+    if out["removed"] != [f["path"] for f in folders]:
+        raise KiwiError("Some folders could not be removed. Check %s again." % name)
+
+
 def cmd_old_data(args):
     """The old data of an app that moved away, off the machine it left (partmove.py): the control node's job, when its
     record says the time has come. Only what the record names (JSON on standard input: paths, volumes, containers),
@@ -17968,6 +17999,8 @@ def build_parser():
         s.add_argument("--vpn-subnet", "--mesh", dest="mesh", metavar="SUBNET",
                        help="renumber: the new VPN subnet, like 10.42.0.0/16 (a preview only); --mesh is its old name")
         s.add_argument("--domain", help="renumber: the new domain, like internal (a preview only)")
+    s = sub("remove-left", cmd_remove_left); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
+    s.add_argument("--confirmed", required=True, help="the mark of the folders confirmed on the machine page")
     # the control node's job: a moved app's old data off the machine it left, its record on stdin (partmove.py)
     s = sub("old-data", cmd_old_data); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("part", metavar="app")
@@ -18222,7 +18255,7 @@ def save_store(args, busy=None):
 
 
 # commands the machines and the control node run themselves: not in the help, never suggested
-INNER = {"agent", "helper", "notify", "pieces", "bundle", "serve-public", "recover", "help", "version", "old-data",
+INNER = {"agent", "helper", "notify", "pieces", "bundle", "serve-public", "recover", "help", "version", "old-data", "remove-left",
          "completion"}
 # the names commands had before the word list of 8 Dec 2026: they keep working, the help names the new ones
 INNER |= {"gone", "federate", "standby", "switch", "service", "plan", "watch", "client", "enroll", "qr", "take-in"}

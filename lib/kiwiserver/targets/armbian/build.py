@@ -268,12 +268,12 @@ def customize(host):
         lines.append("echo 'extraargs=%s' >> /boot/armbianEnv.txt" % arg)
         # the system takes the same address from its first start, on that port (any Ethernet port
         # without one), before netplan's DHCP (10-netplan-*): no lease, no hunt for its address
-        # Not a phone on a USB cable (backlog 411): one "!" at the front turns the whole list round. None of the boards we list has
-        # a LAN port of cdc_ether or cdc_ncm; one that has names it (network.interface)
+        # Not a phone on a USB cable (backlog 411): one "!" at the front turns the whole list round. cdc_ether and cdc_ncm are some
+        # phones' too, and real network cards': those stay in
         dns = "".join("DNS=%s\\n" % d for d in config.dns_servers(net))
         unit = ("# kiwi-server: the fixed address of this machine, as the fleet file says (network.address)\\n"
                 "[Match]\\nName=%s\\n\\n[Network]\\nAddress=%s\\nGateway=%s\\n%sDHCP=no\\n"
-                % (dev or "e*\\nDriver=!rndis_host ipheth cdc_ether cdc_ncm", iface, gw, dns))
+                % (dev or "e*\\nDriver=!rndis_host ipheth", iface, gw, dns))
         lines.append("install -d /etc/systemd/network")
         lines.append("printf '%s' > /etc/systemd/network/05-kiwi-static.network" % unit)
     return "\n".join(lines) + "\n"

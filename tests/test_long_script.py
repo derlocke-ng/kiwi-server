@@ -52,6 +52,21 @@ class TestLongScript(unittest.TestCase):
             self.assertEqual(end("set -e; false; echo never")[:2], (1, b""))
             self.assertEqual(end("trap 'echo bye' EXIT; (exit 3)"), (3, b"bye\n", b""))
 
+    def test_it_runs_byte_for_byte(self):
+        """$(…) takes the newlines at the end away: a backslash before two of them then stood before nothing, and was printed."""
+        fill = "# " + "x" * 101000 + "\n"
+        for script in ("printf '%s\\n' ok\\\n\n", "echo ok", "echo ok\n\n\n", "\n\necho ok.", "cat <<'E'\nok\n\nE\n", "# ok"):
+            for shell in SHELLS:
+                with self.subTest(script=script, shell=shell):
+                    want, got = (subprocess.run([shell, "-c", x], capture_output=True) for x in (script, remote.packed(fill + script)))
+                    self.assertEqual((got.stdout, got.returncode), (want.stdout, want.returncode))
+        for shell in SHELLS:
+            got = subprocess.run([shell, "-c", remote.packed("env; set | grep '^kiwi_script='; echo $LINENO")], capture_output=True, text=True,
+                                 env=dict(os.environ, kiwi_script="from outside")).stdout
+            self.assertNotIn("kiwi_script", got)            # (what it starts does not get the whole text in its environment)
+        with self.assertRaisesRegex(KiwiError, "NUL"):
+            remote.as_root(fill + "echo a\0b")
+
     def test_one_that_does_not_arrive_whole_runs_not_at_all(self):
         good = remote.packed("echo ran\n" + "# x\n" * 9000)
         text = re.search(r"%s (\S+) \|", good).group(1)

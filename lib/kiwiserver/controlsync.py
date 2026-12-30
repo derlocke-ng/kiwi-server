@@ -524,6 +524,7 @@ class Api:
             if code != 429 or not wait:
                 break
             time.sleep(wait)                # too many ask at this moment: it knows us all the same
+        out = out if isinstance(out, dict) else {}      # (a proxy's "502" is JSON too)
         if code == 429:
             raise util.NamedError("control-node-silent", "the control node at %s is busy: try again in a moment" % self.u.netloc)
         if code == 403 and out.get("name") == "vpn-only":

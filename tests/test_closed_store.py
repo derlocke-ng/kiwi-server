@@ -123,6 +123,14 @@ class TestClosedStore(FormsBase):
         with mock.patch.object(self.c, "where", side_effect=KiwiError("another fault")):
             self.assertEqual(self.get("/api/control/where", APP)[0], 500)
 
+    def test_a_fault_while_the_store_is_closed_is_not_said_as_closed(self):
+        self.began_before()
+
+        def faulty():
+            self.close()
+            raise RuntimeError("another fault")
+        with mock.patch.object(self.c, "where", faulty):
+            self.assertEqual(self.get("/api/control/where", APP)[0], 500)
 
     def hello(self, name):
         try:
@@ -148,6 +156,29 @@ class TestClosedStore(FormsBase):
         os.remove(self.c._persons_file())
         with mock.patch.object(self.c.store, "ways", return_value=[]):      # (its copy is lost: the command offers what repairs it)
             self.assertEqual(self.hello("pixel"), (404, {"error": "unknown"}))
+
+    def test_a_store_that_opens_between_the_two_looks(self):
+        """Its ring opened it after the control node had looked for the controller, and before it asked whether it could know."""
+        self.close()
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.c._persons_file())
+        looks = []
+
+        def challenge(name, can=None):
+            looks.append(name)
+            if len(looks) == 1:
+                self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+                return None
+            return b"for its key"
+        with mock.patch.object(self.c, "challenge", challenge):
+            self.assertEqual(self.hello("pixel")[0], 200)
+        self.assertEqual(looks, ["pixel"] * 2)
+        self.assertEqual(self.hello("pixel"), (404, {"error": "unknown"}))
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.c._persons_file())
+        with mock.patch.object(self.c.store, "_digest_file", lambda: "/nothing"):       # (being opened: not every file is there yet)
+            self.assertEqual(self.hello("pixel")[0], 503)
+
 
 if __name__ == "__main__":
     unittest.main()

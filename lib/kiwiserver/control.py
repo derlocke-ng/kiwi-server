@@ -5501,7 +5501,9 @@ class Control:
         """Can it not be said now whether `name` is a controller? The keys that only prove whose they are stand in the store (controllers),
         and right after a start it is not open yet: "unknown" would tell that controller that it was removed. A node that knows no
         controller at all has lost its copy, which no opening brings back: there "unknown" leads to what repairs it."""
-        return self.locked() and self.store.exists() and bool(self.store.ways()) and self.whose_unknown() and name not in self.barred()[0]
+        # (being opened: not every file is there yet, _whose)
+        shut = self.locked() or not os.path.isfile(self.store._digest_file())
+        return shut and self.store.exists() and bool(self.store.ways()) and self.whose_unknown() and name not in self.barred()[0]
 
     def persons_gone(self):
         """Do roles count while not one controller has a person? After a restore from a network backup without them
@@ -7929,10 +7931,7 @@ class Control:
                     if said:
                         meta["said"] = said
                 elif meta["action"] in ("apply", "update") and rc == 0:
-                    from . import facts
-                    off = [m.group(1) for m in (re.search(r"(\S+) is switched off: skipped, nothing changed there", x) for x in self._log_lines(meta)) if m]
-                    if off:         # (an update of one machine that is off said Done, 28 Dec 2026)
-                        meta["said"] = "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))
+                    self._say_off(meta)
                 if rc == 0 and meta["action"] in ("apply", "setup", "adopt", "adopt-debian") and not meta.get("said"):
                     for line in self._log_lines(meta):
                         m = jobsummary.ROLE_WAIT.match(line.removeprefix(":: "))
@@ -8035,6 +8034,13 @@ class Control:
         from . import export as exportmod
         pw = exportmod.password()
         return {"job": self.start("export", user=user, at=name, module=",".join(parts), secret=pw), "password": pw}
+
+    def _say_off(self, meta):
+        """An update of one machine that is off said Done (28 Dec 2026)."""
+        from . import facts
+        off = [m.group(1) for m in (re.search(r"(\S+) is switched off: skipped, nothing changed there", x) for x in self._log_lines(meta)) if m]
+        if off:
+            meta["said"] = "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))
 
     def _say_ended(self, meta, said):
         """How a job ended, in the log that outlives a restart (a machine's History). `said`: its summary, {} for none."""
@@ -11201,6 +11207,17 @@ class Control:
         """Does this job's log say how each of its machines went? Also a restart of several."""
         return meta.get("action") in self.SUMMED or (meta.get("action") == "reboot" and len(meta.get("hosts") or []) > 1)
 
+    def _record(self, jid):
+        """(what is kept of a job, is it this service's own record of it, in memory?). One in memory that a full RAM disk left as running
+        does not count beside the kept one that has ended."""
+        live, kept = os.path.join(self.jobs_dir, jid + ".json"), os.path.join(self.dir, "jobs", jid + ".json")
+        meta = json.loads(util.read_text(live)) if os.path.isfile(live) else None
+        if not (meta and meta.get("ended")) and os.path.isfile(kept):
+            old = json.loads(util.read_text(kept))
+            if meta is None or old.get("ended"):
+                return old, False
+        return meta, True
+
     def job(self, jid):
         """A job, with `summary` (jobsummary.py) for an apply or an update: from its log while it is in RAM, else the
         one kept on disk when it ended (the control node restarted in between: its own apply, an update)."""
@@ -11208,14 +11225,9 @@ class Control:
             return None
         if jid in self._unwritten:
             return dict(self._unwritten[jid])
-        path = os.path.join(self.jobs_dir, jid + ".json")
-        if os.path.isfile(path):
-            meta = json.loads(util.read_text(path))
-            if self._summed(meta) and not (meta.get("ended") and meta.get("summary")):      # (kept: its log was cut)
-                meta["summary"] = self.summary(meta)
-        else:
-            kept = os.path.join(self.dir, "jobs", jid + ".json")
-            meta = json.loads(util.read_text(kept)) if os.path.isfile(kept) else None
+        meta, live = self._record(jid)
+        if meta and live and self._summed(meta) and not (meta.get("ended") and meta.get("summary")):      # (kept: its log was cut)
+            meta["summary"] = self.summary(meta)
         if meta and meta.get("unlocks") and meta.get("summary"):        # (one noted after its end)
             self._unlocks_in(meta, meta["summary"])
         return meta
@@ -11233,14 +11245,16 @@ class Control:
                 if meta.get("action") in ("reboot", "firmware-now") and meta.get("state") == "ok" and not meta.get("back") \
                         and meta.get("hosts") == [os.environ.get("KIWI_CONTROL_HOST")] and time.time() - float(meta.get("ended") or 0) < 7200:
                     util.write_text(p, json.dumps(dict(meta, back=time.time())), 0o600)
-                if meta.get("state") in ("waiting", "running"):
+                if meta.get("unsaid"):          # (its end was still to be said when this node restarted once more)
+                    cut.append(meta)
+                elif meta.get("state") in ("waiting", "running"):
                     # its own machine goes on applying itself, or is through: the job ends with that (_own_applied)
                     goes_on = bool(os.environ.get("KIWI_CONTROL_HOST")) and own.get("job") == meta["id"] and meta.get("action") in self.OWN_APPLIES and ("exit" in own or ownapply.runs(own))
                     if goes_on:
                         meta.update(state="running", goes_on=True)
                         self._own_job = meta["id"]
                     else:
-                        meta.update(state="restarted", ended=time.time())
+                        meta.update(state="restarted", ended=time.time(), unsaid=True)
                     # how far it came, while its log is still in RAM (a restart of the container, not of the machine):
                     # the summary kept before was the one from its start (research, 13 Dec 2026)
                     with contextlib.suppress(OSError, ValueError, KeyError):
@@ -11271,7 +11285,7 @@ class Control:
             self._own_job = None
             return
         meta.pop("goes_on", None)
-        meta["ended"] = self.clock()
+        meta.update(ended=self.clock(), unsaid=True)
         if mine and "exit" in note:
             self._own_ended(meta, note)
         else:
@@ -11282,20 +11296,21 @@ class Control:
         self._cut.append(meta)
 
     def _own_ended(self, meta, note):
-        """How a job ends whose last machine is this node's own (`note`: ownapply.read). A machine it had not reached: cut, as before."""
+        """How a job ends whose last machine is this node's own (`note`: ownapply.read), by the rules of the command that was cut
+        (cli.cmd_apply): a machine that failed, then one that did not answer, then what still waits. One it had not reached: cut, as before."""
         from . import jobsummary
-        me, update = os.environ.get("KIWI_CONTROL_HOST") or "", meta["action"] == "update"
-        lines, rc = ownapply.said(me, update, note)
-        log = self._log_path(meta["id"])
-        if os.path.isfile(log):             # (what follows reads it: _note_applied, History, a person)
-            with contextlib.suppress(OSError):
-                with open(log, "a") as fh:
-                    fh.write("".join(x + "\n" for x in lines))
-        mine = jobsummary.summarize([me], lines, "ok" if rc == 0 else "stopped" if rc == 75 else "failed", update=update)["steps"][0]
+        me = os.environ.get("KIWI_CONTROL_HOST") or ""
+        lines, rc = ownapply.said(me, note)
+        mine = jobsummary.summarize([me], lines, "ok" if rc == 0 else "stopped" if rc == 75 else "failed", update="update" in note)["steps"][0]
         said = meta.get("summary") or {"stopped": "", "left": []}
         steps = [s for s in said.get("steps") or [] if s["name"] != me]
-        cut = [s for s in steps if s["state"] in ("waiting", "running", "left")]
+        waits = [s["name"] for s in steps if s["state"] == "waiting" and s.get("said")]         # ("Update unfinished": its images wait)
+        cut = [s for s in steps if s["state"] in ("waiting", "running", "left") and s["name"] not in waits]
         failed = [s for s in [mine] + steps if s["state"] == "failed"]
+        # (one that is asleep or switched off is no failure: it gets its update when it is back)
+        away = "; ".join(words % ", ".join(names) for words, names in (
+            (words, [s["name"] for s in steps if s["state"] == "skipped" and str(s.get("error")).startswith(why)]) for words, why in (
+                ("were unreachable and skipped: %s", "unreachable"), ("left alone as the only master: %s", "the only master left"))) if names)
         if failed:
             for s in cut:
                 s.update(state="left", step="")
@@ -11304,10 +11319,20 @@ class Control:
             said.update(stopped=meta["error"], left=[s["name"] for s in cut])
         elif cut:
             meta["state"] = "restarted"
-        elif rc == 75:
+        elif away:
+            meta.update(state="failed", rc=1, error=away)
+            said.update(stopped=away)
+            lines.append("error: " + away)
+        elif rc == 75 or waits:
             meta.update(state="stopped", rc=75, said="Update unfinished. Choose Retry to try again now.")
         else:
             meta.update(state="ok", rc=0)
+            self._say_off(meta)
+        log = self._log_path(meta["id"])
+        if os.path.isfile(log):             # (what follows reads it: _note_applied, History, a person)
+            with contextlib.suppress(OSError):
+                with open(log, "a") as fh:
+                    fh.write("".join(x + "\n" for x in lines))
         meta["summary"] = dict(said, steps=[mine if s["name"] == me else s for s in said.get("steps") or []] + ([] if len(steps) < len(said.get("steps") or []) else [mine]))
 
     def _say_guard(self):
@@ -11323,15 +11348,15 @@ class Control:
         it had not reached. Without it a cut update read as done (research, 13 Dec 2026)."""
         cut, self._cut = getattr(self, "_cut", []), []
         for meta in cut:
-            if meta["state"] != "restarted":            # (it went on over the restart: _own_applied)
-                self._say_own(meta)
-                continue
-            if meta.get("action") not in CHANGES:
-                continue
             left = [s["name"] for s in (meta.get("summary") or {}).get("steps") or [] if s.get("state") in ("waiting", "left", "running")]
             with contextlib.suppress(OSError, ValueError):
-                self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],
-                           result="restarted", **({"left": left} if left else {}))
+                if meta["state"] != "restarted":            # (it went on over the restart: _own_applied)
+                    self._say_own(meta)
+                elif meta.get("action") in CHANGES:
+                    self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],
+                               result="restarted", **({"left": left} if left else {}))
+                p = os.path.join(self.dir, "jobs", meta["id"] + ".json")        # (said: not once more after the next restart)
+                util.write_text(p, json.dumps({k: v for k, v in json.loads(util.read_text(p)).items() if k != "unsaid"}), 0o600)
 
     def _say_own(self, meta):
         """What _run_job does when a job ends, for one that ended while it was this node's own machine that worked (_own_ended)."""
@@ -11340,7 +11365,14 @@ class Control:
                 self._note_applied(meta)
             if meta["action"] == "update" and (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
                 selfupdate.done(self.dir)
-        self._say_ended(meta, meta["summary"])
+        steps = meta["summary"]["steps"]
+        if len(steps) < 2:
+            self._say_ended(meta, meta["summary"])
+        else:                   # (each machine as it ended: the command that would have named the failed ones was cut)
+            well = [s["name"] for s in steps if s["state"] == "ok"]
+            for names, result, error in ([(well, "ok", "")] if well else []) + [
+                    ([s["name"]], "failed" if s["state"] == "failed" else "stopped", s.get("error") or "") for s in steps if s["state"] != "ok"]:
+                self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=result, person=meta.get("person"), error=error)
         self._gen += 1
         with contextlib.suppress(OSError, ValueError):
             self.fleet_info(fresh=True)
@@ -11542,13 +11574,18 @@ class Control:
         return summary
 
     def _keep(self, meta):
-        """An ended job's meta and summary on disk (no log: it can hold what a machine printed), the last 200."""
+        """An ended job's meta and summary on disk (no log: it can hold what a machine printed), the last 200, and any whose end is still to
+        come or to be said: that is read from here (_own_applied, _say_cut)."""
         d = os.path.join(self.dir, "jobs")
         os.makedirs(d, mode=0o700, exist_ok=True)
         kept = dict(meta, summary=self.summary(meta)) if self._summed(meta) else dict(meta)
         util.write_text(os.path.join(d, meta["id"] + ".json"), json.dumps(kept), 0o600)
         for old in sorted(f for f in os.listdir(d) if f.endswith(".json"))[:-200]:
             with contextlib.suppress(OSError):
+                with contextlib.suppress(ValueError):
+                    was = json.loads(util.read_text(os.path.join(d, old)))
+                    if not was.get("ended") or was.get("unsaid"):
+                        continue
                 os.remove(os.path.join(d, old))
         return kept
 
@@ -11693,14 +11730,12 @@ class Control:
     def jobs(self, n=20):
         """The `n` newest jobs, the newest first: this service's own, and the ended ones kept on the disk (_keep), which are
         all there is after a restart of it. One whose file could not be written: as it is in memory (_write)."""
-        at = {f[:-5]: os.path.join(d, f) for d in (os.path.join(self.dir, "jobs"), self.jobs_dir) if os.path.isdir(d)
-              for f in os.listdir(d) if f.endswith(".json")}
+        at = {f[:-5] for d in (os.path.join(self.dir, "jobs"), self.jobs_dir) if os.path.isdir(d) for f in os.listdir(d) if f.endswith(".json")}
         out = []
-        for jid in sorted(set(at) | set(self._unwritten), reverse=True)[:n]:
-            meta = self._unwritten.get(jid)
+        for jid in sorted(at | set(self._unwritten), reverse=True)[:n]:
             with contextlib.suppress(FileNotFoundError):        # (an old one swept away in this moment)
-                out.append(dict(meta) if meta else json.loads(util.read_text(at[jid])))
-        return out
+                out.append(dict(self._unwritten.get(jid) or self._record(jid)[0] or {}))
+        return [x for x in out if x]
 
     # ---- the looks it takes by itself ------------------------------------------------
     @staticmethod
@@ -14284,7 +14319,7 @@ class Control:
             new, self._links_new = sorted(self._links_new), set()
             fleet = config.Fleet.load(self.fleet_path)
             linkinfo.forget(fleet)
-            broke = False
+            broke, looked = False, set()
             for partner in new:
                 said = linkinfo.heard(self.links_dir, partner)
                 if self._links_full(partner, said):
@@ -14296,6 +14331,7 @@ class Control:
                     self._links_took[partner].append(self.clock())
                     broke = True
                     continue
+                looked.add(partner)
                 if done:
                     self._links_took[partner].append(self.clock())
                     changed[partner] = done
@@ -14311,7 +14347,7 @@ class Control:
             if self._links_refused.get(partner) != bad:         # once, not with everything it says
                 self.audit("control", "linked network, not taken: %s" % "; ".join(bad)[:600], partners=[partner])
         self._links_refused.update(refused)
-        for partner in set(new) - set(refused):
+        for partner in looked - set(refused):
             self._links_refused.pop(partner, None)
         if changed or broke:
             self._gen += 1

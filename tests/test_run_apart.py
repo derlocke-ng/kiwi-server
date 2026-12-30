@@ -28,7 +28,7 @@ SUDO = '#!/bin/bash\nexec "$@"\n'
 # with nothing where there is no such name (measured with systemd 257, 29 December 2026: ${PIPESTATUS[0]} came out empty)
 AS_SYSTEMD = r'''python3 -c 'import os, re, sys
 for a in sys.argv[1:]:
-    sys.stdout.write(re.sub(r"\$(?:(\$)|\{([^}:]*)\})", lambda m: m[1] or os.environ.get(m[2], ""), a) + "\0")' '''
+    sys.stdout.write(re.sub(r"\$(?:(\$)|\{([^}]*)\})", lambda m: m[1] or os.environ.get(m[2], ""), a) + "\0")' '''
 # systemd-run: the unit in the background, its pid in a file; systemctl answers from there
 SYSTEMD_RUN = r'''#!/bin/bash
 mapfile -d "" -t cmd < <(''' + AS_SYSTEMD + r'''"${@: -3}")

@@ -116,9 +116,10 @@ start or, with `adopt`, at the next reboot. It uses systemd-networkd or
 NetworkManager. On an encrypted image, the initramfs uses that address
 too, so **Set up** can reach the board to unlock its disk.
 
-A phone on a USB cable never gets this address. The disk image leaves out the
-drivers `rndis_host`, `ipheth`, `cdc_ether` and `cdc_ncm`. If the board's own
-LAN card uses one of them, name the card in `network.interface`.
+The disk image does not give this address to a phone on a USB cable that uses
+the driver `rndis_host` or `ipheth`. Some phones use `cdc_ether` or `cdc_ncm`,
+as real network cards do. If such a phone can be plugged in, name the board's
+LAN card in `network.interface`.
 
 Odroid N2/N2+: the boot switch must be on MMC, not SPI.
 

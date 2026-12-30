@@ -653,6 +653,18 @@ class TestTheControlNodeHears(Base):
             self.assertEqual(self.c.links_tick(), takes)
         self.assertEqual(federation.partners(self.tmp)["one"]["ca"], new)
 
+    def test_a_refusal_stays_while_nothing_more_is_taken(self):
+        other = os.path.join(self.tmp, "other")
+        certs.ensure_ca(other, name_constraints=["home"], key_type="ecdsa-p256")
+        body = self.body(ca=util.read_text(os.path.join(other, "kiwiCA.pem")))
+        self.c._links_heard("gate", body)
+        self.c.links_tick()
+        self.assertTrue(self.c.partner_cas()["one"]["other"])
+        self.c._links_took = {"one": [self.c.clock()] * self.c.LINKS_AN_HOUR}
+        self.c._links_heard("gate", body)
+        self.c.links_tick()
+        self.assertTrue(self.c.partner_cas()["one"]["other"])
+
     def test_a_ca_nothing_proves_is_said_once_and_asks_for_the_link_file(self):
         from kiwiserver import ui
         other = os.path.join(self.tmp, "other")

@@ -3435,7 +3435,7 @@ def make_app(control: Control):
         ASKS.set(True)
         try:
             return await call_next(request)
-        except Exception as e:      # noqa: BLE001 -- with the store open it stays the server's own
+        except (KiwiError, OSError) as e:       # (with the store open it stays the server's own, as any other error does)
             if not await run_in_threadpool(control.locked):
                 raise
             at = traceback.extract_tb(e.__traceback__)[-1]
@@ -13040,13 +13040,13 @@ def make_app(control: Control):
             return JSONResponse({"error": state[0], "fingerprint": state[1]} if state[1] else {"error": state[0]}, status_code=403)
         with hellos.going(who):
             can = body.get("can") if isinstance(body, dict) else None
-            if can:
-                blob = await run_in_threadpool(control.challenge, asked, can)
-            else:
-                blob = await run_in_threadpool(control.challenge, asked)
+            for _ in range(2):          # (the store can open right after the first look: the second one is of a store that knows)
+                blob = await run_in_threadpool(control.challenge, asked, *([can] if can else []))
+                if blob is not None:
+                    break
+                if await run_in_threadpool(control.knows_later, asked):
+                    return JSONResponse({"error": "store-closed", "closed": True}, status_code=503, headers={"Cache-Control": "no-store"})
         if blob is None:
-            if await run_in_threadpool(control.knows_later, asked):
-                return JSONResponse({"error": "store-closed", "closed": True}, status_code=503, headers={"Cache-Control": "no-store"})
             return JSONResponse({"error": "unknown"}, status_code=404)
         # (`page`: the control page's address by the network's settings. A controller keeps the one it joined at until it knows this)
         page = await run_in_threadpool(control.page_named) if over is None else ""

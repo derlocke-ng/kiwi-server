@@ -6580,8 +6580,7 @@ own_note() {
 }
 own_note"""
 OWN_LOOK = "{ [ ! -x %s ] || %s now; }" % (OWN_GUARD_PATH, OWN_GUARD_PATH)
-# (own_images: where the answer for each image is kept for the job, ownapply.py)
-UPDATE_OWN_GUARDED = "own_note\n{ %s\n} | tee \"${own_images:-/dev/null}\"\nimages=${PIPESTATUS[0]}\n%s" % (UPDATE_IMAGES, OWN_LOOK)
+UPDATE_OWN_GUARDED = "own_note\n%s\n%s" % (ownapply.TEE % UPDATE_IMAGES, OWN_LOOK)
 
 
 def fleet_identities(fleet):
@@ -6902,7 +6901,7 @@ def self_apply(update=False, role=None, address=None, follow=False, job=""):
     # Only the update's 75 means that the machine will try again. A role that could not get the lock failed.
     body += "; systemctl start --no-block %s.service 2>/dev/null; end=$role; [ $role != 75 ] || end=1; [ $role != 0 ] || end=$images" % agentmod.UNIT
     if job:
-        body = unitshmod.PRELUDE + ownapply.begins(job) + body + "\n" + ownapply.ends()
+        body = unitshmod.PRELUDE + ownapply.begins(job) + body + "\n" + ownapply.ends(update)
     body += "\nexit $end"
     # (as in remote.run_apart: systemd fills in ${NAME} of a unit's command, with nothing where it knows none. $$ is its word for a $)
     return body if follow else SELF_APPLY % shlex.quote(body.replace("$", "$$"))

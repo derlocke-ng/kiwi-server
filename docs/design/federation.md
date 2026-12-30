@@ -124,6 +124,7 @@ again, or its link file is taken again, `ended` goes.
 
 What a linked network says writes the secret store at most seven times an hour. After six changes the next one waits, except an end: the
 end is said once, everything else again every ten minutes, so what was said last always counts, also after a restart of the control node.
+The control node counts in its memory: the count starts anew with it.
 
 `tests/test_link_end.py` cuts it at every write.
 

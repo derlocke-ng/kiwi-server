@@ -7,8 +7,6 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
-
-import yaml
 from unittest import mock
 
 from kiwiserver import cli, luks, netboot, opener, remote, roles as rolesmod, selfunlock, tangkeys, unitsh, unlock, util
@@ -96,31 +94,6 @@ class TestTheInstallersFiles(Base):
                 self.files(files, **{"media-id": ""})                                   # there, and cut short
                 self.assertNotIn("went on", self.early(ps, "partman/early_command"))
 
-    def test_autoinstall_stops_if_the_answers_or_guard_change(self):
-        from kiwiserver.targets.ubuntu import install
-        for disk in ("/dev/sda", "auto"):
-            f = self.fleet({"defaults": self.base_defaults(target="ubuntu", disk=disk), "hosts": {"d": {}}})
-            h = f.hosts["d"]
-            answers = install.answers(h)
-            cmd, = yaml.safe_load(answers)["autoinstall"]["early-commands"]
-            cmd[-1] = cmd[-1].replace("/cdrom", self.cd)
-            files = install.payload(h, self.render(f, "d"), answers)
-            for name, (body, _) in files.items():
-                write(os.path.join(self.cd, "kiwi-server", name), body)
-            write(os.path.join(self.cd, "autoinstall.yaml"), answers)
-            for name in ("autoinstall.yaml", "kiwi-server/guard.py", "kiwi-server/disk", "kiwi-server/SHA256SUMS"):
-                path = os.path.join(self.cd, name)
-                original = util.read_text(path)
-                os.remove(path)
-                for missing in (True, False):
-                    if not missing:
-                        write(path, "exit(0)\n")
-                    with self.subTest(disk=disk, name=name, missing=missing):
-                        r = subprocess.run(cmd, capture_output=True, text=True)
-                        self.assertNotEqual(r.returncode, 0)
-                        self.assertNotIn("Traceback", r.stderr)
-                write(path, original)
-
     def test_a_netboot_install_without_its_files_stops(self):
         h, ps, files = self.made(disk="/dev/sda")
         folder = os.path.join(self.t, "files")
@@ -197,15 +170,6 @@ class TestTheFirstBoot(Base):
                     r._render(f.hosts["fig"])
                 luks_of = cli.coreos_t.build_butane(f.hosts["fig"], "echo role\n")["boot_device"]["luks"]
                 self.assertEqual(sorted(k for k in luks_of if k in ("tang", "tpm2")), [want])
-
-    def test_autoinstall_boot_uses_the_same_interface_as_the_installer(self):
-        from kiwiserver.targets.ubuntu import install, netplan
-        for dhcp in (True, False):
-            network = dict(interface="enp2s0", dhcp=dhcp, address="192.168.1.9/24", gateway="192.168.1.1")
-            f = self.fleet({"defaults": self.base_defaults(target="ubuntu"), "hosts": {"d": {"network": network}}})
-            profile = yaml.safe_load(install.answers(f.hosts["d"]))["autoinstall"]["network"]
-            self.assertEqual(list(profile["ethernets"]), ["enp2s0"])
-            self.assertIn("enp2s0:" + ("dhcp" if dhcp else "none"), netplan.cmdline(profile))
 
     def test_debians_boot_system_takes_the_interface_the_settings_name(self):
         """Its media took the default route's: with several cards, or none with a route yet, its Boot SSH came up on another one."""

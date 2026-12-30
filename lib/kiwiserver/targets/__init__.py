@@ -20,15 +20,12 @@ SECTION, fields()   editor heading and fields
 EXTRA_BLOCK         another system's settings shown alongside this one
 ADVANCED, SHORT_SECTION  whether the group goes under Advanced and its shorter heading there
 ADD                 the ways to add a machine with this system
-MEDIA               its install media: the installer format, "board" (a disk image for a card), "live" (the system)
+MEDIA               its install media: "ignition" or "preseed" (an installer), "board" (a disk image for a card), "live" (the system)
 media               the folder's media.py. FILES maps output names to suffixes. render returns their contents
                     and modes, convert optionally compiles them, and build uses this render's outputs.
                     suffix names the download, TYPES gives its file types and ENDS includes stored variants.
                     describe supplies the list fields and instructions supplies the lines for README.txt.
                     RECORDED images need the install record of their own build. disks gives the extra devices.
-                    VPN_JOIN can opt an installer out of joining the VPN during installation.
-Optional settings   UNTESTED marks a choice in the editors. ROLE_FIELDS overrides role settings for one system.
-                    settle_address confirms a profile through a new connection. CHECK_STAGED controls the staged update probe.
 actions             the instructions and actions for those media in the command, page and apps
 INSTALLS            they install it on a disk of the machine, which they erase: they need `disk`
 NETBOOT             the netboot app can install it
@@ -165,14 +162,6 @@ def choices():
     return [s for s in default_first() if "choice" in s.ADD]
 
 
-def option(name, label):
-    """The same trial status in the first network and Add, including readers that only display the label."""
-    item = {"value": name, "label": label}
-    if getattr(get(name), "UNTESTED", False):
-        item["untested"] = True
-    return item
-
-
 def listed(names, conjunction):
     if len(names) < 2:
         return "".join(names)
@@ -252,9 +241,6 @@ END {
         }
     }
 }"""
-STAGED_PROBE = r'''if command -v rpm-ostree >/dev/null 2>&1 && rpm-ostree status --json 2>/dev/null | grep -Eq '"staged" *: *true'; then
-    why="staged update found"
-elif'''
 WINDOW_RESTART = r'''#!/bin/sh
 # kiwi-server: the update window's restart (%(mark)s; targets/__init__.py). Its timer starts it at the window's
 # beginning. Never after the window's end; while fwupd writes a firmware update, or one of its backup jobs runs, it
@@ -263,7 +249,9 @@ WINDOW_RESTART = r'''#!/bin/sh
 self=%(self)s
 timer=${1:-kiwi-staged-reboot}
 why=""
-%(staged)s [ -e /run/reboot-required ]; then
+if command -v rpm-ostree >/dev/null 2>&1 && rpm-ostree status --json 2>/dev/null | grep -Eq '"staged" *: *true'; then
+    why="staged update found"
+elif [ -e /run/reboot-required ]; then
     why="an update waits for a restart (/run/reboot-required)"
 fi
 if [ -z "$why" ]; then rm -f %(skipped)s; echo "no reboot required"; exit 0; fi
@@ -406,8 +394,7 @@ def window_restart_sh(host):
             (False, True): "{ [ \"$self\" = updates ] || break; self=asked; self_ask; continue; }",
             (True, True): "{ turn || continue; [ \"$self\" = updates ] || break; self=asked; self_ask; [ -n \"$(held)$(busy)\" ] || break; "
                           "/bin/bash %s done; continue; }" % turns.PATH}[two, itself]
-    staged = STAGED_PROBE if getattr(get(getattr(host, "target", "")), "CHECK_STAGED", True) else "if"
-    return WINDOW_RESTART % {"staged": staged, "mark": WINDOW_MARK, "check": updateskip.CHECK, "time": u["time"], "minutes": int(u["length_minutes"]),
+    return WINDOW_RESTART % {"mark": WINDOW_MARK, "check": updateskip.CHECK, "time": u["time"], "minutes": int(u["length_minutes"]),
                              "self": "updates" if itself else "", "unlock": selfunlock.PATH,
                              "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY, "agent": AGENT,
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "tang_ask": TANG_ASK, "jobs": BACKUP_JOBS,

@@ -4,7 +4,6 @@ of the fixed fleet below is compared with tests/golden-targets/MACHINE.txt. The 
 (lib/kiwiserver/targets/NAME, backlog 667), which must not change a byte of it; a change made on purpose is written anew with
 UPDATE_GOLDEN=1 and shows up in the diff of the commit.
 
-Ubuntu snapshots are in tests/targets/. The original snapshots stay as they were before the new catalogue entries.
 The role script is not in here (tests/test_golden.py has the stacks): one line stands in for it.
 Run: python3 -m unittest tests.test_target_golden
 """
@@ -39,7 +38,7 @@ GOLDEN = os.path.join(HERE, "golden-targets")
 RUNTIME = ("ks_detect_os", "ks_is_debian", "ks_is_ostree", "ks_apt", "ks_ensure_docker", "ks_ensure_podman", "ks_docker_ce")
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi"
 HASH = "$6$golden$notarealpasswordhash"
-SYSTEMS = ("ucore", "coreos", "debian", "armbian", "coreos-ram", "ubuntu")
+SYSTEMS = ("ucore", "coreos", "debian", "armbian", "coreos-ram")
 STATIC = {"dhcp": False, "address": "192.0.2.10/24", "gateway": "192.0.2.1", "dns": ["192.0.2.1", "192.0.2.2"], "interface": "eth0"}
 PINS = [{"url": "http://192.0.2.5:7500", "thp": "golden-thumbprint", "adv": "{\"payload\": \"golden\"}"}]
 FLEET = {
@@ -64,9 +63,6 @@ FLEET = {
         "armbian": {"target": "armbian", "disk": None, "armbian": {"board": "odroidn2"}},
         "armbian-crypt": {"target": "armbian", "disk": None, "network": STATIC,
                           "armbian": {"board": "odroidm1", "encrypt": True, "builder": "builder"}},
-        "ubuntu": {"target": "ubuntu", "ubuntu": {"encrypt": False}, "updates": {"enabled": False}},
-        "ubuntu-crypt": {"target": "ubuntu", "network": STATIC, "disk": "auto", "install": {"on_done": "reboot"},
-                         "ubuntu": {"packages": ["htop"]}, "unlock": {"rings": ["tang"], "threshold": 1}},
     },
 }
 
@@ -93,10 +89,6 @@ class Tools:
         out = ""
         if argv[0] == "butane":
             util.write_text(argv[argv.index("-o") + 1], "ignition of %s\n" % os.path.basename(argv[-1]), 0o600)
-        elif "-extract" in argv and any(str(a).endswith("/ubuntu.iso") for a in argv):
-            util.write_text(argv[-1], {"release": "Ubuntu-Server 26.04 LTS test amd64", "grub.cfg": "/casper/vmlinuz /casper/initrd",
-                                       "md5sum.txt": "stock\n"}[os.path.basename(argv[-1])])
-            given = []
         elif "-extract" in argv:            # one file out of Debian's ISO
             util.write_text(argv[-1], {"grub.cfg": "set timeout=5\nmenuentry 'Install' {\n}\n", "txt.cfg": "default install\nlabel install\n",
                                        "isolinux.cfg": "include menu.cfg\ntimeout 0\n"}.get(os.path.basename(argv[-1]), "stock\n"))
@@ -146,8 +138,6 @@ class TestTargetGolden(unittest.TestCase):
                             ("debian_base_iso", lambda tc, cfg, cache: os.path.join(cache, "debian-%s.iso" % cfg["arch"])),
                             ("room_for", lambda *a, **k: None)):
             self.patch(iso, name, value)
-        from kiwiserver.targets.ubuntu import iso as live_server
-        self.patch(live_server, "base", lambda tc, cfg, cache: os.path.join(cache, "ubuntu.iso"))
         self.patch(unlock, "pins", lambda host, *a, **k: PINS)
         self.patch(cli.armbian_t, "base_image", lambda tc, cfg, cache: os.path.join(cache, "armbian.img.xz"))
         self.patch(cli.armbian_build, "image", self.built)
@@ -181,8 +171,6 @@ class TestTargetGolden(unittest.TestCase):
         """(the files a build leaves: path and mode -> text; the commands that made them)"""
         self.tools = Tools(self.clean)
         out, cache = os.path.join(self.tmp, "out"), os.path.join(self.tmp, "cache")
-        if host.target == "ubuntu":
-            out = os.path.join(self.tmp, "live-server", host.name, "out")
         os.makedirs(cache, exist_ok=True)
         said = io.StringIO()
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
@@ -296,8 +284,6 @@ class TestTargetGolden(unittest.TestCase):
             return head + text + ("" if text.endswith("\n") or not text else "\n(no line break at its end)\n")
 
         for name, host in self.fleet.hosts.items():
-            if name == "ubuntu":
-                seen.clear()
             files, commands = self.media(host)
             parts = [part(name, "file " + k, self.without_window(host, v)) for k, v in sorted(files.items())] + [part(name, "commands", commands)]
             parts += [part(name, k, v) for k, v in self.machine(host).items()]
@@ -309,38 +295,19 @@ class TestTargetGolden(unittest.TestCase):
                                        for name in RUNTIME) + "\n"
         return out
 
-    @staticmethod
-    def catalogue(text, *, original=False):
-        # The three exact additions to lists in the original five systems' words.
-        additions = [
-            ('"armbian", "coreos", "coreos-ram"], "path": ["firewall"]',
-             '"armbian", "ubuntu", "coreos", "coreos-ram"], "path": ["firewall"]'),
-            ('["debian", "Debian 13"]]', '["debian", "Debian 13"], ["ubuntu", "Ubuntu Server 26.04 LTS (untried on real hardware)"]]'),
-            ("ucore, coreos, debian or armbian", "ucore, coreos, debian, armbian or ubuntu"),
-        ]
-        for before, after in additions:
-            text = text.replace(after, before) if original else text.replace(before, after)
-        return text
-
     def test_every_system_gives_what_it_gave(self):
         got = self.everything()
-        folder = os.path.join(HERE, "targets")
-        new = {name: got.pop(name) for name in ("ubuntu.txt", "ubuntu-crypt.txt", "words-ubuntu.txt")}
-        for path, snapshots in ((GOLDEN, got), (folder, new)):
-            if os.environ.get("UPDATE_GOLDEN"):
-                for name, text in snapshots.items():
-                    if path == GOLDEN and name.startswith("words-"):
-                        text = self.catalogue(text, original=True)
-                    util.write_text(os.path.join(path, name), text, 0o644)
-                continue
-            self.assertEqual(sorted(os.listdir(path)), sorted(snapshots))
-            for name, text in snapshots.items():
-                want = util.read_text(os.path.join(path, name))
-                if path == GOLDEN and name.startswith("words-"):
-                    want = self.catalogue(want)
-                if text != want:
-                    self.fail("%s changed:\n%s" % (name, "\n".join(list(difflib.unified_diff(
-                        want.splitlines(), text.splitlines(), "golden", "now", lineterm="", n=1))[:60])))
+        if os.environ.get("UPDATE_GOLDEN"):
+            shutil.rmtree(GOLDEN, ignore_errors=True)
+            for name, text in got.items():
+                util.write_text(os.path.join(GOLDEN, name), text, 0o644)
+            return
+        self.assertEqual(sorted(os.listdir(GOLDEN)), sorted(got))
+        for name, text in got.items():
+            want = util.read_text(os.path.join(GOLDEN, name))
+            if text != want:
+                self.fail("%s changed:\n%s" % (name, "\n".join(list(difflib.unified_diff(
+                    want.splitlines(), text.splitlines(), "golden", "now", lineterm="", n=1))[:60])))
 
     def test_every_system_is_in_the_fleet(self):
         self.assertEqual(sorted({h.target for h in self.fleet.hosts.values()}), sorted(config.TARGETS))

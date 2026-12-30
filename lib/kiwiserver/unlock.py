@@ -821,7 +821,7 @@ def _bound(listing):
 # the LUKS password to its boot system by itself (a master of every first network): then it restarts in its window while the
 # control node says that it is there (OPENER). Until 2.371.0 such a master never restarted for its updates.
 KEY_ONLY_PATH = "/usr/local/sbin/kiwi-key-only"
-INSTALL_KEY_GUARD = r'''
+INSTALL_KEY_ONLY = r'''
 set -eu
 install -d /usr/local/sbin
 cat > %(path)s.new <<'KIWI_EOF'
@@ -861,8 +861,7 @@ for unit in kiwi-staged-reboot kiwi-reboot-if-required; do
     changed=1
 done
 systemctl daemon-reload
-''' % {"path": KEY_ONLY_PATH, "opener": OPENER, "ready": selfunlock.READY, "switch": selfunlock.SWITCH}
-INSTALL_KEY_ONLY = INSTALL_KEY_GUARD + r'''# CoreOS: Zincati would restart for updates by itself. rpm-ostree stages them instead; the next
+# CoreOS: Zincati would restart for updates by itself. rpm-ostree stages them instead; the next
 # restart (someone's, with the key) starts the new system
 if systemctl is-enabled -q zincati.service 2>/dev/null; then systemctl disable --now zincati.service; changed=1; fi
 if [ -f /etc/rpm-ostreed.conf ] && ! grep -q '^AutomaticUpdatePolicy=stage' /etc/rpm-ostreed.conf; then
@@ -876,7 +875,7 @@ if [ -f /etc/rpm-ostreed.conf ] && ! grep -q '^AutomaticUpdatePolicy=stage' /etc
     changed=1
 fi
 [ -z "$changed" ] || echo guarded
-'''
+''' % {"path": KEY_ONLY_PATH, "opener": OPENER, "ready": selfunlock.READY, "switch": selfunlock.SWITCH}
 # a disk that opens by itself again (bound to its rings): it restarts for updates in its window again
 REMOVE_KEY_ONLY = ("removed=; for unit in kiwi-staged-reboot kiwi-reboot-if-required; do "
                    "f=/etc/systemd/system/$unit.service.d/key-only.conf; [ -f $f ] && { rm -f $f; removed=1; }; done; "

@@ -38,7 +38,6 @@ class TestWhatIsOpen(unittest.TestCase):
         fleet = copy.deepcopy(test_golden.FLEET)
         for name in ("m1", "sh3"):
             fleet["hosts"][name]["target"] = "debian"
-        fleet["hosts"]["ubuntu"] = {"target": "ubuntu", "role": "bare"}
         fleet["hosts"]["plain"] = {"target": "debian", "role": "bare"}
         fleet["hosts"]["board"] = {"target": "armbian", "role": "bare", "armbian": {"board": "odroidn2"},
                                    "firewall": False, "admin": {"ssh_port": 2222}}
@@ -108,7 +107,7 @@ class TestWhatIsOpen(unittest.TestCase):
         self.assertIn("KS_BASELINE_OPEN='udp:51830 tcp:80 tcp:443'", self.out["min"][0])
 
     def test_the_role_script_carries_it_on_debian_and_armbian(self):
-        for name in ("gate", "m1", "plain", "board", "ubuntu"):
+        for name in ("gate", "m1", "plain", "board"):
             s = self.out[name][0]
             self.assertTrue(s.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; ks_os_updates; ks_baseline; exit 0; fi\n'
                                        'ks_main "$@"\nks_update_window\nks_os_updates\nks_baseline\n'), name)
@@ -326,7 +325,6 @@ systemctl() {
         disable) rm -f "$T/enabled" ;;
     esac
 }
-ufw() { if [[ -f $T/ufw ]]; then echo 'Status: active'; else echo 'Status: inactive'; fi; }
 sshd() { [[ -f $T/sshd-ports ]] && sed 's/^/port /' "$T/sshd-ports"; }
 ss() { [[ -f $T/listening ]] && cat "$T/listening"; }
 loader() { echo "sysctl-load $*"; }
@@ -376,7 +374,7 @@ class TestTheStep(unittest.TestCase):
             f.write(text)
 
     def test_every_server_writes_and_loads_its_sysctl_file(self):
-        for target in ("debian", "armbian", "coreos", "coreos-ram", "ucore", "ubuntu"):
+        for target in ("debian", "armbian", "coreos", "coreos-ram", "ucore"):
             with self.subTest(target=target):
                 self.root = os.path.join(self.tmp, target)
                 s = self.script(target=target)
@@ -444,15 +442,6 @@ class TestTheStep(unittest.TestCase):
         self.step(self.script())
         self.touch("firewalld")
         self.assertIn("say its firewall from the network is gone (firewalld keeps it)", self.step(self.script()))
-
-    def test_ubuntu_respects_active_ufw(self):
-        script = self.script(target="ubuntu")
-        self.step(script)
-        self.touch("ufw")
-        said = self.step(script)
-        self.assertIn("nft delete table inet kiwi", said)
-        self.assertIn("say its firewall from the network is gone (ufw keeps it)", said)
-        self.assertTrue(os.path.exists(self.root + baseline.SYSCTL_PATH))
 
     def test_no_nft_and_none_to_install_is_a_warning(self):
         s = self.script()

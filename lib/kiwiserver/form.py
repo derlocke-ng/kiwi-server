@@ -567,10 +567,7 @@ def _role_groups(doc, host, role, mods):
                         "line": mods[m].get("summary") or "", "kind": "module",
                         "advanced": True, "fields": fields, "off": m not in on, "module": m})
     by_group = {}
-    fields_for_system = getattr(systems.get(doc.value(host, ("target",), systems.DEFAULT)), "ROLE_FIELDS", {})
     for st in role["settings"]:
-        if st["key"] in fields_for_system:
-            st = dict(st, **fields_for_system[st["key"]])
         if not (st["key"] == "preset" and presets):
             by_group.setdefault(st.get("group") or "Settings", []).append(st)
     for gname, items in by_group.items():

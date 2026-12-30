@@ -14,8 +14,7 @@ from kiwiserver import atrest, cli, config, luks, setup, targets, unlock, util, 
 
 KEY = "ssh-ed25519 AAAAtest"
 DROPBEAR = ("debian", "armbian")
-OSTREE = ("coreos", "ucore")
-OPENSSH = (*OSTREE, "ubuntu")
+OPENSSH = ("coreos", "ucore")
 
 
 class TargetBoot(unittest.TestCase):
@@ -97,7 +96,7 @@ class TargetBoot(unittest.TestCase):
                 prepare.assert_called_once_with(h, [])
                 self.assertTrue(run.call_args.args[1].endswith("script"))
                 self.assertEqual(run.call_args.args[2], (unlock.authorized_line(h) + "\n").encode())
-                self.assertEqual(run.call_args.args[1].startswith("MARK="), name in OSTREE)
+                self.assertEqual(run.call_args.args[1].startswith("MARK="), name in OPENSSH)
             h.cfg["unlock"]["ssh"] = False
             with mock.patch.object(boot, "remove", return_value=(b"", [])) as remove, \
                     mock.patch.object(unlock.bootrelay, "no_boot_ssh"):
@@ -126,10 +125,6 @@ class TargetBoot(unittest.TestCase):
             if name in DROPBEAR:
                 self.assertEqual(ran[:2], [(unlock.PREPARE_DEBIAN, b":::::IFACE:dhcp\neth1\n"), "bind"])
                 self.assertEqual(ran[-1], "off")
-            elif name == "ubuntu":
-                self.assertIn("kiwi-dracut", ran[0][0])
-                self.assertEqual((ran[1], ran[-1]), ("bind", "off"))
-                self.assertIn("key-only.conf", ran[2][0])
             else:
                 self.assertEqual(ran[:3], ["console", "bind", (unlock.BOOT_NETWORK_COREOS, b"rd.neednet=1\n")])
                 self.assertEqual(ran[-2:], ["off", (unlock.RING_TIMEOUTS_COREOS, None)])
@@ -182,7 +177,7 @@ class TargetBoot(unittest.TestCase):
                 if name in DROPBEAR:
                     self.assertIn("still in its boot systems", warn.call_args.args[0])
                 else:
-                    self.assertIn("recovery image" if name == "ubuntu" else "kept for a rollback", say.call_args.args[0])
+                    self.assertIn("kept for a rollback", say.call_args.args[0])
 
     def test_setup_and_at_rest_use_the_same_plan_after_merging_defaults(self):
         node = {"role": "node", "network": {"address": "192.0.2.1/24"}, "node": {"tang": {"rings": {"home": "7500"}}}}
@@ -190,8 +185,7 @@ class TargetBoot(unittest.TestCase):
                                          ("debian", {"debian": {"encrypt": False}}, False),
                                          ("armbian", {"armbian": {"encrypt": True}}, True),
                                          ("armbian", {"debian": {"encrypt": True}}, False),
-                                         ("coreos", {"encryption": False}, False), ("ucore", {}, True),
-                                         ("ubuntu", {}, True), ("ubuntu", {"ubuntu": {"encrypt": False}}, False)):
+                                         ("coreos", {"encryption": False}, False), ("ucore", {}, True)):
             data = {"defaults": dict(defaults, target=name), "hosts": {"fig": node, "pear": {}}}
             h = config.Fleet(self.path, data).hosts["fig"]
             self.assertEqual(atrest.written(h), expected)
@@ -202,10 +196,10 @@ class TargetBoot(unittest.TestCase):
 
     def test_saved_console_key_still_opens_a_disk_after_encryption_is_switched_off(self):
         for name in OPENSSH:
-            h = self.host(name, encryption=False, ubuntu={"encrypt": False})
+            h = self.host(name, encryption=False)
             self.assertFalse(h.cfg["unlock"]["ssh"])
             util.write_text(luks.key_file(h), "previous", 0o600)
-            h = self.host(name, encryption=False, ubuntu={"encrypt": False})
+            h = self.host(name, encryption=False)
             self.assertFalse(atrest.written(h))
             self.assertTrue(h.cfg["unlock"]["ssh"])
             self.assertEqual(unlock._way(h), "by a person")
@@ -214,7 +208,7 @@ class TargetBoot(unittest.TestCase):
             os.remove(luks.key_file(h))
 
     def test_new_disk_has_no_console_key_yet_and_accepting_plain_changes_data_keys_only(self):
-        for name in OSTREE:
+        for name in OPENSSH:
             for quiet in ([], [atrest.ACCEPT]):
                 h = self.host(name, quiet=quiet)
                 self.assertTrue(atrest.written(h))
@@ -267,7 +261,7 @@ class TargetBoot(unittest.TestCase):
     def test_provider_password_excludes_custom_storage_and_an_install_record_wins(self):
         from kiwiserver import providers, reinstall
         with mock.patch.object(providers, "reinstalls", return_value=True):
-            for name in OSTREE:
+            for name in OPENSSH:
                 h = self.host(name)
                 with mock.patch.object(targets.get(name), "MEDIA", "board"):
                     self.assertTrue(luks.opens_itself_once(h))
@@ -280,18 +274,18 @@ class TargetBoot(unittest.TestCase):
                 with mock.patch.object(reinstall, "peek", return_value={"once": True}):
                     self.assertTrue(luks.uses_one_time_key(h))
                     self.assertTrue(luks.wants_reencrypt(h))
-            for name in (*DROPBEAR, "coreos-ram", "ubuntu"):
+            for name in (*DROPBEAR, "coreos-ram"):
                 self.assertFalse(luks.opens_itself_once(self.host(name)))
 
     def test_legacy_reencrypt_default_does_not_supply_another_systems_password(self):
         for name in (*OPENSSH, "coreos-ram", "armbian"):
             h = self.host(name, debian={"passphrase": "debian only", "reencrypt": True})
             self.assertEqual(luks.current_key(h), "")
-            self.assertEqual(luks.wants_reencrypt(h), name not in ("armbian", "ubuntu"))
+            self.assertEqual(luks.wants_reencrypt(h), name != "armbian")
 
     def test_forwarded_ring_waits_for_ucore_to_finish_rebasing(self):
         from kiwiserver.targets.coreos import media
-        for name in OSTREE:
+        for name in OPENSSH:
             h = self.forwarded(name)
             with mock.patch.object(unlock, "ring_servers", return_value={}), mock.patch.object(util, "warn"), \
                     mock.patch.object(unlock, "pins", return_value=["pin"]) as pins:
@@ -316,11 +310,11 @@ class TargetBoot(unittest.TestCase):
                 for failed in (False, True):
                     with mock.patch.object(unlock, "drop_standin") as drop, mock.patch.object(unlock.remote, "run") as run:
                         disk.without_rings(h, "t", control=control, failed=failed)
-                        self.assertEqual(drop.called, name in OSTREE)
-                        guard = name == "ubuntu" or (not control and name not in OPENSSH and (failed or name == "debian"))
+                        self.assertEqual(drop.called, name in OPENSSH)
+                        guard = not control and name not in OPENSSH and (failed or name == "debian")
                         self.assertEqual(run.called, guard, (name, control, failed))
                         if guard:
-                            run.assert_called_once_with("t", unlock.INSTALL_KEY_GUARD if name == "ubuntu" else unlock.INSTALL_KEY_ONLY)
+                            run.assert_called_once_with("t", unlock.INSTALL_KEY_ONLY)
             self.assertEqual(disk.can_unbind(h), name != "coreos-ram")
             h.cfg["armbian"]["encrypt"] = False
             h.cfg["debian"]["encrypt"] = False
@@ -344,10 +338,10 @@ class TargetBoot(unittest.TestCase):
                 self.assertEqual(windows._facts(h)["rings"], [])
             h = self.host(name, encryption=False, unlock={"rings": ["home"]},
                           debian={"partitioning": "crypto"}, armbian={"encrypt": True})
-            self.assertEqual(atrest.written(h), name in (*DROPBEAR, "ubuntu"))
+            self.assertEqual(atrest.written(h), name in DROPBEAR)
             self.assertEqual(unlock._way(h), "by itself")
             self.assertTrue(h.cfg["unlock"]["ssh"])
-            self.assertEqual(windows._facts(h)["rings"], ["home"] if name == "ubuntu" else [])
+            self.assertEqual(windows._facts(h)["rings"], [])
 
     def test_on_demand_has_no_dependency_and_planned_keeps_the_threshold(self):
         h = self.host("debian", debian={"encrypt": True},
@@ -391,7 +385,7 @@ class TargetBoot(unittest.TestCase):
             h.cfg["unlock"]["rings"] = ["home"]
             s.disk.check_install_memory(h, 0)
             s.disk.check_install_memory(h, 3500)
-            if s.NAME in ("debian", "ubuntu"):
+            if s.NAME == "debian":
                 s.disk.check_install_memory(h, 2048)
             else:
                 with self.assertRaisesRegex(util.KiwiError, "2048 MiB of memory"):
@@ -468,7 +462,7 @@ class TargetBoot(unittest.TestCase):
                 self.assertEqual(unlock._waits_at(*where, None, used=True), name in DROPBEAR)
                 self.assertTrue(unlock._waits_at(*where, "gate"))
 
-    def test_password_installers_retry_older_passwords_on_a_known_boot_key(self):
+    def test_only_debian_retries_older_installer_passwords_on_a_known_boot_key(self):
         for name in DROPBEAR + OPENSSH:
             h = self.forwarded(name)
             runner = mock.Mock(return_value=mock.Mock(returncode=1, stderr=b"denied"))
@@ -483,7 +477,7 @@ class TargetBoot(unittest.TestCase):
                     self.assertRaisesRegex(util.KiwiError, "it counts tries"):
                 unlock.type_key(h, runner=runner, ways=[("192.0.2.4", unlock.ssh_port(h), None)])
             expected = [b"shown", b"pending"]
-            if name in ("debian", "ubuntu"):
+            if name == "debian":
                 expected += [b"current", b"supplied", b"once", b"newer", b"old"]
             self.assertEqual([call.kwargs["input"] for call in runner.call_args_list], expected)
 
@@ -501,7 +495,7 @@ class TargetBoot(unittest.TestCase):
                 self.assertIs(machine["pq"], supported if name in DROPBEAR else True)
 
     def test_purge_diagnostic_is_reported_for_any_reply_but_only_dropbear_defers_removal(self):
-        for name in OSTREE + DROPBEAR:
+        for name in OPENSSH + DROPBEAR:
             h = self.host(name, unlock={"ssh": False, "rings": ["home"]})
             unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"fig": ["phone"]})
             with mock.patch.object(unlock.remote, "run", return_value=b"purge failed full\n"), \

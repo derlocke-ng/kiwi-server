@@ -546,37 +546,17 @@ class TestDebian(Base):
         s = self.render(f, "d")
         return f.hosts["d"], debian_t.preseed(f.hosts["d"], VERSION), debian_t.iso_files(f.hosts["d"], s)
 
-    def installer(self, system, **host):
-        from kiwiserver.targets.ubuntu import install
-        if system == "debian":
-            return self.make(**host)
-        f = self.fleet({"defaults": self.base_defaults(target=system, keyboard="de",
-                                                        ubuntu={"packages": ["vim"]}), "hosts": {"d": host}})
-        script = self.render(f, "d")
-        h = f.hosts["d"]
-        text = install.answers(h)
-        return h, text, install.payload(h, script, text)
-
     def test_one_time_key_without_a_passphrase(self):
-        for system in ("debian", "ubuntu"):
-            with self.subTest(system=system):
-                self.check_one_time_key(system)
-
-    def check_one_time_key(self, system):
-        h, ps, files = self.installer(system, **{system: {"encrypt": True}})
+        h, ps, _files = self.make(debian={"encrypt": True})
         path = luks.once_file(h)
         with open(path) as fh:
             key = fh.read()
-        self.assertRegex(key, r"^[a-kmnp-x2-9]{14}$")
+        self.assertRegex(key, r"^[a-kmnp-x2-9]{14}$")        # typed at a console: no y/z, l/1, o/0
         self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
-        for _ in range(2):
-            if system == "ubuntu":
-                self.assertNotIn(key, ps)
-                self.assertEqual(files["luks.key"], (key, 0o600))
-            else:
-                self.assertIn("d-i partman-crypto/passphrase password %s\n" % key, ps)
-                self.assertIn("d-i partman-crypto/passphrase-again password %s\n" % key, ps)
-            _h, ps, files = self.installer(system, **{system: {"encrypt": True}})
+        self.assertIn("d-i partman-crypto/passphrase password %s\n" % key, ps)
+        self.assertIn("d-i partman-crypto/passphrase-again password %s\n" % key, ps)
+        _h, ps, _files = self.make(debian={"encrypt": True})  # the same until the machine's first apply
+        self.assertIn("d-i partman-crypto/passphrase password %s\n" % key, ps)
 
     def test_install_media_left_in_do_not_install_again(self):
         """Install media wipe the disk without asking; left in a machine that starts from them
@@ -724,32 +704,13 @@ class TestDebian(Base):
         self.assertTrue(any("debian.passphrase" in w for w in h.warnings), h.warnings)
 
     def test_preseed_powers_off_when_done(self):
-        for system in ("debian", "ubuntu"):
-            for action in (None, "reboot"):
-                _h, ps, _files = self.installer(system, install={"on_done": action} if action else {})
-                if system == "debian":
-                    self.assertEqual("d-i debian-installer/exit/poweroff boolean true" in ps, not action)
-                    if action:
-                        self.assertNotIn("exit/poweroff", ps)
-                else:
-                    self.assertEqual(yaml.safe_load(ps)["autoinstall"]["shutdown"], action or "poweroff")
+        _h, ps, _files = self.make()
+        self.assertIn("d-i debian-installer/exit/poweroff boolean true", ps)   # the default: remove the media first
+        _h, ps, _files = self.make(install={"on_done": "reboot"})
+        self.assertNotIn("exit/poweroff", ps)
 
     def test_preseed_dhcp(self):
-        for system in ("debian", "ubuntu"):
-            h, ps, files = self.installer(system, **{system: {"encrypt": False}})
-            self.check_installer_files(files)
-            if system == "ubuntu":
-                answers = yaml.safe_load(ps)["autoinstall"]
-                self.assertTrue(answers["network"]["ethernets"]["kiwi-auto"]["dhcp4"])
-                self.assertEqual(answers["identity"]["username"], "core")
-                self.assertIn("vim", answers["packages"])
-                self.assertEqual(answers["keyboard"], {"layout": "de"})
-                self.assertIn("inside systemctl enable kiwi-role.service", files["late.sh"][0])
-            else:
-                self.check_preseed(ps)
-                self.assertIn("in-target systemctl enable kiwi-role.service", files["late.sh"][0])
-
-    def check_preseed(self, ps):
+        h, ps, files = self.make()
         for needle in ("d-i debian-installer/locale string en_US.UTF-8",
                        "d-i keyboard-configuration/xkb-keymap select de",
                        "d-i netcfg/get_hostname string d", "d-i netcfg/get_domain string kiwi",
@@ -762,28 +723,19 @@ class TestDebian(Base):
                        "d-i time/zone string Europe/Berlin"):
             self.assertIn(needle, ps)
         self.assertNotIn("netcfg/disable_autoconfig", ps)
-
-    def check_installer_files(self, files):
         self.assertEqual(set(files) >= {"late.sh", "role.sh", "kiwi-role.service", "authorized_keys",
                                         "20auto-upgrades", "52kiwi-updates", "sudoers-kiwi"}, True)
         self.assertEqual(files["authorized_keys"][0], KEY + "\n")
         self.assertIn("core ALL=(ALL) NOPASSWD: ALL", files["sudoers-kiwi"][0])
         self.assertIn("OnCalendar=Sun *-*-* 03:30:00", files["kiwi-reboot-if-required.timer"][0])
         self.assertIn('Automatic-Reboot "false"', files["52kiwi-updates"][0])
+        self.assertIn("in-target systemctl enable kiwi-role.service", files["late.sh"][0])
         self.assertEqual(files["role.sh"][1], 0o600)
 
     def test_preseed_static_and_crypto(self):
-        net = {"dhcp": False, "address": "10.1.2.3/16", "gateway": "10.1.0.1", "dns": ["9.9.9.9"]}
-        crypto = {"encrypt": True, "passphrase": "secret-pass"}
-        _, text, files = self.installer("ubuntu", network=net, ubuntu=crypto)
-        answers = yaml.safe_load(text)["autoinstall"]
-        link = answers["network"]["ethernets"]["kiwi-auto"]
-        self.assertEqual(link["addresses"], [net["address"]])
-        self.assertEqual(link["nameservers"]["addresses"], net["dns"])
-        self.assertEqual(link["routes"], [{"to": "default", "via": net["gateway"]}])
-        self.assertNotIn("secret-pass", text)
-        self.assertEqual(files["luks.key"], ("secret-pass", 0o600))
-        h, ps, _ = self.make(network=net, debian=crypto)
+        h, ps, _ = self.make(network={"dhcp": False, "address": "10.1.2.3/16", "gateway": "10.1.0.1",
+                                      "dns": ["9.9.9.9"]},
+                             debian={"encrypt": True, "passphrase": "secret-pass"})
         for needle in ("d-i netcfg/disable_autoconfig boolean true",
                        "d-i netcfg/get_ipaddress string 10.1.2.3",
                        "d-i netcfg/get_netmask string 255.255.0.0",
@@ -2846,30 +2798,6 @@ lsblk() {
         f = self.fleet({"defaults": self.base_defaults(disk=None), "hosts": {"a": {}}})
         with self.assertRaises(KiwiError):
             iso.coreos_iso(None, f.hosts["a"], "x", "y", self.tmp)
-
-    @unittest.skipUnless(have("xorriso"), "xorriso not installed")
-    def test_ubuntu_rebuild_on_mock_live_server(self):
-        tree = os.path.join(self.tmp, "tree")
-        write(os.path.join(tree, ".disk/info"), "Ubuntu-Server 26.04 LTS test amd64")
-        write(os.path.join(tree, "boot/grub/grub.cfg"), "linux /casper/vmlinuz ---\ninitrd /casper/initrd\n")
-        write(os.path.join(tree, "md5sum.txt"), "0  ./boot/grub/grub.cfg\n")
-        base = os.path.join(self.tmp, "live-server.iso")
-        subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-r", "-J", "-o", base, tree],
-                       check=True, capture_output=True)
-        opts = {"iso_url": base, "iso_sha256": util.sha256_file(base)}
-        f = self.fleet({"defaults": self.base_defaults(target="ubuntu"), "hosts": {"d": {"ubuntu": opts}}})
-        r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), Toolchain(mode="native"), self.ms)
-        with mock.patch.object(iso, "room_for"):
-            out = r.build(f.hosts["d"], os.path.join(self.tmp, "cache"))
-        ex = os.path.join(self.tmp, "ex")
-        subprocess.run(["xorriso", "-osirrox", "on", "-indev", out.iso, "-extract", "/", ex],
-                       check=True, capture_output=True)
-        self.assertIn("autoinstall ---", util.read_text(os.path.join(ex, "boot/grub/grub.cfg")))
-        self.assertEqual(util.read_text(out.autoinstall), util.read_text(os.path.join(ex, "autoinstall.yaml")))
-        for command in (["md5sum", "-c", "md5sum.txt"], ["sha256sum", "-c", "kiwi-server/SHA256SUMS"]):
-            result = subprocess.run(command, cwd=ex, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(os.stat(os.path.join(ex, "kiwi-server/luks.key")).st_mode & 0o777, 0o600)
 
     @unittest.skipUnless(have("xorriso") and have("cpio") and have("gzip"), "xorriso/cpio/gzip not installed")
     def test_debian_iso_rebuild_on_mock_netinst(self):
@@ -12677,15 +12605,7 @@ class TestUnlock(Base):
         self.assertNotIn("dropbear-authorized_keys", debian_t.iso_files(h, "#!/bin/sh\n"))
 
     def test_the_first_boot_opens_with_the_one_time_key_and_takes_the_host_key(self):
-        self.check_first_boot("debian")
-
-    def test_ubuntu_first_boot(self):
-        self.check_first_boot("ubuntu")
-
-    def check_first_boot(self, system):
         f, h = self.media_host()
-        h.target = system
-        self.assertTrue(luks.uses_one_time_key(h))
         write(luks.once_file(h), "onetimekey\n")
         self.assertTrue(luks.at_first_boot(h))
         self.assertEqual(luks.shown_key(h), luks.one_time_key(h))                   # what its page shows: somebody types it at another site
@@ -14341,7 +14261,7 @@ class TestManage(Base):
         rc, _out, err = self.run_cli("validate", path)
         self.assertEqual(rc, cli.EXIT_INVALID)
         self.assertRegex(err, "strudel: .*wg_host")
-        with self.assertRaisesRegex(KiwiError, "ucore, coreos, debian, armbian or ubuntu"):
+        with self.assertRaisesRegex(KiwiError, "ucore, coreos, debian or armbian"):
             setupmod.add_home_machine(path, "minimal", target="windows")
         # a machine whose name is written in quotes is taken out as text; one written as a key of its own (`? lime`) is there, and is not
         head, fig = "defaults:\n  domain: home\nhosts:\n", "  fig:\n    role: node\n"
@@ -14369,8 +14289,8 @@ class TestManage(Base):
 
     ONCE = "abcdefghijk234"
 
-    def luks_host(self, role="bare", target="debian", **settings):
-        host = {"role": role, "target": target, target: dict({"encrypt": True}, **settings)}
+    def luks_host(self, role="bare", **debian):
+        host = {"role": role, "target": "debian", "debian": dict({"encrypt": True}, **debian)}
         if role == "master":
             host["master"] = self.master()
         return self.fleet({"defaults": self.base_defaults(), "hosts": {"d": host}})
@@ -14513,15 +14433,7 @@ class TestManage(Base):
         self.assertTrue(cli.fleet_state(f)["rendered"]["d"].startswith("v2:"))
 
     def test_apply_swaps_the_one_time_key_before_the_role_arrives(self):
-        self.check_first_apply("debian")
-
-    def test_ubuntu_first_apply(self):
-        self.check_first_apply("ubuntu")
-
-    def check_first_apply(self, target):
-        f = self.luks_host(target=target)
-        self.assertTrue(luks.uses_one_time_key(f.hosts["d"]))
-        rc, out, err, calls = self.luks_apply(f)
+        rc, out, err, calls = self.luks_apply(self.luks_host())
         self.assertEqual(rc, 0, err)
         script, data = calls[0]
         self.assertIn("luksChangeKey", script)
@@ -14532,11 +14444,7 @@ class TestManage(Base):
         self.assertIn("role.sh.tmp", calls[1][0])            # the secrets come after the swap
         # no new volume key on a non-master; its disk opens with its key only: no restart for updates by itself. And Boot SSH,
         # on for every encrypted machine (docs/design/unlock.md)
-        if target == "ubuntu":
-            boot = [c for c in calls if "kiwi-dracut --locked all" in c[0]]
-            self.assertNotIn("rpm-ostree", "".join(script for script, _ in calls if "role.sh.tmp" not in script))
-        else:
-            boot = [c for c in calls if "if ! pkg_in dropbear-initramfs" in c[0] or "unlock-boot.mark" in c[0]]
+        boot = [c for c in calls if "if ! pkg_in dropbear-initramfs" in c[0] or "unlock-boot.mark" in c[0]]
         self.assertEqual(len(boot), 1)
         rest = [c for c in calls if c not in boot]
         self.assertEqual(len(rest), 5)

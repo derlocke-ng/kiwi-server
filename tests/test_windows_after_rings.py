@@ -356,7 +356,6 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
 
     def test_debian_and_ucore_get_their_timer_and_script_anew(self):
         for target, timer, script in (("debian", "kiwi-reboot-if-required.timer", targets.WINDOW_SCRIPT),
-                                      ("ubuntu", "kiwi-reboot-if-required.timer", targets.WINDOW_SCRIPT),
                                       ("ucore", "kiwi-staged-reboot.timer", coreos.STAGED_REBOOT_SCRIPT)):
             root = os.path.join(self.tmp, target)
             unit = "/etc/systemd/system/" + timer
@@ -536,8 +535,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         return [x for x in r.stdout.splitlines() if x.startswith("systemctl") and "able" in x]
 
     def test_updates_off_switch_the_reboot_timer_off_and_on_again(self):
-        for target, timer in (("debian", "kiwi-reboot-if-required.timer"), ("ubuntu", "kiwi-reboot-if-required.timer"),
-                              ("ucore", "kiwi-staged-reboot.timer")):
+        for target, timer in (("debian", "kiwi-reboot-if-required.timer"), ("ucore", "kiwi-staged-reboot.timer")):
             root = os.path.join(self.tmp, "timer-" + target)
             self.put(root, "/etc/systemd/system/" + timer)
             _h, off = self.script(target, moved=False, updates={"enabled": False})
@@ -599,7 +597,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
     def test_updates_switched_on_later_bring_unattended_upgrades_and_off_let_it_rest(self):
         apt = "/etc/apt/apt.conf.d/"
         now = "say its OS updates as the network sets them now: "
-        for target in ("debian", "armbian", "ubuntu"):
+        for target in ("debian", "armbian"):
             root = os.path.join(self.tmp, "apt-" + target)
             os.makedirs(root + apt)
             h, on = self.script(target, moved=False)
@@ -614,11 +612,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
             self.assertEqual(self.os_step(on, root, installed=False), [
                 "ks_apt unattended-upgrades", "say its updates are on: unattended-upgrades installs them",
                 now + "20auto-upgrades", now + "52kiwi-updates"], target)
-            if target == "ubuntu":
-                from kiwiserver.targets.ubuntu import updates
-                media = {os.path.basename(p): (text, mode) for p, text, mode in updates.installed_files(h)}
-            else:
-                media = debian.iso_files(h, "")
+            media = debian.iso_files(h, "")
             for name in ("20auto-upgrades", "52kiwi-updates"):
                 self.assertEqual(self.read(root, apt + name), media[name][0], name)
                 self.assertEqual(os.stat(root + apt + name).st_mode & 0o777, 0o644)

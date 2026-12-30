@@ -25,7 +25,7 @@ class TargetSettings(unittest.TestCase):
     def test_blocks_and_list_merging_come_from_the_folders(self):
         self.assertEqual(config.DEFAULTS["target"], targets.DEFAULT)
         self.assertEqual([k for k in config.DEFAULTS if k in {s.BLOCK for s in targets.every()}],
-                         ["coreos", "ucore", "ram", "debian", "armbian", "ubuntu"])
+                         ["coreos", "ucore", "ram", "debian", "armbian"])
         for s in targets.every():
             self.assertEqual(config.DEFAULTS[s.BLOCK], s.DEFAULTS)
             self.assertEqual({k for b, k in config.EXTEND_LISTS if b == s.BLOCK}, set(s.EXTEND))
@@ -56,8 +56,7 @@ class TargetSettings(unittest.TestCase):
             check.assert_called_once_with(host)
 
     def test_show_masks_each_systems_password_even_in_an_unused_block(self):
-        host = self.host(target="debian", ucore={"passphrase": "hide-this-password"},
-                         ubuntu={"passphrase": "hide-this-password"})
+        host = self.host(target="debian", ucore={"passphrase": "hide-this-password"})
         modules = types.SimpleNamespace(modules={})
         with mock.patch.object(targets.get("ucore"), "PASSPHRASE", True), \
                 mock.patch.object(cli, "load", return_value=(host.fleet, {}, modules)), \
@@ -68,12 +67,12 @@ class TargetSettings(unittest.TestCase):
 
     def test_editors_use_the_folders_fields_and_defaults(self):
         from kiwiserver import form, ui
-        self.assertEqual(form.ADVANCED_SECTIONS, ("admin", "ucore", "ram", "debian", "ubuntu", "coreos", "post_script"))
+        self.assertEqual(form.ADVANCED_SECTIONS, ("admin", "ucore", "ram", "debian", "coreos", "post_script"))
         self.assertIs(ui.ADVANCED_SECTIONS, form.ADVANCED_SECTIONS)
         self.assertIs(ui.SECTION_LABELS, form.SECTION_LABELS)
         self.assertEqual(form.SECTION_TARGETS["CoreOS (advanced)"], ("coreos", "ucore", "coreos-ram"))
-        self.assertEqual([title for title, _ in form.BASE_GROUPS][-7:],
-                         ["uCore", "RAM", "Debian", "Armbian", "Ubuntu Server 26.04 LTS", "CoreOS (advanced)", "After the role"])
+        self.assertEqual([title for title, _ in form.BASE_GROUPS][-6:],
+                         ["uCore", "RAM", "Debian", "Armbian", "CoreOS (advanced)", "After the role"])
         for s in targets.every():
             self.assertEqual(dict(form.BASE_GROUPS)[s.SECTION], s.fields())
             self.assertIn(s.NAME, form.SECTION_TARGETS[s.SECTION])
@@ -85,11 +84,10 @@ class TargetSettings(unittest.TestCase):
 
     def test_creation_choices_keep_their_own_labels_and_order(self):
         from kiwiserver import addflow, setup
-        self.assertEqual(targets.add_names(), ["ucore", "coreos", "debian", "armbian", "ubuntu"])
-        self.assertEqual(addflow.OS_CHOICES, (("ucore", "uCore"), ("debian", "Debian 13"),
-                                              ("ubuntu", "Ubuntu Server 26.04 LTS (untried on real hardware)")))
+        self.assertEqual(targets.add_names(), ["ucore", "coreos", "debian", "armbian"])
+        self.assertEqual(addflow.OS_CHOICES, (("ucore", "uCore"), ("debian", "Debian 13")))
         self.assertEqual([s.NAME for s in targets.choices()], [x for x, _ in addflow.OS_CHOICES])
-        self.assertIn("{ucore,coreos,debian,armbian,ubuntu}", self.add_help())
+        self.assertIn("{ucore,coreos,debian,armbian}", self.add_help())
         found = dict(subnet="", gateway="", timezone="UTC", keyboard="us", locale="en_US.UTF-8", ssh_key="", addresses=[])
         with mock.patch.object(setup, "apps_catalogue", return_value=([], {})):
             steps = setup.questions(found)
@@ -97,11 +95,10 @@ class TargetSettings(unittest.TestCase):
         field = next(f for f in nodes["fields"] if f["id"] == "target")
         self.assertEqual(field["default"], "ucore")
         self.assertEqual(field["options"], [{"value": "ucore", "label": "uCore (updates itself, rolls back)"},
-                                            {"value": "debian", "label": "Debian 13"},
-                                            {"value": "ubuntu", "label": "Ubuntu Server 26.04 LTS (untried on real hardware)", "untested": True}])
+                                            {"value": "debian", "label": "Debian 13"}])
         with mock.patch.object(targets.get("coreos"), "ADD", ()):
-            self.assertIn("{ucore,debian,armbian,ubuntu}", self.add_help())
-            with self.assertRaisesRegex(config.KiwiError, "ucore, debian, armbian or ubuntu"):
+            self.assertIn("{ucore,debian,armbian}", self.add_help())
+            with self.assertRaisesRegex(config.KiwiError, "ucore, debian or armbian"):
                 setup.add_home_machine(self.path, "cloud", target="coreos")
 
     def add_help(self):
@@ -140,15 +137,15 @@ class TargetSettings(unittest.TestCase):
         util.write_text(meta, settings)
         self.assertEqual(Profile(path, root).targets, ["coreos", "ucore", "debian"])
         bare = roles.Role(path, root)
-        self.assertEqual(bare.targets, ["coreos", "ucore", "debian", "armbian", "coreos-ram", "ubuntu"])
-        self.assertEqual(bare.settings[0].targets, ["debian", "armbian", "coreos", "ubuntu"])
+        self.assertEqual(bare.targets, ["coreos", "ucore", "debian", "armbian", "coreos-ram"])
+        self.assertEqual(bare.settings[0].targets, ["debian", "armbian", "coreos"])
         with mock.patch.object(targets.get("armbian"), "extend_role") as extend:
             role = roles.Role(path, root)
             extend.assert_called_once_with(role)
             self.assertNotIn("armbian", role.targets)
         with mock.patch.object(targets, "every", return_value=[targets.get("ucore")]):
             self.assertEqual(roles.Role(path, root).targets, ["ucore"])
-        for kind, expected in (("node", ["debian", "armbian", "coreos", "ubuntu"]), ("master", ["debian", "armbian", "coreos", "coreos-ram", "ubuntu"])):
+        for kind, expected in (("node", ["debian", "armbian", "coreos"]), ("master", ["debian", "armbian", "coreos", "coreos-ram"])):
             util.write_text(meta, settings + "targets: [debian, coreos]\nmodules: [dns]\nnode_type: %s\n" % kind)
             self.assertEqual(roles.Role(path, root).targets, expected)
 
@@ -181,7 +178,7 @@ class TargetSettings(unittest.TestCase):
         from kiwiserver import compliance
         for lang in compliance.LANGS:
             words = compliance._env(lang).get_template("words.j2").module
-            self.assertEqual(list(words.SYSTEM), ["ucore", "coreos", "debian", "armbian", "coreos-ram", "ubuntu"])
+            self.assertEqual(list(words.SYSTEM), ["ucore", "coreos", "debian", "armbian", "coreos-ram"])
             for s in targets.every():
                 self.assertEqual((words.SYSTEM[s.NAME], words.UPDATES[s.NAME]), s.COMPLIANCE[lang])
             with mock.patch.dict(targets.get("ucore").COMPLIANCE, {lang: ("name", "updates")}):

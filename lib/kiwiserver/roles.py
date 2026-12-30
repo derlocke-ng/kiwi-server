@@ -95,9 +95,6 @@ def resolve_settings(role, host, modset=None):
     # A blank or the words "its public address or name" passed the module's required check and went into every WireGuard config.
     if re.search(r"\s", (host.module_settings.get("vpn-server") or {}).get("wg_host") or ""):
         raise KiwiError("%s: vpn-server.wg_host needs the master's IP address or name" % host.name)
-    for key, field in getattr(systems.get(host.target), "ROLE_FIELDS", {}).items():
-        if key in host.role_settings and host.role_settings_raw.get(key) is None and "default" in field:
-            host.role_settings[key] = field["default"]
     privacy.fill(host)
     return out
 

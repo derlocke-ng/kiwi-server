@@ -646,9 +646,8 @@ class Host:
         ov = (c.get("install") or {}).get("over_vpn", False)
         if not isinstance(ov, bool):
             errs.append("install.over_vpn must be true or false")
-        elif ov and not getattr(system.media, "VPN_JOIN", system.INSTALLS):
-            names = [s.SHORT_SECTION or s.LABEL for s in sorted(systems.every(), key=lambda s: s.LABEL)
-                     if getattr(s.media, "VPN_JOIN", s.INSTALLS)]
+        elif ov and not system.INSTALLS:
+            names = [s.SHORT_SECTION or s.LABEL for s in sorted(systems.every(), key=lambda s: s.LABEL) if s.INSTALLS]
             errs.append("install.over_vpn is for %s machines" % systems.listed(names, "and"))
         from . import asleep as asleepmod, pagelock, privacy as privacymod
         errs += asleepmod.problems(c)

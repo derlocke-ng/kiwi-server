@@ -7389,7 +7389,8 @@ def cmd_apply(args):
                 # a machine the starter stick installed takes away what the starter needed, when the role is in
                 # asked a second time while it still applies itself (a second "Set up"): that is no error,
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
-                tgt, address = addressmod.before_self_apply(h, tgt)
+                at_home = addressmod.wanted(h)
+                address = at_home if at_home and at_home[1] else None
                 own_role = applyask.shell(given.pop(h.name, applyask.none())) + run_role()
                 job = ownapply.job()
                 if update or job:

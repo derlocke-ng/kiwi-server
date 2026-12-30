@@ -334,8 +334,8 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
   worth it.
 - **Boot SSH** lets Kiwi send the LUKS password at boot. Tang normally unlocks the disk on its own.
   Kiwi keeps Boot SSH on for the control node and for machines without Tang servers.
-  It also keeps it on if the machine needs an SSH tunnel to reach enough Tang servers or if
-  the machines that would unlock it have to wait for it to start. PCs have no Boot SSH.
+  It also keeps it on if the machine reaches a Tang server through an SSH tunnel or if
+  the machines that would unlock it, or the master on the way to them, have to wait for it to start. PCs have no Boot SSH.
   Use the switch in **Disk unlock** or set `unlock.ssh: true` or `unlock.ssh: false` for a machine.
   A choice under `defaults:` applies to every machine that has no choice of its own.
   Unless you switch it off yourself, Boot SSH stays through the first boots. Apply removes it

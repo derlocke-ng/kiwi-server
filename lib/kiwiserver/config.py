@@ -19,6 +19,7 @@ import os
 import sys
 import re
 import time
+import urllib.parse
 
 import yaml
 
@@ -829,36 +830,59 @@ def serves_rings(host):
     return [str(r) for r in (rings if isinstance(rings, dict) and rings else {"infra": "7500"})]
 
 
+def _opens_after(h, ring, holders, masters):
+    """The machines that must be up before this Tang server can answer `h` at its boot; None: never without Boot SSH. The way is the one
+    unlock.url and unlock.relays give it: the LAN, a Tang server on a master, else the first master's port forward."""
+    from . import unlock
+    via, server = str(h.cfg["unlock"]["via"].get(ring) or ""), holders.get(ring)
+    if via.startswith("http://127.0.0.1:"):
+        return None
+    need = {server.name} if server else set()       # (none of this network's: it is up, or the disk was never bound to it)
+    if via:
+        try:
+            there = (urllib.parse.urlsplit(via).hostname or "").lower()
+        except ValueError:
+            there = ""
+        need |= {m.name for m, public in masters if public == there}
+    elif server and masters and "vpn-server" not in configured_modules(server) and not unlock.one_lan(h, server):
+        need.add(masters[0][0].name)
+    return None if h.name in need else need
+
+
 def boot_ssh_reasons(fleet):
     """Which machines need Boot SSH. Grow the set that can open first until no more can join it."""
-    from . import controlsync, unlock
-    try:
-        control = controlsync.control_host(fleet, modules=configured_modules)
-    except KiwiError:
-        control = None
+    from . import unlock
     hosts = fleet.hosts.values()
-    holders = {r: h.name for h in hosts for r in serves_rings(h)}
+    holders, masters = {}, []
+    for h in hosts:
+        for r in serves_rings(h):
+            holders.setdefault(r, h)
+        vpn = h.role_settings_raw.get("vpn-server")
+        if h.role == "master" and not h.standby_of and isinstance(vpn, dict) and vpn.get("wg_host"):
+            masters.append((h, str(vpn["wg_host"]).lower()))
     reasons, opened, waiting = {}, set(), {}
     for h in hosts:
         u = h.cfg["unlock"]
         reason = "set" if u.get("ssh") is not None else ""
+        # (malformed settings are left to validate(), in the usual order)
+        rings = u["rings"] if isinstance(u.get("rings"), list) and all(isinstance(r, str) for r in u["rings"]) else []
+        sound = bool(rings) and isinstance(u.get("threshold"), int) and isinstance(u.get("via"), dict)
+        ways = [_opens_after(h, r, holders, masters) for r in rings] if sound else []
         if not reason and h.boot_ssh_disk:
-            if h is control:
+            if "control" in configured_modules(h):
                 reason = "control-node"
             elif not u.get("rings"):
                 reason = "no-tang"
-            elif isinstance(u["rings"], list) and isinstance(u.get("threshold"), int) and isinstance(u.get("via"), dict):
-                # Leave malformed settings to validate(), in the usual order.
-                if all(isinstance(r, str) for r in u["rings"]) and unlock.forwarded(h):
-                    reason = "tunnel"
+            elif sound and (unlock._forwarded_rings(h) or len([w for w in ways if w is not None]) < u["threshold"]):
+                reason = "tunnel"           # (a spare way that somebody wrote down needs it as much as the only one)
         reasons[h.name] = reason
         if not h.boot_ssh_disk or (u.get("ssh") if reason == "set" else reason):
             opened.add(h.name)
-        elif isinstance(u.get("rings"), list) and u["rings"] and isinstance(u.get("threshold"), int):
-            waiting[h.name] = ([holders.get(str(r)) for r in u["rings"]], u["threshold"])
+        elif sound:
+            waiting[h.name] = (ways, u["threshold"])
+    fleet.__dict__.pop("_reported_sites", None)     # (read for the LANs above; whoever loaded this fleet may write it yet)
     while waiting:
-        ready = {name for name, (servers, need) in waiting.items()
-                 if sum(s is None or s in opened for s in servers) >= need}
+        ready = {name for name, (ways, need) in waiting.items() if sum(w is not None and w <= opened for w in ways) >= need}
         if not ready:
             break
         opened.update(ready)

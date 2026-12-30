@@ -64,11 +64,11 @@ class TestBootSSH(t.Base):
         self.check(h["a"], False, "set")
         self.check(h["b"], True, "circle")
 
-    def test_only_a_required_tunnel_needs_ssh(self):
+    def test_a_tunnel_needs_ssh_also_as_the_spare_way(self):
         u = {"rings": ["home", "operator"], "via": {"operator": "http://127.0.0.1:7500"}}
         h = self.fleet({"hosts": {"either": {"unlock": u}, "both": {"unlock": dict(u, threshold=2)},
                                   "outside": {"unlock": {"rings": ["operator"]}}}}).hosts
-        self.check(h["either"], False, "")
+        self.check(h["either"], True, "tunnel")
         self.check(h["both"], True, "tunnel")
         self.check(h["outside"], False, "")
 
@@ -81,6 +81,34 @@ class TestBootSSH(t.Base):
         self.check(h["a"], True, "set")
         for name in ("b", "c"):
             self.check(h[name], False, "")
+
+    def test_the_master_that_passes_tang_on_is_part_of_the_circle(self):
+        """Two rented masters, their Tang server at home: each is reached through the other one's port forward. Both off at once, and
+        neither opened, though the Tang server at home was up all the time. The first one keeps Boot SSH: its own forward is of no
+        use to it. Whoever comes after it needs none."""
+        def master(name):
+            return {"role": "master", "master": {"vpn-server": {"wg_host": name + ".example"}}, "unlock": {"rings": ["home"]}}
+        lan = lambda n, **more: dict({"network": {"dhcp": False, "address": "10.1.1.%d/24" % n, "gateway": "10.1.1.1"}}, **more)  # noqa: E731
+        hosts = {"fig": master("fig"), "plum": master("plum"), "node": lan(5, **server("home")), "near": lan(6, unlock={"rings": ["home"]}),
+                 "away": {"unlock": {"rings": ["home"]}}}
+        h = self.fleet({"hosts": hosts}).hosts
+        self.check(h["fig"], True, "tunnel")
+        for name in ("plum", "near", "away"):
+            self.check(h[name], False, "")
+        # by hand to its own address: no way at its boot; to the other master's: as if it were filled in
+        for at, on in (("plum", True), ("fig", False)):
+            hosts["plum"]["unlock"]["via"] = {"home": "http://%s.example:7600" % at}
+            self.check(self.fleet({"hosts": hosts}).hosts["plum"], on, "tunnel" if on else "")
+        # the forward leads to two machines that open each other: the master in front of them is up, they are not
+        only = {"fig": master("fig"), "node": lan(5, **server("home", "two")), "far": server("two", "home")}
+        h = self.fleet({"hosts": only}).hosts
+        for name, why in (("fig", "tunnel"), ("node", "circle"), ("far", "circle")):
+            self.check(h[name], True, why)
+
+    def test_two_that_run_the_control_app_both_keep_it(self):
+        h = self.fleet({"hosts": {n: {"role": "node", "node": {"modules": ["control"]}, "unlock": {"rings": ["infra"]}} for n in ("a", "b")}}).hosts
+        for m in h.values():
+            self.check(m, True, "control-node")
 
     def test_two_or_three_in_a_circle_need_two_answers(self):
         for names in (["one", "two"], ["one", "two", "three"]):
@@ -327,6 +355,29 @@ class TestSafeApply(t.Base):
         self.remove.assert_not_called()
         self.assertIn("Boot SSH stays", str(self.said.call_args_list))
 
+    def test_a_failed_first_removal_stays_on_record(self):
+        for left in (False, True):
+            h = self.host()
+            util.write_text(h.fleet.resolve_path(unlock.CONTROLLER_KEYS_IN), "{}")
+            h.boot_ssh_first = True
+            self.remove.side_effect = None if left else util.KiwiError("cannot rebuild")
+            self.remove.return_value = (b"", ["6.1"] if left else [])
+            with mock.patch.object(util, "warn"):
+                unlock.bind(h, "t", {})
+            self.assertTrue(h.boot_ssh_pending)
+            self.assertTrue(unlock.takes_password(h))       # Unlock disk goes on using it, and the next apply asks Tang again
+
+    def test_one_silent_server_of_several_does_not_hold_it_up(self):
+        away = {("two", "plum"): "away", ("old", "fig"): "away"}
+        for need, failed, gone in ((1, away, True), (1, {("one", "fig"): tangkeys.EMERGENCY_OPEN}, True), (2, away, False),
+                                   (2, {("old", "fig"): "away"}, True), (2, {("one", "fig"): tangkeys.EMERGENCY_OPEN}, False)):
+            h = self.host()
+            h.cfg["unlock"]["threshold"] = need
+            self.remove.reset_mock()
+            with mock.patch.object(tangkeys, "lend", return_value=dict(failed)):
+                unlock.bind(h, "t", {})
+            self.assertEqual((self.remove.called, h.boot_ssh_pending), (gone, not gone), (need, failed))
+
     def test_a_silent_server_cannot_be_hidden_by_an_emergency_key(self):
         with mock.patch.object(tangkeys, "lend", return_value={("two", "plum"): "away"}):
             unlock.bind(self.host(), "t", {})
@@ -415,14 +466,13 @@ class TestSwitch(test_unlock_set.Controls):
             app.model_row(r)
             ns["Gtk"].StringList.new.assert_called_with([label, "On", "Off"])
 
-    def test_an_optional_tunnel_does_not_make_unlock_wait_for_ssh(self):
+    def test_a_spare_tunnel_keeps_working(self):
+        """The control node's own Tang server as the spare way beside one that answers directly: written down by a person, it comes in
+        through Boot SSH as before."""
         for need in (1, 2):
-            f = test_unlock_set.network(self, lychee={"rings": ["infra", "home"], "threshold": need,
-                                                      "via": {"home": "http://127.0.0.1:7500"}})
-            m = next(r for r in unlock.picture(f, self.roles, self.ms) if r["name"] == "lychee")
+            f = test_unlock_set.network(self, lychee={"rings": ["infra", "home"], "threshold": need, "via": {"home": "http://127.0.0.1:7500"}})
+            self.assertIs(f.hosts["lychee"].cfg["unlock"]["ssh"], True)
             with mock.patch.object(unlock, "open_disk") as forward, mock.patch.object(unlock, "waiting_place", return_value=None), \
                     mock.patch.object(tangkeys, "let", return_value={"lychee": ["papaya", "lime"]}), mock.patch.object(util, "say"):
                 cli.unlock_disks(f, {}, ["lychee"])
-            self.assertEqual(forward.called, need == 2)
-            self.assertEqual(m["tunnel"], need == 2)
-            self.assertEqual("by tunnel" in m["line"], need == 2)
+            forward.assert_called_once()

@@ -1314,13 +1314,36 @@ def leash_script(host, wanted_tree):
     return LEASH_SCRIPT.replace("URLS", " ".join(urls)).replace("MINUTES", str(max(minutes, 5)))
 
 
+def _still_in(host):
+    """Boot SSH stays in its boot system although it should go: on record, so that Unlock disk goes on using it, a controller that is
+    removed is looked for there, and the next apply tries again."""
+    host.boot_ssh_pending = True
+    with _recording(host.fleet):
+        got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
+        if host.name not in got:
+            now = sorted(key_print(k) for k in controller_keys(host.fleet).values())
+            _keep_json(host.fleet, CONTROLLER_KEYS_IN, dict(got, **{host.name: now}))
+
+
+def _proven(host, failed):
+    """May what opened its disk just now count as its Tang servers? `failed`: {(Tang server, its machine): why it could not be asked}.
+    Where one of them is enough, whichever answered will do. With an emergency key that key may have opened it: none was open, and
+    as many Tang servers as it needs were there."""
+    if not emergency(host):
+        return True
+    from . import tangkeys
+    u = host.cfg["unlock"]
+    mine = {str(r): why for (r, _m), why in failed.items() if str(r) in [str(x) for x in u["rings"]]}
+    return tangkeys.EMERGENCY_OPEN not in mine.values() and len(u["rings"]) - len(mine) >= int(u.get("threshold") or 1)
+
+
 def keep_boot_ssh(host, tgt, servers=None):
     """Tang has not been seen to open its disk in this apply: what is in its boot system stays, with the keys of now (a controller
     that is gone does not log in there), and the next apply tries again. Nothing to do or to say where it went with an earlier apply."""
     first = getattr(host, "boot_ssh_first", False)      # (a newly adopted machine may have none yet)
     if not first and host.name not in _json_at(host.fleet, CONTROLLER_KEYS_IN):
         return
-    host.boot_ssh_pending = True
+    _still_in(host)
     if first or servers is not None:
         try:
             _ssh_network(host, tgt)
@@ -1348,11 +1371,12 @@ def boot_ssh_off(host, tgt, images=None, proven=False):
         out, left = boot.remove(host, tgt, images)
         went = b"removed" in out.splitlines()
     except KiwiError as e:
-        host.boot_ssh_pending = True
+        _still_in(host)
         util.warn("%s: its Boot SSH is off, but still in its boot system: %s. The next apply tries again" % (host.name, str(e).splitlines()[-1][:160]))
         return False
     bootrelay.no_boot_ssh(host)
     if left:
+        _still_in(host)
         return False          # a failed purge or an old boot image can still let those controllers in
     with _recording(host.fleet):
         got = _json_at(host.fleet, CONTROLLER_KEYS_IN)      # (no controller's key is in its boot system any more)
@@ -1409,7 +1433,8 @@ def bind(host, tgt, servers, force=False):
         except KiwiError as e:
             host.boot_ssh_pending = True
             raise BootSSHFailed("The Tang binding stays. %s" % e) from e
-    proof = [] if tang_only(host) else None
+    # (asked only while there is a Boot SSH to take out: once it is gone, a Tang server that is silent brings nothing back)
+    proof = [] if tang_only(host) and (getattr(host, "boot_ssh_first", False) or takes_password(host)) else None
     changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers, singles=singles, proof=proof)
     if not first and hasattr(boot, "after_bind"):
         boot.after_bind(host, tgt)
@@ -1437,6 +1462,7 @@ def bind(host, tgt, servers, force=False):
         try:
             _initramfs_ssh(host, tgt, servers, said)
         except KiwiError as e:
+            host.boot_ssh_pending = True
             raise BootSSHFailed(str(e)) from e
     if host.cfg["unlock"].get("ssh") and hasattr(boot, "ssh_installed"):
         boot.ssh_installed(host)
@@ -1940,9 +1966,9 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
         return False
     finally:
         if lend:
-            failed = tangkeys.unlend(host.fleet, servers, [host.name]) or failed
+            failed = {**tangkeys.unlend(host.fleet, servers, [host.name]), **failed}
     if verify:
-        if not failed and old and ("proven " + old).encode() in said.splitlines():
+        if old and _proven(host, failed) and ("proven " + old).encode() in said.splitlines():
             proof.append(old)
         return False
     if b"one way only" in said:
@@ -1951,7 +1977,7 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
     after = _listing(host, tgt, key)        # (by the tokens: which keys it is bound to now, without asking a Tang server)
     if _bound_keys(after) and not _right(after, wanted_tree):
         raise KiwiError("%s: its disk is not bound to the keys its Tang servers have for it now" % host.name)
-    if proof is not None and not failed and _right(after, wanted_tree):
+    if proof is not None and _proven(host, failed) and _right(after, wanted_tree):
         proof.extend(slot for slot, _, _ in _bound(after) if ("proven " + slot).encode() in said.splitlines())
     util.say("%s: its disk is unlocked by %d of the Tang servers %s%s; its LUKS password stays for the console"
              % (host.name, int(host.cfg["unlock"].get("threshold") or 1), ", ".join(host.cfg["unlock"]["rings"]),

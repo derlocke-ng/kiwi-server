@@ -6994,7 +6994,8 @@ def setting(f, host=None, typed=None, wrong=None):
     if t == "bool" and kind == "choice":
         options = [{"value": "yes", "label": "On"}, {"value": "no", "label": "Off"}]
     if f["name"] == "unlock.ssh" and (not here or not f.get("inherited_set")):
-        label = "Automatic (%s)" % ("on" if f.get("inherited") else "off") if here else "Automatic"
+        # (not said where the file cannot be read well enough to work it out)
+        label = "Automatic (%s)" % ("on" if f["inherited"] else "off") if here and f.get("inherited") is not None else "Automatic"
         options = [{"value": "", "label": label}] + options
     elif kind == "choice" and not here and value == "":     # (nothing set and nothing built in: sent back as it is)
         options = [{"value": "", "label": "Not set"}] + options

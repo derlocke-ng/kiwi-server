@@ -907,7 +907,10 @@ def unlend(fleet, servers, names):
     return _each(_theirs(fleet, servers, names), lambda r, s, who: _loan(s, r, "unlend", who))
 
 
+EMERGENCY_OPEN = "An emergency key could answer during the check."
+
+
 def _loan(server, ring, command, names, *minutes):
     said = ask(server, ring, command, names, *minutes)
     if any(line.startswith("emergency ") for line in (said or "").splitlines()):
-        raise KiwiError("An emergency key could answer during the check.")
+        raise KiwiError(EMERGENCY_OPEN)

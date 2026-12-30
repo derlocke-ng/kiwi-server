@@ -69,7 +69,7 @@ class AppPlaces(unittest.TestCase):
         exec(compile(ast.Module([f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "person_menu"], []), APP, "exec"), self.env)
         self.env["threading"].Thread.side_effect = lambda target, daemon: types.SimpleNamespace(start=target)
         methods = [f.name for f in classes["Window"].body if isinstance(f, ast.FunctionDef)]
-        self.w = w = mock.Mock(spec=methods + ["doc", "split", "b_add"], ui_local=None, status={}, fleet_info={}, me={}, area_bins={}, store={}, generation=1)
+        self.w = w = mock.Mock(spec=methods + ["doc", "split", "b_add"], ui_local=None, status={}, fleet_info={}, computer_reports=None, me={}, area_bins={}, store={}, generation=1)
         w.doc.dir = self.enterContext(tempfile.TemporaryDirectory())
         w.doc.path = os.path.join(w.doc.dir, "fleet.yaml")
         w.doc.hosts.return_value = []
@@ -772,6 +772,7 @@ class AppPlaces(unittest.TestCase):
         w._controllers = w._admins = w._sshca = w._spare = w.emergency_logins = w.joining = None
         w.polling, w.checked, w.unsaved, w.reset, w.silent, w.emergencies, w.on_network = False, 0, None, None, [], [], False
         w.rotation_pending.return_value = {}
+        w.computer_reports = {"quince": {"waits": True, "waits_away": True}, "fig": {"waits": True}, "plum": {"waits": False}}
         self.env["rotatemod"] = mock.Mock(under_way_words=lambda _: [])
         rel = {"running": "2.1", "newest": "2.2", "newer": True, "major": "3.0", "silent": True}
         api = mock.Mock()
@@ -783,6 +784,7 @@ class AppPlaces(unittest.TestCase):
         w.answer_fleet(1, {}, json.loads(out.getvalue()), "")
         net = w.ui_net()
         self.assertEqual(net.get("release"), rel)
+        self.assertEqual((net["pcs_waiting"], net["pcs_away"]), (["fig", "quince"], ["quince"]))        # (the PCs that wait at boot, and away from home)
         net["machines"] = t.made_up_net()["machines"]
         parts = [p for p in ui.home(net)["parts"] if p.get("key", "").startswith("release")]
         self.assertEqual([p["key"] for p in parts], ["release", "release-major", "release-unknown"])

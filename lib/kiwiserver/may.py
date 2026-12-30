@@ -241,7 +241,7 @@ ROUTES.update(_routes(
     "POST:/api/machines/{name}/keep-ready POST:/hosts/{name}/netboot POST:/hosts/{name}/netboot/cancel",
     "POST:/api/hosts/{name}/netboot DELETE:/api/hosts/{name}/netboot POST:/api/machines/{name}/netboot",
     "DELETE:/api/machines/{name}/netboot POST:/hosts/{name}/media/{what} POST:/api/machines/{name}/media",
-    "POST:/api/desktops/{name}/media POST:/unlock/pause POST:/unlock/at-boot POST:/unlock/set",
+    "POST:/api/desktops/{name}/media POST:/unlock/pause POST:/unlock/at-boot POST:/unlock/away POST:/unlock/set",
     # devices and desktops (a new one's VPN configuration or enrolment code is shown once to who made it)
     "GET:/add POST:/add/{what} GET:/api/add POST:/api/add POST:/devices/{what} GET:/devices/{name}/group POST:/devices/{name}/group",
     "GET:/devices/{name}/person",

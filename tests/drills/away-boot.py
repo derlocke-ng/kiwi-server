@@ -30,7 +30,7 @@ NETS = {"lk461-nat": "<forward mode='nat'/><bridge name='lk461n' stp='off' delay
 IMAGES = {"debian": D + "/img/debian-13-generic-amd64.qcow2", "fedora": os.path.dirname(D) + "/kiwi-lab/fedora-45.qcow2"}
 
 WORLD = r'''#!/bin/bash
-# world cable home|hotel|off, world phone on|off, world home|public on|off, world t home|public ARGS (the key script), world asked home|public
+# world knocks: the connections to the public port so far. world cable home|hotel|off, world phone on|off, world home|public on|off, world t home|public ARGS (the key script), world asked home|public
 C=$(ip -br link | awk '$3 == "52:54:00:46:1c:01" {print $1}'); U=$(ip -br link | awk '$3 == "52:54:00:46:1c:02" {print $1}')
 serve() { # NAME CARD ADDRESS
     pkill -f "[d]nsmasq.*$1.pid"; sleep .2
@@ -41,6 +41,9 @@ serve() { # NAME CARD ADDRESS
 # case shows nothing)
 nft 'table inet away; flush table inet away; table inet away { chain pre { type filter hook prerouting priority -300; }; }'
 nft add rule inet away pre iifname "$U" ip daddr 192.168.50.0/24 counter drop
+# (connections to the public port, counted before anything answers them: the public part's log has only the questions for a key it knows)
+nft list table inet knocks >/dev/null 2>&1 || { nft 'table inet knocks { chain pre { type filter hook prerouting priority -310; }; }'
+    nft add rule inet knocks pre iifname "{ $C, $U }" ip daddr 203.0.113.1 'tcp flags & (syn | ack) == syn' counter; }
 case "$1 $2" in
 "cable "*) pkill -f "[d]nsmasq.*cable.pid"; ip addr flush dev "$C"; ip route del blackhole 192.168.50.0/24 2>/dev/null; ip link set "$C" up
     case $2 in home) ip addr add 192.168.50.1/24 dev "$C"; ip addr add 192.168.50.30/24 dev "$C"; serve cable "$C" 192.168.50.1 ;;
@@ -50,6 +53,7 @@ case "$1 $2" in
 "home on"|"public on") podman start "tang-$1" >/dev/null ;;
 "home off"|"public off") podman stop -t 1 "tang-$1" >/dev/null ;;
 "t "*) n=$2; shift 2; podman exec -i "tang-$n" sh -s -- "$@" < /root/keys.sh ;;
+"knocks "*) nft list table inet knocks | sed -n 's/.*counter packets \([0-9]*\).*/\1/p' ;;
 "asked "*) podman logs "tang-$2" 2>&1 | grep -c 'POST /rec/' ;;
 esac
 exit 0
@@ -108,7 +112,7 @@ cp "$i" "/root/initrd-$1"; cp "$v" /root/vmlinuz; chmod 644 /root/vmlinuz "/root
 rm -f /mnt/r/root/pw; umount -R /mnt/r/dev /mnt/r/proc /mnt/r/sys /mnt/r/run; umount /mnt/r; sync; cryptsetup close lap 2>/dev/null || cryptsetup close --deferred lap; ls -l /root/initrd-$1
 '''
 
-# NAME: (disk, cable, phone, home's Tang, public Tang, who may ask there: auto|open:SECONDS|removed|demand, the password typed after SECONDS or None, what it shows)
+# NAME: (disk, cable, phone, home's Tang, public Tang, who may ask there: auto|open:SECONDS|removed, home:SECONDS (home's key opened then, the public one never), the password typed after SECONDS or None, what it shows)
 CASES = {
     "nonet-base": ("base", "off", 0, 1, 1, "auto", 0.5, "no network, the slot for home alone: the measure"),
     "nonet": ("away", "off", 0, 1, 1, "auto", 0.5, "no network at all, both slots"),
@@ -117,6 +121,8 @@ CASES = {
     "both": ("away", "hotel", 1, 1, 1, "auto", None, "a hotel's cable and the phone"),
     "home": ("away", "home", 0, 1, 1, "auto", None, "at home: the public port is not asked"),
     "home-phone": ("away", "home", 1, 1, 1, "auto", None, "at home with the phone in: the same"),
+    "home-demand": ("away", "home", 0, 1, 1, "home:8", None, "On demand at home: 8 s after the prompt Unlock disk opens the home's key"),
+    "home-demand-base": ("base", "home", 0, 1, 1, "home:8", None, "the same, the slot for home alone: the measure"),
     "demand": ("away", "hotel", 0, 1, 1, "open:8", None, "On demand: 8 s after the prompt Unlock disk"),
     "demand-phone": ("away", "off", 1, 1, 1, "open:8", None, "On demand by the phone"),
     "public-off": ("away", "hotel", 0, 1, 0, "auto", 12, "the public Tang server is off: the password after 12 s"),
@@ -128,7 +134,7 @@ CASES = {
 
 def wrong(case, res):
     """What a start did not do as its case has it; [] when it did."""
-    _disk, cable, _phone, _home, _public, who, typed, _what = CASES[case]
+    disk, cable, phone, _home, _public, who, typed, _what = CASES[case]
     at, asked, by, out = res["at"], res["asked"], res["by"], []
     if "prompt" not in at or "up" not in at:
         return ["it did not start"]
@@ -139,16 +145,23 @@ def wrong(case, res):
             out.append("it opened without the password")
         elif at["up"] - at["typed"] > 15:
             out.append("%.1f s after the password" % (at["up"] - at["typed"]))
+    if disk == "base" or cable == "off" and not phone:
+        if asked["knocks"]:
+            out.append("the public port was asked without a slot or a network")
+    elif cable != "home" and not asked["knocks"]:
+        out.append("the public port was never asked: the case shows nothing")
+    if who[:5] in ("open:", "home:") and at["up"] < at.get("allowed", 999):
+        out.append("it opened before Unlock disk")
+    if who.startswith("home:"):         # (Clevis's own loop tries every slot while nobody opens the home's: the public port is asked too)
+        return out if asked["home"] else out + ["the Tang server at home was not asked"]
     if cable == "home":
-        if asked["public"] or not asked["home"]:
+        if asked["public"] or asked["knocks"] or not asked["home"]:
             out.append("the public port was asked at home")
     elif asked["home"]:
         out.append("the Tang server at home was reached from away: the drill's own fault")
     elif typed is None:
         if not asked["public"] or [x[2] for x in by] != ["31"]:
             out.append("not opened by the public port")
-        if who.startswith("open:") and at["up"] < at.get("allowed", 999):
-            out.append("it opened before Unlock disk")
     return out
 
 
@@ -264,7 +277,8 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         self.world("home %s" % ("on" if home else "off"))
         self.world("public on")
         n = int(time.time())
-        self.world("t home may %d 1 quince" % n)
+        self.world("t home close quince", check=False)
+        self.world("t home may %d 1 %s" % (n, "" if who.startswith("home:") else "quince"))
         self.world("t public close quince", check=False)
         self.world("t public may %d 1 %s" % (n, "quince" if who == "auto" else ""))
         if who == "removed":
@@ -281,7 +295,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
 <interface type='network'><mac address='52:54:00:46:1b:01'/><source network='lk461-cable'/><model type='e1000e'/><link state='%s'/></interface>%s
 <serial type='unix'><source mode='bind' path='/run/lk461-lap.sock'/></serial><rng model='virtio'><backend model='random'>/dev/urandom</backend></rng></devices></domain>""" % (
             D, system, D, system, disk, more, D, "down" if cable == "off" else "up", usb)
-        before = {n: int(self.world("asked " + n) or 0) for n in ("home", "public")}
+        before, knocks = {n: int(self.world("asked " + n) or 0) for n in ("home", "public")}, int(self.world("knocks"))
         self.sh("cd %s; virsh -q -c qemu:///system destroy lk461-lap >/dev/null 2>&1; rm -f run.qcow2; qemu-img create -q -f qcow2 -b %s-%s.qcow2 -F qcow2 run.qcow2; cat > run.xml"
                 % (D, system, disk), xml.encode())
         began = time.time()
@@ -305,8 +319,8 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
                 con.stdin.write(b"a-drills-password\n")
                 con.stdin.flush()
                 at["typed"] = now
-            if "prompt" in at and who.startswith("open:") and "allowed" not in at and now - at["prompt"] >= float(who[5:]):
-                self.world("t public open 5 quince")
+            if "prompt" in at and who[:5] in ("open:", "home:") and "allowed" not in at and now - at["prompt"] >= float(who[5:]):
+                self.world("t %s open 5 quince" % ("home" if who[:5] == "home:" else "public"))
                 at["allowed"] = time.time() - began
             if b"LK461-UP" in text:
                 at["up"] = now
@@ -316,7 +330,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         with open("%s/%s-%s-%d.log" % (LOGS, system, case, number), "w") as f:
             f.write(log)
         self.world("public on")
-        asked = {n: int(self.world("asked " + n) or 0) - before[n] for n in before}
+        asked = dict({n: int(self.world("asked " + n) or 0) - before[n] for n in before}, knocks=int(self.world("knocks")) - knocks)
         at = {k: round(v - at.get("go", 0), 1) for k, v in at.items() if k != "go"}
         res = dict(system=system, case=case, run=number, at=at, asked=asked, by=re.findall(r"kiwi-away (\w+), (\d+) s: \S+ unlocked by slot (\d+)", log))
         res["wrong"] = wrong(case, res)

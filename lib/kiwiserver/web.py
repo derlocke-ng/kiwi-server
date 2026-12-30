@@ -7033,7 +7033,7 @@ def make_app(control: Control):
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            found = loginsmod.public(control.logins(name))
+            found = loginsmod.control_page(loginsmod.public(control.logins(name)), control.network_mode() == "accounts")
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({"host": name, "logins": found, "accounts": control.has_accounts()}, headers={"Cache-Control": "no-store"})

@@ -2444,6 +2444,7 @@ def logins_place(net, name, shown=None, api=False):
     machine itself, whose each login is, and the passwords one at a time. `shown`: the one just asked for, {key, password};
     `api`: for a controller that draws the page, whose button asks the control node for that one password. Where nobody has
     an account every login is the admins', and nothing is said about it."""
+    from . import logins as loginsmod
     m, shown = next((x for x in net.get("machines") or [] if x["name"] == name), {}), shown or {}
     accounts = any("accounts" in (x.get("modules") or []) for x in net.get("machines") or [])
     ask = "/api/machines/%s/logins/%%s" % name if api else "login-show:%%s:%s" % name
@@ -2460,14 +2461,14 @@ def logins_place(net, name, shown=None, api=False):
         return [head] + ([row(shown["password"], "Password", copy=True, lines=0, password=True, follows=True, buttons=[
             button("Copy", "copy:" + shown["password"], "flat"), button("Hide", "logins:%s" % name, "flat")])] if on else [])
     apps, machine = [], []
-    for x in m.get("logins") or []:
+    for x in loginsmod.control_page(m.get("logins") or [], net.get("mode") == "accounts"):
         chip = [(LOGIN_CHIPS[x["kind"]], "dim")] if accounts and x["kind"] in LOGIN_CHIPS else []
         if x["module"] in ("console", "disk"):
             machine += of(x, what=x["user"], chips=chip)
         elif x["module"] in ("gateway", "dns") and not x["has_password"]:       # (no login: what the devices at home are pointed at)
             machine.append(row(x["label"], "For the devices at home", info=x["note"], lines=0))
-        elif x["module"] == "control" and net.get("mode") == "accounts":
-            apps.append(row(x["label"], "Single sign-on", pills=chip, mark=("login", x["key"]), go=x["address"] or None, link=bool(x["address"])))
+        elif x["module"] == "control" and not x["sso"] and accounts:
+            apps += of(x, what="Network password", chips=chip)
         elif x.get("changed"):          # (as the last rotation found: only what a person types back into the app makes it fit)
             whose = [("Yours", "dim")] if x["sso"] else chip
             apps.append(row(x["label"], "Single sign-on" if x["sso"] else x["user"] or "Password only", pills=[("Changed in the app", "warn")] + whose, mark=("login", x["key"]),

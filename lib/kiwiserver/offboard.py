@@ -298,9 +298,10 @@ class Offboarding:
     def _apps(self):
         """([(machine, app)] whose admin password somebody set in the app, [(machine, app)] that hold API keys of their admin,
         the names of the apps with users of their own)."""
-        from . import rotate
+        from . import people, rotate
         with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
             fleet = self.c.with_apps()[0]
+            people.connected(fleet, fleet.hosts.values())
             here = [(h, m) for h in sorted(fleet.hosts.values(), key=lambda h: h.name) if not h.standby_of for m in h.modules or []]
             return ([(n, m) for n, m, _key in rotate.theirs(fleet)], [(h.name, m) for h, m in here if m in API_KEYS],
                     sorted({OWN_USERS[m] for h, m in here if m in OWN_USERS and not (h.module_settings.get(m) or {}).get("accounts_client")}))

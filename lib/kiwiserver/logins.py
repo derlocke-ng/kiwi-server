@@ -32,7 +32,8 @@ def for_host(host, role, ms):
     with the login's path, or empty when nothing serves it."""
     if not role.stack:
         return whose(console(host))
-    from . import rotate
+    from . import people, rotate
+    people.connected(host.fleet, [host])        # (which apps sign people in with their accounts)
     found = modmod.Renderer(ms).logins(rolesmod.stack_spec(host, role))
     theirs = [k for k in host.fleet.pins() if k.startswith(rotate.THEIRS)] if any(x.get("password") for x in found) else []
     out = [dict(x, has_password=bool(x["password"]), changed="%s%s/%s/%s" % (rotate.THEIRS, host.hostname, x["module"], x.pop("setting", "")) in theirs)
@@ -55,6 +56,13 @@ def whose(rows):
         out.append(dict(x, key=key, kind=kind, sso=bool(x.get("sso")), changed=bool(x.get("changed")),
                         who=used if kind == "program" else ADMINS if kind in ("shared", "emergency") else ""))
     return out
+
+
+def control_page(rows, by_account):
+    """The rows with the control page's own as the network has it: admins log in there with their accounts, or all with the
+    network password (the module cannot know which)."""
+    return [dict(x, **({"kind": "own", "sso": True, "who": "", "note": ""} if by_account else {"kind": "shared", "who": ADMINS}))
+            if x["module"] == "control" else x for x in rows]
 
 
 def one(rows, key):

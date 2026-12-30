@@ -489,6 +489,7 @@ class PlacesTest(unittest.TestCase):
         self.assertIn(("Passwords (Vaultwarden)", "Single sign-on", ["Yours"], "", []), got)
         self.assertIn(("Vaultwarden admin page", "Password only", ["Shared"], "admins", ["Show password"]), got)
         self.assertIn(("Control page", "Single sign-on", ["Yours"], "", []), got)
+        self.assertIn(("Control page", "Network password", ["Shared"], "admins", []), flat(ui.logins_place(made_up_net(mode="password"), "papaya")))
         self.assertIn(("File transfer (SFTP)", "scan · sftp://papaya.example:2224", ["Program"], "scanner in the hall", ["Show password"]), got)
         self.assertEqual([x[2:4] for x in got[-2:]], [(["Emergency"], "admins")] * 2)
         # one admin: no chip, no holder but the one she wrote herself, no info mark on the group

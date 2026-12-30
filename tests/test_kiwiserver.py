@@ -18857,6 +18857,18 @@ class TestLogins(Base):
             self.assertIn(why, err)
         self.assertEqual(len(util.read_text(log).splitlines()), 1)
 
+    def test_the_shared_login_is_for_emergencies_once_people_sign_in_with_their_accounts(self):
+        """`accounts connect` keeps the app's client in a file of its own (the lab, 30 Dec 2026: it still said shared)."""
+        f = self.network()
+        folder = os.path.join(os.path.dirname(f.path), "secrets", "accounts")
+        os.makedirs(folder, exist_ok=True)
+        for part in ("cloud", "vault"):
+            util.write_text(os.path.join(folder, "sh3-%s.json" % part), json.dumps({"client": "kiwi-" + part, "issuer": "https://id.kiwi/x", "secret": "s"}), 0o600)
+        hosts, _err = self.logins(f.path, "sh3")
+        self.assertEqual([(x["label"], x["kind"], x["sso"]) for x in hosts["sh3"]["logins"]], [
+            ("Files (Nextcloud)", "emergency", True), ("Passwords (Vaultwarden)", "own", True), ("Portainer", "shared", False),
+            ("Console password", "emergency", False)])
+
     def test_a_password_that_a_person_changed_in_the_app_is_marked(self):
         """What the last rotation found (rotate.THEIRS): the password here does not log in."""
         from kiwiserver import rotate
@@ -28314,14 +28326,21 @@ class TestFirstRunPage(StoreBase):
         self.assertIn('https://pihole.%s/admin' % host.hostname, body)
         self.assertEqual(body.count(">Show password</a>"), 1)
         self.assertNotIn(pihole, body)
-        for word in ("Shared", "Yours", "Emergency", ">admins<"):                 # (nobody has an account: whose it is goes without saying)
-            self.assertNotIn(word, body)
+        for word in (">Shared<", ">admins<"):                                       # (its preset has the accounts app: whose it is is said)
+            self.assertIn(word, body)
         self.assertNotIn("login shown", str(self.c.audit_tail(20)))
         status, body, headers = self.ask("/hosts/%s/logins?show=dns-server-pi-hole.dns" % master, cookie=cookie)
         self.assertIn(pihole, body)
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "login shown: DNS server (Pi-hole)")
-        self.assertIn("no login nope here", self.ask("/hosts/%s/logins?show=nope" % master, cookie=cookie)[1])
+        self.assertIn("No login nope here", self.ask("/hosts/%s/logins?show=nope" % master, cookie=cookie)[1])
         self.assertEqual(self.ask("/hosts/nobody/logins", cookie=cookie)[0], 303)
+        # Kiwi reads the page as a place: its button is the address of that one password, which the page never sends it
+        before, one = len(self.c.audit_tail(50)), "/api/machines/%s/logins/dns-server-pi-hole.dns" % master
+        for q in ("", "&show=dns-server-pi-hole.dns"):
+            said = json.loads(self.ask("/hosts/%s/logins?format=json%s" % (master, q), cookie=cookie)[1])
+            self.assertEqual((said["place"]["key"], said["acts"][one]["href"]), ("logins", one))
+            self.assertNotIn(pihole, json.dumps(said))
+        self.assertEqual(len(self.c.audit_tail(50)), before)
         self.assertNotIn(pihole, util.read_text(os.path.join(self.c.run, "fleet.json")))    # nor in what the page keeps
         # a machine that is not on the VPN yet has no card
         self.assertNotIn('/logins"', self.ask("/hosts/%s?tab=services" % self.node(), cookie=cookie)[1])
@@ -28335,7 +28354,7 @@ class TestFirstRunPage(StoreBase):
         status, said, _ = self.ask(api, cookie=cookie)
         self.assertEqual(status, 200)
         answer = json.loads(said)
-        self.assertEqual((answer["host"], answer["accounts"]), (master, False))
+        self.assertEqual((answer["host"], answer["accounts"]), (master, True))
         self.assertEqual([(x["key"], x["label"], x["address"], x["user"], x["kind"], x["who"]) for x in answer["logins"]], [
             ("dns-server-pi-hole.dns", "DNS server (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", "shared", "admins")])
         self.assertNotIn(pihole, said)

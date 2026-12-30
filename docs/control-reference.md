@@ -1389,7 +1389,8 @@ beginning, each step and the end, and names the person who began it for every st
 Nobody offboards themselves, and nobody changes a line of their own offboarding.
 
 `kiwi-server control offboard <fleet> NAME` lists the same; `--yes` starts it, with
-`--only ssh,luks` for some of the rotations and `--over cloud@papaya=anna,git@papaya=nobody` for who takes over.
+`--only ssh,luks` for some of the rotations, `--over cloud@papaya=anna,git@papaya=nobody` for who takes over and `--last` when it is the last
+admin.
 
 ### Who takes over?
 
@@ -1403,18 +1404,20 @@ have logged in to that app before can be chosen.
 | Paperless | Documents with their share links, tags, correspondents, types and storage paths | Saved views, mail accounts. A tag of a name the new owner has too |
 | Immich, Vaultwarden | Nothing: these apps have no such way | A line under *Who takes over?* leads there |
 
-1. The hand-overs are the first jobs, before any rotation.
-2. After each one the control node looks at both people in the app: nothing may be left at the one, and it has to be at the other.
-3. Only then the app disables the person's user and ends its sessions, API keys and SSH keys. All other apps do it at once, and so does the account.
+1. The person's access ends first, in every app: the user is disabled, and sessions, app passwords, API tokens and SSH keys stop working.
+2. Then the hand-overs run one after the other, before any rotation. Public links and share links of these things do not open until then.
+3. After each one the control node looks at what the new owner has: every file, calendar, repository and document that was on the list
+   before has to be there.
 
-If a hand-over fails, its row says why. The person can still use this app then, until **Retry** works or you choose **Skip**. Nothing is
-deleted: **Retry** goes on with what is left. After a restart the control node goes on with the open steps.
+If an app has not ended the access, nothing is handed over there, and the row says why. If a hand-over fails, **Retry** goes on with what is
+left. Nothing is deleted. After a restart the control node goes on with the open steps. An app that does not answer when you begin has a row
+of its own: choose **Retry** once it runs, then who takes over there.
 
 *Nobody* leaves everything with the disabled user. Colleagues then lose what that person shared with them. You can hand it over later:
 choose **Offboard…** again.
 
 In a network without accounts the page goes by the name: the app's user who is called like the person. *Not theirs* leaves that user alone.
-With every other choice the user is disabled at the end. The app's own admin, which the admins share, is never taken for a person.
+With every other choice the user is disabled first. The app's own admin, which the admins share, is never taken for a person.
 
 For one app alone, without offboarding anybody:
 
@@ -1422,6 +1425,9 @@ For one app alone, without offboarding anybody:
 kiwi-server accounts ~/kiwi/fleet.yaml handover carla                       # what is theirs, and who could take over
 kiwi-server accounts ~/kiwi/fleet.yaml handover carla cloud@papaya anna     # done
 ```
+
+An account that is enabled stays so: this command only moves the things. Two hand-overs in one app wait for each other. When somebody else
+has the things already, the command names them and changes nothing.
 
 ### What stays open
 

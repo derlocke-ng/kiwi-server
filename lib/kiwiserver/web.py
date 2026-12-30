@@ -9730,7 +9730,7 @@ def make_app(control: Control):
             rec = await run_in_threadpool(offboard_begin, name, chosen, u, form.get("last") == "1", over)
         except KiwiError as e:
             return went(request, place, error=str(e))
-        return offboard_went(request, rec["name"], rec, "%s is being offboarded: their access ends now." % rec["name"])
+        return went(request, *offboard_said(rec["name"], rec, "%s is being offboarded: their access ends now." % rec["name"]))
 
     @app.post("/accounts/offboard/{name}/{what}")
     def offboard_mark(request: Request, name: str, what: str, key: str = Form(""), to: str = Form(""), csrf: str = Form("")):
@@ -9747,13 +9747,13 @@ def make_app(control: Control):
             return went(request, place, error=str(e))
         title = next((x["title"] for x in rec["steps"] + rec["hand"] if x["key"] == key), "")
         said = "%s: %s." % (title, {"retry": "tried again now", "skip": "skipped", "give": "goes over"}.get(what, "done"))
-        return offboard_went(request, who, rec, said)
+        return went(request, *offboard_said(who, rec, said))
 
-    def offboard_went(request, who, rec, said):
-        """Its place again; back to the list when that was the last line of it."""
+    def offboard_said(who, rec, said):
+        """(where to, what is said): its place again; back to the list when that was the last line of it."""
         if control.offboarding().under_way(who):
-            return went(request, "/accounts/offboard/%s" % urllib.parse.quote(who, safe=""), said)
-        return went(request, "/accounts" if any(s["key"] == "account" for s in rec["steps"]) else "/controllers", "%s Nothing is left: %s is offboarded." % (said, who))
+            return "/accounts/offboard/%s" % urllib.parse.quote(who, safe=""), said
+        return "/accounts" if any(s["key"] == "account" for s in rec["steps"]) else "/controllers", "%s Nothing is left: %s is offboarded." % (said, who)
 
     @app.get("/api/accounts/offboard")
     def api_offboarding(request: Request):

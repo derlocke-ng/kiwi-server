@@ -557,21 +557,27 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
   node's loop. The page's own users (`admin`, `account:…`) have no person, and no controller is called `admin`.
 - **Who takes over** (backlog 742, `handover.py`). The view asks the apps what is theirs (`take`: a row for each app, `take_error`), kept two
   minutes; an app that does not answer is a row that says so. A choice is a step `over:APP@MACHINE` with `to`, a job
-  `handover` before the rotations: `kiwi-server accounts FLEET handover NAME APP@MACHINE WHO`. That command gives, looks at
-  both users afterwards and fails when something is left, so the job's `ok` says it. It can be started again anywhere. Nextcloud's
-  own transfer runs as a unit of the machine (`kiwi-hand-over-cloud`): neither a cut connection nor a restarting control node stops
-  it between the files and their shares, and whoever comes again waits for it.
-  The account ends at once, and every app is told the same (people.py). An app with a hand-over that is not over keeps this one
-  back: `people.hold` in the network's state, set before the account is disabled, so also an apply from a computer does not end
-  them there. It goes when the step is `ok` or `skipped`. A failed one keeps them on and the row says so.
-  Without accounts the job itself disables the app's user, after its look.
+  `handover` before the rotations: `kiwi-server accounts FLEET handover NAME APP@MACHINE WHO`.
+  - Access ends first. The step waits until the account's step is `ok`, and the command has the app end the access of a disabled or deleted
+    account by its id before it moves anything (`people.ended`); an app that has not is an error. Without accounts a step
+    `off:APP@MACHINE` of its own disables the app's user, in every app before the first hand-over; it cannot be skipped alone.
+  - A record on the machine (`/var/lib/kiwi-server/hand-over/APP-LEAVER-NEWOWNER`, ids as hashes) lists by number what is to go. The step
+    is `ok` when every number of it is the new owner's; what is gone from both is an error, and so is a list that nobody can check any
+    more. With `.done` beside it the same command answers again what it did. A record is kept for 90 days.
+  - One hand-over per app and machine at a time (`flock`, and `APP.now` while it runs in the background). Who waited reads the list anew.
+  - Nextcloud's own transfer runs as a unit of the machine (`kiwi-hand-over-cloud`): neither a cut connection nor a restarting control
+    node stops it between the files and their shares, and whoever comes again waits for it.
+  - Paperless' documents move in one transaction with the order for the search index: a queue that is down moves nothing.
+  - An app that did not answer at the beginning is a failed `over:` step with `to: ""`. **Retry** asks it; then the step carries `people`,
+    `has` and `user`, and `{"what": "give", "to": who}` chooses.
 - API: `POST /api/accounts/offboard/NAME` with `{}` (what it would do, or how far it is), `{"rotate": [keys], "over": {"APP@MACHINE": who, or "-"}}`
-  (begin) or `{"key", "what": "retry"|"skip"|"done"}`; `GET /api/accounts/offboard` lists the open ones.
+  (begin; `"last": true` for the last admin) or `{"key", "what": "retry"|"skip"|"done"|"give", "to"}`; `GET /api/accounts/offboard` lists the open ones.
 - **An app's own users at Enable single sign-on** (`handover.users`, `handover.join`). Who logs in with an account gets a new, empty
   user in Nextcloud, Immich and Paperless. The question's answer is kept in the network's state (`people.join`), because the app
   knows the accounts only after an apply; the end of that apply does it (`cli.joins_now`), and one that failed is tried again with the next.
   Paperless ties the account to the old user, Nextcloud's things go to the account's user, which is made before its first login.
-  Afterwards the same place is *Own users…*, and a job does it at once. API: `GET` and `POST /api/accounts/sign-on/MACHINE/APP`, `{"join": {user: account}}`.
+  Afterwards the same place is *Own users…*, and a job does it at once. API: `GET` and `POST /api/accounts/sign-on/MACHINE/APP`, `{"join": {user: account}}`,
+  with `"enable": false` only noted: `accounts join` of a controller goes this way.
 - Not covered: sessions that are still open inside the apps, and what a person wrote down or copied by other
   means. The page says what is left to do by hand.
 

@@ -294,8 +294,8 @@ SWITCHES = (("peers", True), ("internet", True), ("admin", False))      # of a V
 def vpn_merged(groups, names):
     """The rules of one device in the groups `names`: what they give added up, what they block added up (a block always wins:
     _vpn_blocked, groups.rules). `exit`: of the first of them that names one. `apart`: what a group has only with everything
-    ("all") AND switches, where none of these alone has them: this master's containers; what is outside the VPN and not the
-    Internet (linked networks it does not name, the LAN behind this master)."""
+    ("all") AND switches, where none of these alone has them: this master's containers; what is outside the VPN and neither the
+    Internet nor a linked network (the LAN behind this master)."""
     of = [groups[n] or {} for n in names]
     out = {"of": list(names), "reach": [], "block": []}
     for g in of:

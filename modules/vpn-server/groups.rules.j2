@@ -32,7 +32,7 @@
 {% set ours = p.mesh | link_ranges(federation, mesh_subnet) %}
 {% for g in all_groups.values() %}
 {% set reach = g.get('reach', ['all']) or [] %}
-{% set gives = (pname in reach or ('all' in reach and g.get('internet', true) and 'outside' not in (g.apart or []))) and pname not in (g.block or []) %}
+{% set gives = (pname in reach or 'all' in reach) and pname not in (g.block or []) %}
 {% for net in ours %}
 -A KIWI_GROUPS_FWD -s {{ g.subnet }} -o wg-fed -d {{ net }} {{ '-m connmark ! --mark ' ~ mark ~ ' ' if gives else '' }}-j DROP
 {% if gives %}
@@ -136,8 +136,9 @@
 -A KIWI_GROUPS_IN -s {{ subnet }} -j DROP
 {% endif %}
 {# A link named by the group is neither a local peer nor the Internet. Inside our own range only packets
-   going over the link count. The marks of translated links were checked above. #}
-{% for pname, p in (federation or {}).items() if pname in reach and pname not in block %}
+   going over the link count. The marks of translated links were checked above. A group with everything has every link, also
+   without the Internet or the other devices: what the other network does not share stays refused there #}
+{% for pname, p in (federation or {}).items() if (pname in reach or ('all' in reach and not (internet and peers))) and pname not in block %}
 {% set via = '-o wg-fed ' if p.mesh | link_ranges(federation, mesh_subnet) else '' %}
 {% for net in p.mesh | link_ranges(federation) %}
 -A KIWI_GROUPS_FWD -s {{ subnet }} {{ via }}-d {{ net }} -j ACCEPT
@@ -211,7 +212,7 @@
 -A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ mesh_subnet }} -j DROP
 {% endif %}
 {% endif %}
-{% if 'all' not in reach or 'outside' in apart %}
+{% if 'all' not in reach %}
 {# the linked networks: only those the group's reach names (everything else stays theirs to refuse too) #}
 {% for pname, p in (federation or {}).items() if pname not in reach %}
 {# (a translated one's addresses can be ours too: those are refused above, over the link only: here they are this network's devices) #}

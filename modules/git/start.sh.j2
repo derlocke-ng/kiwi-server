@@ -3,6 +3,22 @@
 # The password comes in KIWI_ADMIN_PASSWORD. Forgejo itself does not get it, and nothing
 # here prints it. It is on a command line only while one forgejo command runs: when the
 # user is made, and when the password in Forgejo is not the one in the settings.
+{% if user_id is none %}
+if [ "${1:-}" = as-owner ]; then
+    # kiwi-stack gives a new folder to the stack user and preserves an existing owner.
+    # Change only the image's git account. Both Forgejo and its admin commands need that name.
+    set -e
+    owner=$(stat -c %u:%g /var/lib/gitea)
+    uid=${owner%:*} gid=${owner#*:}
+    # (a folder of root's: the image's own number, as before. The group first: the look above reads the user's line)
+    if [ "$uid" -gt 0 ] && [ "$gid" -gt 0 ] && [ "$(id -u git):$(id -g git)" != "$owner" ]; then
+        sed -i "s/^git:x:[0-9]*:/git:x:$gid:/" /etc/group
+        sed -i "s/^git:x:[0-9]*:[0-9]*:/git:x:$uid:$gid:/" /etc/passwd
+        [ "$(id -u git):$(id -g git)" = "$owner" ] || exit 1
+    fi
+    exec /bin/su -p -s /bin/sh git /kiwi-start.sh
+fi
+{% endif %}
 pw=$KIWI_ADMIN_PASSWORD
 user=$KIWI_ADMIN_USER
 email=$KIWI_ADMIN_EMAIL

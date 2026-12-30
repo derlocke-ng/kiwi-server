@@ -519,8 +519,16 @@ nat -A KIWI_POSTROUTING -o wg0 -s {{ mesh_subnet }} -m conntrack --ctstate DNAT 
 # stack address, and what runs beside the VPN server at 127.0.0.1. Neither is in a range, so the DNS gave them both
 # addresses of a name in turn, and the one in {{ phones_subnet }} leads nowhere from here: it is translated for what
 # comes in on wg0 only. Every name this master looks up has its one address.
+{% if runtime == 'docker' %}
+# Docker's own resolver at 127.0.0.11 is left alone: a new Pi-hole asks it for the names of its first start, before it answers
+# itself. That resolver asks {{ container_ip }} first, which counts as asked at {{ server_ip }} too, and the next one while nothing answers there.
+{% endif %}
 {% for proto in ['udp', 'tcp'] %}
 nat -A KIWI_PREROUTING ! -i wg0 -p {{ proto }} --dport 53 -m addrtype --dst-type LOCAL -j DNAT --to-destination {{ server_ip }}
+{% if runtime == 'docker' %}
+nat -A KIWI_OUTPUT -d 127.0.0.11/32 -p {{ proto }} --dport 53 -j RETURN
+nat -A KIWI_OUTPUT -d {{ container_ip }}/32 -p {{ proto }} --dport 53 -j DNAT --to-destination {{ server_ip }}
+{% endif %}
 nat -A KIWI_OUTPUT -d 127.0.0.0/8 -p {{ proto }} --dport 53 -j DNAT --to-destination {{ server_ip }}
 {% endfor %}
 else

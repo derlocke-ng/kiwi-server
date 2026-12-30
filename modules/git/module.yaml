@@ -42,7 +42,7 @@ derived:
 validate:
   - when: "ssh_port < 0 or ssh_port > 65535"
     error: "Use 1 to 65535 for git.ssh_port or 0 to turn SSH off."
-  - when: "user_id < 1"
+  - when: "user_id is not none and user_id < 1"
     error: "Choose a user and group ID above zero."
   - when: "admin_user | lower in ['admin', 'api', 'user', 'ghost', 'explore', 'login', 'org', 'repo', 'v2']"
     error: "git.admin_user: Forgejo keeps the name {{ admin_user }} for itself; take another one, e.g. kiwi"
@@ -144,8 +144,8 @@ settings:
     type: int
     group: Advanced
     label: User and group ID
-    help: "Run as this user and group. Both IDs must match the owner of the app's folders."
-    default: 1000
+    help: "Leave this empty to run Forgejo as the owner and group of its data folder. A number sets both IDs and must match the folder."
+    default: null
   - key: extra_env
     type: map
     group: Advanced

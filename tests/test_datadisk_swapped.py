@@ -63,6 +63,72 @@ class Machine(keys.OnTheMachine):
                          {k: v for k, v in was.items() if k not in ("open", "mounted", "gone")})
 
 
+class TestWhichDiskItWas(Machine):
+    """An apply notes which disk each data disk is, so that an erase tells a copy of it from it (backlog 516)."""
+
+    def devices(self):
+        path = os.path.join(self.t, "keys", "devices")
+        return util.read_text(path) if os.path.exists(path) else None
+
+    def hardware(self, **ids):
+        """What lsblk says of each disk: its serial number, its WWN and its partition's id. The one that is open at the mount point stands on `opened`."""
+        opened = ids.pop("opened", None)
+        rows = "".join("  %s) echo 'NAME=\"x1\" TYPE=\"part\" SERIAL=\"\" WWN=\"\" PARTUUID=\"%s\"'; echo 'NAME=\"x\" TYPE=\"disk\" SERIAL=\"%s\" WWN=\"%s\" PARTUUID=\"\"' ;;\n" % (
+            "*/mapper/*" if n == "mapper" else self.dev(n), x[2] if len(x) > 2 else "p1", x[0], x[1]) for n, x in (dict(ids, mapper=ids[opened]) if opened else ids).items())
+        write(os.path.join(self.t, "bin", "lsblk"), "#!/bin/bash\ncase ${!#} in\n%s  *) exit 1 ;;\nesac\n" % rows)
+        os.chmod(os.path.join(self.t, "bin", "lsblk"), 0o755)
+
+    def noted(self):
+        name, uuid, which = self.devices().split()
+        self.assertEqual((name, uuid), ("kiwi-data" + self.at.replace("/", "-"), self.disk("a")["uuid"]))
+        return which
+
+    def test_its_wwn_else_its_serial_number_and_its_partition(self):
+        """No two of these are one disk, however alike what they say of themselves is."""
+        self.put(a={})
+        self.hardware(a=("", ""), opened="a")                   # (one that never said a number has no line)
+        self.assertEqual((self.role("a").returncode, self.devices()), (0, None))
+        seen = []
+        for ids in (("WD 1/2", "0x5000c500"), ("WD 1/2", ""), ("WD_1_2", ""), ("0x5000c500", ""), ("WD 1/2", "0x5000c500", "p2")):
+            self.hardware(a=ids, opened="a")
+            r = self.role("a")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            seen.append(self.noted())
+        self.assertEqual(len(set(seen)), 5, seen)
+        self.hardware(a=("another serial number", "0x5000c500"), opened="a")
+        self.assertEqual(self.role("a").returncode, 0)
+        self.assertEqual(self.noted(), seen[0])                 # (its WWN says it)
+
+    def test_a_disk_that_does_not_say_it_now_keeps_its_line(self):
+        self.put(a={})
+        self.hardware(a=("S1", ""), opened="a")
+        self.assertEqual(self.role("a").returncode, 0)
+        was = self.noted()
+        for now in ({}, {"a": ("", ""), "opened": "a"}):        # (lsblk fails; it answers without a number)
+            self.hardware(**now)
+            r = self.role("a")
+            self.assertEqual((r.returncode, self.devices() and self.noted()), (0, was), r.stdout + r.stderr)
+        self.none()
+        self.assertIsNone(self.devices())
+
+    def test_the_disk_that_is_open_is_noted_not_a_copy_that_came_since(self):
+        self.put(a={})
+        self.hardware(a=("S1", ""), opened="a")
+        self.assertEqual(self.role("a").returncode, 0)
+        was = self.noted()
+        self.hardware(a=("the copy", ""), old=("S1", ""), opened="old")      # (its LUKS id leads to the copy by now)
+        self.assertEqual(self.role("a").returncode, 0)
+        self.assertEqual(self.noted(), was)
+
+    def test_a_disk_without_encryption_has_no_line(self):
+        self.put(a={}, b={"fs": "ext4"})
+        self.hardware(a=("S1", ""), b=("S2", ""), opened="a")
+        other = self.at + "-b"
+        r = self.run_role([(self.dev("a"), self.at, "xfs", True), (self.dev("b"), other, "ext4", False)], {self.at: "tang"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.noted())                           # (one line, the encrypted one's)
+
+
 class TestTheKeyOfTheRightDisk(Machine):
     """With Tang servers the machine makes a new disk's key itself, and until the control node has seen the disk it is the only one."""
 

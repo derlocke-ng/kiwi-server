@@ -8010,8 +8010,19 @@ def activity_lines(out):
         if isinstance(t, (int, float)) and not isinstance(t, bool) and t:
             return util.at(t, "%Y-%m-%d %H:%M")
         return timeline.said_at(t or j.get("id"))[:16]
-    lines = ["Jobs"]
+    from . import ui as uimod
+    queue = out.get("queue") or []
+    waiting = {j["id"] for j in queue}
+    lines = []
+    if queue:
+        group = uimod.waiting_jobs(queue)
+        lines.append(group["title"])
+        for job, row in zip(queue, group["rows"]):
+            lines.append("  %s  %s  %s" % (job["id"], row["title"], row["sub"]))
+    lines.append("Jobs")
     for j in out.get("jobs") or []:
+        if j.get("id") in waiting:
+            continue
         lines.append("  %-16s %-8s %s %s  (%s)" % (when(j), j.get("state") or "", j.get("action") or "",
                                                   " ".join(j.get("hosts") or []), j.get("user") or ""))
     lines.append("Audit log")
@@ -8873,7 +8884,8 @@ def cmd_control(args):
             raise KiwiError("which action? kiwi-server control run <network> apply <machine…> (as the control page's buttons: %s)"
                             % ", ".join(sorted(ACTIONS)))
         if not controlsync.run_api(fleet_dir, fleet_name, args.link, args.more or [], key,
-                                   module=getattr(args, "part", None) or "", at=getattr(args, "at", None) or "", yes=args.yes):
+                                   module=getattr(args, "part", None) or "", at=getattr(args, "at", None) or "", yes=args.yes,
+                                   **({"after": args.after} if getattr(args, "after", None) else {})):
             sys.exit(1)
         return
     if args.action == "ack":            # "I have it", for an emergency the control node told (its key)
@@ -9049,7 +9061,7 @@ def cmd_serve(args):
             return
     os.environ.pop(util.NAMES_ASKED, None)      # the node reads its jobs' output as it is said; a command asks itself
     c = controlmod.Control(args.fleet, kiwi_cmd=[sys.executable, "-m", "kiwiserver"],
-                           status_minutes=args.status_minutes)
+                           status_minutes=args.status_minutes, resume_jobs=not args.set_password)
     if args.set_password:
         import getpass
         if c.network_mode() != "password":
@@ -17763,6 +17775,7 @@ def build_parser():
                                                             "name, shared (whoever is logged in there) or nobody")
     s.add_argument("--admin-here", metavar="NAME=on|off", help="controllers: an account at this shared controller keeps its own role "
                                                                "(on) or is operator at most (off); set from another one")
+    s.add_argument("--after", metavar="JOB", help="With control run, wait for this job to succeed and its machines to come back unlocked.")
     s.add_argument("--part", metavar="NAME", help="run: the app (move, switch), the container or the Tang server the job is for")
     s.add_argument("--action", "--at", dest="at", metavar="WHAT",
                    help="run: what to do with it (container: restart, stop, start, start-anyway, go-back, forget) or a backup's time (restore); "

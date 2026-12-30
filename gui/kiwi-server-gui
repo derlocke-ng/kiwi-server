@@ -3453,14 +3453,16 @@ class ActivityDialog(Area):
 
     def fill(self):
         from kiwiserver import timeline
+        queue = [q for q in (self.got or {}).get("queue") or [] if self.mine(q)]
+        self.handlers = {"show": self.pick, "stop-job": lambda jid: self.win.stop_node_job(jid, self.load)}
         if not CLASSIC_UI:          # the audit log from kiwiserver.ui, as the control page draws it
             missing = (["The control node did not answer (%s): what was done through it is not here." % self.why]
                        if self.got is None else []) + (["%s did not answer: what it remembers itself is not here." % self.host]
                                                         if self.host and self.own is None else [])
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=18, margin_bottom=30, margin_start=14,
                           margin_end=14)        # (a Column's measures, in the scrolling window this area has)
-            for w in self.win.ui_long(self, uimod.audit_log(self.items, getattr(self, "which", "all"), missing, self.host), "/activity",
-                                      self.fill, local={"show": self.pick}):
+            for w in self.win.ui_long(self, uimod.audit_log(self.items, getattr(self, "which", "all"), missing, self.host, queue),
+                                      "/activity", self.fill, local=self.handlers):
                 box.append(w)
             adj = self.scroll.get_vadjustment()
             GLib.idle_add(lambda top=adj.get_value(): adj.set_value(min(top, max(0.0, adj.get_upper() - adj.get_page_size()))) and False)
@@ -3477,7 +3479,10 @@ class ActivityDialog(Area):
             for m in missing:
                 g.add(plain_row(m))
             page.add(g)
-        shown = timeline.keep(self.items, getattr(self, "which", "all"))
+        if queue:
+            for w in self.win.ui_draw([uimod.waiting_jobs(queue)], local=self.handlers):
+                page.add(w)
+        shown = timeline.keep(uimod.outside_queue(self.items, queue), getattr(self, "which", "all"))
         for day, entries in timeline.by_day(shown):
             g = Adw.PreferencesGroup(title=day)
             for i in entries[:150]:
@@ -3492,7 +3497,7 @@ class ActivityDialog(Area):
                     row.add_suffix(Gtk.Label(label=word, css_classes=["error" if i["state"] == "failed" else "dim-label"]))
                 g.add(row)
             page.add(g)
-        if not shown:
+        if not shown and not queue:
             words = ("Nothing of this kind in the last 30 days." if self.host
                      else "Nothing of this kind since the control node's secret store was last opened.")
             if not missing:
@@ -8933,6 +8938,9 @@ class Window(Adw.ApplicationWindow):
         # a job of the control node's (heard_bar); the ones opened here; the ones that were this window's own
         self._node_bar, self._node_seen, self._node_mine = None, set(), set()
         content_tb.add_top_bar(self.jobbar)
+        self.job_queue = Gtk.ScrolledWindow(visible=False, propagate_natural_height=True, max_content_height=180,
+                                            hscrollbar_policy=Gtk.PolicyType.NEVER)
+        content_tb.add_top_bar(self.job_queue)
         self.content_page = Adw.NavigationPage(title="Overview", child=content_tb)
 
         self.split = Adw.NavigationSplitView(sidebar=self.side_page, content=self.content_page,
@@ -9530,6 +9538,8 @@ class Window(Adw.ApplicationWindow):
         path = os.path.abspath(path)
         network_zone(path)              # every time shown (util.at)
         self.generation += 1
+        self.job_queue.set_visible(False)
+        self.job_queue.set_child(None)
         self.polling = False
         if was is None:         # another network. The same one read again keeps what is known until the new answers
             # come: emptied, every page stood without its groups, states and counts for that moment, and a page
@@ -12937,6 +12947,8 @@ class Window(Adw.ApplicationWindow):
         own = (getattr(self, "ui_local", None) or {}).get(verb)
         if own:                             # (the area being drawn has its own way: taken now, it is gone after the drawing)
             return lambda *typed: own(rest, *typed)
+        if verb == "stop-job":
+            return lambda: self.doc.path == path and self.stop_node_job(rest)
         if do.startswith("https://"):
             return lambda: Gtk.UriLauncher.new(do).launch(self, None, None)
         if do.startswith("/"):
@@ -15515,6 +15527,31 @@ class Window(Adw.ApplicationWindow):
                     time.sleep(1)
         threading.Thread(target=worker, name="kiwi-control-watch", daemon=True).start()
 
+    def stop_node_job(self, jid, again=None):
+        """Stop through the same controller that reads Activity. A job here may still be busy."""
+        from kiwiserver import controlsync
+        if not jid.replace("-", "").isalnum():
+            return
+        folder, gen = self.doc.dir, self.generation
+
+        def done(error):
+            if self.generation == gen:
+                if error:
+                    self.toast(error, "bad")
+                if again:
+                    again()
+            return False
+
+        def work():
+            try:
+                api, _key = controlsync.api_for(folder)
+                status, got = api.call("POST", "/api/jobs/%s/stop" % jid, {})
+                ok = status == 200 and got.get("stopped")
+                GLib.idle_add(done, "" if ok else got.get("error") or "This job could not be stopped.")
+            except (KiwiError, OSError) as e:
+                GLib.idle_add(done, str(e))
+        threading.Thread(target=work, daemon=True).start()
+
     def heard_bar(self, gen, bar):
         """The bar of a job on the control node, whoever started it (the page, Kiwi, another controller), as its event
         `applying` says it; None: none. Shown under the header bar while this window runs no job of its own (521 A). A
@@ -15522,6 +15559,11 @@ class Window(Adw.ApplicationWindow):
         if gen != self.generation:
             return False
         bar = bar if isinstance(bar, dict) and bar.get("title") else None
+        queue = (bar or {}).get("queue") or []
+        self.job_queue.set_child(self.ui_draw([uimod.waiting_jobs(queue)])[0] if queue else None)
+        self.job_queue.set_visible(bool(queue))
+        if queue and any(q["id"] == bar.get("job") for q in queue):
+            bar = None                 # the waiting job already has its row
         if bar and bar.get("job") and self.busy and self._job_lines is not None:
             self._node_mine.add(bar["job"])
         self._node_bar = bar

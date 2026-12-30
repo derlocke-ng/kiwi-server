@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from kiwiserver import careful, cli, control as controlmod, power, remote, timeline, util  # noqa: E402
-from test_kiwiserver import Base, WebBase, _have_web, eventually, have  # noqa: E402
+from test_kiwiserver import Base, WebBase, _have_web, eventually, have, serve_app  # noqa: E402
 
 HOSTS = ["a", "b", "c"]
 # a stand-in for kiwi-server: says that it began, waits until the test lets it go, says that it ended
@@ -39,7 +39,7 @@ class QueueBase(WebBase):
         os.makedirs(self.go)
         open(self.book, "w").close()
         self.c.kiwi = [sys.executable, "-c", SCRIPT % (HOSTS, self.book, self.go, self.go, self.book, self.book + ".told", self.go)]
-        self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": n, "phase": "applied"} for n in HOSTS]}
+        self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": n, "hostname": n, "role": "bare", "phase": "applied"} for n in HOSTS]}
         self.c.QUEUE_TICK = 0.2
 
     def tearDown(self):
@@ -284,18 +284,351 @@ class TestJobQueue(QueueBase):
         for a in controlmod.CHANGES:
             self.assertIn(a, timeline.VERBS, "no words for it in the log")
 
-    def test_a_restart_of_the_control_node_leaves_nothing_that_holds_the_next_job_up(self):
-        self.c.start("apply", ["a"], user="admin")
+    def restart(self):
+        old = self.c
+        self.c = controlmod.Control(self.f.path, kiwi_cmd=old.kiwi, run_dir=old.run + "-new")
+        self.c.fleet_info, self.c.look, self.c.QUEUE_TICK = old.fleet_info, lambda: None, 0.1
+
+    def test_restart_keeps_the_order_until_login_and_takes_each_job_only_once(self):
+        # The service disappeared after accepting the jobs, before their threads ran.
+        with mock.patch.object(threading.Thread, "start"), mock.patch.dict(os.environ, KIWI_CONTROL_HOST="a"):
+            first = self.c.start("apply", ["a"], user="pixel")
+            second = self.c.start("status", ["a"])
+            out = self.c.start("plan", ["a"])
+            timer = self.c.start("check", user="control")
+        path = os.path.join(self.c.dir, "queue.json")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        saved = util.read_text(path)
+        self.assertNotIn(timer, saved)
+        self.c.lock_store()
+        self.restart()
+        self.assertEqual([q["id"] for q in self.c.queue()], [first, second, out])
+        self.assertEqual(self.c.job(first)["user"], "pixel")
+        self.assertIn("secret store", self.c.job(first)["waits"])
+        self.assertTrue(self.c.stop(out))
+        self.assertNotIn(out, util.read_text(path))
+        self.ended(out, "stopped")
+        self.assertEqual(self.said(), [])
+        self.assertTrue(self.c.login(self.PW))
         self.began("apply-a")
-        waiting = self.c.start("status", ["a"], user="admin")
-        self.waits(waiting, 1)
-        again = controlmod.Control(self.f.path, kiwi_cmd=self.c.kiwi, run_dir=os.path.join(self.tmp, "ram"))    # (started anew)
-        again.fleet_info, again.look = self.c.fleet_info, lambda: None
-        self.assertEqual(again.queue(), [])
-        new = again.start("plan", ["a"], user="admin")
-        self.began("apply-a", "plan-a")                                 # the new process's queue starts empty
+        self.assertNotIn(first, util.read_text(path))
+        self.waits(second, 1)
         self.let("all")
-        eventually(lambda: again.job(new)["state"], lambda s: s == "ok")
+        self.ended(second)
+        self.assertEqual(self.said(), ["apply-a", "status-a"])
+        # Even an old copy left beside a job that has already run cannot replay it.
+        util.write_text(path, saved, 0o600)
+        self.restart()
+        self.assertEqual(self.c.queue(), [])
+        self.assertEqual([self.state(j) for j in (first, second, out)], ["ok", "ok", "stopped"])
+        self.assertEqual(self.said(), ["apply-a", "status-a"])
+
+    def test_a_job_with_input_and_an_old_job_need_a_new_request(self):
+        with mock.patch.object(threading.Thread, "start"):
+            password = self.c.start("router", ["a"], at="root@192.0.2.1", secret="test-router-password")
+            key = self.c.start("desk-build", ["a"], secret="test-join-key")
+            export = self.c.export_person("mira")
+            with mock.patch.object(self.c, "clock", return_value=time.time() - 3601):
+                old = self.c.start("status", ["a"])
+        for root, _, files in os.walk(self.c.dir):
+            for name in files:
+                data = util.read_bytes(os.path.join(root, name))
+                for secret in ("test-router-password", "test-join-key", export["password"]):
+                    self.assertNotIn(secret.encode(), data)
+        saved = util.read_text(os.path.join(self.c.dir, "queue.json"))
+        for jid in (password, key, export["job"]):
+            self.assertNotIn(jid, saved)
+        self.restart()
+        self.assertEqual(self.c.queue(), [])
+        for jid in (password, key, export["job"], old):
+            j = self.c.job(jid)
+            self.assertEqual(j["state"], "failed" if jid == old else "restarted")       # (the old one never began: nothing repeats it)
+            self.assertIn("Start this job again.", j["error"])
+            self.assertIn(j["error"], self.c.log(jid)[0])
+        from kiwiserver import web
+        _, port = serve_app(self, web.make_app(self.c), log_level="error")
+        self.url = "http://127.0.0.1:%d" % port
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        body = self.ask("/jobs/" + password)[1]
+        self.assertNotIn("its own update. It is back.", body)
+        self.assertIn(self.c.job(password)["error"], body)
+        self.assertIn('id="say" class="banner warn"', body)
+        self.assertIn("hour", self.c.job(old)["error"])
+        self.assertEqual(self.said(), [])
+
+    def test_running_job_is_not_replayed_even_with_the_old_queue(self):
+        path = os.path.join(self.c.dir, "queue.json")
+        with mock.patch.object(threading.Thread, "start"):
+            jid = self.c.start("apply", ["a"])
+        saved = util.read_text(path)
+        self.restart()
+        self.began("apply-a")
+        running = self.c
+        util.write_text(path, saved, 0o600)
+        self.restart()
+        self.assertEqual(self.state(jid), "restarted")
+        self.assertIn("The control node restarted before this job finished.", self.c.log(jid)[0])
+        self.assertEqual(self.c.queue(), [])
+        self.let("all")
+        eventually(lambda: running.job(jid)["state"] == "ok", seconds=5)
+        self.assertEqual(self.said(), ["apply-a"])
+
+    def test_setting_the_password_is_not_starting_the_service(self):
+        self.c._keep(dict(id="active", action="status", hosts=["a"], state="running"))
+        args = cli.build_parser().parse_args(["serve", self.f.path, "--set-password"])
+        with mock.patch.object(controlmod.Control, "_restore_queue") as restore, \
+                mock.patch.object(controlmod.Control, "set_password") as password, \
+                mock.patch("kiwiserver.controlsync.no_second_password"), mock.patch.object(sys, "stdin", io.StringIO(self.PW + "\n")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.cmd_serve(args)
+        password.assert_called_once_with(self.PW)
+        restore.assert_not_called()
+        self.assertEqual(self.state("active"), "running")
+
+    def test_stop_survives_a_restart_before_the_worker_wakes(self):
+        with mock.patch.object(threading.Thread, "start"):
+            jid = self.c.start("plan", ["a"])
+        self.assertTrue(self.c.stop(jid, user="pixel"))
+        self.restart()
+        self.assertEqual(self.state(jid), "stopped")
+        self.assertIn("stopped by pixel before it began", self.c.log(jid)[0])
+        self.assertEqual(self.c.queue(), [])
+
+    def test_a_network_update_still_in_the_queue_is_not_handed_over_twice(self):
+        from kiwiserver import selfupdate
+        # A late restart: the fallback was accepted, but had not got its turn.
+        with mock.patch.object(threading.Thread, "start"):
+            selfupdate.hand_over(self.c.dir, "admin", "2.1.0", "2.2.0", time.time(), self_job="first")
+            selfupdate.ended(self.c.dir, time.time() - selfupdate.FALLBACK - 1)
+            with mock.patch.object(controlmod, "VERSION", "2.1.0"):
+                jid = self.c.handed_tick()
+            self.assertEqual(self.state(jid), "waiting")
+            with mock.patch.object(controlmod, "VERSION", "2.2.0"):
+                self.restart()
+                self.assertIsNone(self.c.handed_tick())
+            self.assertEqual([q["id"] for q in self.c.queue()], [jid])
+
+    def test_a_waiting_job_cannot_be_submitted_under_the_same_id_again(self):
+        with mock.patch.object(threading.Thread, "start"):
+            first = self.c.start("plan", ["a"])
+            with self.assertRaises(util.KiwiError):
+                self.c.start("check", job=first)
+            self.assertEqual([q["action"] for q in self.c.queue()], ["plan"])
+
+    def test_a_restart_does_not_change_what_was_confirmed(self):
+        with mock.patch.object(threading.Thread, "start"):
+            setup = self.c.start("setup", ["a"], only=True)
+            plan = self.c.start("plan", ["b"])
+        path = os.path.join(self.c.dir, "queue.json")
+        rows = json.loads(util.read_text(path))
+        rows[0]["ask"] = {"again": True}    # no longer the same command
+        util.write_text(path, json.dumps([None, *rows, rows[1]]), 0o600)
+        self.let("all")
+        self.restart()
+        self.ended(setup, "failed")
+        self.ended(plan)
+        self.assertEqual(self.said(), ["plan-b"])
+
+    def test_a_failed_queue_write_never_starts_the_command(self):
+        write = util.write_text
+
+        def fail(path, data, *args, **kw):
+            if path.endswith("/queue.json") and json.loads(data) == []:
+                raise OSError("disk full")
+            return write(path, data, *args, **kw)
+        self.let("all")
+        with mock.patch.object(util, "write_text", fail):
+            jid = self.c.start("plan", ["a"], wait=True)
+        self.assertEqual(self.state(jid), "failed")
+        self.restart()
+        self.assertEqual(self.c.queue(), [])
+        self.assertEqual(self.said(), [])
+
+    def test_after_a_failure_the_whole_chain_stops_even_on_other_machines(self):
+        first = self.c.start("apply", ["a"])
+        self.began("apply-a")
+        second = self.c.start("plan", ["b"], after=first)
+        last = self.c.start("status", ["c"], after=second)
+        self.assertIn(first, eventually(lambda: self.c.job(second).get("waits")))
+        self.assertEqual(self.state(last), "waiting")
+        self.let("fail-apply-a", "all")
+        self.ended(first, "failed")
+        for jid, before, why in ((second, first, "failed"), (last, second, "was stopped")):
+            self.ended(jid, "stopped")
+            j = json.loads(self.ask("/api/jobs/" + jid)[1])
+            self.assertEqual(j["after"], before)
+            self.assertIsNone(j["started"])
+            message = "This job was not begun because job %s %s." % (before, why)
+            self.assertEqual(j["error"], message)
+            self.assertIn(message, self.c.log(jid)[0])
+            self.assertIn(message, self.ask("/jobs/" + jid)[1])
+        self.assertEqual(self.said(), ["apply-a"])
+
+    def test_after_a_waiter_that_is_stopped_and_after_a_timer(self):
+        self.c.start("check")
+        self.began("check")
+        timer = self.c.start("apply", ["a"], user="control")
+        waiting = self.c.start("plan", ["a"], after=timer)
+        cancelled = self.c.start("status", ["c"])
+        child = self.c.start("plan", ["b"], after=cancelled)
+        self.assertTrue(self.c.stop(cancelled))
+        self.ended(child, "stopped")
+        self.let("check")
+        self.began("check", "apply-a")
+        self.let("all")
+        self.ended(waiting)
+        self.assertEqual(self.said(), ["check", "apply-a", "plan-a"])
+
+    def test_after_a_reboot_needs_a_new_boot_and_open_disks_even_after_a_restart(self):
+        self.c._boots["a"] = "old"
+        self.let("power-a")
+        first = self.c.start("reboot", ["a"], wait=True)
+        with mock.patch.object(threading.Thread, "start"):
+            child = self.c.start("plan", ["b"], after=first)
+        self.restart()
+        self.assertEqual(self.c.job(child)["after"], first)
+        self.assertIn("a", eventually(lambda: self.c.job(child).get("waits")))
+        self.c.QUEUE_TICK = 60     # a report wakes it
+        def report(boot, disk):
+            now = self.c.clock()
+            self.c._reported_at["a"] = now
+            self.c._reported_boot("a", int(now), now, boot, ("datadisks=/mnt/data %s tang|\n" % disk).encode())
+            self.c._came_up("a", boot)
+        report("old", "ok")
+        report("new", "locked")
+        job = eventually(lambda: self.c.job(child), lambda j: "unlock" in (j.get("waits") or ""), seconds=3)
+        self.assertEqual(job["state"], "waiting")
+        self.assertIn("unlock", job["waits"])
+        self.assertEqual(self.said(), ["power-a"])
+        report("new", "ok")
+        self.let("all")
+        self.assertEqual(eventually(lambda: self.state(child), lambda s: s == "ok", seconds=3), "ok")
+        self.assertEqual(self.said(), ["power-a", "plan-b"])
+
+    def test_after_a_restart_an_interrupted_parent_stops_the_chain_while_locked(self):
+        with mock.patch.object(threading.Thread, "start"):
+            parent = self.c.start("router", ["a"], at="root@192.0.2.1", secret="test")
+            child = self.c.start("plan", ["b"], after=parent)
+            last = self.c.start("unlock", ["c"], after=child)
+        self.c.lock_store()
+        self.restart()
+        self.ended(child, "stopped")
+        self.ended(last, "stopped")
+        self.assertIn("interrupted by a restart", self.c.job(child)["error"])
+        self.assertIn(child, self.c.job(last)["error"])
+        self.assertEqual(self.said(), [])
+
+    def test_after_an_update_waits_only_for_the_machine_it_restarted(self):
+        self.c._boots.update(a="old", b="old")
+        with mock.patch.object(self.c, "kiwi", [sys.executable, "-c", "print(':: a: back from its reboot, its disk unlocked')"]):
+            first = self.c.start("update", ["a", "b"], wait=True)
+        self.assertEqual(self.state(first), "ok")
+        second = self.c.start("plan", ["c"], after=first)
+        self.assertIn("for a to report", eventually(lambda: self.c.job(second).get("waits"), seconds=3) or "")
+        other = self.c.start("status", ["b"])
+        self.began("status-b")
+        self.let("all")
+        self.ended(other)
+        self.assertEqual(self.state(second), "waiting")
+        # A report has reached the node, but its disk status has not been read yet.
+        now = self.c.clock()
+        self.c._boots["a"] = "new"
+        self.c._reported_at["a"] = now
+        self.assertIn("report", self.c._after(first))
+        self.c._reported_boot("a", int(now), now, "new", b"datadisks=/mnt/data ok tang|\n")
+        self.c._came_up("a", "new")
+        self.ended(second)
+        self.assertEqual(self.said(), ["status-b", "plan-c"])
+
+    def test_after_from_the_page_and_api_and_an_unknown_job(self):
+        import urllib.request
+        self.c.controller = lambda token: "pixel" if token == "tok" else None
+        def post(after):
+            body = json.dumps(dict(action="status", hosts=["b"], after=after)).encode()
+            req = urllib.request.Request(self.url + "/api/jobs", body, {"Authorization": "Bearer tok", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req) as r:
+                return json.load(r)["job"]
+        first = self.c.start("check")
+        self.began("check")
+        for wrong in ("missing", "../job", [first], True, None):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                post(wrong)
+            self.assertEqual(err.exception.code, 400)
+            err.exception.close()
+        second = post(first)
+        self.assertEqual(json.loads(self.ask("/api/jobs/" + second)[1])["after"], first)
+        page = self.ask("/jobs/" + second)[1]
+        self.assertIn("After this job", page)
+        self.assertIn('name="after" value="%s"' % second, page)
+        csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+        status, where = self.ask("/run", dict(csrf=csrf, after=second, action="plan", host="a"))
+        self.assertEqual(status, 303)
+        third = where.split("/")[-1]
+        self.assertEqual(self.c.job(third)["after"], second)
+        _, many = self.ask("/run-many", dict(csrf=csrf, after=third, action="plan", host="b"))
+        fourth = many.split("/")[-1]
+        self.assertEqual(self.c.job(fourth)["after"], third)
+        self.let("check")
+        self.began("check", "status-b")
+        self.assertIn(second, eventually(lambda: self.c.job(third).get("waits")))
+        self.let("all")
+        self.ended(fourth)
+        self.assertEqual(self.said(), ["check", "status-b", "plan-a", "plan-b"])
+
+    def test_activity_has_the_queue_once_in_order_and_each_stop_works(self):
+        from kiwiserver import controlsync
+        self.c.controller = lambda token: "pixel" if token == "tok" else None
+        api = controlsync.Api(self.url)
+        api.token = "tok"
+        self.c.job_id = mock.Mock(side_effect=["20261230-090000-000001", "20261230-090001-000002", "20261230-090002-000003"])
+        running = self.c.start("apply", ["a"])
+        self.began("apply-a")
+        first = self.c.start("status", ["a"], user="account:anna")
+        second = self.c.start("plan", ["a"], user="admin")
+        self.waits(second, 2)
+        for look in ("shared", "classic"):
+            with self.subTest(look=look):
+                page = self.ask("/activity?look=" + look)[1]
+                queue = page.split("Waiting jobs", 1)[1]
+                self.assertLess(queue.index(first), queue.index(second))
+                self.assertIn("anna", queue)
+                self.assertIn("One job is ahead of this one.", queue)
+                self.assertIn("2 jobs are ahead of this one.", queue)
+                for jid in (first, second):
+                    self.assertEqual(queue.count('data-go="/jobs/%s"' % jid), 1)
+                    self.assertEqual(queue.count('action="/jobs/%s/stop"' % jid), 1)
+                csrf = queue.split('name="csrf" value="', 1)[1].split('"', 1)[0]
+        status, got = api.call("GET", "/api/activity")
+        self.assertEqual(status, 200)
+        self.assertEqual([q["id"] for q in got["queue"]], [first, second])
+        words = "\n".join(cli.activity_lines(got))
+        self.assertLess(words.index(first), words.index(second))
+        self.assertIn("One job is ahead of this one.", words)
+        self.assertIn("anna", words)
+        self.assertNotIn("waiting  status", words)
+        bar = json.loads(self.ask("/api/applying")[1])["bar"]
+        self.assertEqual(bar["job"], running)
+        self.assertEqual(bar["queue"], got["queue"])
+        with mock.patch.object(self.c, "role_of", return_value="viewer"):
+            self.assertNotIn('action="/jobs/%s/stop"' % first, self.ask("/activity")[1])
+            self.assertFalse(api.call("GET", "/api/activity")[1]["queue"][0]["can_stop"])
+            self.assertEqual(api.call("POST", "/api/jobs/%s/stop" % first, {})[0], 403)
+        self.assertEqual(api.call("POST", "/api/jobs/%s/stop" % first, {})[1], {"stopped": True})
+        self.ended(first, "stopped")
+        self.assertEqual(self.ask("/jobs/%s/stop" % second, {"csrf": csrf})[0], 303)
+        self.ended(second, "stopped")
+        self.assertNotIn("Waiting jobs", self.ask("/activity")[1])
+        self.assertNotIn("queue", api.call("GET", "/api/activity")[1])
+        self.assertEqual(self.said(), ["apply-a"])
+
+    def test_activity_is_notified_even_if_the_three_newest_job_files_did_not_change(self):
+        # A burst of jobs in one second has random suffixes. The last three file names need not change.
+        for i in range(3):
+            self.c._write(dict(id="20261230-090000-fffff%d" % i, action="status", hosts=["b"], state="ok"))
+        before = self.c.changes()
+        with mock.patch.object(threading.Thread, "start"):
+            self.c.start("status", ["a"], job="20261230-090000-000001")
+        self.assertNotEqual(before, self.c.changes())
 
     def test_the_page_and_the_api_say_what_a_job_waits_for(self):
         self.c.start("apply", ["a"], user="admin")

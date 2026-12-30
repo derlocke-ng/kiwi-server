@@ -629,7 +629,7 @@ def applying(jobs=(), engine=None, seen=(), now=None):
     got it yet. None: nothing runs. -> {level ("run", "bad"), title, count, failed, fraction, go, button, job}"""
     now = now or time.time()
     jobs = [j for j in jobs or () if j.get("id")]
-    run = next((j for j in jobs if j.get("state") in ("waiting", "running")), None)
+    run = next((j for state in ("running", "waiting") for j in jobs if j.get("state") == state), None)
     if run:
         return bar_job(run)
     last = next((j for j in jobs if j.get("ended")), None)
@@ -4876,15 +4876,49 @@ def named(words, names, most=TEXT_LIMITS["title"]):
     return "%s %d machine%s" % (words, len(names), "" if len(names) == 1 else "s"), False
 
 
-def audit_log(items, show="all", missing=(), host=None):
+def waiting_words(job):
+    """The queue's short reasons as sentences, also for the terminal."""
+    waits = job.get("waits") or ""
+    if not waits:
+        return "This job is waiting for its turn."
+    if waits.endswith(" before it"):
+        return "One job is ahead of this one." if waits == "1 job before it" else "%s are ahead of this one." % waits.removesuffix(" before it")
+    if waits.startswith("until "):
+        return "This job is waiting %s." % waits
+    return capital(waits).rstrip(".") + "."
+
+
+def waiting_jobs(queue):
+    """In the order the node gave, including jobs older than the newest ones in Activity."""
+    rows = []
+    for j in queue:
+        name = j.get("person") or timeline.person(j.get("user"))
+        words = timeline.DOING.get(j["action"], capital(j["action"]))
+        title, whole = named(words, j["hosts"]) if j["hosts"] else (words, True)
+        stop = button("Stop", "stop-job:" + j["id"], "destructive",
+                      ask=["Stop this job?", "If it has already begun, the changes it made will stay.", "Stop"])
+        rows.append(row(title, " · ".join(x for x in (name, waiting_words(j)) if x), lines=0,
+                        info="" if whole else ", ".join(j["hosts"]), go="/jobs/" + j["id"],
+                        buttons=[stop] if j.get("can_stop", True) else []))
+    return group("Waiting jobs", rows)
+
+
+def outside_queue(items, queue):
+    ids = {j["id"] for j in queue}
+    return [i for i in items if i.get("job") not in ids]
+
+
+def audit_log(items, show="all", missing=(), host=None, queue=()):
     """The audit log as Kiwi Server has it (kiwiserver.timeline: the control node's tasks and its log, and a machine's own
     journal when it is a machine's): the filters as linked toggle buttons, then a group per day, newest first, each
     thing a row with when and who, and its state where it did not just work. `items`: timeline.merge's."""
-    shown = timeline.keep(items, show)
+    shown = timeline.keep(outside_queue(items, queue), show)
     parts = [{"kind": "filters", "items": [{"label": label, "on": key == show, "do": "show:%s" % key} for key, label in timeline.FILTERS],
               "info": "What was done here, by whom, newest first." + ("" if host else " A machine's own audit log is on its page.")}]
     if missing:
         parts.append(group("", [row(m, dot="warn", lines=0) for m in missing]))
+    if queue:
+        parts.append(waiting_jobs(queue))
     for day, entries in timeline.by_day(shown):
         rows = []
         for i in entries[:150]:
@@ -4906,7 +4940,7 @@ def audit_log(items, show="all", missing=(), host=None):
                             lines=3, go="/jobs/%s" % i["job"] if i.get("job") else None, needs=False,      # (by time, whatever failed)
                             pills=[(word, "bad" if i.get("state") == "failed" else "dim")] if word else []))
         parts.append(group(day, rows, list="activity", few=STEP))
-    if not shown:
+    if not shown and not queue:
         parts.append({"kind": "status", "icon": "document-open-recent-symbolic", "title": "Nothing here",
                       "desc": "Nothing of this kind in the last 30 days." if host
                       else "Nothing of this kind since the control node's secret store was last opened."})

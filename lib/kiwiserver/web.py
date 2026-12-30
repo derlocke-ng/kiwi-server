@@ -1423,7 +1423,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% endblock %}""",
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
-<p id="say" class="banner {{ 'warn' if job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) or job.state == 'stopped' and job.rc == 75 else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
+<p id="say" class="banner {{ 'warn' if cut or job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) or job.state == 'stopped' and job.rc == 75 else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
 {% if adoption %}<form method="post" action="/machines/adopt">{{ tok }}
 <input type="hidden" name="name" value="{{ job.hosts[0] }}"><input type="hidden" name="login" value="{{ adoption[0] }}"><input type="hidden" name="address" value="{{ adoption[1] }}">
 <label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off" required>
@@ -1432,6 +1432,14 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% if job.state == "running" and not job.goes_on %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
 {% if job.state == "waiting" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? It has not begun: nothing changes.')">{{ tok }}<button>Stop</button></form>{% endif %}
+{% if following %}<details><summary>After this job</summary>
+<p>The next job starts only if this one succeeds and the machines it restarted report with their disks unlocked.</p>
+<form method="post" action="/run">{{ tok }}<input type="hidden" name="after" value="{{ job.id }}">
+<label>Next job <select name="action" required><option value="">Choose a job</option>
+{% for key, label in following %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+<label>Machine <select name="host" required><option value="">Choose a machine</option>
+{% for name in machines %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></label>
+<button>Queue job</button></form></details>{% endif %}
 {#- each machine: how it went, why one failed, who is left (jobsummary.py); the full log behind it -#}
 {% set sm = job.summary or {} %}{% set steps = sm.steps or [] %}
 {% if woken %}<div class="list" id="steps">{% for x in woken %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'wait': 'warn'}.get(x.state, '') }}"></span>
@@ -1466,7 +1474,7 @@ if(up){setTimeout(()=>kiwiReload(),1500)}else setTimeout(away,3000)}
 async function poll(){let r;try{r=await fetch("/api/jobs/{{ job.id }}{% if may_log %}/log?offset="+off{% else %}"{% endif %})}catch(e){r={ok:false,status:0}}
 if(!r.ok){if(r.status==401||r.status==404){if(since){kiwiReload();return}}return away()}
 let d;try{d=await r.json()}catch(e){return away()}
-{% if may_log %}log.textContent+=d.text;off=d.offset;{% endif %}el.textContent=d.state=="waiting"&&d.waits?"Waiting: "+d.waits+".":say[d.state]||d.state;
+{% if may_log %}log.textContent+=d.text;off=d.offset;{% endif %}el.textContent=d.state=="waiting"&&d.waits?(d.waits.endsWith(".")?d.waits:"Waiting: "+d.waits+"."):say[d.state]||d.state;
 el.className="banner "+(d.state=="ok"||(d.state=="restarted"&&!{{ "true" if cut else "false" }})?"{{ 'warn' if job.said else 'ok' }}":d.state=="failed"?"bad":"warn");
 if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"||"{{ job.state }}"=="waiting"{% if job.goes_on %}||d.state=="restarted"{% endif %}))return kiwiReload();
 {% if may_log %}const u=log.textContent.match(/https:\\/\\/[^\\s"']+/g),o=document.getElementById("open");
@@ -2013,6 +2021,7 @@ it: for one that is lost, or seen by someone.</p>
     "activity.html": """{% extends "base.html" %}{% block main %}
 <p class="muted">What was done here, by whom, newest first. A machine's own audit log is on its page.</p>
 <nav class="tabs small">{% for k, label in show_filters %}<a href="?show={{ k }}"{% if k == show %} class="on"{% endif %}>{{ label }}</a>{% endfor %}</nav>
+{{ waiting }}
 {% for day, items in days %}<h2>{{ day }}</h2><div class="list">{% for i in items[:150] %}<div class="row"><span class="rt">
 {% if i.job %}<a href="/jobs/{{ i.job }}">{{ i.what }}</a>{% else %}{{ i.what }}{% endif %} {{ i.hosts|join(", ") }}{% if badge(i) %} <span class="state {{ i.state }}">{{ badge(i) }}</span>{% endif %}</span>
 <span class="ra muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}</div>
@@ -3972,14 +3981,31 @@ def make_app(control: Control):
             return ""
         return next((h["name"] for h in hosts if "dns" in (h.get("modules") or [])), hosts[0]["name"])
 
-    def applying_now(watched=""):
+    def queue_for(request):
+        queued = control.queue()
+        if queued:
+            r = role(request)
+            for q in queued:
+                ask = (control.job(q["id"]) or {}).get("ask") or {}
+                needs = maymod.job_needs(q["action"], ask.get("at") or "")
+                if r is not None and needs and not maymod.allows(r, needs):
+                    q["can_stop"] = False
+        return queued
+
+    def applying_now(watched="", request=None):
         """ui.applying from what this node knows: its newest jobs (the running one and the newest that ended, with their
         summaries) and the machines that fetch a saved change themselves. `watched`: a job a page follows, read whole."""
-        listed = control.jobs(8)
-        pick = {j["id"] for j in (next((x for x in listed if x.get("state") in ("waiting", "running")), None),
+        queue = queue_for(request) if request is not None else []
+        listed = control.jobs(8 + len(queue))
+        pick = {j["id"] for j in (next((x for x in listed if x.get("state") == "running"), None),
                                   next((x for x in listed if x.get("ended")), None)) if j} | ({watched} if watched else set())
         full = {jid: control.job(jid) for jid in pick}
-        return uimod.applying([full.get(j["id"]) or j for j in listed], control.engine())
+        bar = uimod.applying([full.get(j["id"]) or j for j in listed], control.engine())
+        if queue:
+            if not bar:
+                bar = uimod.bar_job(dict(queue[0], state="waiting"))
+            bar["queue"] = queue
+        return bar
 
     def logged_in_here(request):
         """Whose login of the page this is, for the foot of its sidebar (ui.logged_in). With one password "admin"."""
@@ -7968,7 +7994,8 @@ def make_app(control: Control):
 
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: list[str] = Form([]), csrf: str = Form(""), at: str = Form(""),
-            module: str = Form(""), only: str = Form(""), again: str = Form(""), confirmed: str = Form(""), peer_confirmed: str = Form("")):
+            module: str = Form(""), only: str = Form(""), again: str = Form(""), confirmed: str = Form(""), peer_confirmed: str = Form(""),
+            after: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -7994,10 +8021,10 @@ def make_app(control: Control):
             return went(request, from_page, error=why_not)
         try:
             if action == "export":
-                got = control.export_person(at, module.split(",") if module else (), u)
+                got = control.export_person(at, module.split(",") if module else (), u, after=after)
                 return accounts_page(request, shown={"title": "Zip password for %s" % at, "value": got["password"], "job": got["job"],
                                                      "text": "Shown once. Give it apart from the file.", "note": "7-Zip opens the file."})
-            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only), again=again, confirmed=confirmed)
+            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only), again=again, confirmed=confirmed, **({"after": after} if after else {}))
         except KiwiError as e:
             if action == "backup":              # said where the button is
                 return went(request, "/backups", error="No backup was made: %s" % e)
@@ -8116,6 +8143,7 @@ def make_app(control: Control):
         if not u:
             return login_page()
         action = str(form.get("action") or "")
+        after = str(form.get("after") or "")
         if action in ("desk-update", "desk-profile", "desk-restart"):      # the ticked desktops: an order for each one's agent
             need(request, maymod.order_needs(action.split("-", 1)[1]))
             desks = list(dict.fromkeys(str(h) for h in form.getlist("desk")))
@@ -8147,7 +8175,7 @@ def make_app(control: Control):
         try:
             # (Power on: Unlock it too is on unless its question's switch was turned off)
             at = "no-unlock" if action == "wake" and form.get("no-unlock") else ""
-            jid = await run_in_threadpool(control.start, action, hosts, user=u, at=at)
+            jid = await run_in_threadpool(control.start, action, hosts, user=u, at=at, **({"after": after} if after else {}))
         except KiwiError as e:
             return went(request, "/machines", error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -8246,6 +8274,11 @@ def make_app(control: Control):
         elif cut:
             say["restarted"] = "The control node restarted before this job was through.%s" % (
                 " Retry goes on with the machines left." if goes_on else "")
+        if j.get("state") in ("restarted", "stopped") and j.get("error"):
+            say[j["state"]] = j["error"]
+            cut = j["state"] == "restarted"
+        if j["state"] == "waiting" and (j.get("waits") or "").endswith("."):
+            say["waiting"] = j["waits"]
         if j.get("rc") == 75 and j.get("said"):
             say["stopped"] = j["said"] if retry else "Update unfinished."
         if j["action"] == "plan":
@@ -8319,7 +8352,14 @@ def make_app(control: Control):
             items = [(h, p) for h in j.get("hosts") or [] for p in facts.asked_of(control.asked_by(h))]
             if items:
                 asked = markupsafe.Markup(uihtml.draw([uimod.group("", uimod.problem_rows(items, True))], PageCtx(request, page_net()[0], {}, "/jobs/" + j["id"], None)))
-        return page("job.html", request, "/activity", asked=asked, job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
+        following = []
+        if j["state"] in ("running", "waiting"):
+            following = [(key, label) for key, label in (("status", "Check"), ("plan", "Preview"), ("apply", "Apply"),
+                                                         ("update", "Update"), ("reboot", "Restart"))
+                         if allowed(request, maymod.job_needs(key) or "jobs")]
+        machines = [h["name"] for h in (control.fleet_info() or {}).get("hosts") or []] if following else []
+        return page("job.html", request, "/activity", following=following if machines else [], machines=machines,
+                    asked=asked, job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
                     retry=retry, may_log=may_log, archive=archive, adoption=adoption)
 
     def may_retry(request, j):
@@ -8389,7 +8429,7 @@ def make_app(control: Control):
     async def api_jobs(request: Request):
         """An action as a job, for a computer that manages the network (its key's token): the same
         actions as the page's buttons, so that the app on a computer sends its applies here instead
-        of running them itself. {action, hosts, at, module} -> {job}; its log at /api/jobs/{job}/log."""
+        of running them itself. {action, hosts, at, module, after?} -> {job}; its log at /api/jobs/{job}/log."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -8421,16 +8461,17 @@ def make_app(control: Control):
         why_not = not_taken(action, hosts, at, module, only, again)
         if why_not:
             return JSONResponse({"error": why_not}, status_code=400)
+        follows = {"after": body["after"]} if "after" in body else {}
         try:
             if action == "export":
-                got = await run_in_threadpool(control.export_person, at, module.split(",") if module else (), who)
+                got = await run_in_threadpool(control.export_person, at, module.split(",") if module else (), who, **follows)
                 return JSONResponse(got, headers={"Cache-Control": "no-store"})
             if action == "desk-build":      # a desktop's install media need its enrolment code: made as its page makes them
                 if len(hosts) != 1:
                     raise KiwiError("which desktop?")
-                return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
+                return {"job": await run_in_threadpool(control.desk_media, hosts[0], who, **follows)}
             jid = await run_in_threadpool(control.start, action, hosts, user=who, at=at, module=module,
-                                          only=only, again=again, confirmed=body.get("confirmed") or "")
+                                          only=only, again=again, confirmed=body.get("confirmed") or "", **follows)
         except KiwiError as e:
             return JSONResponse(refused(e), status_code=400)
         return {"job": jid}
@@ -8840,7 +8881,10 @@ def make_app(control: Control):
             return PlainTextResponse(whole, headers=head)
         text, off = control.log(jid, offset)
         now = control.job(jid)
-        return {"text": text, "offset": off, "state": now["state"], "rc": now.get("rc"), "waits": now.get("waits") if now["state"] == "waiting" else None}
+        out = {"text": text, "offset": off, "state": now["state"], "rc": now.get("rc"), "waits": now.get("waits") if now["state"] == "waiting" else None}
+        if now["state"] == "restarted" and now.get("error"):
+            out["error"] = now["error"]
+        return out
 
     def shown_peers(h):
         # The full key goes back with Remove. Shorten a copy: an admin may ask for the same status next.
@@ -11417,15 +11461,18 @@ def make_app(control: Control):
             return login_page()
         show = request.query_params.get("show", "all")
         show = show if show in dict(timeline.FILTERS) else "all"
+        queue = queue_for(request)
+        log = control.audit_tail(200, ssh="beside", addresses=allowed(request, "controllers"))
+        items = timeline.merge(jobs=control.jobs(40), log=log)
         if not classic(request):
             net, _ms, _st, _info = page_net()
-            log = control.audit_tail(200, ssh="beside", addresses=allowed(request, "controllers"))
-            place = lists(request, "/activity", uimod.audit_log(timeline.merge(jobs=control.jobs(40), log=log), show))
+            place = lists(request, "/activity", uimod.audit_log(items, show, queue=queue))
             body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/activity"))
             return page("ui.html", request, "/activity", live=True, adw=True, place=place, body=body)
-        show, days = audit_days(show, allowed(request, "controllers"))
+        days = timeline.by_day(timeline.keep(uimod.outside_queue(items, queue), show))
+        waiting = uihtml.draw([uimod.waiting_jobs(queue)], PageCtx(request, {"machines": []}, {}, "/activity")) if queue else ""
         return page("activity.html", request, "/activity", live=True, days=days, show=show, show_filters=timeline.FILTERS,
-                    badge=timeline.badge, clock=timeline.clock)
+                    badge=timeline.badge, clock=timeline.clock, waiting=waiting)
 
     @app.get("/audit")
     def audit():
@@ -11771,6 +11818,7 @@ def make_app(control: Control):
                 "delete-old-store": {"post": "/controllers/delete-old"}, "lost": {"href": "/controllers/lost"}, "recovery-try": {"href": "/recovery/try"},
                 "recovery-try-go": {"post": "/recovery/try"},
                 # (reset-ask, reset-finish: a program that makes the recovery key itself, /api/credential-reset)
+                "stop-job": {"post": "/jobs/%s/stop" % rest},
                 "reset-stop": {"post": "/credential-reset/stop", "fields": {"by": rest.partition(":")[0], "at": rest.partition(":")[2]}},
                 "reset-confirm": {"post": "/credential-reset/confirm", "fields": {"by": rest.partition(":")[0], "at": rest.partition(":")[2]}},
                 **{"emergency-%s" % w: {"post": "/emergency-login/" + w, "fields": {"ident": rest}} for w in emergencylogin.ANSWERS},
@@ -13439,6 +13487,8 @@ def make_app(control: Control):
             out.update(stage=j["stage"], mode=j["mode"])
         if "network_update" in j:
             out["network_update"] = j["network_update"]
+        if j.get("after"):
+            out["after"] = j["after"]
         if j.get("self_job"):
             out["self_job"] = j["self_job"]
         if j.get("said"):
@@ -13459,7 +13509,7 @@ def make_app(control: Control):
         job: the machines that fetch a saved change, and a toast once all have it."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        b, toast = applying_now(job), ""
+        b, toast = applying_now(job, request), ""
         if job and (b or {}).get("job") != job:
             j = control.job(job)
             if j and j.get("state") == "ok" and not uimod.bar_steps(j)[1]:
@@ -13507,7 +13557,11 @@ def make_app(control: Control):
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         log = control.audit_tail(40, ssh="beside", addresses=allowed(request, "controllers"))
-        return {"jobs": [job_fields(j) for j in control.jobs(15)], "entries": timeline.fold(log)}
+        out = {"jobs": [job_fields(j) for j in control.jobs(15)], "entries": timeline.fold(log)}
+        queue = queue_for(request)
+        if queue:
+            out["queue"] = queue
+        return out
 
     EVENT_QUIET = 20            # seconds: a comment then, so that no proxy closes a quiet stream
 
@@ -13611,7 +13665,7 @@ def make_app(control: Control):
                 if moved or (bar and tick >= 3):
                     tick = 0
                     try:
-                        now_bar = await run_in_threadpool(applying_now)
+                        now_bar = await run_in_threadpool(applying_now, "", request)
                     except (KiwiError, OSError, ValueError):
                         now_bar = bar
                     if now_bar != bar and not await run_in_threadpool(in_still):

@@ -43,6 +43,7 @@ STAYS = {
     "auto.jwe.json": "opens the store at boot, on this machine alone",
     "charge": "each machine's own role", "spares.json": "who has this machine's data", "spare-has": "what this machine's spare has",
     "health.json": "the history of status checks", "jobs": "jobs end with the machine that ran them",
+    "queue.json": "Only the control node that accepted these jobs may start them.",
     "boots.json": "only this control node compares the boots its machines reported to it",
     "handed-over.json": "an update that waits for this machine's own restart", "own-update.said": "what happened to this machine's own update",
     "exports": "personal data for one download", "netboot": "install media, made again when asked for",

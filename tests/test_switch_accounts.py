@@ -481,6 +481,19 @@ class Cut(SwitchBase):
         after.admin_login.retry()
         after.tell_all.assert_called_once()
 
+    def test_restart_while_waiting_does_not_switch_logins(self):
+        self.ready()
+        with mock.patch.object(threading.Thread, "start"):
+            jid = self.c.admin_login.start("accounts", "account:mira", self.token, "here", self.recovery)
+        for path in Path(self.c.dir).rglob("*.json"):
+            self.assertNotIn(self.recovery, path.read_text())
+        after = control.Control(self.f.path, run_dir=self.c.run + "-new")
+        self.assertEqual(after.queue(), [])
+        self.assertEqual(after.job(jid)["state"], "restarted")
+        self.assertIn("Start this job again.", after.job(jid)["error"])
+        self.assertEqual(after.network_mode(), "password")
+        self.assertTrue(after.login(self.PW))
+
     def test_before_commit(self):
         after = self.cut("before")
         self.assertEqual(after.network_mode(), "password")

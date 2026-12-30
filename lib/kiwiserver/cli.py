@@ -12114,12 +12114,15 @@ def cmd_rotate(args):
             raise KiwiError("--skip goes with --finish and --cancel")
         step = next((k for k in ("switch", "finish", "back", "cancel") if getattr(args, k)), "")
         away = ""
-        if args.switch and not args.waive and to_control_node(fleet.dir) and rotate.new_key_words(fleet, args.hosts[0]):
-            from . import controlsync
-            only = None
+        if not args.waive and to_control_node(fleet.dir) and (args.finish or args.switch and rotate.new_key_words(fleet, args.hosts[0])):
+            from . import controlsync, ui
+            row = {}
             with contextlib.suppress(KiwiError, OSError):
-                only = next((w.get("devices") for w in controlsync.rotation_api(fleet.dir).get("wireguard") or [] if w.get("name") == args.hosts[0]), None)
-            away = rotate.new_key_words(fleet, args.hosts[0], only)
+                row = next((w for w in controlsync.rotation_api(fleet.dir).get("wireguard") or [] if w.get("name") == args.hosts[0]), {})
+            if args.switch:
+                away = rotate.new_key_words(fleet, args.hosts[0], row.get("devices"))
+            elif row.get("phones"):
+                util.warn(ui.no_vpn_words(row["phones"]))
         if away:
             util.say(away)
         if not args.waive and forward_to_control(fleet, "rotate-wireguard", [], args.hosts[0], away=away, at="switch-anyway" if args.anyway else

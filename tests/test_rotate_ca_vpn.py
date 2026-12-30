@@ -1136,6 +1136,18 @@ class TestWhoARotationWaitsFor(_Rotations):
                 waits.extend([{"name": "off", "why": "away"}, {"name": "ctl", "why": "old"}])
                 self.assertEqual(cli._rotation_waits(args, self.f, kind, "gate"), [("ctl", "old")])
 
+    def test_the_command_names_the_phones_without_vpn_at_finish(self):
+        """As the page and Kiwi Server do; nothing when nobody is concerned, and the control node finishes either way (backlog 733)."""
+        from kiwiserver import cli, controlsync
+        for phones, words in ((["annas-pixel"], ["No VPN until Kiwi is opened there: annas-pixel."]), ([], [])):
+            said, sent = [], []
+            with self.subTest(phones=phones), mock.patch.object(cli, "to_control_node", lambda *a: True), \
+                    mock.patch.object(cli, "forward_to_control", lambda _f, action, *a, **k: sent.append((action, k["at"])) or True), \
+                    mock.patch.object(controlsync, "rotation_api", lambda *a: {"wireguard": [{"name": "gate", "phones": phones}]}), \
+                    mock.patch.object(util, "warn", said.append):
+                cli.main(["rotate", self.f.path, "wireguard", "gate", "--finish"])
+            self.assertEqual((said, sent), (words, [("rotate-wireguard", "finish")]))
+
     def test_finish_and_switch_need_the_lists_of_machines_and_desktops(self):
         from kiwiserver import cli
         rotate.wireguard(self.f, "gate", say=lambda *a: None)

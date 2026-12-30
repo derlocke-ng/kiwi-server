@@ -44,6 +44,27 @@ class TestControlRun(unittest.TestCase):
         ok = cs.run_api("/nowhere", "fleet.yaml", action, ["papaya"], write=out.append, **more)
         return ok, "".join(out), page
 
+    def test_control_run_after(self):
+        from kiwiserver import cli
+        args = cli.build_parser().parse_args(["control", "run", "/nowhere/fleet.yaml", "plan", "a", "--after", "job1"])
+        page = Page([(200, {"state": "ok"})])
+        cs.api_for = lambda *a: (page, "key")
+        with mock.patch.object(page, "call", wraps=page.call) as sent:
+            cli.cmd_control(args)
+        sent.assert_any_call("POST", "/api/jobs", {"action": "plan", "hosts": ["a"], "after": "job1"})
+
+    def test_an_expired_apply_is_not_asked_for_twice(self):
+        msg = "This job was requested more than an hour ago. Start this job again."
+        ok, text, page = self.run_with([(200, {"state": "failed", "text": msg, "error": msg}),
+                                        (200, {"state": "failed", "error": msg})])
+        self.assertFalse(ok)
+        self.assertEqual((text, page.jobs), (msg, 1))
+
+    def test_an_apply_the_restart_cut_off_runs_once_more(self):
+        ok, text, page = self.run_with([(200, {"state": "running", "text": "Began.\n"}),
+                                        (502, {}), (200, {"state": "restarted"}), (200, {"state": "ok"})])
+        self.assertEqual((ok, text, page.jobs), (True, "Began.\n", 2))
+
     def test_a_job_that_ends_well(self):
         ok, text, page = self.run_with([(200, {"text": "one\n", "offset": 4, "state": "running"}),
                                         (200, {"text": "", "offset": 4, "state": "ok"})])

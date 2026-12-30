@@ -482,7 +482,8 @@ in_turn() { # COMMAND...
 }
 up_all() { in_turn up_all_now; }
 up_all_now() { # docker: every service of the stack, but those, those whose own check says no, and what needs one of them
-    local s no away=" " anew=" " stay=" " all=() rest=() leased=() rc=0 tries=0 said='' end=$((SECONDS + 660))
+    local s no away=" " anew=" " stay=" " all=() rest=() leased=() remove=() rc=0 tries=0 said='' end=$((SECONDS + 660))
+    local options=(--remove-orphans)
     wait_for_stack_disks                # (before the look at what may start: a disk that comes between the two is waited for)
     disks_look
     no=" $(checked_no | tr '\n' ' ') "
@@ -491,26 +492,45 @@ up_all_now() { # docker: every service of the stack, but those, those whose own 
         elif [[ $no == *" ?$s "* ]]; then stay+="$s "; fi
     done
     away=$(with_what_needs "$away")
-    for s in $(off_disk); do
-        [[ "$away$stay" != *" $s "* ]] || continue
-        if [[ " ${STACK_LEASED:-} " == *" $s "* ]]; then leased+=("$s"); else anew+="$s "; fi
-    done
-    # one that runs by a permission is only taken down: another machine may hold the permission by now. Without its note of
-    # what runs, kiwi-lease looks at every part anew within 20 seconds, and starts those that may run here
-    if (( ${#leased[@]} )); then
-        compose --profile kiwi-leased rm --stop --force "${leased[@]}" || rc=1
-        rm -f "${KIWI_LEASE_RUN:-/run/kiwi-lease}"/state-*
+    if [[ -n ${KS_DOCKER_KEEP:-} ]]; then stay+=$(with_what_needs " $KS_DOCKER_KEEP " keep); fi
+    if [[ -n ${DOCKER_BATCH[*]:-} ]]; then
+        # A low-space update and its rollback only start this group. A restore or
+        # a failed check must still keep the whole group from starting.
+        for s in "${DOCKER_BATCH[@]}"; do
+            [[ "$away$stay" != *" $s "* ]] || return 1
+        done
+        options=(--no-deps --pull never)
+        rest=("${DOCKER_BATCH[@]}")
+    else
+        if [[ ${KS_DOCKER_NO_RECREATE:-0} == 1 ]]; then
+            # A failed check still prevents a start. Leave existing containers and their mounts alone.
+            options=()
+            stay+="$away" away=" "
+        else
+            for s in $(off_disk); do
+                [[ "$away$stay" != *" $s "* ]] || continue
+                if [[ " ${STACK_LEASED:-} " == *" $s "* ]]; then leased+=("$s"); else anew+="$s "; fi
+            done
+        fi
+        # one that runs by a permission is only taken down: another machine may hold the permission by now. Without its note of
+        # what runs, kiwi-lease looks at every part anew within 20 seconds, and starts those that may run here
+        if (( ${#leased[@]} )); then
+            compose --profile kiwi-leased rm --stop --force "${leased[@]}" || rc=1
+            rm -f "${KIWI_LEASE_RUN:-/run/kiwi-lease}"/state-*
+        fi
+        anew=$(with_what_needs "$anew")
+        if [[ -n ${away// }${anew// }${stay// } ]]; then
+            # these go first, then the others by their names: with --scale NAME=0 compose starts nothing at all when another container
+            # is in that one's network, or when nothing needs it
+            for s in $away $anew; do [[ $stay == *" $s "* ]] || remove+=("$s"); done
+            (( ! ${#remove[@]} )) || compose rm --stop --force "${remove[@]}" || rc=1
+            mapfile -t all < <(compose config --services)
+            for s in "${all[@]}"; do [[ -z $s || "$away$stay" == *" $s "* ]] || rest+=("$s"); done
+            (( ${#rest[@]} )) || return "$rc"
+            [[ -z ${KS_DOCKER_KEEP:-} ]] || rest=(--no-deps "${rest[@]}")
+        fi
     fi
-    anew=$(with_what_needs "$anew")
-    if [[ -n ${away// }${anew// }${stay// } ]]; then
-        # these go first, then the others by their names: with --scale NAME=0 compose starts nothing at all when another container
-        # is in that one's network, or when nothing needs it
-        # shellcheck disable=SC2086   # names, one word each
-        [[ -z ${away// }${anew// } ]] || compose rm --stop --force $away $anew || rc=1     # (one that cannot be removed: said by its exit code, the others start)
-        mapfile -t all < <(compose config --services)
-        for s in "${all[@]}"; do [[ -z $s || "$away$stay" == *" $s "* ]] || rest+=("$s"); done
-        (( ${#rest[@]} )) || return "$rc"
-    fi
+    if [[ ${KS_DOCKER_NO_RECREATE:-0} == 1 ]]; then rest=(--no-recreate "${rest[@]}"); fi
     # A backup keeps an app's containers paused while it reads their files (10 minutes at most), and compose fails on a paused one:
     # waited for. An apply took that for a stack that does not start, and restarted all of it (tried on a machine, 29 Dec 2026).
     while :; do
@@ -519,18 +539,24 @@ up_all_now() { # docker: every service of the stack, but those, those whose own 
             [[ -n $said ]] || echo "kiwi-stack: a backup reads an app's files: waiting until it is done with them"
             said=1; sleep "${KS_THAW_POLL:-2}"
         done
-        ! compose up --detach --remove-orphans "${rest[@]}" || return "$rc"
+        ! compose up --detach "${options[@]}" "${rest[@]}" || return "$rc"
         # (paused between the look and the start: once more)
         (( ++tries < 3 )) && pgrep -f "$STACK_DIR/kiwi/backup.sh" >/dev/null 2>&1 || return 1
     done
 }
-with_what_needs() { # " SERVICE... ": these, and what needs one of them
+with_what_needs() { # " SERVICE... " [network|keep]: dependents, network users only, or dependents and their network providers
     local s need more=1 list=$1
     while (( more )) && [[ -n ${list// } ]]; do
         more=0
         while IFS=$'\t' read -r s need; do
             if [[ $list == *" $need "* && $list != *" $s "* ]]; then list+="$s "; more=1; fi
-        done < <(compose_needs)
+        done < <(
+            if [[ ${2:-} == keep ]]; then
+                # Follow network links both ways, but never hold a service just because a waiting app depends on it.
+                compose_look needs all
+                compose_look network all | awk '{print $2 "\t" $1}'
+            else compose_look "${2:-needs}"; fi
+        )
     done
     printf '%s' "$list"
 }
@@ -656,7 +682,7 @@ down_for_disk() { # SERVICE: the disk that keeps it down: its own data's, or tha
     return 1
 }
 compose_needs() { compose_look needs; }      # "SERVICE<tab>NEEDED" for each depends_on and each network_mode: service:NEEDED
-compose_look() { # x-kiwi-check|needs|volumes [all]: "SERVICE<tab>VALUE" from the compose file, as kiwi-modules writes it; all: a service in a profile too
+compose_look() { # x-kiwi-check|needs|network|image|volumes [all]: "SERVICE<tab>VALUE" from the compose file, as kiwi-modules writes it; all: a service in a profile too
     awk -v what="$1" -v all="${2:-}" '
         function plain(v) { return v ~ /^".*"$/ || v ~ /^\047.*\047$/ ? substr(v, 2, length(v) - 2) : v }
         function add(v) { if (v != "") out[++n] = name "\t" v }
@@ -666,11 +692,13 @@ compose_look() { # x-kiwi-check|needs|volumes [all]: "SERVICE<tab>VALUE" from th
         /^  [^ #]/ { flush(); name = $1; sub(/:$/, "", name); name = plain(name); next }
         /^    [^ #-]/ { list = 0 }
         /^    profiles:/ { profile = 1 }
+        what == "image" && /^    image: / { add(plain($2)) }
         what == "x-kiwi-check" && /^    x-kiwi-check: / { add(plain(substr($0, 19))) }
         what == "volumes" && /^    volumes:/ { list = 1; next }
         what == "volumes" && list && /^ +- / { v = $0; sub(/^ +- /, "", v); v = plain(v); if (v ~ /^\//) { sub(/:.*/, "", v); add(v) } }
-        what != "needs" { next }
+        what != "needs" && what != "network" { next }
         /^    network_mode: / { v = plain($2); if (sub(/^service:/, "", v)) add(v) }
+        what == "network" { next }
         /^    depends_on: *\[/ { v = $0; gsub(/^[^[]*\[|\].*$|[ "\047]/, "", v); m = split(v, on_all, ","); for (i = 1; i <= m; i++) add(on_all[i]); next }
         /^    depends_on:/ { list = 1; next }
         list && /^ +- / { add(plain($2)); next }
@@ -960,16 +988,20 @@ misrouted() {
     # points elsewhere. Seen with a router whose DHCP hands out a route for one address
     # (172.128.0.4 via another gateway) to a machine that has a container at that address:
     # the container runs and has no network. Said, not failed: the stack itself is up.
-    [[ $STACK_RUNTIME == podman ]] || return 0
     local s ip dev
     for s in $STACK_SERVICES; do
         # a container asleep (a game server nobody plays on) does not exist until it wakes: its
         # failed inspect ended verify under set -e, after it had said every container runs (0.9.12)
         [[ -e ${KS_SLEEPING:-/run/kiwi-stack/sleeping}/$s ]] && continue
-        ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$s" 2>/dev/null | awk '{print $1}') || continue
+        ip=$(ctr inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$s" 2>/dev/null | awk '{print $1}') || continue
         [[ -n $ip ]] || continue
-        dev=$(ip -o route get "$ip" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+        dev=$(ip -o route get "$ip" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p') || continue
         if [[ -n $dev && $dev != podman* && $dev != knet* && $dev != br-* && $dev != lo ]]; then
+            if [[ $STACK_RUNTIME == docker ]]; then
+                [[ $dev =~ ^docker[0-9]+$ ]] && continue
+                echo "Warning: This machine may not reach $s on the stack network. It routes $ip through $dev. Check the routes supplied by DHCP." >&2
+                continue
+            fi
             echo "warning: $s ($ip) is not reached on the stack's network: this machine routes $ip through $dev, so the container has no network. A route from the router's DHCP does that; a fixed address for this machine ends it" >&2
         fi
     done
@@ -1046,6 +1078,21 @@ health_said() {   # NAME: the last thing its health check said, on one short lin
     said=$(tr -s ' ' <<<"$said"); said=${said# }; said=${said% }
     printf '%s' "${said:0:100}"
 }
+# Docker has no healthcheck run. Keep each argument intact, including the shell
+# chosen by the image for CMD-SHELL. Only the container interprets the command.
+docker_tang_check() {   # ID SECONDS-LEFT
+    local -a words=()
+    local limit format='{{with .Config.Healthcheck.Test}}{{printf "%d\x00%s\x00" $.Config.Healthcheck.Timeout (index . 0)}}
+{{- if eq (index . 0) "CMD-SHELL"}}{{range $.Config.Shell}}{{printf "%s\x00" .}}{{else}}{{printf "/bin/sh\x00-c\x00"}}{{end}}{{end}}
+{{- range slice . 1}}{{printf "%s\x00" .}}{{end}}{{end}}'
+    mapfile -d '' -t words < <(docker container inspect -f "$format" "$1" && printf 'end')
+    (( ${#words[@]} >= 4 )) && [[ ${words[-1]} == $'\nend' && ${words[0]} =~ ^[0-9]+$ ]] || return 1
+    [[ ${words[1]} == CMD || ${words[1]} == CMD-SHELL ]] || return 1
+    limit=$(( (words[0] + 999999999) / 1000000000 ))
+    (( limit )) || limit=30
+    (( limit <= $2 )) || limit=$2
+    timeout -k 1 "$limit" docker exec "$1" "${words[@]:2:${#words[@]}-3}"
+}
 # Waits until each NAME is well, KS_HEALTH_WAIT seconds at most (300), and no container longer than that: it runs, and
 # where it has a health check of its own, that says healthy. "starting" is waited for as long as its own check may
 # take; "unhealthy" is not. A check that runs seldom (Tang's: every 5 minutes) is asked at once (podman). MODE:
@@ -1068,7 +1115,7 @@ never_ran() {   # NAME STATE ID STARTED ERROR   (as wait_well saw it, not runnin
 }
 wait_well() {   # MODE NAME...
     local mode=$1 cap=${KS_HEALTH_WAIT:-300} step=${KS_HEALTH_STEP:-5} settle=${KS_UPDATE_SETTLE:-30} waited=0
-    local name st hs cfg id started net err life n sp iv left=("${@:2}") next=() bad=0
+    local name st hs cfg id started net err life n sp iv checked state health cid since left=("${@:2}") next=() bad=0
     local -A due=() first=() netof=() long=() asked=()
     [[ $mode == now ]] && cap=0
     (( step > 0 )) || step=1
@@ -1103,6 +1150,18 @@ wait_well() {   # MODE NAME...
             if [[ $life != "${first[$name]}" ]]; then
                 if [[ $net == container:* && $net != "${netof[$name]}" ]]; then first[$name]=$life netof[$name]=$net
                 elif [[ $mode == update ]]; then echo "$name restarting $id"; bad=1; continue; fi
+            fi
+            if [[ $hs == starting && $STACK_RUNTIME == docker && $mode == verify && $id != - &&
+                  ( $name == *-tang-* || $name == *-tang ) && -z ${asked[$name]:-} ]] && (( waited < n )); then
+                read -r _ iv _ <<<"$cfg" || true
+                if [[ $iv =~ ^[0-9]+$ ]] && (( iv > 60000000000 )); then
+                    asked[$name]=1
+                    if docker_tang_check "$id" "$(( n - waited ))" </dev/null >/dev/null 2>&1; then
+                        checked=$(look "$name" || true)
+                        IFS='|' read -r state health _ cid since _ <<<"$checked"
+                        if [[ $state == running && "$cid $since" == "$life" && $health == starting ]]; then hs=healthy; fi
+                    fi
+                fi
             fi
             if [[ $hs == starting && $STACK_RUNTIME == podman && $mode != now ]]; then
                 sp='' iv=''; read -r sp iv _ <<<"$cfg" || true
@@ -1800,6 +1859,11 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
     # containers sharing it a few seconds later (BindsTo), and the first look caught them
     # stopped (an apply that changed the WireGuard server failed, found with federation)
     local s name down=() was=() asleep=() up=() off=() nodisk=() gone state tries=${KS_VERIFY_TRIES:-13}
+    if [[ $STACK_RUNTIME == docker && ${KS_VERIFY_WAIT_NETWORK:-0} == 1 && -r ${KS_VERIFY_SNAPSHOT:-} && -s $KS_VERIFY_SNAPSHOT ]]; then
+        # New containers cannot start until the new network exists. Still check every existing one.
+        local STACK_SERVICES
+        STACK_SERVICES=$(awk '$3 != "absent" {print $1}' "$KS_VERIFY_SNAPSHOT")
+    fi
     # (status too looked for a minute when a service was stopped: kiwi-server gave up on the machine's answer before its end,
     # and its page said that no role had been applied there, 19 Dec 2026)
     if [[ ${1:-} == now ]]; then tries=1; fi
@@ -1953,15 +2017,19 @@ held() {
             else ready+=("$svc"); fi
         done < "$f"
     fi
+    if [[ $STACK_RUNTIME == docker && -s ${f%/*}/pull-pending ]]; then
+        echo "Docker still needs images. Apply again to fetch them before running kiwi-stack held." >&2
+        return 1
+    fi
     backup_held
     if [[ $STACK_RUNTIME == docker ]]; then
         [[ -z $NOT_NOW ]] || return 1      # compose could start the app whose backup failed
         if [[ -e $whole ]]; then
-            systemctl restart kiwi-stack.service && rm -f "$f" "$whole" "$backups"
+            systemctl restart kiwi-stack.service && rm -f "$f" "$whole" "$backups" "$(ks_pending_units)"
             return
         fi
         # As on apply: compose replaces what changed, then only those still running with old files need a restart.
-        ks_docker_held
+        ks_docker_held || return 1
         rm -f "$backups"
         return
     fi
@@ -2072,10 +2140,10 @@ pull_reason() {
 declare -A PULL_RESULT=()
 # A cut-off plan says nothing about the images it has not reached. Keep those, too, for the next run. A failure
 # of the runtime or of a container keeps its own exit. 75 is the update service's exit for a retry.
-pull_finished() {   # [WHY THE WHOLE PULL STOPPED]
+pull_finished() {   # [WHY THE WHOLE PULL STOPPED [OTHER PLANNED IMAGES...]]
     local image failed=() names=()
     if [[ -n ${1:-} ]]; then
-        for image in "${WAS_REF[@]}"; do [[ $image == *@* ]] || PULL_RESULT[$image]=${PULL_RESULT[$image]:-$1}; done      # (@: pinned, never updated)
+        for image in "${WAS_REF[@]}" "${@:2}"; do [[ $image == *@* ]] || PULL_RESULT[$image]=${PULL_RESULT[$image]:-$1}; done      # (@: pinned, never updated)
     fi
     if (( ${#PULL_RESULT[@]} )); then mapfile -t names < <(printf '%s\n' "${!PULL_RESULT[@]}" | LC_ALL=C sort); fi
     for image in "${names[@]}"; do
@@ -2288,16 +2356,103 @@ rolled_back() {   # NAME
     done
     return 0
 }
+update_docker_tight() { # IMAGE...: service and before are from update_docker.
+    local image name now rc backed=0 DOCKER_BATCH=() m=() group changed
+    old_images quiet || true
+    for image; do
+        echo "The disk is nearly full. Docker is updating $image before pulling the next image."
+        rc=0
+        tries compose pull "${service[$image]}" || rc=$?
+        if (( rc )); then
+            if ! held_back "$image"; then
+                now=$(image_id "$image" || true)
+                PULL_RESULT[$image]=$PULL_REASON
+                if [[ -n $now && $now != "${before[$image]}" ]]; then PULL_RESULT[$image]=fetched-$PULL_REASON; fi
+            fi
+            (( UPDATE_RC )) || UPDATE_RC=$rc
+            pull_finished "$PULL_REASON" "$@"
+            return 0
+        fi
+        if held_back "$image" complete; then
+            if [[ ${PULL_RESULT[$image]} == unavailable ]]; then pull_finished unavailable "$@"; return 0; fi
+            continue
+        fi
+        now=$(image_id "$image" || true)
+        if [[ -z $now ]]; then PULL_RESULT[$image]=failed; continue; fi
+        PULL_RESULT[$image]=current
+        group=" " changed=0
+        for name in $STACK_SERVICES; do
+            [[ ${WAS_REF[$name]:-} == "$image" && ${WAS_IMAGE[$name]} != "$now" && $(docker_state "$name") == running ]] || continue
+            # A leased service takes this tag on its next start, even though we cannot start it here.
+            changed=1
+            [[ " ${STACK_LEASED:-} " == *" $name "* ]] || group+="$name "
+        done
+        if (( changed && ! backed )); then
+            if ! backup_first; then
+                if [[ -n ${before[$image]} && ${before[$image]} != "$now" && $image != *@* ]]; then
+                    docker tag "${before[$image]}" "$image" || echo "kiwi-stack: could not put $image back. Make a backup before starting it." >&2
+                fi
+                exit 1
+            fi
+            backed=1
+        fi
+        [[ $group != " " ]] || continue
+        # A service sharing a network needs the new namespace. Ordinary
+        # depends_on services can wait for their own image.
+        group=$(with_what_needs "$group" network)
+        DOCKER_BATCH=()
+        for name in $STACK_SERVICES; do
+            [[ $group == *" $name "* && " ${STACK_LEASED:-} " != *" $name "* ]] || continue
+            case $(docker_state "$name") in running|paused|restarting) DOCKER_BATCH+=("$name") ;; esac
+        done
+        (( ${#DOCKER_BATCH[@]} )) || continue
+        for name in "${DOCKER_BATCH[@]}"; do
+            if leans "$name"; then "$0" leave </dev/null || true; break; fi
+        done
+        PULL_RESULT[$image]=new
+        up_all </dev/null || { echo "Docker could not start every service for $image. Run kiwi-stack status." >&2; UPDATE_RC=1; }
+        m=()
+        while read -r name; do
+            [[ " ${DOCKER_BATCH[*]} " == *" $name "* ]] || continue
+            [[ -n ${JUDGED[$name]:-} && ${WAS_REF[$name]} != "$image" ]] || m+=("$name")
+        done < <(moved)
+        check_updated "${m[@]}"
+        old_images quiet || true
+    done
+    pull_finished
+}
 update_docker() {
-    local m=() rc=0 image name now
+    local m=() rc=0 image name now images=() serial=1
     local -A before=() after=()
     [[ ! -x /usr/local/bin/kiwi-stack ]] || /usr/local/bin/kiwi-stack cache-near || true
     remember_images
     went_back_tidy
     # compose can fetch some images before it stops. Nothing starts them until a whole pull goes through.
     while read -r image; do
-        [[ -z $image ]] || before[$image]=$(image_id "$image" || true)
+        [[ -n $image && ! -v before[$image] ]] || continue
+        images+=("$image")
+        before[$image]=$(image_id "$image" || true)
     done < <(compose config --images 2>/dev/null || true)
+    if (( ${#images[@]} )) && tight; then
+        # Ask Compose by service so that its platform and registry settings still apply.
+        local -A service=()
+        for name in $STACK_SERVICES; do
+            image=${WAS_REF[$name]:-}
+            [[ -n $image && " ${STACK_LEASED:-} " != *" $name "* ]] || continue
+            [[ -v service[$image] ]] || service[$image]=$name
+        done
+        # A sleeping app has no container to inspect. Pull its image without waking it.
+        if [[ -f $STACK_DIR/docker-compose.yml ]]; then
+            while IFS=$'\t' read -r name image; do
+                [[ -n $image && ! -v service[$image] && -z ${WAS_REF[$name]:-} ]] || continue
+                service[$image]=$name
+            done < <(compose_look image)
+        fi
+        for image in "${images[@]}"; do [[ -v service[$image] ]] || serial=0; done
+        if (( serial )); then update_docker_tight "${images[@]}"; return 0; fi
+        # A service is missing or changed its image name. Let Compose resolve it.
+        local -x COMPOSE_PARALLEL_LIMIT=1
+    fi
     for name in "${!WAS_REF[@]}"; do
         image=${WAS_REF[$name]}
         if [[ ! -v before[$image] ]]; then before[$image]=$(image_id "$image" || true); fi
@@ -2383,7 +2538,11 @@ update_verb() {   # [--go-back NAME | --forget NAME]
     applied=$(stat -c '%i %y' "$marker" 2>/dev/null || true)
     # nothing newer: no backup, and no update either (what came meanwhile is the next update's, with its backup)
     if ! update_due; then
-        echo "no newer image: nothing to update, and no backup made for it"
+        if [[ $STACK_RUNTIME == docker ]]; then
+            echo "Automatic updates are off. Docker skips the pull, backup and restarts."
+        else
+            echo "no newer image: nothing to update, and no backup made for it"
+        fi
         rm -f "$POSTPONED" "$NOT_UPDATED"       # (the registry answered: an update that was put off has nothing left to do)
         # (while no apply runs: one may have pulled an image whose container is not made yet, and that image looks old)
         if ! command -v flock >/dev/null 2>&1 || { { exec 8>"$APPLY_LOCK"; } 2>/dev/null && flock -n 8; }; then old_images quiet 8>&- || true; fi

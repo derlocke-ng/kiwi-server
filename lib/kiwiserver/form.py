@@ -13,7 +13,7 @@ from . import access, machtable, pagelock, util
 from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
-TARGETS = {s.NAME: s.LABEL for s in sorted(systems.every(), key=lambda s: s.NAME != "ucore")}      # the default first
+TARGETS = {s.NAME: s.LABEL for s in systems.default_first()}      # the default first
 GONE_DO = {"tell": "Alert only", "restart": "Restart", "reinstall": "Restart (reinstall is not built yet)"}
 
 # ---------------------------------------------------------------------------
@@ -21,11 +21,19 @@ GONE_DO = {"tell": "Alert only", "restart": "Restart", "reinstall": "Restart (re
 # `default` is the built-in value kiwi-server uses when neither the fleet's
 # defaults nor the host say anything — shown as the inherited value.
 # ---------------------------------------------------------------------------
+# Shared settings follow the individual systems. Keep the existing order within each group.
+_SHARED = {s.EXTRA_BLOCK for s in systems.every() if s.EXTRA_BLOCK}
+_EDITORS = sorted(systems.every(), key=lambda s: (s.BLOCK in _SHARED, s.BLOCK_ORDER))
+_FIREWALL = sorted(systems.every(), key=lambda s: (s.FIREWALL != "nftables", s.RUNTIME == "image"))
+ADVANCED_SECTIONS = ("admin", *(s.BLOCK for s in _EDITORS if s.ADVANCED), "post_script")
+SECTION_LABELS = {"admin": "Local admin user", **{s.BLOCK: s.SHORT_SECTION for s in _EDITORS if s.SHORT_SECTION},
+                  "post_script": "Post script"}
+
 BASE_GROUPS = [
     ("Machine", [
         dict(path=("hostname",), type="string", label="Host name", scope="host",
              help="Empty: <name>.<domain>, the domain from Network settings", default=""),
-        dict(path=("target",), type="enum", label="Operating system", options=[], labels=TARGETS, default="ucore",
+        dict(path=("target",), type="enum", label="Operating system", options=[], labels=TARGETS, default=systems.DEFAULT,
              help="What gets installed"),
         dict(path=("role",), type="enum", label="Role", options=[], labels=machtable.KIND, default="bare",
              help="What the machine becomes on first boot"),
@@ -206,54 +214,15 @@ BASE_GROUPS = [
              help="The control page locks after this time without a click or a key", doc="docs/security.md"),
     ]),
     ("Firewall", [
-        dict(path=("firewall",), type="bool", label="Firewall", default=True, on=("debian", "armbian", "coreos", "coreos-ram"),
+        dict(path=("firewall",), type="bool", label="Firewall", default=True,
+             on=tuple(s.NAME for s in _FIREWALL if s.FIREWALL == "nftables"),
              help="On: only SSH, the ports of its apps and what listened there when it came on are open to its networks. Off: no firewall from the network",
              doc="docs/machines-reference.md"),
         dict(path=("open_ports",), type="list", label="Open ports", default=[],
              help="Extra ports, space separated: 8123/tcp, 5000-5010/udp. App ports are open anyway.",
              doc="docs/machines-reference.md"),
     ]),
-    ("uCore", [
-        dict(path=("ucore", "image"), type="string", label="OS image", default="ghcr.io/ublue-os/ucore:stable",
-             help="ucore-minimal, ucore, ucore-hci — with -nvidia / -zfs variants; :stable or :testing"),
-    ]),
-    ("RAM", [
-        dict(path=("ram", "copy_to_ram"), type="bool", label="OS in RAM", default=False,
-             help="On: image copied to RAM (+900 MB, min 3 GiB), medium removable. Off: medium stays attached.",
-             doc="docs/design/ram-master.md"),
-        dict(path=("ram", "scratch_disk"), type="string", label="Scratch disk", default="",
-             help="e.g. /dev/vda: wiped and re-encrypted every boot; holds container images. Empty: RAM only.",
-             doc="docs/design/ram-master.md"),
-    ]),
-    ("Debian", [
-        dict(path=("debian", "release"), type="string", label="Release", default="trixie", help="The Debian release the installer installs, e.g. trixie"),
-        dict(path=("debian", "mirror"), type="string", label="Mirror", default="deb.debian.org", help="Where packages come from; deb.debian.org picks a near one"),
-        dict(path=("debian", "partitioning"), type="enum", label="Partitioning", options=["regular", "lvm", "crypto"],
-             labels={"regular": "Regular", "lvm": "LVM", "crypto": "LVM in LUKS"},
-             default="lvm", help="LVM: volumes that can grow later. Regular: plain partitions. LVM in LUKS: as LUKS encryption does"),
-        dict(path=("debian", "encrypt"), type="bool", label="LUKS encryption", default=False, help="LUKS with a one-time password, replaced at first apply; unlocked by its Tang servers (NBDE) or its LUKS password."),
-        dict(path=("debian", "passphrase"), type="secret", label="LUKS password", default="", help="Empty: a one-time LUKS password from the network, replaced at the first apply. Set: this LUKS password stays"),
-        dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
-        dict(path=("debian", "proxy"), type="string", label="APT proxy", default="", help="An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none"),
-    ]),
-    ("Armbian", [         # a board (backlog 539): the same keys as Add machine's Board form writes, and how its build goes
-        dict(path=("armbian", "board"), type="string", label="Board", default="", help="Its name at Armbian, like orangepi4-lts"),
-        dict(path=("armbian", "encrypt"), type="bool", label="LUKS encryption", default=False,
-             help="Its image built encrypted on the machine below; unlocked by its Tang servers (NBDE) or its LUKS password."),
-        dict(path=("armbian", "builder"), type="string", label="Built on", default="",
-             help="The machine of the network that builds its encrypted image: 4 GB RAM, 30 GB free. Needs LUKS encryption."),
-        dict(path=("armbian", "build_ref"), type="string", label="Build version", default="release",
-             help="release is Armbian's newest release, main its development version. A branch, a tag or a full commit ID works too."),
-        dict(path=("armbian", "kernel_build"), type="bool", label="Build kernel", default=False,
-             help="If Armbian has no kernel ready, the job stops. Turn this on to build the kernel on the builder instead. This takes hours."),
-    ]),
-    ("CoreOS (advanced)", [
-        dict(path=("coreos", "stream"), type="string", label="Stream", default="stable", help="Fedora CoreOS' update stream: stable, testing or next"),
-        dict(path=("coreos", "kernel_arguments"), type="list", label="Kernel arguments", default=[], help="Added to the kernel command line, space separated, e.g. mitigations=auto"),
-        dict(path=("coreos", "services"), type="list", label="Units to enable", default=[],
-             help="docker podman cockpit tailscale nfs samba libvirtd, or any systemd unit"),
-        dict(path=("coreos", "console"), type="string", label="Console", default="", help="e.g. ttyS0,115200n8"),
-    ]),
+    *((s.SECTION, s.fields()) for s in _EDITORS),
     ("After the role", [
         dict(path=("post_script",), type="text", label="Post script", default="",
              help="Shell lines run as root at the end of the role script"),
@@ -262,8 +231,12 @@ BASE_GROUPS = [
 
 
 # the target groups a host shows only for its own target
-SECTION_TARGETS = {"uCore": ("ucore",), "RAM": ("coreos-ram",), "Debian": ("debian",), "Armbian": ("armbian",), "Firewall": ("debian", "armbian", "coreos", "coreos-ram", "ucore"),
-                   "CoreOS (advanced)": ("coreos", "ucore", "coreos-ram")}
+SECTION_TARGETS = {
+    **{s.SECTION: (s.NAME,) for s in _EDITORS if s.BLOCK not in _SHARED},
+    "Firewall": tuple(s.NAME for s in _FIREWALL),
+    **{s.SECTION: tuple(t.NAME for t in systems.every() if s.BLOCK in (t.BLOCK, t.EXTRA_BLOCK))
+       for s in _EDITORS if s.BLOCK in _SHARED},
+}
 # the groups a settings page shows open; the others are for the rare case
 MAIN_GROUPS = ("Machine", "LAN", "OS updates")
 # a module's or role's settings under these headings are tucked away as "more"
@@ -618,7 +591,7 @@ def groups(schema, targets, data, host=None, fleet_dir=None):
     doc = data if isinstance(data, Doc) else Doc(data)
     roles = {r["name"]: r for r in schema.get("roles") or []}
     mods = {m["name"]: m for m in schema.get("modules") or []}
-    target = doc.value(host, ("target",), "ucore")
+    target = doc.value(host, ("target",), systems.DEFAULT)
     out = []
     for title, fields in BASE_GROUPS:
         if host is not None and target not in SECTION_TARGETS.get(title, (target,)):

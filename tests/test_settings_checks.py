@@ -197,7 +197,7 @@ class Settings(server.Base):
                 calls, main = [], cli.main
                 with mock.patch.object(cli, "next_step", return_value=("applied", "")), \
                         mock.patch.object(remote, "speaks_ssh", side_effect=lambda a, p: waiting == (p == 2222)), \
-                        mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(cli, "_has_started", return_value=True), \
+                        mock.patch.object(remote, "_answers", return_value=True), mock.patch.object(cli, "_has_started", return_value=(address, 22, [server.KEY])), \
                         mock.patch.object(remote, "shows_key_from", return_value=installed), mock.patch.object(remote, "run_ok", return_value=False), \
                         mock.patch.object(cli, "main", side_effect=lambda argv: calls.append(argv) or 0):
                     self.assertEqual(main(["next", f.path, "d", "--yes", "--set-up", "--at", address]), 0)

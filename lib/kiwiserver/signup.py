@@ -254,6 +254,13 @@ class Signup:
             raise KiwiError("That name is kept for the network itself. Choose another one.")
         return name
 
+    def nobodys(self, name, page):
+        """A name on XMPP's list of admins (xmpp.admins): whoever has the address is an admin, so no code and no picture test
+        makes it. An admin still may (an accepted request, the admin page)."""
+        where = (self.ejabberd.get(page) or next(iter(self.ejabberd.values()))) if self.ejabberd else {}
+        if name in (where.get("admins") or []):
+            raise KiwiError("That name is kept for an admin. Choose another one.")
+
     # ---- invite codes --------------------------------------------------------------------
     def invite(self, uses=1, days=14, note=""):
         """A new invite code (shown once: only its digest is kept)."""
@@ -288,6 +295,7 @@ class Signup:
             inv = next((i for i in st["invites"] if i["digest"] == _digest(code or "")), None)
             if not inv or inv["used"] >= inv["uses"] or inv["until"] <= self.clock():
                 raise KiwiError("That invite code is not good (any more). Ask the person who gave it to you for a new one.")
+            self.nobodys(name, page)
             made = self.make_account(name, display, page, password)
             inv["used"] += 1
             self.save(st)
@@ -323,6 +331,7 @@ class Signup:
         if not p or p[2] <= self.clock() or not hmac.compare_digest(p[1], _digest("".join((answer or "").split()))):
             raise KiwiError("The letters did not match the picture. Here is a new one.")
         name = self.check_name(name)
+        self.nobodys(name, page)
         if len(password or "") < 10:
             raise KiwiError("A password has 10 characters at least.")
         now = self.clock()

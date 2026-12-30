@@ -11,7 +11,7 @@ import types
 import unittest
 from unittest import mock
 
-from kiwiserver import atrest, clientiso, luks, machineagent, unlock
+from kiwiserver import atrest, clientiso, facts, luks, machineagent, unlock
 from kiwiserver.util import KiwiError
 
 LIB = os.path.dirname(os.path.abspath(atrest.__file__))
@@ -64,6 +64,16 @@ class OwnDisk(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         for x in says:
             self.assertIn(x, r.stdout)
+
+    def test_metadata_size_is_of_the_system_disk_only(self):
+        script = 'kv() { echo "$1=$2"; }\n' + facts.DISK
+        for size in ("16384", "65536", "bad"):
+            self.fake("cryptsetup", 'case "$2" in /dev/sda4) echo "Metadata area:  %s [bytes]" ;; *) exit 1 ;; esac' % size)
+            r = self.sh(script)
+            self.only_own(r)
+            self.assertEqual(facts.parse(r.stdout).get("luks_metadata_size"), int(size) if size.isdigit() else None)
+        self.machine({"/": "/dev/sda2"}, {"/dev/sda2": ["/dev/sda2 part"]})
+        self.assertNotIn("luks_metadata_size", facts.parse(self.sh(script).stdout))
 
     def test_each_step_leaves_other_peoples_disks_alone(self):
         self.only_own(self.sh(unlock.LIST_SCRIPT, "pw\n\n"), "device /dev/sda4\nheader ")

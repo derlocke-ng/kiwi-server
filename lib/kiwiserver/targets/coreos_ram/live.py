@@ -155,7 +155,7 @@ def build_butane(host):
 
 
 def render(host):
-    pin(host, host_key(host)[1], host.fleet.resolve_path("secrets/known_hosts"))
+    pin_host(host.fleet, host)
     return coreos_t.to_yaml(build_butane(host))
 
 
@@ -166,6 +166,11 @@ def live_kargs(host):
     if co.get("console"):
         kargs.append("console=%s" % co["console"])
     return kargs
+
+
+def check_offline():
+    raise util.Worded("a coreos-ram image never carries the role: build it without --self-contained, then kiwi-server apply",
+                      "a RAM image never carries the role: make its install media without the role in them, then Apply")
 
 
 def iso(tc, host, ign_path, out_iso, cache_dir):
@@ -204,6 +209,12 @@ def keep(host, tgt, runner=subprocess.run):
     return True
 
 
+def save(fleet, host, tgt):
+    """Count an unchanged copy as a refresh. A failed copy must leave the time alone."""
+    keep(host, tgt)
+    kept_now(fleet, host.name)
+
+
 def put_back(host, tgt, runner=subprocess.run):
     """The fleet's copy onto a master that booted without it. True when it was put back."""
     path = _kept_copy(host)
@@ -216,6 +227,16 @@ def put_back(host, tgt, runner=subprocess.run):
               'mkdir -p %s && cd %s && tar -xf - && echo restored' % (d, " ".join(KEPT), d, d))
     out = remote.run(tgt, script, util.read_bytes(path), runner=runner)
     return b"restored" in out
+
+
+def restore(host, tgt):
+    if put_back(host, tgt):
+        util.say("%s: its certificates are back from the network data" % host.name)
+
+
+def pin_host(fleet, host):
+    """Pin the fleet's key before the first look, even on a controller that never built the image."""
+    pin(host, host_key(host)[1], fleet.resolve_path("secrets/known_hosts"))
 
 
 # ---- home pushes -------------------------------------------------------------------------

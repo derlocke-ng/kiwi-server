@@ -237,7 +237,7 @@ sich mit einer neuen Version von kiwi-server, die die Maschinen von selbst über
 |---|---|---|---|
 {% for l in f.logs %}
 {% if l.kind == "journal" %}
-| Das Systemjournal (journald) | {{ l.machines|names("und") }} | Dienste, Anmeldungen, Fehler | {{ w.days(l.days, "nach Größe begrenzt") }} |
+| Das Systemjournal (journald) | {{ l.machines|names("und") }} | Dienste, Anmeldungen, Fehler{{ " und jede Anfrage an die Webseiten mit ihrer Adresse" if l.web }} | {{ w.days(l.days, "nach Größe begrenzt") }} |
 {% elif l.kind == "pihole" %}
 | Das Abfrageprotokoll von Pi-hole | {{ l.machines|names("und") }} | die Namen, die jedes Gerät abfragt, mit seiner Adresse | {{ w.days(l.days, w.OPEN) }} |
 {% elif l.kind == "nginx" %}

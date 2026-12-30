@@ -234,7 +234,7 @@ version of kiwi-server, which the machines take over automatically.
 |---|---|---|---|
 {% for l in f.logs %}
 {% if l.kind == "journal" %}
-| The system journal (journald) | {{ l.machines|names("and") }} | services, logins, errors | {{ w.days(l.days, "limited by size") }} |
+| The system journal (journald) | {{ l.machines|names("and") }} | services, logins, errors{{ ", and every request to the web pages with its address" if l.web }} | {{ w.days(l.days, "limited by size") }} |
 {% elif l.kind == "pihole" %}
 | Pi-hole's query log | {{ l.machines|names("and") }} | the names each device looks up, with its address | {{ w.days(l.days, w.OPEN) }} |
 {% elif l.kind == "nginx" %}

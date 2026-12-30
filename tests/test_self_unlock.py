@@ -544,6 +544,19 @@ class TestTheMachinesScript(unittest.TestCase):
         self.assertEqual(self.run_it("left").returncode, 0)
         self.nothing_left()
 
+    def test_a_marker_and_a_tpm_token_both_need_a_place(self):
+        head = self.m.head()
+        head["tokens"].update({str(i): {"type": "another", "keyslots": []} for i in range(1, 31)})
+        self.m.set_head(head)
+        self.assertEqual(self.on().stdout, "no room\n")
+        self.assertEqual(self.m.head(), head)
+        self.assertFalse(any("bind" in line for line in self.m.log("clevis")))
+
+    def test_a_failed_read_of_the_json_area_does_not_count_as_free_space(self):
+        self.m.script("dd", "exit 1")
+        self.assertEqual(self.on().stdout, "no room\n")
+        self.nothing_left()
+
     def test_why_not_before_anything_is_written(self):
         def why(*args):
             out = self.on(*args).stdout

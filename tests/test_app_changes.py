@@ -926,6 +926,15 @@ class TestSavedThere(SaveOnNodeBase):
 
 
 class TestRunCli(unittest.TestCase):
+    def test_apply_here_stays_here_when_the_cli_would_forward_it(self):
+        settings = {"apply_on_node": False}
+        env = gui_part("job_env", ns={"cli_env": lambda: {}, "gui_conf": lambda: settings})["job_env"]
+        self.assertEqual(env(["apply", "fleet.yaml", "lime"]), {"KIWI_NO_FORWARD": "1"})
+        self.assertEqual(env(["accounts", "fleet.yaml", "connect"]), {})
+        settings["apply_on_node"] = True
+        self.assertEqual(env(["apply", "fleet.yaml", "lime"]), {})
+        self.assertEqual(env(["apply", "fleet.yaml", "lime", "--ssh", "core@lime"]), {"KIWI_NO_FORWARD": "1"})
+
     def test_the_app_asks_the_cli_when_an_older_helper_refuses(self):
         import subprocess
         args = ["secrets", "status", "fleet.yaml", "--porcelain"]

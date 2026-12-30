@@ -6,7 +6,7 @@
 # 75: it could not look (asked again later); never a "done" then
 set -euo pipefail
 [[ $({{ runtime }} container inspect -f '{{ '{{.State.Running}}' }}' {{ container_prefix }}-git 2>/dev/null) == true ]] || { echo "Forgejo does not run" >&2; exit 75; }
-{{ runtime }} exec -i {{ container_prefix }}-git sh -s "$@" <<'SH'
+{{ runtime }} exec {% if user_id is none %}--user git {% endif %}-i {{ container_prefix }}-git sh -s "$@" <<'SH'
 set -eu
 [ -n "${KIWI_ADMIN_PASSWORD:-}" ] || { echo "Forgejo's admin has no password in the settings (git.admin_password)" >&2; exit 1; }
 pw=$(printf '%s' "$KIWI_ADMIN_PASSWORD" | sed 's/[\\"]/\\&/g')

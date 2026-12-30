@@ -18,6 +18,7 @@ import re
 import shlex
 import tempfile
 
+from . import wired
 from ... import adopt as adoptmod
 from ... import iso as isomod, util
 from ...util import KiwiError
@@ -104,6 +105,7 @@ def files(host, role_script):
         out["%s/%s" % (ADOPT_DIR, name)] = (text, mode)
     out[ROLE_SCRIPT] = (role_script, 0o700)
     out.update(agent_files(host))
+    out.update(wired.files(host))
     out["/etc/systemd/system/kiwi-adopt.service"] = (
         ADOPT_UNIT % {"host": host.hostname, "dir": ADOPT_DIR, "done": ADOPT_DONE}, 0o644)
     out["/etc/systemd/system/kiwi-role.service"] = (

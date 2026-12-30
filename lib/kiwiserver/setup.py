@@ -89,19 +89,14 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     import yaml
     if preset not in PRESETS:
         raise KiwiError("which preset? %s or %s" % (", ".join(list(PRESETS)[:-1]), list(PRESETS)[-1]))
-    system = systems.get(target)
-    board_media = system.MEDIA == "board"
-    if target not in [""] + [x.NAME for x in systems.every() if not x.IN_RAM]:
-        raise KiwiError("the operating system is ucore, coreos, debian or armbian")
-    if board_media and not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,40}", board or ""):
-        raise KiwiError("which board? Its name at dl.armbian.com, like odroidm1 or rockpi-e")
-    builder = (builder or "").strip().lower()
-    if board_media and not accept_plain and not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", builder):
-        raise KiwiError("Which machine builds its encrypted image? One with 4 GB RAM and 30 GB free, set up; or "
-                        "accept an unencrypted SD card.")
+    if target != "" and target not in systems.add_names():
+        raise KiwiError(systems.choice_error(systems.add_names()))
+    system = systems.get(target or systems.DEFAULT)
+    if hasattr(system, "check_builder"):
+        builder = system.check_builder(board, builder, accept_plain)
     data = yaml.safe_load(util.read_text(path)) or {}
     taken = set(data.get("hosts") or {})
-    if board_media and not accept_plain and builder not in taken and builder != "control":
+    if hasattr(system, "check_builder") and not accept_plain and builder not in taken and builder != "control":
         raise KiwiError("The machine that builds its encrypted image is one of this network: there is no %s." % builder)
     name = (name or "").strip().lower() or free_name("node", taken)
     dns = (dns or "").strip()
@@ -158,40 +153,12 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
             raise KiwiError("Without a master, a machine needs its static IP address on site: its services answer there.")
         if preset in GATEWAYS:
             raise KiwiError("A gateway node leads the site into the VPN: it comes with a master.")
-    more = [] if board_media or system.ADOPT == "starter" or as_is else ["    disk: auto"]    # a starter's system is installed already
-    if as_is and system.MEDIA == "preseed" and (data.get("defaults") or {}).get("disk"):
-        more = ['    disk: ""']         # (nothing is installed on it, whatever disk the others are installed on)
-    if board_media:         # an image written to its card, made for its board (docs/boards.md)
-        more.append("    armbian: { board: %s }" % board if accept_plain else
-                    "    armbian: { board: %s, encrypt: true, builder: %s }" % (board, builder))
-    # encrypted, as every machine: the network's ring at home opens it at boot (both on the LAN with
-    # fixed addresses); without, the key for its screen (docs/design/encryption.md)
     at_home = rings_at_home(data) if net else {}
-    ring = ", ".join(at_home)
-    # the second machine on site runs a Tang server too, for the first one and the master (second_tang): where its disk is
-    # encrypted, since its Tang keys are on it
-    serves = "home" in at_home and "house" not in at_home and not board_media and not (as_is and system.MEDIA == "preseed")
-    if net:
-        more.append("    network: %s" % net)
-    if board_media and not accept_plain:
-        # its image is made with a one-time LUKS password, which Unlock disk gives its boot system at the first start
-        # (Boot SSH); the first apply binds it to the Tang servers at home
-        more.append("    unlock: { ssh: true%s }" % (", rings: [%s]" % ring if ring else ""))
-    elif board_media:
-        pass                # (not encrypted: nothing to bind, and rings on a plain board do not validate)
-    elif system.MEDIA == "preseed" and not as_is:
-        # encrypted, as every machine. Debian has no TPM to stand in: it is installed with a one-time
-        # key, which `next` gives it over SSH in its boot system at its first start, as a master.
-        # (Written with the ring alone the file no longer validated; without a ring it was plain.)
-        more += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s]" % ring if ring else "")]
-    elif ring and not (as_is and system.MEDIA == "preseed"):      # (a Debian taken over as it is has no disk of ours to bind)
-        more.append("    unlock: { rings: [%s] }" % ring)
-    elif net and systems.get(target or "ucore").MEDIA == "ignition" and not accept_plain:
-        more.append("    unlock: { ssh: true }")        # alone on site: its LUKS password over the network, as below
-    if arch and system.MEDIA == "preseed" and as_is:      # a board's Debian or Armbian, taken over: arm64
-        if arch not in ("amd64", "arm64"):
-            raise KiwiError("its processor is amd64 or arm64")
-        more.append("    debian: { arch: %s }" % arch)
+    more, can_serve = system.setup_fields(
+        ["    network: %s" % net] if net else [], ", ".join(at_home), as_is=as_is, accept_plain=accept_plain,
+        inherited_disk=as_is and (data.get("defaults") or {}).get("disk"), arch=arch, board=board, builder=builder)
+    # The second machine on site can run a Tang server for the first one and the master (second_tang).
+    serves = can_serve and "home" in at_home and "house" not in at_home
     if accept_plain:        # its disk is not encrypted and a person accepted that: the warning left out (atrest.py)
         more.append("    quiet: [disk-plain]")
     # (as lines of its block: put at the file's end afterwards, they landed under `clients:` in a network
@@ -214,7 +181,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
             if server:
                 more.insert(0, "      backup: { servers: [\"https://backup.%s.%s\"], restore_test: weekly }"
                             % (server, (data.get("defaults") or {}).get("domain") or "home"))      # (under its `node:`)
-    add_host(path, name, "node", preset, target or "ucore", network=not net, more=more, dry=dry, modules=modules)
+    add_host(path, name, "node", preset, system.NAME, network=not net, more=more, dry=dry, modules=modules)
     if serves and not dry:
         from . import fleettext
         text = util.read_text(path)
@@ -512,7 +479,7 @@ def onto_the_vpn(path, said=None):
 def master_target(provider):
     """The operating system of a new master at a provider, where it is not Debian: "" for that. Without a drive for its install media
     Kiwi installs CoreOS there (reinstall.py)."""
-    return "coreos" if provider in providers.PROVIDERS and providers.reinstalls(provider) else ""
+    return systems.for_add("provider").NAME if provider in providers.PROVIDERS and providers.reinstalls(provider) else ""
 
 
 @_adding
@@ -539,13 +506,14 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         lines.append("    target: %s" % target)
     if role == "master":
         address = str(address or "").strip()     # one YAML string, even a name like yes or 123
-        debian = not target or systems.get(target).MEDIA == "preseed"
-        if debian or master_target(provider) and not systems.get(target).IN_RAM:   # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
+        system = systems.get(target) if target else systems.for_add("master")
+        if hasattr(system, "ENCRYPT_LINE") or master_target(provider) and not system.IN_RAM:   # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
             rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
-            lines += ["    debian: { encrypt: true }"] if debian else []
+            if hasattr(system, "ENCRYPT_LINE"):
+                lines.append(system.ENCRYPT_LINE)
             lines += ["    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (
                 ", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)) if rings else "")]
-        lines += ["" if target else "    target: debian", "    master:",
+        lines += ["" if target else "    target: %s" % system.NAME, "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
                   "      vpn-server: { wg_host: %s }" % json.dumps(address) if address else     # (empty: `validate` asks for it)
                   '      vpn-server: { wg_host: "" }        # its public address or name']
@@ -942,9 +910,8 @@ def questions(found=None):
                          "help": "A static IP address in your local network. The one suggested does not answer right now, "
                                  "so it looks free. Empty: your router gives it one."},
                         {"id": "name", "label": "Name", "default_from": "fruits", "advanced": True},
-                        {"id": "target", "label": "Operating system", "type": "choice", "default": "ucore", "advanced": True,
-                         "options": [{"value": "ucore", "label": "uCore (updates itself, rolls back)"},
-                                     {"value": "debian", "label": "Debian 13"}]},
+                        {"id": "target", "label": "Operating system", "type": "choice", "default": systems.DEFAULT, "advanced": True,
+                         "options": [{"value": s.NAME, "label": s.SETUP_LABEL} for s in systems.choices()]},
                         {"id": "disk", "label": "Its disk", "default": "auto", "advanced": True,
                          "help": "auto: the install finds the machine's one disk. A device like /dev/nvme0n1 when it has "
                                  "several. Everything on it is erased."}]},
@@ -1276,7 +1243,7 @@ def make(answers, fleet_dir, run=None):
             raise KiwiError("ssh-keygen: %s" % r.stderr.strip()[:200])
         made.append(ca)
     defaults = {
-        "target": "ucore", "role": "bare", "domain": domain,
+        "target": systems.DEFAULT, "role": "bare", "domain": domain,
         "timezone": a.get("timezone") or "UTC", "locale": a.get("locale") or "en_US.UTF-8", "keyboard": a.get("keyboard") or "us",
         "admin": {"user": "core", "ssh_keys": [ssh_key], "groups": ["docker"], "ssh_password_auth": False},
         "network": {"dhcp": True},
@@ -1317,11 +1284,12 @@ def make(answers, fleet_dir, run=None):
     # key in place, and the control node gives it that key after a restart
     if a.get("at_boot") in ("planned", "on-demand"):       # (automatic: as kiwi-server has it)
         defaults["unlock"] = dict(defaults.get("unlock") or {}, at_boot=a["at_boot"])
-    hosts = {} if alone else {m: {"role": "master", "target": "debian", "disk": a.get("master_disk") or "auto", "master": master,
-                                  "debian": {"encrypt": True}, "unlock": {"ssh": True}}}
-    if hosts and master_target(a.get("master_where")):
-        hosts[m]["target"] = master_target(a["master_where"])
-        del hosts[m]["debian"]
+    hosts = {}
+    if not alone:
+        provider_target = master_target(a.get("master_where"))
+        system = systems.get(provider_target) if provider_target else systems.for_add("master")
+        hosts[m] = {"role": "master", "target": system.NAME, "disk": a.get("master_disk") or "auto", "master": master}
+        system.new_master(hosts[m])
     if a.get("master_where") in providers.PROVIDERS:
         hosts[m]["vps"] = {"provider": a["master_where"]}
         if a.get("provider_server"):    # picked from the hoster's list: the install knows which one
@@ -1348,7 +1316,7 @@ def make(answers, fleet_dir, run=None):
             if not [x for x in hosts.values() if "dns" in x["node"].get("modules", [])]:
                 node["modules"] = ["dns"] + [x for x in node.get("modules") or preset_modules(node["preset"])
                                              if x not in VPN_APPS + ("dns",)]
-        h = {"role": "node", "target": n.get("target") or "ucore", "disk": n.get("disk") or "auto", "node": node}
+        h = {"role": "node", "target": n.get("target") or systems.DEFAULT, "disk": n.get("disk") or "auto", "node": node}
         if n.get("address"):
             address = str(n["address"]) if "/" in str(n["address"]) else "%s/%d" % (n["address"], prefix)
             h["network"] = {"dhcp": False, "address": address}
@@ -1357,7 +1325,7 @@ def make(answers, fleet_dir, run=None):
             if a.get("this_address") and address.split("/")[0] == str(a["this_address"]):
                 # the starter's system as it is, its address as the router gave it, and the control part:
                 # `modules` replaces the preset's list, so it is that list and one more
-                h["target"] = "coreos"
+                h["target"] = systems.for_add("starter").NAME
                 del h["disk"]
                 node["modules"] = (node.get("modules") or [x for x in preset_modules(node["preset"])
                                                           if not (alone and x in VPN_APPS)]) + ["control"]
@@ -1383,13 +1351,9 @@ def make(answers, fleet_dir, run=None):
                     node["tang"] = {"rings": {"house": AT_HOME["house"]}}
                     if not hosts[ring_host].get("unlock", {}).get("rings"):
                         hosts[ring_host]["unlock"] = dict(hosts[ring_host].get("unlock") or {}, rings=["house"])
-        if systems.get(h["target"]).MEDIA == "preseed":
-            # encrypted, as every machine. Debian has no TPM to stand in: it is installed with a one-time
-            # key of its media, which `next` gives it over SSH in its boot system at its first start, as
-            # the master. (With a ring and no encrypted disk the new network did not validate; without
-            # a ring it was installed plain.)
-            h["debian"] = {"encrypt": True}
-            h["unlock"] = dict({"ssh": True}, **(h.get("unlock") or {}))
+        system = systems.get(h["target"])
+        if hasattr(system, "new_install"):
+            system.new_install(h)
         hosts[name] = h
     if ring_host and "unlock" in hosts.get(m, {}) and a.get("master_where") != "home":     # (one in RAM has no disk)
         # a rented master opens with the Tang server at home too, brought to it at boot: one way for every machine, and the
@@ -1397,10 +1361,9 @@ def make(answers, fleet_dir, run=None):
         # It is set up before that Tang server runs: the control node binds it as soon as it answers (Control.bind_tick)
         hosts[m]["unlock"].update(master_unlock([r for r in AT_HOME if r in served]))
     alone_there = hosts.get(ring_host) or {}
-    if systems.get(alone_there.get("target")).MEDIA == "ignition" and not (alone_there.get("unlock") or {}).get("rings"):
-        # no Tang server for it: after a power cut Kiwi sends its LUKS password to its boot system, so nobody has to stand
-        # at its screen (backlog 133). Debian has Boot SSH above
-        alone_there["unlock"] = dict(alone_there.get("unlock") or {}, ssh=True)
+    system = systems.get(alone_there.get("target"))
+    if hasattr(system, "first_on_site"):
+        system.first_on_site(alone_there)
     if ring_host and master_ring:   # the ring `away` the first machine on site opens with (docs/design/encryption.md)
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]
         master["tang"] = {"rings": {"away": "7501"}}

@@ -295,6 +295,15 @@ class TestCredentialReset(WebBase):
         self.assertEqual(self.finish()[0], 200)
         self.all_new()
 
+    def test_nobody_is_offered_it_where_admins_have_accounts(self):
+        self.assertEqual((self.api("GET", "/api/credential-reset", "laptop")[1]["can"]), ["ask"])
+        with mock.patch.object(self.c, "network_mode", return_value="accounts"):
+            status, got = self.api("GET", "/api/credential-reset", "laptop")
+            self.assertEqual((status, got["state"], got["can"], got["why"]), (200, "none", [], "no-password"))
+            self.assertEqual(self.do("ask", "laptop")[0], 409)
+        with mock.patch.object(self.c, "network_mode", side_effect=KiwiError("damaged")):       # (a look fails for nothing)
+            self.assertEqual(self.api("GET", "/api/credential-reset", "laptop")[1]["can"], ["ask"])
+
     def test_a_controller_let_in_yesterday_confirms_nothing(self):
         secret, public = store.keygen(self.c.store.pq())
         self.c.store.add("second", public)
@@ -526,6 +535,31 @@ class TestCredentialReset(WebBase):
             self.assertEqual(util.error_name(e.exception), "recovery-not-sent")
             with self.assertRaisesRegex(KiwiError, "nothing changed"):       # (an earlier one that was done does not count)
                 controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", Api(), self.keys["laptop"], NEW, self.recovery, asked - 5)
+        self.all_new()
+
+    def test_a_lost_answer_while_the_step_still_waits(self):
+        """It waits at the control node for a job to end, and is done after the first look: nobody may be told that nothing changed."""
+        self.do("ask", "laptop")
+        self.do("confirm", "phone")
+        asked, looks = self.r.wait.request["at"], []
+
+        def finish(late):
+            looks.clear()
+
+            def call(api, method, path, body=None):
+                if path.endswith("/finish"):
+                    self.sent = body
+                    return 502, {}
+                looks.append(path)
+                if len(looks) == late:
+                    self.assertEqual(self.api("POST", "/api/credential-reset/finish", "laptop", self.sent)[0], 200)
+                return self.api(method, path, "laptop")
+            with mock.patch.object(controlsync, "pull_api"), mock.patch.object(controlsync.time, "sleep"):
+                controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", type("Api", (), {"call": call})(), self.keys["laptop"], NEW, self.recovery, asked)
+        with self.assertRaisesRegex(KiwiError, "^keep the new recovery key and password: both may be new already") as e:
+            finish(0)
+        self.assertEqual(util.error_name(e.exception), "recovery-not-sent")
+        finish(3)
         self.all_new()
 
     def test_told_on_the_channels_with_the_store_closed(self):
@@ -852,6 +886,16 @@ class TestCredentialReset(WebBase):
         rows = ui.reset_rows({"reset": {"state": "none", "can": ["ask"]}, "side": "page"})
         self.assertEqual((rows[0].get("buttons") or [], rows[0]["sub"]), ([], "Both lost: ask in Kiwi Server"))
         self.assertEqual(len(ui.reset_rows({"reset": {"state": "none", "can": ["ask"]}})[0]["buttons"]), 1)
+        # a Kiwi with a screen of its own for it (X-Kiwi-Own: reset) is led there, and sent nowhere else
+        row = ui.reset_part(mine, "page", ["recover", "reset"])["rows"][0]
+        self.assertEqual([b["do"] for b in row["buttons"]], ["/credential-reset", "reset-stop:phone:5"])
+        self.assertNotIn("Kiwi Server", row["sub"])
+        own = {"reset": {"state": "none", "can": ["ask"]}, "side": "page", "viewer_own": ["reset"]}
+        self.assertEqual([(b["do"], b["ask"]) for b in ui.reset_rows(own)[0]["buttons"]], [("/credential-reset", None)])
+        own["reset"]["can"] = []                    # (somebody who may not ask is offered nothing)
+        self.assertFalse(ui.reset_rows(own)[0].get("buttons"))
+        for side in ("page", "app"):                # (nor is anybody where no network password is)
+            self.assertEqual(ui.reset_rows({"reset": {"state": "none", "can": [], "why": "no-password"}, "side": side}), [])
 
     def test_words(self):
         r = {"state": "waiting", "by": "laptop", "person": "anna", "at": 5, "left": 3 * HOUR, "can": ["confirm", "stop"]}

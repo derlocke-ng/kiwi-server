@@ -11,6 +11,7 @@ Design: docs/design/control-plane.md, Secrets.
 """
 import base64
 import contextlib
+import contextvars
 import errno
 import getpass
 import glob
@@ -414,6 +415,29 @@ def public_of(identity):
         raise KiwiError("The key could not be checked: age-keygen ended with %d: %s"
                         % (r.returncode, (r.stderr.strip().splitlines() or ["no message"])[0][:160]))
     return r.stdout.strip()
+
+
+_login_keys = contextvars.ContextVar("login_keys", default=None)
+
+
+@contextlib.contextmanager
+def login_keys():
+    """Share age-keygen's answer only within one login, including unlock. Never cache the list of recipients."""
+    token = _login_keys.set({})
+    try:
+        yield
+    finally:
+        _login_keys.reset(token)
+
+
+def login_public(identity):
+    keys = _login_keys.get()
+    if keys is None:
+        return public_of(identity)
+    mark = hashlib.sha256(identity.encode()).digest()
+    if mark not in keys:
+        keys[mark] = public_of(identity)
+    return keys[mark]
 
 
 def encrypt_bytes(recipients_file, data, what=""):
@@ -895,6 +919,17 @@ class Store:
                             "secrets.age and secrets.recipients aside in %s before trying again" % self.dir)
         return os.path.isfile(self.file)
 
+    def cut_off(self):
+        """What to do where a power cut stopped the store's making: the secrets in plain text are still beside the encrypted
+        file, and its recovery key may never have been on the screen. "" in every other state."""
+        aside, folder = self.link + ".replaced", os.path.isdir(self.link) and not os.path.islink(self.link)
+        plain = next((d for d in (aside, folder and self.link) if d and os.path.isfile(os.path.join(d, "seed"))), "")
+        if not plain or not os.path.isfile(self.file):
+            return ""
+        return ("%s still holds the network's secrets in plain text, because making the secret store was interrupted. If its recovery key "
+                "never appeared: move %s and %s aside%s, then make the store again. If you have the key: open the store, compare, "
+                "then delete that folder" % (plain, FILE, RECIPIENTS, " and name that folder secrets" if plain == aside else ""))
+
     def store_id(self):
         """What each computer's keyring files its key under: the hash of the first key, or the
         `# store:` line written once that key had to go."""
@@ -906,7 +941,8 @@ class Store:
         """Is `typed` this store's recovery key (its public half is on the list)? Opens nothing. KiwiError: age cannot say."""
         key = "".join(str(typed or "").split()).upper()
         try:
-            return is_identity(key) and public_of(key) == dict(self.ways()).get("recovery")
+            mine = dict(self.ways()).get("recovery")        # (its kind first: an older age cannot read a hybrid key, and would not say)
+            return bool(mine) and is_identity(key) and is_pq(key) == is_pq(mine) and public_of(key) == mine
         except NotAKey:                     # (a typo: its checksum does not match)
             return False
 
@@ -2297,7 +2333,10 @@ class Store:
         text = ("# who can open secrets.age: one public key per way of opening it\n"
                 "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
         try:
-            fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            try:
+                fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileExistsError:
+                raise KiwiError("%s is left of an earlier try. Move it aside and try again" % self.recipients) from None
             run.created(self.recipients)
             with os.fdopen(fd, "w") as f:
                 f.write(text)
@@ -2408,7 +2447,7 @@ class Store:
                 shutil.rmtree(home, ignore_errors=True)
             raise
         pairs.opened(identity, had)             # (they lie behind the link)
-        if public_of(identity) in [k for _n, k in self.ways()]:     # (another one, an old password say: whoever opened it decides)
+        if login_public(identity) in [k for _n, k in self.ways()]:     # (another one, an old password say: whoever opened it decides)
             try:
                 with self.alone():
                     self._finish()
@@ -2533,7 +2572,9 @@ class Store:
         if key:
             return key
         if not sys.stdin.isatty():
-            raise KiwiError("no key in the keyring and nobody to ask: give the recovery key with --identity FILE")
+            raise KiwiError(self.cut_off() or "no key in the keyring and nobody to ask: give the recovery key with --identity FILE")
+        if self.cut_off():
+            util.warn(self.cut_off())
         key = getpass.getpass("Recovery key (AGE-SECRET-KEY-...): ").strip()
         if not key:
             raise KiwiError("no key given")

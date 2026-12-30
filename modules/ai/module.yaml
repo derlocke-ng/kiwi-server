@@ -4,7 +4,7 @@ module:
   name: ai
   title: Local AI
   summary: "Your own AI chat, running on site"
-  version: 1.3.2
+  version: 1.4.0
   description: "A language model at home, at ai.<hostname>, on the LAN and/or the VPN only, with an API key. As Unsloth Studio, its web page and its OpenAI-compatible API (/v1/...), for a machine with a big graphics card (AMD or NVIDIA); or as llama.cpp's server alone, the same API and a small chat page, for a machine with a small graphics chip or none. Front-ends such as opencode talk to its API"
   category: productivity
   node_types: [node]
@@ -111,9 +111,10 @@ logins:
     user: unsloth
     password: studio_password
     when: studio
-    note: "Set when Studio first started. If someone changed it on its page, the new one is not known here. Its API takes a key made on its page (Settings, API), not this password."
+    note: "Set when Studio first started. One changed on its page is not known here. Its API takes an API key made on its page, not this password."
   - label: Local AI (llama.cpp)
     password: api_key
+    kind: program
     when: lean
     note: "The key for its API and for its chat page, which asks for it when it opens."
 

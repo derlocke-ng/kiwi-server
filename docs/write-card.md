@@ -8,7 +8,9 @@ or **Save…** in Kiwi Server. Choose where to write the card:
   UDisks2; the computer's password dialog asks, as for **Write stick…**;
 - in a machine of the network (the control page, Kiwi Server, Kiwi): a card in
   the card reader of a machine that is set up, written over its SSH. The machines
-  report their SD cards and USB drives with their status.
+  report their SD cards and USB drives with their status. If a machine reports
+  that it lacks python3, its drives are listed with an explanation and cannot
+  be selected. The command checks again over SSH before writing.
 
 You can also save the file. Any image writer
 (balenaEtcher, Raspberry Pi Imager, GNOME Disks, an app on a phone) writes the
@@ -35,8 +37,8 @@ unmounted before the write.
   serial number and partitions again. If they have changed, it stops.
   It keeps the drive open until it has read the image back.
 - In a machine of the network these checks run there, with the drive open.
-  The machine needs python3, and Linux 5.15 or newer, which tells one card in
-  a reader from the next.
+  The machine needs python3, which Fedora CoreOS does not have, and Linux 5.15
+  or newer, which tells one card in a reader from the next.
 - The image's SHA-256 is compared with the one its build took, kept beside
   the image. If the SHA-256 file is missing, build the image again.
 - Kiwi writes a plain `.img` directly and unpacks an `.img.xz` as it writes.

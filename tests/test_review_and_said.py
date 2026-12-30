@@ -132,7 +132,7 @@ class SaidWhereSet(unittest.TestCase):
     def test_each_side_draws_the_same_sentence(self):
         page = read("lib", "kiwiserver", "web.py")
         app = read("gui", "kiwi-server-gui")
-        for words in ("sentence(uimod.no_role_words(m.name))", "sentence(uimod.install_done_words(m.name, m.on_done,",
+        for words in ("sentence(uimod.no_role_words(m.name))", "sentence(uimod.media_start(m))",
                       "sentence(uimod.rebuild_data_words(m.name, m.modules, m.role))", "sentence(uimod.kept_words(backups))",
                       "uimod.said_plain(words)", "uimod.said_links(done)"):
             self.assertIn(words, page)

@@ -15,6 +15,7 @@ import math
 
 from . import targets as systems
 from . import unitsh
+from .targets.coreos import rollback
 from .util import KiwiError
 
 # case: (who sees it, its actions, what it is in words)
@@ -39,7 +40,7 @@ USES = {("part-down", "restart"): ("after", "tries"), ("disk-full", "prune-image
         ("backup-overdue", "backup-now"): ("after", "tries")}
 KEYS = ("case", "for", "do", "after", "tries", "at")
 DOING = {"none": "nothing is done", "restart": "restarted", "tell": "you are told", "prune-images": "old images of its apps are removed",
-         "roll-back": "it goes back to the OS image before when an app that ran does not run any more",
+         "roll-back": rollback.DOING,
          "keep-running": "it keeps running", "stop": "it keeps running, stopping its apps is not built yet",
          "backup-now": "a backup starts", "apply": "it is applied"}
 
@@ -99,8 +100,8 @@ def for_machine(host):
     mine = (lines(host.overrides or {}, "hosts.%s.runbook" % host.name)
             + lines(host.fleet.defaults or {}, "defaults.runbook"))
     found = {case: next((l for l in mine if l["case"] == case and fits(l, host)), None) for case in CASES}
-    if host.target not in OS_IMAGES and (found["update-failed"] or {}).get("do") == "roll-back":
-        found["update-failed"] = None       # Debian and Armbian keep no OS image to go back to: told, as without the line
+    if not systems.get(host.target).ROLLBACK and (found["update-failed"] or {}).get("do") == "roll-back":
+        found["update-failed"] = None       # no previous local deployment, even when a provider has another image
     return found
 
 
@@ -156,7 +157,7 @@ def acting(host, roles):
 # the cases as rows: a title, and what is done under it
 TITLES = {"part-down": "App down", "disk-full": "Disk fills up", "update-failed": "Update fails", "cut-off": "Cut off",
           "machine-gone": "Unreachable", "backup-overdue": "Backup overdue", "certificate-due": "Certificate expires"}
-ACTS = {"none": "Nothing is done", "restart": "Restart", "tell": "You are told", "prune-images": "Old images removed", "roll-back": "Back to the OS image before",
+ACTS = {"none": "Nothing is done", "restart": "Restart", "tell": "You are told", "prune-images": "Old images removed", "roll-back": rollback.ACTION,
         "keep-running": "Keeps running", "stop": "Keeps running (stop is not built yet)", "backup-now": "Back up", "apply": "Apply"}
 
 
@@ -198,7 +199,7 @@ def words(case, line):
     if case == "certificate-due":
         said += " (network's CA only)"
     if line["do"] == "roll-back":
-        said += " unless you must type the LUKS password"
+        said += rollback.LIMIT
     if line["do"] == "backup-now" and line.get("tries") is None:
         said += ", at each check until one works"
     if line.get("why"):
@@ -224,7 +225,7 @@ def sentence(case, line):
     if line["do"] == "backup-now" and line.get("tries") is None:
         parts.append("and again at each check until one works")
     if line["do"] == "roll-back":
-        parts.append("only if nobody needs to type the LUKS password")
+        parts.append(rollback.CONDITION)
     if line.get("why"):
         parts = ["nobody is told, there is %s" % NO_CONTROL if line["why"] == NO_CONTROL else "%s (%s)" % (do, line["why"])]
     if line.get("tries") and line["do"] == "backup-now":        # (who is told, and when: facts.py, backup-old and backup-none)
@@ -336,67 +337,7 @@ disk_full() {   # AT: the disk of the images at AT % or more: the stack's old im
         say "the disk is still at $now_pct %: left to a person"; touch "$run/disk.told"
     fi
 }
-os_image() {    # booted|rollback: the checksum of that OS image, or nothing
-    ostree admin status 2>/dev/null | awk -v w="$1" '
-        w == "booted" && $1 == "*" { c = $3 } w == "rollback" && /\(rollback\)/ { c = $1 == "*" ? $3 : $2 }
-        END { sub(/\.[0-9]+$/, "", c); print c }'
-}
-os_up() {       # the containers that run and are not unhealthy, and those that rest by somebody's will
-    podman ps --format '{{.Names}} {{.Status}}' 2>/dev/null | awk '$2 == "Up" && !/unhealthy/ { print $1 }'
-    find "$held" /run/kiwi-stack/sleeping -maxdepth 1 -type f -printf '%f\n' 2>/dev/null || true
-}
-update_failed() {   # AFTER TRIES: apps that ran before the restart into a new OS image and do not run in it: back to the one before
-    local after=$1 tries=$2 cur known='' seen=0 back up gone n i
-    if [ -s "$keep/os.hold" ] && [ $((now - $(cat "$keep/os.hold"))) -ge $((7 * 86400)) ]; then
-        rm -f "$keep/os.hold"; say "OS updates are taken again"
-        systemctl try-restart zincati.service 2>/dev/null; systemctl start --no-block zincati.service 2>/dev/null
-    fi
-    cur=$(os_image booted); [ -n "$cur" ] || return 0
-    read -r known seen 2>/dev/null < "$keep/os.known"        # the image, when it was looked at; then what ran in it, a line each
-    if [ -z "$known" ] || [ "$known" = "$cur" ]; then       # the image it knows: what runs in it, every ten minutes
-        rm -f "$run/os.told"
-        [ -n "$known" ] && [ $((now - seen)) -lt 600 ] && return 0
-        { echo "$cur $now"; os_up; } > "$keep/os.known.new" && mv "$keep/os.known.new" "$keep/os.known"
-        return 0
-    fi
-    up=$(cut -d. -f1 "${KIWI_UPTIME:-/proc/uptime}")
-    [ "$up" -ge $((after * 60)) ] || return 0
-    if command -v flock >/dev/null 2>&1 && ! flock -n "${KIWI_APPLY_LOCK:-/run/kiwi-apply.lock}" true; then return 0; fi     # an apply runs
-    # looked at three times: one in a loop of restarts is up for a moment now and then
-    for i in 1 2 3; do os_up | sort -u; [ $i = 3 ] || sleep "${KIWI_LOOK:-20}"; done | sort | uniq -c | awk '$1 >= 2 { print $2 }' > "$run/os.up"
-    gone=$(tail -n +2 "$keep/os.known" | sort -u | while read -r c; do
-        grep -qxF -- "$c" "$run/os.up" && continue
-        [ -e "${KIWI_QUADLETS:-/etc/containers/systemd}/$c.container" ] && printf '%s ' "$c"      # (one taken out since is not missing)
-    done)
-    if [ -z "$gone" ]; then
-        { echo "$cur $now"; cat "$run/os.up"; } > "$keep/os.known.new" && mv "$keep/os.known.new" "$keep/os.known"
-        say "the new OS image ${cur:0:8} is well: what ran before it runs"
-        return 0
-    fi
-    n=$(grep -c "^$cur " "$keep/os.back" 2>/dev/null || true); back=$(os_image rollback)
-    if [ -z "$back" ] || [ "$back" = "$cur" ] || [ "${n:-0}" -ge "$tries" ]; then
-        [ -e "$run/os.told" ] || { say "since the OS update to ${cur:0:8} not running: ${gone% }: left to a person"; touch "$run/os.told"; }
-        return 0
-    fi
-    # one more reboot only where its disk opens without a person: with its LUKS password only, everything would be down
-    # until someone types it (the lab, 16 December 2026); bound to Tang servers, once enough of them answer
-    # (or while the control node says that it sends the password: kiwi-key-only, exit 0)
-    if [ -x "${KIWI_KEY_ONLY:-/usr/local/sbin/kiwi-key-only}" ] && ! "${KIWI_KEY_ONLY:-/usr/local/sbin/kiwi-key-only}" >/dev/null; then
-        [ -e "$run/os.told" ] || { say "since the OS update to ${cur:0:8} not running: ${gone% }: its disk opens with its LUKS password only, so going back is left to a person"; touch "$run/os.told"; }
-        return 0
-    fi
-    if [ -x "${KIWI_RINGS_ANSWER:-/usr/local/sbin/kiwi-rings-answer}" ] && ! "${KIWI_RINGS_ANSWER:-/usr/local/sbin/kiwi-rings-answer}"; then return 0; fi
-    say "since the OS update to ${cur:0:8} not running: ${gone% }: back to ${back:0:8}, OS updates wait"
-    echo "$cur $now" >> "$keep/os.back"; echo "$now" > "$keep/os.hold"; sync
-    rpm-ostree cleanup -p >/dev/null 2>&1
-    if rpm-ostree rollback >/dev/null 2>&1; then
-        mkdir -p /run/kiwi-server 2>/dev/null && echo "back to the OS image before (its runbook)" > /run/kiwi-server/going-down
-        systemctl reboot
-    else
-        rm -f "$keep/os.hold"; say "the OS image before did not come back (rpm-ostree rollback): left to a person"
-    fi
-}
-while read -r c case act after tries; do
+''' + rollback.SCRIPT + r'''while read -r c case act after tries; do
     if [ "$case" = disk-full ]; then disk_full "${after:-90}"; continue; fi
     if [ "$case" = update-failed ]; then update_failed "${after:-15}" "${tries:-1}"; continue; fi
     [ "$case" = part-down ] || continue
@@ -448,16 +389,8 @@ kiwi_unit %(unit)s.timer <<'KIWI_EOF'
 %(hold)skiwi_reload
 kiwi_enable --now %(unit)s.timer
 '''
-# the units that fetch a new OS image (Fedora CoreOS: Zincati, uCore: rpm-ostree's timer) stand back while the runbook holds
-# updates after it went back. Written beforehand: each OS image has its own /etc, and the one gone back to has what was
-# there before the update; the mark is in /var, which they share
-HOLD = r'''for u in zincati rpm-ostreed-automatic; do
-    install -d -m 0755 /etc/systemd/system/$u.service.d
-    printf '[Unit]\nConditionPathExists=!/var/lib/kiwi-server/runbook/os.hold\n' > /etc/systemd/system/$u.service.d/95-kiwi-hold.conf
-done
-'''
-NO_HOLD = ("rm -f /etc/systemd/system/zincati.service.d/95-kiwi-hold.conf /etc/systemd/system/rpm-ostreed-automatic.service.d/95-kiwi-hold.conf "
-           "/var/lib/kiwi-server/runbook/os.*\n")
+HOLD = rollback.HOLD
+NO_HOLD = rollback.NO_HOLD
 REMOVE = (NO_HOLD.strip() + "; [ -e %s ] || exit 0; systemctl disable -q --now %s.timer 2>/dev/null || true; "
           "rm -rf %s %s /etc/systemd/system/%s.service /etc/systemd/system/%s.timer; systemctl daemon-reload"
           % (SCRIPT_PATH, UNIT, DIR, SCRIPT_PATH, UNIT, UNIT))
@@ -481,8 +414,9 @@ def machine_lines(host, service_modules):
         if not line or line["do"] == "tell":
             continue
         if case == "update-failed":
-            if host.target in OS_IMAGES:
-                out.append(("-", case, line["do"], int(line.get("after", 15)), int(line.get("tries", 1))))
+            system = systems.get(host.target)
+            if system.ROLLBACK:
+                out.append(system.rollback.row(line))
             continue
         out.append(("-", case, line["do"], int(line.get("at", 90)), 0))
     return out
@@ -509,7 +443,7 @@ def after_apply(fleet, host, tgt, render, had=False, runner=None):
                 run(tgt, REMOVE)
             return []
         run(tgt, INSTALL % {"dir": DIR, "conf": conf(rows), "path": SCRIPT_PATH, "script": SCRIPT, "unit": UNIT,
-                            "hold": HOLD if any(r[1] == "update-failed" for r in rows) else NO_HOLD,
+                            "hold": systems.get(host.target).rollback.HOLD if any(r[1] == "update-failed" for r in rows) else NO_HOLD,
                             "service": SERVICE, "timer": TIMER})
         util.say("%s: its runbook acts on %s" % (host.name, ", ".join(sorted({"%s (%s)" % ({"disk-full": "its disk", "update-failed": "its OS updates"}.get(r[1], r[0]), r[2])
                                                                           for r in rows}))))

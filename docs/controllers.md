@@ -25,8 +25,13 @@ Without an invite, a computer joins by its person's login: in **Join as controll
 
 ## Say whose it is
 
-With the accounts app, use the control page to assign a person under **Controllers → ⋮ → Person…**. Another admin must assign your own controller.
-By default the first assignment turns on **Controller roles**. Controllers without a person lose access.
+**Add controller…** asks whose it is, once the network has accounts or you have named somebody. You can change it under
+**⋮ → Person…**, for a device under **Devices** too. With the accounts app you choose an account, without it you type a name.
+Another controller or the control page assigns your own controller; the network's only controller may name itself.
+
+The page then lists what else is theirs, with **Offboard…** for when [they leave](control-reference.md#offboard-a-person).
+
+With the accounts app, the first person you set on the control page turns on **Controller roles**. Controllers without a person lose access.
 On a shared controller, even an admin has at most the operator role unless **Admin here** is on.
 
 ## Use a shared computer

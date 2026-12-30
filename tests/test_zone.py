@@ -468,6 +468,39 @@ class TestZone(Base):
                 c._names_seen("nobody", {"names": said})
             self.assertEqual(published.call_count, 4)
 
+    def test_controller_keeps_the_same_zone_view_and_resolver_after_sync(self):
+        from kiwiserver import controlsync, fleetstate
+        f = self.network(two=True)
+        other = os.path.join(self.tmp, "node", "fleet.yaml")
+        write(other, util.read_text(f.path))
+        c = self.control(config.Fleet.load(other))
+        write(os.path.join(f.dir, fleetstate.REMOTE), '{"url":"https://control.kiwi"}')
+        api = mock.Mock()
+        api.call.side_effect = lambda method, path, body: (200, {"state": c.take_state(body["steps"])})
+        servers = ("gate", "gate-b", "m1")
+        for name in servers:
+            c._names_seen(name, {"names": "ab" * 32})
+        with mock.patch.dict(os.environ, {zone.REPORTS: c.reports_dir}):
+            expected = [self.rendered(f, n)[2] for n in servers]
+        self.assertTrue(controlsync.trade_state(f.dir, api))
+        for name, stack in zip(servers, expected):
+            with self.subTest(name=name):
+                self.assertIn("KS_STACK_NAMES_VIEW=", stack)
+                self.assertTrue(self.rendered(f, name)[2] == stack, "controller changed the stack for " + name)
+        c.take_state([["set", ["zones_held"], []]])
+        self.assertNotIn("zones_held", fleetstate.read(c.fleet_dir))
+        with self.holding("m1", said=False):           # a local report takes precedence
+            self.assertEqual(self.rendered(f, "m1")[1].names_view, "")
+        c._names_seen("m1", {"names": None})          # installed again
+        self.assertTrue(controlsync.trade_state(f.dir, api))
+        self.assertEqual(self.rendered(f, "m1")[1].names_view, "")
+        self.assertEqual(self.rendered(f, "gate")[1].names_view, "master gate")
+        for name in ("gate", "gate-b"):
+            c._names_seen(name, {"names": None})
+        self.assertTrue(controlsync.trade_state(f.dir, api))
+        self.assertNotIn("zones_held", fleetstate.read(f.dir))
+        self.assertEqual(self.rendered(f, "gate")[1].names_view, "")
+
     def test_who_asks_for_names_outlives_the_control_nodes_restart(self):
         """The reports are in memory: an update right after the control node's own rendered every container without its
         name servers, the next one with them, and each restarted all of them (kiwi2, 22 Dec 2026)."""

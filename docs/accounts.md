@@ -10,8 +10,35 @@ password. No email is needed.
    Apply the machine for Nextcloud, Forgejo, Paperless, Vaultwarden, Immich or **Game page (play)**.
    **Control page** needs no apply.
 
+If people use Nextcloud, Forgejo, Paperless or Immich already, the page first asks
+[which account takes over which user](#people-who-use-an-app-already).
+
 People then find a button for the network's accounts on the login page of each service. In Vaultwarden they still choose a master password,
 which unlocks their passwords and never leaves their device.
+
+### People who use an app already
+
+A person who logs in with an account gets a new, empty user, also when the app has a user of the same name. So **Enable single
+sign-on** lists the users who are there now, with what they have, and asks **Which account takes over?**
+
+| App | What happens to the user you give to an account |
+|---|---|
+| Paperless | The account logs in to that user. Its documents stay where they are |
+| Nextcloud | Files, calendars and address books go to the account's user, and the old user is disabled |
+| Forgejo | Asks to link the user at the person's first login. The person needs the user's password once |
+| Immich | Links the user whose email address is the account's, `name@id.<machine>.<domain>` |
+
+It is done with the next apply of the machine. **Nobody** leaves a user as it is, with its own password. The app's own admin is in
+the list of admins as *Emergency* and keeps its password.
+
+For an app that has single sign-on already, open the ⋮ of its row under *Single sign-on* and choose **Own users…**. The same with commands:
+
+```bash
+kiwi-server accounts ~/kiwi/fleet.yaml users paperless@papaya
+kiwi-server accounts ~/kiwi/fleet.yaml join paperless@papaya bert=bert office=anna
+```
+
+On a controller, `join` leaves it to the control node: a job there does it at once, or the next apply does. *Activity* shows it.
 
 ## Bring people in
 
@@ -109,13 +136,15 @@ Press **Reset link** at their account and send them the link. It sets a new pass
 
 Under **Accounts**, turn on **Admin** at the person's account. This adds them to `admins` and gives them full access
 to the control page, including all secrets, and `sudo` on managed desktops. **Desktop login** allows them to sign in there.
-At their next login they are also an admin in Nextcloud, Forgejo and Immich. Turning off **Admin** removes these rights
-as soon as each app receives the change. Paperless and Vaultwarden have their own admins.
+At their next login they are also an admin in Nextcloud, Forgejo, Immich and Paperless. Turning off **Admin** removes these rights
+as soon as each app receives the change. The other apps have an admin login that the admins share: *Logins…*.
 
 ## When someone leaves
 
 - To revoke access to the network and rotate keys, open the person's ⋮ and choose [**Offboard…**](control-reference.md#offboard-a-person).
-- **Disable…** ends the login and what is open in the apps: sessions, API tokens, SSH keys. **Enable** undoes it.
+  Somebody without an account has it too: under **Person…** of their device or controller. It also asks
+  [who takes over](control-reference.md#who-takes-over) their files, repositories and documents.
+- **Disable…** ends the login and what is open in the apps: sessions, API keys, SSH keys. **Enable** undoes it.
   [What ends in each app](control-reference.md#disable-an-account).
 - **Delete…** removes the account, and ends the same. Their files, photos and documents stay in the services.
 - **Erase everywhere…** can delete data from Nextcloud, Immich, Paperless, Forgejo and XMPP, and records from the sign-up page.

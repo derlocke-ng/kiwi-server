@@ -18,7 +18,7 @@ class TestTwoApplies(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.path = os.path.join(self.dir, "role.sh")
         self.run_it = cli.run_role().replace("/var/lib/kiwi-server/role.sh", self.path).replace(
-            machineagent.APPLY_LOCK, os.path.join(self.dir, "lock")) + "; exit $rc"
+            machineagent.APPLY_LOCK, os.path.join(self.dir, "lock")).replace(machineagent.ENGINE, self.dir + "/engine") + "; exit $rc"
         # flock as on a busy machine: a moment passes between taking the lock and the role script being opened (the one
         # before ends in between). Its arguments are the ones run_role gives it: -w N -E N LOCK COMMAND...
         real = shutil.which("flock")

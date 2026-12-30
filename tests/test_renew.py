@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from kiwiserver import careful, cli, connect, control as controlmod, facts, iso, jobsummary, osimage, remote, renew, thin, ui, util  # noqa: E402
-from kiwiserver.targets.coreos_ram import live as ram  # noqa: E402
+from kiwiserver.targets.coreos_ram import live as ram, renewal  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
 
@@ -1501,7 +1501,7 @@ class TestUpdateNetwork(tk.Base):
                       mock.patch.object(careful, "master_back", lambda h, tgt, *a, **k: []),
                       mock.patch.object(osimage, "latest", lambda stream: self.newest),
                       mock.patch.object(iso, "fcos_base_iso", lambda tc, stream, cache: "/c/fedora-coreos-%s-live-iso.x86_64.iso" % NEW),
-                      mock.patch.object(iso, "room_for", lambda *a, **k: None), mock.patch.object(renew, "room", lambda *a, **k: None),
+                      mock.patch.object(iso, "room_for", lambda *a, **k: None), mock.patch.object(renewal, "room", lambda *a, **k: None),
                       mock.patch.object(cli.Renderer, "_build", build), mock.patch.object(cli, "_image_store", lambda fleet, h: self.client()),
                       mock.patch.object(renew, "Renewal", functools.partial(renew.Renewal, run=run, clock=lambda: self.now[0], sleep=nap)),
                       contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
@@ -1511,6 +1511,24 @@ class TestUpdateNetwork(tk.Base):
 
     def update(self, *names):
         return self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", *(names or ("gate", "gate-b")))
+
+    def test_apply_restores_the_live_master_before_its_role_and_saves_only_after_success(self):
+        events = []
+        with mock.patch.object(cli.systems.get("coreos-ram"), "persistence") as get:
+            get.return_value.restore.side_effect = lambda h, tgt: events.append("restore")
+            get.return_value.save.side_effect = lambda fleet, h, tgt: events.append("save")
+            for result, wanted in [(1, ["restore", "role"]), (0, ["restore", "role", "save"])]:
+                events.clear()
+                self.roles = lambda name: events.append("role") or result
+                rc, out, err = self.run_cli("apply", self.f.path, "gate")
+                self.assertEqual(rc, result, out + err)
+                self.assertEqual(events, wanted)
+
+    def test_apply_without_running_neither_restores_nor_saves_the_live_master(self):
+        with mock.patch.object(cli.systems.get("coreos-ram"), "persistence") as get:
+            rc, out, err = self.run_cli("apply", self.f.path, "gate", "--no-run")
+            self.assertEqual(rc, 0, out + err)
+            get.assert_not_called()
 
     def test_one_after_the_other(self):
         rc, out, err = self.update()
@@ -1528,7 +1546,7 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual([(s["name"], s["state"]) for s in steps], [("gate", "ok"), ("gate-b", "ok")])
 
     def test_a_newer_release_advertised_but_not_fetched_is_still_waiting(self):
-        with mock.patch.object(renew, "stock_version", return_value=OLD):
+        with mock.patch.object(renewal, "stock_version", return_value=OLD):
             rc, out, err = self.update("gate")
         self.assertEqual((rc, self.log), (75, ["gate: role"]), out + err)
         self.assertNotIn("update complete", out)

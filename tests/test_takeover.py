@@ -769,6 +769,7 @@ class TestEveryFile(unittest.TestCase):
                 continue
             text = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", name))
             here = re.findall(r"self\.dir, ([^)]+?)\)", text) if name == "control.py" else re.findall(r"self\.c\.dir, ([^)]+?)\)", text)
+            here = [x for x in here if not re.fullmatch(r"[a-z_]+", x)]     # (a variable, as a job's id, is no file's name)
             here += re.findall(r"""["']control/([a-z0-9.-]+)["']""", text) if name != "control.py" else []
             here += re.findall(r"""os\.path\.join\((?:\w+, |\w+\.\w+, )?"control", "([a-z0-9.-]+)"\)""", text)
             if name in ("selfupdate.py", "shape.py"):       # (they get the folder as `d`)
@@ -797,7 +798,7 @@ class TestEveryFile(unittest.TestCase):
     def test_only_plain_names_go(self):
         for name in ("control/audit.jsonl", "control/a-later-release.json", "control/pieces/papaya/sums", ".kiwi-state.json"):
             self.assertTrue(spare.travels(name), name)
-        for name in ("control/auto.key", "control/charge", "control/../fleet.yaml", "control/a/../../fleet.yaml", "control//x", "control/jobs/1.log", "control/.pull.age", "control/x.json.12-3.tmp",
+        for name in ("control/auto.key", "control/charge", "control/../fleet.yaml", "control/a/../../fleet.yaml", "control//x", "control/jobs/1.log", "control/queue.json", "control/.pull.age", "control/x.json.12-3.tmp",
                      "control/", "control", "secrets/seed", "control/a b", "control/-x", "/control/audit.jsonl", "control/salt",
                      "control/open.json.classic", "control/open.json.pq-new", "control/auto.key.classic"):
             self.assertFalse(spare.travels(name), name)         # (the salt is part of the network data)

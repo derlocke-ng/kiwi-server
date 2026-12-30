@@ -47,7 +47,7 @@ class TestEnroll(base.WebBase):
         self.c.fleet_info = lambda **kw: {"masters": [{"name": n, "wg_host": n + ".example.org"} for n in ("gate", "gate-b")]}
         self.c.qr_svg = lambda config: "<svg></svg>"
 
-    def enroll(self, away=(), extra="", waits=()):
+    def enroll(self, away=(), extra="", waits=(), push=""):
         # The real enroll and its last line of JSON. Only the way to each master is stood in for.
         self.c.kiwi = [sys.executable, "-c", """import sys
 sys.argv[1] == 'enroll' or sys.exit(0)
@@ -56,8 +56,9 @@ from kiwiserver import cli, remote
 remote.answering = lambda h: None if h.name in %r else h.name
 remote.run = lambda tgt, *a, **kw: b'put\\nwaits\\n' if tgt in %r else b'put\\nloaded\\n'
 sys.stderr.write(%r)
+%s
 sys.exit(cli.main(sys.argv[1:]))
-""" % (os.path.join(base.ROOT, "lib"), away, waits, extra)]
+""" % (os.path.join(base.ROOT, "lib"), away, waits, extra, push)]
 
     def add(self):
         req = urllib.request.Request(self.url + "/api/devices", data=b'{"name":"anna"}',
@@ -82,6 +83,38 @@ sys.exit(cli.main(sys.argv[1:]))
             self.assertEqual(page.count(got["said"].replace("anna", name)), 1)
             self.assertIn("<svg></svg>", page)
             self.assertEqual(len(log.getvalue().splitlines()), 1)
+
+    def slow_first(self, fail=False):
+        # A cold SSH connection to gate waits until the other master has its peers.
+        self.enroll(push="""
+import os, threading
+os.environ["KIWI_AT_ONCE"] = "2"
+second = threading.Event()
+def send(tgt, *a, **kw):
+    if tgt == "gate":
+        loaded = second.wait(3)
+    else:
+        second.set()
+        loaded = False
+    if %r:
+        raise cli.KiwiError("no answer")
+    return b"put\\nloaded\\n" if loaded else b"put\\nwaits\\n"
+remote.run = send
+""" % fail)
+
+    def test_the_first_push_does_not_hold_up_the_second(self):
+        self.slow_first()
+        got = json.loads(self.add())
+        self.assertEqual(got["masters"], [{"name": "gate", "ready": True}, {"name": "gate-b", "ready": False}])
+        self.assertNotIn("said", got)
+        self.assertEqual(got["config"].count("[Peer]"), 2)
+
+    def test_concurrent_failures_are_reported_in_master_order(self):
+        self.slow_first(fail=True)
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            got = json.loads(self.add())
+        self.assertEqual(got["said"], "anna was added to the VPN. gate was not told: no answer. gate-b was not told: no answer.")
+        self.assertEqual(len(log.getvalue().splitlines()), 2)
 
     def test_both_masters_took_it(self):
         self.enroll()

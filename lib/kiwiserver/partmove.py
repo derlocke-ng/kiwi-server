@@ -321,9 +321,13 @@ def pin_secrets(fleet, part, src, dst, keys):
     return len(keys), was
 
 
-def put_back(fleet, part, dst, was):
+def put_back(fleet, part, src, dst, was):
     """The move was undone: `dst` has the secrets it had before. Ones it had not stay noted as a moved app's (config.MOVED):
-    what is left there of the copy opens with them."""
+    what is left there of the copy opens with them. The copy of `src`'s sign-in under its name goes (carry_kept)."""
+    for part_ in (part, part + "-public"):
+        there, copy = (fleet.resolve_path(ACCOUNTS % (h.name, part_)) for h in (src, dst))
+        if os.path.isfile(there) and os.path.isfile(copy) and util.read_text(there) == util.read_text(copy):
+            os.remove(copy)
     came, was = [k for k, v in was.items() if v is None], {k: v for k, v in was.items() if v is not None}
 
     def back(pins):
@@ -390,6 +394,16 @@ def carry_kept(fleet, part, src, dst, kept):
             util.write_text(fleet.resolve_path(ACCOUNTS % (dst.name, part_)), util.read_text(was), 0o600)
             n += 1
     return n
+
+
+def left_sign_in(fleet, ms, part, name):
+    """The new machine runs it now. The old one may be gone, so its Apply may never come."""
+    from . import fleetstate, oauth
+    ended = oauth.left(fleet, ms, name, part=part)
+    if ended:
+        fleetstate.change(fleet.dir, lambda state: oauth.applied(state, name, ended))
+        if not os.environ.get(util.PARENT_SAVES):
+            oauth.settle(fleet)
 
 
 def way_in(backup_settings, src):
@@ -611,6 +625,23 @@ def removal_script(env=STACK_ENV):
 
 
 # Runs as root through `sh -c` (remote.run): POSIX sh, no bash.
+MOUNTS = r'''ids=$("$rt" ps -aq 2>/dev/null) || { echo "kiwi-stop $rt does not answer"; exit 0; }
+used=''
+if [ -n "$ids" ]; then
+    used=$("$rt" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids 2>/dev/null) || {
+        echo "kiwi-stop $rt does not answer"; exit 0; }
+fi
+busy() {    # a container uses $1, something in it, or a folder around it (but /, the stack folder, its kiwi/)
+    printf '%s\n' "$used" | while IFS= read -r s; do
+        [ -n "$s" ] || continue
+        s=$(realpath -m -- "$s")
+        case $s/ in "$1"/*) echo y; break ;; esac
+        if [ "$s" = / ] || [ "$s" = "$base" ] || [ "$s" = "$base/kiwi" ]; then continue; fi
+        case $1/ in "$s"/*) echo y; break ;; esac
+    done
+}
+'''
+
 REMOVE = r'''# kiwi-server: the old data of an app that moved away, off this machine (partmove.py). Only what the control
 # node's record names (standard input: "path P", "volume V", "container C", one a line), only while none of the app's
 # containers is here any more, and only what lies under the stack's folder and no container uses: never /, a home,
@@ -646,22 +677,7 @@ for c in $cons; do
     fi
 done
 [ -z "$ran" ] || exit 0
-ids=$("$rt" ps -aq 2>/dev/null) || { echo "kiwi-stop $rt does not answer"; exit 0; }
-used=''
-if [ -n "$ids" ]; then
-    used=$("$rt" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids 2>/dev/null) || {
-        echo "kiwi-stop $rt does not answer"; exit 0; }
-fi
-busy() {    # a container uses $1, something in it, or a folder around it (but /, the stack folder, its kiwi/)
-    printf '%s\n' "$used" | while IFS= read -r s; do
-        [ -n "$s" ] || continue
-        s=$(realpath -m -- "$s")
-        case $s/ in "$1"/*) echo y; break ;; esac
-        if [ "$s" = / ] || [ "$s" = "$base" ] || [ "$s" = "$base/kiwi" ]; then continue; fi
-        case $1/ in "$s"/*) echo y; break ;; esac
-    done
-}
-for p in $paths; do
+''' + MOUNTS + r'''for p in $paths; do
     case $p in /*) ;; *) echo "kiwi-kept path $p plain"; continue ;; esac
     case $p in *[!A-Za-z0-9._@+/-]*|*/../*|*/..|*/./*|*/.|*//*) echo "kiwi-kept path $p plain"; continue ;; esac
     if [ -L "$p" ]; then echo "kiwi-kept path $p link"; continue; fi

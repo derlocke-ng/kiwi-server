@@ -426,7 +426,8 @@ class TestNames(unittest.TestCase):
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui"), encoding="utf-8") as f:
             app = f.read()
         self.assertIn("env=cli_env()", app.split("def run_cli(", 1)[1].split("\ndef ", 1)[0])
-        self.assertIn("env=cli_env()", app.split("    def spawn(", 1)[1].split("\n    def ", 1)[0])
+        self.assertIn("env=job_env(args)", app.split("    def spawn(", 1)[1].split("\n    def ", 1)[0])
+        self.assertIn("env = cli_env()", app.split("def job_env(", 1)[1].split("\ndef ", 1)[0])
         self.assertIn("if line.startswith(NAME_LINES):", app.split("    def spawn(", 1)[1].split("\n    def ", 1)[0])
 
     # ---- each name, made to happen -------------------------------------------------------------
@@ -1096,7 +1097,7 @@ class TestNames(unittest.TestCase):
             self.assertEqual(self.raised(controlsync.recovery_api, self.tmp, "fleet.yaml", "pw", key), None)
 
     def test_first_person(self):
-        """A controller that would be no admin itself once roles count: the first person, and Controller roles on."""
+        """A controller that would be no admin itself once roles count: Controller roles stay as they are with the first person it names."""
         whose = {"controllers": {}}
         node = types.SimpleNamespace(
             SHARED="*", NOBODY="-", _no_ones=set(), _ids={}, lock=contextlib.nullcontext(), _changing_controllers=contextlib.nullcontext,
@@ -1106,14 +1107,21 @@ class TestNames(unittest.TestCase):
             _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "",
             join_logins=mock.Mock())
         node._stays_admin = types.MethodType(controlmod.Control._stays_admin, node)
-        for controller, person in (("pixel", "olga"), ("pixel", "anna"), ("pixel", "*")):
-            self.assertEqual(self.raised(controlmod.Control.set_person, node, controller, person, "lime", True), "first-person")
         self.assertEqual(self.raised(controlmod.Control.set_roles, node, True, "lime", True), "first-person")
         put = []
-        node._whose_put, node.audit = put.append, lambda *a, **kw: None
+        node._whose_put, node.audit = lambda change: put.append(change), lambda *a, **kw: None
+
+        def last():
+            got = {"controllers": {}}
+            put[-1](got)
+            return got.get("roles"), {n: e["person"] for n, e in got["controllers"].items()}
+        for controller, person in (("pixel", "olga"), ("pixel", "anna"), ("pixel", "*")):
+            controlmod.Control.set_person(node, controller, person, "lime", True)
+            self.assertEqual(last(), (None, {controller: person}))
         self.assertEqual(self.raised(controlmod.Control.set_person, node, "lime", "anna", "lime", True), None)     # (its own: nobody's to say)
-        controlmod.Control.set_person(node, "lime", "anna", "admin")            # the page's login: taken
-        self.assertEqual(len(put), 1)
+        self.assertEqual(len(put), 3)
+        controlmod.Control.set_person(node, "lime", "anna", "admin")            # the page's login: taken, and the roles on
+        self.assertEqual(last(), (True, {"lime": "anna"}))
 
     def test_no_such_machine(self):
         doc = formmod.Doc.parse(FLEET)

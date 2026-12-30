@@ -9,6 +9,7 @@ sentence in the code and asks for its words."""
 import re
 
 from .facts import listed
+from .oauth import LATER as SIGN_IN_LATER
 
 WORDS = (
     (r"skipped a maintenance window", "Update skipped", "{host} skips one more window."),
@@ -24,6 +25,9 @@ WORDS = (
     (r"login refused: network password is for emergencies", "Login refused", "The network password is for emergencies"),
     (r"unlocked the control page", "Page unlocked", ""),
     (r"login on (.+)", "Login", "On {0}"),
+    (r"(.+) logged in without a second factor and has to add one", "Second factor required", "Logged in without a second factor",
+     "{0} logged in without a second factor and has to add one."),
+    (r"(.+) added a second factor", "Second factor added", "", "{0} added a second factor."),
     # an emergency login, by whom and why the network password was taken (emergencylogin.py)
     (r"the recovery key was right: asked for a name", "Emergency login begun", "The recovery key was accepted."),
     (r"the network password was right: asked for a name", "Emergency login begun", "Asked for a name"),
@@ -60,6 +64,7 @@ WORDS = (
     (r"deleted the secret store as it was .*", "Old store deleted", "From before the rekey"),
     (r"secrets kept in the store", "Secrets stored", "{name}"),
     (r"logins shown", "Logins shown", "{host}"),
+    (r"login shown: (.+)", "Password shown", "{0} on {host}"),
     (r"list of backups opened", "Backups opened", "{host}"),
     (r"folder of a backup opened: (.+?)(?: on (.+))?", "Backup files opened", "{0} of {host}"),
     (r"files of a backup downloaded: (.+?)(?: on (.+))?", "Backup files downloaded", "{0} of {host}"),
@@ -122,6 +127,8 @@ WORDS = (
      "What it saw before, it knows. See Recovery plan, Controller lost."),
     (r"whose the controllers are could not be read in the network backup.*", "Controllers without persons", "Not readable in the network backup. Set each person again"),
     (r"removed controller (.+?): it gets nothing new.*", "Controller {0} removed", "", "What it saw before, it knows. See Recovery plan, Controller lost."),
+    (r"the device (.+): person not set", "Device {0}", "Belongs to nobody"),
+    (r"the device (.+): (.+)'s", "Device {0}", "Belongs to {1}"),
     (r"(.+): person not set", "Controller {0}", "Belongs to nobody yet"),
     (r"(.+): shared, by the account logged in", "Controller {0}", "Shared, by the account logged in"),
     (r"(.+): nobody's", "Controller {0}", "Belongs to nobody"),
@@ -249,6 +256,7 @@ WORDS = (
     (r"the desktop (.+) fetched Kiwi Agent", "Kiwi Agent fetched", "By the desktop {0}"),
     (r"the install media of the desktop (.+) removed: .*", "Install media removed", "Of the desktop {0}: used up"),
     # accounts
+    (r"accounts: sign-in removal waiting", "Sign-in removal pending", SIGN_IN_LATER),
     (r"accounts: (?:XMPP |public )?invite", "Invite code made", "{name}"), (r"accounts: (?:XMPP |public )?revoke", "Invite code withdrawn", ""),
     (r"accounts: (?:XMPP |public )?accept", "Sign-up accepted", ""), (r"accounts: (?:XMPP |public )?deny", "Sign-up denied", ""),
     (r"accounts: (?:XMPP |public )?create", "Account created", "{name}"), (r"accounts: (?:XMPP |public )?import", "Accounts imported", "{name}"),
@@ -269,6 +277,7 @@ WORDS = (
     (r"(.+): the person may not change its tunnel", "Tunnel choice off", "{0}: only an admin changes it"),
     (r"VPN configuration shown", "VPN configuration shown", ""), (r"password link shown", "Password link shown", "{name}"),
     (r"game server passwords shown", "Game passwords shown", "{host}"),
+    (r"accounts: join", "Users of an app set to accounts", "{name}"),
     (r"accounts: role", "Account role changed", "{name}"),
     # a person who managed the network leaves (offboard.py)
     (r"offboarding begun", "Offboarding begun", "{name}"), (r"offboarding finished", "Offboarding finished", "{name}"),

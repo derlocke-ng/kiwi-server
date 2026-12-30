@@ -24,13 +24,20 @@ MASTER_USE = {"name": "crumble-b", "first": "crumble", "subnet": "10.11.0.0/16",
               "places": {"machines": ["papaya", "quince"], "desktops": [], "devices": ["anna-phone"]}}
 
 
+def alone_net():
+    """The made-up network without accounts: one admin, who has every login."""
+    with mock.patch.dict(os.environ, {"KIWI_PREVIEW_ALONE": "1"}):
+        return made_up_net()
+
+
 def made_up_net(**more):
     listed, status = madeup.answers()
     said = {h["host"]: h for h in status["hosts"]}
     ms = [ui.machine(h["name"], h, said.get(h["name"]), changed=["papaya"], last_seen=1) for h in listed["hosts"]]
     sites = {h["name"]: h.get("sites") or [] for h in listed["hosts"]}
+    logins = {h["name"]: h["logins"] for h in listed["hosts"]}
     for m in ms:
-        m["sites"] = {x: "" for x in sites.get(m["name"]) or []}
+        m["sites"], m["logins"] = {x: "" for x in sites.get(m["name"]) or []}, logins[m["name"]]
     return dict({"machines": ms, "info": listed, "store": {"kind": "age", "open": True}, "locked": False, "checked": 0,
                  "here": {"on_vpn": False}, "emergencies": [{"key": "x", "text": "sorbet is gone"}],
                  "controllers": [{"name": "desktop", "words": "", "kind": "computer", "me": True, "removable": False},
@@ -331,6 +338,10 @@ def places():
     # a desktop with its place on the VPN in a group, and a device's VPN group page
     yield ui.desktop_place(made_up_desktop(vpn={"address": "10.9.3.9", "group": "family", "split": True},
                                            groups=made_up_choices()), "settings"), ("app", "page")
+    for shown in (None, {"key": "files-nextcloud.cloud", "password": "made-up"}):      # its logins, one of them shown
+        yield ui.logins_place(net, "papaya", shown), ("app", "page")
+        yield ui.logins_place(alone_net(), "papaya", shown), ("app", "page")
+    yield ui.logins_place(net, "papaya", api=True), ("controller",)
     yield ui.vpn_group_place("annas-phone", {"address": "10.9.3.2", "group": "family", "split": False}, made_up_choices()), ("app", "page")
     yield ui.audit_log(made_up_log(), "all", ["quince did not answer"], "quince"), ("app", "page")
     yield ui.access(*made_up_access(), loose=["lone-phone"]), ("app", "page")
@@ -414,7 +425,7 @@ def places():
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},
-             {"key": "seed", "title": "Service secrets", "why": "Not seen by them", "on": False}]
+             {"key": "seed", "title": "Service secrets", "why": "Not known yet", "on": False}]
     hand = [{"key": "ssh-keys", "title": "Added SSH keys", "why": "Is one theirs? anna@lime", "do": "/settings"},
             {"key": "xmpp", "title": "XMPP account", "why": "Kept apart from this account", "do": ""}]
     hand.append({"key": "added:carlas-ipad", "title": "carlas-ipad", "why": "VPN device they added on 2026-12-20", "do": "device-remove:carlas-ipad"})
@@ -467,6 +478,39 @@ def places():
 
 
 class PlacesTest(unittest.TestCase):
+    def test_logins_says_whose_each_is(self):
+        """Backlog 742: everybody's own, shared, a program's or for emergencies; the passwords one at a time; nothing of it where
+        one admin has no accounts."""
+        def flat(place):
+            return [(r["title"], r["sub"], [t for t, _k in r.get("pills") or []], r.get("value") or "", [b["label"] for b in r.get("buttons") or []])
+                    for p in place["parts"] for x in p["rows"] for r in [x] + list(x.get("expand") or [])]
+        got = flat(ui.logins_place(made_up_net(mode="accounts"), "papaya"))
+        self.assertEqual(got[:2], [("Files (Nextcloud)", "Single sign-on", ["Yours"], "", []), ("admin", "", ["Emergency"], "admins", ["Show password"])])
+        self.assertIn(("Passwords (Vaultwarden)", "Single sign-on", ["Yours"], "", []), got)
+        self.assertIn(("Vaultwarden admin page", "Password only", ["Shared"], "admins", ["Show password"]), got)
+        self.assertIn(("Control page", "Single sign-on", ["Yours"], "", []), got)
+        self.assertIn(("Control page", "Network password", ["Shared"], "admins", []), flat(ui.logins_place(made_up_net(mode="password"), "papaya")))
+        self.assertIn(("File transfer (SFTP)", "scan · sftp://papaya.example:2224", ["Program"], "scanner in the hall", ["Show password"]), got)
+        self.assertEqual([x[2:4] for x in got[-2:]], [(["Emergency"], "admins")] * 2)
+        # one admin: no chip, no holder but the one she wrote herself, no info mark on the group
+        place = ui.logins_place(alone_net(), "papaya")
+        self.assertEqual([x[2] for x in flat(place) if x[2]], [])
+        self.assertEqual({x[3] for x in flat(place)}, {"", "scanner in the hall"})
+        self.assertNotIn("Single sign-on", str(place))
+        self.assertEqual([p["info"] for p in place["parts"]], ["", ""])
+        self.assertEqual([x[:2] for x in flat(place)][:2], [("Files (Nextcloud)", "admin"), ("Passwords (Vaultwarden)", "")])
+        # the one that was asked for, and no other
+        place = ui.logins_place(made_up_net(), "papaya", {"key": "files-nextcloud.cloud", "password": "made-up"})
+        self.assertEqual(str(place).count("'title': 'made-up'"), 1)
+        self.assertTrue(place["parts"][0]["rows"][0]["open"])
+        self.assertIn(("made-up", "Password", [], "", ["Copy", "Hide"]), flat(place))
+        # one that somebody changed in the app: said, and the password kept here stays to be seen
+        with mock.patch.dict(os.environ, {"KIWI_PREVIEW_CHANGED": "1"}):
+            got = flat(ui.logins_place(made_up_net(), "papaya"))
+        i = [x[0] for x in got].index("Documents (Paperless)")
+        self.assertEqual((got[i][2], got[i + 1]), (["Changed in the app", "Yours"], (
+            "Password kept here", "Set it in the app, then it works again", ["Emergency"], "admins", ["Show password"])))
+
     def test_a_standby_master_is_put_in_use_from_its_menu(self):
         """Backlog 204: its ⋮ alone has it; then the machines without a VPN address on the second master are one row there."""
         net = made_up_net(checked=1)
@@ -1199,7 +1243,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(sorted(rows), ["annas-phone", "laptop", "tablet"])
         self.assertEqual(rows["laptop"]["cells"]["traffic"]["text"], "Split tunnel")
         self.assertEqual(rows["annas-phone"]["cells"]["group"]["text"], "family")
-        self.assertEqual([e["label"] for e in rows["laptop"]["menu"]], ["Show QR code", "Full tunnel…", "VPN groups…", "Remove…"])
+        self.assertEqual([e["label"] for e in rows["laptop"]["menu"]], ["Show QR code", "Person…", "Full tunnel…", "VPN groups…", "Remove…"])
         self.assertEqual(next(e["do"] for e in rows["laptop"]["menu"] if e["label"] == "VPN groups…"), "device-group:laptop")
         bare = ui.devices(dict(net, info=dict(net["info"], groups={})))           # (a network without VPN groups: none to move to)
         self.assertNotIn("VPN groups…", [e["label"] for t in bare["parts"] if t["kind"] == "table" for g in t["groups"]
@@ -1780,6 +1824,10 @@ class PlacesTest(unittest.TestCase):
         self.assertIsNone(ui.menu_lines(place["menu"])[-2])                  # (a line before Remove…)
         new = next(e for e in place["menu"] if e["label"] == "New LUKS password…")
         self.assertEqual((new["do"], new["ask"][2]), ("desk-luks-new:" + place["title"], "New LUKS password"))
+        self.assertIn("at its next report", new["ask"][1])
+        waiting = made_up_desktop()
+        waiting["report"]["disk_wait"] = "The computer is offline."
+        self.assertEqual(str(ui.desktop_place(waiting)["parts"]).count("The computer is offline."), 1)
         # its person keeps its LUKS password: nothing to make new here
         own = made_up_desktop()
         own["block"] = dict(own.get("block") or {}, install={"disk_key": "own"})
@@ -2009,6 +2057,7 @@ class PlacesTest(unittest.TestCase):
         # (what an area gives ui_draw as its own: `local={"show": …}`)
         app += "".join(m.group(0) for m in re.finditer(r'local=\{[^}]*\}', whole_app))
         app += "".join(m.group(0) for m in re.finditer(r'self\.handlers = \{[^}]*\}', whole_app))      # (Accounts' own)
+        app += whole_app[whole_app.index("    def offboard_ways(self"):whole_app.index("    def offboard(self, name")]
         with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
             page = fh.read()
         page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
@@ -2047,7 +2096,7 @@ class PlacesTest(unittest.TestCase):
                      "/hosts/%s/inspect?show=%s", "/desktops/%s/media",         # (Kiwi Server's own windows and submenus)
                      "/devices/%s/group", "/accounts/new",                      # (device-group:, account-new there)
                      "/recover", "/controllers/recovery", "/login/account?unlock=1&back=/controllers/accounts",      # (a login of the page)
-                     "/api/hosts/%s/rescue-password", "/api/hosts/%s/luks-password"}
+                     "/api/hosts/%s/rescue-password", "/api/hosts/%s/luks-password", "/api/machines/%s/logins/%%s"}
         found = set()
         for name in ("ui", "offboard", "conformity", "facts"):
             with open(os.path.join(ROOT, "lib", "kiwiserver", name + ".py")) as fh:
@@ -2311,7 +2360,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertNotIn('<h2 class="heading">Rotate keys</h2>', body)     # (only while a rotation waits)
         self.assertNotIn(">Sync now<", body)                    # Kiwi Server's own
         self.assertIn('href="/controllers/lost"', body)         # a controller's ⋮, Lost or stolen…: Rotate keys as a page
-        self.assertIn("Add controller…</button>", body.split("Controllers</h2>")[1].split('<div class="boxed-list">')[0])     # in the heading
+        self.assertIn("Add controller…</a>", body.split("Controllers</h2>")[1].split('<div class="boxed-list">')[0])     # in the heading; accounts: whose it is first
         status, body = case.ask("/controllers/lost")            # Rotate keys, from kiwiserver.ui as Kiwi Server's dialog
         self.assertEqual(status, 200)
         for title in ("SSH keys", "Service secrets", "Network password"):

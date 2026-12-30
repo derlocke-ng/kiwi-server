@@ -294,8 +294,8 @@ SWITCHES = (("peers", True), ("internet", True), ("admin", False))      # of a V
 def vpn_merged(groups, names):
     """The rules of one device in the groups `names`: what they give added up, what they block added up (a block always wins:
     _vpn_blocked, groups.rules). `exit`: of the first of them that names one. `apart`: what a group has only with everything
-    ("all") AND switches, where none of these alone has them: this master's containers; what is outside the VPN and not the
-    Internet (linked networks it does not name, the LAN behind this master)."""
+    ("all") AND switches, where none of these alone has them: this master's containers; what is outside the VPN and neither the
+    Internet nor a linked network (the LAN behind this master)."""
     of = [groups[n] or {} for n in names]
     out = {"of": list(names), "reach": [], "block": []}
     for g in of:
@@ -534,6 +534,7 @@ def _jinja():
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
     env.filters["vpn_sums"] = _vpn_sums
+    env.filters["sha256"] = lambda text: hashlib.sha256(text.encode()).hexdigest()
     env.filters["lans_beside"] = _lans_beside
     env.filters["bad_block"] = _bad_block
     env.filters["vpn_device_error"] = _vpn_device_error
@@ -1892,7 +1893,7 @@ class Renderer:
     def logins(self, spec):
         """What a person signs in to on this machine: every login its modules declare
         (`logins:`), with the address, the user name and the password as this machine has
-        them. Cheap: no compose rendering. The passwords are in it: for the eyes of the
+        them, and whose it is (`kind`). Cheap: no compose rendering. The passwords are in it: for the eyes of the
         person who asked, never for a log."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
@@ -1914,9 +1915,13 @@ class Renderer:
                     site = next((s["server_name"] for s in servers
                                  if s["module"] == name and login.site in ("", s["site"])), "")
                     address = "https://%s%s" % (site, login.path) if site else ""
-                out.append({"module": name, "label": login.label, "address": address,
+                sso = bool(login.sso and ctx.get(login.sso))
+                setting = next((k for k in login.password if ctx.get(k)), "")
+                out.append({"module": name, "label": login.label, "address": address, "sso": sso, "setting": setting,
+                            "kind": "emergency" if sso and login.kind == "shared" else login.kind,
+                            "used_by": self.render_text(login.used_by, ctx, what).strip(),
                             "user": self.render_text(login.user, ctx, what).strip(),
-                            "password": next((str(ctx[k]) for k in login.password if ctx.get(k)), ""),
+                            "password": str(ctx[setting]) if setting else "",
                             "note": self.render_text(login.note, ctx, what).strip()})
         return out
 

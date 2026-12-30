@@ -35,7 +35,7 @@ jobs:
       - id: week
         run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       # the packages of the next step, kept for a week: from a slow mirror they took longer than the walk itself (nine minutes of 15, 17 Dec 2026)
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /var/cache/libdnf5
           key: app-dnf-45-${{ steps.week.outputs.week }}
@@ -47,7 +47,7 @@ jobs:
         # (mutter: the walk's display, a Wayland compositor without a screen; without it GTK's Broadway, whose daemon crashes now and then.
         # bubblewrap and age: the second walk makes its network with this checkout's `init`, cut off from every network)
         run: dnf install -y -q --setopt=keepcache=True --setopt=metadata_expire=8d git python3-gobject gtk4 libadwaita python3-pyyaml python3-jinja2 dbus-daemon dejavu-sans-fonts mutter mesa-dri-drivers bubblewrap age
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: the app starts, and every place in it opens without an error
         # every test of the file, each as a process of its own and all at the same time: a walk has its own session,
         # display and bus, and the runner has four cores (one after the other: six minutes of the job's seven)

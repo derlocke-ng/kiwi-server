@@ -214,6 +214,41 @@ class WhatIsOffered(unittest.TestCase):
         self.assertEqual(got["cards"][0]["seen"], card.drives(*card.parse_probe(text + "--- by-id\n" +
                          "".join("%s %s\n" % (dev, name) for dev in links for name in links[dev]) + "cardseq=sda boot 123 SD\n"))[0]["seen"])
 
+    def test_only_a_machine_with_python_offers_its_reader(self):
+        import subprocess
+        from kiwiserver import facts, remote
+        text, links = probe("vm-plain")
+        report = "blockdevs=%s\n" % json.dumps(json.loads(text))
+        report += "".join("byid=%s %s\n" % (name, dev) for dev in links for name in links[dev])
+        body = util.read_text(os.path.join(LSBLK, "vm-plain.txt"))
+        why = "This machine cannot write SD cards without python3."
+
+        def answer(script):
+            check = next((line for line in script.splitlines() if "card_python=" in line), "")
+            return subprocess.check_output(["/bin/sh", "-c", check], env={"PATH": path}, text=True)
+
+        def ssh(tgt, script, **kw):
+            return (body + "\n" + answer(script)).encode()
+
+        old = facts.parse(report)["cards"]
+        self.assertFalse(old[0]["refused"])    # reports from before the check
+        for path, reason in (("/nonexistent", why), (os.path.dirname(sys.executable), "")):
+            with self.subTest(path=path), mock.patch.object(remote, "run", ssh):
+                cards = facts.parse(report + answer(facts.PROBE))["cards"]
+                self.assertEqual(cards[0]["refused"], reason)
+                self.assertEqual(card.drives(*card.probe_on("core@lime")), cards)
+                self.assertEqual(cards[0]["seen"], old[0]["seen"])
+                for here in (False, old):     # page and app
+                    place = ui.card_place("loquat", {"total": MB}, here, {"lime": cards})
+                    rows = {g["title"]: g["rows"][0] for g in place["parts"] if g["kind"] == "group"}
+                    self.assertEqual(bool(rows["lime"]["go"]), not reason)
+                    if reason:
+                        self.assertEqual(rows["lime"]["sub"], reason)
+                        detail = ui.card_drive_place("loquat", "lime", cards[0], {})
+                        self.assertEqual(detail["parts"][-1]["text"], reason)
+                    if here:
+                        self.assertTrue(rows["This computer"]["go"])
+
     def test_mmc_type_is_checked_even_without_boot_partitions(self):
         for media in ("MMC", "unknown", ""):
             def slot(devs):

@@ -13,7 +13,8 @@ They count while the machine runs: one that is switched off meanwhile unlocks it
 import re
 
 from . import targets as systems
-from . import atrest, bootopen, luks, remote, unitsh, util
+from . import atrest, bootopen, luks, remote, unitsh, util  # noqa: F401
+from .targets.debian.initramfs import PREPARE_TPM as PREPARE_DEBIAN  # noqa: F401
 from .util import KiwiError
 
 PATH = "/usr/local/sbin/kiwi-self-unlock"
@@ -112,7 +113,7 @@ OWN_DISKS_HERE
 # a disk's LUKS header, read whole ($head), for what follows
 head=
 look() {
-    head=$(cryptsetup luksDump "$1" 2>/dev/null </dev/null) || head=
+    head=$(LC_ALL=C cryptsetup luksDump "$1" 2>/dev/null </dev/null) || head=
     case $head in *Keyslots:*Tokens:*Digests:*|*"Key Slot 0:"*) return 0 ;; esac         # (LUKS1 has no tokens: nothing of ours)
     echo "the LUKS header of $1 cannot be read" >&2; return 1
 }
@@ -220,9 +221,12 @@ on)
     # (the password in no file: a connection that ends in the middle leaves nothing of it)
     printf %s "$key" | cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null 2>&1 || no disk
     look "$dev" || no header
-    area=$(printf '%s\n' "$head" | sed -n 's/^Metadata area:[^0-9]*\([0-9]*\).*/\1/p')
-    used=$(dd if="$dev" bs=4096 skip=1 count=$((area / 4096 - 1)) 2>/dev/null | tr -d '\0' | wc -c)
-    [ $((area - 4096 - used)) -ge 1632 ] || no room
+    area=$(printf '%s\n' "$head" | metadata_size)
+    [ -n "$area" ] || no header
+    printf '%s\n' "$head" | enough_slots 2 || no room
+    # Count the NUL padding actually read. A short read cannot grant extra space.
+    free=$(dd if="$dev" bs=4096 skip=1 count=$((area / 4096 - 1)) 2>/dev/null | tr -cd '\0' | wc -c)
+    [ "$free" -ge 1632 ] || no room
     # a slot from the top: Clevis, cryptsetup and Kiwi Server's own bindings take the first free one from the bottom
     s=31; while slots | grep -qx "$s"; do s=$((s - 1)); done
     [ "$s" -gt 0 ] || no room
@@ -266,7 +270,7 @@ start)
     drop ;;
 *) echo "on, off, start, over, left, ready or state" >&2; exit 2 ;;
 esac
-'''.replace("TOKEN_HERE", TOKEN).replace("OWN_DISKS_HERE\n", atrest.OWN_DISKS)
+'''.replace("TOKEN_HERE", TOKEN).replace("OWN_DISKS_HERE\n", atrest.OWN_DISKS + luks.METADATA_SIZE + luks.SLOTS)
 
 SERVICE = """[Unit]
 Description=kiwi-server: Self-unlock ends, its TPM's key slot goes
@@ -287,28 +291,6 @@ RestartSec=60
 WantedBy=sysinit.target
 """ % PATH
 
-# Debian's and Armbian's boot system asks the TPM only with clevis-tpm2 in it: every kernel's is looked at and made where it lacks
-# that (unlock.BOOT_IMAGES), and the one it starts by default must have it, or Self-unlock is not turned on
-PREPARE_DEBIAN = r'''
-boot_lock || { echo "no initramfs"; exit 0; }
-dpkg_left
-need=""
-for p in clevis clevis-luks clevis-initramfs clevis-tpm2; do pkg_in "$p" || need="$need $p"; done
-w=/etc/initramfs-tools/hooks/kiwi-clevis-word
-if [ -n "$need" ]; then
-    get() { DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=120 "$@" >/dev/null </dev/null; }     # (its updates may run)
-    # shellcheck disable=SC2086
-    get install -y $need 2>/dev/null || { get update && get install -y $need; } || { echo "no packages"; exit 0; }
-fi
-cat > "$w.new" <<'KIWI_EOF'
-CLEVIS_HOOK_HEREKIWI_EOF
-if [ "$(cat "$w.new")" = "$(cat "$w" 2>/dev/null)" ]; then rm -f "$w.new"; else chmod 0755 "$w.new"; mv -f "$w.new" "$w"; fi
-said=$(boot_images 2>/dev/null) || true
-boots=$(printf '%s\n' "$said" | sed -n 's/^image-boots //p')
-# (a board's link to its boot image that stayed on another kernel is said beside the image itself: unlock.BOOT_IMAGES)
-if [ -z "$boots" ] || printf '%s\n' "$said" | grep -q "^image $boots failed " \
-        || ! printf '%s\n' "$said" | grep -qxF -e "image $boots ok" -e "image $boots made"; then echo "no initramfs"; exit 0; fi
-'''.replace("CLEVIS_HOOK_HERE", bootopen.CLEVIS_HOOK)
 WHY_NOT["packages"] = "Its packages for the TPM did not install."
 WHY_NOT["initramfs"] = "Its boot system was not made anew. Is /boot full?"
 
@@ -328,8 +310,7 @@ echo installed
 
 def install_text(host):
     """What puts Self-unlock's script and unit on a machine (and what Debian's boot system lacks for it)."""
-    from . import unlock
-    return INSTALL.replace("PREPARE_HERE", unlock.BOOT_IMAGES + PREPARE_DEBIAN if systems.get(host.target).BOOT == "initramfs-tools" else "")
+    return INSTALL.replace("PREPARE_HERE", systems.get(host.target).boot.self_unlock())
 
 
 def updates(host):

@@ -139,26 +139,10 @@ def prepare_script(host):
     writes it now (targets.window_restart_sh: it waits while fwupd writes, never past the window's end, and
     uCore's takes /run/reboot-required too). uCore: its staged-reboot.sh; Debian and Armbian: window-restart.sh,
     and the unit that runs it. Nothing on a machine without them."""
-    from .targets import WINDOW_MARK, WINDOW_SCRIPT, window_restart_sh
-    from .targets.coreos import install as coreos
-    from .targets.debian import install as debian
-    script = window_restart_sh(host)
-    return ("put() { cat > \"$1.new\" && chmod 0755 \"$1.new\" && mv -f \"$1.new\" \"$1\"; }\n"
-            "f=%(staged)s\n"
-            "if [ -f \"$f\" ] && ! grep -q '%(mark)s' \"$f\"; then\n"
-            "    put \"$f\" <<'KIWI_EOF'\n%(script)sKIWI_EOF\n"
-            "fi\n"
-            "u=/etc/systemd/system/kiwi-reboot-if-required.service\n"
-            "if [ -f \"$u\" ]; then\n"
-            "    if ! grep -q '%(mark)s' %(window)s 2>/dev/null; then\n"
-            "        put %(window)s <<'KIWI_EOF'\n%(script)sKIWI_EOF\n"
-            "    fi\n"
-            "    if ! grep -q %(window)s \"$u\"; then\n"
-            "        cat > \"$u.new\" <<'KIWI_EOF'\n%(unit)sKIWI_EOF\n"
-            "        mv -f \"$u.new\" \"$u\" && systemctl daemon-reload\n"
-            "    fi\n"
-            "fi\n") % {"staged": coreos.STAGED_REBOOT_SCRIPT, "mark": WINDOW_MARK, "script": script,
-                       "window": WINDOW_SCRIPT, "unit": debian.REBOOT_SERVICE}
+    # Probe every old layout. An adopted machine may have either or both, whatever its target says.
+    script = systems.window_restart_sh(host)
+    repairs = (s.prepare_restart(script) for s in systems.every() if hasattr(s, "prepare_restart"))
+    return ("put() { cat > \"$1.new\" && chmod 0755 \"$1.new\" && mv -f \"$1.new\" \"$1\"; }\n" + "".join(repairs))
 
 
 def install_script(ids):
@@ -252,15 +236,19 @@ def restart(target, updates, how=""):
     if how == "key":
         return ("It does not reboot automatically, because its disk then waits for its LUKS password: they are "
                 "finished at its next reboot.", False)
-    if not how and systems.get(target).UPDATES in ("apt", "rpm-ostree"):
-        how = "window"                  # (a machine that did not say: as kiwi-server sets those up)
     if how.startswith("window") and words:
-        return ("It reboots in its maintenance window (%s) to finish them.%s" % (
-            words, " Only when the Tang servers its disk is bound to answer then; else in a later window." if "rings" in how else ""),
-                True)
-    if systems.get(target).UPDATES == "zincati" and words:
-        return "They are finished at its next reboot: its maintenance window reboots it for a new OS image only.", False
+        return window_restart(words, "rings" in how)
+    fallback = getattr(systems.get(target), "firmware_restart", None)
+    if fallback:
+        answer = fallback(how, words)
+        if answer:
+            return answer
     return "It does not reboot automatically for them: they are finished at its next reboot.", False
+
+
+def window_restart(words, rings=False):
+    condition = " Only when the Tang servers its disk is bound to answer then; else in a later window." if rings else ""
+    return "It reboots in its maintenance window (%s) to finish them.%s" % (words, condition), True
 
 
 def now_words(role, modules, how=""):

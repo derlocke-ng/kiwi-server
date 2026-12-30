@@ -256,6 +256,18 @@ class AccountsLogin(locks.LockBase):
         self.assertTrue(c.locked())
         self.assertEqual(self.send("/api/store/open", opening, "tablet")[0], 200)
 
+    def test_a_failed_recovery_key_check_only_logs_the_reason(self):
+        self.c.lock_store()
+        with mock.patch.object(store, "public_of", side_effect=util.KiwiError("age-keygen failed at /secret/path")), \
+                mock.patch.object(util, "warn") as warn:
+            status, _, headers = self.send("/login/recovery", form={"recovery": self.key})
+            self.assertEqual((status, headers["location"]), (303, "/login/recovery?wrong=store"))
+            self.assertIn("/secret/path", str(warn.call_args_list))
+            self.assertNotIn("/secret/path", self.send(headers["location"])[1])
+        self.assertFalse(self.c.failures.get("127.0.0.1"))
+        self.assertTrue(self.c.locked())
+        self.assertTrue(self.recover())
+
     def test_recovery_limit_and_another_name(self):
         for key in ["wrong"] * 5 + [self.key]:
             status, body, headers = self.send("/login/recovery", form={"recovery": key})

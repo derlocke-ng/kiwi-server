@@ -37,6 +37,14 @@ def preseed(host, version, poweroff=None):
     probe = ("P=%s; if http_proxy=$P wget -q -T 5 -O /dev/null http://%s%s/dists/%s/Release; then debconf-set mirror/http/proxy $P/; fi; "
              % (cache, d["mirror"], d["directory"], d["release"])) if cache and not d.get("proxy") else ""
     data = datadisk.media_sh(host)
+    crypto = d.get("encrypt") or d["partitioning"] == "crypto"
+    # partman-crypto has no debconf setting for format options. Change only its ordinary
+    # luksFormat call in the installer's RAM. Never try to redo it in the late command.
+    header = ("f=/lib/partman/lib/crypto-base.sh; "
+              "sed -i 's/luksFormat [$]device/luksFormat %s $device/' $f && "
+              "grep -q 'luksFormat %s ' $f || logger -t kiwi-server "
+              "'This installer could not set the LUKS metadata size. It will use its own default.'"
+              % (luks.FORMAT_OPTIONS, luks.FORMAT_OPTIONS)) if crypto else ""
     a = host.admin
     u = host.updates()
     net = host.static_network()
@@ -97,7 +105,7 @@ def preseed(host, version, poweroff=None):
         "### partitioning — THE WHOLE DISK IS WIPED WITHOUT ASKING",
         # first of all the guard: this install media installed the machine already? Then nothing is erased. Nor when the guard
         # cannot be read or run (the installer itself goes on after an early command that failed)
-        "d-i partman/early_command string " + "; ".join(x for x in ("[ -s %s/guard.sh ] && sh %s/guard.sh || %s" % (CDROM_DIR, CDROM_DIR, _STOP % NO_GUARD), probe.rstrip("; "), install_disk_command(c.get("disk"), bool(data))) if x),
+        "d-i partman/early_command string " + "; ".join(x for x in ("[ -s %s/guard.sh ] && sh %s/guard.sh || %s" % (CDROM_DIR, CDROM_DIR, _STOP % NO_GUARD), probe.rstrip("; "), install_disk_command(c.get("disk"), bool(data)), header) if x),
         *([] if c.get("disk") == "auto" else ["d-i partman-auto/disk string %s" % (c.get("disk") or "/dev/sda")]),
         "d-i partman-auto/method string %s" % ("crypto" if d.get("encrypt") else d["partitioning"]),
         "d-i partman-auto-lvm/guided_size string max",
@@ -112,7 +120,7 @@ def preseed(host, version, poweroff=None):
         "d-i partman/confirm_nooverwrite boolean true",
         "d-i partman-efi/non_efi_system boolean true",
     ]
-    if d.get("encrypt") or d["partitioning"] == "crypto":
+    if crypto:
         key = luks.install_key(host)
         L += [
             "d-i partman-crypto/passphrase password %s" % key,

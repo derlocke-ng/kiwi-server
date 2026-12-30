@@ -166,7 +166,8 @@ def load_settings(owner, raw_list):
     return settings
 
 
-LOGIN_KEYS = ("label", "site", "path", "address", "user", "password", "note", "when")
+LOGIN_KEYS = ("label", "site", "path", "address", "user", "password", "note", "when", "kind", "used_by", "sso")
+LOGIN_KINDS = ("own", "shared", "program")      # and "emergency": a shared one where people sign in with their accounts
 
 
 class Login:
@@ -186,8 +187,13 @@ class Login:
             note: "…"                     # one plain sentence
             when: jdownloader             # a setting or derived: value (or has_<module>): listed
                                           # only while it is set
+            kind: shared                  # whose it is: own (each person's), shared (the admins') or program
+                                          # (a device's or a script's). Left out: shared with a password, else own
+            used_by: "{{ used_by }}"      # the program or device it is for, with kind: program
+            sso: accounts_client          # a setting or derived: value: while it is set, people sign in here with
+                                          # the network's accounts, and a shared login is for emergencies
 
-    user, address and note are Jinja over the module's settings, like the templates."""
+    user, address, note and used_by are Jinja over the module's settings, like the templates."""
 
     def __init__(self, owner, d, settings=(), sites=(), derived=()):
         if not isinstance(d, dict):
@@ -213,6 +219,14 @@ class Login:
         for key in self.password:
             if key not in secret:
                 raise KiwiError("%s: password names %r, which is not a secret setting of the module" % (where, key))
+        self.kind = str(d.get("kind") or ("shared" if self.password else "own"))
+        if self.kind not in LOGIN_KINDS:
+            raise KiwiError("%s: kind is one of %s" % (where, ", ".join(LOGIN_KINDS)))
+        self.used_by, self.sso = str(d.get("used_by") or ""), str(d.get("sso") or "")
+        if self.used_by and self.kind != "program":
+            raise KiwiError("%s: used_by goes with kind: program" % where)
+        if self.sso and self.kind == "program":
+            raise KiwiError("%s: sso is about people: not with kind: program" % where)
         if self.address and (self.site or self.path):
             raise KiwiError("%s: address stands in place of site and path" % where)
         if self.site and self.site not in sites:
@@ -220,12 +234,14 @@ class Login:
                             % (where, self.site, ", ".join(sites) or "none"))
         if self.path and not self.path.startswith("/"):
             raise KiwiError("%s: path starts with a /" % where)
-        if self.when and self.when not in {s.key for s in settings} | set(derived) and not self.when.startswith("has_"):
-            raise KiwiError("%s: when names %r, which is not a setting or a derived: value of the module" % (where, self.when))
+        for word, value in (("when", self.when), ("sso", self.sso)):
+            if value and value not in {s.key for s in settings} | set(derived) and not value.startswith("has_"):
+                raise KiwiError("%s: %s names %r, which is not a setting or a derived: value of the module" % (where, word, value))
 
     def as_dict(self):
         return {"label": self.label, "site": self.site, "path": self.path, "address": self.address,
-                "user": self.user, "password": list(self.password), "note": self.note, "when": self.when}
+                "user": self.user, "password": list(self.password), "note": self.note, "when": self.when,
+                "kind": self.kind, "used_by": self.used_by, "sso": self.sso}
 
 
 def load_logins(owner, raw_list, settings=(), sites=(), derived=()):

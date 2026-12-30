@@ -15,7 +15,7 @@ import re
 import secrets as pysecrets
 import time
 
-from . import applyask, atrest, facts, linkinfo, modules as modmod, names as namesmod, remote, spare, unitsh, updateskip, util
+from . import applyask, atrest, facts, linkinfo, luks, modules as modmod, names as namesmod, remote, spare, unitsh, updateskip, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/agent"
@@ -30,7 +30,7 @@ ENGINE = "/var/lib/kiwi-server/engine"  # the pieces the agent ran, and what bec
 # after an apply over SSH that went through: pieces of the agent's that had failed are tried anew, and `current` is what ran before that
 # apply, so pieces of that name count as others too (by-ssh). Without this a person's answer over SSH left the agent with its question,
 # and a change back to what it had run before was never made (29 Dec 2026)
-OVER_SSH = "if [ -s %(e)s/failed ]; then : > %(e)s/by-ssh && rm -f %(e)s/failed %(e)s/asks %(e)s/answer; fi" % {"e": ENGINE}
+OVER_SSH = "if [ -d %(e)s ]; then : > %(e)s/by-ssh && rm -f %(e)s/failed %(e)s/asks %(e)s/answer; fi" % {"e": ENGINE}
 ORDERS = ("restart", "start", "stop", "update", "held", "again", "answer")   # what the agent takes; nothing else, never a command
 ORDER_AGE = 900     # seconds an order counts; older ones are answered "too old" and not run
 
@@ -156,6 +156,39 @@ skip_take() {
         fi
         return
     done < "$1"
+}
+disk_due() {
+    local at now
+    now=$(date +%s) || return 1
+    at=$(cat "$st/disk.at" 2>/dev/null)
+    [[ ! $at =~ ^[1-9][0-9]{0,10}$ ]] || (( now < at || now - at >= 86400 ))
+}
+disk_check() {
+    # Only from the signed reply to today's request (which says most days that none is due). The password goes from
+    # openssl straight to cryptsetup, never through a shell variable or file.
+    local kind tag sealed dev status now result=unknown
+    read -r kind tag sealed < <(grep '^disk-check ' "$1" | head -n 1) || return
+    now=$(date +%s) || return
+    if [[ $tag =~ ^[0-9a-f]{64}$ ]]; then
+        dev=$(own_disks)
+        if [[ $dev == /dev/* && $dev != *$'\n'* && $sealed != - ]]; then
+            apply_lock || return    # (an apply may change the password right now: tried with the next report)
+            ulimit -c 0
+            # it can take half the machine's memory for two seconds: where that is not there, this ends and no app does
+            echo 1000 > /proc/self/oom_score_adj
+            printf '%s' "$sealed" | base64 -d |
+                openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$d/key" |
+                timeout 60 cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null
+            status="${PIPESTATUS[*]}"
+            case "$status" in
+                "0 0 0 0") result=yes ;;
+                "0 0 0 2") result=no ;;
+            esac
+        fi
+        echo "kiwi-engine disk-tried $tag $result $now" >> "$st/told" || return
+    elif [ "$tag" != - ]; then return
+    fi
+    echo "$now" > "$st/disk.at"
 }
 orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGNATURE"
     local kind id what target at sign want now services said rc
@@ -381,10 +414,10 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
     systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null
     logger -t kiwi-agent "its SSH host certificate from the control node is in sshd"
 }
-# One sum and retry time per disk. Only a full header needs an Apply.
+''' + luks.TANG_ROOM + r'''# One sum and retry time per disk. Only a full header needs an Apply.
 ring_bind() {   # DEV FILE SUM
     local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u have_t have_u want_s have_s tmp fresh
-    local tried=${3%.sum}.tried last delay why
+    local tried=${3%.sum}.tried last delay why tree
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
     listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
@@ -422,16 +455,19 @@ ring_bind() {   # DEV FILE SUM
         ring_why="Its new Tang binding waits: the Tang servers of the old one do not answer now."
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
-    if ! LC_ALL=C clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$(cat "$f")" > "$tmp/log" 2>&1; then
+    tree=$(cat "$f")
+    tang_fits "$dev" "$tree" || {
+        if [ "$?" = 4 ]; then delay=full; ring_why="$no_room The old binding stays. Run Apply."
+        else ring_why="$unknown_room The old binding stays. The agent will try again."; fi
+        rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
+    }
+    if ! LC_ALL=C clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$tree" > "$tmp/log" 2>&1; then
         if grep -Eiq 'no free (key|token) ?slot|all key ?slots (are )?full|header (is )?full|no space for (a )?new keyslot|not enough space in (the )?(LUKS )?(header|metadata)' "$tmp/log"; then
-            delay=full; ring_why="The disk's header has no room for a second binding. The old one stays. Run Apply."
+            delay=full; ring_why="$no_room The old binding stays. Run Apply."
         else ring_why="The new Tang binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-120)"; fi
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
-    fresh=                          # (the old bindings go only when the new one gave the key, as unlock.DATA_SCRIPT)
-    for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p'); do
-        case " $slots" in *" $slot "*) ;; *) fresh=$slot ;; esac
-    done
+    fresh=$(new_sss_slot "$dev" "$slots")
     if [ -z "$fresh" ] || ! clevis luks pass -d "$dev" -s "$fresh" 2>/dev/null > "$tmp/said" || ! tail -n 1 "$tmp/said" > "$tmp/key" \
         || ! cryptsetup open --test-passphrase --key-slot "$fresh" --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
         [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
@@ -497,12 +533,13 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         tries=0
         [ "$(cut -d' ' -f1,2 "$eng/failed" 2>/dev/null)" = "$plain $secret" ] && tries=$(cut -d' ' -f3 "$eng/failed")
         case $tries in ""|*[!0-9]*) tries=0 ;; esac
+        had_tries=$tries
         answer_take "$plain" "$secret" "$now"
         # (a person answered: tried once more, and nothing of it waits for the window. `kiwi-stack held` would want the backup again)
         [ -z "$answered" ] || { tries=0; hold=0; }
         [ "$tries" -ge 3 ] && return 0          # these failed three times: it waits for other ones
-        # an apply with an answer asked the next thing: it waits for a person. Without that answer it would only ask the first again
-        [ -z "$answered" ] && [ "$tries" -ge 1 ] && grep -qs '^kiwi-server: answered ' "$eng/asks" && return 0
+        # These pieces already asked. An answer or an explicit retry resets tries above.
+        [ "$tries" -ge 1 ] && asks_person "$eng/asks" && return 0
         apply_lock || { logger -t kiwi-agent "an apply over SSH runs: its pieces wait for the next report"; return 0; }
         new="$eng/$plain-$secret"
         rm -rf "$new.new"; mkdir -m 0700 "$new.new" || return 0
@@ -518,6 +555,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
                 [ -z "$answered" ] || logger -t kiwi-agent "a person's answer goes with these pieces: $answered"
                 { [ -z "$answered" ] || echo "kiwi-server: answered $answered"
                   KIWI_NO_BACKUP_FOR=$no_backup KIWI_DATA_FROM=$data_from run_pieces "$new.new" "$than" "$hold"; } > "$eng/last.log" 2>&1 || rc=$?
+                # (the role's own tee writes its last lines a moment after it ended)
+                for x in 1 2 3 4 5 6 7 8 9 10; do [ "$rc" != 0 ] && ! grep -q '^error: ' "$eng/last.log" || break; sleep 0.3; done
                 # (the error it ended with: what it puts back after that is said later, Docker switched off again for one)
                 why=$(grep '^error: ' "$eng/last.log" | tail -n 1)
                 [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(printf '%s' "${why:-$(tail -n 1 "$eng/last.log")}" | tr -d '\r' | cut -c1-160)"
@@ -538,7 +577,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         else
             # only an apply that ran and failed counts as a try: pieces that could not be fetched (the control
             # node locked or away, a proxy in between) are asked for again with the next report
-            [ "$applied" = 1 ] && tries=$((tries + 1))
+            if [ "$applied" = 1 ]; then tries=$((tries + 1)); else tries=$had_tries; fi
             echo "$plain $secret $tries $engine_said" > "$eng/failed"
             # what it asked, before the way back writes into the log (facts.sh says it)
             if [ "$applied" = 1 ]; then (umask 077; asks_of < "$eng/last.log" > "$eng/asks"); [ -s "$eng/asks" ] || rm -f "$eng/asks"; fi
@@ -971,6 +1010,8 @@ else
     # agent 10 and 11: the WireGuard keys its tunnels and its VPN server run with; agent 12: it checks the answer to this report;
     # agent 13: it takes a person's answer to what an apply asked)
     echo "kiwi-engine agent 13" >> "$body"
+    ask_disk=
+    if disk_due; then ask_disk=yes; echo "kiwi-engine disk-check" >> "$body"; fi
     echo "kiwi-engine updates-skip ${skip_until:-0}" >> "$body"
     goodbye=$(cat "$st/goodbye" 2>/dev/null)
     if [ -n "$boot" ] && [ -n "$goodbye" ] && [ "${goodbye%% *}" != "$boot" ]; then
@@ -983,7 +1024,7 @@ else
     fi
     (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
-    [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
+    [ ! -e "$eng/by-ssh" ] && [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
     # where the machines at its site reach it (its mesh app listens for them: kiwi-modules' mesh.sh writes the port and how
@@ -1073,6 +1114,7 @@ if [ "$out" = 200 ]; then
         fi
         engine_ran=1
     fi
+    if [ "$ask_disk" = yes ]; then (disk_check "$resp") 2>/dev/null || true; fi
     # an order ran, or other pieces were tried: what came of it goes at once, not with the next minute's report (once)
     if { [ -s "$st/told" ] || [ -n "$engine_ran" ]; } && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
         case $0 in */kiwi-agent) sleep 1; exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac

@@ -10,7 +10,7 @@ import ipaddress
 import json
 import re
 import time
-from . import applyask, atrest, bootopen, card, diskhealth, firmware, osimage, selfunlock, util
+from . import applyask, atrest, bootopen, card, diskhealth, firmware, luks, osimage, selfunlock, util, volumeleft
 
 MARK = "--- kiwi-facts ---"
 MARK_LINE = "^" + MARK + r"(?:\r?\n|\Z)"
@@ -35,6 +35,9 @@ DISK = atrest.HOLDS + selfunlock.BINDINGS + r"""case $kiwi_disk in
        kv luks_tang "$(printf '%s\n' "$kiwi_bound" | grep -o '"url":"[^"]*"' | cut -d'"' -f4 | sort -u | tr '\n' ' ')" ;;
 esac
 kv swap "$kiwi_swap"
+kiwi_area=$(
+""" + luks.SYSTEM_METADATA + r""")
+case $kiwi_area in ''|*[!0-9]*) ;; *) kv luks_metadata_size "$kiwi_area" ;; esac
 """
 
 # a machine's whole disks with what is on each (disks_of reads it). UUID and PTUUID: what datadisk.mark_of marks.
@@ -92,8 +95,8 @@ kv applied "$(cat /var/lib/kiwi-server/role.done 2>/dev/null)"
 if [ -f /var/lib/kiwi-server/role.failed ]; then
     kv role_failed "$(head -n 3 /var/lib/kiwi-server/role.failed | tr '\n' ' ' | cut -c1-300)"
 fi
-# what its last apply asked a person (applyask.py)
-""" + applyask.SAYS + r"""apply_asks
+# Folders kept after a runtime change and what the last apply asked a person.
+""" + volumeleft.PROBE + applyask.SAYS + r"""apply_asks
 (. /etc/os-release 2>/dev/null; kv os "${PRETTY_NAME:-}")
 # the box, summed as the network's clients sum theirs (docs/design/clients.md): a person's system
 # booted on this hardware (a pentest SSD) is shown on it. Only with the agent's salt: x86 boards
@@ -220,7 +223,7 @@ fi
 # its disks, as data (docs/design/disks.md): each whole disk with what is on it, and the name of it that does not change
 # (by-id, else by-path: a virtual disk without a serial)
 if command -v lsblk >/dev/null 2>&1; then
-    """ + card.GENERATIONS + r"""
+    """ + card.WRITER + card.GENERATIONS + r"""
     kv blockdevs "$(""" + DRIVES_LSBLK + r""" 2>/dev/null | tr -d '\n' | tr -s ' ')"
     for p in /dev/disk/by-path/*; do [ -e "$p" ] && kv bypath "${p##*/} $(readlink -f "$p")"; done 2>/dev/null
     """ + DRIVES_BYID % "kv byid" + r"""
@@ -830,6 +833,7 @@ def parse(data, local_now=None):
     vpn_firewall = {}               # a master whose VPN server's rules were refused: {closed, groups, links, without, at} (kiwi-modules' start.sh)
     masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
     handshakes, addresses = [], []
+    left = []
     asked = []                      # what its last apply asked a person (applyask.py)
     here_now = int(local_now if local_now is not None else time.time())
     for line in directives(data).splitlines():
@@ -842,6 +846,8 @@ def parse(data, local_now=None):
             continue
         if key in ("apply_ask", "backup_waits"):
             asked.append(line)
+        elif key == "volume_left":
+            left.append(value)
         elif key == "vpn_handshake":
             handshakes.append(value)
         elif key == "vpn_ips":
@@ -1010,6 +1016,7 @@ def parse(data, local_now=None):
     out = {
         "applied": raw.get("applied", ""),
         "role_failed": raw.get("role_failed", ""),
+        **({"volume_left": volumeleft.read(left)} if left else {}),
         "asks": applyask.raw_read("\n".join(asked + ["apply_asks_by=" + raw.get("apply_asks_by", "")])),
         "os": raw.get("os", ""),
         "box": raw.get("box", ""),
@@ -1142,6 +1149,9 @@ def parse(data, local_now=None):
         out["tang_opened"] = [{"ring": n, "at": int(local_now if local_now is not None else time.time()) - (remote_now - t)}
                               for n, t in tang_opened]
     out.update(selfunlock.said(raw, remote_now, int(local_now if local_now is not None else time.time())))
+    area = luks.metadata_bytes(raw.get("luks_metadata_size"))
+    if area:
+        out["luks_metadata_size"] = area
     if "luks_tang" in raw:              # the Tang servers it is bound to, as its boot system asks them (Control.bind_tick)
         out["tang_urls"] = raw["luks_tang"].split()[:20]
     if raw.get("datadisks"):            # its data disks as it has them now: [{at, state, way}]
@@ -1154,7 +1164,7 @@ def parse(data, local_now=None):
         for name, dev in byid_pairs:
             links.setdefault(dev, []).append(name)
         try:
-            text = card.generations(raw["blockdevs"], cardseq)
+            text = card.generations(raw["blockdevs"], cardseq, raw.get("card_python"))
             disks = {d.get("name"): d for d in json.loads(text).get("blockdevices") or []}
         except (ValueError, KeyError, TypeError, AttributeError):
             text, disks = raw["blockdevs"], {}
@@ -1198,6 +1208,7 @@ def parse(data, local_now=None):
 
 # what a person can do about each kind of problem: with it in the app, on the page and in messages
 HINTS = {
+    "disk-password": luks.ADVICE,
     "unreachable": "Is it on and on the network? Look at its screen or reboot it.",
     "locked": "Its disk waits for its LUKS password, or for the Tang servers it is bound to.",
     "boot-key": "Its boot system shows an SSH key the network has not on record: installed anew, or another machine at its "
@@ -1401,6 +1412,7 @@ BACKUP_JOBS = {"kn-backup.service": "its backup", "kn-backup-test.service": "its
 # 22 Dec 2026). The title three words at most, the line one fact; {who}: the app or container. `text` is the sentence of
 # the command line and of messages.
 WORDS = {
+    "disk-password": ("LUKS password", "The saved one does not open the disk"),
     "unreachable": ("Unreachable", "Check power and network"),
     "locked": ("Waits for unlock", "Its disk is locked"),
     "boot-key": ("Unknown boot key", "Check it before you unlock the disk"),
@@ -1539,6 +1551,12 @@ def listed(names, most=50):
     return str(len(names)) if names else ""
 
 
+def volume_left_words(folders):
+    return "Switching between Docker and Podman left %s (%s). %s %s." % (
+        util.count(len(folders), "folder"), human(sum(f["kib"] for f in folders)),
+        "The folder is" if len(folders) == 1 else "The folders are", applyask.names(f["path"] for f in folders))
+
+
 def asked_of(asks):
     """What the last apply asked a person, as problems with their answer (applyask.py)."""
     out = []
@@ -1571,6 +1589,8 @@ def assess(f, quiet=(), now=None):
     elif not f.get("applied"):
         problems.append(warn("no role has been applied here yet", "not-applied"))
     problems += asked_of(f.get("asks"))
+    if f.get("volume_left"):
+        notes.append(Note(volume_left_words(f["volume_left"]), "Old app data", shown=False))
     waiting = {c: g for g in f.get("gate") or [] if g["waits"] for c in g["containers"]}
     for g in f.get("gate") or []:       # (the word comes within the first minute, normally)
         if g.get("runs_on"):
@@ -1943,6 +1963,8 @@ def assess(f, quiet=(), now=None):
     if f.get("certificates"):
         good = int(min(c["left"] for c in f["certificates"]) / 86400)
         notes.append(Note("certificates good for %d days" % good, "Certificates", "Valid for %s" % util.count(good, "day")))
+    if (f.get("luks_tried") or {}).get("rejected"):
+        problems.append(warn(luks.REJECTED, "disk-password"))
     encryption = f.get("encryption")
     if encryption == "none":    # encrypted is the default: a machine without it says so, every time
         problems.append(warn("disk not encrypted: readable by whoever has it", "disk-plain"))

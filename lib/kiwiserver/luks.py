@@ -17,6 +17,7 @@ import sys
 import time
 
 from . import targets as systems
+from .targets.coreos import disk as _coreos_disk
 from . import atrest, remote, util
 from .util import KiwiError
 
@@ -25,6 +26,69 @@ from .util import KiwiError
 ALPHABET = "abcdefghijkmnpqrstuvwx23456789"
 ONCE_LENGTH = 14
 KEY_LENGTH = 16
+
+# Keep the payload at 16 MiB after the two metadata copies and the keyslots.
+# Only for luksFormat. Reencryption rotates the volume key on an existing, live filesystem.
+FORMAT_OPTIONS = "--luks2-metadata-size 64k --luks2-keyslots-size 16646144"
+
+# One metadata area includes the 4 KiB binary header. Only this machine's own
+# system disk can say how much space it has, including on the first apply.
+METADATA_SIZE = r'''metadata_size() {
+    awk '$1 == "Metadata" && $2 == "area:" && $3 ~ /^[0-9]+$/ && $4 == "[bytes]" {print $3; exit}'
+}
+'''
+SYSTEM_METADATA = atrest.OWN_DISKS + METADATA_SIZE + r'''
+own_disk
+LC_ALL=C cryptsetup luksDump "$dev" 2>/dev/null </dev/null | metadata_size
+'''
+
+
+# LUKS2 has 32 keyslot and 32 token numbers, irrespective of the area size.
+# Each binding takes a keyslot. Self-unlock needs a second token for its marker.
+SLOTS = r'''enough_slots() {
+    awk -v need="$1" '/^Keyslots:/ {k=1} /^Tokens:/ {k=0;t=1} /^Digests:/ {t=0}
+        /^  [0-9]+:/ {keys+=k; tokens+=t} END {exit (keys>=32 || tokens+need>32)}'
+}
+'''
+
+# A Clevis sss token stores the encrypted key, including every nested Tang
+# advertisement. Measure a dummy key with the same encoding (40 random bytes
+# become 54 base64url characters). No disk key goes to the sizing command.
+# The compact JWE grows by 64 bytes as JSON. Reserve another 384 for the
+# token wrapper, pbkdf2 keyslot, digest reference, separators and trailing NUL.
+# Read the active metadata through cryptsetup, including unrelated tokens.
+TANG_ROOM = METADATA_SIZE + SLOTS + r'''
+tang_fits() (
+    export LC_ALL=C
+    head=$(cryptsetup luksDump "$1" </dev/null 2>/dev/null) || exit 1
+    # LUKS1 has no JSON token area. Clevis uses LUKSMeta there.
+    printf '%s\n' "$head" | grep -Eq '^Version:[[:space:]]+1[[:space:]]*$' && exit 0
+    area=$(printf '%s\n' "$head" | metadata_size)
+    [ "${area:-0}" -ge 8192 ] || exit 1
+    json=$(cryptsetup luksDump --dump-json-metadata "$1" </dev/null 2>/dev/null) || exit 1
+    case $json in *'"keyslots"'*'"tokens"'*|*'"tokens"'*'"keyslots"'*) ;; *) exit 1 ;; esac
+    used=$(printf '%s' "$json" | sed 's/^ *//' | tr -d '\n' | wc -c)
+    [ "$used" -gt 0 ] || exit 1
+    printf '%s\n' "$head" | enough_slots 1 || exit 4
+    sample=$(printf '%054d' 0 | clevis encrypt sss "$2" -y 2>/dev/null) && [ -n "$sample" ] || exit 1
+    [ $((area - 4096 - used)) -ge $((${#sample} + 448)) ] || exit 4
+)
+# Print a slot only if exactly one new sss binding appeared. An ambiguous
+# result is never proof and never permission to remove either slot.
+new_sss_slot() {
+    clevis luks list -d "$1" </dev/null 2>/dev/null | awk -v old=" $2 " '
+        /^[0-9]+: sss / {s=$1; sub(":", "", s); if (!index(old, " " s " ")) {fresh=s; n++}}
+        END {if (n==1) print fresh}'
+}
+no_room="The new binding does not fit the LUKS header."
+unknown_room="The space needed in the LUKS header could not be checked."
+'''
+
+
+def metadata_bytes(size):
+    # The sizes cryptsetup accepts, in bytes. An old report or a failed probe gives no extra routes.
+    return int(size) if str(size) in ("16384", "32768", "65536", "131072", "262144", "524288", "1048576", "2097152", "4194304") else 0
+
 
 _PRELUDE = r'''
 set -u
@@ -122,37 +186,8 @@ exit 3
 '''
 
 
-BOOT_KEY = "kiwi-install.key"       # on the boot partition of such a CoreOS machine, until its first apply
-
-# After the first apply of a machine that a provider's stock system installed (reinstall.py): nothing opens its disk from the boot
-# partition any more, and what the first login needed goes. Every line can run again after a run that was cut off, and "clean" is said
-# only when all of it was looked at. A kernel argument that is still in /proc/cmdline names a file that is gone.
-FORGET_BOOT_KEY = _PRELUDE + atrest.OWN_DISKS + r'''
-key=/boot/@KEY@
-stays() { echo "$1" >&2; exit 5; }
-if [ -e $key ]; then
-    own_disk
-    if cryptsetup open --test-passphrase --key-file=$key "$dev" >/dev/null 2>&1; then
-        stays "$dev still opens with the one-time LUKS password on its boot partition"
-    fi
-    unshare -m sh -c "mount -o remount,rw /boot && { shred -u $key 2>/dev/null || rm -f $key; } && sync && [ ! -e $key ]" ||
-        stays "$key could not be removed"
-fi
-if [ -f /etc/crypttab ]; then sed -i '/^root[[:space:]].*[[:space:]]\/etc\/luks\/root\([[:space:]]\|$\)/d' /etc/crypttab || stays "/etc/crypttab could not be changed"; fi
-systemctl disable --quiet @UNIT@ 2>/dev/null || true
-rm -f /etc/luks/root /etc/systemd/system/@UNIT@ @NUMBER@ /etc/kiwi-server/first-login.sh || stays "the files of the first login could not be removed"
-gone=
-for i in 1 2 3 4 5 6 7; do
-    if args=$(rpm-ostree kargs 2>/dev/null); then
-        k=$(printf '%s\n' "$args" | tr ' ' '\n' | grep -m1 '^rd[.]luks[.]key=[^=]*=/@KEY@:LABEL=boot$' || true)
-        if [ -z "$k" ]; then gone=yes; break; fi
-        rpm-ostree kargs --delete-if-present="$k" >/dev/null 2>&1 && continue
-    fi
-    sleep @PAUSE@
-done
-[ -n "$gone" ] || stays "the kernel argument for the one-time LUKS password could not be removed"
-echo clean
-'''.replace("@KEY@", BOOT_KEY).replace("@UNIT@", "kiwi-first-login.service").replace("@NUMBER@", "/etc/kiwi-server/first-login")
+BOOT_KEY = _coreos_disk.BOOT_KEY
+FORGET_BOOT_KEY = _PRELUDE + atrest.OWN_DISKS + _coreos_disk.FORGET_BOOT_KEY
 
 
 def forget_boot_key(host, tgt):
@@ -248,10 +283,7 @@ def _make(path, length, chosen=""):
 def opens_itself_once(host):
     """CoreOS at a provider whose servers have no TPM and no drive (reinstall.py): its install media carry a one-time LUKS password, and
     until the first apply its disk opens with it from the boot partition. uCore restarts twice before that apply."""
-    from . import providers
-    co = host.cfg.get("coreos") or {}
-    return systems.get(host.target).MEDIA == "ignition" and providers.reinstalls(host.provider()) and bool(host.cfg.get("encryption", True)) \
-        and not co.get("luks") and not co.get("boot_device")
+    return systems.get(host.target).disk.opens_itself_once(host)
 
 
 def _installed_once(host):
@@ -271,7 +303,7 @@ def uses_one_time_key(host):
 def _block(host):
     """The settings with its `reencrypt`: its own system's, else debian's (the others have none)."""
     s = systems.get(host.target)
-    return host.cfg.get(s.BLOCK if s.PASSPHRASE else "debian") or {}
+    return host.cfg.get(s.BLOCK if s.PASSPHRASE else systems.LEGACY_REENCRYPT_BLOCK) or {}
 
 
 def _set_key(host):
@@ -386,6 +418,49 @@ def shown_key(host):
         once, supplied = on_media(host)
         return (once or supplied) if _unasked(host, once or supplied) else current_key(host) or once or supplied
     return one_time_key(host) if at_first_boot(host) or unasked(host) else current_key(host)
+
+
+TRY_DAYS = 30       # a machine's LUKS password is tried this often, and after each change
+REJECTED = "The saved LUKS password did not unlock the disk."
+ADVICE = "Do not restart it before you have another way to unlock its disk."
+
+
+def disk_tag(key, password):
+    """Use the desktop's sum, keyed for this machine. The shared state must
+    not contain a password verifier for a password a person chose."""
+    import hmac
+    from . import clientagent
+    return hmac.new(key.encode(), ("disk-check\n" + clientagent.disk_sum(password)).encode(), hashlib.sha256).hexdigest()
+
+
+def tried(host, state):
+    """The last check of the password still shown for this machine, without its tag."""
+    from . import machineagent, unlock
+    records = state.get("luks_tried")
+    last = records.get(host.name) if isinstance(records, dict) else None
+    if not isinstance(last, dict) or last.get("result") not in ("yes", "no", "unknown") or not host.fleet.has_seed():
+        return
+    try:
+        if unlock._way(host) in ("not encrypted", "in RAM") or pending_key(host):
+            return
+        password = shown_key(host)
+        if password and last.get("tag") == disk_tag(machineagent.key(host.fleet, host), password):
+            at, checked = last.get("at"), last.get("checked")
+            if type(at) is int and 0 < at < 10**11:
+                return dict(at=at, result=last["result"], rejected=last.get("rejected") is True,
+                            checked=checked if type(checked) is int and 0 < checked <= at else None)
+    except (KiwiError, OSError, ValueError):
+        return None
+
+
+def tried_line(name, check):
+    lines = []
+    if check["checked"]:
+        lines.append("The disk on %s %s the saved LUKS password on %s." % (
+            name, "rejected" if check["rejected"] else "accepted", util.at(check["checked"], "%d %b %Y")))
+    if check["result"] == "unknown":
+        lines.append("The agent could not check the password on %s." % util.at(check["at"], "%d %b %Y"))
+    return " ".join(lines)
 
 
 def pending_key(host):

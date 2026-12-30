@@ -184,9 +184,9 @@ def staged_reboot_units(host):
 def window_files(host):
     """targets.window_files, for Fedora CoreOS and uCore."""
     if get(host.target).UPDATES == "rpm-ostree":
-        timer = next(u["contents"] for u in staged_reboot_units(host) if u["name"] == "kiwi-staged-reboot.timer")
-        return [("/etc/systemd/system/kiwi-staged-reboot.timer", timer, 0o644, "kiwi-staged-reboot.timer", ""),
-                (STAGED_REBOOT_SCRIPT, staged_reboot_sh(host), 0o755, "", "")]
+        # Older callers also ask this module for uCore's window.
+        from .. import ucore
+        return ucore.window_files(host)
     if stages(host):
         # Fedora CoreOS whose disk opens through Tang servers. One installed before it had any ran under Zincati: what
         # takes its place is written beside Zincati's own file, each beside the one before it

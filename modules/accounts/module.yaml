@@ -4,7 +4,7 @@ module:
   name: accounts
   title: Accounts (Kanidm)
   summary: "One login for all your apps"
-  version: 1.10.4
+  version: 1.10.6
   description: "One account for the network's services: Kanidm keeps the people, their passwords and passkeys, and lets Forgejo, Nextcloud and the others log them in (single sign-on, OpenID Connect). People get an account with an invite code or by signing up, as the network's sign-up page says, and set their password with a reset link: no email. At id.<hostname>, on the VPN only: strangers get accounts of the accounts-public app"
   category: security
   node_types: [master, node]
@@ -66,7 +66,7 @@ urls:
 
 logins:
   - label: Accounts (Kanidm)
-    note: "Everyone logs in here with their own account. Kanidm's own admin keeps no password: kiwi-server takes it over for each change and forgets it. Make accounts, and admins of Forgejo, Nextcloud and Immich, under Accounts on the control page or in Kiwi Server."
+    note: "Everyone logs in here with their own account. Accounts and admins are made under Accounts. Kanidm's own admin has no password that is kept."
 
 nginx:
   server_name: "{{ id_host }}"

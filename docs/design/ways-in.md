@@ -24,12 +24,18 @@ over a year ago, and names the day after that. It is no gap: only a person knows
 
 The last 8 characters that are asked for when a new key is shown (#1128) are no try: they prove that it was seen.
 
-## Trying a LUKS password (second step)
+## Trying a LUKS password
 
-A machine can say whether a password opens its disk without a restart (`cryptsetup open --test-passphrase`). The
-control node asks each machine whose LUKS password the network keeps once a month and after each change, and *Ways
-in* names the day. One that does not open is a gap in the Recovery plan: at the next start without a Tang server
-nobody could unlock that machine.
+Once a month, and after each change, the machine agent checks the password that **Show LUKS password** gives for its system
+disk. It asks again every day while the last try did not show that it opens. A desktop keeps its own copy. A machine needs the control node to send the password in its signed reply,
+encrypted with that machine’s agent key. The agent pipes it straight into
+`cryptsetup open --test-passphrase` through standard input. The check changes nothing on the disk.
+
+*Ways in* counts the disks that accepted theirs, with the date of the oldest try, and names each disk that rejected it. If the agent
+cannot identify a single system disk or cannot run the check, the previous result stays. A standby master is not asked: it has the
+same agent key as its master, and neither is told the other's password. A rejection is a
+warning on the machine and a gap in the Recovery plan. Check that you have another way to unlock the disk
+before you restart the machine. A new password has no result until the agent checks it.
 
 ## Not in it
 

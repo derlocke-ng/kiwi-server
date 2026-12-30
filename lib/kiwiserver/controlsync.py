@@ -774,11 +774,11 @@ def home_address(fleet_dir):
     return None
 
 
-def invite_api(fleet_dir, key=None):
+def invite_api(fleet_dir, key=None, person=""):
     """An invite link for one more computer, made by the control node for this one: what the
-    page's button makes, without opening the page. It works once, for fifteen minutes."""
+    page's button makes, without opening the page. It works once, for fifteen minutes. `person`: whose the new one will be."""
     api, _key = api_for(fleet_dir, key)
-    status, out = api.call("POST", "/api/invite", {})
+    status, out = api.call("POST", "/api/invite", {"person": person} if person else {})
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or make the controller invite on "
                         "its page (Controllers, Add controller)")
@@ -841,6 +841,27 @@ def controllers_api(fleet_dir, remove=None, key=None, person=None, admin_here=No
 
 
 ADMINS_ONLY = "Only an admin sees the network's controllers."      # (the control node gives anybody else their own devices, for Kiwi)
+
+
+def persons_api(fleet_dir, key=None):
+    """Who has which controllers and devices ({accounts, persons, choices}, GET /api/persons)."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("GET", "/api/persons")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
+
+
+def join_api(fleet_dir, host, app, pairs, key=None):
+    """Which account takes over which user of an app's own ({user: account, "-" for nobody}), at the control node (POST /api/accounts/sign-on/HOST/APP), which keeps
+    it for the next apply or does it now: {"job": id or ""}."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/accounts/sign-on/%s/%s" % (urllib.parse.quote(host, safe=""), urllib.parse.quote(app, safe="")), {"join": pairs, "enable": False})
+    if status in (404, 405) and "error" not in out:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
 
 
 def offboard_api(fleet_dir, name, body=None, key=None):
@@ -987,7 +1008,7 @@ def rotation_api(fleet_dir, key=None):
     return rot
 
 
-def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=None):
+def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=None, person=""):
     """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
     makes, for the desktop app. A phone that may manage the network gets its one QR code there: the
     invite is the control node's, and so is its one-time place on the VPN, which it takes off by itself."""
@@ -995,6 +1016,7 @@ def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=Non
     status, out = api.call("POST", "/api/add", dict({"kind": kind, "name": name, "group": group, "manage": bool(manage)},
                                                     **({"traffic": traffic} if traffic else {}),
                                                     **({"tunnel_choice": tunnel_choice} if tunnel_choice is not None else {}),
+                                                    **({"person": person} if person else {}),
                                                     **({"vpn": bool(vpn)} if vpn is not None else {})))
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or add it on its control page")
@@ -1005,7 +1027,7 @@ def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=Non
 
 def device_change_api(fleet_dir, name, key=None, **changes):
     """A device changed on the control node (PUT /api/devices/NAME): `split`, its tunnel; `tunnel_choice`, whether the person of a
-    controller's own phone may change that. Its {name, split, ...} as it is then."""
+    controller's own phone may change that; `person`, whose it is ("": nobody's). Its {name, split, ...} as it is then."""
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("PUT", "/api/devices/" + urllib.parse.quote(name, safe=""), changes)
     if status != 200:
@@ -1022,6 +1044,22 @@ def desktop_remove_api(fleet_dir, name, key=None):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or remove it on its control page")
     if status != 200:
         raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
+    return out
+
+
+def accounts_connect_api(fleet_dir, body, key=None):
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/accounts", body)
+    if status != 200 or out.get("done") != body["op"]:
+        raise KiwiError(out.get("error") or "The control node could not connect the app.")
+    return out
+
+
+def masters_api(fleet_dir, body, key=None):
+    api, _key = api_for(fleet_dir, key, timeout=600)
+    status, out = api.call("POST", "/api/masters", body)
+    if status != 200:
+        raise KiwiError(out.get("error") or "The control node could not change the masters.")
     return out
 
 
@@ -2485,7 +2523,7 @@ def erase_question(fleet_dir, name):
 
 
 def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at="", bare=False, yes=False,
-            confirmed=False, away=""):
+            confirmed=False, away="", after=""):
     """An action as a job on the control node, as the page's buttons start one: this copy goes there
     first (the node applies what it has), then the job's log comes here as it is written, and what
     the job changed comes back. True when the job ended well.
@@ -2497,6 +2535,8 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         push_api(fleet_dir, fleet_name, key=key)
     api, _key = api_for(fleet_dir, key)
     job = {"action": action, "hosts": list(hosts)}
+    if after:
+        job["after"] = after
     if confirmed:
         job["confirmed"] = True
     if module:
@@ -2541,12 +2581,12 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         if jid is None:
             return False
     state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait, gone=away)
-    if state is None and jid != first:
+    if state in (None, "restarted") and jid != first:
         # A late restart cuts the fallback. The newer release starts its replacement from the same hand-over.
         jid, api = handed_over(fleet_dir, first, api, key=key, write=write, wait=wait, replaced=jid)
         state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
-    if state is None:                           # the page is back without the job: it ended with the page
-        if action == "apply" and again and not module:      # (with a person's answer: that was for one apply)
+    if state in (None, "restarted"):
+        if action == "apply" and again and not module and not after:      # (with a person's answer: that was for one apply)
             util.say("the control page is back; job %s ended with it. Running it once more: an apply that "
                      "has nothing left to do ends at once" % jid)
             return run_api(fleet_dir, fleet_name, action, hosts, key=key, write=write, wait=wait, again=False,
@@ -2663,7 +2703,7 @@ def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0, replaced=No
 def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0, gone=""):
     """A job on the control node followed here: its log as it is written (`write`, stdout by default), through a
     restart of the control page (waited for, PATIENCE). Its state at its end, or 75 for an unfinished update; None when
-    the page came back without it (its jobs live in memory), or says the restart ended it. `gone`: what this job itself may have
+    the page came back without it (older nodes kept jobs in memory). `gone`: what this job itself may have
     taken from this computer, said when the page stays away."""
     def say(text):
         sys.stdout.write(text)
@@ -2709,15 +2749,13 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0, gone=""
             raise KiwiError("the control node lost job %s (%d)" % (jid, status))
         away = login = None
         if out.get("waits") and out["waits"] != waits:     # why it waits, each time that changes (install media: for the masters)
-            util.say("job %s waits: %s" % (jid, out["waits"]))
+            util.say(out["waits"] if out["waits"].endswith(".") else "job %s waits: %s" % (jid, out["waits"]))
         waits = out.get("waits")
         if out.get("text"):
             write(out["text"])
         offset, state = out.get("offset", offset), out.get("state") or state
-        if state in ("ok", "failed", "stopped") and not out.get("text"):
+        if state in ("ok", "failed", "stopped", "restarted") and not out.get("text"):
             return 75 if state == "stopped" and out.get("rc") == 75 else state
-        if state == "restarted" and not out.get("text"):
-            return None                         # the page's restart ended it (it keeps such a job since 13 Dec 2026)
         time.sleep(wait)
 
 
@@ -2825,6 +2863,15 @@ def emergency_api(fleet_dir, what="", ident="", key=None):
     return out["logins"]
 
 
+def login_shown(fleet_dir, host, key, timeout=10):
+    """Tells the control node that a login's password is shown at this controller: it answers with it, and its audit log says
+    who was shown which. The answer is not used: what is shown is this copy's own."""
+    api, _key = api_for(fleet_dir, timeout=timeout)
+    status, out = api.call("GET", "/api/machines/%s/logins/%s" % (urllib.parse.quote(host, safe=""), urllib.parse.quote(key, safe="")))
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node did not note it (%d)" % status)
+
+
 def joins_api(fleet_dir, what="", name="", fingerprint="", key=None):
     """The devices that wait for a yes, joined by a login lately, or are stopped (joinlogin.py): {waiting, joined, stopped}, after
     `what` was said to one: allow, refuse, not-me, or again (of an account)."""
@@ -2876,12 +2923,20 @@ def reset_finish(fleet_dir, fleet_name, api, key, password, recovery, asked=0):
         # the answer is lost, not what was done: how it ended is asked
         try:
             now = reset_api(api)
+            for _ in range(6):          # (the step may still wait there for a job to end: Control.MOVE_WAIT)
+                if now.get("state") != "ready" or now.get("begun"):
+                    break
+                time.sleep(5)
+                now = reset_api(api)
         except (KiwiError, OSError):
             raise util.NamedError("recovery-not-sent", KEEP_BOTH + "the control node did not say whether it took them (%s)" % e)
         if now.get("begun"):
             raise util.NamedError("recovery-not-sent", KEEP_BOTH + "they count from now on, and the control node's disk failed in the last step")
         last = now.get("last") or {}
         if last.get("how") != "done" or last.get("asked") != asked:
+            if now.get("state") == "ready":         # (refused, or still under way there)
+                raise util.NamedError("recovery-not-sent", KEEP_BOTH + "both may be new already. Look at the credential reset again in "
+                                      "some minutes: while it is still ready, it can be finished again")
             raise KiwiError("the control node did not take them (%s): nothing changed" % e)
     try:
         pull_api(fleet_dir, fleet_name, key=key)

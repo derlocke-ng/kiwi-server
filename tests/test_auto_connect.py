@@ -583,6 +583,7 @@ class Harness(unittest.TestCase):
                        .replace("/sys/class/net", self.t + "/sys/net")
                        .replace("/proc/net/", self.t + "/sys/")
                        .replace("/sys/fs/cgroup", self.t + "/sys/cgroup")
+                       .replace("/sys/fs/btrfs", self.t + "/sys/btrfs")
                        .replace("clock() { printf -v NOW '%(%s)T' -1; }", "clock() { NOW=$(date +%s); }")
                        .replace("/dev/udp/", self.t + "/udp/")
                        .replace("/proc/sys/kernel/random/boot_id", self.t + "/boot_id"))

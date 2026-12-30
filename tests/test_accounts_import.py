@@ -115,7 +115,7 @@ class ImportAppTest(unittest.TestCase):
         self.gtk, self.adw = mock.Mock(), mock.Mock(ApplicationWindow=object, ExpanderRow=type)
         self.gtk.Button.side_effect = lambda **kw: mock.Mock(**kw)
         ns = gui_part("Window", "AccountsDialog", ns={"Gtk": self.gtk, "Adw": self.adw, "GLib": mock.Mock(Error=OSError),
-                      "Area": object, "Column": mock.Mock(), "uimod": ui, "CLASSIC_UI": False, "DOCS": "",
+                      "Area": object, "OffboardPages": type("Pages", (), {}), "Column": mock.Mock(), "uimod": ui, "CLASSIC_UI": False, "DOCS": "",
                       "info_button": mock.Mock(), "enter_does": mock.Mock()})
         self.win = object.__new__(ns["Window"])
         self.win.current_scope, self.win.doc = ":accounts", mock.Mock(data={})

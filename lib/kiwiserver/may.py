@@ -86,13 +86,14 @@ JOBS = {
     "start-anyway": "settings", "backup-to": "settings", "prune": "settings", "mtu-write": "settings",
     "vps-revert": "settings", "peer-remove": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",
-    "move": "settings", "move-gone": "settings", "switch": "settings", "switch-gone": "settings", "old-data": "settings",
+    "move": "settings", "move-gone": "settings", "switch": "settings", "switch-gone": "settings", "old-data": "settings", "remove-left": "settings",
     "desk-joined": "settings", "desk-build": "settings",
     # how disks open at boot
     "at-boot": "settings", "unlock-pause": "settings", "nbde-bind": "settings", "nbde-tang": "settings",
     "self-unlock-on": "settings", "self-unlock-off": "settings",       # (its TPM: Restart with self-unlock above is the same)
     "ring-off": "settings", "ring-on": "settings",
     "erase": "accounts", "export": "accounts",
+    "handover": "accounts",
     "rotate": "controllers", "rotate-seed": "controllers", "rotate-machine-key": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
     "rotate-ca": "controllers", "rotate-wireguard": "controllers", "boot-keys": "controllers", "boot-key-accept": "controllers",
     "address-allow": "controllers",     # past the gate that keeps a stolen machine out
@@ -157,7 +158,7 @@ ROUTES.update(_routes(
     "POST:/api/report POST:/api/machines/report POST:/api/agent/first-key GET:/api/pieces/{kind} GET:/api/bundle/{kind}",
     "GET:/api/netboot/{mac} POST:/api/client/report POST:/api/desktops/report POST:/api/client-report",
     "GET:/api/client/join/{code} GET:/api/desktops/enrol/{code} GET:/api/client/code/{code_id} GET:/api/client/agent",
-    "GET:/api/client/profile GET:/api/client/near POST:/api/client/first-key",
+    "GET:/api/client/profile GET:/api/client/disk GET:/api/client/near POST:/api/client/first-key",
     # a phone, signed with the pre-shared key of its WireGuard config
     "GET:/api/device/near",
     # a controller that joins or proves its key
@@ -171,7 +172,7 @@ ROUTES.update(_routes(
     "GET:/scim/v2 POST:/scim/v2 PUT:/scim/v2 PATCH:/scim/v2 DELETE:/scim/v2",
     "GET:/scim/v2/{rest:path} POST:/scim/v2/{rest:path} PUT:/scim/v2/{rest:path} PATCH:/scim/v2/{rest:path}",
     "DELETE:/scim/v2/{rest:path}"))
-ROUTES.update(_routes(SELF, "POST:/logout GET:/api/me"))
+ROUTES.update(_routes(SELF, "POST:/logout GET:/api/me GET:/second-factor POST:/second-factor"))
 # devices that wait for a yes, or that joined by a login: their person and the admins, each what is theirs (JoinLogins._can)
 ROUTES.update(_routes(SELF, "GET:/api/controllers/waiting POST:/api/controllers/waiting/{name} POST:/api/controllers/joined/{name} POST:/join-request/{what}"))
 # emergency logins: the person one names and the other admins, each what is theirs (EmergencyLogins.seen_by)
@@ -243,6 +244,7 @@ ROUTES.update(_routes(
     "POST:/api/desktops/{name}/media POST:/unlock/pause POST:/unlock/at-boot POST:/unlock/set",
     # devices and desktops (a new one's VPN configuration or enrolment code is shown once to who made it)
     "GET:/add POST:/add/{what} GET:/api/add POST:/api/add POST:/devices/{what} GET:/devices/{name}/group POST:/devices/{name}/group",
+    "GET:/devices/{name}/person",
     "POST:/api/devices PUT:/api/devices/{name} DELETE:/api/devices/{name} DELETE:/api/desktops/{name}",
     "PUT:/api/desktops/{name}/install PUT:/api/desktops/{name}/settings POST:/api/client/invite",
     # access rules, hidden services, linked networks
@@ -258,6 +260,8 @@ ROUTES.update(_routes(
     # people's names and addresses, invite codes and password links: the whole area
     "GET:/accounts GET:/accounts/new GET:/accounts/invite GET:/accounts/import POST:/accounts/import GET:/accounts/scim",
     "POST:/accounts/scim POST:/accounts/scim/drop GET:/accounts/erase-deleted POST:/accounts/erase POST:/accounts/erase/list",
+    "GET:/accounts/sign-on/{host}/{app} POST:/accounts/sign-on/{host}/{app}",
+    "GET:/api/accounts/sign-on/{host}/{app} POST:/api/accounts/sign-on/{host}/{app}",
     "POST:/accounts/{what} GET:/api/accounts POST:/api/accounts POST:/api/accounts/where GET:/api/jobs/{jid}/export.zip",
     "GET:/api/scim/token POST:/api/scim/token DELETE:/api/scim/token"))
 ROUTES.update(_routes(
@@ -269,7 +273,7 @@ ROUTES.update(_routes(
     "GET:/hosts/{name}/new-address",
     "POST:/recovery-kept GET:/recovery/try POST:/recovery/try POST:/api/recovery/try",
     "GET:/hosts/{name}/luks-new POST:/hosts/{name}/luks-new",
-    "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
+    "GET:/controllers/{name}/person GET:/controllers/add GET:/api/persons POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",
     "POST:/api/controllers/password POST:/api/controllers/stopped/{person}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/controllers/{name}/admin-here",
@@ -298,8 +302,10 @@ ROUTES.update(_routes(
     "GET:/api/fleet GET:/backups/network.tar GET:/hosts/{name}/media GET:/desktops/{name}/media",
     # Write card…: the drives a board's image may go to, and the write itself (its job's own rule, JOBS["card"])
     "GET:/hosts/{name}/card POST:/hosts/{name}/card",
-    "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/hosts/{name}/logins",
-    "GET:/api/machines/{name}/logins GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
+    # a machine's logins: whose each is, and one password at a time
+    "GET:/hosts/{name}/logins POST:/hosts/{name}/logins GET:/api/hosts/{name}/logins GET:/api/machines/{name}/logins",
+    "GET:/api/hosts/{name}/logins/{key} GET:/api/machines/{name}/logins/{key}",
+    "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
     "POST:/api/sshca/sign",
     # what a backup holds (openbackup.py): other people's files and their names, deleted ones too
     "POST:/api/machines/{name}/backups/open POST:/api/machines/{name}/backups/ls POST:/api/machines/{name}/backups/download",

@@ -65,6 +65,257 @@ class NodeBase(Base):
         return os.path.join(d, "fleet.yaml")
 
 
+class TestJoinedCommands(NodeBase):
+    def setUp(self):
+        super().setUp()
+        self.path = self.network("copy")
+        self.before = util.read_text(self.path)
+        self.calls = []
+        self.enterContext(mock.patch.object(controlsync, "api_for", return_value=(self, None)))
+
+    def call(self, method, path, body, **kw):
+        self.assertEqual(method, "POST")
+        self.steps.append(path)
+        self.calls.append(body)
+        self.assertEqual(util.read_text(self.path), self.before)
+        if path == "/api/jobs":
+            return 200, {"job": "42"}
+        if path == "/api/accounts":
+            return 200, {"done": body["op"], "shown": {"text": "Apply the machine now."}}
+        if path == "/api/masters":
+            return 200, {"name": body["name"], "done": [], "failed": []}
+        if path == "/api/machines/add":
+            return 200, {"name": "lime", "job": "42"}
+        self.fail(path)
+
+    def test_apply_and_disk_settings_are_jobs(self):
+        from kiwiserver import rings
+        for cmd, args, expected in (
+                ("apply", ["papaya"], dict(action="apply", hosts=["papaya"])),
+                ("apply", ["papaya", "--data-from", "cloud:docker", "--without-backup", "cloud"],
+                 dict(action="apply", hosts=["papaya"], module="without-backup:cloud,data-from:cloud:docker")),
+                ("unlock", ["--pause", "on"], dict(action="unlock-pause", hosts=[], at="on")),
+                ("unlock", ["--at-boot", "planned"], dict(action="at-boot", hosts=[], at="planned")),
+                ("unlock", ["gate", "papaya", "--at-boot", "automatic"], dict(action="at-boot", hosts=["gate", "papaya"], at="automatic")),
+                ("unlock", ["--tang"], dict(action="nbde-tang", hosts=[])),
+                ("ring", ["home", "off"], dict(action="ring-off", hosts=[], module="home"))):
+            with self.subTest(args=args), mock.patch.object(cli, "cmd_apply"), mock.patch.object(cli, "_settle"), \
+                    mock.patch.object(rings, "plan", return_value={"unlock": {}}), mock.patch.object(controlsync, "follow_job", return_value="ok"):
+                self.steps.clear()
+                write(self.path, self.before)
+                rc, out, err = self.run_cli(cmd, self.path, *args)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(self.steps, ["push", "/api/jobs", "pull"])
+                self.assertEqual(self.calls[-1], expected)
+                self.assertEqual(util.read_text(self.path), self.before)
+
+    def test_apply_changed_keeps_named_machines_and_never_turns_none_into_all(self):
+        with mock.patch.object(cli, "cmd_apply") as local, mock.patch.object(controlsync, "follow_job", return_value="ok"), \
+                mock.patch.object(cli, "changed_since_apply", side_effect=[[], ["gate"]]):
+            self.assertEqual(self.run_cli("apply", self.path, "--changed")[0], 0)
+            self.assertFalse(self.calls)
+            self.assertEqual(self.run_cli("apply", self.path, "papaya", "--changed")[0], 0)
+            self.assertEqual(self.calls, [dict(action="apply", hosts=["gate", "papaya"])])
+            local.assert_not_called()
+
+    def test_failed_jobs_do_not_run_here(self):
+        with mock.patch.object(controlsync, "run_api", return_value=False), mock.patch.object(cli, "cmd_apply") as local:
+            self.assertEqual(self.run_cli("apply", self.path, "papaya")[0], 1)
+            local.assert_not_called()
+
+    def test_local_and_preview(self):
+        with mock.patch.object(cli, "cmd_apply") as local, mock.patch.object(cli, "cmd_plan") as preview:
+            for flag in ("KIWI_CONTROL_HOST", "KIWI_NO_FORWARD"):
+                with mock.patch.dict(os.environ, {flag: "1"}):
+                    self.assertEqual(self.run_cli("apply", self.path, "papaya")[0], 0)
+            self.assertEqual(local.call_count, 2)
+            self.assertEqual(self.run_cli("apply", self.path, "papaya", "--dry-run")[0], 0)
+            preview.assert_called_once()
+            self.assertFalse(self.steps)
+
+    def accounts(self):
+        data = yaml.safe_load(self.before)
+        data["hosts"]["id1"] = {"role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"},
+                                 "node": {"vpn": False, "modules": ["reverse-proxy", "accounts", "accounts-public"]}}
+        self.before = yaml.safe_dump(data, sort_keys=False)
+        write(self.path, self.before)
+
+    def test_connect_keeps_the_secret_on_the_node_and_gets_it_by_pull(self):
+        self.accounts()
+        for public in (False, True):
+            path = os.path.join(os.path.dirname(self.path), "secrets", "accounts", "papaya-cloud%s.json" % ("-public" if public else ""))
+            issuer = "https://id.id1.home/oauth2/openid/cloud-papaya"
+
+            def pull(*args, **kw):
+                self.steps.append("pull")
+                write(path, json.dumps({"client": "cloud-papaya", "issuer": issuer, "secret": "sensitive"}))
+
+            self.steps.clear()
+            with self.subTest(public=public), mock.patch.object(controlsync, "pull_api", pull), mock.patch.object(cli.remote, "reach") as ssh, \
+                    mock.patch.object(cli.remote, "run", return_value=b'{"client":"local","issuer":"local"}'):
+                rc, out, err = self.run_cli("accounts", self.path, "connect", "papaya", "cloud", *(["--public"] if public else []))
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(self.steps, ["push", "/api/accounts", "pull"])
+                self.assertEqual(self.calls[-1], dict(op="public-connect" if public else "connect", name="papaya", note="cloud"))
+                ssh.assert_not_called()
+                self.assertNotIn("sensitive", out + err)
+                self.assertEqual(json.loads(out.splitlines()[-1]), dict(host="papaya", module="cloud", client="cloud-papaya", issuer=issuer))
+
+    def test_no_accounts_change_after_a_refusal(self):
+        self.accounts()
+        with mock.patch.object(controlsync, "push_api", side_effect=SILENT), mock.patch.object(cli.remote, "reach", side_effect=KiwiError("local")):
+            rc, out, err = self.run_cli("accounts", self.path, "connect", "papaya", "cloud")
+            self.assertEqual(rc, 1)
+            self.assertIn("timed out", err)
+            self.assertFalse(self.calls)
+
+    def test_options_the_page_cannot_take_are_done_here_as_ever(self):
+        """--to, --ssh, --anyway and the like have no word for the control node: such a command runs here, and is neither refused nor
+        sent without them (refused on a branch of 30 Dec 2026)."""
+        self.accounts()
+        connect = ["accounts", self.path, "connect", "papaya", "cloud", "--to", "id1"]
+        standby = ["masters", self.path, "gate", "--standby", "--anyway", "--porcelain"]
+        with mock.patch.object(cli.remote, "reach", side_effect=KiwiError("local")), mock.patch.object(cli, "cmd_apply") as here:
+            for words in (connect, standby):
+                with self.subTest(words=words), mock.patch("kiwiserver.masters.stand_by", side_effect=KiwiError("local")):
+                    rc, out, err = self.run_cli(*words)
+                    self.assertEqual((rc, "local" in err, self.steps), (1, True, []), err)
+            self.run_cli("apply", self.path, "gate", "--at-once", "2")
+            here.assert_called_once()
+        with mock.patch.object(cli.remote, "reach", return_value="id1"), \
+                mock.patch.object(cli.remote, "run", return_value=b'{"client": "cloud-papaya", "issuer": "https://id.id1.home/oauth2/openid/cloud-papaya", "secret": "s"}\n'), \
+                mock.patch("kiwiserver.masters.stand_by", return_value={"standby": True}):
+            for words in (connect, standby):
+                with self.subTest(done=words):
+                    self.steps.clear()
+                    rc, out, err = self.run_cli(*words)
+                    self.assertEqual((rc, self.steps), (0, ["push"]), err)      # (done, then the control node has it)
+        self.assertFalse(self.calls)
+
+    def test_an_add_sends_its_boot_setting_with_the_new_machine_only(self):
+        def pull(*args, **kw):
+            data = yaml.safe_load(self.before)
+            data["hosts"].update(lime={"role": "node"}, other={"role": "node"})
+            write(self.path, yaml.safe_dump(data))
+        with mock.patch.object(controlsync, "pull_api", pull), mock.patch.object(cli, "_settle"):
+            rc, out, err = self.run_cli("add", self.path, "node", "lime", "--home", "--at-boot", "planned")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.calls[0].get("at_boot"), "planned")
+        self.assertNotIn("unlock", yaml.safe_load(util.read_text(self.path))["hosts"]["other"])
+
+    def test_internal_steps_can_still_apply_here_when_the_node_itself_is_away(self):
+        with mock.patch.object(cli, "cmd_apply") as local, mock.patch.object(controlsync, "run_api", return_value=True) as job:
+            cli.apply_step(["apply", self.path, "papaya"])
+            local.assert_called_once()
+            job.assert_not_called()
+            self.assertEqual(self.run_cli("apply", self.path, "papaya")[0], 0)
+            job.assert_called_once()
+
+    def test_a_failed_pull_does_not_report_old_login_details(self):
+        self.accounts()
+        write(os.path.join(os.path.dirname(self.path), "secrets", "accounts", "papaya-cloud.json"),
+              json.dumps({"client": "old-client", "issuer": "old-issuer"}))
+        with mock.patch.object(controlsync, "pull_api", side_effect=SILENT):
+            rc, out, err = self.run_cli("accounts", self.path, "connect", "papaya", "cloud")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("timed out", err)
+        self.assertNotIn("old-client", out)
+
+    def test_standby_form_needs_its_own_at_boot_job(self):
+        with mock.patch.object(controlsync, "follow_job", return_value="ok"):
+            rc, out, err = self.run_cli("add", self.path, "standby", "--address", "203.0.113.8", "--at-boot", "planned")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.calls, [dict(kind="rented", way="standby", address="203.0.113.8"),
+                                      dict(action="at-boot", hosts=["lime"], at="planned")])
+
+    def test_apply_can_use_an_address_but_cannot_change_the_user(self):
+        from kiwiserver import config
+        login = config.Fleet.load(self.path).hosts["papaya"].admin["user"]
+        with mock.patch.object(controlsync, "follow_job", return_value="ok"):
+            rc, out, err = self.run_cli("apply", self.path, "papaya", "--ssh", login + "@192.168.1.3")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(self.calls, [dict(action="apply", hosts=["papaya"], at="192.168.1.3")])
+            self.assertEqual(self.run_cli("apply", self.path, "papaya", "--ssh", "someone@192.168.1.3")[0], 1)
+            self.assertEqual(len(self.calls), 1)
+
+    def test_failed_push_reports_the_local_copy_and_keeps_the_edit(self):
+        with mock.patch.object(controlsync, "push_api", side_effect=OSError("disk full")):
+            rc, out, err = self.run_cli("add", self.path, "bare", "lime")
+        self.assertEqual(rc, 1)
+        self.assertIn("saved here", err)
+        self.assertIn("disk full", err)
+        self.assertIn("lime", yaml.safe_load(util.read_text(self.path))["hosts"])
+
+    def test_local_forms_of_add_send_the_new_machine(self):
+        for role in ("bare", "node"):
+            with self.subTest(role=role):
+                self.steps.clear()
+                rc, out, err = self.run_cli("add", self.path, role, role + "-one")
+                self.assertEqual(rc, 0, err)
+                self.assertIn(role + "-one", yaml.safe_load(util.read_text(self.path))["hosts"])
+                self.assertEqual(self.steps[-1:], ["push"])
+
+    def test_an_admin_password_moved_out_of_yaml_reaches_the_node(self):
+        st = mock.Mock()
+        st.is_open.return_value = True
+        data = yaml.safe_load(self.before)
+        data["defaults"]["admin"]["password"] = "unchanged"
+        write(self.path, yaml.safe_dump(data))
+        cli.admin_password_into_store(self.path, st)
+        self.assertNotIn("unchanged", util.read_text(self.path))
+        self.assertEqual(self.steps, ["push"])
+
+    def test_the_address_supplied_by_a_provider_reaches_the_node(self):
+        network = {"address": "192.168.1.3/24", "gateway": "192.168.1.1"}
+        with mock.patch.object(cli.providers, "for_host"), mock.patch.object(cli.providers, "before", return_value={"network": network}), \
+                mock.patch.object(cli.reinstallmod, "ready"):
+            self.assertTrue(cli.before_the_question(self.path, "papaya", "7"))
+        self.assertIn(network["address"], util.read_text(self.path))
+        self.assertEqual(self.steps, ["push"])
+
+    def test_a_locally_measured_mtu_reaches_the_node(self):
+        with mock.patch.object(cli.remote, "reach"), mock.patch.object(cli.mtu, "search", return_value=(1280, [])):
+            rc, out, err = self.run_cli("mtu", self.path, "papaya", "--master", "gate", "--write")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("wg_mtu: 1280", util.read_text(self.path))
+        self.assertEqual(self.steps, ["push"])
+
+    def test_enrollment_sends_membership_changes_after_the_whole_enrollment(self):
+        def enroll(args):
+            self.assertFalse(self.steps)
+            write(self.path, self.before + "# changed membership\n")
+        with mock.patch.object(cli, "enroll_one", enroll):
+            self.assertEqual(self.run_cli("device", "add", self.path, "phone", "--group", "guests")[0], 0)
+        self.assertEqual(self.steps, ["push"])
+
+    def test_master_changes_go_to_the_masters_page(self):
+        from kiwiserver import masters
+        for flag, body in [(["--in-use", "--vpn-subnet", "10.9.0.0/16"], {"in_use": True, "vpn_subnet": "10.9.0.0/16"}),
+                           (["--standby"], {"standby": True}), (["--places"], {"places": True})]:
+            with self.subTest(flag=flag), mock.patch.multiple(masters, stand_by=mock.DEFAULT, in_use=mock.DEFAULT, give_places=mock.DEFAULT,
+                                                             report=mock.DEFAULT) as local:
+                self.steps.clear()
+                for fn in local.values():
+                    fn.return_value = {"failed": []}
+                rc, out, err = self.run_cli("masters", self.path, "gate", "--porcelain", *flag)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(self.steps, ["push", "/api/masters", "pull"])
+                self.assertEqual(self.calls[-1], dict(body, name="gate"))
+                self.assertEqual(json.loads(out)["name"], "gate")
+
+    def test_take_in_follows_the_job_and_sets_at_boot_there(self):
+        from kiwiserver import control
+        with mock.patch.object(control, "starter_handshake", side_effect=KiwiError("local")), \
+                mock.patch.object(controlsync, "follow_job", return_value="ok") as follow:
+            rc, out, err = self.run_cli("take-in", self.path, "192.168.1.40", "--gateway", "192.168.1.1", "--code", "321654", "--preset", "minimal",
+                                        "--modules", "cloud,git", "--at-boot", "planned")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(self.calls, [dict(kind="home", way="stick", address="192.168.1.40", gateway="192.168.1.1", code="321654", preset="minimal",
+                                               modules=["cloud", "git"], at_boot="planned")])
+            self.assertEqual(follow.call_count, 1)
+            self.assertNotIn("321654", out + err)
+
+
 class TestAccessOnTheNode(NodeBase):
     """A new group and the LAN groups go to Access rules there (POST /api/access), as the other changes of `access` do
     since 2.358.0. The node makes of the body what this command makes here: its API's reading (access.api_changes), the

@@ -587,7 +587,7 @@ class TestPeople(unittest.TestCase):
         again("mango", at=5 * people.AGAIN_WAITING)                                       # the accounts app itself did not answer
         self.assertFalse(fleetstate.read(n.tmp)["people"].get("unread"))
         asked = []
-        with mock.patch.object(cli, "accounts_again", lambda *a: asked.append(a[-1])), mock.patch.object(remote, "run", lambda *a, **k: b""), \
+        with mock.patch.object(cli, "accounts_again", lambda *a, **_kw: asked.append(a[-1])), mock.patch.object(remote, "run", lambda *a, **k: b""), \
                 mock.patch.object(remote, "reach", lambda h, o=None: h.name), mock.patch.object(remote, "answering", lambda h: h.name), \
                 mock.patch.object(remote, "run_apart", lambda tgt, *a, **k: (0, tgt)), mock.patch.object(cli.addressmod, "settle", lambda h, tgt, *a, **k: tgt), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):

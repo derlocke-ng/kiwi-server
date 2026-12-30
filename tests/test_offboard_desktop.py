@@ -3,6 +3,7 @@
 next report still counts after the new seed, its disk takes the new LUKS password, and only then is the step done."""
 import contextlib
 import io
+import json
 import os
 import sys
 import unittest
@@ -37,6 +38,53 @@ class WholeFlowTest(test_new_seed.TestDesktop):
     def step(self, key):
         rec = next(r for r in self.o.all() if r["name"] == "carla")
         return next(s for s in rec["steps"] if s["key"] == key)
+
+    def test_a_personal_disk_finishes_the_seed_step_without_skip(self):
+        from kiwiserver import clientagent, controlsync, fleettext, rotate, ui
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"desk": {"install": {"disk_key": "own"}}}), 0o600)
+        self.o.begin("carla", ["seed"], user="annas-pc")
+        self.o.tick()
+        self.rotate()
+        self.jobs[0]["state"] = "ok"
+        self.c.seed_left = lambda: []      # no database to wait for
+        self.c.seed_waits = lambda: []
+        self.desk.w("offline", "yes")
+        self.minute()
+        self.o.tick()
+        self.assertEqual(self.step("seed")["state"], "begun")
+        # A step saved by an older release as failed resumes without another rotation.
+        self.o._step("carla", "seed", state="failed", error="Still the old value: desk (LUKS password)")
+        self.o.tick()
+        self.assertEqual(self.step("seed")["state"], "begun")
+        why = self.c.rotation()["disk_waits"]["desk"]
+        self.assertIn("prove-disk", why)
+        self.assertEqual(next(d for d in self.c.clients() if d["name"] == "desk")["disk_wait"], why)
+        self.assertIn(why, json.dumps(ui.offboard_place(self.o.view("carla"))))
+        self.assertIn(why, json.dumps(ui.rotate_keys({"side": "page"}, self.c.rotation())))
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.c.reports_dir):
+            f = self.fleet_now()
+            self.assertIn(why, str(rotate.plan(f, (), cli.modset(f))))
+            self.assertIn(why, str(rotate.overview(f, cli.modset(f))))
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=""), mock.patch.object(controlsync, "remote_of", return_value={"name": "annas-pc"}), \
+                mock.patch.object(controlsync, "rotation_api", return_value=self.c.rotation()), contextlib.redirect_stdout(out):
+            cli.main(["rotate", self.c.fleet_path])
+        self.assertEqual(out.getvalue().count(why), 1)
+        os.utime(clientagent.report_path(self.c.reports_dir, "desk"), (1, 1))
+        self.assertIn("offline", self.c.rotation()["disk_waits"]["desk"])
+        # one machine that never reports again ends the wait, whatever a personal disk still waits for
+        real, waits = self.c.clock, self.c.seed_waits
+        self.c.seed_waits, self.c.clock = lambda: ["papaya"], lambda: real() + offboard.REPORT_WAIT + 60
+        self.o.tick()
+        self.assertEqual((self.step("seed")["state"], self.step("seed")["error"]), ("failed", "No report since: papaya"))
+        self.c.seed_waits, self.c.clock = waits, real
+        self.o.tick()
+        self.assertEqual(self.step("seed")["state"], "begun")
+        os.remove(self.desk.t + "/offline")
+        self.minute()
+        self.o.tick()
+        self.assertEqual((self.step("seed")["state"], len(self.jobs)), ("ok", 1))
 
     def test_from_the_click_to_the_disk(self):
         password, key = self.desk.keys()[0], self.desk.read("agent/answers.pub")

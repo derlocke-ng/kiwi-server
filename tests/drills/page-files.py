@@ -26,6 +26,7 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_PREVIEW_CARDS=1: papaya reports an SD card in its card reader, a USB stick and a mounted backup disk (Write card…, backlog 542),
    and KIWI_PREVIEW_BOARD, when it is a file there (an .img.xz), is loquat's image;
 -e KIWI_SHOTS_CARD=done|failed: loquat's image written onto it, ended so (its job page).
+-e KIWI_SHOTS_PEOPLE=1: whose the devices and controllers are is known; =carla: carla is being offboarded, with hand-overs (backlog 742).
 -e KIWI_SHOTS_ACCOUNTS=1: the page in a network where admins have accounts, as /controllers/recovery and /controllers/move say it.
 -e KIWI_SHOTS_TIME=N: each page asked N times after a first one, and its line says the middle time in ms, the least, the most, and its size.
 post:/api/machines/papaya/backups/open and post:/api/machines/papaya/backups/ls?q={"app":"cloud"}: Open… of its backups, and a folder
@@ -171,6 +172,22 @@ def main():
     for d, text in madeup.devices():
         with open(os.path.join(case.f.dir, "secrets", "devices", d + ".conf"), "w") as fh:
             fh.write(text)
+    if os.environ.get("KIWI_SHOTS_PEOPLE"):                 # (whose the devices and controllers are; KIWI_SHOTS_PEOPLE=carla: her offboarding is under way)
+        from kiwiserver import store as storemod
+        for c, kind, who in (("office-laptop", "computer", "carla"), ("annas-pc", "computer", "anna")):
+            if c not in dict(case.c.controllers()):
+                case.c.store.add(c, storemod.keygen(case.c.store.pq())[1])
+            case.c.note_kind(c, kind)
+            case.c.set_person(c, who)
+        for d, who in (("annas-phone", "anna"), ("tablet", "carla")):
+            case.c.persons().set(d, who)
+        case.c.handover_look = lambda name: madeup.accounts("handover", name)["apps"]
+        if os.environ["KIWI_SHOTS_PEOPLE"] != "1":
+            who, case.c.start = os.environ["KIWI_SHOTS_PEOPLE"], lambda *a, **k: "20261230-120000-%s" % a[0]
+            case.c.job = lambda jid: {"id": jid, "action": jid.rpartition("-")[2], "state": "running", "hosts": []}
+            case.c.remove_device = lambda *a, **k: None
+            case.c.offboarding().begin(who, ["ssh", "seed"], over={"cloud@papaya": "anna", "paperless@papaya": "bert"})
+            case.c.offboarding().tick()
     names = [h["name"] for h in listed["hosts"]]
     if os.environ.get("KIWI_SHOTS_JOB") == "woken":         # (Power on for several, ended: a row each)
         from kiwiserver import jobsummary
@@ -190,6 +207,15 @@ def main():
                                       for n, x in zip(names, states)], "stopped": "", "left": []}}
         case.c.jobs = lambda n=20: [made]
         case.c.job = lambda jid: made if jid == made["id"] else None
+    if os.environ.get("KIWI_SHOTS_QUEUE"):                  # (an update of papaya runs, three jobs of two people wait for their turn)
+        asked = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        waits = [{"id": "20261230-19000%d-%s" % (i, action), "action": action, "hosts": hosts, "user": person, "person": person, "state": "waiting",
+                  "priority": 0, "asked": asked, "position": i, "waits": why} for i, (action, hosts, person, why) in enumerate((
+                      ("save", ["papaya"], "anna", "1 job before it"), ("apply", ["lychee"], "bert", "2 jobs before it"),
+                      ("update", [], "anna", "until its maintenance window opens at 02:00")), 1)]
+        case.c.queue = lambda: [dict(j) for j in waits]
+        old_job = case.c.job
+        case.c.job = lambda i: next((dict(j) for j in waits if j["id"] == i), None) or old_job(i)
     if os.environ.get("KIWI_SHOTS_CARD"):                   # (Write card…: loquat's image written onto the SD card in papaya, ended so)
         ok = os.environ["KIWI_SHOTS_CARD"] == "done"
         card = {"id": "20261226-203110-card", "action": "card", "hosts": ["loquat", "papaya"], "user": "anna",

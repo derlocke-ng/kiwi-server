@@ -23,16 +23,19 @@ import time
 import yaml
 
 from . import targets as systems
+from .targets.armbian import armbian_build_ref, armbian_builder_problem  # noqa: F401 (public names)
 from . import util
 from .util import KiwiError
 from kiwimodules.util import deep_merge as _deep_merge
 
 TARGETS = {s.NAME: s.ABOUT for s in systems.every()}
 
+_BLOCKS = sorted(systems.every(), key=lambda s: s.BLOCK_ORDER)
+
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 DEFAULTS = {
-    "target": "ucore",
+    "target": systems.DEFAULT,
     "role": "bare",
     "hostname": None,
     "domain": "home",      # names are <service>.<host>.<domain>; see domain_advice() for the choice
@@ -113,61 +116,7 @@ DEFAULTS = {
         # the hoster, when kiwi-server can install there by itself (providers.py)
         "provider": None,
     },
-    "coreos": {
-        "stream": "stable",
-        "console": None,
-        "kernel_arguments": [],
-        "services": [],
-        "files": [],
-        "directories": [],
-        "units": [],
-        "boot_device": None,
-        "luks": None,
-    },
-    "ucore": {
-        "image": "ghcr.io/ublue-os/ucore:stable",
-    },
-    "ram": {
-        # target coreos-ram (docs/design/ram-master.md)
-        "copy_to_ram": False,    # the image into RAM too (about 900 MB more, 3 GiB at least); off: read from the medium
-        "scratch_disk": "",      # a disk wiped at every boot, encrypted with a key only RAM holds: the container images there
-    },
-    "debian": {
-        "release": "trixie",
-        "arch": "amd64",         # arm64: the arm64 netinst (UEFI machines) or `adopt` on a board's own Debian
-        "mirror": "deb.debian.org",
-        "directory": "/debian",
-        "proxy": "",
-        "packages": [],
-        "partitioning": "lvm",
-        "encrypt": False,
-        "passphrase": None,      # empty: a one-time key, replaced at the first apply
-        "reencrypt": None,       # a new volume key at that apply; empty: on a master
-        "kernel_arguments": [],
-        "non_free_firmware": True,
-        "iso_url": None,
-        "iso_sha256": None,
-    },
-    "armbian": {
-        "board": None,           # its name at dl.armbian.com: odroidn2, odroidm1, uefi-arm64, ...
-        "release": "trixie",
-        "branch": "current",
-        "variant": "minimal",    # minimal or server
-        "image_url": None,       # another .img.xz
-        "image_sha256": None,
-        # its root is in LUKS: an image built with Armbian's build framework (CRYPTROOT_ENABLE), its
-        # key in secrets/luks/<host>.key. Then unlock.rings binds it as a Debian machine's disk.
-        "encrypt": False,
-        # where kiwi-server builds that image: the SSH name of a machine with Docker (targets/
-        # armbian_build.py). It gets the board's one-time disk key on a tmpfs and public keys only.
-        "builder": None,
-        "builder_dir": "/var/tmp/kiwi-armbian-build",
-        "build_ref": "release",  # the build framework's branch, tag or full commit id; release: its newest release branch
-        "kernel_build": False,   # true: a kernel Armbian's cache does not have is compiled on the builder (hours); false: the build stops
-        # A password on record for a board installed by hand. The builder always uses the one-time LUKS password.
-        "passphrase": None,
-        "reencrypt": None,       # a new volume key when replacing the builder's one-time password, by default on a master
-    },
+    **{s.BLOCK: s.DEFAULTS for s in _BLOCKS},
     "unlock": {
         # the Tang rings that may open this machine's disk at boot (the tang module serves them)
         "rings": [],
@@ -322,42 +271,14 @@ def domain_advice(domain):
                        ".corp and .mail are safe" % (d, tld))
 
 # Lists where a host ADDS to the defaults instead of replacing them.
-EXTEND_LISTS = {
-    ("admin", "ssh_keys"),
-    ("coreos", "kernel_arguments"), ("coreos", "services"), ("coreos", "files"),
-    ("coreos", "directories"), ("coreos", "units"),
-    ("debian", "packages"), ("debian", "kernel_arguments"),
-}
+EXTEND_LISTS = {("admin", "ssh_keys")} | {(s.BLOCK, key) for s in _BLOCKS for key in s.EXTEND}
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", re.I)
 _USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-", "sk-ssh-ed25519@", "sk-ecdsa-sha2-")
 
-
-def armbian_builder_problem(folder):
-    if folder:
-        path = str(folder)
-        if not os.path.isabs(path):
-            return "armbian.builder_dir needs an absolute path on the builder"
-        if not os.path.normpath(path).strip("/"):
-            return "armbian.builder_dir cannot be the root folder (/)"
-        if ":" in path:
-            return "armbian.builder_dir cannot contain ':' because it separates the folders in a container mount"
-    return ""
-
-
-def armbian_build_ref(ref):
-    """One name for git fetch, never an option or a refspec. A short commit id cannot be fetched by id."""
-    if not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./+-]*", ref):
-        return False
-    if re.fullmatch(r"[a-fA-F0-9]{7,}", ref):
-        return len(ref) == 40
-    return ".." not in ref and not ref.endswith(".") and all(p and not p.startswith(".") and not p.endswith(".lock")
-                                                             for p in ref.split("/"))
-
-
 # the blocks whose keys are fixed: a misspelled one is an error, not a silently ignored line
-_FIXED_BLOCKS = ("admin", "network", "updates", "coreos", "ucore", "ram", "debian", "armbian", "unlock", "tls", "backup", "vps", "privacy", "security")
+_FIXED_BLOCKS = ("admin", "network", "updates", *(s.BLOCK for s in _BLOCKS), "unlock", "tls", "backup", "vps", "privacy", "security")
 # Nothing used to check these four. Say what was ignored, even for a name far from any known one, without stopping an apply.
 _WARN_BLOCKS = ("install", "recovery", "notify", "lan")
 
@@ -488,7 +409,7 @@ def is_ssh_key(s):
 # (`network:` with its lines deleted or commented out) or written as one value (`unlock: away`) ended
 # validate, list and status in a Python error (2 Dec 2026). An empty one counts as not written; any
 # other kind is said in words. (The sections that took such a value without an error are left alone.)
-_SECTIONS = ("admin", "coreos", "debian", "network", "privacy", "security", "ucore", "unlock", "updates")
+_SECTIONS = tuple(sorted(("admin", "network", "privacy", "security", "unlock", "updates", *(s.BLOCK for s in _BLOCKS if s.MAPPING))))
 _SECTIONS_KIND = _SECTIONS + ("install", "tls")
 
 
@@ -547,7 +468,7 @@ class Host:
         if isinstance(c.get("unlock"), dict) and c["unlock"].get("ssh") is None:
             # Boot SSH on for every encrypted machine that can have it, unless it is turned off (unlock.ssh: false). A copy:
             # the merged block may be the defaults' own
-            c["unlock"] = dict(c["unlock"], ssh=bool(systems.get(self.target).BOOT) and self._disk_encrypted())
+            c["unlock"] = dict(c["unlock"], ssh=bool(systems.get(self.target).boot.SERVER) and self._disk_encrypted())
         for where, block in (("defaults.%s" % self.role, fleet.defaults.get(self.role)),
                              ("hosts.%s.%s" % (name, self.role), overrides.get(self.role))):
             if self.role and block is not None and not isinstance(block, dict):      # (`node: cloud`: a Python error)
@@ -568,10 +489,9 @@ class Host:
     def _disk_encrypted(self):
         """Its disk is encrypted, by the fleet file. CoreOS and uCore with `encryption: false`: by the LUKS password on record too,
         turned off in the settings it still opens the disk that is in the machine (as unlock._way)."""
-        from . import luks
         c, s = self.cfg, systems.get(self.target)
-        return bool((c.get("unlock") or {}).get("rings")) or bool(s.BOOT) and s.encrypted(c) \
-            or s.BOOT == "dracut" and os.path.isfile(luks.key_file(self))
+        return bool((c.get("unlock") or {}).get("rings")) or bool(s.boot.SERVER) and s.encrypted(c) \
+            or s.disk.saved_key(self)
 
     # ---- derived values -------------------------------------------------
     @property
@@ -687,8 +607,9 @@ class Host:
             keys = []
         if not keys and not (a.get("password") or a.get("password_hash")):
             errs.append("admin: no ssh_keys and no password — nobody could log in")
-        if systems.get(self.target).UPDATES == "apt" and a.get("user") == "root":
-            errs.append("admin.user must not be root on debian (root login is disabled by the preseed)")
+        system = systems.get(self.target)
+        if a.get("user") == "root" and getattr(system, "ROOT_ERROR", ""):
+            errs.append(system.ROOT_ERROR)
         n = c["network"]
         if not n.get("dhcp", True):
             if n.get("address"):
@@ -725,8 +646,9 @@ class Host:
         ov = (c.get("install") or {}).get("over_vpn", False)
         if not isinstance(ov, bool):
             errs.append("install.over_vpn must be true or false")
-        elif ov and not systems.get(self.target).INSTALLS:
-            errs.append("install.over_vpn is for Debian, CoreOS and uCore machines")
+        elif ov and not system.INSTALLS:
+            names = [s.SHORT_SECTION or s.LABEL for s in sorted(systems.every(), key=lambda s: s.LABEL) if s.INSTALLS]
+            errs.append("install.over_vpn is for %s machines" % systems.listed(names, "and"))
         from . import asleep as asleepmod, pagelock, privacy as privacymod
         errs += asleepmod.problems(c)
         errs += privacymod.problems(self.overrides, machine=True) + pagelock.problems(self.overrides, machine=True)
@@ -755,61 +677,19 @@ class Host:
             errs.append("encryption must be true or false")
         if self.cfg.get("disk") and str(self.cfg["disk"]) != "auto" and not str(self.cfg["disk"]).startswith("/dev/"):
             errs.append("disk must be auto (the machine's one disk) or a device path like /dev/sda or /dev/nvme0n1")
-        ab = c["armbian"]
-        if systems.get(self.target).MEDIA == "board" and not isinstance(ab, dict):
-            errs.append("armbian must be a mapping with the board's settings")
-        elif systems.get(self.target).MEDIA == "board":
-            why = armbian_builder_problem(ab.get("builder_dir"))
-            if why:
-                self.warnings.append(why)
-            if not (ab.get("board") or ab.get("image_url")):
-                errs.append("armbian.board is missing (its name at dl.armbian.com, e.g. odroidn2 or odroidm1)")
-            if ab.get("variant") not in ("minimal", "server"):
-                errs.append("armbian.variant must be minimal or server")
-            if not armbian_build_ref(ab.get("build_ref")):
-                errs.append("armbian.build_ref must be a branch, a tag or a full commit ID (40 hex digits)")
-            if not isinstance(ab.get("kernel_build"), bool):
-                errs.append("armbian.kernel_build must be true or false")
-            if not isinstance(ab.get("encrypt", False), bool):
-                errs.append("armbian.encrypt must be true or false")
-            elif ab.get("builder") and not re.fullmatch(r"[A-Za-z0-9._@-]+", str(ab["builder"])):
-                errs.append("armbian.builder is `control`, a machine of the network, or an SSH name like sh3 or user@sh3")
-            elif ab.get("builder") and not ab.get("encrypt"):
-                errs.append("armbian.builder builds an encrypted disk image: armbian.encrypt: true, or no builder")
-            elif (c["unlock"].get("rings") or []) and not ab.get("encrypt"):
-                errs.append("unlock.rings: this board's disk is not encrypted (armbian.encrypt: true says its disk image was "
-                            "built encrypted)")
-            if ab.get("encrypt") and ab.get("passphrase"):
-                from . import luks
-                why = luks.untypable(str(ab["passphrase"]))
-                if why:
-                    self.warnings.append("armbian.passphrase cannot be typed at a boot screen: %s" % why)
-                if ab.get("builder"):
-                    self.warnings.append("armbian.passphrase is in plain text in the fleet file. The builder uses a one-time LUKS "
-                                         "password in secrets/luks/%s.once, and the board's first apply puts armbian.passphrase in its "
-                                         "place. Later, LUKS password… in the machine's menu changes it." % self.name)
-                else:
-                    self.warnings.append("armbian.passphrase puts the LUKS password in plain text in the fleet file")
-        elif not self.cfg.get("disk"):
-            if not systems.get(self.target).IN_RAM:     # it touches no disk
-                self.warnings.append("no disk: set — configs render, but no install media can be built")
-        if systems.get(self.target).IN_RAM:
-            from .targets.coreos_ram import live as ram
-            errs += ram.problems(self)
-        d = c["debian"]
-        if d.get("partitioning") not in ("regular", "lvm", "crypto"):
-            errs.append("debian.partitioning must be regular, lvm or crypto")
-        if d.get("arch") not in ("amd64", "arm64"):
-            errs.append("debian.arch must be amd64 or arm64")
-        if (d.get("encrypt") or d.get("partitioning") == "crypto") and d.get("passphrase"):
-            self.warnings.append("debian.passphrase is a LUKS password in the fleet file and on all install media, and nothing replaces it: "
-                                 "without it kiwi-server makes a one-time LUKS password and replaces it at the first apply")
+        if not c.get("disk") and (system.INSTALLS or system is systems.NONE):
+            self.warnings.append("no disk: set — configs render, but no install media can be built")
+        # Check the specific system before inherited blocks, preserving the order of diagnostics.
+        checks = sorted(systems.every(), key=lambda s: s is not system)
+        for s in checks:
+            if hasattr(s, "validate_disk"):
+                errs += s.validate_disk(self)
         for s in (s for s in systems.every() if s.PASSPHRASE):
             block = c[s.BLOCK]
             value = block.get("reencrypt") if isinstance(block, dict) else None
             if value is not None and not isinstance(value, bool):
                 # 0 and 1 already work as switches. An unused Armbian block never stopped another system either.
-                warn = value in (0, 1) or (s.MEDIA == "board" and self.target != s.NAME)
+                warn = value in (0, 1) or (not s.MAPPING and self.target != s.NAME)
                 (self.warnings if warn else errs).append("%s.reencrypt must be true or false" % s.BLOCK)
         u = c["unlock"]
         if not isinstance(u.get("rings"), list):
@@ -830,25 +710,21 @@ class Host:
         if u["rings"]:
             if not isinstance(u.get("threshold"), int) or not 1 <= u["threshold"] <= len(u["rings"]):
                 errs.append("unlock.threshold must be between 1 and the number of Tang servers")
-            if systems.get(self.target).MEDIA == "preseed" and not systems.get(self.target).encrypted(c):
-                errs.append("unlock.rings is set but debian.encrypt is off: there is no disk to bind")
+            if getattr(system, "PLAIN_RINGS_ERROR", "") and not system.encrypted(c):
+                errs.append(system.PLAIN_RINGS_ERROR)
             # its own Tang server, refused here as Disk unlock's row refuses it (unlockset.typed), not first at an apply
             from .machtable import ring_holders
             held = ring_holders(getattr(self.fleet, "raw", None) or {})
             if any(held.get(str(r)) == self.name for r in u["rings"]):
                 errs.append("unlock.rings: %s runs this Tang server: it cannot unlock itself" % self.name)
-        if u.get("ssh_from") and systems.get(self.target).BOOT == "initramfs-tools":
-            errs.append("unlock.ssh_from works on CoreOS only: Dropbear has no from= and ignores a key that names it")
+        if u.get("ssh_from") and getattr(system, "SSH_FROM_ERROR", ""):
+            errs.append(system.SSH_FROM_ERROR)
         leash = u.get("leash")
         if not (leash is None or isinstance(leash, bool)) and (not isinstance(leash, int) or not (leash == 0 or 5 <= leash <= 60)):
             errs.append("unlock.leash is 0 (off) or 5 to 60 minutes")
-        if systems.get(self.target).SWITCHES and "/" not in str(c["ucore"].get("image") or ""):
-            errs.append("ucore.image must be a full image reference like ghcr.io/ublue-os/ucore:stable")
-        for key in ("files", "directories", "units"):
-            if not isinstance(c["coreos"].get(key) or [], list):
-                errs.append("coreos.%s must be a list" % key)
-        if "systemd_units" in c["coreos"]:
-            errs.append("coreos.systemd_units: the key is coreos.units")
+        for s in checks:
+            if hasattr(s, "validate_image"):
+                errs += s.validate_image(self)
         t = c.get("tls") or {}
         from .certs import constraint_domains
         try:

@@ -9,7 +9,6 @@ import time
 
 from . import targets as systems
 from . import config, fleetstate, join, providers, remote, thin, util
-from .targets.coreos_ram import live as ram
 from .util import KiwiError
 
 POLL_SECONDS = 15
@@ -20,16 +19,9 @@ REPLACEMENT = "First set vps.server to the replacement server's number. Check th
 
 
 def disks(h):
-    # Ignition can erase whole devices too. Keep only their names here, never the keys from the LUKS settings.
-    co = h.cfg["coreos"] if systems.get(h.target).MEDIA == "ignition" else {}
-    luks = co.get("luks") or []
-    volumes = luks if isinstance(luks, list) else [luks]
-    erase = [v["device"] for v in volumes if isinstance(v, dict) and v.get("wipe_volume") and v.get("device")]
-    mirror = (co.get("boot_device") or {}).get("mirror") or {}
     # The installer also has to recognise the data disks it must leave alone (datadisk.media_sh).
     return {"name": h.name, "target": h.target, "disk": h.cfg.get("disk") or "",
-            "scratch": ram.settings(h)["scratch_disk"] if systems.get(h.target).IN_RAM else "",
-            "erase": erase, "mirror": mirror.get("devices") or [],
+            **systems.get(h.target).media.disks(h),
             "data": sorted(dev for dev, *_ in config.mounts_of(h.cfg))}
 
 
@@ -49,8 +41,9 @@ def media_id(iso):
 def made(h, iso):
     """The settings that actually went into these bytes, alongside the id that the installer leaves on disk."""
     path = thin.find(iso)
-    if systems.get(h.target).IN_RAM:           # no installer to make one; never inherit a disk installer's id
-        util.write_text(iso + ".id", os.urandom(8).hex() + "\n")
+    media = systems.get(h.target).media
+    if hasattr(media, "new_id"):
+        util.write_text(iso + ".id", media.new_id() + "\n")
     from . import reinstall
     first = reinstall.carries(h)
     record = dict(disks(h), **({"first": first} if first else {}), id=media_id(iso), bare=os.path.isfile(iso + ".bare"), sha256=thin.sha256(path) or util.sha256_file(path))
@@ -114,6 +107,11 @@ def manual(h, iso, sha=False):
     except (OSError, util.KiwiError):
         pass
     return {}
+
+
+def has_record(filename):
+    """Which local downloads need the matching install record to be usable."""
+    return any(s.media.RECORDED and filename.endswith(s.media.LOCAL_SUFFIX) for s in systems.every())
 
 
 def saved_media(path, name, iso, sha=False):
@@ -267,6 +265,12 @@ def ask(question, name):
     return said.lower() == "yes" or said == name and name not in ("n", "no")        # (a machine can have that name)
 
 
+def image_boot(image):
+    """Use the scratch disk recorded with the image, never a later setting."""
+    media = systems.get(image["target"]).media
+    return media.boot_words(image["scratch"]) if hasattr(media, "boot_words") else ""
+
+
 def question(p, loud=False):
     media = "new install media" if p["build"] else "install media %s" % p["image"]["id"]
     name = p["address"] if p["ref"] == str(p["sid"]) or p["ref"].isdecimal() else p["ref"]
@@ -276,8 +280,8 @@ def question(p, loud=False):
     media_settings = p if p["build"] else p["image"]
     target = media_settings["target"]
     warning = "Everything on that server is erased."
-    disk = providers.ram_boot(media_settings["scratch"]) if systems.get(target).IN_RAM else "Disk %s. %s" % (
-        media_settings["disk"], warning.upper() if loud else warning)
+    boot = image_boot(media_settings)
+    disk = boot or "Disk %s. %s" % (media_settings["disk"], warning.upper() if loud else warning)
     if media_settings.get("erase"):
         disk += " Setting up LUKS erases %s." % ", ".join(media_settings["erase"])
     if media_settings.get("mirror"):
@@ -286,7 +290,7 @@ def question(p, loud=False):
         disk += " Data disks: %s." % ", ".join(media_settings["data"])
     disk = " ".join(x for x in (disk, providers.reinstall_words(p["provider"])) if x)
     return (previous(p) + " %s %s on %s server %s with %s (%s)? %s" % (
-        "Restart" if systems.get(target).IN_RAM else "Install", p["name"], providers.called(p["provider"]), server, media, target, disk)).strip()
+        "Restart" if boot else "Install", p["name"], providers.called(p["provider"]), server, media, target, disk)).strip()
 
 
 def _check_attached(client, sid, key):

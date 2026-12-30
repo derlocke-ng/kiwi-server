@@ -4,7 +4,7 @@ module:
   name: sftp
   title: File transfer (SFTP)
   summary: "Your files for other programs, over SFTP"
-  version: 1.1.2
+  version: 1.2.0
   description: "An SFTP server on its own port for fetching downloads from the LAN or the VPN"
   category: storage
   node_types: [node]
@@ -45,6 +45,8 @@ logins:
     address: "sftp://{{ hostname }}:{{ sftp_port }}"
     user: "{{ sftp_user }}"
     password: sftp_password
+    kind: program
+    used_by: "{{ used_by }}"
     note: "Not a web page. Open the address in a file manager, or in an SFTP program such as FileZilla."
 
 backup:
@@ -53,6 +55,10 @@ backup:
   paths: ["{{ sftp_dir or ('' if module_config.get('downloader', {}).get('download_dir') else '${DOCKERDIR}/sftp') }}"]
 
 settings:
+  - key: used_by
+    label: Used by
+    help: "The device or program that logs in here, for example: scanner in the hall. Logins shows it beside the password."
+    default: ""
   - key: sftp_user
     label: User name
     help: "The login name; the data directory is Downloads in its home."

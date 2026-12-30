@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from kiwiserver import careful, cli, renew, util
+from kiwiserver.targets.coreos_ram import renewal
 import test_masters_in_turn as masters
 import test_reboot_several as reboot
 import test_renew as images
@@ -281,7 +282,7 @@ class RamApply(Sequence):
             self.assertEqual(self.net.log, [])
 
     def test_cached_image_is_older_than_advertised(self):
-        with mock.patch.object(renew, "stock_version", return_value=images.OLD):
+        with mock.patch.object(renewal, "stock_version", return_value=images.OLD):
             rc, out, err = self.net.update("gate")
         self.assertEqual(rc, 75, err)       # (its OS image waits: "waits", not "done" and not "failed")
         self.assertIn("cannot be fetched yet", out + err)

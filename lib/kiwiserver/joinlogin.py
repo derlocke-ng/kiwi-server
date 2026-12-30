@@ -29,6 +29,10 @@ OPEN = ("login", "yes")
 FULL = "Three requests from here wait already. Cancel one, or try again in 15 minutes."
 
 
+def factor_warning(person, error):
+    util.warn("control: whether %s needs a second factor could not be read: %s" % (person, error))
+
+
 @dataclass
 class Ask:
     id: str
@@ -284,7 +288,7 @@ class JoinLogins:
             got = self.c.accounts("login", person)
             return got.get("second_factor") is True, got["credential"] if isinstance(got.get("credential"), str) else ""
         except (KiwiError, OSError, ValueError, AttributeError) as e:
-            util.warn("control: whether %s needs a second factor could not be read: %s" % (person, e))
+            factor_warning(person, e)
             return False, ""
 
     def _refuse(self, a, reason):

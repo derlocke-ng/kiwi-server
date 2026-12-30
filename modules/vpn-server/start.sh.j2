@@ -9,7 +9,7 @@
 #   start.sh again    a start, unless one came to its end meanwhile (run.sh, after one that did not)
 {% import 'vpn-server/groups.rules.j2' as policy with context %}
 {% set all_groups = policy.all_groups | vpn_known(wg_subnet if admin_from_mesh else "") %}
-{% set control_ips, lookup = policy.control_ips | unique | list, policy.lookup %}
+{% set control_ips = policy.control_ips | unique | list %}
 {# where VPN clients come in: wg0, and the link to the other master in use, which hands on whom only that one hears. What is
    said of the one for this master's own ports is said of the other #}
 {% set maps = (federation or {}).values() | selectattr('seen_as') | selectattr('seen_as.mesh') | list %}
@@ -71,6 +71,11 @@ load() {        # TABLE CHAIN...: stdin's rules for this table in one commit. CH
                 "$ipt" -w 5 -t "$table" -C "${chain#KIWI_}" -j "$chain" 2>/dev/null || echo "$table -I ${chain#KIWI_} 1 -j $chain" ;;
             esac; done; cat; } | awk -v table="$table" -v names="$*" -v left=" $left " \
         -v state="$state_match" -v ping="$no_ping" -v reject="$no_reject" -v marks="$no_connmark" '
+{% if maps %}
+        # On kernels with only the state match the high bit remembers which connections we opened.
+        state && part == "wg-fed" && / -j CONNMARK --set-mark / { sub(/--set-mark /, "--set-xmark "); $0 = $0 "/0x7fffffff" }
+        state && (part == "wg-fed" || / -o wg-fed /) && / -m connmark / { sub(/--mark [0-9]+/, "&/0x7fffffff") }
+{% endif %}
         state && / -m conntrack / {
             if (/ --ctdir | --ctorig| --ctstate DNAT/) next
             sub(/-m conntrack --ctstate /, "-m state --state ")
@@ -155,6 +160,11 @@ features() {
         leave relay
 {% endif %}
     fi
+{% endif %}
+{% if federation %}
+    # (only the state match's way to know a reply needs the mark: fed_rules)
+    if [ -n "$state_match" ] && ! { probe mangle MARK '-j CONNMARK --or-mark 0x80000000' &&
+        probe filter MARK '-m connmark --mark 0x80000000/0x80000000 -j ACCEPT'; }; then leave fed-replies; fi
 {% endif %}
 }
 
@@ -509,8 +519,16 @@ nat -A KIWI_POSTROUTING -o wg0 -s {{ mesh_subnet }} -m conntrack --ctstate DNAT 
 # stack address, and what runs beside the VPN server at 127.0.0.1. Neither is in a range, so the DNS gave them both
 # addresses of a name in turn, and the one in {{ phones_subnet }} leads nowhere from here: it is translated for what
 # comes in on wg0 only. Every name this master looks up has its one address.
+{% if runtime == 'docker' %}
+# Docker's own resolver at 127.0.0.11 is left alone: a new Pi-hole asks it for the names of its first start, before it answers
+# itself. That resolver asks {{ container_ip }} first, which counts as asked at {{ server_ip }} too, and the next one while nothing answers there.
+{% endif %}
 {% for proto in ['udp', 'tcp'] %}
 nat -A KIWI_PREROUTING ! -i wg0 -p {{ proto }} --dport 53 -m addrtype --dst-type LOCAL -j DNAT --to-destination {{ server_ip }}
+{% if runtime == 'docker' %}
+nat -A KIWI_OUTPUT -d 127.0.0.11/32 -p {{ proto }} --dport 53 -j RETURN
+nat -A KIWI_OUTPUT -d {{ container_ip }}/32 -p {{ proto }} --dport 53 -j DNAT --to-destination {{ server_ip }}
+{% endif %}
 nat -A KIWI_OUTPUT -d 127.0.0.0/8 -p {{ proto }} --dport 53 -j DNAT --to-destination {{ server_ip }}
 {% endfor %}
 else
@@ -782,6 +800,9 @@ filter -A KIWI_INPUT -i wg-masters -s {{ other_master.address }} -d {{ server_ip
 #   0xc10000 in 0xff0000    a question that came over the link to the other master: table 203
 #   0xc20000 in 0xff0000    a question of the VPN that came on wg0: table 204
 # The first two are set and compared as a whole number, and never on a connection within the VPN subnet; the last two only there.
+{% if federation %}
+# With the state match alone, 0x80000000 marks connections we opened over wg-fed. Link translations leave that bit alone.
+{% endif %}
 # (Table 202, a linked network as the exit, has no mark. gluetun's own marks are in its own container.)
 {% set link_mark, wg0_mark = '0xc10000/0xff0000', '0xc20000/0xff0000' %}
 mangle -A KIWI_PREROUTING -i wg-masters -m conntrack --ctdir ORIGINAL -j CONNMARK --set-xmark {{ link_mark }}
@@ -801,7 +822,76 @@ RULES
 }
 {% endif %}
 {% if federation %}
+{% import 'vpn-server/shares.rules.j2' as sharing with context %}
+shares_file=/etc/wireguard/shares.rules
+share_chains="{% for p in federation.values() %}{{ ' ' if not loop.first }}KIWI_SHARE_{{ loop.index }}{% endfor %}"
+# The source checks and final DROP stay in KIWI_FED. Only destination grants can enter the partner chains.
+# Check the policy as well as the contents. An older file can have a good checksum and give more.
+checked_shares() {
+    body=${snapshot%# sum *}
+    digest=$(printf '%s' "$body" | sha256sum) || return 1
+    [ "$snapshot" = "$body# sum ${digest%% *}
+" ] || return 1
+    printf '%s' "$body" | awk -v meshes="{{ federation.values() | map(attribute='mesh') | map('network') | join(' ') }}" '
+        BEGIN { n = split(meshes, mesh) }
+        NR == 1 && $0 == "# shares {{ sharing.policy }}" { next }
+        NR == 2 && $0 == "*filter" { next }
+        NR <= 2 { exit 1 }
+        NR <= n + 2 {
+            chain = "KIWI_SHARE_" (NR - 2)
+            if ($0 != ":" chain " - [0:0]") exit 1
+            peer[chain] = mesh[NR - 2]
+            next
+        }
+        end { exit 1 }
+        $0 == "COMMIT" { end = 1; next }
+        $1 == "#" && $2 == "share" { next }
+        $2 in peer && /^-A KIWI_SHARE_[0-9]+ -d [0-9.]+(\/[0-9]+)?( -p tcp --dport [1-9][0-9]*)? -j ACCEPT$/ {
+            print "peer " peer[$2]; print "filter " $0; next
+        }
+        { exit 1 }
+        END { if (!end) exit 1; print "peer" }'
+}
+read_shares() {
+    # Preserve the last newline. Remember the bytes checked here, even if the file changed since the watch looked.
+    shares='' share_have=missing
+    if snapshot=$(cat "$shares_file" 2>/dev/null && printf .); then
+        snapshot=${snapshot%.}
+        share_have=$(printf '%s' "$snapshot" | sha256sum) || share_have=''
+        if shares=$(checked_shares); then left=$(but shares); return 0; fi
+    fi
+    shares=''
+    leave shares
+}
+check_snapshot() {
+    # The file can disappear or change during a read or while a link gets its routes.
+    # Withdraw the grants in this commit. The watch will check the replacement.
+    if ! is_left shares && { ! latest=$(sha256sum 2>/dev/null < "$shares_file") || [ "$latest" != "$share_have" ]; }; then
+        share_have=''
+        leave shares
+    fi
+}
+share_rules() { printf 'part shares\n%s\npart\n' "$shares"; }
+load_shares() {
+    read_shares
+    check_snapshot
+    { share_rules && echo whole; } | load filter $share_chains && return 0
+    # A refused replacement must not leave the previous grants in place, even on a later link retry.
+    shares='' share_have=''
+    leave shares
+    echo whole | load filter $share_chains || {
+        for chain in $share_chains; do "$ipt" -w 5 -F "$chain"; done
+    }
+    return 1
+}
 fed_rules() {
+    # The state match cannot tell which way a connection started. Mark new connections going out over
+    # the link so replies can come back without a revoked share admitting the original direction.
+    if [ -n "$state_match" ]; then
+        printf '%s\n' 'part fed-replies' \
+            'mangle -A KIWI_FORWARD ! -i wg-fed -o wg-fed -m state --state NEW -j CONNMARK --or-mark 0x80000000' \
+            'filter -A KIWI_FED -m state --state ESTABLISHED,RELATED -m connmark --mark 0x80000000/0x80000000 -j ACCEPT' 'part' || return 1
+    fi
     cat <<'RULES'
 {% for i in vpn_in %}
 {% if translated %}
@@ -818,7 +908,8 @@ part wg-fed
 # from the addresses named in `from`, and this server's DNS. No NAT: each side sees the other's
 # real addresses, which is what its rules filter on.
 filter -A KIWI_FORWARD -i wg-fed -j KIWI_FED
-filter -A KIWI_FED -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+# Only replies bypass the current shares. A connection opened by the partner can lose its grant.
+filter -A KIWI_FED -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT
 filter -A KIWI_INPUT -i wg-fed -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 filter -A KIWI_INPUT -i wg-fed -p udp --dport 53 -j ACCEPT
 filter -A KIWI_INPUT -i wg-fed -p tcp --dport 53 -j ACCEPT
@@ -861,18 +952,11 @@ nat -A KIWI_POSTROUTING -s {{ src }} -o wg0 -j SNAT --to-source {{ p['as'] }}
 {% endfor %}
 {% endif %}
 {# No share of this partner is a share of another one inside it, even when from names that one's addresses. #}
+{% set partner = loop.index %}
 {% set sources = [] if p['from'] else ranges %}
 {% for source in (p['from'] or []) %}{% set _ = sources.extend(mesh | link_ranges(federation, source)) %}{% endfor %}
-{% for e in (p.share or []) %}
-{% set host, _, port = (e | string).partition(':') %}
-{% set ip, machine = (host, false) if host is ipv4 else lookup(host, port) %}
-{% if not ip %}
-# share {{ e | replace('\n', ' ') | replace('\r', ' ') }}: no such name in this fleet, left out
-{% else %}
 {% for src in sources %}
-filter -A KIWI_FED -s {{ src }} -d {{ ip }} {{ '-p tcp --dport ' ~ (port or '443') ~ ' ' if port or '.' in host or not machine }}-j ACCEPT
-{% endfor %}
-{% endif %}
+filter -A KIWI_FED -s {{ src }} -j KIWI_SHARE_{{ partner }}
 {% endfor %}
 peer
 {% endfor %}
@@ -1104,7 +1188,7 @@ fi
 own_ways
 
 all_rules() {
-    guards && {{ 'masters_rules && ' if other_master }}{{ 'fed_rules && ' if federation }}own_rules && minimum && group_rules{{ ' && relay_rules' if unlock_relay or local_rings }} && echo whole
+    guards && {{ 'masters_rules && ' if other_master }}{{ 'fed_rules && share_rules && ' if federation }}own_rules && minimum && group_rules{{ ' && relay_rules' if unlock_relay or local_rings }} && echo whole
 }
 nat() { put nat KIWI_PREROUTING KIWI_OUTPUT KIWI_POSTROUTING; }
 marks() { put mangle KIWI_PREROUTING KIWI_FORWARD KIWI_OUTPUT && marked=1; }
@@ -1114,6 +1198,13 @@ unmap() {
     echo whole | load nat KIWI_PREROUTING KIWI_OUTPUT KIWI_POSTROUTING
 }
 {% endif %}
+{% if federation %}
+open_filter() {
+    check_snapshot
+    put filter $filter_chains
+}
+{% endif %}
+{% set open_filter = 'open_filter' if federation else 'put filter $filter_chains' %}
 tables() {
 {% if maps %}
     [ "$1" = first ] || unmap || return 1
@@ -1136,7 +1227,7 @@ tables() {
 {% if has_vpn_client %}
     exit_way
 {% endif %}
-    put filter $filter_chains
+    {{ open_filter }}
 }
 open_up() {
     anew='' real='' retry_route=''
@@ -1147,6 +1238,7 @@ open_up() {
     unmap || return 1
 {% endif %}
 {% if federation %}
+    read_shares
     fed_ready=''
     if ! is_left wg-fed; then
         if [ "$again" = again ] && [ -n "$previous_start" ] && [ "$(cat /run/kiwi-fed 2>/dev/null)" = "$previous_start" ] && ip link show wg-fed >/dev/null 2>&1; then
@@ -1233,7 +1325,7 @@ try_again() {       # Only add missing parts. The working rules, links and defau
         fi ;;
     esac
 {% endif %}
-    if ! put filter $filter_chains; then
+    if ! {{ open_filter }}; then
         left=$old
 {% if has_vpn_client %}
         if is_left marks; then ip route replace default via {{ docker_gateway }} || return 1; fi
@@ -1251,11 +1343,18 @@ try_again() {       # Only add missing parts. The working rules, links and defau
 }
 watch() {
     n=0 live=''
+{% if federation %}
+    if is_left shares && [ -n "$shares" ]; then share_have=''; fi
+{% endif %}
     case "$left" in *group:*) have='' ;; esac
     while sleep 5 && current; do
         n=$((n + 1))
         [ -z "$publish" ] || locked stands
         if now=$(cut_off) && [ "$now" != "$gone" ] && locked cut_load; then gone=$now; fi
+{% if federation %}
+        now=$(sha256sum 2>/dev/null < "$shares_file") || now=missing
+        if [ "$now" != "$share_have" ]; then locked change load_shares || echo "vpn-server: The share update failed. It will be retried."; fi
+{% endif %}
         now=$(sha256sum 2>/dev/null < "$rules_file") || now=missing
         if [ "$now" != "$have" ]; then locked change load_groups || echo "vpn-server: The group update failed. It will be retried."; fi
 {% if unlock_relay or local_rings %}

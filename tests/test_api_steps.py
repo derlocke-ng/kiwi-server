@@ -193,6 +193,17 @@ class TestSteps(WebBase):
             self.assertEqual(self.get("/api/steps", "not-a-token"), (401, {"error": "log in"}))
             self.assertEqual(self.get("/api/v1/steps")[0], 401)
 
+    def test_page_and_app_take_media_actions_from_the_target(self):
+        from kiwiserver import targets
+        self.login()
+        actions = targets.get("debian").actions
+        hosts = [row("plain", phase="build", target="debian"), row("lime", phase="install", target="debian")]
+        with mock.patch.object(actions, "BUILD", "Build test media"), mock.patch.object(actions, "FETCH", "Fetch test media"):
+            steps, _, home = self.steps({"hosts": hosts})
+        self.assertEqual(steps["plain"]["actions"][0]["label"], "Build test media")
+        self.assertEqual(steps["lime"]["actions"][0]["label"], "Fetch test media")
+        self.same_as_the_page(steps, home)
+
     def test_before_the_master_is_set_up(self):
         self.login()
         steps, order, home = self.steps(FIRST)

@@ -31,7 +31,7 @@ import urllib.parse
 from . import targets as systems
 from . import backup as backupmod, facts as factsmod, providers, store as storemod, unlock as unlockmod, util, wgplain
 from .install import REPLACEMENT
-from .targets.coreos_ram import live as ram_t
+from .targets.coreos_ram import live as ram_t  # noqa: F401 (old import)
 from .util import KiwiError
 
 COPY_LATE = 14 * 86400          # the network's copy: older than this is a gap
@@ -181,19 +181,9 @@ def _lan_ip(h):
     return str(net["address"]).split("/")[0]
 
 
-
-
 def rebuild_commands(h, fleet_arg):
-    """What installs a machine anew from a terminal: one command per line. A machine its
-    router gives an address is set up at the address it has right now."""
-    f = fleet_arg
-    if providers.installs(h.provider()):
-        return "kiwi-server next %s %s --install-again" % (f, h.name)     # makes the media and installs it there
-    if _lan_ip(h) or h.role == "master":
-        last = "kiwi-server next %s %s" % (f, h.name)
-    else:
-        last = "kiwi-server apply %s %s --ssh %s@<its address> --new-host-key" % (f, h.name, h.admin["user"])
-    return "kiwi-server build %s %s\n%s" % (f, h.name, last)
+    """Older callers can supply just the provider and machine name."""
+    return systems.get(getattr(h, "target", None)).recovery.rebuild_commands(h, fleet_arg)
 
 
 # ---- the checks -------------------------------------------------------------------------
@@ -784,16 +774,9 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
                                   "devices: each would need its WireGuard config again." % n,
                                   "Apply it once: it keeps a copy.", (("Apply", "apply:" + n),)))
         out += endpoint_check(fleet, roles, h)
-        if systems.get(h.target).IN_RAM:
-            timer = os.path.isfile(os.path.join(backupmod._user_units(), ram_t._unit(fleet.path) + ".timer"))
-            if control or timer:
-                out.append(_check("master-watch:" + n, True, ("%s in memory" % n, "Applied after each reboot"), "%s runs in memory. After a reboot %s applies it "
-                                  "automatically." % (n, "the control node" if control else "this controller's timer")))
-            else:
-                out.append(_check("master-watch:" + n, False, ("%s in memory" % n, "Empty after a reboot until applied"),
-                                  "%s runs in memory. After a reboot it waits empty until it is applied, and "
-                                  "nothing does that automatically." % n,
-                                  "A control node does it automatically: give one of your machines the control app."))
+        check = getattr(systems.get(h.target).recovery, "watch_check", None)
+        if check:
+            out.append(check(fleet, n, control))
         # a master that stops answering: told about, or restarted at its provider (watchdog.py)
         from . import watchdog
         try:
@@ -927,7 +910,7 @@ def by_accounts(st):
     return False
 
 
-def ways_in(fleet, roles, hosts):
+def ways_in(fleet, roles, hosts, state=None, checks=None):
     """Every key and password that opens something, what it opens and where it is looked up: [{id, title, line, info}].
     No secret in it, only names and counts (docs/design/ways-in.md)."""
     from . import luks
@@ -953,10 +936,22 @@ def ways_in(fleet, roles, hosts):
     here = [h for h in hosts.values() if unlockmod._way(h) not in ("not encrypted", "in RAM")]
     kept = [h.name for h in here if luks.shown_key(h)]
     gone = [h.name for h in here if h.name not in kept]
+    if kept and state is None:
+        from . import fleetstate
+        state = fleetstate.read(fleet.dir)
+    looks = {name: luks.tried(hosts[name], state) for name in kept}
+    good = [c["checked"] for c in looks.values() if c and c["checked"] and not c["rejected"]]
     if here:
-        out.append({"id": "luks", "title": "LUKS passwords", "line": "The disks of %s" % util.count(len(here), "machine"),
+        out.append({"id": "luks", "title": "LUKS passwords", "line": "%s · %d tried since %s" % (util.count(len(here), "machine"), len(good), util.at(min(good), "%d %b %Y"))
+                    if good else "The disks of %s" % util.count(len(here), "machine"),
                     "info": ("In each machine's ⋮: Show LUKS password." if kept else "")
                     + ((" Not on record: %s." % names(gone)) if gone else "")})
+    for name, check in looks.items():       # (a row each only where a disk refused its password: a network has many machines)
+        if check and check["rejected"]:
+            title, line = "LUKS password for %s" % name, luks.tried_line(name, check)
+            out.append({"id": "luks:" + name, "title": title, "line": line, "info": ""})
+            if checks is not None:
+                checks.append(_check("luks:" + name, False, (title, luks.REJECTED), line, luks.ADVICE))
     out.append({"id": "logins", "title": "Logins", "line": "On each machine's Services tab",
                 "info": "The machines' admin user and the first admin of each app."})
     return out
@@ -1076,19 +1071,22 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                         "What came after that backup is lost.") for h in backed if h.name in left]})
 
     # the master
-    ram = [h.name for h in masters if systems.get(h.target).IN_RAM]
     kept_vpn = [h.name for h in masters if h.name in hosts and "vpn-server" in (hosts[h.name].modules or [])
                 and os.path.isfile(wgplain.state_path(fleet, wgplain.owner(hosts[h.name])))]
     at = [(h, h.provider()) for h in masters]
-    by_provider = [h.name for h, p in at if providers.installs(p) and h.name not in ram]
+    # Give the shared disk warning once, before the individual live images, even in a mixed fleet.
+    groups = {s.recovery: [] for s in systems.every()}
+    for h, p in at:
+        groups[systems.get(h.target).recovery].append((h, p))
     rented = any(providers.installs(p) for h, p in at)
     you = [REPLACEMENT] if rented else []
-    if by_provider:
-        you.append("%s: install it again at its hosting provider, with one button. Everything on that server is erased; then it "
-                   "is set up as the first time." % names(by_provider))
-    for h, p in at:
-        if h.name in ram and providers.installs(p):
-            you.append("Choose Install at %s for %s. %s" % (providers.get(p).name, h.name, providers.ram_boot(ram_t.settings(h)["scratch_disk"])))
+    after = ""
+    for policy, group in groups.items():
+        installed = [(h, p) for h, p in group if providers.installs(p)]
+        if installed:
+            you.extend(policy.provider_steps(installed))
+        if group and hasattr(policy, "after_reboot"):
+            after += " " + policy.after_reboot(names(h.name for h, _ in group))
     for name in sorted({p for h, p in at if providers.iso_words(p)}):
         you.append(providers.iso_words(name))
     if [h for h, p in at if not providers.installs(p) and not providers.takes_no_iso(p)]:
@@ -1100,8 +1098,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 "by_itself": "The machines on site keep running and keep their data. Devices lose the VPN unless they can use another "
                              "master. The control node can send them to a standby master even when the runbook says only to tell you. "
                              "When the runbook allows a reboot, it tries to reboot the server at its hosting provider."
-                + (" %s runs in memory: after a reboot it is applied again automatically when a control node or a timer "
-                   "watches it." % names(ram) if ram else "")
+                + after
                 + (" The network keeps a copy of the VPN state of %s: set up again, your devices and machines connect as "
                    "before, with no new codes." % names(kept_vpn) if kept_vpn else ""),
                 "you": " ".join(you),
@@ -1109,7 +1106,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              info="Devices find the master again only by a name that points to the new server.")]
                 + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
                         "At %s, with one button" % providers.get(p).name if providers.installs(p) else "From its install media",
-                        providers.ram_boot(ram_t.settings(h)["scratch_disk"]) if h.name in ram else "Everything on that server is erased.") for h, p in at]})
+                        systems.get(h.target).recovery.rebuild_info(h)) for h, p in at]})
 
     # the control node: its spare takes over when a person says so, else the network comes back from a network backup
     from . import spare as sparemod
@@ -1288,8 +1285,9 @@ def report(fleet, roles, ms, status=None, fleet_arg=None, now=None, new=()):
               + master_checks(fleet, roles, hosts, applied, fleet_arg, new)
               + control_checks(fleet, there)
               + [ways_check(fleet, fleet_arg)] + key_check(fleet, state, now))
+    ways = ways_in(fleet, roles, there, state, checks)
     checks.sort(key=lambda c: ORDER[c["ok"]])
-    return {"fleet": fleet.path, "looked": looked, "checks": checks, "ways": ways_in(fleet, roles, there),
+    return {"fleet": fleet.path, "looked": looked, "checks": checks, "ways": ways,
             "cases": cases(fleet, roles, ms, hosts, state, fleet_arg, new)}
 
 

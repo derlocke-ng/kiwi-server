@@ -100,7 +100,7 @@ THE AGENT
 ======== file debian-crypt/debian-crypt.kiwi-server/authorized_keys 0600
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
 ======== file debian-crypt/debian-crypt.kiwi-server/dropbear-authorized_keys 0600
-no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900; exit;; esac || { rc=$?; if [ -r /cryptroot/crypttab ]; then ( set -f; d=; while read -r name src rest; do case $name in ''|'#'*) continue;; esac; [ x$d = x ] || exit; case $src in UUID=?*) d=/dev/disk/by-uuid/${src#UUID=};; PARTUUID=?*) d=/dev/disk/by-partuuid/${src#PARTUUID=};; LABEL=?*) d=/dev/disk/by-label/${src#LABEL=};; /dev/?*) d=$src;; *) exit;; esac; done < /cryptroot/crypttab; [ x$d != x ] || exit; if [ -e $d ]; then echo kiwi-unlock-device present; exit; fi; case $d in /dev/mmcblk*) kind=mmc;; /dev/disk/*) kind=unknown;; *) kind=disk;; esac; echo kiwi-unlock-device missing $kind ); fi; exit $rc; }" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
 ======== file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644
 (the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644)
 ======== file debian-crypt/debian-crypt.kiwi-server/guard.sh 0755
@@ -153,7 +153,7 @@ THE AGENT
 ======== file debian-parts/debian-parts.kiwi-server/authorized_keys 0600
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
 ======== file debian-parts/debian-parts.kiwi-server/dropbear-authorized_keys 0600
-no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900; exit;; esac || { rc=$?; if [ -r /cryptroot/crypttab ]; then ( set -f; d=; while read -r name src rest; do case $name in ''|'#'*) continue;; esac; [ x$d = x ] || exit; case $src in UUID=?*) d=/dev/disk/by-uuid/${src#UUID=};; PARTUUID=?*) d=/dev/disk/by-partuuid/${src#PARTUUID=};; LABEL=?*) d=/dev/disk/by-label/${src#LABEL=};; /dev/?*) d=$src;; *) exit;; esac; done < /cryptroot/crypttab; [ x$d != x ] || exit; if [ -e $d ]; then echo kiwi-unlock-device present; exit; fi; case $d in /dev/mmcblk*) kind=mmc;; /dev/disk/*) kind=unknown;; *) kind=disk;; esac; echo kiwi-unlock-device missing $kind ); fi; exit $rc; }" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
 ======== file debian-parts/debian-parts.kiwi-server/dropbear.conf 0644
 (the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644)
 ======== file debian-parts/debian-parts.kiwi-server/guard.sh 0755
@@ -290,7 +290,7 @@ golden-media-id
 ======== file ucore/ucore.role.sh 0600
 THE ROLE SCRIPT
 ======== commands
-$ the image build on builder: BOARD=odroidm1 BRANCH=current RELEASE=trixie BUILD_MINIMAL=yes BUILD_DESKTOP=no KERNEL_CONFIGURE=no CRYPTROOT_ENABLE=yes CRYPTROOT_SSH_UNLOCK=yes CRYPTROOT_SSH_UNLOCK_PORT=2222 PREFER_DOCKER=no COMPRESS_OUTPUTIMAGE=sha,xz
+$ the image build on builder: BOARD=odroidm1 BRANCH=current RELEASE=trixie BUILD_MINIMAL=yes BUILD_DESKTOP=no KERNEL_CONFIGURE=no CRYPTROOT_ENABLE=yes CRYPTROOT_PARAMETERS='--pbkdf pbkdf2 --luks2-metadata-size 64k --luks2-keyslots-size 16646144' CRYPTROOT_SSH_UNLOCK=yes CRYPTROOT_SSH_UNLOCK_PORT=2222 PREFER_DOCKER=no COMPRESS_OUTPUTIMAGE=sha,xz
     LUKS password: golden-one-time
     | #!/bin/bash
     | # kiwi-server: for armbian-crypt
@@ -316,6 +316,50 @@ $ the image build on builder: BOARD=odroidm1 BRANCH=current RELEASE=trixie BUILD
     | KIWI_EOF
     | sh $pu          # (the images there now: a rebuild below runs it again)
     | 
+    | mkdir -p /etc/udev/rules.d
+    | relay_put /etc/udev/rules.d/70-kiwi-mac.rules 0644 <<'KIWI_EOF'
+    | # Some boards have no permanent Ethernet address. Give each such port the
+    | # same MAC in the initramfs and the running system so DHCP gives it one lease.
+    | ACTION=="add", SUBSYSTEM=="net", ATTR{addr_assign_type}=="1", PROGRAM=="/etc/kiwi-server/wired-mac %k", ENV{KIWI_WIRED_MAC}="1"
+    | KIWI_EOF
+    | mkdir -p /etc/kiwi-server
+    | relay_put /etc/kiwi-server/wired-mac 0755 <<'KIWI_EOF'
+    | #!/bin/sh
+    | # A random MAC would give Boot SSH and the running board different DHCP leases.
+    | # Use the hardware path and port because udev may rename the same card.
+    | case "$1" in eth*|en*) ;; *) exit 1 ;; esac
+    | d=/sys$DEVPATH
+    | [ -d "$d/device" ] && [ ! -d "$d/wireless" ] && [ ! -e "$d/phy80211" ] || exit 1
+    | read -r type < "$d/type" && [ "$type" = 1 ] || exit 1
+    | read -r kind < "$d/addr_assign_type" && [ "$kind" = 1 ] || exit 1
+    | port=0
+    | if [ -r "$d/dev_port" ]; then read -r port < "$d/dev_port" || exit 1; fi
+    | sum=$(printf '%s\n' '5ymB4auuzmwjjvFJZeVzcYgk9oCmTAd1' "${DEVPATH%/net/*}" "$port" | sha256sum) || exit 1
+    | mac=02
+    | for n in 1 2 3 4 5; do
+    |     mac=$mac:${sum%"${sum#??}"}
+    |     sum=${sum#??}
+    | done
+    | ip link set dev "$1" address "$mac"
+    | KIWI_EOF
+    | mkdir -p /etc/initramfs-tools/hooks
+    | relay_put /etc/initramfs-tools/hooks/kiwi-mac 0755 <<'KIWI_EOF'
+    | #!/bin/sh
+    | [ "$1" = prereqs ] && exit 0
+    | . /usr/share/initramfs-tools/hook-functions
+    | copy_file config /etc/udev/rules.d/70-kiwi-mac.rules
+    | copy_file script /etc/kiwi-server/wired-mac
+    | copy_exec "$(command -v sha256sum)"
+    | copy_exec "$(command -v ip)"
+    | KIWI_EOF
+    | install -d /etc/kiwi-server /etc/ssh/sshd_config.d
+    | install -m 0600 /tmp/overlay/kiwi-setup/host /etc/kiwi-server/setup_host_key
+    | grep -qi '^Include /etc/ssh/sshd_config.d/' /etc/ssh/sshd_config || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+    | cat > /etc/ssh/sshd_config.d/05-kiwi-host.conf <<'KEYS'
+    | HostKey /etc/kiwi-server/setup_host_key
+    | HostKey /etc/ssh/ssh_host_ed25519_key
+    | HostKey /etc/ssh/ssh_host_rsa_key
+    | KEYS
     | install -d -m 0700 /root/.ssh
     | echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000' >> /root/.ssh/authorized_keys
     | chmod 0600 /root/.ssh/authorized_keys
@@ -324,6 +368,7 @@ $ the image build on builder: BOARD=odroidm1 BRANCH=current RELEASE=trixie BUILD
     | echo 'extraargs=ip=192.0.2.10::192.0.2.1:255.255.255.0:armbian-crypt:eth0:off' >> /boot/armbianEnv.txt
     | install -d /etc/systemd/network
     | printf '# kiwi-server: the fixed address of this machine, as the fleet file says (network.address)\n[Match]\nName=eth0\n\n[Network]\nAddress=192.0.2.10/24\nGateway=192.0.2.1\nDNS=192.0.2.1\nDNS=192.0.2.2\nDHCP=no\n' > /etc/systemd/network/05-kiwi-static.network
+    | if compgen -G '/boot/initrd.img-*' >/dev/null; then update-initramfs -u -k all; fi
 
 said:
 ======== window /var/lib/kiwi-server/window-restart.sh 0755 unit= beside=/etc/systemd/system/kiwi-reboot-if-required.service

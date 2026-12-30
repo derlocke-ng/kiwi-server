@@ -188,6 +188,7 @@ class KiwiServerTest(DownBase):
                     if (self.c.job(jid) or {}).get("state") == "running":
                         break
                     time.sleep(0.1)
+                waiting = self.c.start("plan", [n], user="anna")
                 api = controlsync.Api(self.url)
                 api.token = "tok"
                 stream = api.events()
@@ -200,6 +201,7 @@ class KiwiServerTest(DownBase):
         finally:
             open(gate, "w").close()
         bar = dict(got)["applying"]
+        self.assertEqual([q["id"] for q in bar["queue"]], [waiting])
         self.assertEqual((bar["level"], bar["job"], bar["go"], bar["button"]), ("run", jid, "/jobs/" + jid, "Open job"))
         out = io.StringIO()
         with mock.patch.object(controlsync, "watch_api", lambda *a: iter([("applying", bar), ("applying", None)])), \

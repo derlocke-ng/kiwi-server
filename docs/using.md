@@ -15,7 +15,7 @@ The first time, a service asks for a name and a password:
 
 | Service | Where the login comes from |
 |---|---|
-| most of them | made at setup. In the service's ⋮ menu, choose **Logins…**, then **Show password** (the eye in Kiwi Server) |
+| most of them | made at setup. In the service's ⋮ menu, choose **Logins…**, then **Show password** |
 | Vaultwarden | everyone makes their own |
 | all, if you use [accounts](accounts.md) | each person's own account |
 

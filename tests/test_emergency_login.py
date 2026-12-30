@@ -625,7 +625,7 @@ class AppTest(EmergencyBase):
         self.assertEqual(self.app("/api/store/open", body={"password": self.PW}), (200, {"open": True}))
         self.c.set_password_emergency(False)
         self.assertEqual(self.open(), (200, {"open": True}))
-        self.assertEqual(self.app("/api/store/open", body={"password": NOT_THIS})[0], 200)       # (open already)
+        self.assertEqual(self.app("/api/store/open", body={"password": NOT_THIS})[0], 403)       # (open already)
         self.c.lock_store()
         self.assertEqual(self.app("/api/store/open", body={"password": NOT_THIS})[0], 403)
         self.assertEqual((self.ones.rows(), self.told), ([], []))

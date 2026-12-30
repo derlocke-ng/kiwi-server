@@ -36,6 +36,9 @@ def take_out(fleet, key, what, text):
         if not by_page():
             finish(fleet.path)
             st.sync()
+    if not by_page():           # (after the lock: it asks the accounts; the control node does it once its files are saved)
+        from . import oauth
+        oauth.settle(config.Fleet.load(fleet.path))
 
 
 def end_link(fleet, name, sync=None):
@@ -149,6 +152,6 @@ def _machine(fleet, name, what):
     # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
     # of that name counted as set up)
     try:
-        cli.change_state(fleet, lambda state: cli.forget_machine(state, name, what["formatted"]))
+        cli.change_state(fleet, lambda state: cli.forget_machine(state, name, what["formatted"], what.get("oauth", ())))
     except OSError as e:
         util.warn("what the network remembers of %s could not be cleared (%s): status may still name it" % (name, e))

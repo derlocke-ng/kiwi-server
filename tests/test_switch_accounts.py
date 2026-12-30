@@ -52,7 +52,11 @@ case "$*" in
         printf 'name: admins\nmember: mira@id\nmember: jonas@id\nmember: kim@id\nmember: off@id\n'
         echo "credential_type_minimum: $ADMINS" ;;
     *"group get idm_all_persons") echo "credential_type_minimum: $ALL" ;;
+    *"group get operators") printf 'name: operators\nmember: op@id\n' ;;
+    *"group get viewers") printf 'name: viewers\nmember: reader@id\n' ;;
     *"person list -o json") echo "$PEOPLE" ;;
+    *"credential status op") printf 'uuid: abcd\npassword: set\n' ;;
+    *"credential status reader") [ -z "$READER_DOWN" ] || exit 1; printf 'uuid: abce\ntotp:\n' ;;
     *"credential status mira") printf 'totp:\n    phone\n' ;;
     *"credential status jonas") echo "Error getting credential status -> EmptyResponse" >&2 ;;     # only a passkey (Kanidm 1.12.4)
     *"credential status off") echo "security keys:" ;;
@@ -73,9 +77,16 @@ esac
             for admins, all_people in (("mfa", "any"), ("any", "mfa"), ("any", "any"), ("passkey", "mfa"), ("mfa", "attested_passkey")):
                 env = dict(os.environ, KIWI_ACCOUNTS_LOCK="1", ADMINS=admins, ALL=all_people, PEOPLE=json.dumps(people))
                 answer = subprocess.check_output(["sh", "-s", "factors"], text=True, input=script, env=env)
+                self.assertNotIn("reader", json.loads(answer)["enrolled"])     # unchanged: admins under the admin rule
+                self.assertEqual(json.loads(answer)["password_factors"], {"op": False, "reader": True, "mira": True, "off": True})
                 enrolled = set() if "attested" in all_people else {"jonas"} if admins == "passkey" else {"mira", "jonas"}
                 self.assertEqual(adminlogin.factors(json.loads(answer)),
                                  (admins != "any" or all_people != "any", {"mira", "jonas", "kim"}, enrolled))
+
+            # A failed viewer check cannot prevent an admin check or claim that the viewer has no factor.
+            answer = subprocess.check_output(["sh", "-s", "factors"], text=True, input=script, env=dict(env, READER_DOWN="yes"))
+            self.assertNotIn("password_factors", json.loads(answer))
+            self.assertEqual(adminlogin.factors(json.loads(answer))[1], {"mira", "jonas", "kim"})
 
     def test_what_a_login_proves(self):
         """accounts.sh login: a second factor only where the rule asks for one and the account has one. As Kanidm 1.12.4 answered on
@@ -118,6 +129,7 @@ esac
                         self.assertEqual(r.stdout, "")
                     else:
                         self.assertEqual(json.loads(r.stdout), {"name": "mira", "second_factor": second,
+                                                                "required": everyone != "any" or who == admin and admins == "mfa",
                                                                 "credential": "9cd012d8-6118-4a97-b2da-681b51a39137" if status else ""})
 
 
@@ -480,6 +492,19 @@ class Cut(SwitchBase):
         after.admin_login.retry()
         after.admin_login.retry()
         after.tell_all.assert_called_once()
+
+    def test_restart_while_waiting_does_not_switch_logins(self):
+        self.ready()
+        with mock.patch.object(threading.Thread, "start"):
+            jid = self.c.admin_login.start("accounts", "account:mira", self.token, "here", self.recovery)
+        for path in Path(self.c.dir).rglob("*.json"):
+            self.assertNotIn(self.recovery, path.read_text())
+        after = control.Control(self.f.path, run_dir=self.c.run + "-new")
+        self.assertEqual(after.queue(), [])
+        self.assertEqual(after.job(jid)["state"], "restarted")
+        self.assertIn("Start this job again.", after.job(jid)["error"])
+        self.assertEqual(after.network_mode(), "password")
+        self.assertTrue(after.login(self.PW))
 
     def test_before_commit(self):
         after = self.cut("before")

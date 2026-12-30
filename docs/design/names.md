@@ -107,7 +107,9 @@ that site ask the masters and get mesh addresses: slower, still reachable.
     (Debian with a fixed address), the servers `/etc/resolv.conf` named before keep answering the
     other names, on the card of the default route.
   - The resolver is set up before the hosts block shrinks. Where it cannot be, the block stays as
-    it was. A machine whose agent holds no zone, or an apply from a computer, renders as before.
+    it was. A machine whose agent holds no zone renders as before. For masters and gateways, a
+    controller uses the list of machines that held a zone at its last sync with the control node.
+    Without that information it keeps the individual records.
 - **A part** asks the stack's Pi-hole, as its containers do today, or the machine's resolver. On a
   machine that has moved, its containers ask the same servers as the machine, a public resolver
   last; they get no copy of the network's names any more. The containers in the VPN client's

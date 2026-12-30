@@ -114,6 +114,48 @@ class TestAgentOrders(unittest.TestCase):
         with open(os.path.join(self.t, "run", "sent.%d" % n), "rb") as f:
             return f.read()
 
+    def test_daily_disk_check_only_uses_stdin_and_reports_what_happened(self):
+        import base64
+        import hashlib
+        from kiwiserver import pieces, util
+        password = b"  a 'private' key $*  "
+        sealed = base64.b64encode(pieces.seal(KEY, password)).decode()
+        tag = "a" * 64
+        self.w("answer", self.order("first", "start", "kn-vault") + "disk-check %s %s\n" % (tag, sealed))
+        self.w("bin/findmnt", "#!/bin/sh\necho /dev/root\n", 0o755)
+        self.w("bin/lsblk", "#!/bin/sh\necho '/dev/root crypt'\necho '/dev/system part'\n", 0o755)
+        self.w("bin/cryptsetup", """#!/bin/sh
+grep -q 'systemctl start kn-vault' {t}/said || exit 4
+echo "$*" >> {t}/calls
+[ "$(sha256sum | cut -c1-64)" = {digest} ] || exit 4
+echo "diagnostic" >&2
+exit "$(cat {t}/rc)"
+""".format(t=self.t, digest=hashlib.sha256(password).hexdigest()), 0o755)
+        self.w("replay", "")
+        self.run_agent()
+        self.assertIn(b"kiwi-engine disk-check\n", self.sent(0))
+        self.assertFalse(os.path.exists(self.t + "/calls"))
+        os.remove(self.t + "/replay")
+        for i, (code, result) in enumerate([(0, "yes"), (2, "no"), (4, "unknown")]):
+            self.w("rc", str(code))
+            self.w("state/disk.at", str(int(time.time()) - 86401) + "\n")
+            self.run_agent()
+            self.assertIn(b"kiwi-engine disk-check\n", self.sent(1 + i * 2))
+            body = self.sent(2 + i * 2)
+            self.assertNotIn(b"kiwi-engine disk-check\n", body)
+            self.assertIn(("kiwi-engine disk-tried %s %s " % (tag, result)).encode(), body)
+        self.w("bin/lsblk", "#!/bin/sh\necho '/dev/root crypt\n/dev/sda part\n/dev/root crypt\n/dev/sdb part'\n", 0o755)
+        self.w("state/disk.at", "0\n")
+        self.run_agent()
+        self.assertIn(("kiwi-engine disk-tried %s unknown " % tag).encode(), self.sent(8))
+        self.assertEqual(util.read_text(self.t + "/calls").splitlines(), ["open --test-passphrase --key-file=- /dev/system"] * 3)
+        for folder, _, files in os.walk(self.t):
+            for name in files:
+                data = util.read_bytes(os.path.join(folder, name))
+                self.assertNotIn(password, data)
+                if name != "cryptsetup":
+                    self.assertNotIn(b"diagnostic", data)
+
     def test_piece_headers_use_the_last_signature_regardless_of_case(self):
         fetch = agent.SCRIPT[agent.SCRIPT.index("fetch() {"):agent.SCRIPT.index("\nin_window() {")]
         code = agent.WAYS + fetch + r"""

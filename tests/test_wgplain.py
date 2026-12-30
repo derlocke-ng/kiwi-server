@@ -58,6 +58,50 @@ class PeersTest(unittest.TestCase):
         self.standby.fleet = self.fleet
         self.m = master(self.fleet)
 
+    def test_a_join_checks_a_kept_connection_before_sending_the_peers_once(self):
+        self.enterContext(mock.patch.object(tempfile, "tempdir", self.tmp))
+        self.enterContext(mock.patch.dict(os.environ, KIWI_SSH_REUSE="1"))
+        wgplain.Peers(self.fleet, self.m).create("anna")
+        for state in ("dead", "stuck", "warm", "cold", "refused"):
+            sent, probes = [], []
+
+            def run(argv, **kw):
+                if kw.get("input"):
+                    sent.append(argv)
+                    return subprocess.CompletedProcess(argv, 1 if state == "refused" else 0, b"put\nloaded\n", b"failed")
+                self.assertLessEqual(kw["timeout"], 3)
+                probes.append(argv[-2] if "-O" in argv else argv[-1])
+                if state == "stuck" or (argv[-1] == "true" and state == "dead"):
+                    raise subprocess.TimeoutExpired(argv, kw["timeout"])
+                return subprocess.CompletedProcess(argv, int(state == "cold"), b"", b"")
+
+            loaded = {}
+            with self.subTest(state=state):
+                if state == "refused":
+                    with self.assertRaisesRegex(KiwiError, "failed"):
+                        wgplain.push(self.m, "core@gate", runner=run, loaded=loaded)
+                else:
+                    wgplain.push(self.m, "core@gate", runner=run, loaded=loaded)
+                    self.assertEqual(loaded, {"gate": True})
+                self.assertEqual(len(sent), 1)
+                self.assertEqual("true" in probes, state not in ("cold", "stuck"))
+                self.assertEqual("stop" in probes, state in ("dead", "stuck"))
+                self.assertEqual("ControlPath=none" in sent[0], state == "stuck")
+
+    def test_a_join_also_checks_the_standby_but_only_reports_the_master(self):
+        wgplain.Peers(self.fleet, self.m).create("anna")
+        loaded, checked = {}, []
+
+        def run(tgt, script, data, runner):
+            if runner is not subprocess.run:
+                checked.append(tgt)
+            return b"same\nloaded\n"
+
+        with mock.patch.object(wgplain.remote, "answering", lambda h: h.name), mock.patch.object(wgplain.remote, "run", run):
+            self.assertEqual(wgplain.push_all(self.fleet, self.m, loaded=loaded), [])
+        self.assertEqual(checked, ["gate", "gate-b"])
+        self.assertEqual(loaded, {"gate": True})
+
     def test_a_master_gets_its_own_key_and_peers(self):
         self.assertEqual(wgplain.owner(self.standby), "gate")
         p = wgplain.Peers(self.fleet, self.m)

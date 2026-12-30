@@ -136,7 +136,7 @@ def _facts(h):
     un = cfg.get("unlock") if isinstance(cfg.get("unlock"), dict) else {}
     rings, need, via, openers = [], 0, {}, None
     if isinstance(un.get("rings"), list) and un["rings"] and un.get("at_boot") != "on-demand" \
-            and cfg.get("encryption", True) is not False and not systems.get(cfg.get("target")).IN_RAM:
+            and systems.get(cfg.get("target")).disk.window_disk(cfg):
         rings = [str(r) for r in un["rings"]]
         t = un.get("threshold", 1)
         need = t if isinstance(t, int) and not isinstance(t, bool) and 1 <= t <= len(rings) else len(rings)

@@ -129,6 +129,21 @@ class TestJobLogKept(WebBase):
         listed = json.loads(self.ask("/api/jobs")[1])["jobs"]
         self.assertEqual({j["id"] for j in listed}, {first, second, third})
 
+    def test_a_restart_finds_jobs_behind_twenty_newer_ones(self):
+        job = {"action": "apply", "hosts": ["b"], "user": "anna", "ended": None}
+        for state in ("waiting", "running"):
+            self.c._keep(dict(job, id=state, state=state))
+        self.c._keep(dict(job, id="unsaid", state="restarted", ended=1, unsaid=True))
+        for n in range(20):
+            self.c._keep(dict(job, id="z%02d" % n, state="ok", ended=2))
+        c = self.restarted()
+        for jid in ("waiting", "running", "unsaid"):
+            with self.subTest(jid=jid):
+                self.assertEqual(c.job(jid)["state"], "restarted")
+                self.assertTrue(c.job(jid)["ended"])
+        self.assertCountEqual([j["id"] for j in c._cut], ["waiting", "running", "unsaid"])
+        self.assertEqual(c.job("unsaid")["ended"], 1)
+
     def test_a_restart_in_the_middle_keeps_what_was_said_until_then(self):
         go, middle = os.path.join(self.tmp, "go"), os.path.join(self.tmp, "middle")
         self.c.kiwi = [sys.executable, "-c", "import os, time\n" + UPDATE + "while not os.path.exists(%r): time.sleep(0.05)\n" % go]

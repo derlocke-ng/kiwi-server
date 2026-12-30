@@ -245,8 +245,8 @@ class LanUnlockTest(Base):
         self.assertEqual(sorted(r._relays), ["home"])
         self.assertEqual(f.hosts["lime"].cfg["unlock"]["via"]["home"], "http://vpn.example.org:%d" % unlock.relay_port("home"))
 
-    def binding(self, second=True, both=False, via=None, target="debian", forwards=None, single="", broken="", endpoint="198.51.100.8"):
-        from kiwiserver import modules, tangkeys
+    def network(self, second=True, both=False, via=None, target="debian", forwards=None, single="", endpoint="198.51.100.8"):
+        from kiwiserver import modules
         hosts = self.hosts("office")
         hosts["lime"]["target"] = target
         if target == "debian":
@@ -268,8 +268,14 @@ class LanUnlockTest(Base):
                 for suffix in ("", "@gate2"):
                     util.write_text(os.path.join(self.tmp, "secrets", name + ".home" + suffix + ".conf"), "[Interface]\nAddress = 10.8.0.%d/32\n" % i)
         f = self.fleet(hosts)
-        h, roles, ms = f.hosts["lime"], rolesmod.discover(), modules.discover()
+        roles, ms = rolesmod.discover(), modules.discover()
         self.assertEqual(f.errors + f.validate(roles), [])
+        return f, roles, ms
+
+    def binding(self, broken="", **options):
+        from kiwiserver import tangkeys
+        f, roles, ms = self.network(**options)
+        h = f.hosts["lime"]
         r = cli.Renderer(f, roles, os.path.join(self.tmp, "out"), None, ms)
         prepare = r.prepare
 
@@ -289,6 +295,29 @@ class LanUnlockTest(Base):
             tree = unlock.tree(h, servers)
             self.assertEqual(json.loads(cli.ring_tree_files(f, roles, ms, h)[cli.RING_TREE][0]), tree)
         return h, tree
+
+    def test_rotation_and_direct_binding_use_the_same_relays_as_apply(self):
+        from kiwiserver import rotate
+
+        def ring(fleet, name, servers, rebind, *args):
+            rebind(fleet.hosts["lime"])
+            return []
+
+        for both in (False, True):
+            for cmd, args in (("rotate", ["ring", "home"]), ("rotate", ["tang", "lime"]), ("unlock", ["lime", "--bind"])):
+                f, roles, ms = self.network(both=both)
+                with self.subTest(args=args, both=both), mock.patch.object(cli, "load", return_value=(f, roles, ms)), \
+                        mock.patch.object(cli, "share", return_value=False), mock.patch.object(cli, "spread", return_value=False), \
+                        mock.patch.object(rotate, "ring", ring), mock.patch.object(rotate, "machine_tang", lambda f, h, s, bind: bind(h)), \
+                        mock.patch.object(cli.remote, "reach"), mock.patch.object(unlock, "bind") as bind:
+                    cli.main([cmd, f.path] + args)
+                    bind.assert_called_once()
+                    h = bind.call_args.args[0]
+                    routes = getattr(h, "extra_relays" if both else "relay_urls", {})
+                    for name in h.cfg["unlock"]["rings"]:
+                        port = unlock.relay_port(name)
+                        self.assertEqual(routes.get(name), ["http://198.51.100.8:%d" % port])
+                        self.assertEqual(h.cfg["unlock"]["via"][name], "http://vpn.example.org:%d" % port)
 
     def test_either_master_reaches_the_same_key(self):
         port = unlock.relay_port("home")
@@ -331,6 +360,36 @@ class LanUnlockTest(Base):
         self.assertTrue(opens(tree, {("lime.now/home", first)}))
         install = cli.coreos_t.build_butane(h, "true\n")["boot_device"]["luks"]
         self.assertEqual((install["threshold"], len(install["tang"])), (2, 2))   # Ignition has a flat list
+
+    def test_only_a_roomy_system_gets_both_routes_for_two_required_servers(self):
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.tmp):
+            for size in ("16384", "bogus", "65536"):
+                util.write_text(self.tmp + "/lime.txt", "luks=1\nluks_metadata_size=%s\n" % size)
+                os.utime(self.tmp + "/lime.txt", (1, 1))        # (a machine that is off for a while keeps both routes)
+                h, tree = self.binding(both=True)
+                normal, emergency = tree["pins"]["sss"]
+                self.assertEqual((normal["t"], emergency["t"]), (2, 1))
+                if size != "65536":
+                    self.assertEqual(len(unlock.tang_urls(tree)), 4)
+                    continue
+                self.assertEqual(len(unlock.tang_urls(emergency)), 4)
+                self.assertEqual(len(normal["pins"]["sss"]), 2)
+                for pin in normal["pins"]["sss"]:
+                    self.assertEqual(pin["t"], 1)
+                    self.assertEqual({urlsplit(u).hostname for u in unlock.tang_urls(pin)}, {"vpn.example.org", "198.51.100.8"})
+                    self.assertEqual(len({t["adv"]["key"] for t in pin["pins"]["tang"]}), 1)
+            self.assertEqual(len(unlock.tang_urls(self.binding(both=True, via="http://chosen:7500")[1])), 6)
+            self.assertEqual(len(unlock.tang_urls(self.binding(both=True, single="lime")[1])), 4)
+
+    def test_apply_checks_the_installed_disk_even_before_the_first_report(self):
+        h, _ = self.binding(both=True)
+        for size, routes in ((b"65536", 2), (b"32768", 2), (b"16384", 0), (b"", 0)):
+            with mock.patch.object(unlock.luks, "current_key", return_value="key"), \
+                    mock.patch.object(unlock.remote, "run", return_value=size), \
+                    mock.patch.object(unlock, "_binding_trees", side_effect=util.KiwiError("stop")):
+                with self.assertRaisesRegex(util.KiwiError, "stop"):
+                    unlock.bind(h, "lime", {})
+                self.assertEqual(len(getattr(h, "relay_urls", {})), routes)
 
     def test_a_second_route_does_not_hide_the_local_tang_server_from_the_leash(self):
         h = self.fleet(self.hosts()).hosts["lime"]

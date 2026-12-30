@@ -105,17 +105,12 @@ class Role(_profiles.Profile):
     def __init__(self, path, roles_root):
         super().__init__(path, roles_root)
         meta = yaml.safe_load(util.read_text(os.path.join(path, "role.yaml"))) or {}
-        self.targets = [str(t) for t in (meta.get("targets") or ["coreos", "ucore", "debian"])]
-        # A system that is LIKE another runs what that one runs. In RAM (docs/design/ram-master.md) only a master or a bare
-        # machine; Debian on a board takes a setting for debian (bare's extra packages) too. Decided here, the profiles
-        # are kiwi-modules'.
+        # Expand compatibility here, keeping standalone kiwi-modules profiles independent.
+        if not meta.get("targets"):
+            self.targets = [s.NAME for s in systems.every() if not s.LIKE]
         for system in systems.every():
-            if system.IN_RAM and system.LIKE and system.LIKE in self.targets and (self.node_type == "master" or not self.stack) and system.NAME not in self.targets:
-                self.targets.append(system.NAME)
-        for targets in [self.targets] + [s.targets for s in self.settings]:
-            for system in systems.every():
-                if not system.IN_RAM and system.LIKE and system.LIKE in targets and system.NAME not in targets:
-                    targets.insert(targets.index(system.LIKE) + 1, system.NAME)
+            if system.LIKE:
+                system.extend_role(self)
         for setting in self.settings:
             if setting.key == "wg_mtu" and "(WG_MTU)" in setting.help:
                 setting.help = "The MTU of the VPN client, the server's wg0 and device configs." + setting.help.partition("(WG_MTU);")[2]
@@ -480,7 +475,7 @@ def mount_lines(mounts, ways=None):
            "                fi",
            "                [[ -s $kf ]] || ks_die \"the key of the data disk $dev is not on this machine yet: an apply from the control node brings it\"",
            "                ks_say \"encrypting the empty disk $dev (LUKS), a filesystem ($fmt) in it\"",
-           "                cryptsetup luksFormat --batch-mode --type luks2 --uuid \"$made\" --key-file \"$kf\" \"$real\" || ks_die \"the data disk $dev could not be encrypted\"",
+           "                cryptsetup luksFormat --batch-mode --type luks2 --uuid \"$made\" " + luks.FORMAT_OPTIONS + " --key-file \"$kf\" \"$real\" || ks_die \"the data disk $dev could not be encrypted\"",
            "                fs=crypto_LUKS",
            "            else",
            "                ks_say \"making a filesystem ($fmt) on the empty disk $dev\"",
@@ -885,21 +880,7 @@ def baseline_setting_lines(host, bundle):
     Beside it, the ports to open in firewalld on uCore, the nftables rules and their settings elsewhere. Left out of
     the role's own fingerprint (cli._system_print) as the window's lines are: firewall: false alone runs the small steps,
     not the whole role."""
-    lines = []
-    if systems.get(host.target).FIREWALL == "firewalld":          # firewalld: kiwi-stack opens its apps' ports there, this step the person's own
-        apps = ["%s:%s" % tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)[1:]
-                if " " in what and not who.startswith("open_ports")]
-        # (and the port of a Tang host's lists, which no module names: baseline.LISTS)
-        own = list(dict.fromkeys(baselinemod.own_ports(host) + [tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)
-                                                                if who == baselinemod.LISTS]))
-        lines += ["KS_BASELINE_PORTS=%s" % _q(" ".join("%s/%s" % (n, proto) for proto, n in own)),
-                  "KS_BASELINE_OPEN=%s" % _q(" ".join(apps))]
-    elif baselinemod.applies(host):
-        opened = ["%s:%s" % tuple(what.split(" ", 1)) for what, _who in baselinemod.open_ports(host, bundle)[1:] if " " in what]
-        lines += [_bash_var("KS_BASELINE_FIREWALL", baselinemod.firewall_on(host)),
-                  "KS_BASELINE_SSH=%s" % _q(baselinemod.ssh_port(host)),
-                  "KS_BASELINE_OPEN=%s" % _q(" ".join(opened)),
-                  "KS_BASELINE_NFT=%s" % _ansi_c(baselinemod.ruleset(host, bundle))]
+    lines = systems.get(host.target).baseline_settings(host, bundle)
     sysctl = baselinemod.sysctl_text(host)
     if sysctl:
         lines.append("KS_BASELINE_SYSCTL=%s" % _ansi_c(sysctl))
@@ -1283,7 +1264,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += window_lines()
     lines += os_updates_lines()
     if base:
-        lines += baseline_lines(firewalld=systems.get(host.target).FIREWALL == "firewalld")
+        lines += systems.get(host.target).baseline_lines()
     if mounts:
         # how each data disk's key is kept (never the key: it comes before the role, or with the machine's pieces)
         ways = {at: unlock.data_way(host) for _d, at, _f, e in mounts if e}

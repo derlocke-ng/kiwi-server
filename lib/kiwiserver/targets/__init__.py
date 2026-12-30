@@ -12,30 +12,70 @@ folder's __init__.py loads nothing of kiwi-server: the settings read it first. E
 
 NAME, ORDER         its name in the settings (`target`), and its place where they are listed
 LABEL, ABOUT        its name and its line for a person
-BLOCK               its own block in the settings
+COMPLIANCE          the name and update description for audit documents in each language
+BLOCK, BLOCK_ORDER  its own block in the settings and its place in a fleet file
+DEFAULTS, EXTEND    the settings in that block and which lists a machine adds to
+MAPPING             require a mapping even when unused, and treat an empty section as omitted
+SECTION, fields()   editor heading and fields
+EXTRA_BLOCK         another system's settings shown alongside this one
+ADVANCED, SHORT_SECTION  whether the group goes under Advanced and its shorter heading there
+ADD                 the ways to add a machine with this system
 MEDIA               its install media: "ignition" or "preseed" (an installer), "board" (a disk image for a card), "live" (the system)
+media               the folder's media.py. FILES maps output names to suffixes. render returns their contents
+                    and modes, convert optionally compiles them, and build uses this render's outputs.
+                    suffix names the download, TYPES gives its file types and ENDS includes stored variants.
+                    describe supplies the list fields and instructions supplies the lines for README.txt.
+                    RECORDED images need the install record of their own build. disks gives the extra devices.
+actions             the instructions and actions for those media in the command, page and apps
 INSTALLS            they install it on a disk of the machine, which they erase: they need `disk`
 NETBOOT             the netboot app can install it
 ADOPT               a machine that runs it is taken over: "ssh", "starter" (installed by the starter stick), or ""
 PASSPHRASE          its block takes a LUKS password (`passphrase`) and `reencrypt`
 PASSWORD_ON_MEDIA   its installer is given the LUKS password: the settings' one, or a one-time one
+disk                how an installed root opens, independently of the encryption planned for new media
+                    password_at_boot and plain_without_password distinguish a missing key from a plain disk.
+                    without_rings and can_unbind govern first apply and later changes. window_disk is the restart rule.
+boot                the boot SSH server, port, authorized key options and boot image preparation
+                    prepare, install_ssh and remove manage SSH. Optional before_bind and after_bind run on either
+                    side of the common Clevis binding. timeouts runs after Boot SSH removal.
 BOOT, BOOT_SSH_PORT what makes its boot system, which unlocks its disk: "initramfs-tools" (Dropbear), "dracut" (sshd), or ""
 UPDATES             its OS updates: "apt", "zincati", "rpm-ostree", or "image" (started from a new one)
-ROLLBACK            it keeps the OS image it ran before
+UPDATE_SERVICES     the OS services that must skip a deferred update, in drop-in order
+recovery            rebuild commands, provider instructions and any checks for restoration after reboot
+ROLLBACK            it keeps the OS image it ran before and supplies rollback.row and rollback.HOLD
 FIREWALL            "nftables" (kiwi-server's own rules) or "firewalld"
+baseline_settings(host, bundle), baseline_lines()    the role settings and shell step for its firewall
 RUNTIME             its container runtime: "packages" (its role installs it) or "image" (it is part of the system)
 IN_RAM              nothing of it rests on a disk, and a restart forgets everything
 SWITCHES            installed as another system, it switches to its own image with restarts, before its first role
-LIKE                roles made for that system run on this one too
+LIKE                extend_role(role) adds this system to compatible roles made for that one
 encrypted(cfg)          do the settings encrypt its system disk
 one_time_password(cfg)  do its install media bring a one-time LUKS password, which the first apply replaces
 noswap(cfg)             can it mount RAM that is never written to swap
 window_files(host), os_updates(host)    as the functions below
+
+The master and provider choices supply new_master(host) for the first setup.
+Systems offered for home machines supply setup_fields(network, ring, ...), returning fleet lines and
+whether this machine can serve a second Tang ring. Choices supply ADD_LABEL and SETUP_LABEL.
+Optional validate_disk(host) and validate_image(host) check the corresponding settings, including
+inherited blocks where applicable. ROOT_ERROR, SSH_FROM_ERROR and PLAIN_RINGS_ERROR explain refusals.
+Optional firmware_restart(how, words) supplies the fallback for a machine without a reported restart.
+Each prepare_restart(script) repairs one legacy layout on any machine where it is present.
+A system that needs watching after boot supplies persistence() for saving and restoring its state.
+A system updated by replacing its live image supplies renewal to check and fetch the release.
+Systems with a PXE installer supply media.netboot. Those that can be adopted supply adopt_files.
 """
+import copy
 import functools
 import importlib
 import pkgutil
 import types
+
+from . import _boot, _disk, _iso_actions, _media, _recovery
+# Local files in the app have always used this fallback, independently of the fleet default.
+from .coreos import NAME as LOCAL_MEDIA_DEFAULT  # noqa: F401
+# Machines without password settings still inherit this one setting, never the Debian password.
+from .debian import BLOCK as LEGACY_REENCRYPT_BLOCK, REBOOT_UNIT  # noqa: F401
 
 ROLE_DIR = "/var/lib/kiwi-server"
 ROLE_SCRIPT = ROLE_DIR + "/role.sh"
@@ -47,9 +87,12 @@ AGENT_INSTALL_KEY = ROLE_DIR + "/agent-install.key"
 
 # a name none of them has (a setting not made yet, a typing error: validate says so): it can do nothing
 NONE = types.SimpleNamespace(
+    boot=_boot, disk=_disk, media=_media, actions=_iso_actions, recovery=_recovery, SECTION="", EXTRA_BLOCK="", ADVANCED=False, SHORT_SECTION="", fields=lambda: [],
+    COMPLIANCE={}, ADD=(), BLOCK_ORDER=0, DEFAULTS={}, EXTEND=(), MAPPING=False,
     NAME="", ORDER=0, LABEL="", ABOUT="", BLOCK="", MEDIA="", INSTALLS=False, NETBOOT=False, ADOPT="", PASSPHRASE=False,
-    PASSWORD_ON_MEDIA=False, BOOT="", BOOT_SSH_PORT=22, UPDATES="", ROLLBACK=False, FIREWALL="", RUNTIME="", IN_RAM=False,
+    PASSWORD_ON_MEDIA=False, BOOT="", BOOT_SSH_PORT=22, UPDATES="", UPDATE_SERVICES=(), ROLLBACK=False, FIREWALL="", RUNTIME="", IN_RAM=False,
     SWITCHES=False, LIKE="", encrypted=lambda cfg: False, one_time_password=lambda cfg: False, noswap=lambda cfg: False,
+    baseline_settings=lambda host, bundle: [], baseline_lines=lambda: [],
     window_files=lambda host: [], os_updates=lambda host: ("", []))
 
 
@@ -67,6 +110,76 @@ def every():
 def get(name):
     """The operating system of that name (`target` in the settings): its folder here, or NONE."""
     return _found().get(str(name or ""), NONE)
+
+
+def for_boot_disk(name):
+    """The tools for an explicit boot-disk operation, including the old OpenSSH/Dracut fallback.
+    This does not decide whether a machine has such a disk. Check get(name).boot.SERVER for Boot SSH.
+    """
+    from . import coreos
+    system = get(name)
+    return system if system.boot.SERVER else coreos
+
+
+def actions_for_file(filename):
+    """The job describes the file it actually made, even if the machine's settings have changed."""
+    return next((s.actions for s in every() if filename.endswith(s.media.ENDS)), _iso_actions)
+
+
+def build_done(hosts=()):
+    """Warn about disk erasure first, then cards, then live images. A remote fetch always gives the disk warning."""
+    return min((get(h.target).media.DONE for h in hosts), default=_media.DONE)[1]
+
+
+def boot_words(target, scratch):
+    """What repeated boots of this image do, if the image itself is the running system."""
+    words = getattr(get(target).media, "boot_words", None)
+    return words(scratch) if words else ""
+
+
+def watch_target():
+    """The watch timer can be installed before the fleet has any hosts."""
+    return next(s for s in every() if hasattr(s, "persistence"))
+
+
+def for_add(way):
+    """The system chosen by a particular way of adding a machine."""
+    return next(s for s in every() if way in s.ADD)
+
+
+DEFAULT = for_add("default").NAME
+
+
+def default_first():
+    return sorted(every(), key=lambda s: s.NAME != DEFAULT)
+
+
+def add_names():
+    return [s.NAME for s in default_first() if "home" in s.ADD]
+
+
+def choices():
+    return [s for s in default_first() if "choice" in s.ADD]
+
+
+def listed(names, conjunction):
+    if len(names) < 2:
+        return "".join(names)
+    return "%s %s %s" % (", ".join(names[:-1]), conjunction, names[-1])
+
+
+def choice_error(names):
+    return "the operating system is " + listed(names, "or")
+
+
+def unlock_line(ring):
+    return "    unlock: { ssh: true%s }" % (", rings: [%s]" % ring if ring else "")
+
+
+def editor_fields(block, defaults, **fields):
+    """The editor shows an unset value as empty text and keeps its own copy of list defaults."""
+    return [dict(spec, path=(block, key), default="" if defaults[key] is None else copy.deepcopy(defaults[key]))
+            for key, spec in fields.items()]
 
 
 def agent_files(host):
@@ -291,9 +404,6 @@ def window_restart_sh(host):
                              "turn": WINDOW_TURN % {"path": turns.PATH, "held": HELD_FILE} if two else "",
                              "free": free, "go": "trap - EXIT\n" if two else "",
                              "back": "/bin/bash %s done\n" % turns.PATH if two else ""}
-
-
-REBOOT_UNIT = "/etc/systemd/system/kiwi-reboot-if-required.service"
 
 
 def window_files(host):

@@ -24,251 +24,30 @@ import tempfile
 import time
 
 from . import targets as systems
-from . import atrest, config, remote, unlock, util
-from .targets.coreos import install as coreos
-from .targets.debian import install as debian
+from . import atrest, remote, util
+from .targets.coreos.adopt import run_coreos  # noqa: F401
+from .targets.debian.adopt import network_script, script  # noqa: F401
 from .util import KiwiError
 
-# the files of a fresh install that matter on a running system
-_FILES = ("kiwi-reboot-if-required.service", "kiwi-reboot-if-required.timer", "window-restart.sh", "sshd-kiwi.conf",
-          "sudoers-kiwi", "authorized_keys", "motd", "20auto-upgrades", "52kiwi-updates")
 
-_SCRIPT = r"""
-set -e
-D=$(dirname "$0")
-U=%(user)s
-[ -f /etc/debian_version ] || { echo "not a Debian system: adopt takes Debian and its derivatives" >&2; exit 3; }
-export DEBIAN_FRONTEND=noninteractive
-hostnamectl set-hostname %(short)s 2>/dev/null || echo %(short)s > /etc/hostname
-if grep -q '^127\.0\.1\.1' /etc/hosts; then
-    sed -i 's/^127\.0\.1\.1.*/127.0.1.1\t%(fqdn)s %(short)s/' /etc/hosts
-else
-    printf '127.0.1.1\t%%s %%s\n' %(fqdn)s %(short)s >> /etc/hosts
-fi
-id -u "$U" >/dev/null 2>&1 || useradd -m -s /bin/bash "$U"
-usermod -aG sudo "$U"
-for g in %(groups)s; do getent group "$g" >/dev/null && usermod -aG "$g" "$U"; done
-%(password)s
-H=$(getent passwd "$U" | cut -d: -f6)
-install -d -m 0700 -o "$U" -g "$U" "$H/.ssh"
-install -m 0600 -o "$U" -g "$U" "$D/authorized_keys" "$H/.ssh/authorized_keys"
-command -v sudo >/dev/null || apt-get -y -q install sudo
-install -m 0440 "$D/sudoers-kiwi" /etc/sudoers.d/kiwi-admin
-# our file only: a board's own file with loose permissions fails the whole check (Armbian's
-# armbian-newt-colors, 0644, 23 Nov 2026), and sudo itself reads ours anyway
-visudo -cqf /etc/sudoers.d/kiwi-admin
-install -d /etc/ssh/sshd_config.d
-grep -qi '^Include /etc/ssh/sshd_config.d/' /etc/ssh/sshd_config || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
-install -m 0644 "$D/sshd-kiwi.conf" /etc/ssh/sshd_config.d/50-kiwi.conf
-[ -s "$D/motd" ] && install -m 0644 "$D/motd" /etc/motd
-install -m 0644 "$D/kiwi-reboot-if-required.service" "$D/kiwi-reboot-if-required.timer" /etc/systemd/system/
-install -d -m 0700 %(role_dir)s
-install -m 0755 "$D/window-restart.sh" %(role_dir)s/window-restart.sh
-%(updates)s
-%(lock_root)s
-%(network)s
-systemctl daemon-reload
-sshd -t
-systemctl reload ssh 2>/dev/null || systemctl reload sshd
-echo "adopted: $U has the fleet's keys"
-"""
-
-_UPDATES_ON = """apt-get -y -q update
-apt-get -y -q install unattended-upgrades
-install -m 0644 "$D/20auto-upgrades" "$D/52kiwi-updates" /etc/apt/apt.conf.d/
-systemctl enable kiwi-reboot-if-required.timer"""
-
-
-# The board's fixed address (network.address), for the network service the board runs. A file of
-# systemd-networkd's that sorts before netplan's own (10-netplan-*), or the connection NetworkManager
-# has for the card. On an image's first start it takes effect at once; on a running board that is
-# being adopted over SSH with the next restart, so the session and the apply after it stay.
-_NETWORK = r"""
-dev=%(iface)s
-[ -n "$dev" ] || dev=$(ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}')
-if [ -n "$dev" ] && systemctl is-active -q systemd-networkd; then
-    install -d /etc/systemd/network
-    printf '%%s\n' '# kiwi-server: the fixed address of this machine, as the fleet file says (network.address)' \
-        '[Match]' "Name=$dev" '' '[Network]' 'Address=%(address)s' 'Gateway=%(gateway)s' %(dns)s 'DHCP=no' \
-        > /etc/systemd/network/05-kiwi-static.network
-    chmod 0644 /etc/systemd/network/05-kiwi-static.network
-    %(now)s
-    echo "its fixed address %(address)s is set (systemd-networkd, $dev)%(later)s"
-elif [ -n "$dev" ] && systemctl is-active -q NetworkManager && con=$(nmcli -g GENERAL.CONNECTION device show "$dev" 2>/dev/null) && [ -n "$con" ]; then
-    nmcli connection modify "$con" ipv4.method manual ipv4.addresses %(address)s ipv4.gateway %(gateway)s ipv4.dns %(dns_nm)s
-    %(now_nm)s
-    echo "its fixed address %(address)s is set (NetworkManager, $con)%(later)s"
-else
-    echo "its fixed address %(address)s is NOT set: neither systemd-networkd nor NetworkManager runs its card. Set it by hand" >&2
-fi
-"""
-
-
-def network_script(host, now=False):
-    """The lines that give a board its fixed address, or "" for one on DHCP."""
-    net = host.cfg.get("network") or {}
-    if net.get("dhcp", True) or not net.get("address") or not net.get("gateway"):
-        return ""
-    dns = config.dns_servers(net)
-    return _NETWORK % {
-        # the card the fleet file names (network.interface: a board with two ports), else the one of
-        # the default route
-        "iface": shlex.quote(str(net.get("interface") or "")),
-        "address": shlex.quote(str(net["address"])), "gateway": shlex.quote(str(net["gateway"])),
-        "dns": " ".join(shlex.quote("DNS=" + d) for d in dns), "dns_nm": shlex.quote(" ".join(dns)),
-        "now": "networkctl reload 2>/dev/null || systemctl restart systemd-networkd" if now else ":",
-        "now_nm": 'nmcli connection up "$con" >/dev/null 2>&1 || true' if now else ":",
-        "later": "" if now else ": it takes it with its next reboot"}
-
-
-def script(host, lock_root=False):
-    a = host.admin
-    pw = host.password_hash()
-    return _SCRIPT % {
-        "user": shlex.quote(a["user"]),
-        "short": shlex.quote(host.hostname.split(".", 1)[0]),
-        "fqdn": shlex.quote(host.hostname),
-        "groups": " ".join(shlex.quote(str(g)) for g in (a.get("groups") or []) if str(g) not in ("sudo", "docker")),
-        "password": ("usermod -p %s \"$U\"" % shlex.quote(pw)) if pw else "",
-        "role_dir": debian.ROLE_DIR,
-        "updates": _UPDATES_ON if host.updates()["enabled"] else "",
-        # an image's root has the maker's well-known password (Armbian: 1234); a running board's is the owner's
-        "lock_root": ("passwd -l root >/dev/null\n"
-                      "grep -ls -- '--autologin root' /etc/systemd/system/*getty@.service.d/*.conf | xargs -r rm -f")
-                     if lock_root else "",
-        # lock_root is an image's first start: its address at once; a running board with its next restart
-        "network": network_script(host, now=lock_root),
-    }
+def _ssh_system(host):
+    system = systems.get(host.target)
+    if system.ADOPT != "ssh":
+        raise KiwiError("%s: adopt is for target: debian or armbian, or coreos for a machine the starter stick installed "
+                        "(its target is %s)" % (host.name, host.target))
+    return system
 
 
 def bundle_files(host, lock_root=False):
-    """The script and its files: name -> (text, mode)."""
-    files = debian.iso_files(host, "")
-    out = {"adopt.sh": (script(host, lock_root), 0o700)}
-    out.update((f, files[f]) for f in _FILES)
-    return out
+    return _ssh_system(host).adopt_files(host, lock_root=lock_root)
 
 
 def bundle(host):
     """A tar.gz of the script and its files, as bytes."""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name, (text, mode) in bundle_files(host).items():
-            data = text.encode()
-            info = tarfile.TarInfo(name)
-            info.size, info.mode = len(data), mode
-            tar.addfile(info, io.BytesIO(data))
-    return buf.getvalue()
+    return archive(bundle_files(host))
 
 
-_COREOS_HEAD = r"""
-set -eu
-D=$(cd "$(dirname "$0")" && pwd)
-[ -e /run/ostree-booted ] || { echo "not a CoreOS system: this adopts a machine the starter stick installed" >&2; exit 3; }
-put() {     # put <file of the bundle> <mode> <path> [keep: not over a file that is there]
-    if [ "${4:-}" = keep ] && [ -e "$3" ]; then return 0; fi
-    install -D -m "$2" "$D/$1" "$3"
-    restorecon -F "$3" 2>/dev/null || true
-}
-"""
-
-_COREOS_USER = r"""
-U=%(user)s
-id -u "$U" >/dev/null 2>&1 || useradd -m "$U"
-for g in %(groups)s; do getent group "$g" >/dev/null && usermod -aG "$g" "$U"; done
-%(password)s
-H=$(getent passwd "$U" | cut -d: -f6)
-install -d -m 0700 -o "$U" -g "$U" "$H/.ssh" "$H/.ssh/authorized_keys.d"
-# where Ignition puts the keys of an install: the machine is then like an installed one
-install -m 0600 -o "$U" -g "$U" "$D/authorized_keys" "$H/.ssh/authorized_keys.d/ignition"
-restorecon -RF "$H/.ssh" 2>/dev/null || true
-hostnamectl set-hostname "$(cat /etc/hostname)" 2>/dev/null || true
-"""
-
-
-def coreos_files(host, role_script, root_encrypted=False):
-    """What Ignition gives a CoreOS machine at its install, for one that runs already: a script
-    and the files it puts in place, name -> (text, mode). `root_encrypted`: its root is in LUKS
-    already (the starter stick's, with a TPM)."""
-    if systems.get(host.target).ADOPT != "starter":
-        raise KiwiError("%s: a machine that runs CoreOS is adopted as target: coreos (its target is %s)"
-                        % (host.name, host.target))
-    rings = unlock.wanted(host)
-    if rings and not root_encrypted:
-        raise KiwiError("%s: its disk is not encrypted, and a disk in use cannot be encrypted. Take `unlock` out of its "
-                        "settings, or install the machine anew: the starter stick encrypts it on a machine with a TPM 2.0"
-                        % host.name)
-    bu = coreos.build_butane(host, role_script)
-    storage = bu.get("storage") or {}
-    if bu.get("boot_device") or storage.get("luks") or storage.get("disks") or storage.get("filesystems"):
-        raise KiwiError("%s: a disk that is in use cannot be changed. Install the machine from its own install media"
-                        % host.name)
-    if bu.get("kernel_arguments"):
-        raise KiwiError("%s: kernel arguments come with an install, not with a machine that runs" % host.name)
-    out, lines = {}, [_COREOS_HEAD]
-    if rings:       # what Ignition would set for rings: the network before the root, at the next start
-        lines.append(unlock.OSTREE_WAITS)
-        lines.append("ostree_waits kargs %s >/dev/null" % " ".join(
-            shlex.quote("--append-if-missing=%s" % k) for k in coreos._unlock_kargs(host, [True])))
-    for d in storage.get("directories") or []:
-        lines.append("install -d -m %04o %s" % (int(d.get("mode", 0o755)), shlex.quote(d["path"])))
-    for i, f in enumerate(storage.get("files") or []):
-        contents = f.get("contents") or {}
-        if set(contents) - {"inline"} or set(f) - {"path", "mode", "overwrite", "contents"}:
-            raise KiwiError("%s: %s cannot be put on a machine that runs (only plain files with their text are)"
-                            % (host.name, f.get("path")))
-        out["f%d" % i] = (contents.get("inline", ""), 0o600)
-        lines.append("put f%d %04o %s%s" % (i, int(f.get("mode", 0o644)), shlex.quote(f["path"]),
-                                              "" if f.get("overwrite", True) else " keep"))
-    for ln in storage.get("links") or []:
-        lines.append("ln -sfn %s %s" % (shlex.quote(ln["target"]), shlex.quote(ln["path"])))
-    user = bu["passwd"]["users"][0]
-    out["authorized_keys"] = ("".join(k.rstrip("\n") + "\n" for k in user.get("ssh_authorized_keys") or []), 0o600)
-    lines.append(_COREOS_USER % {
-        "user": shlex.quote(user["name"]),
-        "groups": " ".join(shlex.quote(str(g)) for g in user.get("groups") or []),
-        "password": ("usermod -p %s \"$U\"" % shlex.quote(user["password_hash"])) if user.get("password_hash") else ""})
-    now, later = [], []
-    for i, u in enumerate((bu.get("systemd") or {}).get("units") or []):
-        name = shlex.quote(u["name"])
-        if u.get("contents"):
-            out["u%d" % i] = (u["contents"], 0o600)
-            lines.append("put u%d 0644 /etc/systemd/system/%s" % (i, name))
-        for j, drop in enumerate(u.get("dropins") or []):
-            out["u%d-%d" % (i, j)] = (drop.get("contents", ""), 0o600)
-            lines.append("put u%d-%d 0644 /etc/systemd/system/%s.d/%s" % (i, j, name, shlex.quote(drop["name"])))
-        if u.get("mask"):
-            later.append("systemctl mask %s" % name)
-        elif u.get("enabled") is False:
-            later.append("systemctl disable --now %s 2>/dev/null || true" % name)
-        elif u.get("enabled"):
-            # a service of the system, or a timer, starts as it would have at the first boot. The first-boot
-            # units (the role) wait: `apply` runs the role right after this
-            (now if not u.get("contents") or u["name"].endswith(".timer") else later).append(
-                "systemctl enable %s%s" % ("--now " if not u.get("contents") or u["name"].endswith(".timer") else "", name))
-    lines += ["systemctl daemon-reload"] + later + now
-    lines += ["sshd -t", "systemctl reload sshd", 'echo "adopted: $U has the admin SSH keys"', ""]
-    out["adopt.sh"] = ("\n".join(lines), 0o700)
-    return out
-
-
-def run_coreos(host, login, role_script, key=None, runner=subprocess.run):
-    """Take over a machine that runs CoreOS: copy the files and run the script, as `login`
-    (the user the starter made, with sudo) with `key`. Returns the admin target."""
-    opts = ["-o", "ConnectTimeout=15", "-o", "BatchMode=yes"]
-    if key:
-        opts += ["-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
-    if remote.KNOWN_HOSTS:
-        opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
-    url = login if login.startswith("ssh://") else "ssh://" + login
-    who = url[len("ssh://"):].rsplit("@", 1)
-    if len(who) != 2:
-        raise KiwiError("--as wants the machine's login, user@address (as in: core@192.168.1.30)")
-    ssh = ["ssh"] + opts + ["-p", str(remote.port_of(url)), "%s@%s" % (who[0], remote.address_of(url))]
-    r = runner(ssh + ["sudo cryptsetup status root >/dev/null 2>&1 && echo encrypted || echo plain"],
-               capture_output=True, text=True)
-    root_encrypted = r.returncode == 0 and (r.stdout or "").strip() == "encrypted"
-    files = coreos_files(host, role_script, root_encrypted)
+def archive(files):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for name, (text, mode) in files.items():
@@ -276,18 +55,18 @@ def run_coreos(host, login, role_script, key=None, runner=subprocess.run):
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(data), mode
             tar.addfile(info, io.BytesIO(data))
-    dest = "/var/tmp/kiwi-adopt"       # not /tmp: the files hold the role script, and /tmp is everyone's
-    r = runner(ssh + ["sudo rm -rf %s && sudo install -d -m 0700 %s && sudo tar -xz -C %s" % (dest, dest, dest)],
-               input=buf.getvalue())
-    if r.returncode != 0:
-        raise KiwiError("%s: could not copy the files to %s" % (host.name, login))
-    util.say("%s: taking it over" % host.name)
-    r = runner(ssh + ["sudo bash %s/adopt.sh; rc=$?; sudo rm -rf %s; exit $rc" % (dest, dest)])
-    if r.returncode != 0:
-        raise KiwiError("%s: the adopt script exited with %d" % (host.name, r.returncode))
-    tgt = admin_target(host, login)
-    _check_login(host, tgt)
-    return tgt
+    return buf.getvalue()
+
+
+def coreos_files(host, role_script, root_encrypted=False):
+    """What Ignition gives a CoreOS machine at its install, for one that runs already: a script
+    and the files it puts in place, name -> (text, mode). `root_encrypted`: its root is in LUKS
+    already (the starter stick's, with a TPM)."""
+    system = systems.get(host.target)
+    if system.ADOPT != "starter":
+        raise KiwiError("%s: a machine that runs CoreOS is adopted as target: coreos (its target is %s)"
+                        % (host.name, host.target))
+    return system.adopt_files(host, role_script, root_encrypted=root_encrypted)
 
 
 # seconds between the tries of the last check: sshd has just read its settings again and takes no connection for a moment
@@ -338,9 +117,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
     ssh through an askpass that reads it from a file in RAM, and to sudo on its stdin. "": a key and no prompt.
     `taken`: called once the machine has all an adoption puts on it, before the last look at its login.
     Returns the admin target."""
-    if systems.get(host.target).ADOPT != "ssh":
-        raise KiwiError("%s: adopt is for target: debian or armbian, or coreos for a machine the starter stick installed "
-                        "(its target is %s)" % (host.name, host.target))
+    _ssh_system(host)
     user = (login[len("ssh://"):] if login.startswith("ssh://") else login).rsplit("@", 1)
     if len(user) != 2:
         raise KiwiError("--as wants the board's login, user@address (as in: odroid@192.168.2.40)")
@@ -362,7 +139,9 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
             for own in ("id_ed25519", "id_ecdsa", "id_rsa"):
                 if os.path.isfile(os.path.expanduser("~/.ssh/" + own)):
                     opts += ["-i", os.path.expanduser("~/.ssh/" + own)]
-        if remote.KNOWN_HOSTS:
+        if remote.setup_opts(login):
+            opts += remote.setup_opts(login)
+        elif remote.KNOWN_HOSTS:
             opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
         dest = "/tmp/kiwi-adopt"
         if password is not None:
@@ -417,6 +196,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
         runner(["ssh"] + opts + ["-O", "exit", login], capture_output=True)
         if r.returncode != 0:
             raise KiwiError("%s: the adopt script exited with %d" % (host.name, r.returncode))
+    remote.installed_anew(host, login)
     tgt = admin_target(host, login)
     if taken:
         taken()

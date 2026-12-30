@@ -22,23 +22,45 @@ def totp(secret):
     return str((struct.unpack(">I", h[o:o + 4])[0] & 0x7fffffff) % 10 ** 6).zfill(6)
 
 
-def people():
-    ctx = ssl.create_default_context(cafile=LAB + "ca.pem")
+def credentials(link, password=False, second=False):
+    """What the page behind a reset link saves: a password, a TOTP or both."""
+    ctx, out = ssl.create_default_context(cafile=LAB + "ca.pem"), {}
 
     def api(path, body):
         q = urllib.request.Request(IDM + "/v1/credential/" + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
         with urllib.request.urlopen(q, context=ctx) as r:
             return json.load(r)
-    out = {}
-    for n in ("mira", "omar"):
-        with open(LAB + n + ".reset") as fh:
-            session = api("_exchange_intent", fh.read().strip())[0]
-        pw = base64.b32encode(os.urandom(15)).decode().lower()
-        api("_update", [{"password": pw}, session])
+    session = api("_exchange_intent", link)[0]
+    if password:
+        out["pw"] = base64.b32encode(os.urandom(15)).decode().lower()
+        api("_update", [{"password": out["pw"]}, session])
+    if second:
         made = next(iter(api("_update", ["totpgenerate", session])["mfaregstate"].values()))
-        out[n] = {"pw": pw, "totp": base64.b64encode(bytes(made["secret"])).decode()}
-        api("_update", [{"totpverify": [int(totp(out[n]["totp"])), "drill"]}, session])
-        api("_commit", session)
+        out["totp"] = base64.b64encode(bytes(made["secret"])).decode()
+        api("_update", [{"totpverify": [int(totp(out["totp"])), "drill"]}, session])
+    api("_commit", session)
+    return out
+
+
+def ask(what, name):
+    """The shell script beside us asks the accounts as an admin: `status` NAME (its credentials), `reset` NAME (a link's token),
+    `rule` (from now on nobody saves a password alone)."""
+    path = LAB + "ask/%s.%s.%d" % (what, name, time.time_ns())
+    with open(path, "w"):
+        pass
+    for _ in range(150):
+        if os.path.exists(path + ".said"):
+            with open(path + ".said") as fh:
+                return fh.read()
+        time.sleep(0.2)
+    raise OSError("the accounts did not answer")
+
+
+def people():
+    out = {}
+    for n in ("mira", "omar", "ava"):               # (ava's account is older than the rule: a password, nothing else)
+        with open(LAB + n + ".reset") as fh:
+            out[n] = credentials(fh.read().strip(), password=True, second=n != "ava")
     with open(LAB + "people.json", "w") as fh:
         json.dump(out, fh)
 
@@ -55,6 +77,15 @@ def serve():
         client = json.load(fh)
     c.admin_client, c.play_ca = (lambda: client), (lambda: LAB + "ca.pem")
     c.lock_after = lambda: float(open(LAB + "minutes").read()) if os.path.exists(LAB + "minutes") else 5
+
+    rule = lambda: os.path.exists(LAB + "factor")           # noqa: E731
+
+    def accounts(what, name="", *_more, **_how):        # as modules/accounts/accounts.sh answers `login` (tried against the same Kanidm on its own)
+        if what != "login":
+            raise t.util.KiwiError("the drill's accounts answer `login` alone")
+        return {"name": name, "required": rule(), "second_factor": "totp" in ask("status", name).lower(), "credential": "password"}
+    c.has_accounts, c.accounts, policy = rule, accounts, c.factor_policy        # (without the rule the page has no accounts to ask, as before)
+    c.factor_policy = lambda: (("fig", rule()),) + policy()[1:]
     asked = ["lab"]
     c.admin_back = lambda: "https://control.%s.test:8443/login/back" % asked[0]
 
@@ -79,6 +110,52 @@ def serve():
         async with await asyncio.start_server(door, "127.0.0.1", 8443, ssl=ctx) as s:
             await s.serve_forever()
     asyncio.run(main())
+
+
+def second_factor(browser, who, gives, say):
+    """The network requires a second factor since today, and ava has a password alone."""
+    site = SITES[0]
+    print("--- second factor")
+    ctx = browser.new_context(ignore_https_errors=True, viewport={"width": 900, "height": 640})
+    pg = ctx.new_page()
+    me = lambda: pg.evaluate("fetch('/api/me').then(async r=>[r.status, await r.text()])")          # noqa: E731
+    pg.goto(site + "/login")
+    pg.click("text=Log in with account")
+    gives(pg, "ava")
+    say(pg.url == site + "/" and me()[0] == 200, "without the rule ava logs in with a password alone (%s)" % pg.url)
+    ask("rule", "all")
+    with open(LAB + "factor", "w"):
+        pass
+    pg.goto(site + "/machines")
+    say(pg.url == site + "/second-factor", "the rule reaches the login that is open (%s)" % pg.url)
+    pg.screenshot(path=LAB + "shots/second-factor.png")
+    status, body = me()
+    say(status == 403 and "second-factor-required" in body, "programs get the refusal by its name (%d)" % status)
+    pg.click("text=Done")
+    pg.wait_for_load_state("load")
+    say("still needs a second factor" in pg.inner_text("body"), "Done without one says so")
+    pg.screenshot(path=LAB + "shots/second-factor-still.png")
+    pg.click("text=Log out")
+    pg.wait_for_load_state("load")
+    say("Log in with account" in pg.inner_text("body"), "Log out works there")
+    pg.goto(site + "/login")
+    pg.click("text=Log in with account")
+    steps = gives(pg, "ava")
+    say(pg.url == site + "/second-factor" and "totp" not in steps, "a new login lands there too (%s, %s)" % (steps, pg.url))
+    who["ava"].update(credentials(ask("reset", "ava").strip(), second=True))
+    pg.click("text=Done")
+    pg.wait_for_load_state("load")
+    say(pg.url.split("?")[0] == site + "/" and me()[0] == 200, "with a second factor Done opens the page (%s)" % pg.url)
+    pg.screenshot(path=LAB + "shots/second-factor-done.png")
+    ctx.close()
+    ctx = browser.new_context(ignore_https_errors=True, viewport={"width": 900, "height": 640})
+    pg = ctx.new_page()
+    pg.goto(site + "/login")
+    pg.click("text=Log in with account")
+    steps = gives(pg, "ava")
+    say("totp" in steps and pg.url == site + "/", "the next login asks for it and is in (%s)" % steps)
+    ctx.close()
+    os.remove(LAB + "factor")
 
 
 def walk():
@@ -201,6 +278,7 @@ def walk():
                 say("Logged in as omar" in text(), "after its time the page covers itself")
                 os.remove(LAB + "minutes")
             ctx.close()
+        second_factor(browser, who, gives, say)
         browser.close()
     print("page-lock-kanidm: %s" % ("FAILED: %d" % len(bad) if bad else "all passed"))
     sys.exit(1 if bad else 0)

@@ -55,3 +55,29 @@ reply() {
 }
 trap reply EXIT
 '''
+
+
+def encrypted_disk(write, home, cut=""):
+    """One password per line. A Tang binding opens its own slot, even after another slot is removed."""
+    for command, script in {
+        "findmnt": 'case "$*" in *FSTYPE*) echo ext4 ;; *) echo /dev/mapper/root ;; esac',
+        "lsblk": 'case "$*" in *NAME,TYPE*) echo "/dev/mapper/root crypt"; echo "/dev/vda3 part" ;; *) echo "/dev/vda3 crypto_LUKS" ;; esac',
+        "systemctl": 'case "$1" in is-system-running) if [ -e busy ]; then echo starting; else echo running; fi ;; list-units) exit 0 ;; *) exit 1 ;; esac',
+        "clevis": r'''case $2 in
+            list) awk '/^clevis-key$/ {print NR-1 ": tang {}"}' keys ;;
+            pass) [ ! -e offline ] && echo clevis-key ;;
+            *) exit 1 ;; esac''',
+        "cryptsetup": cut + r'''echo "$*" >> cryptsetup
+case "$1" in
+open) if [ "$3" = --key-slot ]; then [ "$(cat)" = "$(sed -n "$(($4+1))p" keys)" ] || exit 2
+      else grep -qxF "$(cat "$4")" keys || exit 2; fi ;;
+luksUUID) echo abcd-1234 ;;
+luksDump) echo 'Version: 2'; echo Keyslots:; awk 'NF {print "  " NR-1 ": luks2"}' keys; echo Tokens:; echo Digests: ;;
+luksHeaderBackup) cp keys "$4" ;;
+luksHeaderRestore) cp "$5" keys ;;
+luksKillSlot) sed -i "$((${!#}+1))s/.*//" keys ;;
+luksAddKey) [ ! -e add-fails ] || { echo "No space left" >&2; exit 1; }
+    grep -qxF "$(cat "$4")" keys || exit 2; { cat "$6"; echo; } >> keys ;;
+*) exit 1 ;; esac''',
+    }.items():
+        write("bin/" + command, "#!/bin/bash\ncd " + home + "\n" + script.replace("%(t)s", home) + "\n", 0o755)

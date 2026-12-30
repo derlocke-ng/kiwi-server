@@ -385,9 +385,14 @@ class TestApiForms(FormsBase):
             head = {"Authorization": "Bearer tok", "Accept": "application/json", **({"X-Kiwi-Own": own} if own is not None else {})}
             with urllib.request.urlopen(urllib.request.Request(self.url + "/controllers", headers=head)) as r:
                 place = json.loads(r.read())["place"]
-            return [x["go"] for p in place["parts"] if p.get("title") == "This controller" for x in p["rows"] if x["title"] == "Network password"]
+            return [x.get("go") or "" for p in place["parts"] if p.get("title") == "This controller" for x in p["rows"] if x["title"] == title]
+        title = "Network password"
         for own, there in ((None, []), ("", []), ("recovery", []), ("recover", ["/recover"]), ("move, recover", ["/recover"])):
             self.assertEqual(rows(own), there, own)
+        self.enterContext(mock.patch.multiple(self.c.cred_reset(), _who=lambda: {"phone": "age1phone"}, _is_admin=lambda name: True))
+        title = "Credential reset"          # (the row is there for every Kiwi; it leads somewhere where that Kiwi has the screen)
+        for own, there in ((None, ""), ("recover", ""), ("recover, reset", "/credential-reset")):
+            self.assertEqual(rows(own), [there], own)
 
     def test_the_recovery_key_is_tried_and_nothing_else_happens(self):
         """The Recovery plan's Try…, on the page and as Kiwi asks: compared only, the store as it was, the day kept until the

@@ -265,6 +265,20 @@ class TestTheKeySlots(OnTheMachine):
         self.assertEqual(list(self.run_slots([(at, "tang", "-"), (os.path.join(self.t, "link", "none"), "tang", "-")]).items()),
                          [(at, ["bound now", "bound"]), (os.path.join(self.t, "link", "none"), ["absent"])])
 
+    def test_the_token_is_measured_before_binding_each_disk(self):
+        disks = {"a": {"slots": [PW], "area": 16384}, "b": {"slots": [PW], "area": 65536},
+                 "c": {"slots": [PW], "area": 65536, "used": 60000}, "d": {"slots": [PW], "dump_fails": True}}
+        self.put(**disks)
+        self.table(*[(self.p(n), "uuid-" + n, "tang") for n in disks])
+        tree = {"t": 1, "pins": {"tang": [{"url": URL, "adv": {"key": "x" * 14000}}]}}
+        said = self.run_slots([(self.p(n), "tang", "-") for n in disks], tree=tree)
+        self.assertEqual([n for n in disks if self.disk(n)["clevis"]], ["b"])
+        self.assertEqual(len([s for s in self.calls("clevis") if "luks bind" in s]), 1)
+        for n in "acd":
+            self.assertTrue(self.opens(n, PW))
+            self.assertIn("LUKS header", said[self.p(n)][-1])
+        self.assertIn("could not be checked.", said[self.p("d")][-1])
+
     def test_only_the_second_way_does_not_fit_on_a_data_disk(self):
         at = self.p("data")
         self.put(a={"slots": [PW]})
@@ -287,7 +301,7 @@ class TestTheKeySlots(OnTheMachine):
             self.assertEqual(unlock.data_disks(h, "t", servers={}), {at: "bound"})
             self.assertEqual(self.disk("a"), before)
             self.put(tang=True)
-            write(clevis, tool.replace("exec ", 'case "$*" in *second*) exit 1 ;; esac\nexec '))
+            write(clevis, tool.replace("exec ", 'case "$*" in *second*) head -c 15000 /dev/zero | tr "\\0" x; exit 0 ;; esac\nexec '))
             for force in (False, True):
                 self.assertEqual(unlock.data_disks(h, "t", servers={}, anew=force), {at: "bound"})
                 self.assertEqual(self.disk("a") != before, force)     # only a rotation replaces the old binding
@@ -590,7 +604,8 @@ class TestTheAgent(OnTheMachine):
     def rings(self, urls):
         import shlex
         s = machineagent.SCRIPT
-        body = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, s, re.S | re.M).group(0) for f in ("own_disks", "apply_lock", "ring_bind", "rings"))
+        body = luks.TANG_ROOM + "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, s, re.S | re.M).group(0)
+                                          for f in ("own_disks", "apply_lock", "ring_bind", "rings"))
         eng = os.path.join(self.t, "engine")
         folder = os.path.join(eng, "aa-bb", "kiwi", "unlock")
         os.makedirs(folder, exist_ok=True)
@@ -606,6 +621,26 @@ class TestTheAgent(OnTheMachine):
 
     def urls(self, name):
         return sorted(p["url"] for c in self.disk(name)["clevis"].values() for p in json.loads(c["cfg"])["pins"]["tang"])
+
+    def test_an_unreadable_header_is_retried(self):
+        cfg = '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}'
+        self.put(system={"slots": [PW, "k"], "clevis": {"1": {"cfg": cfg, "key": "k"}}, "dump_fails": True})
+        self.system("system")
+        self.assertIn("could not be checked.", self.rings(["http://new"]))
+        self.assertNotIn(" full ", util.read_text(os.path.join(self.t, "engine", "rings.tried")))
+        self.assertFalse(any("luks bind" in s for s in self.calls("clevis")))
+
+    def test_the_agent_keeps_the_old_binding_if_the_token_would_not_fit(self):
+        cfg = '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}'
+        self.put(system={"slots": [PW, "k"], "clevis": {"1": {"cfg": cfg, "key": "k"}}, "used": 12200})
+        self.system("system")
+        status = self.rings(["http://new"])
+        why = "The new binding does not fit the LUKS header. The old binding stays. Run Apply."
+        self.assertEqual(status, "waits " + why)
+        report = facts.parse("engine_rings=" + status + "\n")
+        self.assertEqual([p["text"] for p in facts.assess(report)[1] if p.get("key") == "rings-bind"], [why])
+        self.assertEqual(self.urls("system"), ["http://old"])
+        self.assertFalse(any("luks bind" in s for s in self.calls("clevis")))
 
     def test_a_data_disk_is_not_the_system_disk_and_follows_its_tree(self):
         a, b = "http://10.0.0.1:7500", "http://203.0.113.5:7612"
@@ -666,7 +701,8 @@ class TestTheRole(OnTheMachine):
         again = self.run_role([(self.dev("a"), at, "xfs", True)], {at: "tang"})    # a second apply: nothing made anew
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertEqual(util.read_bytes(kf), key)
-        self.assertEqual(len([c for c in self.calls("cryptsetup") if "luksFormat" in c]), 1)
+        made, = [c for c in self.calls("cryptsetup") if "luksFormat" in c]
+        self.assertIn("--luks2-metadata-size 64k --luks2-keyslots-size 16646144", made)
 
     def test_a_power_cut_while_a_disk_is_formatted_is_made_good_by_the_next_apply(self):
         """A LUKS header without a key slot, or a filesystem that does not mount, passed for data: every apply after it

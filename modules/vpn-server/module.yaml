@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.21.0
+  version: 1.22.1
   description: "WireGuard connects devices, desktops and nodes to the network."
   category: core
   node_types: [master]
@@ -27,6 +27,7 @@ templates:
   compose: docker-compose.yml.j2
   start_script: start.sh.j2
   fed_key: wg-fed.key.j2
+  shares_rules: shares.rules.j2
   groups_rules: groups.rules.j2
   groups_spare: groups.rules.j2
   groups_minimum: groups.rules.j2
@@ -51,6 +52,7 @@ outputs:
   start_script: { path: "{{ container_prefix }}-vpn-server/start.sh", mode: 0755 }
   # the link to partner networks: its private key, for nobody but root (start.sh, which every user here may read, held it)
   fed_key: { path: "{{ container_prefix }}-vpn-server/wg-fed.key", mode: 0600, when: federation }
+  shares_rules: { path: "{{ container_prefix }}-vpn-server/shares.rules", mode: 0644, when: federation, live: true }
   # (start.sh loads it again when it changes: another rule restarts nothing)
   groups_rules: { path: "{{ container_prefix }}-vpn-server/groups.rules", mode: 0644, live: true }
   # The spare has the same rules. The minimum keeps the group restrictions on SSH and the control node.
@@ -267,7 +269,7 @@ settings:
     help: |
       Access rules for each VPN group. YAML: name -> {subnet, reach, peers, internet, admin}.
       Two more, for a device in several groups (member_of): block, and with two masters exit.
-      reach: what on the VPN the group may reach — all (default), nodes (every node), apps (the services of every app on every node and nothing else of them), a node by its name, one service of a node (cloud.papaya: its web address only), one port of a node (papaya:22), addresses or subnets. Of this master itself every group reaches the names (DNS) and ping, the Tor SOCKS port when it may use the internet, XMPP here with apps or nodes, and the admin services with admin; the rest of it only with all, its name, or one of its ports (NAME:5222).
+      reach: what on the VPN the group may reach — all (default; also what linked networks share with this one, with or without internet), nodes (every node), apps (the services of every app on every node and nothing else of them), a node by its name, one service of a node (cloud.papaya: its web address only), one port of a node (papaya:22), addresses or subnets. Of this master itself every group reaches the names (DNS) and ping, the Tor SOCKS port when it may use the internet, XMPP here with apps or nodes, and the admin services with admin; the rest of it only with all, its name, or one of its ports (NAME:5222).
       peers: may members reach other devices (default true). internet: may they leave through the exit (default true). admin: may they open the admin services (default false): the master's pihole.<hostname>, and on every node the control page, Portainer, Pi-hole, the backup server and the cache. Without it a node refuses the group those services, whatever else it reaches there, unless one is named in reach.
       block: what the group refuses, in the words of reach, and internet, peers, admin. A port block covers TCP and UDP. A block wins over what another group of the same device gives. A switch that is off is no block: another group may have it on.
       Devices outside every group reach everything, admin services as admin_from_mesh says; those in no_group_subnet reach nothing.

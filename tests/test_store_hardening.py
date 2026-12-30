@@ -493,7 +493,7 @@ class TestChangingWhoCanOpen(StoreBase):
 
     def test_init_leaves_an_existing_recipients_file_alone(self):
         write(self.st.recipients, "previous list")
-        with self.assertRaises(FileExistsError):
+        with self.assertRaisesRegex(KiwiError, "is left of an earlier try"):
             self.st.init()
         self.assertEqual(util.read_text(self.st.recipients), "previous list")
         self.assertFalse(self.st.exists())

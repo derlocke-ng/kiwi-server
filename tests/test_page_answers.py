@@ -62,7 +62,7 @@ def mute(f):
             continue
         if re.search(r"scim_page\(request, \{", said) or said == "r":       # (a token shown once; its headers set after)
             continue
-        if said.startswith(("Response(", "page('erase.html'")):             # (a file; where a person has data)
+        if said.startswith(("Response(", "page('erase.html'", "RedirectResponse('/accounts/sign-on/")):     # (a file; where a person has data; whose an app's users are)
             continue
         out.append((n.lineno, said[:110]))
     return out

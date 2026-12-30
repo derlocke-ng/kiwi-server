@@ -629,6 +629,28 @@ def device_names(folder):
     return sorted(f[:-5] for f in files if f.endswith(".conf") and access.DEVICE.fullmatch(f[:-5]))      # (a sync's conflict copy is no device)
 
 
+def whose_of(folder):
+    """The record of whose the controllers and the devices are, beside `folder` (secrets/devices); {} where there is none."""
+    import json
+    import os
+    from . import util
+    try:
+        got = json.loads(util.read_text(os.path.join(os.path.dirname(folder), "controllers.json")))
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def persons_of(whose):
+    """{device: its person} by the controllers' record (secrets/controllers.json): a controller's own device by its controller."""
+    from . import persons
+    out = {n: e["person"] for n, e in persons.record(whose).items()}
+    for n, e in (whose.get("controllers") or {}).items():
+        if e.get("person") and e["person"] not in ("*", "-"):
+            out.update({x: e["person"] for x in (n, (e.get("device") or {}).get("name")) if x})
+    return out
+
+
 def device_rows(folder, names, info):
     """Every device with what its WireGuard config says: [{name, address, group, master, site, split, places, internet,
     own_key, tunnel_choice}]. `tunnel_choice`: may the person of a controller's own phone change its tunnel (None: no such phone;
@@ -636,7 +658,6 @@ def device_rows(folder, names, info):
     (two-masters.md): its address on each (`places`), and the master that carries its Internet (`internet`, its first
     peer). The control page (control.device_rows) and Kiwi Server read them the same way."""
     import ipaddress
-    import json
     import os
     from . import util, wgconf
     from . import access
@@ -653,11 +674,12 @@ def device_rows(folder, names, info):
             nets.append((g, ipaddress.ip_network(str(cidr), strict=False)))
         except ValueError:
             pass
+    whose = whose_of(folder)
     try:
-        whose = json.loads(util.read_text(os.path.join(os.path.dirname(folder), "controllers.json")))
         own = {d["name"]: d.get("tunnel_choice") is True for d in (e.get("device") for e in whose["controllers"].values()) if d}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        own = {}
+    except (KeyError, TypeError, AttributeError):
+        whose, own = {}, {}
+    persons = persons_of(whose)
     out = []
     for n in names:
         access.check_device(n, temporary=True)
@@ -692,7 +714,7 @@ def device_rows(folder, names, info):
                "exit_from": next((g for g in mine if ways.get(g)), "") if len({ways[g] for g in mine if ways.get(g)}) > 1 else "",
                "waits": wait, "master": at[0], "site": at[1],
                "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1), "places": [], "internet": "",
-               "tunnel_choice": own.get(n),
+               "tunnel_choice": own.get(n), "person": persons.get(n, ""),
                "own_key": wgconf.own_key(text)}         # its key made on the phone: nothing here to scan
         if two:         # a phone's one config has both; a computer's agent has a config per master
             configs = {two[0]["name"]: text}

@@ -3,9 +3,17 @@ services:
   {{ container_prefix }}-git:
     image: {{ image }}
     container_name: {{ container_prefix }}-git
-    user: "{{ user_id }}:{{ user_id }}"
     entrypoint: ["/bin/sh"]
+{% if user_id is none %}
+    # Only the switch to the owner of the mounted folder needs these privileges.
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    command: ["/kiwi-start.sh", "as-owner"]
+{% else %}
+    user: "{{ user_id }}:{{ user_id }}"
     command: ["/kiwi-start.sh"]
+{% endif %}
     environment:
       - FORGEJO__database__DB_TYPE=sqlite3
       - FORGEJO__server__DOMAIN={{ git_host }}
@@ -75,7 +83,11 @@ services:
     restart: unless-stopped
     # Forgejo's own health page
     healthcheck:
+{% if user_id is none %}
+      test: ["CMD", "/bin/su", "-p", "-s", "/bin/sh", "-c", "exec curl -fsS -o /dev/null http://127.0.0.1:3000/api/healthz", "git"]
+{% else %}
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/api/healthz"]
+{% endif %}
       interval: 60s
       timeout: 10s
       retries: 3

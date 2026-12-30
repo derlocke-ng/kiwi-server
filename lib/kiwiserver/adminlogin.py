@@ -7,7 +7,62 @@ import os
 import re
 import threading
 
-from . import fleetstate, store, ui, util
+from . import config, fleetstate, joinlogin, store, ui, util
+
+
+def factor_setting(data):
+    """The local setting tells us when to ask again. Only Accounts knows which rules apply to this person."""
+    defaults = data.get("defaults") or {}
+    for name, host in (data.get("hosts") or {}).items():
+        role = (host or {}).get("role") or defaults.get("role")
+        settings = config.deep_merge(defaults.get(role) or {}, (host or {}).get(role) or {})
+        if "accounts" in (settings.get("modules") or []):
+            return name, bool((settings.get("accounts") or {}).get("second_factor"))
+    return "", False
+
+
+class LoginFactor:
+    """One answer per login, shared by its tabs and every refresh of its cookie."""
+    AGAIN = 300                 # seconds until Accounts that did not answer are asked again (they start again with the apply that brings the rule)
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.setting = self.pending = None
+        self.limited = self.announced = False
+        self.again = 0
+
+    def check(self, control, name, done, signing_in):
+        with self.lock:
+            setting, applied, changed = control.factor_policy()
+            if not signing_in and self.setting == setting and self.pending in (None, applied) and not (done and self.limited) \
+                    and not (self.again and control.clock() >= self.again):
+                return self.limited
+            try:
+                answer = control.accounts("login", name) if control.has_accounts() else dict(required=False, second_factor=False)
+                if not isinstance(answer, dict) or answer.get("name", name) != name or not all(
+                        isinstance(answer.get(k), bool) for k in ("required", "second_factor")):
+                    raise ValueError("Accounts did not report the second factor.")
+            except (util.KiwiError, OSError, ValueError, TypeError, AttributeError) as e:
+                joinlogin.factor_warning(name, e)
+                # An unanswered login goes on. An existing limit needs confirmation before it can be lifted.
+                self.setting, self.pending, self.again = setting, None, control.clock() + self.AGAIN
+                if done and self.limited:
+                    raise util.KiwiError("Accounts did not answer. Try again.")
+                return self.limited
+            before, self.limited, self.again = self.limited, answer["required"] and not answer["second_factor"], 0
+            if answer["required"]:
+                control.admin_login.note_factor(name, self.limited)
+            # Save can precede Apply. If Accounts still has the old rule, ask once when its machine takes the change.
+            waiting = changed or (setting[1] and self.setting != setting)
+            self.pending = applied if waiting and answer["required"] != setting[1] else None
+            self.setting = setting
+            # (last: a full disk that takes no line leaves what was found out as it is)
+            if self.limited and not self.announced:
+                self.announced = True
+                control.audit("account:" + name, "%s logged in without a second factor and has to add one" % name)
+            elif before and answer["second_factor"]:
+                control.audit("account:" + name, "%s added a second factor" % name)
+            return self.limited
 
 
 def check(key, title, state, line, **more):
@@ -34,6 +89,7 @@ class Switch:
         self.c = control
         self.probes = {}
         self.reading = threading.Lock()
+        self.without = None     # names for display only, never a login decision
         self.starting = threading.Lock()
         self.delivering = threading.Lock()
         self.current = self.asked = None
@@ -79,8 +135,31 @@ class Switch:
             return check("account", "Your account", "missing", "Log in again to change this", login=True)
         return check("account", "Your account", "missing", "Log in with your own admin account", login=True)
 
+    def report(self):
+        answer = self.c.accounts("factors")
+        data = factors(answer)
+        passwords = answer.get("password_factors")
+        missing = None
+        if isinstance(passwords, dict):
+            roles = {p["name"] for p in ui.account_people(answer["people"]) if p["role"] and not p["off"]}
+            missing = [n for p in answer["people"] for n in p.get("name") or [] if n in roles
+                       and not passwords.get(n, p.get("passkeys") or p.get("attested_passkeys"))]
+        with self.reading:
+            self.without = missing
+        return answer["people"], data
+
+    def note_factor(self, name, missing):
+        with self.reading:
+            names = self.without
+            if names is None:           # (nobody has said yet who else has none: one name alone would read as all of them)
+                return
+            if missing and name not in names:
+                self.without = names + [name]
+            elif not missing and name in names:
+                self.without = [n for n in names if n != name]
+
     def second_factor(self, fresh):
-        data = self.probe("factor", lambda: factors(self.c.accounts("factors")), fresh)
+        data = self.probe("factor", lambda: self.report()[1], fresh)
         if data is None:
             return check("factor", "Second factor", "checking", "Checking…")
         if not data:

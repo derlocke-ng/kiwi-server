@@ -23,12 +23,12 @@ jobs:
       matrix:
         part: [1, 2, 3]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: week
         run: echo "week=$(date -u +%G-%V)-$ImageOS" >> "$GITHUB_OUTPUT"
       # the packages of the next step, kept for a week as the app's are: Ubuntu's mirror for GitHub's runners sends at
       # 17 kB/s now and then, and 8 of 259 runs (18 to 22 Dec 2026) spent two to 21 minutes fetching these 21 MB
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/apt-archives/*.deb
           key: check-apt-${{ steps.week.outputs.week }}
@@ -93,7 +93,7 @@ jobs:
       matrix:
         part: [1, 2, 3]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: what
         name: is the short round enough?
         # (as in check: the tests that read the documentation ran there, and read the same in this image)

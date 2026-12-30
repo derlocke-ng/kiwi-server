@@ -318,6 +318,12 @@ def images_left(host):
     return getattr(host, "_boot_left", None) or ([], False)
 
 
+def not_as_set(host):
+    """After an apply's steps for its disk: what of its boot systems was not made, so that the next apply tries again: the kernels, or its
+    Boot SSH. What only waits for its next start (next_start) is no such thing."""
+    return images_left(host)[0] or (["Boot SSH"] if host.boot_ssh_failed else [])
+
+
 def forget_images(host):
     """Before an apply's steps for its disk (images_left)."""
     host._boot_left = None

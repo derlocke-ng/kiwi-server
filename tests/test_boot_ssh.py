@@ -430,6 +430,13 @@ class TestSafeApply(t.Base):
             else:
                 self.stays(h)
 
+    def test_a_failure_while_its_tang_servers_are_silent_is_no_whole_apply(self):
+        h = self.host(ssh=True)
+        self.install.side_effect = util.KiwiError("full")
+        with mock.patch.object(util, "warn"), mock.patch.object(cli, "data_disk_keys"):
+            cli.tang_away(h, "t", {}, util.KiwiError("silent"))
+        self.assertEqual(unlock.not_as_set(h), ["Boot SSH"])
+
     def test_switch_off_does_not_need_proof(self):
         h = self.host(ssh=False)
         self.opened = False

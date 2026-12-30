@@ -7128,7 +7128,7 @@ def cmd_apply(args):
     # A setup over SSH and the watch that sends a blank master its role cannot do a careful update.
     catch_up = missed.intersection(h.name for h in hosts) if not (args.ssh or args.no_run or getattr(args, "watching", False)) else set()
     r.catch_up = catch_up
-    images = {}         # machine: the kernels whose boot system is not as set after its apply (unlock.images_left)
+    images = {}         # machine: what of its boot systems is not as set after its apply (unlock.not_as_set)
     r.updating = bool(getattr(args, "update", False))       # (the control node updating its own machine takes the newest control image)
     # every role script first, one after the other (the renderer is not shared between threads), and the
     # rings once: then the machines themselves, several at once
@@ -7437,11 +7437,11 @@ def cmd_apply(args):
                     return
 
                 def noted(waits=False):
-                    left = unlock.images_left(h)[0]
+                    left = unlock.not_as_set(h)
                     update_left = h.name in missed and (not update or bool(left) or h.name in os_held)
                     record_applied(fleet, h.name, update_left=waits or update_left)
                     record_backup_clients(fleet, h)
-                    record_rendered(fleet, h.name, script, whole=not left and not h.boot_ssh_failed)
+                    record_rendered(fleet, h.name, script, whole=not left)
                     unlock.note_next_start(h)
                     record_control_url(fleet, ms, h.name)
                     if follow:
@@ -7541,7 +7541,7 @@ def cmd_apply(args):
             tgt = addressmod.settle(h, tgt)     # last: the connection goes away with the old address
             # a kernel's boot system not as set (said by its kernel above): not counted as having all it was sent, so that the
             # next apply, `--changed` too, makes it again
-            left = unlock.images_left(h)[0]
+            left = unlock.not_as_set(h)
             unlock.note_next_start(h)
             with book:
                 if not rc:
@@ -7549,7 +7549,7 @@ def cmd_apply(args):
                 record_applied(fleet, h.name, update_left=image_rc != 0 or h.name in missed)
                 record_backup_clients(fleet, h)
                 if not args.no_run:
-                    record_rendered(fleet, h.name, script, whole=not left and not h.boot_ssh_failed)
+                    record_rendered(fleet, h.name, script, whole=not left)
                     record_control_url(fleet, ms, h.name)
                 if left:
                     images[h.name] = left
@@ -8147,6 +8147,7 @@ def renew_boot_ssh(h, tgt, servers):
         unlock._ssh_network(h, tgt)
         unlock._initramfs_ssh(h, tgt, servers)
     except KiwiError as e:
+        h.boot_ssh_failed = True
         util.warn("%s: its Boot SSH was not updated (%s): after a restart Unlock disk may not open it, its LUKS password at its "
                   "console does" % (h.name, str(e).splitlines()[-1][:160]))
 

@@ -113,8 +113,8 @@ class CredentialReset:
 
     def state(self, name="", controller=False, admin=False):
         """What a controller or a page login is shown: {state: none, waiting or ready; by, person, at, left, confirmed; closed:
-        finishing takes the controller's key; can: [ask, confirm, stop, finish]; last: how the one before ended; begun: both are
-        new, and the disk failed in the last step}."""
+        finishing takes the controller's key; can: [ask, confirm, stop, finish]; why: "no-password", its admins log in with
+        accounts; last: how the one before ended; begun: both are new, and the disk failed in the last step}."""
         self.look()
         c, w = self.control, self.wait
         with w.lock:
@@ -127,7 +127,13 @@ class CredentialReset:
                 out.update(by=r["name"], person=c.person_of(r["name"]) or "", at=r["at"], left=int(left), confirmed=r.get("confirmed") or "",
                            mine=mine, begun=c.store.swap_begun())
             if r is None:
-                out["can"] = ["ask"] if key and admin else []
+                try:
+                    mode = c.network_mode()
+                except (KiwiError, OSError):        # (asking says what is wrong with it)
+                    mode = "password"
+                out["can"] = ["ask"] if key and admin and mode == "password" else []
+                if mode != "password":
+                    out["why"] = "no-password"
             else:
                 out["can"] = [x for x, ok in (("finish", mine and admin and not left),
                                               ("confirm", key and admin and left and not w.may_confirm(name, key)),

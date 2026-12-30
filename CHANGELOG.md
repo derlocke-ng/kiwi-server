@@ -1,5 +1,68 @@
 # Changelog
 
+## 2.451.0 — admins log in as themselves everywhere, disk unlock for a VPN group, long lists
+
+- **Admins with accounts log in as themselves everywhere**, also in Kiwi Server and on the phone. Then there is no network password any more: the recovery key is the one emergency key. A network with one admin and one password works as before. *Use accounts for admins* under Controllers makes the change, once each admin has logged in.
+- **Add a phone or computer by logging in.** You say who you are, on the device or on another one of yours, and it has your role. Without a second factor another device of yours, another admin or the recovery key says yes. *Not me* stops every way in for that account at once.
+- **Kiwi Server knows who is logged in**, with Lock, Switch user and Log out. A shared computer keeps nothing of the network's data.
+- **The secret store in a network with accounts** is opened by an admin's own phone or computer, one button there. A warning says when only one such device is left; it can be muted.
+- **Several VPN groups per device:** what they allow is added up, and what one of them blocks stays blocked. A new device without a group reaches nothing. *Blocked* is a choice of its own at each app.
+- **Disk unlock for a VPN group:** its PCs and laptops can be Automatic for 1, 4, 8 or 24 hours, or until you stop it. The Tang servers end the time themselves, also while the control node is off. A Tang server takes part after its next apply.
+- **Long lists are the same everywhere:** from nine rows on a search, what needs somebody on top, 50 rows and *Show 50 more*. With more than 30 machines the network map has a box per site. *Back up to…* opens such a list from five machines on.
+- **VPN server:** one refused rule or one damaged entry closes its own group, never the whole VPN.
+- **Gateway:** LAN groups are held to their rules during a start, a restart and an apply too. When the firewall refuses them, the VPN is closed for the LAN while Internet and SSH go on.
+- **Virtual IP:** its messages (VRRP) are taken from the other machine alone, and the standby no longer takes the address for a moment at each start. An empty password is refused.
+- **BTCPay** opens to others once it has an admin. Its database asks for a password, and moves to a new PostgreSQL version with Podman too.
+- **Update cache:** the image cache keeps to its size, and both caches ask the network's DNS.
+- **Backup:** the restore test fails for a copy that holds none of the app's folders.
+- **A removal that was cut off** is finished by the next command or the control node. A machine keeps its onion address and its reports when its removal did not go through.
+- **A computer that leaves the network** is no longer blocked by a kill switch the network had switched on. `desktop remove --ssh` changes nothing on another computer of that name.
+- **The last admin:** two admins can no longer be taken away at the same moment by the page and a directory.
+- **Boot SSH** is no longer on by default for CoreOS and uCore without disk encryption.
+- **Rented servers:** `vps revert` is refused while that server is being installed. An install started from a computer with a slow clock is not forgotten.
+- **Kiwi Server:** *WireGuard keys: Open* when somebody leaves, and *Secrets encrypted* under Compliance, open their place.
+- **Operating systems are folders of their own** that say what each can do. Nothing changes for a network.
+- **Docker to Podman, and back:** a machine whose container runtime changes takes the data in named volumes along. Every file is compared, and the images are fetched before the stack stops. If something fails or the power goes, the old stack runs on with its data. The old copy stays, and the apply says where. When both runtimes have data for an app, the apply asks before it touches anything.
+- **An apply that stops with a question** shows it where the machine is, with its answer: *Update without backup…* when the backup before a new version failed, *Choose data…* when Docker and Podman both have data of an app. On the control page, in Kiwi Server, and as `kiwi-server apply --without-backup APP` and `--data-from APP:docker`, for that one apply.
+- A machine's page shows the old copies of an app's data as one row, with their number and the last date.
+- **End link…** (⋮ of a linked network, `kiwi-server link NETWORK --end NAME`, API) ends a link whole on this side and tells the other network. Linked networks keep the address they come from when another link is made or ended, and a node reaches a linked network's names from its first apply on.
+- A network without a master opens its control page from the home network again. Since 2.393.0 it refused everybody once its machine was set up.
+- Without a master the page and Kiwi Server send nobody onto a VPN.
+- *Not me* on an emergency login ends that login at once. Before, it went on as an admin for up to twelve hours.
+- A device that joins by login goes on after a wrong password at the accounts: the login page offers *Continue*, and Kiwi Server *Open page again*.
+- *Use accounts for admins*: the row *Second factor* leads to *Require 2FA*. Overview shows viewers and operators no row whose action their role may not use.
+- A command that meets a closed secret store on the control node says so, instead of "refused (role)".
+- A Debian PC that unlocks through Tang starts at once after its typed LUKS password where there is no network. Before, it waited for an address for more than five minutes.
+- Installs at Hetzner Cloud, Contabo, IONOS Cloud and Amazon EC2, all marked untested: Kiwi turns an existing server into a machine of the network, without a drive. It checks everything before it erases the server, keeps the proven SSH host keys through the first set-up, and sends nothing to another server at that address. A new volume key that was cut off goes on in the machine.
+- While Accounts has not answered for more than 7 days, an admin's own device that opens the secret store counts as admin. That is an emergency login: it stands in Activity, and the other admins are told.
+- A controller no longer makes a second network password. A push refused for other keys names the way back: `control push --take-keys`, in Kiwi Server *Take its keys*.
+- One way to help on the login page: *Can't log in?*. *Log out* on the lock screen of a network with one password.
+- Repaired: after an app had moved to another machine, the rules of a linked network could stay in force on the master although the last link had ended.
+- No word of a VPN where there is no master.
+- *Restart at provider* and server snapshots confirm the server's permanent ID, not its name. `apply --no-run` says what it uploads.
+- Kiwi Server shows a desktop's install media with *Write stick…* and *Delete*.
+- A master no longer goes back to its old WireGuard key when the control node lost power during the switch.
+- With two masters, a desktop leaves a new WireGuard key that was cancelled before it had gone back.
+- A power cut while a desktop's VPN connection was being made could switch Auto-connect off there for good, without a word (Kiwi Agent 70).
+- The control node no longer takes a key switch that is still running for one that was cut off, and Activity no longer says that one goes on in the maintenance window.
+- Around a master's key switch, a phone with Kiwi is no longer named as a device with a plain WireGuard app.
+- After a power cut of the control node the audit log keeps its newest entries, and Compliance no longer calls it changed.
+- **A closed secret store opens again with every key.** A file written just after a close could take the store's place in memory; then no password and no key opened it until the control node restarted. A store that does not open for another reason than its key says so and counts as no wrong password (`POST /api/store/open`: 409).
+- **Boards** are built from Armbian's newest release, no longer from its development version (*Build version*: `release`; `main` stays possible). Armbian has the kernel of a release ready, so nothing is compiled.
+- An apply over SSH works for machines with a long list of facts again: the script that installs the machine agent goes packed.
+- A change back to what a machine agent ran before an apply over SSH brings the whole role, not the apps alone.
+- The job of the control node's own apply goes on after the restart it brings, and ends as the apply ended.
+- *New WireGuard keys*: Finish names the phones that have no VPN until Kiwi is opened there, and asks.
+- A controller's login says that the store is closed, that the address opens on the VPN only, or that the control node starts. It no longer says that the controller was removed.
+- A phone on a USB cable with the driver `rndis_host` or `ipheth` no longer gets the fixed address of a machine installed with CoreOS, uCore or an Armbian image.
+- A long script sent to a machine runs byte for byte as it was written.
+- **A phone or computer that was away while the control page got another address gets back in.** The former address stays until every controller has logged in at the new one, also for one the control node has no login on record of.
+- **While the secret store is closed,** a phone with Kiwi no longer hears that it was removed. Its VPN page said so after a restart of the control node, until the store was open again.
+- **Data disks open with the machine.** A machine *On demand* that a person opened with its LUKS password kept its data disks locked, and nothing said so. The control node opens them now, once at each start, and a locked or missing data disk is a warning with *Unlock disk*.
+- **The offsite copy is done only when everything is there.** After a power cut or a broken connection at the other place, files could be cut short there while the copy said "done". Now it looks once more and sends again what differs. On an SFTP server a full place and the end of the window no longer count as a failed copy.
+- A linked network can change what it tells this one at most seven times an hour.
+- Stack: kiwi-modules 0.249.0, kiwi-stack 0.13.0.
+
 ## 2.450.0 — the control page locks, a backup can be opened, closing the secret store is safe
 
 - **Make your install media again after this update.** The control node now signs its answer to a machine for that one report, and a machine or desktop agent takes no other. Media made before carry the older agent.

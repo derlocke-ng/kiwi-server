@@ -11,6 +11,7 @@ import shlex
 
 ROOTS = ("/var/lib/docker/volumes", "/var/lib/containers/storage/volumes")
 BOOK = "/etc/kiwi-server/volumes-copied"
+SIZES = "/run/kiwi-server/volume-left"      # what each folder takes: "PATH ID KIB" a line, measured once in a start
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.left-([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z)")
 CHANGED = "The folders have changed. Check the machine again before removing them."
 
@@ -34,14 +35,38 @@ sort -u | while IFS= read -r data; do
         [ "$(date -u -d "$when" +%FT%H%M%SZ)" = "$stamp" ] || continue
         awk -v p="$p/" 'index($5 "/", p) == 1 {exit 1}' /proc/self/mountinfo || continue
         id=$(stat -c '%d:%i:%Z' -- "$p") || exit 1
-        size=$(du -skx -- "$p") || exit 1
+        size=$(measured "$p" "$id") || @FAILED@
         printf 'volume_left=%s %s %s\n' "$p" "$id" "${size%%[[:space:]]*}"
     done
 done
 '''.replace("@BOOK@", BOOK).replace("@ROOTS@", "|".join(ROOTS))
-LOOK = "left=$(timeout 5 sh -c %s 2>/dev/null) || left=\n" % shlex.quote(_SCAN)
-PROBE = 'if [ -s %s ]; then\n%sif [ -n "$left" ]; then printf "%%s\\n" "$left"; fi\nfi\n' % (BOOK, LOOK)
 
+# The sizes of millions of files take minutes: too long for a report, and too much to do once a minute. A folder that is not
+# measured within a second is measured by a unit of its own, and is in the report after that.
+_KNOWN = r'''
+measured() {
+    awk -v p="$1" -v i="$2" '$1 == p && $2 == i {print $3; found=1; exit} END {exit !found}' @SIZES@ 2>/dev/null && return 0
+    mkdir -p "$(dirname @SIZES@)" || return 1
+    if kib=$(timeout 1 du -skx -- "$1"); then
+        printf '%s %s %s\n' "$1" "$2" "${kib%%[[:space:]]*}" >> @SIZES@
+        printf '%s\n' "$kib"
+        return 0
+    fi
+    cat > @SIZES@.sh <<'KIWI_SIZE_EOF'
+kib=$(du -skx -- "$1") && printf '%s %s %s\n' "$1" "$2" "${kib%%[[:space:]]*}" >> @SIZES@
+KIWI_SIZE_EOF
+    systemd-run --quiet --collect --unit=kiwi-volume-left -p Nice=15 -p IOSchedulingClass=idle /bin/sh @SIZES@.sh "$1" "$2" >/dev/null 2>&1
+    return 1
+}
+'''.replace("@SIZES@", SIZES)
+_FRESH = '\nmeasured() { du -skx -- "$1"; }\n'
+
+
+def _look(seconds, sizes, failed):
+    return "left=$(timeout %d sh -c %s 2>/dev/null) || left=\n" % (seconds, shlex.quote(sizes + _SCAN.replace("@FAILED@", failed)))
+
+
+PROBE = 'if [ -s %s ]; then\n%sif [ -n "$left" ]; then printf "%%s\\n" "$left"; fi\nfi\n' % (BOOK, _look(5, _KNOWN, "continue"))
 
 def read(lines):
     out = {}
@@ -83,9 +108,9 @@ expected=$(cat)
 . /etc/kiwi-server/stack.env
 rt=${STACK_RUNTIME:-podman}
 case $rt in podman|docker) ;; *) stop "The container runtime is unknown." ;; esac
-''' + LOOK + r'''
+''' + _look(1800, _FRESH, "exit 1") + r'''
 [ -n "$expected" ] && [ "$expected" = "$left" ] || stop "@CHANGED@"
-# (the containers last, right before the folders go: the sizes above can take seconds)
+# (the containers last, right before the folders go: the sizes above can take minutes)
 base=
 # A container of the other runtime can have a bind mount too. Do not start a retired Docker daemon.
 runtimes=$rt

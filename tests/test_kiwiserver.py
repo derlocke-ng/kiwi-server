@@ -10158,6 +10158,15 @@ class TestJoinOverVpn(Base):
                 write(known, "".join("%s %s\n" % (a, old) for a in own) + "192.168.5.77 %s\n" % new)
                 remote.installed_anew(h, "root@192.168.5.77")
                 self.assertEqual([remote._keys_at(a) for a in own], [[new], [new], [old]])
+            # set up right after its disk was unlocked from here: the proven key counts, not an older one still on record for its lease
+            write(known, "".join("%s %s\n" % (a, old) for a in own + ["192.168.5.77", other.hostname]) + "[%s]:22 %s\n" % (own[0], old))
+            with remote.setup_key("192.168.5.77", [new]):
+                remote.installed_anew(h, "root@192.168.5.77")
+            self.assertEqual([remote._keys_at(a) for a in own + ["192.168.5.77", other.hostname]], [[new]] * 3 + [[old]] * 2)
+            h.cfg["admin"] = dict(h.cfg["admin"], ssh_port=2222)
+            write(known, "".join("[%s]:2222 %s\n" % (a, old) for a in own) + "192.168.5.77 %s\n" % new)
+            remote.installed_anew(h, "root@192.168.5.77")
+            self.assertEqual([remote._keys_at(remote.recorded_as(a, 2222)) for a in own], [[new]] * 3)
             write(known, "".join("%s %s\n" % (a, old) for a in own))                    # no key on record where it was set up: nothing goes
             remote.installed_anew(h, "root@192.168.5.77")
             self.assertEqual([remote._keys_at(a) for a in own], [[old]] * 3)
@@ -28474,6 +28483,11 @@ class TestFirstRunPage(StoreBase):
         self.assertNotIn(pihole, body)
         for word in (">Shared<", ">admins<"):                                       # (its preset has the accounts app: whose it is is said)
             self.assertIn(word, body)
+        # (the control page's own login is "Single sign-on" where the admins have accounts: the place is told which)
+        from kiwiserver import ui
+        with mock.patch.object(ui, "logins_place", wraps=ui.logins_place) as place:
+            self.ask("/hosts/%s/logins" % master, cookie=cookie)
+            self.assertEqual(place.call_args.args[0]["mode"], self.c.network_mode())
         self.assertNotIn("login shown", str(self.c.audit_tail(20)))
         # an address shows none (a tab that comes back, a link from elsewhere): only the button does, and no browser keeps that page
         self.assertNotIn(pihole, self.ask("/hosts/%s/logins?show=dns-server-pi-hole.dns" % master, cookie=cookie)[1])

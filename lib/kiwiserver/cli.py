@@ -29,7 +29,7 @@ from . import facts, fleettext, form as formmod, logins as loginsmod, onion as o
 from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, machtable, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import applyask, careful as carefulmod, install as installmod, jobsummary, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
-from . import osimage as osimagemod, ownapply, reinstall as reinstallmod, renew as renewmod, selfunlock, leaving
+from . import osimage as osimagemod, ownapply, reinstall as reinstallmod, renew as renewmod, selfunlock, leaving, oauth
 from .areas import NOT_REMOVED
 from .config import TARGETS
 from .targets.armbian import build as armbian_build, image as armbian_t  # noqa: F401 (old imports)
@@ -1314,6 +1314,7 @@ class Renderer:
                 whole["kiwi/disks/%s.key" % unlock.data_name(at)] = (unlock.data_key(host, at).encode(), 0o600)
         whole.update(extra or {})
         made = piecesmod.make(host, role, b, VERSION, self.ms, whole)
+        made["oauth_left"] = oauth.fingerprints(self.fleet, host.name, oauth.left(self.fleet, self.ms, host.name, host.modules))
         made["parts"] = dict(b.service_modules)     # container -> the part it is of: what the page names
         made["print"], made["system"], made["data"] = _fingerprint(full), _system_print(full), _data_note(full)
         return made
@@ -1450,6 +1451,7 @@ def load(args, need_roles=True):
         with contextlib.suppress(util.LockBusy):        # (that removal goes on right now)
             leaving.finish(args.fleet)
             st.sync()
+            oauth.settle(config.Fleet.load(args.fleet))
     fleet = config.Fleet.load(args.fleet)
     ssh_configure(fleet)
     if st.exists() and st.is_open():
@@ -2220,12 +2222,7 @@ def cmd_remove(args):
         off_every_vpn(fleet, roles, ms, h, args)
     # what this computer keeps of it. The files go by its name: a new machine of that name would take the keys of this one, which
     # may still run. (The passwords for its console and its rescue system stay while its disk does: the only ways into it then.)
-    own = [accounts_file(fleet, name, m, public) for m in list(ms.modules) + list(SSO_MODULE) for public in (False, True)]
-    clients = []                # (its sign-ins with the network's accounts: accounts.sh makes a client and has nothing to delete one with)
-    for p in own:
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-            clients.append(str(json.loads(util.read_text(p))["client"]))
-    own += [p % name for p in OF_A_MACHINE] + ([p % name for p in ("secrets/admin.%s.password", "secrets/rescue/%s.password")]
+    own = [p % name for p in OF_A_MACHINE] + ([p % name for p in ("secrets/admin.%s.password", "secrets/rescue/%s.password")]
                                              if erase is not None else [])      # (an erase of another day: it may have been installed anew since)
     for rel in ["secrets/ram/%s" % name] + own + (vpn_confs(fleet, h) if not h.standby_of else []):
         p = fleet.resolve_path(rel)
@@ -2233,8 +2230,6 @@ def cmd_remove(args):
             shutil.rmtree(p)
         elif os.path.isfile(p):
             os.remove(p)
-    for c in sorted(set(clients)):
-        util.warn("the accounts (Kanidm) still have the sign-on client %s of %s: its secret counts until the client is deleted there" % (c, name))
     known = fleet.resolve_path("secrets/known_hosts")
     if os.path.isfile(known):
         port, stay = remote.ssh_port(h), {a for x in others for a in remote.addresses(x)}
@@ -2262,7 +2257,7 @@ def cmd_remove(args):
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
     leaving.take_out(fleet, "machine/" + name, {
-        "hostname": h.hostname, "standby": bool(h.standby_of), "aside": aside, "files": [os.path.relpath(p, fleet.dir) for p in vpn_files],
+        "hostname": h.hostname, "standby": bool(h.standby_of), "aside": aside, "oauth": oauth.left(fleet, ms, name), "files": [os.path.relpath(p, fleet.dir) for p in vpn_files],
         # (its provider formatted that disk; one its erase deleted is off the record: wipe.run)
         "formatted": bool(erased and after.get("provider"))}, file_without(fleet, name, unlocks, roles))     # (as the file is now: another change since stays in it)
     if mine:
@@ -2303,7 +2298,7 @@ def cmd_remove(args):
     send_done(fleet.path)       # (--master or --ssh: this computer's own way to the master, so it was done here)
 
 
-def forget_machine(state, name, formatted=False):
+def forget_machine(state, name, formatted=False, clients=()):
     """A machine that left, out of what the network remembers. `formatted`: the network backup on its boot partition went with that."""
     from . import partmove
     for key in ("applied", "apply_waiting", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
@@ -2315,6 +2310,7 @@ def forget_machine(state, name, formatted=False):
     for r in (state.get("server_installs") or {}).values():
         if r.get("name") == name:
             r.pop("first", None)            # (the record of its install went with its secrets: reinstall.py)
+    oauth.forget_machine(state, name, clients)
     partmove.forget_moves(state, name)
     partstandby.forget_machine(state, name)
     if formatted:
@@ -3063,6 +3059,8 @@ def cmd_next(args):
                     run("adopt", path, h.name, "--as", login, *new)
                 else:
                     run("apply", path, h.name, "--ssh", tgt, *new)
+                if started:
+                    remote.installed_anew(h, tgt)
             if started and remote.KNOWN_HOSTS:
                 # A login with the proven key is a first contact too. What is on record already stays (a lease another machine had).
                 for name in dict.fromkeys([addr] if h.standby_of else [h.hostname, addr]):
@@ -4340,6 +4338,7 @@ def cmd_pieces(args):
                 continue
             if errs:
                 raise KiwiError("; ".join(errs[:3]))
+            oauth.reconnect(fleet, ms, h)
             made = r.pieces(h, extra=dict(host_cert_files(fleet, h, args.out), **ring_tree_files(fleet, roles, ms, h)))
             if made is None:        # a bare machine: nothing to fetch
                 continue
@@ -6931,6 +6930,7 @@ def own_keys_heard(args, fleet, names):
     machinekey.heard(fleet, names, keep=lambda: st.exists() and st.sync())
 
 
+_moving_part = contextvars.ContextVar("moving_part", default=None)
 _applying_here = contextvars.ContextVar("applying_here", default=False)
 
 
@@ -7053,12 +7053,15 @@ def cmd_apply(args):
     """Re-render a host and run the role script on it: settings changed, a
     certificate renewed, a module added — without a reinstall."""
     fleet, roles, ms = load(args)
+    moving = _moving_part.get()
     named_one = len(args.hosts or []) == 1 and not getattr(args, "network_update", False) and not getattr(args, "check_masters", False)
     if config.VPN_WARNING in fleet.warnings:
         util.warn(config.VPN_WARNING)
     if getattr(args, "changed", False):         # every machine whose role script is another now
         found = changed_since_apply(fleet, roles, Renderer(fleet, roles, out_dir_for(args, fleet), None, ms))
         if not found and not args.hosts:
+            if not args.no_run and not moving and not os.environ.get(util.PARENT_SAVES):
+                oauth.settle(fleet)
             util.say("every machine has what its settings say")
             return
         args.hosts = sorted(set(args.hosts or []) | set(found))
@@ -7124,6 +7127,8 @@ def cmd_apply(args):
     scripts, views = {}, {}
     for h in hosts:
         try:
+            if not args.no_run and not moving:
+                oauth.reconnect(fleet, ms, h)
             scripts[h.name], b = r.script(h)
             views[h.name] = getattr(b, "names_view", "") if b is not None else ""
         except KiwiError as e:
@@ -7208,6 +7213,12 @@ def cmd_apply(args):
             util.say("%s is switched off: skipped, nothing changed there (it takes the update when it is back)" % h.name)
             return False
         return True
+
+    def oauth_applied(h):
+        if not moving:
+            ended = oauth.left(fleet, ms, h.name, h.modules)
+            if ended or oauth.watches(fleet_state(fleet), h.name):
+                change_state(fleet, lambda state: oauth.applied(state, h.name, ended))
 
     def one(h, prefix, after_boot=False):
         from . import rings as ringsmod
@@ -7393,7 +7404,9 @@ def cmd_apply(args):
                 address = at_home if at_home and at_home[1] else None
                 own_role = applyask.shell(given.pop(h.name, applyask.none())) + run_role()
                 job = ownapply.job()
-                if update or job:
+                # Wait for the role's answer when an app leaves. Starting the unit alone says nothing about its result.
+                follow = update or job or (not moving and (oauth.watches(remembered, h.name) or oauth.left(fleet, ms, h.name, h.modules)))
+                if follow:
                     # An earlier apply may have no update at all. Follow only the unit we start, by its own log and exit.
                     out = remote.run(tgt, "if systemctl is-active -q kiwi-self-apply.service; then echo 'kiwi-self-apply: running'; else systemctl reset-failed kiwi-self-apply 2>/dev/null || true; fi").decode()
                 else:
@@ -7414,9 +7427,11 @@ def cmd_apply(args):
                     record_backup_clients(fleet, h)
                     record_rendered(fleet, h.name, script, whole=not left)
                     record_control_url(fleet, ms, h.name)
+                    if follow:
+                        oauth_applied(h)
                     return left
                 own_dir = os.path.join(_state_dir(fleet), "control")
-                if update or job:
+                if follow:
                     lines = []
                     if update:
                         util.say("%s: applying itself and updating its container images" % h.name)
@@ -7517,6 +7532,8 @@ def cmd_apply(args):
             # next apply, `--changed` too, makes it again
             left = unlock.images_left(h)[0]
             with book:
+                if not rc:
+                    oauth_applied(h)
                 record_applied(fleet, h.name, update_left=image_rc != 0 or h.name in missed)
                 record_backup_clients(fleet, h)
                 if not args.no_run:
@@ -7855,7 +7872,9 @@ def cmd_apply(args):
         own_keys_heard(args, fleet, heard)
         applied = [n for n in heard if n not in away + alone]
         mastersmod.applied(fleet, applied)
-        accounts_again(args, fleet, roles, ms, set(applied))
+        if not moving and not os.environ.get(util.PARENT_SAVES):
+            oauth.settle(fleet)
+        accounts_again(args, fleet, roles, ms, set(applied), retry=False)
         joins_now(args, fleet, roles, ms, set(applied))
     for server, new in sorted(backup_untold(fleet).items()):
         util.warn("%s does not take the backups of %s yet: %s"
@@ -9231,6 +9250,50 @@ def accounts_file(fleet, host, module, public=False):
     return fleet.resolve_path("secrets/accounts/%s-%s%s.json" % (host, module, "-public" if public else ""))
 
 
+def connect_account(fleet, ms, h, target, module, public, ssh=None):
+    """The same callback addresses and group rules on the first connection and after an app comes back."""
+    real = SSO_MODULE.get(module, module)
+    if module in CONNECTABLE:
+        label, site, callbacks = CONNECTABLE[module]
+        name = site(target.module_settings.get(real) or {}, target)
+        callbacks = PUBLIC_CALLBACKS[module] if public else callbacks
+        pkce, group = module in PKCE, None
+        if module in GROUPED:
+            key, default = GROUPED[module]
+            group = str((target.module_settings.get(real) or {}).get(key) or default)
+    else:
+        # a module that says how it signs people in (module.yaml `accounts:`), built in or from a source
+        declared = ms.get(module).accounts
+        import jinja2
+        settings = dict(target.module_settings.get(module) or {}, hostname=target.hostname)
+        name = jinja2.Environment().from_string(declared["site"]).render(**settings).strip().split("://")[-1].strip("/")
+        if not re.fullmatch(r"[a-z0-9.-]+", name):
+            raise KiwiError("%s: its web address for single sign-on came out as %r, no host name" % (module, name))
+        label, callbacks, pkce, group = declared["label"], declared["callbacks"], declared["pkce"], declared["group"] or None
+    client = "%s-%s" % (module, target.name)
+    words = [client, "%s on %s" % (label, target.name), "https://" + name]
+    words += ["https://" + name + c for c in ((callbacks,) if isinstance(callbacks, str) else callbacks)]
+    words += ["--pkce"] if pkce else []
+    if group:
+        words += ["--group", group]
+    path = accounts_file(fleet, target.name, module, public)
+    with util.dir_lock(os.path.dirname(path), None):
+        oauth.before_connect(fleet, ms, target, module, public)
+        # (a client that is there under this name is taken as it is, with the secret it has: that puts the sign-in right after a
+        # restore of the accounts or of the network from an older backup)
+        cmd = oauth.script(public) + 'sh "$S" oauth %s' % " ".join(shlex.quote(x) for x in words)
+        tgt = remote.reach(h, ssh)
+        try:
+            answer = json.loads(remote.run(tgt, cmd).decode().strip().splitlines()[-1])
+            if not oauth.confirmed(answer, h, public, client):
+                raise ValueError
+        except (KiwiError, OSError, ValueError, IndexError):
+            raise KiwiError("The accounts could not set up sign-in for %s on %s." % (module, target.name)) from None
+        util.write_text(path, json.dumps(answer) + "\n", 0o600)
+        oauth.connected(fleet, target.name, module, public)
+    return label, answer
+
+
 def cmd_accounts(args):
     """The network's accounts (the accounts module), from here: invite codes and requests (the
     sign-up page's), and the accounts themselves with the links that set their passwords. Prints
@@ -9266,7 +9329,7 @@ def cmd_accounts(args):
         raise KiwiError("accounts group: %d names, at most 100 at once. Nothing was changed" % (len(rest) - 2))
     if public and what not in PUBLIC_OPS:           # (no admins, desktops, groups or directory: these accounts give no rights)
         raise KiwiError("accounts --public: %s" % ", ".join(PUBLIC_OPS))
-    script = "S=$(ls /home/*/docker/kiwi/%s.sh /var/home/*/docker/kiwi/%s.sh 2>/dev/null | head -1); " % (module, module)
+    script = oauth.script(public)
     if getattr(args, "dry_run", False) and what in ACCOUNT_KNOWN and what not in ACCOUNT_READS + ("erase",):
         util.say("accounts %s would be done on %s. Nothing done" % (" ".join([what] + rest), h.name))
         return
@@ -9329,36 +9392,11 @@ def cmd_accounts(args):
             if controlsync.pull_after(fleet.dir, fname):
                 with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
                     saved = json.loads(util.read_text(accounts_file(fleet, target.name, module, public)))
-                    result.update(client=saved["client"], issuer=saved["issuer"])
+                    if oauth.confirmed(saved, h, public, "%s-%s" % (module, target.name)):
+                        result.update(client=saved["client"], issuer=saved["issuer"])
             print(json.dumps(result))
             return
-        if module in CONNECTABLE:
-            label, site, callbacks = CONNECTABLE[module]
-            name = site(target.module_settings.get(real) or {}, target)
-            callbacks = PUBLIC_CALLBACKS[module] if public else callbacks
-            pkce, group = module in PKCE, None
-            if module in GROUPED:
-                key, default = GROUPED[module]
-                group = str((target.module_settings.get(real) or {}).get(key) or default)
-        else:
-            # a module that says how it signs people in (module.yaml `accounts:`), built in or from a source
-            import jinja2
-            settings = dict(target.module_settings.get(module) or {}, hostname=target.hostname)
-            name = jinja2.Environment().from_string(declared["site"]).render(**settings).strip().split("://")[-1].strip("/")
-            if not re.fullmatch(r"[a-z0-9.-]+", name):
-                raise KiwiError("%s: its web address for single sign-on came out as %r, no host name" % (module, name))
-            label, callbacks, pkce, group = declared["label"], declared["callbacks"], declared["pkce"], declared["group"] or None
-        client = "%s-%s" % (module, target.name)
-        words = [client, "%s on %s" % (label, target.name), "https://" + name]
-        words += ["https://" + name + c for c in ((callbacks,) if isinstance(callbacks, str) else callbacks)]
-        words += ["--pkce"] if pkce else []
-        if group:
-            words += ["--group", group]
-        cmd = script + 'sudo sh "$S" oauth %s' % " ".join(shlex.quote(x) for x in words)
-        answer = json.loads(remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip().splitlines()[-1])
-        path = accounts_file(fleet, target.name, module, public)
-        util.make_folder(os.path.dirname(path))
-        util.write_text(path, json.dumps(answer) + "\n", 0o600)
+        label, answer = connect_account(fleet, ms, h, target, module, public, args.ssh)
         util.say("%s on %s logs people in with the %s accounts (single sign-on) after its next apply: kiwi-server apply %s %s"
                  % (label, target.name, "public" if public else "network's", args.fleet, target.name))
         send_done(fleet.path)
@@ -9386,6 +9424,8 @@ def cmd_accounts(args):
         out = json.dumps(got)
     else:
         out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
+    if what == "list" and not os.environ.get(util.PARENT_SAVES):
+        oauth.report(fleet, ms, h, public, args.ssh)
     if what in ACCOUNT_ACCESS:
         from . import people as peoplemod
         off = rest[1:2] if what == "member" and rest[:1] == ["admins"] and rest[2:3] == ["off"] else \
@@ -9599,13 +9639,15 @@ def accounts_access(args, fleet, roles, acc, every=False, erased=None):
     return got
 
 
-def accounts_again(args, fleet, roles, ms, up):
+def accounts_again(args, fleet, roles, ms, up, retry=True):
     """Without a control node nobody asks an app again that was not told yet whose access ended, or was told a day ago (its data
     may be an older copy since): `status` and `apply` do, once they found its machine up (`up`: names). Never an error of theirs."""
     if args.ssh or os.environ.get("KIWI_CONTROL_HOST"):
         return
     from . import people as peoplemod
     now, state = time.time(), fleet_state(fleet)
+    if retry and up and oauth.pending(state) and not to_control_node(fleet.dir):
+        oauth.settle(fleet)
     if not any(peoplemod.owed(state.get(key) or {}, now) for key, _module, _client in peoplemod.KINDS.values()):
         return
     try:
@@ -11960,6 +12002,7 @@ def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=N
     if rc.strip() != "0":
         raise KiwiError("%s: the restore ended with %s:\n%s" % (dst.name, rc.strip() or "?",
                                                               "\n".join("  " + x for x in body.strip().splitlines()[-14:])))
+    oauth.restored(fleet, dst, parts, tgt)
     return body
 
 
@@ -12122,6 +12165,8 @@ def cmd_backups(args):
             when = " --at %s" % shlex.quote(args.before or args.at) if args.before or args.at else ""
             rc = remote.run_stream(tgt, "%skiwi-stack restore%s %s" % ("KIWI_RESTORE_ALL=1 " if every else "", when,
                                                                       " ".join(shlex.quote(m) for m in some))) or rc
+            if not rc:
+                oauth.restored(fleet, h, some, tgt)
         if listing_error:
             if mine - set(moved):
                 raise KiwiError("%s: could not list its backups (%s). Check the other apps" % (h.name, listing_error))
@@ -14494,7 +14539,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
             util.say("%s: %s kept for %s too" % (part, partmove.kept_words(p["kept"]), dst_name))
     except (KiwiError, OSError) as e:
         if was is not None:
-            partmove.put_back(fleet, part, dst, was)
+            partmove.put_back(fleet, part, src, dst, was)
         for c in services:
             try:
                 remote.run(s_tgt, service_script(c, "start"))
@@ -14544,7 +14589,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
         util.warn("%s. Putting everything back as it was" % why)
         util.write_text(fleet.path, before, 0o600)
         back = again(["apply", fleet.path, dst_name])       # the part leaves the new machine again
-        partmove.put_back(fleet, part, dst, was)
+        partmove.put_back(fleet, part, src, dst, was)
         if ready and ready != dst_name:
             change_state(fleet, lambda state: partstandby.told(state, ready))
             if again(["apply", fleet.path, ready]):         # (it keeps the app ready again)
@@ -14589,6 +14634,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
     if failed:
         raise util.Worded("%s runs on %s, but an apply after it failed: kiwi-server apply %s --changed" % (part, dst_name, typed_path(fleet.path)),
                           "%s runs on %s, but an apply after it failed: Apply on Overview brings the rest" % (part, dst_name))
+    partmove.left_sign_in(fleet, ms, part, src_name)
     if gone:
         util.say("%s runs on %s now%s, with the data of %s's newest backup. Should %s be reachable again, apply it "
                  "(kiwi-server apply %s %s): until then it runs its old one" % (
@@ -14793,7 +14839,11 @@ def one_change_of(args, part):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise KiwiError("another switchover or move of %s is under way here: nothing was done" % part)
-        yield
+        token = _moving_part.set(part)
+        try:
+            yield
+        finally:
+            _moving_part.reset(token)
     finally:
         os.close(fd)
 
@@ -15211,7 +15261,7 @@ def _switch(args, held):
             if not going:
                 with contextlib.suppress(KiwiError, OSError):
                     if was is not None:
-                        partmove.put_back(fleet, part, dst, was)
+                        partmove.put_back(fleet, part, src, dst, was)
                 if gone:
                     with contextlib.suppress(KiwiError, OSError):
                         if b"kiwi-left" not in remote.run(d_tgt, partstandby.unseal_script(part, run)):
@@ -15228,6 +15278,7 @@ def _switch(args, held):
             raise KiwiError("%s: %s did not stop there (%s): it was not started on %s. Try the switchover again"
                             % (src_name, part, str(e).splitlines()[-1][:80], dst_name))
     _run_there(args, fleet, p, src_name, dst_name, d_tgt, ready, began, gone, out_dir)
+    partmove.left_sign_in(fleet, ms, part, src_name)
     if os.environ.get(partmove.JOB_ENV) != "1":         # (the control node's job: when the fleet file is on its disk)
         change_state(fleet, lambda now: partstandby.mark(now, src_name, part, "done"))
     if gone:

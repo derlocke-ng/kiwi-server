@@ -4,7 +4,7 @@ module:
   name: accounts-public
   title: Public accounts (Kanidm)
   summary: "Accounts for people from the Internet, apart from your own"
-  version: 1.0.6
+  version: 1.0.7
   description: "Accounts for strangers who sign up from the Internet: a second Kanidm with its own people, passwords, invite codes and sign-up page, apart from the network's own accounts. It signs people in to Forgejo and Nextcloud as a second provider and gives nobody rights. It needs a public name"
   category: security
   node_types: [master, node]

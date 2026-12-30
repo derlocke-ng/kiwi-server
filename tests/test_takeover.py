@@ -769,6 +769,7 @@ class TestEveryFile(unittest.TestCase):
                 continue
             text = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", name))
             here = re.findall(r"self\.dir, ([^)]+?)\)", text) if name == "control.py" else re.findall(r"self\.c\.dir, ([^)]+?)\)", text)
+            here = [x for x in here if not re.fullmatch(r"[a-z_]+", x)]     # (a variable, as a job's id, is no file's name)
             here += re.findall(r"""["']control/([a-z0-9.-]+)["']""", text) if name != "control.py" else []
             here += re.findall(r"""os\.path\.join\((?:\w+, |\w+\.\w+, )?"control", "([a-z0-9.-]+)"\)""", text)
             if name in ("selfupdate.py", "shape.py"):       # (they get the folder as `d`)

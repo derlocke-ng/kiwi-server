@@ -231,8 +231,9 @@ class Linked(server.Base):
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
         node, gate = fleet.hosts["papaya"], fleet.hosts["gate"]
-        master = r.bundle(gate, r.prepare(gate)).files["km-vpn-server/start.sh"][0]
-        self.assertIn("-d 10.8.0.25 -p tcp --dport 443 -j ACCEPT", master)
+        files = r.bundle(gate, r.prepare(gate)).files
+        master = files["km-vpn-server/start.sh"][0]
+        self.assertIn("-d 10.8.0.25 -p tcp --dport 443 -j ACCEPT", files["km-vpn-server/shares.rules"][0])
         self.assertIn("-o wg0 -j SNAT --to-source 10.8.255.1", master)
         nginx = r.bundle(node, r.prepare(node)).files["kn-nginx/nginx.conf"][0]
         page = nginx.split("server_name paste.home;", 1)[1].split("location /", 1)[0]

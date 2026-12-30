@@ -899,7 +899,8 @@ class TestRemoveAndErase(Base):
         util.write_text(sso, json.dumps({"client": "git-quince", "secret": "s3cret-of-it"}), 0o600)
         rc, said = self.cli("remove", f.path, "quince", "--yes")
         self.assertEqual(rc, 0, said)
-        self.assertIn("still have the sign-on client git-quince of quince", said)     # (accounts.sh has nothing to delete it with)
+        self.assertNotIn("git-quince", said)     # no accounts app remains
+        self.assertFalse(cli.fleet_state(f).get("oauth_left"))
         self.assertNotIn("s3cret", said)
         self.assertFalse(os.path.exists(sso))
         f = cli.config.Fleet.load(f.path)

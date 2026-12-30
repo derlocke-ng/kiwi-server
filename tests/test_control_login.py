@@ -1144,19 +1144,22 @@ class LoginTest(WebBase):
         from kiwiserver import offboard, providers
         self.accounts()
         self.c.set_person("phone", "anna")
-        self.c.logins = lambda name: []
+        self.c.logins = lambda name: [{"key": "files.cloud", "label": "Files", "module": "cloud", "address": "", "user": "admin", "password": "pw-of-the-test", "note": ""}]
         via = {"X-Real-IP": "10.8.0.7"}
         with mock.patch.object(providers, "get", return_value=mock.Mock(id="netcup", fields=(), servers=lambda path: [])):
             self.assertEqual(self.send("/machines/hoster", {"provider": "netcup", "csrf": self.csrf}, cookie=self.cookie, **via)[0], 200)
             self.assertEqual(self.send("/api/hosters/netcup/login", {}, "phone", **via)[0], 200)
-        for path in ("/api/machines/a/logins", "/api/hosts/a/logins"):
-            self.assertEqual(self.send(path, who="phone", **via)[0], 200)
+        for path in ("/api/machines/a/logins", "/api/hosts/a/logins"):              # (the list shows no password: no line for it)
+            for one in ("", "/files.cloud"):
+                self.assertEqual(self.send(path + one, who="phone", **via)[0], 200)
         log = self.c.audit_tail(10)
         with self.subTest("hosting provider"):
             self.assertEqual([(e["user"], e["address"]) for e in log if e["what"] == "signing in at the hosting provider netcup"],
                              [("phone", "10.8.0.7"), ("admin", "10.8.0.7")])
             self.assertTrue(offboard.knew("anna", [], log)["provider"])
-        self.assertEqual([(e["person"], e.get("address")) for e in log if e["what"] == "logins shown"], [("anna", "10.8.0.7")] * 2)
+        self.assertEqual([(e["person"], e.get("address")) for e in log if e["what"].startswith("login shown")],
+                         [("anna", "10.8.0.7")] * 2)
+        self.assertEqual({e["what"] for e in log if e["what"].startswith("login shown")}, {"login shown: Files, admin"})
 
     def test_chain_after_a_long_line(self):
         path = os.path.join(self.c.dir, "audit.jsonl")

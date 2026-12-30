@@ -9,6 +9,7 @@ sentence in the code and asks for its words."""
 import re
 
 from .facts import listed
+from .oauth import LATER as SIGN_IN_LATER
 
 WORDS = (
     (r"skipped a maintenance window", "Update skipped", "{host} skips one more window."),
@@ -252,6 +253,7 @@ WORDS = (
     (r"the desktop (.+) fetched Kiwi Agent", "Kiwi Agent fetched", "By the desktop {0}"),
     (r"the install media of the desktop (.+) removed: .*", "Install media removed", "Of the desktop {0}: used up"),
     # accounts
+    (r"accounts: sign-in removal waiting", "Sign-in removal pending", SIGN_IN_LATER),
     (r"accounts: (?:XMPP |public )?invite", "Invite code made", "{name}"), (r"accounts: (?:XMPP |public )?revoke", "Invite code withdrawn", ""),
     (r"accounts: (?:XMPP |public )?accept", "Sign-up accepted", ""), (r"accounts: (?:XMPP |public )?deny", "Sign-up denied", ""),
     (r"accounts: (?:XMPP |public )?create", "Account created", "{name}"), (r"accounts: (?:XMPP |public )?import", "Accounts imported", "{name}"),

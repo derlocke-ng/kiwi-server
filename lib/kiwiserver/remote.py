@@ -308,15 +308,23 @@ def same_key(host, met_at):
 def installed_anew(host, login):
     """A person just set this machine up at `login`: its host key counts for its name and its own addresses, and another key there is
     the one of the install before. Set up forgot that at the address it logged in at only, so no job reached the machine by its name
-    any more (node1, 30 Dec 2026). An address another machine of the network has stays as it is."""
-    met_at = recorded_as(address_of(login), port_of(login))
-    keys = set(_keys_at(met_at)) if met_at else set()
-    if not keys:
+    any more (node1, 30 Dec 2026). An address another machine of the network has stays as it is. During a setup with a key that is
+    proven already (setup_key) that key counts: what is on record for the address may be an older install's."""
+    proven = _SETUP_KEYS.get(address_of(login))
+    met_at = "" if proven else recorded_as(address_of(login), port_of(login))
+    keys = _keys_at("kiwi-setup", proven) if proven else _keys_at(met_at) if met_at else []
+    if not keys or not KNOWN_HOSTS:
         return
     others = {a for o in host.fleet.hosts.values() if o.name != host.name for a in addresses(o)}
     mine = [a for a in addresses(host) if a not in others and a not in ("127.0.0.1", "localhost", met_at)]
-    forget([a for a in mine if _on_record(a) and not keys & set(_keys_at(a))])
-    same_key(host, met_at)
+    names = [n for a in mine for n in (a, "[%s]:%d" % (a, ssh_port(host))) if n != met_at]
+    forget([n for n in names if set(_keys_at(n)) and not set(keys) & set(_keys_at(n))])
+    if not proven:
+        same_key(host, met_at)
+        return
+    new = [a for a in mine if not _on_record(a, ssh_port(host))]
+    with open(KNOWN_HOSTS, "a", encoding="utf-8") as f:
+        f.write("".join("%s %s\n" % (a, k) for a in new for k in keys))
 
 
 def _through_jump(address, port, timeout, greeting=False):

@@ -454,7 +454,7 @@ class Update(unittest.TestCase):
         with mock.patch.multiple(cli, load=lambda _a: (fleet, {}, None), Renderer=lambda *_a: renderer, out_dir_for=mock.Mock(),
                                  make_tc=mock.Mock(), media_dir_for=mock.Mock(), check=lambda *_a, **_k: [],
                                  host_cert_files=lambda *_a: {}, ring_tree_files=lambda *_a: {}), \
-                mock.patch.object(zone, "keep"), mock.patch.object(util, "error"), \
+                mock.patch.object(zone, "keep"), mock.patch.object(util, "error"), mock.patch.object(cli.oauth, "reconnect"), \
                 self.assertRaisesRegex(util.KiwiError, "^no bundle for: fig, pear$"):
             cli.cmd_pieces(mock.Mock(hosts=[], out=str(self.d)))
 

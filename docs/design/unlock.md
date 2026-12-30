@@ -419,8 +419,11 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   touched. A LUKS header without room keeps the home's slot; the row says *LUKS header full: LUKS password away from home*.
 - **In its boot system** (`awayboot.py`) a loop runs beside Clevis's own while the password is asked for. It tries only the slot for away, and nothing while a
   Tang server at home answers. A typed LUKS password never waits for it. Debian: by the cable, and by a phone's USB tethering in a network
-  namespace of its own (`cdc_ether`, `cdc_ncm`, `rndis_host`). Fedora: both by NetworkManager, which the loop starts. rpm-ostree systems keep the boot system of
-  their image: both slots one after the other, by the cable only.
+  namespace of its own (`cdc_ether`, `cdc_ncm`, `rndis_host`). Fedora: both by NetworkManager, which the loop starts.
+- **An OS image** (Bluefin, Silverblue, phoenix-desktop) keeps the boot system it came with. Clevis there asks for both slots in turn, the first
+  time before there is a network: in the lab the public port opened the disk at home in some starts, and away from home a start could take more than two
+  minutes. So its disk gets no slot for away, and *Away from home* says *Not with its OS image*. The slot is bound by itself after the first start with an image that brings
+  Kiwi Agent's part of the boot system.
 - **At home nothing depends on a master or the Internet.** The slot for away is left alone while the LAN may still come: 6 s for a card without a
   link, 15 s for a cable without an address (Debian 20 s). After that a phone's turn comes, so a dock or a cable to a NAS ends there too.
   Clevis's own loop tries both slots in turn and has no time limit, so it can stand still at a master that does not answer: the loop tries the

@@ -379,7 +379,7 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
   computers that have none of their own.
 - **A Tang server's own switch** (`kiwi-server ring FLEET NAME off|on`, the switch in *Disk unlock*, `tang.stopped`): off,
   it answers nobody, also across reboots and applies, and the machines it unlocks wait for Unlock disk.
-- **A laptop away from home** can unlock by a Tang server at home: switch *Publicly available* on at the Tang server in *Disk unlock*
+- **A laptop away from home** (not with an OS image such as Bluefin yet) can unlock by a Tang server at home: switch *Publicly available* on at the Tang server in *Disk unlock*
   (`kiwi-server ring FLEET NAME public`), then choose *Away from home* for the laptop: *On demand*, *Automatic*, or *Automatic* for 1 to 24 hours
   (`kiwi-server unlock FLEET LAPTOP --away on-demand|automatic|8|off`). A master forwards a public port and holds no key. Behind the port are
   only the keys of the laptops you chose, never a machine's. On demand, *Unlock disk* opens a laptop's key for five minutes at most, and it goes 20

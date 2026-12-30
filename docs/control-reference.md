@@ -1671,7 +1671,7 @@ once the control page answers there with a certificate of the network's CA. Unti
 the new one when that is silent, so a change of the domain reaches each controller that synced between the change and the apply
 of the control node. One that was off for all of that time joins again. Kiwi on a phone does the same,
 also while it is closed. When the address it has is gone, it looks for the page at `control.` and `control-spare.` of each domain above
-the name it had, never directly under a public ending (Kiwi after 0.1.747; 0.1.747 follows a new address at a login only).
+the name it had, never directly under a public ending (Kiwi 0.1.769 and newer; older versions follow a new address at a login only).
 
 ## Jobs for the machine agent
 

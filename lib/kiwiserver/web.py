@@ -5956,7 +5956,7 @@ def make_app(control: Control):
     @app.post("/machines/add")
     @in_a_thread
     async def machines_add(request: Request, preset: str = Form("cloud"), address: str = Form(""), name: str = Form(""),
-                     target: str = Form("ucore"), gateway: str = Form(""), then: str = Form("media"), at_boot: str = Form(""), csrf: str = Form("")):
+                     target: str = Form(systems.DEFAULT), gateway: str = Form(""), then: str = Form("media"), at_boot: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -6005,7 +6005,7 @@ def make_app(control: Control):
         kind = kind if kind in ("home", "board") else "home"
         try:
             _made, jid = await run_in_threadpool(control.adopt_debian, address, login, password, preset, name, user=u,
-                                                 gateway=gateway, modules=modules, arch="arm64" if kind == "board" else "",
+                                                 gateway=gateway, modules=modules, arch=systems.for_add("board").ARCH if kind == "board" else "",
                                                  accept_plain=bool(plain), at_boot=at_boot)
         except KiwiError as e:
             return back_to_add(request, kind, "debian", e)
@@ -6023,7 +6023,7 @@ def make_app(control: Control):
             return login_page()
         modules = ticked(await request.form())
         try:
-            made = await run_in_threadpool(control.add_machine, preset, address, name, "armbian", user=u, gateway=gateway,
+            made = await run_in_threadpool(control.add_machine, preset, address, name, systems.for_add("board").NAME, user=u, gateway=gateway,
                                            modules=modules, board=board.strip().lower(), accept_plain=bool(plain), at_boot=at_boot,
                                            builder=builder.strip().lower(), dns=dns)
         except KiwiError as e:
@@ -6055,7 +6055,7 @@ def make_app(control: Control):
         return added(request, made, at_boot=at_boot)
 
     @app.post("/machines/bare")
-    def machines_bare(request: Request, name: str = Form(""), target: str = Form("ucore"), at_boot: str = Form(""), csrf: str = Form("")):
+    def machines_bare(request: Request, name: str = Form(""), target: str = Form(systems.DEFAULT), at_boot: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -6207,22 +6207,22 @@ def make_app(control: Control):
                                   gateway=text("gateway"), modules=v.get("modules"), at_boot=at_boot)
             name = ((control.job(jid) or {}).get("hosts") or [""])[0]
         elif form == "media":
-            name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), text("target") or "ucore",
+            name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), text("target") or systems.DEFAULT,
                                        user=who, gateway=text("gateway"), modules=v.get("modules"), at_boot=at_boot)
         elif form == "debian":
             name, jid = control.adopt_debian(text("address"), text("login") or "root", str(v.get("password") or ""),
                                              text("preset") or "cloud", text("name"), user=who, gateway=text("gateway"),
-                                             modules=v.get("modules"), arch="arm64" if kind == "board" else "",
+                                             modules=v.get("modules"), arch=systems.for_add("board").ARCH if kind == "board" else "",
                                              accept_plain=v.get("plain") is True, at_boot=at_boot)
         elif form == "bare":
-            name = control.add_bare(text("name"), text("target") or "ucore", user=who)
+            name = control.add_bare(text("name"), text("target") or systems.DEFAULT, user=who)
         elif form == "master":
             name, _moved, _said = control.add_master(text("address"), text("name"), user=who, hoster=text("hoster"),
                                                      server=text("provider_server"), way=way)
         elif form == "standby":
             name = control.add_standby(text("address"), text("name"), user=who)
         elif form == "board":
-            name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), "armbian", user=who,
+            name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), systems.for_add("board").NAME, user=who,
                                        gateway=text("gateway"), modules=v.get("modules"), board=text("board").lower(),
                                        accept_plain=v.get("plain") is True, at_boot=at_boot, builder=text("builder").lower(),
                                        dns=text("dns"))

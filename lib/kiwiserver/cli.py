@@ -1986,7 +1986,7 @@ def add_on_node(args):
         body = {"kind": "rented", "way": "elsewhere", "address": args.address or "", "name": args.name or ""}
     elif take_over:
         login, address = take_over.split("@", 1)
-        body = dict(common, kind="board" if args.arch == "arm64" else "home", way="debian", address=address, login=login,
+        body = dict(common, kind="board" if args.arch == systems.for_add("board").ARCH else "home", way="debian", address=address, login=login,
                     password=password, preset=args.preset or "minimal", plain=bool(args.accept_plain_disk), **apps)
     elif board:
         body = dict(common, kind="board", way="image", board=args.board or "", preset=args.preset or "minimal",
@@ -2067,7 +2067,7 @@ def _cmd_add(args):
             password = sys.stdin.readline().rstrip("\n") if args.password_stdin else ""
         name = setupmod.add_home_machine(args.fleet, args.preset or "minimal",
                                          take_over.split("@", 1)[1] if take_over else args.address or "", args.name or "",
-                                         "debian" if take_over else args.target or "", args.gateway or "",
+                                         systems.for_add("takeover").NAME if take_over else args.target or "", args.gateway or "",
                                          modules=[m for m in args.modules.split(",") if m] if args.modules is not None else None,
                                          as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
                                          accept_plain=bool(getattr(args, "accept_plain_disk", False)),
@@ -3905,7 +3905,7 @@ def cmd_show(args):
         except KiwiError as e:
             errs.append(str(e))
 
-    hidden = {"admin": {"password", "password_hash"}, "debian": {"passphrase"}, "armbian": {"passphrase"},
+    hidden = {"admin": {"password", "password_hash"}, **{s.BLOCK: {"passphrase"} for s in systems.every() if s.PASSPHRASE},
               "vpn-server": {"wg_password"}}        # (no setting any more, but it may still stand in a file)
     for channel, key in NOTIFY_SECRETS + (("team", "ntfy_token"),):
         hidden.setdefault(channel, set()).add(key)
@@ -7984,10 +7984,10 @@ def _cmd_take_in(args):
     # what adding it would refuse (its name, its address, a router's address nobody knows), said before
     # the machine is told anything: one that was taken in and then refused waits until it is restarted
     modules = [m for m in (args.modules or "").split(",") if m] if getattr(args, "modules", None) is not None else None
-    setupmod.add_home_machine(fleet_path, args.preset, (args.address or "").strip(), args.name or "", target="coreos",
+    setupmod.add_home_machine(fleet_path, args.preset, (args.address or "").strip(), args.name or "", target=systems.for_add("starter").NAME,
                               gateway=args.gateway or "", dry=True, modules=modules)
     address, name = controlmod.starter_handshake(fleet_path, fleet_dir, args.address, args.code, args.preset, args.name or "", domain)
-    name = setupmod.add_home_machine(fleet_path, args.preset, address, name, target="coreos", gateway=args.gateway or "",
+    name = setupmod.add_home_machine(fleet_path, args.preset, address, name, target=systems.for_add("starter").NAME, gateway=args.gateway or "",
                                      modules=modules)
     util.say("%s: adopted at %s; now it is set up" % (name, address))
     args.host, args.new_host_key = name, False
@@ -17344,7 +17344,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server modules [-v]                      the kiwi-v2 modules and their settings
   kiwi-server sources <network> [add|update|remove LINK] | sources new DIR
                                                 module sources: modules from other repositories, pinned to a commit
-  kiwi-server targets                           coreos, ucore, debian, armbian, coreos-ram: the operating systems
+  kiwi-server targets                           """ + ", ".join(config.TARGETS) + """: the operating systems
   kiwi-server toolchain [status|build]          the build tools: butane / coreos-installer / xorriso, native or container
   kiwi-server stick <file> [device] [--erase]   install media onto a USB stick (everything on it is erased);
                                                 without a device: the USB sticks plugged in now
@@ -17452,7 +17452,7 @@ def build_parser():
     s.add_argument("name", nargs="?", help="default: a free fruit (a node) or fruit dish (a master)")
     s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"), help="At boot: when it unlocks without a person (default: the network's)")
     s.add_argument("--preset", choices=["gateway", "cloud", "minimal"], help="a node's preset: gateway (Gateway), cloud (Files and passwords), minimal (VPN only; the default)")
-    s.add_argument("--os", "--target", dest="target", choices=["ucore", "coreos", "debian", "armbian"],
+    s.add_argument("--os", "--target", dest="target", choices=systems.add_names(),
                    help="its operating system (default: the network's); --target is its old name")
     s.add_argument("--address", help="a master: its public IP address or name (vpn-server.wg_host); a node: its static IP address on site")
     s.add_argument("--default-gateway", "--gateway", dest="gateway",
@@ -17464,7 +17464,7 @@ def build_parser():
     s.add_argument("--modules", metavar="A,B", help="with --home: its apps, in place of the preset's")
     s.add_argument("--take-over", metavar="USER@ADDR", help="a node that runs Debian already: added, then adopted (adopt)")
     s.add_argument("--password-stdin", action="store_true", help="with --take-over: its login's password on stdin, used once")
-    s.add_argument("--arch", choices=["amd64", "arm64"], help="with --take-over: its processor (a board: arm64)")
+    s.add_argument("--arch", choices=systems.for_add("takeover").ARCHES, help="with --take-over: its processor (a board: arm64)")
     s.add_argument("--accept-plain-disk", action="store_true",
                    help="its disk is not encrypted (an adopted machine, a board's plain disk image) and that is accepted; "
                         "without, such a machine gets no secret")

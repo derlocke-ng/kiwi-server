@@ -12,7 +12,14 @@ folder's __init__.py loads nothing of kiwi-server: the settings read it first. E
 
 NAME, ORDER         its name in the settings (`target`), and its place where they are listed
 LABEL, ABOUT        its name and its line for a person
-BLOCK               its own block in the settings
+COMPLIANCE          the name and update description for audit documents in each language
+BLOCK, BLOCK_ORDER  its own block in the settings and its place in a fleet file
+DEFAULTS, EXTEND    the settings in that block and which lists a machine adds to
+MAPPING             require a mapping even when unused, and treat an empty section as omitted
+SECTION, fields()   editor heading and fields
+EXTRA_BLOCK         another system's settings shown alongside this one
+ADVANCED, SHORT_SECTION  whether the group goes under Advanced and its shorter heading there
+ADD                 the ways to add a machine with this system
 MEDIA               its install media: "ignition" or "preseed" (an installer), "board" (a disk image for a card), "live" (the system)
 INSTALLS            they install it on a disk of the machine, which they erase: they need `disk`
 NETBOOT             the netboot app can install it
@@ -26,16 +33,25 @@ FIREWALL            "nftables" (kiwi-server's own rules) or "firewalld"
 RUNTIME             its container runtime: "packages" (its role installs it) or "image" (it is part of the system)
 IN_RAM              nothing of it rests on a disk, and a restart forgets everything
 SWITCHES            installed as another system, it switches to its own image with restarts, before its first role
-LIKE                roles made for that system run on this one too
+LIKE                extend_role(role) adds this system to compatible roles made for that one
 encrypted(cfg)          do the settings encrypt its system disk
 one_time_password(cfg)  do its install media bring a one-time LUKS password, which the first apply replaces
 noswap(cfg)             can it mount RAM that is never written to swap
 window_files(host), os_updates(host)    as the functions below
+
+Systems offered for home machines supply setup_fields(network, ring, ...), returning fleet lines and
+whether this machine can serve a second Tang ring. Choices supply ADD_LABEL and SETUP_LABEL.
+Optional validate_disk(host) and validate_image(host) check the corresponding settings, including
+inherited blocks where applicable. ROOT_ERROR, SSH_FROM_ERROR and PLAIN_RINGS_ERROR explain refusals.
 """
+import copy
 import functools
 import importlib
 import pkgutil
 import types
+
+# Local files in the app have always used this fallback, independently of the fleet default.
+from .coreos import NAME as LOCAL_MEDIA_DEFAULT  # noqa: F401
 
 ROLE_DIR = "/var/lib/kiwi-server"
 ROLE_SCRIPT = ROLE_DIR + "/role.sh"
@@ -47,6 +63,8 @@ AGENT_INSTALL_KEY = ROLE_DIR + "/agent-install.key"
 
 # a name none of them has (a setting not made yet, a typing error: validate says so): it can do nothing
 NONE = types.SimpleNamespace(
+    SECTION="", EXTRA_BLOCK="", ADVANCED=False, SHORT_SECTION="", fields=lambda: [],
+    COMPLIANCE={}, ADD=(), BLOCK_ORDER=0, DEFAULTS={}, EXTEND=(), MAPPING=False,
     NAME="", ORDER=0, LABEL="", ABOUT="", BLOCK="", MEDIA="", INSTALLS=False, NETBOOT=False, ADOPT="", PASSPHRASE=False,
     PASSWORD_ON_MEDIA=False, BOOT="", BOOT_SSH_PORT=22, UPDATES="", ROLLBACK=False, FIREWALL="", RUNTIME="", IN_RAM=False,
     SWITCHES=False, LIKE="", encrypted=lambda cfg: False, one_time_password=lambda cfg: False, noswap=lambda cfg: False,
@@ -67,6 +85,46 @@ def every():
 def get(name):
     """The operating system of that name (`target` in the settings): its folder here, or NONE."""
     return _found().get(str(name or ""), NONE)
+
+
+def for_add(way):
+    """The system chosen by a particular way of adding a machine."""
+    return next(s for s in every() if way in s.ADD)
+
+
+DEFAULT = for_add("default").NAME
+
+
+def default_first():
+    return sorted(every(), key=lambda s: s.NAME != DEFAULT)
+
+
+def add_names():
+    return [s.NAME for s in default_first() if "home" in s.ADD]
+
+
+def choices():
+    return [s for s in default_first() if "choice" in s.ADD]
+
+
+def listed(names, conjunction):
+    if len(names) < 2:
+        return "".join(names)
+    return "%s %s %s" % (", ".join(names[:-1]), conjunction, names[-1])
+
+
+def choice_error(names):
+    return "the operating system is " + listed(names, "or")
+
+
+def unlock_line(ring):
+    return "    unlock: { ssh: true%s }" % (", rings: [%s]" % ring if ring else "")
+
+
+def editor_fields(block, defaults, **fields):
+    """The editor shows an unset value as empty text and keeps its own copy of list defaults."""
+    return [dict(spec, path=(block, key), default="" if defaults[key] is None else copy.deepcopy(defaults[key]))
+            for key, spec in fields.items()]
 
 
 def agent_files(host):

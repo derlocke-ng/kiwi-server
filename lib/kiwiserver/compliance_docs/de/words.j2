@@ -3,14 +3,10 @@
 {% set BLANK = "_[auszufüllen]_" %}
 {% set OPEN = "_[festzulegen]_" %}
 {% set KIND = {"master": "Master", "node": "Node", "bare": "Maschine ohne Apps"} %}
-{% set SYSTEM = {"ucore": "uCore (Fedora CoreOS)", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian",
-                 "coreos-ram": "Fedora CoreOS, im Arbeitsspeicher"} %}
+{% set SYSTEM = system_names %}
 {% set DISK = {"encrypted": "ja (LUKS2)", "ram": "nichts liegt auf einer Festplatte (läuft im Arbeitsspeicher)",
                "accepted": "nein, von einer Person akzeptiert", "plain": "nein"} %}
-{% set UPDATES = {"ucore": "rpm-ostree legt das neue Image bereit; es startet mit dem nächsten Neustart im Wartungsfenster",
-                  "coreos": "Zincati holt Updates und legt sie bereit; Neustart nur im Wartungsfenster",
-                  "debian": "unattended-upgrades", "armbian": "unattended-upgrades",
-                  "coreos-ram": "der Control Node erstellt das neue Image und startet die Maschine im Wartungsfenster damit neu"} %}
+{% set UPDATES = system_updates %}
 {% set DAYS = {"Mon": "Mo", "Tue": "Di", "Wed": "Mi", "Thu": "Do", "Fri": "Fr", "Sat": "Sa", "Sun": "So"} %}
 {# the control page where admins have accounts #}
 {% set OWN_ACCOUNTS = "ein eigenes Konto je Admin; jeder Computer, der das Netzwerk verwaltet, hat einen eigenen Schlüssel" %}

@@ -128,10 +128,6 @@ def base_key(fields):
     return fields[0]["path"][0] if fields else ""
 
 
-# shorter names for the groups under Advanced
-SECTION_LABELS = {"admin": "Local admin user", "coreos": "CoreOS", "post_script": "Post script"}
-# rarely changed: one page "Advanced" in the settings' list, a group each, instead of a page each
-ADVANCED_SECTIONS = ("admin", "ucore", "ram", "debian", "coreos", "post_script")
 # a machine's settings that matter for its next install only: folded under "Next install"
 INSTALL_FIELDS = {("target",), ("disk",), ("encryption",), ("mounts",), ("install", "on_done"), ("locale",), ("keyboard",)}
 
@@ -4783,7 +4779,7 @@ from kiwiserver import access as accessmod, addflow, addone, applyask, areas as 
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, machtable, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
-from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
+from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS, ADVANCED_SECTIONS, SECTION_LABELS  # noqa: E402
 from kiwiserver import controlsync, nodeview  # noqa: E402  (whose window it is: Lock, Switch user, a shared computer)
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402
 # The job strip with the filling kiwi, and the output pane: kiwi-template's kit (gui/kit/, a copy
@@ -5653,7 +5649,7 @@ class AddMachineDialog(Adw.Dialog):
                 from kiwiserver import setup as setupmod
                 if setupmod.master_target(at.id):
                     win.doc.set(name, ("target",), setupmod.master_target(at.id))
-                    win.doc.set(name, ("debian",), None)
+                    win.doc.set(name, (systems.for_add("master").BLOCK,), None)
                 win.mark_dirty()
             if form != "router":
                 win.select_scope(name)
@@ -10558,7 +10554,7 @@ class Window(Adw.ApplicationWindow):
     def media_file(self, h):
         """Its install media on this computer (output/NAME/NAME.iso, .img of a board: its target's, never the file a
         target before left), or None."""
-        target = self.doc.get(h, ("target",)) or self.doc.get("defaults", ("target",)) or "coreos"
+        target = self.doc.get(h, ("target",)) or self.doc.get("defaults", ("target",)) or systems.LOCAL_MEDIA_DEFAULT
         f = os.path.join(self.doc.dir, "output", h, h + (".img" if systems.get(target).MEDIA == "board" else ".iso"))
         return f if os.path.isfile(f) else None
 
@@ -14981,7 +14977,7 @@ class Window(Adw.ApplicationWindow):
             built = st.get("status") or {}
             g.add(info_row("Install media", "made" if built.get("iso") else "scripts rendered" if built.get("script") else "nothing built yet"))
             return g
-        g.add(info_row("Operating system and role", "%s, %s" % (self.value_of(name, "target", "ucore"), self.value_of(name, "role", "bare"))))
+        g.add(info_row("Operating system and role", "%s, %s" % (self.value_of(name, "target", systems.DEFAULT), self.value_of(name, "role", "bare"))))
         if st.get("modules"):           # a chip each with the module's name, as in the Machines table
             row, titles = plain_row("Apps"), self.part_titles()
             chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=4, row_spacing=4, max_children_per_line=12,
@@ -16043,7 +16039,8 @@ class Window(Adw.ApplicationWindow):
             kind = roles[role.get_selected()][0]
             self.doc.set(name, ("role",), kind)
             if kind == "master":            # what `kiwi-server add` writes; wg_host is the user's to fill in
-                self.doc.set(name, ("target",), "debian")
+                from kiwiserver.targets import for_add
+                self.doc.set(name, ("target",), for_add("master").NAME)
                 self.doc.set(name, ("master", "modules"), ["vpn-server", "dns", "tor", "reverse-proxy"])
                 self.doc.set(name, ("master", "vpn-server", "wg_host"), "")     # never take another master's address from the defaults
                 exit_of, unused = "", []        # (a VPN provider of theirs: the first one's is the master's exit now, setup.onto_the_vpn)

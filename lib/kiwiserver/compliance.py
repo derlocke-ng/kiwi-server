@@ -563,6 +563,9 @@ def gather(fleet, roles, ms, now=None, hosts=None):
 def _env(lang):
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(os.path.join(TEXTS, lang)), undefined=jinja2.StrictUndefined,
                              autoescape=False, trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+    words = {s.NAME: s.COMPLIANCE[lang] for s in systems.default_first()}
+    env.globals["system_names"] = {key: title for key, (title, _) in words.items()}
+    env.globals["system_updates"] = {key: updates for key, (_, updates) in words.items()}
     env.filters["cell"] = lambda v: str(v if v is not None else "").replace("|", "/").replace("\n", " ")
     env.filters["names"] = lambda items, word=",": _join(items, word)
     env.filters["module_title"] = titlesmod.title         # "onion"|module_title: its title, from module.yaml

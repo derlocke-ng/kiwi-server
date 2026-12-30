@@ -3,14 +3,10 @@
 {% set BLANK = "_[to be filled in]_" %}
 {% set OPEN = "_[to be decided]_" %}
 {% set KIND = {"master": "Master", "node": "Node", "bare": "Bare machine"} %}
-{% set SYSTEM = {"ucore": "uCore (Fedora CoreOS)", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian",
-                 "coreos-ram": "Fedora CoreOS, in RAM"} %}
+{% set SYSTEM = system_names %}
 {% set DISK = {"encrypted": "yes (LUKS2)", "ram": "nothing rests on a disk (runs in RAM)",
                "accepted": "no, accepted by a person", "plain": "no"} %}
-{% set UPDATES = {"ucore": "rpm-ostree stages the new image; it starts with the next restart in the window",
-                  "coreos": "Zincati fetches and stages updates; it restarts only in the window",
-                  "debian": "unattended-upgrades", "armbian": "unattended-upgrades",
-                  "coreos-ram": "the control node makes the new image and restarts the machine from it in the window"} %}
+{% set UPDATES = system_updates %}
 {#- What each app's processing is, by module. Its name is its module's title (module.yaml), as the
     activity carries it (named below); only the VPN, which is no single app, has a name here. -#}
 {# the control page where admins have accounts #}

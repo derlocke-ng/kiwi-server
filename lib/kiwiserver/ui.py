@@ -64,6 +64,7 @@ import urllib.parse
 from collections import Counter
 
 from . import targets as systems
+from .form import ADVANCED_SECTIONS, SECTION_LABELS
 from . import addflow, addone, applyask, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
@@ -1956,7 +1957,7 @@ def system_settings(m, titles=None):
     name, rows = m["name"], []
     machine = settings_at(name, "base:Machine")
     rows.append(row("Name", value=m["hostname"] or name, copy=True, go=machine, mark=("set", "hostname")))
-    rows.append(row("Operating system", value=m.get("target") or "ucore", go=machine, mark=("set", "target")))
+    rows.append(row("Operating system", value=m.get("target") or systems.DEFAULT, go=machine, mark=("set", "target")))
     rows.append(row("Role", value=m["role"], go=machine, mark=("set", "role")))
     if m["modules"]:            # a chip each, the app's name; its title when pointed at (as in Machines)
         rows.append(row("Apps", parts=[[x, (titles or {}).get(x) or ""] for x in m["modules"]], go=settings_at(name, "parts"),
@@ -6778,10 +6779,6 @@ def find_index(net, settings=()):
             out.append(("app", titles.get(mod) or mod, "%s on %s" % (mod, h), "/hosts/%s?tab=settings&section=mod:%s" % (h, mod)))
     out += [("setting", label, where, do) for label, where, do in settings]
     return out
-
-
-SECTION_LABELS = {"admin": "Local admin user", "coreos": "CoreOS", "post_script": "Post script"}
-ADVANCED_SECTIONS = ("admin", "ucore", "ram", "debian", "coreos", "post_script")
 
 
 def settings_index(base_groups, schemas, net, here="defaults"):

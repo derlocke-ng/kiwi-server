@@ -1002,11 +1002,11 @@ class Control:
         # what adding it would refuse (its name, its address, what it should do), said before the stick
         # is told anything: a stick that was taken in and then refused waits until it is restarted
         from . import setup as setupmod
-        name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, (address or "").strip(), name, "coreos",
+        name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, (address or "").strip(), name, systems.for_add("starter").NAME,
                                          gateway, dry=True, modules=modules)
         address, name = starter_handshake(os.path.realpath(self.fleet_path), self.fleet_dir, address, code, preset, name,
                                           str(info.get("domain") or ""), ask=ask)
-        made = self.add_machine(preset, address, name, target="coreos", user=user, gateway=gateway, modules=modules, at_boot=at_boot)
+        made = self.add_machine(preset, address, name, target=systems.for_add("starter").NAME, user=user, gateway=gateway, modules=modules, at_boot=at_boot)
         self.audit(user, "a waiting starter stick adopted", hosts=[made], address=address)
         return self.start("adopt", [made], user=user, at=address)
 
@@ -10589,14 +10589,15 @@ class Control:
         self.fleet_info(fresh=True)
         return name
 
-    def add_bare(self, name="", target="ucore", user="admin"):
+    def add_bare(self, name="", target=systems.DEFAULT, user="admin"):
         """A bare machine: its system and nothing else yet; a role later in its settings."""
         from . import addflow, setup as setupmod
         import yaml
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        if target not in dict(addflow.OS_CHOICES):
-            raise KiwiError("the operating system is ucore or debian")
+        names = [name for name, _ in addflow.OS_CHOICES]
+        if target not in names:
+            raise KiwiError(systems.choice_error(names))
         with self.lock:
             path = os.path.realpath(self.fleet_path)
             data = yaml.safe_load(util.read_text(path)) or {}
@@ -10623,7 +10624,7 @@ class Control:
         if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", login):
             raise KiwiError("Its login is a user name like root or odroid.")
         again = self._not_adopted_yet(ip, name)
-        made = again or self.add_machine(preset, ip, name, "debian", user=user, gateway=gateway, modules=modules, as_is=True, arch=arch,
+        made = again or self.add_machine(preset, ip, name, systems.for_add("takeover").NAME, user=user, gateway=gateway, modules=modules, as_is=True, arch=arch,
                                          accept_plain=accept_plain, at_boot=at_boot)
         if again and at_boot:               # (tried again after a wrong password: At boot as asked this time)
             self.write_at_boot(again, at_boot)
@@ -10688,26 +10689,18 @@ class Control:
         when the form gave one (docs/design/unlock.md: settable wherever a machine is added), written with it as `add
         --at-boot` does: no Tang server answers for it before its disk is bound. A board (`target` armbian): `builder`, the
         machine that builds its encrypted image, one of board_context's; `dns`, its DNS server."""
-        from . import addflow, cli, config, setup as setupmod
+        from . import cli, config, setup as setupmod
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if at_boot not in ("", "automatic", "planned", "on-demand"):
             raise KiwiError("At boot is Automatic, Planned restarts or On demand")
-        if systems.get(target).MEDIA == "board" and not accept_plain:
-            can = [b["value"] for b in self.board_context()["builders"]]
-            if not builder:
-                raise KiwiError("Which machine builds its encrypted image? None of this network has %d GB RAM and %d GB "
-                                "free yet: accept an unencrypted SD card, or add such a machine first." % (
-                                    addflow.BUILD_MEMORY_GB, addflow.BUILD_DISK_GB) if not can else
-                                "Which machine builds its encrypted image? %s can." % " or ".join(can))
-            if builder not in can:
-                raise KiwiError("%s cannot build its encrypted image: it needs %d GB RAM and %d GB free, as it last "
-                                "reported.%s" % (builder, addflow.BUILD_MEMORY_GB, addflow.BUILD_DISK_GB,
-                                                 " %s can." % " or ".join(can) if can else ""))
+        system = systems.get(target)
+        if hasattr(system, "check_available") and not accept_plain:
+            system.check_available(builder, [b["value"] for b in self.board_context()["builders"]])
         with self.lock:
             name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target, gateway,
                                              modules=modules, as_is=as_is, arch=arch, board=board, accept_plain=accept_plain,
-                                             builder=builder if systems.get(target).MEDIA == "board" else "", dns=dns)
+                                             builder=builder, dns=dns)
             if at_boot:
                 cli.set_at_boot(config.Fleet.load(os.path.realpath(self.fleet_path)), {}, [name], at_boot)
             self.save_fleet()

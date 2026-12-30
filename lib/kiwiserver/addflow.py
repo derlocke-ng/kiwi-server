@@ -29,7 +29,7 @@ def ways(kind, alone=False, master=""):
         return [
             dict(key="stick", title="Starter stick", form="stick", text="Adopted by its setup code"),
             dict(key="media", title="Install media", form="media", text="USB stick made here"),
-            dict(key="debian", title="Debian", form="debian", text="Adopted as it runs"),
+            dict(key="debian", title=systems.for_add("takeover").LABEL, form="debian", text="Adopted as it runs"),
             dict(key="bare", title="Bare", form="bare", text="OS only, role later"),
         ]
     if kind == "rented":
@@ -43,8 +43,8 @@ def ways(kind, alone=False, master=""):
                      text="Failover for %s" % master if master else "Failover for the master")]
     if kind == "board":
         return [
-            dict(key="image", title="Disk image", form="board", text="Armbian for its SD card"),
-            dict(key="debian", title="Armbian or Debian", form="debian", text="Adopted as it runs"),
+            dict(key="image", title="Disk image", form="board", text=_BOARD.CARD_LABEL),
+            dict(key="debian", title=_BOARD.TAKEOVER_LABEL, form="debian", text="Adopted as it runs"),
         ]
     if kind == "desktop":
         return [dict(key="desktop", title="Desktop", form="desktop", text="Then its enrolment code")]
@@ -101,20 +101,17 @@ def picked(ticked, catalogue, node_type="node"):
 # ---- the forms as data: the control page (ui.add_machine_place), Kiwi Server (AddMachineDialog) and the API (GET
 # /api/machines/add) draw these fields, with these words. ------------------------------------------------
 
-# the boards the page's Board field suggests: their names in Armbian's build framework, as dl.armbian.com has them (any
-# other name is taken too)
-BOARDS = ("odroidm1", "odroidn2", "odroidc4", "odroidhc4", "rockpi-e", "rockpi-4b", "rock-5b", "orangepi4-lts", "orangepi5", "rpi4b")
+_BOARD = systems.for_add("board")
+BOARDS = _BOARD.BOARDS
+builders = _BOARD.builders
 # the operating systems a form offers (the others come with a way: coreos with the starter stick, armbian
 # with a board)
-OS_CHOICES = (("ucore", "uCore"), ("debian", "Debian 13"))
+OS_CHOICES = tuple((s.NAME, s.ADD_LABEL) for s in systems.choices())
 FRUIT = "Empty: named after a fruit."
 PLAIN_DISK = ("On: accepted. Whoever takes the disk can read its passwords and keys. Off: a machine with an unencrypted "
               "disk is not adopted.")
-PLAIN_CARD = ("On: Armbian's own image, not encrypted. Whoever takes the SD card can read its passwords and keys. Off: "
-              "encrypted (LUKS).")
-# what a machine needs to build a board's encrypted image (Armbian's build framework in a container): measured on sh3,
-# 26 Dec 2026, its folder took 24 GB with its cache after one board; RAM as Armbian asks
-BUILD_MEMORY_GB, BUILD_DISK_GB = 4, 30
+PLAIN_CARD = _BOARD.PLAIN_CARD
+BUILD_MEMORY_GB, BUILD_DISK_GB = _BOARD.BUILD_MEMORY_GB, _BOARD.BUILD_DISK_GB
 STATIC = "A free address in your LAN, like 192.168.1.30. Empty: DHCP."
 
 # each form's button, and what follows it
@@ -169,26 +166,6 @@ def at_boot_field():
               [{"value": v, "label": label, "sub": line} for v, label, line in unlock.AT_BOOT])
 
 
-def builders(hosts, said, control=""):
-    """The machines of the network that can build a board's encrypted image (targets/armbian/build.py): set up, on site (no
-    master: a rented server's provider reads its disk), with a disk of its own and the room, as they last reported it:
-    [{value, label, sub}], the control node's machine (`control`) last, so that it builds only when it has the room and no other
-    machine does. `hosts`: `list --porcelain`'s rows; `said`: {machine: its facts}."""
-    out = []
-    for h in hosts or []:
-        f = said.get(h.get("name")) or {}
-        if h.get("phase") != "applied" or h.get("role") == "master" or h.get("standby_of") or systems.get(h.get("target")).IN_RAM:
-            continue
-        mem = int((f.get("memory") or {}).get("total") or 0) / 1048576.0          # kB, as /proc/meminfo
-        disk = next((d for d in f.get("disks") or [] if d.get("mount") == "/var"), None) or next(iter(f.get("disks") or []), None)
-        free = (int(disk.get("size") or 0) - int(disk.get("used") or 0)) >> 20 if disk else 0      # kB, as df -k
-        if mem >= BUILD_MEMORY_GB - 0.5 and free >= BUILD_DISK_GB:          # (4 GB RAM shows as 3.7 GiB)
-            out.append({"value": h["name"], "label": h["name"], "sub": "%d GB RAM · %d GB free" % (round(mem), free),
-                        "free": free, "control": h["name"] == control})
-    out.sort(key=lambda b: (b.pop("control"), -b.pop("free")))
-    return out
-
-
 def _on_lan(ip, address):
     """Is `ip` in the LAN of a machine with this static `address` (with its prefix)?"""
     import ipaddress
@@ -234,19 +211,12 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
     asked_gateway = [] if router else [_f("gateway", "Default gateway", placeholder="192.168.1.1", help=(
         "Your router's address: no machine reports it yet, and this one keeps its IP address." if form == "stick" else
         "Your router's address, needed with a static IP address: no machine reports it yet."))]
-    os_pick = _f("target", "Operating system", "choice", "uCore updates itself and rolls back an update that fails.", default="ucore",
+    os_pick = _f("target", "Operating system", "choice", systems.get(systems.DEFAULT).ADD_HELP, default=systems.DEFAULT,
                   choices=[{"value": k, "label": t} for k, t in OS_CHOICES])
     if form == "stick":
-        return [_f("address", "IP address", required=True, placeholder="192.168.1.40"),
-                _f("code", "Setup code", required=True, placeholder="abcd-1234",
-                   help="The code on the machine's screen: it shows that you are at that machine.")] + picker() + [name, at_boot_field()] + asked_gateway
+        return systems.for_add("starter").add_fields(picker(), name, asked_gateway)
     if form == "debian":
-        return [_f("address", "IP address", required=True, placeholder="192.168.1.40", help="It keeps it as its static IP address."),
-                _f("login", "User name", required=True, default="root"),
-                _f("password", "Password", "password", "Leave blank with an SSH key and passwordless sudo. Used once and never kept.")] + picker() + [name,
-                _f("gateway", "Default gateway", default=router if router and router != "?" else "", placeholder="192.168.1.1",
-                   help="The router of the LAN it is in now, filled in with your network's."),
-                _f("plain", "Accept unencrypted disk", "check", default=False, info=PLAIN_DISK), at_boot_field()]
+        return systems.for_add("takeover").add_fields(picker(), name, router)
     if form == "media":
         return picker() + [_f("address", "Static IP address", help=STATIC)] + asked_gateway + [name, at_boot_field(), dict(os_pick, advanced=True)]
     if form == "master":
@@ -267,26 +237,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
         return [_f("address", "Public IP address", required=True, placeholder="203.0.113.8", help="As your hosting provider shows it."),
                 _f("name", "Name", help="Empty: the master's name with -b.")]
     if form == "board":
-        # encrypted, as every machine (7 Dec 2026): its image is built on a machine of the network that has the room, its
-        # disk unlocked as Disk unlock says; Armbian's own image only with the tick (backlog 539)
-        b = board or {}
-        made = b.get("builders") or [{"value": "", "label": "No machine can",
-                                      "sub": "One needs %d GB RAM and %d GB free" % (BUILD_MEMORY_GB, BUILD_DISK_GB)}]
-        gateway = b.get("gateway") or (router if router and router != "?" else "")
-        return [_f("board", "Board", required=True, placeholder="orangepi4-lts", help="Its name at Armbian, like orangepi4-lts.",
-                   suggestions=list(BOARDS))] + picker() + [
-                _f("address", "Static IP address", help=STATIC),
-                _f("gateway", "Default gateway", default=gateway, placeholder="192.168.1.1",
-                   help="Your router's address, filled in with your network's."),
-                _f("dns", "DNS server", default=b.get("dns") or "", placeholder=gateway or "192.168.1.1",
-                   help="Filled in with the site's gateway: it answers your network's names. Empty: the default gateway."),
-                name,
-                _f("builder", "Built on", "choice", default=made[0]["value"], choices=made,
-                   help="The machine that builds its encrypted image, in a container. It needs %d GB RAM and %d GB free."
-                   % (BUILD_MEMORY_GB, BUILD_DISK_GB)),
-                # (what its disk gets and how it unlocks: this switch's, not the builder's)
-                _f("plain", "Accept unencrypted SD", "check", default=False, info=PLAIN_CARD,
-                   sub="Off: encrypted (LUKS), unlocked by %s" % (b.get("unlock") or "you in Kiwi")), at_boot_field()]
+        return _BOARD.add_fields(picker(), name, router, board)
     if form == "router":
         from . import addone
         return [_f("name", "Name", required=True, default="router"),
@@ -321,13 +272,13 @@ def command(form, v, kind=""):
         return ["take-in", "{fleet}", address, "--code", t("code"), "--name", name] + apps + gateway + at_boot, "Adopting the machine at %s…" % address
     if form == "debian":
         return (["add", "{fleet}", "node", name, "--take-over", "%s@%s" % (t("login") or "root", address), "--password-stdin"] + apps
-                + (["--arch", "arm64"] if kind == "board" else []) + plain + gateway + at_boot), "Adopting %s at %s…" % (name, address)
+                + (["--arch", _BOARD.ARCH] if kind == "board" else []) + plain + gateway + at_boot), "Adopting %s at %s…" % (name, address)
     if form in ("media", "board"):
         return (["add", "{fleet}", "node", name, "--home"] + apps
-                + (["--target", "armbian", "--board", t("board").lower()] + board if form == "board" else ["--target", t("target") or "ucore"])
+                + (["--target", _BOARD.NAME, "--board", t("board").lower()] + board if form == "board" else ["--target", t("target") or systems.DEFAULT])
                 + plain + (["--address", address] if address else []) + gateway + at_boot), adding
     if form == "bare":
-        return ["add", "{fleet}", "bare", name, "--target", t("target") or "ucore"] + at_boot, adding
+        return ["add", "{fleet}", "bare", name, "--target", t("target") or systems.DEFAULT] + at_boot, adding
     if form in ("master", "standby"):
         return ["add", "{fleet}", form, name, "--address", address] + at_boot, adding
     return (["openwrt", "{fleet}", "--router", name, "--apply", "root@%s" % address, "--password-stdin"]

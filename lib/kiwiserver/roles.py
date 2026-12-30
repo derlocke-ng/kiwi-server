@@ -105,17 +105,12 @@ class Role(_profiles.Profile):
     def __init__(self, path, roles_root):
         super().__init__(path, roles_root)
         meta = yaml.safe_load(util.read_text(os.path.join(path, "role.yaml"))) or {}
-        self.targets = [str(t) for t in (meta.get("targets") or ["coreos", "ucore", "debian"])]
-        # A system that is LIKE another runs what that one runs. In RAM (docs/design/ram-master.md) only a master or a bare
-        # machine; Debian on a board takes a setting for debian (bare's extra packages) too. Decided here, the profiles
-        # are kiwi-modules'.
+        # Expand compatibility here, keeping standalone kiwi-modules profiles independent.
+        if not meta.get("targets"):
+            self.targets = [s.NAME for s in systems.every() if not s.LIKE]
         for system in systems.every():
-            if system.IN_RAM and system.LIKE and system.LIKE in self.targets and (self.node_type == "master" or not self.stack) and system.NAME not in self.targets:
-                self.targets.append(system.NAME)
-        for targets in [self.targets] + [s.targets for s in self.settings]:
-            for system in systems.every():
-                if not system.IN_RAM and system.LIKE and system.LIKE in targets and system.NAME not in targets:
-                    targets.insert(targets.index(system.LIKE) + 1, system.NAME)
+            if system.LIKE:
+                system.extend_role(self)
         for setting in self.settings:
             if setting.key == "wg_mtu" and "(WG_MTU)" in setting.help:
                 setting.help = "The MTU of the VPN client, the server's wg0 and device configs." + setting.help.partition("(WG_MTU);")[2]

@@ -11309,10 +11309,13 @@ class TestForm(Base):
         self.assertNotIn("SECTION_TARGETS", own)
         self.assertIn("from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS", src)
         ns = {}
-        for name in ("base_key", "SECTION_LABELS", "ADVANCED_SECTIONS"):
-            node = next(n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == name) or (
-                isinstance(n, ast.Assign) and any(getattr(t, "id", "") == name for t in n.targets)))
-            exec(compile(ast.Module([node], []), "kiwi-server-gui", "exec"), ns)
+        for node in tree.body:
+            if (isinstance(node, ast.FunctionDef) and node.name == "base_key" or
+                    isinstance(node, ast.ImportFrom) and node.module == "kiwiserver.form"):
+                exec(compile(ast.Module([node], []), "kiwi-server-gui", "exec"), ns)
+        for name in ("SECTION_LABELS", "ADVANCED_SECTIONS"):
+            self.assertNotIn(name, own)
+            self.assertIs(ns[name], getattr(formmod, name))
         keys = [ns["base_key"](fields) for _title, fields in formmod.BASE_GROUPS]
         self.assertEqual(len(keys), len(set(keys)))
         for key in ("hostname", "notify") + tuple(ns["ADVANCED_SECTIONS"]) + tuple(ns["SECTION_LABELS"]):

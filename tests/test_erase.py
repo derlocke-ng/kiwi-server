@@ -71,6 +71,8 @@ elif cmd[:1] == ["psql"]:
                                     or u["oauth"] and u["oauth"] in v["ids"].split()]))
     else:
         said(["immich", c, v["ref"], " ".join(sql.split())])
+elif cmd[:2] == ["stat", "-c"]:
+    print("1000:1000")          # the owner of Forgejo's data
 elif cmd[:4] == ["forgejo", "admin", "user", "delete"]:
     said(["git", c, cmd[cmd.index("--id") + 1] + " " + cmd[cmd.index("--username") + 1]])
 elif cmd[:2] == ["sh", "-c"]:

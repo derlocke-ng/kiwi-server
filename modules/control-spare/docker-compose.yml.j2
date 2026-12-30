@@ -12,7 +12,7 @@ services:
       - KIWI_CONTROL_HOST={{ hostname.split('.')[0] }}
       # nothing in its folder yet: it waits as the spare, and offers no first-run setup
       - KIWI_CONTROL_SPARE=1
-      - KIWI_CONTROLLER_LANS={{ controller_lans | join(' ') }}
+      - KIWI_CONTROLLER_LANS={{ lan_controllers }}
 {% if proxy_netns_ip %}
       # the reverse proxy in front: the only one whose X-Real-IP the page believes
       - KIWI_PROXY={{ proxy_netns_ip }}

@@ -4,7 +4,7 @@ module:
   name: control-spare
   title: Spare control node
   summary: "Waits until a person takes over"
-  version: 1.2.2
+  version: 1.2.3
   description: "A second machine that can become the control node (docs/design/control-twice.md in kiwi-server). It receives the network data from the control node, encrypted, and does nothing with it until a person takes over: on its page, control-spare.<domain>, with the control page's password. Its web server has the control page's name too, so that it answers there from the moment it took over."
   category: system
   node_types: [node]
@@ -26,6 +26,8 @@ templates:
   ram: ../control/ram.service.j2
 
 derived:
+  # (without the VPN the machine's own network, mesh_subnet then, is the page's way in: named here it would lock its login, backlog 728)
+  lan_controllers: "{{ controller_lans | lans_beside('' if has_mesh or mesh_via else mesh_subnet) | join(' ') }}"
   docker: "{{ 'yes' if runtime == 'docker' else '' }}"
 
 outputs:
@@ -57,7 +59,7 @@ nginx:
   extra_directives:
     - "{% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}"
     - "{% if allow_from %}allow {{ allow_from }};{% endif %}"
-    - "{% for n in controller_lans %}allow {{ n }}; {% endfor %}"
+    - "{% for n in lan_controllers.split() %}allow {{ n }}; {% endfor %}"
     - "allow 127.0.0.1;"
     - "deny all;"
   extra_locations:
@@ -139,7 +141,7 @@ settings:
     type: list
     group: Advanced
     label: Controllers from the LAN
-    help: "Networks from which a controller (Kiwi with its token) reaches this control node when the VPN is away, e.g. 192.168.2.0/24. From there the control node takes only a controller's token, never the page's login."
+    help: "Networks from which a controller (Kiwi with its token) reaches this control node when the VPN is away, e.g. 192.168.2.0/24. From there the control node takes only a controller's token, never the page's login. On a machine without the VPN its own network does not count here: that is the page's own way in, and it would be locked."
     default: []
     pattern: '[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}'
   - key: allow_from

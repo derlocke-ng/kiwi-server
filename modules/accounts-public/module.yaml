@@ -4,7 +4,7 @@ module:
   name: accounts-public
   title: Public accounts (Kanidm)
   summary: "Accounts for people from the Internet, apart from your own"
-  version: 1.0.4
+  version: 1.0.5
   description: "Accounts for strangers who sign up from the Internet: a second Kanidm with its own people, passwords, invite codes and sign-up page, apart from the network's own accounts. It signs people in to Forgejo and Nextcloud as a second provider and gives nobody rights. It needs a public name"
   category: security
   node_types: [master, node]
@@ -71,7 +71,7 @@ validate:
     error: "accounts-public.accounts_hostname: a public name (id.example.org). Inside the network there is the accounts app"
 
 urls:
-  - "Public accounts: https://{{ id_host }}/join — people from the Internet sign up there; kiwi-server accounts --public"
+  - "{% if signup %}People can visit https://{{ id_host }}/join to sign up for a public account. Administrators can manage accounts with kiwi-server accounts --public.{% endif %}"
 
 logins:
   - label: Public accounts (Kanidm)
@@ -167,5 +167,5 @@ settings:
     default: ghcr.io/derlocke-ng/kiwi-server-control:2
   - key: tools_image
     group: Advanced
-    help: "Kanidm's command line, which kiwi/accounts.sh runs to make accounts: the same version as the server."
+    help: "The kiwi/accounts-public.sh script uses Kanidm's command line to create accounts. Use the same version as the server."
     default: docker.io/kanidm/tools:1.12.4

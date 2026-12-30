@@ -206,10 +206,9 @@ PREPARE_DRACUT_SSHD = (PREPARE_DRACUT_SSHD.replace("RING_TIMEOUT_FILES_HERE", RI
 # array of one, here on one line. No answer: said, and nothing done
 NEXT_DEPLOYMENT = r'''
 next_deployment() {
-    local got
-    got=$(rpm-ostree status --jsonpath '$.deployments[0]' 2>/dev/null | tr -d ' \n') || got=
-    case $got in
-        '[{'*'"booted":'*'}]') printf '%s' "$got" ;;
+    next_got=$(rpm-ostree status --jsonpath '$.deployments[0]' 2>/dev/null | tr -d ' \n') || next_got=
+    case $next_got in
+        '[{'*'"booted":'*'}]') printf '%s' "$next_got" ;;
         *) echo "rpm-ostree did not say what its next boot holds (status --jsonpath)" >&2; return 1 ;;
     esac
 }

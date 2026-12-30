@@ -7624,7 +7624,7 @@ def cmd_apply(args):
         accounts_again(args, fleet, roles, ms, set(applied), retry=False)
         joins_now(args, fleet, roles, ms, set(applied))
 
-    checked_hosts = []
+    checked_hosts, passed = [], []          # done and well; left as they were (asleep, or their window is skipped): no role ran there
     if careful or catch_up:
         # one machine after the other, the least important first, each asked before the next; the first
         # that fails stops it (careful.py)
@@ -7645,6 +7645,15 @@ def cmd_apply(args):
                 if not alone_asked:
                     raise
                 util.warn("%s. The VPN is down until it is back" % e)        # (a person named it: their word)
+        @contextlib.contextmanager
+        def finish_the_others():
+            """This machine stops the apply, for whatever reason: the ones before it are done all the same (their keys, accounts, joins)."""
+            try:
+                yield
+            except KiwiError:
+                finish_applied(checked_hosts)
+                raise
+
         def fell_back(h, left):
             """Only its container images wait: is it also back on the OS image before? The next master must not get the one that failed."""
             rec = renewmod.record(fleet_state(fleet), h.name) or {}
@@ -7661,12 +7670,13 @@ def cmd_apply(args):
                 util.say("%s: its update begins" % h.name)      # said first, then asked: control.skip_updates writes, then reads this
                 if updateskip.held(fleet, h.name, time.time()):
                     util.say("%s skips this maintenance window." % h.name)
+                    passed.append(h.name)
                     continue
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
             mine = h.name in [m.name for m in in_use]
             reboot = getattr(args, "reboot", False)     # (a missed update that a plain apply brings restarts no machine: nobody asked for that)
 
-            with carefulmod.master_turn(h if mine else None, remote.run, remote.reach, alone_asked) as take:
+            with finish_the_others(), carefulmod.master_turn(h if mine else None, remote.run, remote.reach, alone_asked) as take:
                 refusal = []
 
                 def check_back(before, since=None):
@@ -7759,6 +7769,7 @@ def cmd_apply(args):
                         # 13 Dec 2026: one such machine made every update end "failed"); the control node brings it its
                         # update when it is back
                         util.say("%s is asleep: skipped, nothing changed there (it gets its update when it is back)" % h.name)
+                        passed.append(h.name)
                         continue
                     away.append(h.name)
                     util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
@@ -7799,7 +7810,6 @@ def cmd_apply(args):
                             if bad:
                                 state[h.name] = "is not back"
                                 util.warn("%s is not back yet. %s." % (h.name, ", ".join(bad)))
-                        finish_applied(checked_hosts)
                     if refusal:
                         raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, refusal[-1], left))
                     raise KiwiError("%s failed: stopped here. Not touched: %s" % (h.name, left))
@@ -8040,7 +8050,7 @@ def cmd_apply(args):
                 list(pool.map(lambda h: one(h, h.name), wave))
     if watching and images_failed:
         raise KiwiError("%s failed: the container images were not updated. Stopped here. Not touched: none" % next(iter(images_failed)))
-    finish_applied([h.name for h in hosts if h.name not in failed + skipped])
+    finish_applied([h.name for h in hosts if h.name not in failed + skipped + passed])
     for server, new in sorted(backup_untold(fleet).items()):
         util.warn("%s does not take the backups of %s yet: %s"
                   % (server, ", ".join(new), util.do("Apply on its page", "kiwi-server apply %s %s" % (shown_path(fleet.path), server))))

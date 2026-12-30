@@ -391,12 +391,12 @@ def still_unheard(host, names, run=remote.run, reach=remote.reach):
 
 def heard_again(host, before, run=remote.run, reach=remote.reach, sleep=time.sleep):
     """After a master's restart, before the other one goes down: waits until everybody who was connected to it before (heard) and whom
-    the other one hears is heard here too, LATE seconds after its VPN server's start at most. The names of those who then still are
-    not; [] when nobody is missing, its VPN server was not started anew or there is no second master in use."""
+    the other one hears is heard here too, LATE seconds after its VPN server's start at most, and a minute more than that by this
+    job's own count: one whose VPN server starts over and over would be young for good. The names of those who then still are not; [] when nobody is missing, its VPN server was not started anew or there is no second master in use."""
     if turns.other(host) is None:
         return []
     started, keys = before
-    told = False
+    told, waited = False, 0
     while True:
         try:
             tgt = reach(host)
@@ -408,6 +408,8 @@ def heard_again(host, before, run=remote.run, reach=remote.reach, sleep=time.sle
         names = unheard(host, here, run, reach, keys)
         if not names:
             return []
+        if waited >= LATE + 60:
+            return names
         if here[0] >= LATE:                 # (nobody could tell who was connected: whoever is not here may never have been)
             return names if keys is not None else []
         if not told:
@@ -415,6 +417,7 @@ def heard_again(host, before, run=remote.run, reach=remote.reach, sleep=time.sle
             util.say("%s: waiting for %s: only %s hears %s now. %d seconds at most" % (
                 host.name, ", ".join(names), turns.other(host).name, "it" if len(names) == 1 else "them", LATE - here[0]))
         sleep(5)
+        waited += 5
 
 
 def look(host, run=remote.run, reach=remote.reach, wait=0, allow_away=False, keys=None):

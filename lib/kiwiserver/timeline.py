@@ -33,6 +33,8 @@ VERBS = {"admin-login": "Admin login changed", "peer-remove": "Removed a VPN pee
          "mtu": "Measured the MTU", "mtu-write": "Wrote the MTU found", "rotate-luks": "Gave a new LUKS password to", "rotate-ring": "Rotated the Tang keys of a Tang server",
          "rotate-machine-key": "Rotated the machines' WireGuard keys",
          "ring-off": "Turned a Tang server off:", "ring-on": "Turned a Tang server on:",
+         "ring-public": "Made a Tang server publicly available:", "ring-private": "Ended the public access to a Tang server:",
+         "unlock-away": "Set the unlock away from home of",
          "nbde-tang": "Set up network unlock", "nbde-bind": "Bound a disk to its Tang servers:",
          "at-boot": "Set At boot:", "unlock-pause": "Paused or resumed automatic unlock",
          "unlock-group": "Automatic unlock for a VPN group", "unlock-group-stop": "Stopped automatic unlock of a VPN group",
@@ -67,6 +69,8 @@ DOING = {"admin-login": "Changing admin login", "peer-remove": "Removing a VPN p
         "nbde-tang": "Setting up network unlock",
         "self-unlock-on": "Turning self-unlock on:", "self-unlock-off": "Turning self-unlock off:",
         "ring-off": "Turning a Tang server off:", "ring-on": "Turning a Tang server on:",
+        "ring-public": "Making a Tang server publicly available:", "ring-private": "Ending the public access to a Tang server:",
+        "unlock-away": "Setting the unlock away from home of",
         "nbde-bind": "Binding a disk to its Tang servers:", "at-boot": "Setting At boot:",
         "unlock-pause": "Pausing or resuming automatic unlock",
         "move": "Moving an app between", "move-gone": "Moving an app from its newest backup, between", "switch": "Switching over to its warm standby, from",
@@ -221,7 +225,7 @@ def _logged(e):
     if e.get("way"):
         what += " · %s" % ("over the LAN" if e["way"] == "lan" else "through %s" % e["way"])
     line = (said or {}).get("line") or ""
-    if a in ("ring-off", "ring-on") and e.get("tang") and not e.get("hosts"):      # (its title ends with a colon: which one)
+    if a in ("ring-off", "ring-on", "ring-public", "ring-private") and e.get("tang") and not e.get("hosts"):      # (its title ends with a colon: which one)
         what += " %s" % e["tang"]
     else:
         line = line or _set(a, e)
@@ -236,13 +240,14 @@ def _logged(e):
 # the settings' own options (form.py), the rest as the control node's planned restarts and the page's "Unlock it too" say it
 SET = {"at-boot": {"automatic": "Automatic", "planned": "Planned restarts", "on-demand": "On demand"},
        "unlock-pause": {"on": "Paused", "off": "Resumed"},
+       "unlock-away": dict({"off": "Off", "on-demand": "On demand", "automatic": "Automatic"}, **{str(h): "Automatic for %d h" % h for h in range(1, 25)}),
        "unlock": {"data": "Data disks", "planned": "Before a planned restart", "over": "After a planned restart", "no-emergency": "Without its emergency key"},
        "reboot": {"no-unlock": "Disk not unlocked"}, "wake": {"no-unlock": "Disk not unlocked"}}
 
 
 def _set(a, e):
     """The second line of a row whose task set a value: At boot's, the pause's, which Tang server; "" for the others."""
-    if a in ("ring-off", "ring-on", "rotate-ring") and e.get("tang"):
+    if a in ("ring-off", "ring-on", "ring-public", "ring-private", "rotate-ring") and e.get("tang"):
         return "Tang server %s" % e["tang"]
     word = SET.get(a, {}).get(str(e.get("at") or ""), "")
     if a in ("unlock-group", "unlock-group-stop") and e.get("group"):

@@ -99,7 +99,10 @@ class TestANewTangKey(Base):
             new = self.adv("dev-1")
             self.assertNotEqual(new, was)
             self.assertEqual(self.adv("dev-1.old"), was)
-            self.assertEqual((self.s.answers("dev-1"), self.s.answers("dev-1.old")), (True, True))      # On demand: for these minutes, as while a machine is bound
+            # it may be off and in somebody else's hands: the rotation alone lets nothing answer
+            self.assertEqual((self.s.answers("dev-1"), self.s.answers("dev-1.old")), (False, False))
+            tangkeys.lend(f, self.servers(f), ["dev-1"], rotate.PC_LEND)                                # (Control.pc_bind_tick, once it reported)
+            self.assertEqual((self.s.answers("dev-1"), self.s.answers("dev-1.old")), (True, True))
             self.assertEqual(json.loads(util.read_text(f.resolve_path(tangkeys.ADVS)))["papaya/infra"], {"dev-1": new.strip()})  # what its next profile names
             self.assertEqual(tangkeys.renewed(f), ["dev-1"])
             rotate.pc_tang(f, "dev-1", {"rings": ["infra"]}, self.servers(f), say=lambda *_a: None)      # cut off and asked for again: the same key
@@ -270,7 +273,7 @@ class TestOnTheControlNode(FormsBase):
         f, ran = self.network(), []
         old, new = (hashlib.sha256(x).hexdigest()[:12] for x in (b'{"t":1}', b'{"t":2}'))
         profile = b"kind x\nunlock " + base64.b64encode(b'{"t":2}') + b"\n"
-        row = {"name": "dev-1", "state": "on", "facts": {"unlock": "bound", "bound_to": old}}
+        row = {"name": "dev-1", "state": "on", "seen": 0, "facts": {"unlock": "bound", "bound_to": old}}
         tangkeys.note_renewed(f, "dev-1")
         run = lambda argv, **k: ran.append(argv[len(self.c.kiwi):]) or subprocess.CompletedProcess(argv, 0, "", "")     # noqa: E731
         with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (profile, "x")), \
@@ -278,19 +281,28 @@ class TestOnTheControlNode(FormsBase):
             row["state"] = "away"
             self.assertEqual((self.c.pc_bind_tick(now=0), ran), ([], []))
             row["state"] = "on"
-            for now in (0, 60, 600, 1200, 1800, 9000):
+            for now in (61, 170, 5000):                                 # its last report is older than a minute: it may be off by now
+                self.assertEqual((self.c.pc_bind_tick(now=now), ran), ([], []), now)
+            for now in (6000, 6060, 6600, 7200, 7800, 9000):
+                row["seen"] = now - 30
                 self.c.pc_bind_tick(now=now)
             self.assertEqual(ran, [["unlock", self.c.fleet_path, "dev-1", "--lend"]] * 3)          # (three times, ten minutes apart)
             self.assertEqual(self.c._pc_policy("dev-1"), new)
             del ran[:]
-            row["facts"]["bound_to"] = new
+            row["facts"]["bound_to"], row["seen"] = new, 9050
             self.assertEqual(self.c.pc_bind_tick(now=9060), ["dev-1"])
             self.assertEqual(ran, [["rotate", self.c.fleet_path, "tang", "dev-1", "--bound"]])
             tangkeys.note_renewed(f, "dev-1", False)
             del ran[:]
-            self.assertEqual((self.c.pc_bind_tick(now=9120), ran), ([], []))
-            row["facts"] = {"unlock": "bound"}                          # an agent from before says nothing: left alone
-            self.assertEqual((self.c.pc_bind_tick(now=9999), ran), ([], []))
+            self.assertEqual((self.c.pc_bind_tick(now=9100), ran), ([], []))
+            row["facts"]["bound_to"], row["seen"] = old, 9990           # another Tang server chosen: the same, and over as soon as it is bound
+            self.c.pc_bind_tick(now=9999)
+            row["facts"]["bound_to"], row["seen"] = new, 10050
+            self.c.pc_bind_tick(now=10060)
+            self.assertEqual(ran, [["unlock", self.c.fleet_path, "dev-1", "--lend"], ["unlock", self.c.fleet_path, "dev-1", "--lend", "--over"]])
+            del ran[:]
+            row["facts"], row["seen"] = {"unlock": "bound"}, 20000      # an agent from before says nothing: left alone
+            self.assertEqual((self.c.pc_bind_tick(now=20010), ran), ([], []))
 
     def test_what_a_new_key_waits_for(self):
         f = self.network()

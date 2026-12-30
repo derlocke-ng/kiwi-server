@@ -981,17 +981,28 @@ def _pc_rings(name, unlock, servers):
     return rings
 
 
+def _pc_away(name, unlock, servers):
+    """[(the public part that unlocks it away from home, its machine)], or []."""
+    from . import away
+    block = {"unlock": unlock}
+    r = away.part_for(servers, block) if away.setting(block) != "off" and not away.cannot(servers, block) else None
+    return [(r, away.parts(servers)[r][0])] if r else []
+
+
 def pc_tang(fleet, name, unlock, servers, say=util.say):
     """machine_tang for a PC or laptop, whose disk only Kiwi Agent on it can bind: a new key on each of its Tang servers, which its next
     profile names; the one before opens it until its agent says that the disk is bound to the new one (pc_tang_done, by the control
-    node). Its Tang servers answer for it meanwhile (tangkeys.lend), as while a machine is bound anew. The same again goes on."""
+    node). Nothing answers for an On demand PC by this: that begins with the report of the PC itself, running and unlocked
+    (Control.pc_bind_tick), never for one that is off and in somebody else's hands. The same again goes on."""
     from . import tangkeys, unlock as unlockmod
     rings, keys = _pc_rings(name, unlock, servers), pc_keys(name, unlock)
     tangkeys.note_renewed(fleet, name)          # (before the first key: cut off after it, this says what is left to do)
     for r in rings:
         unlockmod.renew(servers[r][0], r, keys)
         tangkeys.advs(fleet, servers[r][0], r, keys, fresh=True)
-    tangkeys.lend(fleet, servers, [name], PC_LEND)
+    for r, s in _pc_away(name, unlock, servers):        # (who has its header has the binding for away from home, too)
+        unlockmod.renew(s, r, [name])
+        tangkeys.advs(fleet, s, r, [name], fresh=True)
     say("%s: a new Tang key of its own on %s. Its disk takes it when it reports next; the key before opens it until then"
         % (name, ", ".join(sorted({servers[r][0].name for r in rings}))))
 
@@ -1001,6 +1012,8 @@ def pc_tang_done(fleet, name, unlock, servers, say=util.say):
     from . import tangkeys, unlock as unlockmod
     for r in _pc_rings(name, unlock, servers):
         unlockmod.retire(servers[r][0], r, pc_keys(name, unlock))
+    for r, s in _pc_away(name, unlock, servers):
+        unlockmod.retire(s, r, [name])
     tangkeys.note_renewed(fleet, name, False)
     tangkeys.unlend(fleet, servers, [name])
     say("%s: its disk is bound to its new Tang key; the key before is gone" % name)

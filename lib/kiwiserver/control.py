@@ -67,12 +67,15 @@ ACTIONS = {
     "nbde-bind": ("unlock", True),      # its disk bound to its Tang servers now, nothing else applied (bind_tick)
     "at-boot": ("unlock", False),       # At boot (at: automatic, planned, on-demand) for these machines, or the network's without one;
                                         # module: a VPN group's, for its PCs and laptops
+    "unlock-away": ("unlock", False),   # Away from home (at: off, on-demand, automatic or hours) of these PCs and laptops (away.py)
     "unlock-pause": ("unlock", False),  # Pause automatic unlock (at: on, off), for the whole network
     "self-unlock-on": ("unlock", True),     # Self-unlock: its TPM unlocks its disk at its next restart, once (at: hours, or update)
     "self-unlock-off": ("unlock", True),    # ...taken back
     "nbde-tang": ("unlock", False),     # the Tang servers at home for the machines that have none (rings.plan)
     "ring-off": ("unlock", False),      # a Tang server (module: its name) switched off: it answers nobody, its machines wait at boot
     "ring-on": ("unlock", False),       # ...on again
+    "ring-public": ("unlock", False),   # ...Publicly available, for laptops away from home, and the applies that need it
+    "ring-private": ("unlock", False),  # ...no longer
     "wake": ("wake", True),             # a machine on site that is off: another of its LAN sends the magic packet
     "tell-test": ("notify", False), "mtu": ("mtu", True),
     "mtu-write": ("mtu", True),         # ...measured again, and the MTU found written for the node and its master
@@ -125,11 +128,11 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
-WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
+WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-away", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
            "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "peer-remove", "remove-left", "ai-load", "remove-erase", "card", "erase", "export", "handover"}
 WITH_MODULE = {"apply", "at-boot", "remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
-               "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export", "handover"}
-WHOLE = {"backup", "check", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
+               "switch-gone", "ring-on", "ring-off", "ring-public", "ring-private", "netboot", "erase", "export", "handover"}
+WHOLE = {"backup", "check", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "ring-public", "ring-private", "unlock-pause",
          "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
 # Unlock disk's ways that only the control node takes, around a planned restart (_tang_ask_seen, _tang_planned_over, recover):
 # never a person's job through /run or /api/jobs, where "over" ended an Unlock disk somebody had pressed
@@ -141,7 +144,7 @@ AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", 
 AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "unlock", "wake", "reboot", "mtu", "prune", "doctor",
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "handover", "setup", "build", "desk-build", "desk-joined", "restore", "unlock",
-           "ring-off", "ring-on", "at-boot", "unlock-pause", "nbde-bind", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
+           "ring-off", "ring-on", "ring-public", "ring-private", "at-boot", "unlock-away", "unlock-pause", "nbde-bind", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "switch-gone", "erase",
            "old-data", "remove-left",
            "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "peer-remove", "router", "card",
@@ -7420,11 +7423,15 @@ class Control:
             if module and (hosts or not VPN_GROUP.fullmatch(module)):
                 raise KiwiError("at-boot: machines, or a VPN group (module), not both")
             return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + (["--group=" + module] if module else []) + ["--at-boot", at]
+        if action == "unlock-away":
+            if not hosts or at not in ("off", "on-demand", "automatic") and not re.fullmatch(r"[1-9]|1\d|2[0-4]", at or ""):
+                raise KiwiError("unlock-away: laptops, and at is off, on-demand, automatic or 1 to 24 hours")
+            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + ["--away", at]
         if action == "unlock-pause":
             if at not in ("on", "off") or hosts:
                 raise KiwiError("unlock-pause: at is on or off, and no machine: it is the whole network's")
             return list(self.kiwi) + ["unlock", self.fleet_path, "--pause", at]
-        if action in ("ring-off", "ring-on"):    # a Tang server's own switch: its name is the module
+        if action in ("ring-off", "ring-on", "ring-public", "ring-private"):     # a Tang server's own switch: its name is the module
             if not module or not MODULE.match(module):
                 raise KiwiError("which Tang server?")
             return list(self.kiwi) + ["ring", self.fleet_path, module, action[len("ring-"):]]
@@ -7651,9 +7658,9 @@ class Control:
                 more = {"part": "with self-unlock"}
             # how disks open at boot: what was set, not only that it was (the review of 26 Dec 2026). Kept in the signed
             # line, and a row of the audit log shows it (timeline.SET)
-            if action in ("at-boot", "unlock-pause", "unlock", "reboot", "wake") and at.strip() and at.strip() != "self":
+            if action in ("at-boot", "unlock-away", "unlock-pause", "unlock", "reboot", "wake") and at.strip() and at.strip() != "self":
                 more = dict({"at": at.strip()}, **({"group": module.strip()} if module.strip() else {}))
-            if action in ("ring-off", "ring-on", "rotate-ring") and module.strip():
+            if action in ("ring-off", "ring-on", "ring-public", "ring-private", "rotate-ring") and module.strip():
                 more = {"tang": module.strip()}
             if action == "service":
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
@@ -13048,6 +13055,7 @@ class Control:
         with every answer to its report: one that was off while a setting changed has the newest a minute after its start. With
         them those of the other Tang hosts of its site, signed with their keys: it keeps them and serves them to those hosts, read
         only, for a start while this node is away (docs/design/unlock.md). [] for a machine that runs none."""
+        from . import away
         try:
             tangs = self._tangs()
         except KiwiError as e:          # (no list is sent, so the ones they have stay: said once, not with every report)
@@ -13060,25 +13068,33 @@ class Control:
             return []
         out = self._tang_lines_of(name)
         for peer in self._tang_peers().get(name) or []:
-            out += self._tang_lines_of(peer)
+            # (a public part goes by this node's own word alone: no other Tang host keeps its list)
+            public = {away.part(container) for _ring, container, _names in tangs.get(peer) or []}
+            out += [x for x in self._tang_lines_of(peer) if x.split()[2] not in public]
         return out
 
     def _tang_lines_of(self, name):
         import types
-        from . import facts, machineagent as agent, tangkeys
-        mine = self._tangs().get(name)
+        from . import away, facts, machineagent as agent, tangkeys
+        mine = list(self._tangs().get(name) or [])
         key = self._agent_keys().get(name) if mine else None
         if not key:
             return []
         got = agent.fresh_report_at(self.reports_dir, name, self.clock())
         said = (facts.parse(got[0]).get("tang_said") or {}) if got else {}
         here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
+        has = {ring for ring, _c, _n in mine}       # (a public part that was switched off and still runs, until the apply takes it away: nobody)
+        mine += [(away.part(ring), away.part(container), []) for ring, container, _names in list(mine)
+                 if away.part(ring) in said and away.part(ring) not in has]
         return [x for ring, container, names in mine
                 for x in tangkeys.lines(key, name, container, tangkeys.numbered(here, types.SimpleNamespace(name=name), ring, names,
                                                                                  int((said.get(ring) or {}).get("n") or 0)), names, self.clock())]
 
     def _tangs(self):
-        """{machine: [(Tang server, its container, [whom it may always answer for])]}; kept while the fleet's files stay."""
+        """{machine: [(Tang server, its container, [whom it may always answer for])]}, a public part as one more; kept while the fleet's files
+        stay."""
+        import types
+        from . import away
         def read():
             from . import cli, config, rings as ringsmod, roles as rolesmod, tangkeys, unlock
             fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
@@ -13088,8 +13104,11 @@ class Control:
             for ring, s in tangkeys.servers_of(servers):
                 out.setdefault(s.name, []).append((ring, ringsmod.container(s, ring), tangkeys.allowed(fleet, ring, ring in ringsmod.stopped(s),
                                                                                                              self.clock())))
+            for part, (s, _port) in sorted(away.parts(servers).items()):
+                out.setdefault(s.name, []).append((part, ringsmod.container(s, part), away.allowed(fleet, servers, part, self.clock())))
             return out
-        return self._read_once("tangs", read, also=(json.dumps(self.group_times(), sort_keys=True),))
+        times = away.times(types.SimpleNamespace(dir=self.fleet_dir), self.clock())
+        return self._read_once("tangs", read, also=(json.dumps([self.group_times(), times], sort_keys=True),))
 
     # ---- a VPN group's computers unlock by themselves for some hours (backlog 460; docs/design/unlock.md) ----------------------
     def group_times(self):
@@ -13304,13 +13323,15 @@ class Control:
             return jid
         return None
 
-    PC_BIND_AGAIN, PC_BIND_TRIES = 600, 3
+    PC_BIND_AGAIN, PC_BIND_TRIES, PC_BIND_FRESH = 600, 3, 60
 
     def pc_bind_tick(self, now=None):
         """The PCs and laptops that report now and whose disk is bound to an older Clevis policy than their profile has (a new Tang key,
         another Tang server). Kiwi Agent binds it anew by the binding it has, so their Tang servers have to answer: they are asked to for
-        ten minutes, three times at most for one policy, so that one that cannot be bound is not answered for on and on. One that is
-        bound to a new key of its own (`rotate tang`): the key before goes. The names something was done for."""
+        ten minutes, three times at most for one policy, so that one that cannot be bound is not answered for on and on, and only within
+        a minute of a report of its own (it is signed with its key): that computer runs and is unlocked. Nothing else begins it, so
+        nobody is let in who has a laptop that is off. Bound: they stop at once. One that is bound to a new key of its own (`rotate
+        tang`): the key before goes. The names something was done for."""
         import types
         from . import tangkeys
         if self.locked() or self.restored() is not None:
@@ -13321,14 +13342,15 @@ class Control:
         new = tangkeys.renewed(here)
         for row in self.clients():
             name, have = row["name"], (row.get("facts") or {}).get("bound_to")
-            if row["state"] != "on" or not have:
+            if row["state"] != "on" or not have or not 0 <= now - (row.get("seen") or 0) <= self.PC_BIND_FRESH:
                 continue
             want = self._pc_policy(name)
             if not want:
                 continue
             if have == want:
-                tried.pop(name, None)
-                argv = ["rotate", self.fleet_path, "tang", name, "--bound"] if name in new else None
+                lent = tried.pop(name, None)
+                argv = ["rotate", self.fleet_path, "tang", name, "--bound"] if name in new else \
+                    ["unlock", self.fleet_path, name, "--lend", "--over"] if lent else None
             else:
                 was, at, times = tried.get(name) or (want, -1e12, 0)
                 if was != want:
@@ -14161,16 +14183,64 @@ class Control:
         rows = clientagent.rows(self.reports_dir, clientagent.names(fleet), boxes=self._boxes(fleet), now=self.clock())
         if not self.locked():
             from . import cli
-            waits, asked = clientagent.disk_waits(fleet, reports=rows), cli.tang_asked(self.reports_dir)
-            renewed = clientagent.tang_waits(fleet, rows)
+            asks = {}
+            waits, asked = clientagent.disk_waits(fleet, reports=rows), cli.tang_asked(self.reports_dir, asks)
+            renewed, aways = clientagent.tang_waits(fleet, rows), self.aways() if rows else {}
             for row in rows:
+                if row["name"] in aways:
+                    row["away"] = aways[row["name"]]
                 if row["name"] in renewed:
                     row["tang_wait"] = renewed[row["name"]]
                 if row["name"] in waits:
                     row["disk_wait"] = waits[row["name"]]
                 if clientagent.waits_for_unlock(row, asked.get(row["name"])):
                     row["waits"] = True
+                    if row["name"] in aways and all(r.endswith("-public") for r in asks.get(row["name"]) or [""]):
+                        row["waits_away"] = True        # (it asks the public Tang server only: it is not at home)
         return rows
+
+    def aways(self):
+        """{PC or laptop: how its disk unlocks away from home (away.shown_now)}; {} while no Tang server of the network is publicly available."""
+        import types
+        from . import away, tangkeys
+        try:
+            got, paused = self._read_once("aways", lambda: self._with_servers(
+                lambda fleet, servers: (away.shown(fleet, servers) if away.parts(servers) else {}, tangkeys.paused(fleet))))
+        except (KiwiError, OSError) as e:       # (the computers show all the same)
+            util.warn("control: the unlock away from home: %s" % str(e).splitlines()[-1][:200])
+            return {}
+        return away.shown_now(got, away.times(types.SimpleNamespace(dir=self.fleet_dir), self.clock()) if got else {}, paused)
+
+    def _with_servers(self, call):
+        from . import cli, config, roles as rolesmod, unlock
+        fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
+        ms = cli.modset(fleet)
+        return call(fleet, unlock.ring_servers(fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None))
+
+    AWAY_AGAIN = 300
+
+    def away_tick(self, now=None):
+        """What a public Tang server or a master could not be told (a key that has to go, a port that has to close or may open again) is told
+        again every five minutes until it was heard. True: asked now."""
+        from . import away, tangkeys
+        if self.locked() or self.restored() is not None:
+            return False
+        now = self.clock() if now is None else now
+        if now - self.__dict__.get("_away_at", -1e12) < self.AWAY_AGAIN:
+            return False
+        also = tuple(self._small(rel) for rel in (tangkeys.GONE, away.PORTS))
+        due = self._read_once("away_due", lambda: self._with_servers(lambda fleet, servers: bool(away.held(fleet, servers)) or any(
+            open_ != away.told(fleet).get(m, []) for m, open_ in away.ports(fleet, servers).items())), also=also)
+        if due:
+            self._away_at = now
+            self._settle_tang()
+        return due
+
+    def _small(self, rel):
+        try:
+            return util.read_text(os.path.join(self.fleet_dir, rel))
+        except OSError:
+            return ""
 
     def has_pc(self, name):
         """Is this a PC or laptop with Kiwi Agent (`clients:`), and no machine?"""
@@ -17035,6 +17105,10 @@ class Control:
                     self.pc_bind_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the Tang keys of the PCs: %s" % e)
+                try:                            # a public Tang server's keys and ports that could not be told
+                    self.away_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the public Tang servers: %s" % e)
                 try:                            # a controller's SSH key that came or went: the boot systems whose machines answer
                     self.boot_keys_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

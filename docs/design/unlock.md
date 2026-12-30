@@ -357,16 +357,53 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
 - Kiwi Agent binds the disk and keeps the binding right (`clientagent.unlock_tree`). It takes no part in when the PC may unlock:
   that is the Tang servers' folder. To bind the disk anew it needs the binding it has, also On demand: while a reporting PC is bound to
   an older policy than its profile has, the control node lets its Tang servers answer for it for ten minutes, three times at most
-  for one policy (`Control.pc_bind_tick`).
+  for one policy, and no longer than until it is bound (`Control.pc_bind_tick`). Only a report of the PC itself begins that, signed with its key
+  and not older than a minute: it runs and is unlocked. A rotation alone opens nothing for a laptop that is off.
 - A PC waits when its key was asked for in vain and it has not reported since (`clientagent.waits_for_unlock`). It says so where a
   machine does: Overview, its row, its page and Disk unlock, each with **Unlock disk**. *Unlock all* never opens a PC or laptop, since
   it may be a stolen one.
-- Away from home a laptop reaches no Tang server and asks for its LUKS password. Tang is the standard for a PC too; Boot SSH is
+- Away from home a laptop reaches no Tang server and asks for its LUKS password, unless a Tang server is publicly available and it is chosen
+  for it (below). Tang is the standard for a PC too; Boot SSH is
   to be a switch for each PC, off by default (decided 30 December 2026, not built yet: a PC has no Boot SSH today). The switch
   says what it means for a stolen laptop: its boot partition is not encrypted.
 - Proven in VMs first (19 November 2026): a Debian desktop (GNOME) and Fedora Silverblue
   (`tests/drills/desktop-clevis-vm.sh`, `desktop-silverblue-vm.sh`).
 - No TPM, except for one restart when an admin turns it on: [Self-unlock](self-unlock.md).
+
+## Away from home
+
+A laptop in a hotel unlocks by the Tang server at home (backlog 461, 30 December 2026). The master forwards a public port and holds no key.
+
+```
+Tang servers
+papaya      Unlocks lychee, quince and laptop                    [on] ⌄
+  Publicly available   For laptops away from home, through sorbet       [on]
+  laptop                                             [On demand          ▾]
+  desk-2                                             [Off                ▾]
+```
+
+- **One switch at the Tang server**, off by default (`tang.public`, `kiwi-server ring FLEET NAME public|private`). It starts a second container
+  beside it, `kn-tang-NAME-public`, with a folder of its own and the same key script. **It has the keys of the chosen laptops and no
+  other**: never a machine's, never a general exchange key (`away.py` takes `clients:` only). A stolen Tang server opens nothing through it.
+- **Away from home** of each laptop (`unlock.away`, `kiwi-server unlock FLEET LAPTOP --away …`): Off, On demand, Automatic, or Automatic for 1,
+  4, 8 or 24 hours and then On demand. On its page and under the switch. Nobody is chosen when the switch goes on.
+- **On demand opens only by Unlock disk**, for five minutes at most: a planned restart, a proof of a binding and a VPN group's hours count
+  at home only. The key goes 20 seconds after its first answer (`public.sh`; Clevis asks twice, through two masters): whoever has a copy of the
+  LUKS header has that time and no more.
+- Its Tang key names the laptop that waits, wherever it is: it asks for `/rec/THUMBPRINT`, and the Tang server's machine reports the name. Asks
+  only the public part: *Away from home*.
+- **The masters** (`vpn-server.unlock_public`) forward one port for all laptops, from any address, with a limit for each address by itself. Each
+  master with a tunnel of its own to that machine does. The forward of the machines (`KIWI_RELAY`) stays as it is.
+- **Off, removed, stolen:** the key is gone from the public part at once. If that machine cannot be told, the masters close the port
+  within 5 seconds (`public.ports`, over SSH, no restart) until it has confirmed. An apply does not open it before. The control node tries again
+  every five minutes (`Control.away_tick`).
+- After a restart the public part answers nobody until the control node has told it whom. The home's part may go by its own list
+  after 90 seconds, this one never.
+- The switch cannot be on: on a master, on a machine whose disk is not encrypted, and without a master that has a public address and
+  reaches it. A PC that requires several Tang servers has no room for the binding in its LUKS header (11,674 of 12,288 bytes are taken).
+- Who can do what: a stranger gets a public signing key and can slow a laptop behind his own address (a hotel's); from many addresses he
+  can keep it out, then it asks for its LUKS password. Somebody who listens there learns the thumbprint: he can make the laptop seem to
+  wait, no more.
 
 ## lime: an encrypted Armbian disk image
 

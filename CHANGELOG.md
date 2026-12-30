@@ -9,6 +9,7 @@
 - **Generated passwords** for LUKS, account exports and Jabber now have four groups of five characters separated by dots. Existing passwords stay the same.
 - Kiwi turns off **Boot SSH** on servers that can start with Tang alone: with the first apply after a start that Tang unlocked. The control node keeps Boot SSH. Your own settings still apply. To keep Boot SSH on, use the switch in **Disk unlock** or set `unlock.ssh: true` under `defaults:`.
 - **PCs and laptops** that wait for their disk unlock say so like machines, with **Unlock disk**. `rotate tang` gives one of them a new Tang key.
+- **Laptops away from home** can unlock by a Tang server at home: **Publicly available** at the Tang server, then **Away from home** for each laptop, On demand, Automatic, or Automatic for some hours. Off by default. A master forwards the port and holds no key.
 
 ## 2.451.0 — admins log in as themselves everywhere, disk unlock for a VPN group, long lists
 

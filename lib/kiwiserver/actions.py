@@ -249,6 +249,8 @@ ACTIONS = {
     "ring": {
         "off": ("", "the Tang server answers nobody: its machines wait for Unlock disk", ""),
         "on": ("", "the Tang server answers as its machines' At boot says", ""),
+        "public": ("", "Publicly available: laptops away from home reach it through a master", ""),
+        "private": ("", "...no longer", ""),
     },
     "toolchain": {
         "status": ("", "which build tools are here, native or in the container image (the default)",
@@ -271,7 +273,7 @@ ARGUMENTS = {
     "container": {"name": "restart stop start logs go-back forget"},
     "sshca": {"key": "sign"},
     "rotate": {"hosts": "ssh seed machine-key ring wireguard vpn-key luks tang"},
-    "ring": {"ring": "off on"},
+    "ring": {"ring": "off on public private"},
 }
 ACTION_WORD = ("action", "what", "state")       # the parser's names for the action word
 

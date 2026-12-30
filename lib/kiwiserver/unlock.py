@@ -2953,13 +2953,16 @@ def picture(fleet, roles, ms, new=()):
     # the Tang servers themselves, on the machine that runs them: one row each, with its switch (the owner, 20 Dec 2026: "just
     # disable the Tang server"); who waits while it is off; a disk that is not encrypted, where its Tang keys lie readable
     byname = {r["name"]: r for r in rows}
+    from . import away
     for ring, (server, _port) in servers.items():
         if isinstance(server, OperatorRing) or server.name not in byname:
             continue
         on, who = not ringsmod.is_stopped(servers, ring), ringsmod.bound(fleet, ring)
         alone = [n for n in who if n in byname and sum(1 for x in byname[n]["rings"] if x["ring"] != ring and x["on"])
                  < max(1, byname[n]["threshold"])]
-        byname[server.name].setdefault("serves", []).append({"ring": ring, "on": on, "unlocks": who, "alone": alone,
+        public = ring in away.of(server)
+        byname[server.name].setdefault("serves", []).append({"ring": ring, "on": on, "unlocks": who, "alone": alone, "public": {
+            "on": public, "why": "" if public else away.switch_cannot(fleet, servers, ring), "masters": [m.name for m, _a in away.ways(fleet, server)]},
                                                              "plain": byname[server.name]["way"] == "not encrypted",
                                                              "rented": bool(server.provider())})
     could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: Disk unlock offers it)
@@ -3040,7 +3043,8 @@ def pc_rows(fleet, servers):
 def pcs_now(rows, times, said=None):
     """pc_rows with what is true now: `times` (tangkeys.group_times) and Kiwi Agent's last word (`said`: {name: its row of
     clientagent.rows}). Each: kind (PC or laptop), chip and line in the words of a machine's (by), until (a VPN group's time runs; 0:
-    until switched off), waits: it waits for unlock at boot now, can: Unlock disk opens it."""
+    until switched off), waits: it waits for unlock at boot now (waits_away: and it is not at home), can: Unlock disk opens it, away: how it
+    unlocks away from home (away.shown_now), None while no Tang server is publicly available."""
     from . import tangkeys
     out = []
     for r in rows:
@@ -3053,7 +3057,7 @@ def pcs_now(rows, times, said=None):
         if r["rings"] and not bound and chip:
             text = "Its disk is not bound to Tang yet"
         out.append(dict(r, kind="laptop" if f.get("chassis") == "laptop" else "PC", chip=chip, line=text, until=until,
-                        waits=bool(row.get("waits")), can=chip == TANG))
+                        waits=bool(row.get("waits")), waits_away=bool(row.get("waits_away")), away=row.get("away"), can=chip == TANG))
     return out
 
 

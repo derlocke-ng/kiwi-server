@@ -91,7 +91,7 @@ JOBS = {
     # how disks open at boot
     "at-boot": "settings", "unlock-pause": "settings", "nbde-bind": "settings", "nbde-tang": "settings",
     "self-unlock-on": "settings", "self-unlock-off": "settings",       # (its TPM: Restart with self-unlock above is the same)
-    "ring-off": "settings", "ring-on": "settings",
+    "ring-off": "settings", "ring-on": "settings", "ring-public": "settings", "ring-private": "settings", "unlock-away": "settings",
     "erase": "accounts", "export": "accounts",
     "handover": "accounts",
     "rotate": "controllers", "rotate-seed": "controllers", "rotate-machine-key": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",

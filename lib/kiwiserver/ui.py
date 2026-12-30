@@ -3587,7 +3587,50 @@ def inspect_place(name, show, said, now=None):
     return {"key": "inspect", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
-def tang_rows(machines):
+AWAY_INFO = ("Its Tang server at home unlocks it through a master's public port. On demand: only after Unlock disk.")
+PUBLIC_INFO = "A master passes a public port on to it. Only the laptops you choose have a key there, never a machine."
+
+
+def away_row(p, title="Away from home"):
+    """Away from home of a PC or laptop (away.py), a menu that acts at once: Off, On demand, Automatic, or Automatic for some hours. On its page
+    and under the Tang server that is publicly available (`title`: its name there). None while the network has none."""
+    from . import away, tangkeys
+    a = p.get("away")
+    if not a:
+        return None
+    if a["why"]:
+        return row(title, a["why"], lines=0, off=True)
+    options = ([("until", "Automatic until %s" % clock_at(a["until"]))] if a["until"] else []) + list(away.VALUES) + [
+        (str(h), "Automatic for %d h" % h) for h in tangkeys.HOURS]
+    line = "Paused: waits for Unlock disk" if a["set"] == "automatic" and a["acts"] == "on-demand" else \
+        "Opens at home too" if a["acts"] == "automatic" and p.get("acts") not in (None, "automatic") else ""
+    return row(title, line, lines=0, info=AWAY_INFO if title == "Away from home" else "",
+               choice={"value": "until" if a["until"] else a["set"], "options": options, "do": "away:%%s:%s" % p["name"]})
+
+
+def public_rows(m, s, pcs):
+    """Publicly available, inside a Tang server's row: the switch, and while it is on every laptop with its Away from home, and the PCs that
+    have one. [] in a network without a PC or laptop."""
+    p = s.get("public")
+    if not p or not pcs and not p["on"]:
+        return []
+    if not p["on"] and p["why"]:
+        return [row("Publicly available", p["why"], lines=0, off=True, info=PUBLIC_INFO)]
+    mine = [x for x in pcs if (x.get("away") or {}).get("part") == s["ring"] + "-public"]
+    chosen = [x["name"] for x in mine if x["away"]["set"] != "off" and not x["away"]["why"]]
+    from .unlock import _either
+    through = _either(p["masters"], "and")
+    r = row("Publicly available", "For laptops away from home, through %s" % through if p["on"] and through else "For laptops away from home", lines=0, info=PUBLIC_INFO,
+            switch={"on": p["on"], "do": "ring:%s:%s" % ("private" if p["on"] else "public", s["ring"]), "tip": "Publicly available",
+                    "ask": ["Turn off Publicly available?", "Its public port closes now.%s" % (
+                        " %s then need%s the LUKS password away from home." % (_either(chosen, "and"), "" if len(chosen) > 1 else "s") if chosen else ""), "Turn off"] if p["on"] else
+                    ["Tang on %s publicly available?" % m["name"], "%s and %s are applied, and VPN connections drop for a moment. Then choose the laptops." % (
+                        m["name"], through), "Turn on"]})
+    shown = [away_row(x, x["name"]) for x in sorted(mine, key=lambda x: (x["kind"] != "laptop", x["name"])) if x["kind"] == "laptop" or x["away"]["set"] != "off"]
+    return [r] + (shown if p["on"] else [])
+
+
+def tang_rows(machines, pcs=()):
     """The network's Tang servers, one row per machine that runs one, with its switch, the main one (the owner, 20 Dec 2026:
     "just disable the Tang server"): whom it unlocks, and who waits while it is off. One on a disk that is not encrypted says
     so: its Tang keys are readable there."""
@@ -3619,6 +3662,9 @@ def tang_rows(machines):
                 r["info"] = "Rented server: its provider reads its disk, and with it these Tang keys."
             if s.get("heard") is False:
                 r["sub"] = "Not heard yet: a restart goes by its old list"       # (50 characters; the row is its machine's)
+            inside = public_rows(m, s, pcs)
+            if inside:
+                r["expand"] = inside
             rows.append(r)
     return rows
 
@@ -3875,7 +3921,7 @@ def nbde(machines, said, error="", waiting=(), pending=(), groups=(), pcs=()):
     if len(waits) > 1:
         top.insert(0, row("%d machines wait for unlock" % len(waits), "In the order they need each other", lines=0,
                           buttons=[button("Unlock all", "unlock-all:%s" % ",".join(unlock_order_hint(machines, waits)), "suggested")]))
-    top += [row("%s waits for unlock" % p["name"], p["line"], lines=0, mark=("desktop", p["name"]),
+    top += [row("%s waits for unlock" % p["name"], "Away from home" if p.get("waits_away") else p["line"], lines=0, mark=("desktop", p["name"]),
                 buttons=[button("Unlock disk", "run:unlock:%s" % p["name"], "suggested")]) for p in pcs if p["waits"]]
     if not top:
         words, then = unlock.restart_words(machines)
@@ -3932,7 +3978,7 @@ def nbde(machines, said, error="", waiting=(), pending=(), groups=(), pcs=()):
         parts.append(dict({"kind": "note", "text": "Nothing to unlock: %s." % ", ".join(none) + "".join(
             " %s sets %s up again." % (who, _either_and(ns)) for who, ns in by.items()) + (
             " Nothing sets %s up again." % _either_and(alone) if alone else "")}, **({"warn": True} if alone else {})))
-    tangs = tang_rows(machines)
+    tangs = tang_rows(machines, pcs)
     if tangs:
         parts.append(group("Tang servers", tangs, info="Off: it answers nobody. Who it unlocks waits for Unlock disk."))
     parts.append({"kind": "note", "text": "Machine stolen? Rotate the Tang keys.", "links": [("Rotate keys", "lost")]})
@@ -4638,7 +4684,7 @@ def desktop_place(v, tab="overview", now=None):
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/desktops/%s?tab=%s" % (name, k)} for k, t, i in DESK_TABS]}
     # (the page's own line on top of each tab: what was just done, an enrolment code made)
     waits = [] if locked or not (rep or {}).get("waits") else [{
-        "kind": "banner", "title": machtable.DESKTOP_WORDS["unlock"], "level": "warn",
+        "kind": "banner", "title": machtable.DESKTOP_WORDS["unlock"] + (", away from home" if rep.get("waits_away") else ""), "level": "warn",
         "button": button("Unlock disk", "run:unlock:" + name, "suggested")}]
     place["parts"] = waits + [{"kind": "slot", "name": "said", "where": "page"}] + (
         desktop_settings(v) if tab == "settings" else desktop_jobs(v) if tab == "history" else desktop_overview(v, said, now))
@@ -4691,6 +4737,8 @@ def desktop_overview(v, said, now):
         rows.append(row("Disk password", rep["disk_wait"], property=True, lines=0))
     if (rep or {}).get("tang_wait"):
         rows.append(row("Tang key", rep["tang_wait"], property=True, lines=0))
+    if (rep or {}).get("away") and not v.get("locked"):
+        rows.append(away_row(dict(rep, name=name)))
     if v.get("exit"):
         rows.append(row("Exit", "through %s" % v["exit"], property=True, lines=0, info=DESK_EXIT_INFO))
     if enrol:

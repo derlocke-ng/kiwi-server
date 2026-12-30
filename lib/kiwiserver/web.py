@@ -11522,6 +11522,22 @@ def make_app(control: Control):
         from . import unlock as unlockmod
         return went(request, "/unlock", "%s: %s." % (name or group or "Every machine", next(lab for v, lab, _l in unlockmod.AT_BOOT if v == at)))
 
+    @app.post("/unlock/away")
+    def unlock_away(request: Request, value: str = Form(""), name: str = Form(""), back: str = Form(""), csrf: str = Form("")):
+        """Away from home of a laptop (away.py): Off, On demand, Automatic, or Automatic for some hours. Its Tang server is told at once."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        where = "/desktops/" + urllib.parse.quote(name) if back == "desktop" and control.has_pc(name) else "/unlock"
+        if value == "until":                # (what it has now)
+            return went(request, where, "Nothing was changed.")
+        try:
+            control.start("unlock-away", [name] if name else [], user=u, at=value)
+        except KiwiError as e:
+            return went(request, where, error=e)
+        from . import away as awaymod
+        return went(request, where, "%s, away from home: %s." % (name, dict(awaymod.VALUES).get(value) or "Automatic for %s h" % value))
+
     @app.post("/unlock/set")
     def unlock_set(request: Request, name: str = Form(""), what: str = Form(""), value: str = Form(""), csrf: str = Form("")):
         """A setting of a machine's row of Disk unlock (unlockset.py): typed into its Settings form and saved as Save there
@@ -11754,6 +11770,15 @@ def make_app(control: Control):
         except (KiwiError, OSError, TypeError, KeyError):
             return "Turn it off? The machines it unlocks then wait for Unlock disk after a restart."
         return " ".join(asked[:2]) if asked else ""
+
+    def tang_public_ask(ring):
+        """The same of Publicly available."""
+        try:
+            rows = [x for r in uimod.tang_rows(control.unlock_picture(), control.unlock_pcs_shown()) if r.get("mark") == ("tang", ring) for x in r.get("expand") or []]
+            asked = next((x["switch"].get("ask") for x in rows if x.get("switch")), None)
+        except (KiwiError, OSError, TypeError, KeyError):
+            asked = None
+        return " ".join(asked[:2]) if asked else "Change it?"
 
     ACT_FILES = re.compile(r"/backups/network\.tar|/federation/card\.yaml|/federation/[^/?]+/ca\.pem|/(hosts|desktops)/[^/?]+/media"
                            r"|/compliance/incident\.md")
@@ -12070,6 +12095,7 @@ def make_app(control: Control):
                 "updates-skip": {"post": "/updates/skip", "fields": {"machine": host, "on": "1" if rest.startswith("on:") else ""}},
                 "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},
                 "at-boot": {"post": "/unlock/at-boot", "fields": {"at": rest.split(":")[0], "name": host if ":" in rest else ""}},
+                "away": {"post": "/unlock/away", "fields": {"value": rest.split(":")[0], "name": host, "back": "desktop" if here.startswith("/desktops/") else ""}},
                 "unlock-all": {"post": "/unlock/all", "fields": {"hosts": rest}},
                 "unlock-group": {"post": "/unlock/group", "fields": {"hours": rest.partition(":")[0], "group": rest.partition(":")[2]}},
                 "at-boot-group": {"post": "/unlock/at-boot", "fields": {"at": rest.partition(":")[0], "group": rest.partition(":")[2]}},
@@ -12077,7 +12103,8 @@ def make_app(control: Control):
                 "unlock-set": {"post": "/unlock/set", "fields": dict(zip(("what", "value", "name"), unlocksetmod.parts(rest)))},
                 "ring": dict({"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
                              # (asked by the act too: Kiwi's switch knows no question of its own)
-                             **({"confirm": tang_off_ask(host)} if rest.startswith("off:") else {})),
+                             **({"confirm": tang_off_ask(host)} if rest.startswith("off:") else
+                                {"confirm": tang_public_ask(host)} if rest.startswith(("public:", "private:")) else {})),
                 "ticked": {"post": "/run-many", "fields": {"action": rest}},
                 "tell-test": {"post": "/run", "fields": {"action": "tell-test"}}, "disks": {"href": "/hosts/%s/disks" % host},
                 # Access rules, Linked networks: one form each; Accounts' buttons (accounts_do)

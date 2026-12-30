@@ -11714,7 +11714,7 @@ class Control:
         """At start: a job kept as running ended with this node's restart (its own apply, an update): it says so."""
         d = os.path.join(self.dir, "jobs")
         cut = self._cut = []        # (said in the audit log once the node can write it: _say_cut)
-        own = ownapply.read(self.dir)
+        own, handed = ownapply.read(self.dir), selfupdate.read(self.dir) or {}
         for f in (sorted(f for f in os.listdir(d) if f.endswith(".json")) if os.path.isdir(d) else []):
             p = os.path.join(d, f)
             with contextlib.suppress(OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
@@ -11739,9 +11739,13 @@ class Control:
                         continue
                     # its own machine goes on applying itself, or is through: the job ends with that (_own_applied)
                     goes_on = bool(os.environ.get("KIWI_CONTROL_HOST")) and own.get("job") == meta["id"] and meta.get("action") in self.OWN_APPLIES and ("exit" in own or ownapply.runs(own))
+                    # this node's own update: it runs the newer release now, so that job is done (the network's update follows)
+                    moved = meta["action"] == "self-update" and handed.get("self_job") == meta["id"] and selfupdate.newer(handed.get("from"), VERSION)
                     if goes_on:
                         meta.update(state="running", goes_on=True)
                         self._own_job = meta["id"]
+                    elif moved:
+                        meta.update(state="ok", rc=0, ended=time.time(), unsaid=True)
                     else:
                         meta.update(state="restarted", ended=time.time(), unsaid=True)
                         if meta.get("needs_input") or meta["action"] == "admin-login":
@@ -11753,6 +11757,8 @@ class Control:
                     with contextlib.suppress(OSError, ValueError, KeyError):
                         if self._summed(meta) and os.path.isfile(self._log_path(meta["id"])):
                             meta["summary"] = self.summary(meta)
+                    if moved:                   # (its log ends where the restart cut it: "applying")
+                        meta["summary"] = {"steps": [{"name": h, "state": "ok", "step": "", "error": ""} for h in meta["hosts"]], "stopped": "", "left": []}
                     util.write_text(p, json.dumps(meta), 0o600)
                     if meta.get("action") == "admin-login" or os.path.isfile(os.path.join(self.jobs_dir, f)):     # (job() reads that one first)
                         util.write_text(os.path.join(self.jobs_dir, f), json.dumps(meta), 0o600)
@@ -11850,6 +11856,8 @@ class Control:
                     self._cut.append(meta)        # Leave it unsaid until its notes are in.
                     continue
             with contextlib.suppress(OSError, ValueError):
+                if meta["state"] == "ok" and meta.get("action") == "self-update":
+                    self._say_ended(meta, meta.get("summary") or {})
                 if meta["state"] == "restarted" and meta.get("action") in CHANGES:
                     left = [s["name"] for s in (meta.get("summary") or {}).get("steps") or [] if s.get("state") in ("waiting", "left", "running")]
                     self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],

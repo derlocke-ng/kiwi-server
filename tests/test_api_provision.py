@@ -435,8 +435,14 @@ class TestProvisionApi(StoreBase):
             self.assertEqual((whose.of_devices(), "lap2" in whose.there()), ({"lap": "anna"}, False))
             got = self.call("GET", "/api/add")[1]["person"]         # (a phone or PC with its VPN: Kiwi's own form)
             self.assertEqual([c["value"] for c in got["device"][0]["choices"]], ["", "anna"], got)
-            self.assertEqual([c["value"] for c in got["controller"][0]["choices"]], ["", "*", "-"], got)      # (anna has no role)
-            self.assertIs(got["controller"][0]["required"], True)
+            self.assertEqual([c["value"] for c in got["controller"][0]["choices"]], ["*", "-"], got)      # (anna has no role: nobody to choose)
+            self.assertEqual((got["controller"][0]["required"], got["controller"][0]["default"]), (False, "-"))
+        with mock.patch.object(persons.Persons, "accounts", lambda _s: [{"name": "anna", "role": "admin"}]):
+            got = self.call("GET", "/api/add")[1]["person"]["controller"][0]
+            self.assertEqual(([c["value"] for c in got["choices"]], got["required"], got["default"]), (["", "anna", "*", "-"], True, ""))
+        with mock.patch.object(persons.Persons, "accounts", lambda _s: None), mock.patch.object(persons.Persons, "named", lambda _s: []):
+            got = self.call("GET", "/api/add")[1]["person"]                       # (the accounts are not up yet)
+            self.assertEqual((got["device"], got["controller"][0]["default"]), ([], "-"))
         with mock.patch.object(persons.Persons, "choices", lambda *_a, **_k: None):       # (one admin without accounts: not asked)
             self.assertEqual(self.call("GET", "/api/add")[1]["person"], {"device": [], "controller": []})
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "desktop", "way": "desktop"})

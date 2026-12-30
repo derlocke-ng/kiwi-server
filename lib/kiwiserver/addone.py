@@ -86,11 +86,15 @@ PERSON_RULE = "[a-z0-9][a-z0-9._-]{0,63}"           # (control.PERSON)
 
 def person_field(people, controller=False):
     """Whose a new device or controller is (persons.Persons.choices): one of the accounts, or a name that is typed once and offered
-    again. A device may stay without; at a controller it is asked. A list of dicts, empty where nobody is asked (`people` None)."""
+    again. A device may stay without; at a controller it is asked. A list of dicts, empty where nobody is asked (`people` None).
+    Accounts that are not up yet have nobody to choose: a device is not asked then, and a controller starts with its own name."""
     if not people:
         return []
-    f = {"name": "person", "label": PERSON, "help": PERSON_INFO_CONTROLLER if controller else PERSON_INFO, "required": controller and people["accounts"],
-         "default": people.get("mine") or "" if controller else ""}
+    nobody = people["accounts"] and not people["names"]
+    if nobody and not controller:
+        return []
+    f = {"name": "person", "label": PERSON, "help": PERSON_INFO_CONTROLLER if controller else PERSON_INFO, "required": controller and people["accounts"] and not nobody,
+         "default": people.get("mine") or ("-" if nobody else "") if controller else ""}
     if not people["accounts"]:
         return [dict(f, type="text", pattern=PERSON_RULE, most=64, suggestions=[n for n, _l in people["names"]])]
     first = [("", "Choose…")] * (not f["default"]) if controller else [("", "Nobody")]

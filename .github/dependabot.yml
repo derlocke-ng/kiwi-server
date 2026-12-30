@@ -1,0 +1,10 @@
+# The actions of others are fixed to a commit (tests/test_ci_docs_only.py): once a month one pull request proposes the newer ones.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]

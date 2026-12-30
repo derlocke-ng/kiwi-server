@@ -190,6 +190,10 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   disk's Clevis tokens say. The key before goes when that machine is bound anew (`done`); the old general keys go at the end,
   never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
   rotation: Kiwi Agent binds a PC anew only while its key answers.
+- **A PC or laptop whose disk was copied** (`rotate tang NAME`, 30 December 2026): a new key on each of its Tang servers (`new`), which
+  its next profile names. Kiwi Agent binds the disk to it by the binding it has and says which policy the disk is bound to
+  (`bound_to`, agent 74). Only then does the control node take the key before out (`done`). Until then both answer as one, so a PC that is
+  away keeps opening. Its page says what it waits for.
 - The general key stays for the control node's secret store (`unlock.control`).
 
 Tried on 25 December 2026 with our Tang image and Clevis: a key out answers nothing at once, without a restart; back in, the
@@ -351,7 +355,12 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
 - Several required Tang servers on machines that must be up for the PC to boot say "everything runs": a missing one makes it wait,
   and Unlock disk opens it anyway.
 - Kiwi Agent binds the disk and keeps the binding right (`clientagent.unlock_tree`). It takes no part in when the PC may unlock:
-  that is the Tang servers' folder.
+  that is the Tang servers' folder. To bind the disk anew it needs the binding it has, also On demand: while a reporting PC is bound to
+  an older policy than its profile has, the control node lets its Tang servers answer for it for ten minutes, three times at most
+  for one policy (`Control.pc_bind_tick`).
+- A PC waits when its key was asked for in vain and it has not reported since (`clientagent.waits_for_unlock`). It says so where a
+  machine does: Overview, its row, its page and Disk unlock, each with **Unlock disk**. *Unlock all* never opens a PC or laptop, since
+  it may be a stolen one.
 - Away from home a laptop reaches no Tang server and asks for its LUKS password. Tang is the standard for a PC too; Boot SSH is
   to be a switch for each PC, off by default (decided 30 December 2026, not built yet: a PC has no Boot SSH today). The switch
   says what it means for a stolen laptop: its boot partition is not encrypted.

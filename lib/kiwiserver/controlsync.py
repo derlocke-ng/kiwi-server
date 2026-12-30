@@ -2143,12 +2143,12 @@ def order_api(fleet_dir, host, what, target="", key=None):
 
 
 def unlock_groups_api(fleet_dir, key=None):
-    """The VPN groups with PCs or laptops, as the control node's Disk unlock has them now (GET /api/unlock)."""
+    """(the VPN groups with PCs or laptops, every PC and laptop), as the control node's Disk unlock has them now (GET /api/unlock)."""
     api, _key = api_for(fleet_dir, key, timeout=20)
     status, out = api.call("GET", "/api/unlock")
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node refused: %s" % ((out or {}).get("error") if isinstance(out, dict) else status))
-    return out.get("groups") or []
+    return out.get("groups") or [], out.get("pcs") or []
 
 
 def unlock_group_api(fleet_dir, group, hours=None, key=None):

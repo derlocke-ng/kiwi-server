@@ -240,7 +240,7 @@ ACTIONS = {
                       "--switch --anyway --named --finish --back --cancel --skip --why --tell"),
         "vpn-key": ("<master>", "the same as wireguard", "--switch --anyway --named --finish --back --cancel --skip --why --tell"),
         "luks": ("<machine...>", "a new LUKS password for its disk, the old one out", "--own --anew"),
-        "tang": ("<machine...>", "a new Tang key for these machines alone, their disks bound to it", ""),
+        "tang": ("<machine...>", "a new Tang key for these machines, PCs or laptops alone, their disks bound to it", ""),
     },
     "power": {
         "off": ("", "power it off (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),

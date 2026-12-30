@@ -12675,10 +12675,22 @@ def cmd_rotate(args):
     if args.action == "tang":       # a machine's disk was copied: a new key for it alone (a stolen one: remove it, forget_tang_keys)
         if not args.hosts:
             raise util.Worded("which machine? kiwi-server rotate %s tang <machine>" % args.fleet, "which machine?")
-        hosts = fleet.select(args.hosts)
+        from . import tangkeys
+        have = tangkeys.clients(fleet)
+        pcs = [n for n in dict.fromkeys(args.hosts) if n not in fleet.hosts and n in have]
+        hosts = fleet.select([n for n in args.hosts if n not in pcs]) if len(pcs) < len(args.hosts) else []
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
-        Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
+        if hosts:
+            Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
         left = []
+        for n in pcs:                   # (a PC or laptop: Kiwi Agent binds its disk; --bound: the control node heard that it did)
+            try:
+                (rotate.pc_tang_done if args.bound else rotate.pc_tang)(fleet, n, have[n].get("unlock") or {}, servers)
+            except (KiwiError, OSError) as e:
+                util.warn("%s: %s. Its key before still opens it: the same command again" % (n, str(e).splitlines()[-1][:160]))
+                left.append(n)
+        if pcs:
+            spread(args.fleet)          # (the control node makes the profile that names the new key)
         for h in hosts:
             try:
                 rotate.machine_tang(fleet, h, servers, lambda x: unlock.bind(x, remote.reach(x), servers, force=True))
@@ -16338,11 +16350,11 @@ def cmd_unlock(args):
         args.host, args.more = waits[0], waits[1:]
     if not args.host:                   # who opens whom (docs/design/unlock.md)
         rows = unlock.picture(fleet, roles, ms, new=not_installed(fleet))
-        groups = unlock_groups(fleet, roles, ms)
+        groups, pcs = unlock_groups(fleet, roles, ms)
         if args.porcelain:
-            print(json.dumps({"machines": rows, "summary": list(unlock.summary(rows)), "groups": groups}, indent=2))
+            print(json.dumps({"machines": rows, "summary": list(unlock.summary(rows)), "groups": groups, "pcs": pcs}, indent=2))
         else:
-            unlock.say_picture(rows, groups)
+            unlock.say_picture(rows, groups, pcs=pcs)
         return
     names = [args.host] + [n for n in getattr(args, "more", None) or [] if n != args.host]
     if getattr(args, "data", False):    # it runs, and a data disk of it is locked: its Tang servers are away
@@ -16356,6 +16368,11 @@ def cmd_unlock(args):
         h = fleet.select(names[:1])[0]
         Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
         unlock.bind(h, remote.reach(h), servers)
+        return
+    if getattr(args, "lend", False):    # Kiwi Agent binds a PC's disk anew: its Tang servers answer for it meanwhile (Control.pc_bind_tick)
+        from . import rotate, tangkeys
+        for (ring, machine), why in sorted(tangkeys.lend(fleet, servers, [n for n in names if n not in fleet.hosts], rotate.PC_LEND).items()):
+            util.warn("%s: its Tang server %s could not be told that its disk is bound anew (%s)" % (machine, ring, why))
         return
     if getattr(args, "over", False):    # a planned restart is over (the control node saw the new boot): its minutes end now
         for h in fleet.select(names):
@@ -16374,23 +16391,25 @@ def cmd_unlock(args):
 
 
 def unlock_groups(fleet, roles, ms):
-    """The VPN groups with PCs or laptops, as Disk unlock shows them (unlock.groups_now): from the control node where this copy has one,
-    which knows what runs now; else, or while it does not answer, by what this copy has. In the control node's own command without
-    what runs: the page adds that itself (Control.unlock_groups)."""
+    """(the VPN groups with PCs or laptops, every PC and laptop), as Disk unlock shows them (unlock.groups_now, unlock.pcs_now): from
+    the control node where this copy has one, which knows what runs now; else, or while it does not answer, by what this copy has. In
+    the control node's own command without what runs: the page adds that itself (Control.unlock_groups, Control.unlock_pcs)."""
     from . import controlsync, tangkeys
     if not (fleet.raw or {}).get("clients"):
-        return []
+        return [], []
     if to_control_node(fleet.dir):
         try:
             return controlsync.unlock_groups_api(fleet.dir)
         except (KiwiError, OSError) as e:
-            util.warn("the control node does not answer: the VPN groups as this computer knows them (%s)" % str(e).splitlines()[-1][:120])
+            util.warn("the control node does not answer: the PCs as this computer knows them (%s)" % str(e).splitlines()[-1][:120])
     try:
-        rows = unlock.group_rows(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+        rows, pcs = unlock.group_rows(fleet, servers), unlock.pc_rows(fleet, servers)
     except KiwiError as e:              # (the machines show all the same)
         util.warn(str(e))
-        return []
-    return unlock.groups_now(rows, tangkeys.group_times(fleet))
+        return [], []
+    times = tangkeys.group_times(fleet)
+    return unlock.groups_now(rows, times), unlock.pcs_now(pcs, times)
 
 
 def group_hours(text):
@@ -16429,7 +16448,7 @@ def unlock_group(args, fleet, roles, ms):
             import getpass
             tangkeys.set_group_time(fleet, group, hours, getpass.getuser())
         _settle(fleet.path, servers)
-        got = next((g for g in unlock_groups(fleet, roles, ms) if g["name"] == group), {})
+        got = next((g for g in unlock_groups(fleet, roles, ms)[0] if g["name"] == group), {})
     from . import ui
     util.say("%s: %s" % (group, ui.unlock_group_line(got) if got.get("members") else "stopped"))
 
@@ -16472,14 +16491,20 @@ def waits_for_tang(fleet):
 def tang_asking(folder):
     """The machines whose boot system asked a Tang server in vain in the last minutes, as the fresh reports of the Tang servers'
     machines say (facts' tang_asks): they wait for unlock now, also where their boot system has no SSH to look at."""
-    out = set()
+    return set(tang_asked(folder))
+
+
+def tang_asked(folder):
+    """tang_asking with when the last report that says so came: {machine or PC: seconds since 1970}."""
+    out = {}
     if not folder or not os.path.isdir(folder):
         return out
     for f in os.listdir(folder):
         if f.endswith(".txt"):
             got = agentmod.fresh_report_at(folder, f[:-4])
             if got and "tang_asks=" in got[0]:
-                out |= set(facts.parse(got[0]).get("tang_asks") or [])
+                for n in facts.parse(got[0]).get("tang_asks") or []:
+                    out[n] = max(out.get(n, 0), got[1])
     return out
 
 
@@ -16648,9 +16673,18 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
     (Control._open_beside_jobs): no emergency key, and no LUKS password to a machine with Tang servers. `restart`: a person's
     Reboot or Power on with "Unlock it too": a restart Kiwi makes, as long as a planned one (PLANNED_MINUTES), with its emergency key."""
     from . import tangkeys
-    hosts = {h.name: h for h in fleet.select(names)}
+    pcs = [n for n in dict.fromkeys(names or ()) if n not in fleet.hosts and n in tangkeys.clients(fleet)]
+    if pcs:                         # (a PC or laptop with Kiwi Agent: its Tang servers alone, after the machines they run on)
+        if planned or ring or address or port:
+            raise KiwiError("%s: its Tang servers unlock it, nothing else can be named for a PC" % pcs[0])
+        names = [n for n in names if n not in pcs]
+    hosts = {h.name: h for h in (fleet.select(names) if names or not pcs else [])}
     failed = []
-    for name in unlock_order(fleet, list(hosts)):
+    for name in unlock_order(fleet, list(hosts)) + pcs:
+        if name in pcs:
+            if not unlock_pc(fleet, servers, name, minutes, person):
+                failed.append(name)
+            continue
         h = hosts[name]
         mins = max(1, min(int(minutes or h.cfg["unlock"].get("minutes") or 5), 1440))
         if planned or restart:
@@ -16717,6 +16751,24 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
             util.warn("%s did not answer. Try again, or its screen (%s)" % (name, str(e).splitlines()[-1][:200]))
     if failed:
         raise KiwiError("not unlocked: %s" % ", ".join(failed))
+
+
+def unlock_pc(fleet, servers, name, minutes=None, person=True):
+    """Unlock disk of a PC or laptop with Kiwi Agent: its Tang servers answer for it for its minutes, with its emergency key. It has no
+    Boot SSH, so nothing is sent to it: while they are silent its LUKS password opens it at its screen. True when one was told."""
+    from . import tangkeys
+    u = tangkeys.clients(fleet)[name].get("unlock")
+    u = u if isinstance(u, dict) else {}
+    if not u.get("rings"):
+        util.warn("%s has no Tang server: its LUKS password at its screen" % name)
+        return False
+    mins = max(1, min(int(minutes or u.get("minutes") or 5), 1440))
+    until = time.time() + mins * 60
+    if not tangkeys.let(fleet, servers, [name], mins, person=person).get(name):
+        util.warn("%s: none of its Tang servers could be told: its LUKS password at its screen" % name)
+        return False
+    util.say("%s unlocks now if it waits, or at its next start, until %s" % (name, util.at(until)))
+    return True
 
 
 PLANNED_MINUTES = 15        # a planned restart: so long at least (a big server takes minutes to start)
@@ -18642,12 +18694,13 @@ def build_parser():
                    "ca: a new CA beside the old one (both trusted until --finish). "
                    "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same). "
                    "luks MACHINE: a new LUKS password for its disk, the old one out. "
-                   "tang MACHINE: a new Tang key for it alone on each of its Tang servers (its disk was copied)")
+                   "tang MACHINE: a new Tang key for it alone, or for a PC or laptop, on each of its Tang servers (its disk was copied)")
     s.add_argument("hosts", nargs="*", metavar="machine", help="only these machines (default: all that still wait); for ring: the Tang server's name first")
     s.add_argument("--asked", metavar="ID", help=argparse.SUPPRESS)      # seed: the one to be replaced, when it was asked for (rotate.seed_asked)
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",
                    help="skip this machine (retired, or about to be reinstalled); --waive is its old name")
     s.add_argument("--why", help="a note for the audit log, e.g. laptop lost")
+    s.add_argument("--bound", action="store_true", help=argparse.SUPPRESS)     # tang: the control node's own, its disk is bound to the new key
     s.add_argument("--own", action="store_true", help="luks: a LUKS password of your own, typed or on the input; without, one is generated")
     s.add_argument("--anew", metavar="MACHINES", help="luks: on these (a,b), a new LUKS password that waits from a run cut "
                                                       "off is finished, then replaced by another (offboarding)")
@@ -18820,7 +18873,7 @@ def build_parser():
     s.add_argument("state", choices=["off", "on"], help="off: it answers nobody, its machines wait for Unlock disk; on: as their At boot says")
     s = sub("nbde", cmd_unlock); s.add_argument("fleet", metavar="network"); s.set_defaults(host=None, more=[])
     s = sub("unlock", cmd_unlock); s.add_argument("fleet", metavar="network")
-    s.add_argument("host", nargs="?", metavar="machine", help="none: Disk unlock, which Tang servers unlock which machine (new name: nbde)")
+    s.add_argument("host", nargs="?", metavar="machine", help="a machine, PC or laptop; none: Disk unlock, which Tang servers unlock which machine (new name: nbde)")
     s.add_argument("more", nargs="*", metavar="machine", help="more machines: unlocked in the order they need each other")
     s.add_argument("--all", action="store_true", help="Unlock all: every machine that waits at boot now")
     s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"),
@@ -18838,6 +18891,7 @@ def build_parser():
                    help="the control node's own beside other jobs: no emergency key, no LUKS password to a machine with Tang servers")
     s.add_argument("--over", action="store_true", help="the control node's own: the planned restart is over, its minutes end now")
     s.add_argument("--bind", action="store_true", help="its disk bound to its Tang servers now, nothing else applied")
+    s.add_argument("--lend", action="store_true", help=argparse.SUPPRESS)      # the control node's own, for a PC whose disk is bound anew
     s.add_argument("--settle", action="store_true", help="every Tang server told whom it may answer for now, after a change of the fleet file")
     s.add_argument("--tang", action="store_true",
                    help="Tang servers on site for machines that wait for their LUKS password at boot, as a new network has; a second one there serves the first")

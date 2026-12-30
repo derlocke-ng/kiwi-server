@@ -2240,7 +2240,7 @@ class UnlockDialog(Area):
         listed = self.win.ui_net()["machines"] if self.win.doc.path else []
         waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
         pending = {m["name"] for m in listed if m.get("pending")}       # (a change waits for Apply: its row says so)
-        place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting, pending, (got or {}).get("groups") or [])
+        place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting, pending, (got or {}).get("groups") or [], (got or {}).get("pcs") or [])
 
         def drawn():
             col.show(self.win.ui_long(self, place, "/unlock", drawn))
@@ -13109,6 +13109,7 @@ class Window(Adw.ApplicationWindow):
                 "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
                 "release": self.fleet_info.get("release"),
                 "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
+                "pcs_waiting": sorted(n for n, r in (self.computer_reports or {}).items() if r.get("waits")) if self.doc.path else [],
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
                 "reset": self.reset if self.doc.path else None, "unsaved": self.unsaved if self.doc.path else None,

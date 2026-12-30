@@ -13114,6 +13114,30 @@ class Control:
         rows = self._read_once("unlock_groups", read)
         return unlock.groups_now(rows, self.group_times(), {c["name"]: c["facts"] for c in self.clients()} if rows else {})
 
+    def unlock_pcs(self):
+        """Every PC and laptop with Kiwi Agent, as Disk unlock shows them (unlock.pcs_now); [] for a network without."""
+        from . import cli, config, roles as rolesmod, unlock
+        if self.locked():
+            raise KiwiError("the secret store is closed: log in")
+
+        def read():
+            fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
+            if not (fleet.raw or {}).get("clients"):
+                return []
+            ms = cli.modset(fleet)
+            return unlock.pc_rows(fleet, unlock.ring_servers(
+                fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None))
+        rows = self._read_once("unlock_pcs", read)
+        return unlock.pcs_now(rows, self.group_times(), {c["name"]: c for c in self.clients()} if rows else {})
+
+    def unlock_pcs_shown(self):
+        """unlock_pcs, as unlock_groups_shown."""
+        try:
+            return self.unlock_pcs()
+        except (KiwiError, OSError) as e:
+            util.warn("control: the PCs on Disk unlock: %s" % str(e).splitlines()[-1][:200])
+            return []
+
     def unlock_groups_shown(self):
         """unlock_groups for a page or an app that shows the machines too: those show all the same when the groups cannot be read."""
         try:
@@ -13279,6 +13303,54 @@ class Control:
                 return None
             return jid
         return None
+
+    PC_BIND_AGAIN, PC_BIND_TRIES = 600, 3
+
+    def pc_bind_tick(self, now=None):
+        """The PCs and laptops that report now and whose disk is bound to an older Clevis policy than their profile has (a new Tang key,
+        another Tang server). Kiwi Agent binds it anew by the binding it has, so their Tang servers have to answer: they are asked to for
+        ten minutes, three times at most for one policy, so that one that cannot be bound is not answered for on and on. One that is
+        bound to a new key of its own (`rotate tang`): the key before goes. The names something was done for."""
+        import types
+        from . import tangkeys
+        if self.locked() or self.restored() is not None:
+            return []
+        now, did = self.clock() if now is None else now, []
+        tried = self.__dict__.setdefault("_pc_bind_tried", {})
+        here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
+        new = tangkeys.renewed(here)
+        for row in self.clients():
+            name, have = row["name"], (row.get("facts") or {}).get("bound_to")
+            if row["state"] != "on" or not have:
+                continue
+            want = self._pc_policy(name)
+            if not want:
+                continue
+            if have == want:
+                tried.pop(name, None)
+                argv = ["rotate", self.fleet_path, "tang", name, "--bound"] if name in new else None
+            else:
+                was, at, times = tried.get(name) or (want, -1e12, 0)
+                if was != want:
+                    at, times = -1e12, 0
+                argv = ["unlock", self.fleet_path, name, "--lend"] if times < self.PC_BIND_TRIES and now - at >= self.PC_BIND_AGAIN else None
+                if argv:
+                    tried[name] = (want, now, times + 1)
+            if argv:
+                r = subprocess.run(list(self.kiwi) + argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
+                                   env=self._app_env(), timeout=180)
+                for line in (r.stderr or "").splitlines()[-3:] if r.returncode else ():
+                    util.warn("control: the Tang key of %s: %s" % (name, line[:200]))
+                did.append(name)
+        if did:
+            self._sync_store()
+        return did
+
+    def _pc_policy(self, name):
+        """The sum of the Clevis policy in a PC's profile, as its agent names the one its disk is bound to (`bound_to`); "" for none."""
+        import base64
+        line = next((x for x in self._client_profile(name)[0].decode().splitlines() if x.startswith("unlock ")), "")
+        return hashlib.sha256(base64.b64decode(line[7:])).hexdigest()[:12] if line else ""
 
     def applied_tick(self):
         """A machine whose own agent bound its disk to the Tang servers its settings name (its report: the Tang URLs its disk
@@ -14088,11 +14160,36 @@ class Control:
         fleet = config.Fleet.load(self.fleet_path)
         rows = clientagent.rows(self.reports_dir, clientagent.names(fleet), boxes=self._boxes(fleet), now=self.clock())
         if not self.locked():
-            waits = clientagent.disk_waits(fleet, reports=rows)
+            from . import cli
+            waits, asked = clientagent.disk_waits(fleet, reports=rows), cli.tang_asked(self.reports_dir)
+            renewed = clientagent.tang_waits(fleet, rows)
             for row in rows:
+                if row["name"] in renewed:
+                    row["tang_wait"] = renewed[row["name"]]
                 if row["name"] in waits:
                     row["disk_wait"] = waits[row["name"]]
+                if clientagent.waits_for_unlock(row, asked.get(row["name"])):
+                    row["waits"] = True
         return rows
+
+    def has_pc(self, name):
+        """Is this a PC or laptop with Kiwi Agent (`clients:`), and no machine?"""
+        from . import clientagent, config
+        try:
+            return name in self._read_once("pc-names", lambda: list(clientagent.names(config.Fleet.load(self.fleet_path))))
+        except (KiwiError, OSError, ValueError):
+            return False
+
+    def pcs_waiting(self):
+        """The PCs and laptops that wait for unlock at boot now, by name (clients()' `waits`). Read only when a Tang server names one."""
+        from . import cli
+        if self.locked():
+            return []
+        asked = set(cli.tang_asked(self.reports_dir)) - {h.get("name") for h in (self.fleet_info() or {}).get("hosts") or []}
+        try:
+            return [r["name"] for r in self.clients() if r.get("waits")] if asked else []
+        except (KiwiError, OSError, ValueError):
+            return []
 
     def _boxes(self, fleet):
         """{the sum of a box: the machine of the fleet that runs on it}, from each machine's last report,
@@ -16934,6 +17031,10 @@ class Control:
                     self.bind_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the master's Tang server: %s" % e)
+                try:                            # a PC whose disk is bound anew: its Tang servers answer meanwhile
+                    self.pc_bind_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the Tang keys of the PCs: %s" % e)
                 try:                            # a controller's SSH key that came or went: the boot systems whose machines answer
                     self.boot_keys_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

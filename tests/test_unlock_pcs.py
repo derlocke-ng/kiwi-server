@@ -1,0 +1,306 @@
+"""Unlock disk of a PC or laptop with Kiwi Agent (backlog 461; docs/design/unlock.md, "Who may be unlocked"): its Tang servers answer
+for it for its minutes, it says that it waits wherever a machine does, in the same words, and "Unlock all" never opens one."""
+import contextlib
+import io
+import json
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from test_api_forms import FormsBase  # noqa: E402
+from test_unlock_groups import NOW, Network  # noqa: E402
+from test_tang_keys import Sandbox  # noqa: E402
+from kiwiserver import clientagent, cli, machtable, roles as rolesmod, rotate, tangkeys, ui, unlock, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+
+
+class Base(Network):
+    def servers(self, f):
+        return unlock.ring_servers(f, lambda h: rolesmod.resolve_settings(self.roles[h.role], h, self.ms))
+
+    def pressed(self, f, names, away=(), **k):
+        """Unlock disk for these: ([(Tang server, command, names, minutes)], what was said, whether it failed)."""
+        asked, err = [], io.StringIO()
+
+        def ask(server, ring, command, names, minutes=0, number=None):
+            if ring in away:
+                raise KiwiError("%s does not answer" % server.name)
+            asked.append((ring, command, sorted(names), minutes))
+            return ""
+        with mock.patch.object(tangkeys, "ask", ask), mock.patch.object(unlock, "waiting_place", lambda *a, **k: None), \
+                contextlib.redirect_stdout(err), contextlib.redirect_stderr(err):
+            try:
+                cli.unlock_disks(f, self.servers(f), names, **k)
+                failed = False
+            except KiwiError as e:
+                err.write(str(e))
+                failed = True
+        return asked, err.getvalue(), failed
+
+
+class TestUnlockDisk(Base):
+    def test_its_tang_servers_answer_for_its_minutes(self):
+        f = self.network(pcs={"dev-1": ("10.8.20.2", {"rings": ["infra"], "at_boot": "on-demand"}), "dev-2": ("10.8.20.3", {"rings": ["infra"], "minutes": 12})})
+        asked, said, failed = self.pressed(f, ["dev-1"])
+        self.assertEqual((asked, failed), ([("infra", "open", ["dev-1", "dev-1.now"], 5)], False))
+        self.assertIn("dev-1 unlocks now if it waits, or at its next start, until ", said)
+        self.assertEqual(self.pressed(f, ["dev-2"])[0][0][3], 12)
+        self.assertEqual(self.pressed(f, ["dev-2"], minutes=3)[0][0][3], 3)
+        self.assertEqual(self.pressed(f, ["dev-1"], person=False)[0][0][2], ["dev-1"])          # (no person: no emergency key)
+
+    def test_beside_a_machine_and_after_the_machine_that_runs_its_tang_server(self):
+        f = self.network()
+        asked, _said, failed = self.pressed(f, ["dev-1", "fig"])
+        self.assertEqual(([x[2] for x in asked], failed), ([["fig", "fig.now"], ["dev-1", "dev-1.now"]], False))
+
+    def test_what_cannot_be_unlocked_is_said(self):
+        f = self.network()
+        for name, words in (("dev-book", "dev-book has no Tang server: its LUKS password at its screen"), ("nobody", "no such machine")):
+            asked, said, failed = self.pressed(f, [name])
+            self.assertEqual((asked, failed), ([], True), name)
+            self.assertIn(words, said)
+        asked, said, failed = self.pressed(f, ["dev-1"], away=["infra"])
+        self.assertEqual((asked, failed), ([], True))
+        self.assertIn("dev-1: none of its Tang servers could be told: its LUKS password at its screen", said)
+        for more in ({"planned": True}, {"ring": "infra"}, {"address": "192.0.2.9"}):       # (a machine's ways; nothing plans a PC's restart)
+            self.assertEqual(self.pressed(f, ["dev-1"], **more)[0::2], ([], True), more)
+
+    def test_unlock_all_is_for_the_machines(self):
+        f, sent = self.network(), []
+        with mock.patch.object(cli, "waits_for_tang", return_value={"fig", "dev-1"}), mock.patch.object(unlock, "waiting_place", return_value=None), \
+                mock.patch.object(cli, "unlock_by_control", lambda fleet, names, args: sent.append(names) or True):
+            cli.main(["unlock", f.path, "--all"])
+        self.assertEqual(sent, [["fig"]])
+
+
+class TestANewTangKey(Base):
+    """`rotate tang` for a PC or laptop: with the script that runs in the Tang server's container, and Kiwi Agent's steps by hand."""
+
+    def setUp(self):
+        super().setUp()
+        self.s = Sandbox(self)
+
+    def ask(self, server, ring, command, names, minutes=0, number=None):
+        return self.s.t(command, *([str(minutes)] if minutes else []), *sorted(names)).stdout
+
+    def adv(self, name):
+        return util.read_text(os.path.join(self.s.db(), "machines", name + ".adv"))
+
+    def test_the_key_before_opens_it_until_its_disk_has_the_new_one(self):
+        f = self.network(pcs={"dev-1": self.PCS["dev-1"]})
+        self.s.t("keys", "dev-1", "lychee")
+        was = self.adv("dev-1")
+        with mock.patch.object(tangkeys, "ask", self.ask):
+            rotate.pc_tang(f, "dev-1", {"rings": ["infra"]}, self.servers(f), say=lambda *_a: None)
+            new = self.adv("dev-1")
+            self.assertNotEqual(new, was)
+            self.assertEqual(self.adv("dev-1.old"), was)
+            self.assertEqual((self.s.answers("dev-1"), self.s.answers("dev-1.old")), (True, True))      # On demand: for these minutes, as while a machine is bound
+            self.assertEqual(json.loads(util.read_text(f.resolve_path(tangkeys.ADVS)))["papaya/infra"], {"dev-1": new.strip()})  # what its next profile names
+            self.assertEqual(tangkeys.renewed(f), ["dev-1"])
+            rotate.pc_tang(f, "dev-1", {"rings": ["infra"]}, self.servers(f), say=lambda *_a: None)      # cut off and asked for again: the same key
+            self.assertEqual(self.adv("dev-1"), new)
+            rotate.pc_tang_done(f, "dev-1", {"rings": ["infra"]}, self.servers(f), say=lambda *_a: None)
+        self.assertFalse(os.path.exists(os.path.join(self.s.db(), "machines", "dev-1.old.jwk")))
+        self.assertFalse(self.s.answers("dev-1"))               # On demand again
+        self.assertEqual((self.adv("dev-1"), tangkeys.renewed(f)), (new, []))
+
+    def test_with_an_emergency_key_and_without_a_tang_server(self):
+        two = {"rings": ["infra", "home"]}
+        self.assertEqual(rotate.pc_keys("dev-1", two), ["dev-1", "dev-1.now"])
+        self.assertEqual(rotate.pc_keys("dev-1", dict(two, threshold=1)), ["dev-1"])
+        f = self.network()
+        with self.assertRaisesRegex(KiwiError, "dev-book is bound to no Tang server"):
+            rotate.pc_tang(f, "dev-book", {}, self.servers(f))
+        self.assertEqual(tangkeys.renewed(f), [])
+
+    def test_the_command_for_machines_and_pcs(self):
+        f, done = self.network(), []
+        with mock.patch.object(rotate, "machine_tang", lambda fleet, h, *a: done.append(("machine", h.name))), \
+                mock.patch.object(rotate, "pc_tang", lambda fleet, n, u, s: done.append(("pc", n, u["rings"]))), \
+                mock.patch.object(rotate, "pc_tang_done", lambda fleet, n, u, s: done.append(("bound", n))):
+            cli.main(["rotate", f.path, "tang", "dev-1", "fig"])
+            cli.main(["rotate", f.path, "tang", "dev-1", "--bound"])
+        self.assertEqual(done, [("pc", "dev-1", ["infra"]), ("machine", "fig"), ("bound", "dev-1")])
+
+    def test_removed_meanwhile(self):
+        f = self.network()
+        tangkeys.note_renewed(f, "dev-1")
+        with mock.patch.object(tangkeys, "ask", lambda *a, **k: ""):
+            tangkeys.forget_machine(f, self.servers(f), "dev-1")
+        self.assertEqual(tangkeys.renewed(f), [])
+
+
+class TestItWaits(unittest.TestCase):
+    def test_by_the_word_of_its_tang_server_and_not_when_it_has_reported_since(self):
+        for seen, asked, waits in ((None, None, False), (None, 1000, True), (1000 - 600, 1000, True), (1000, 1000, False), (1030, 1000, False),
+                                   (1000 - 60, 1000, False), (1000 - 91, 1000, True), (1000, None, False)):
+            self.assertEqual(clientagent.waits_for_unlock({"name": "dev-1", "seen": seen}, asked), waits, (seen, asked))
+
+
+class TestTheRows(Base):
+    def rows(self, f, said=None, times=None):
+        return {p["name"]: p for p in unlock.pcs_now(unlock.pc_rows(f, self.servers(f)), times or {}, said)}
+
+    def test_in_a_machines_words(self):
+        f = self.network()
+        got = self.rows(f, {"dev-1": {"facts": {"crypt": 1, "clevis": 1, "chassis": "laptop"}, "waits": True}, "dev-2": {"facts": {"crypt": 0}},
+                            "desk-1": {"facts": {"crypt": 1, "clevis": 0}}})
+        self.assertEqual({n: (p["kind"], p["chip"], p["line"], p["waits"], p["can"]) for n, p in got.items()}, {
+            "alone": ("PC", "Tang", "On demand · via papaya", False, True), "desk-1": ("PC", "LUKS password", "Its disk is not bound to Tang yet", False, False),
+            "dev-1": ("laptop", "Tang", "On demand · via papaya", True, True), "dev-2": ("PC", "", "Not encrypted", False, False),
+            "dev-book": ("PC", "LUKS password", "Typed at its screen", False, False)})
+        machine = next(r for r in unlock.picture(f, self.roles, self.ms) if r["name"] == "fig")
+        self.assertEqual((machine["chip"], machine["line"]), ("Tang", "via papaya"))
+        self.assertEqual((self.rows(f)["dev-2"]["chip"], self.rows(f)["dev-2"]["line"]), ("Tang", "via papaya"))     # (nothing heard of it yet)
+
+    def test_a_tang_server_switched_off_and_a_running_time(self):
+        f = self.network()
+        servers = self.servers(f)
+        servers["infra"][0].module_settings["tang"]["stopped"] = ["infra"]
+        rows = {p["name"]: p for p in unlock.pcs_now(unlock.pc_rows(f, servers), {})}
+        self.assertEqual(rows["dev-1"]["line"], "papaya off: waits for Unlock disk")
+        p = self.rows(f, times={"secure-dev": {"until": NOW, "hours": 8, "by": "mira"}})["dev-1"]
+        with mock.patch.object(ui, "clock_at", lambda x: "17:12"):
+            self.assertEqual(ui.unlock_pc_line(p), "Automatic until 17:12 · via papaya")
+        self.assertFalse(ui.unlock_pc(p).get("buttons"))
+
+    def test_on_disk_unlock(self):
+        f = self.network()
+        pcs = list(self.rows(f, {"dev-1": {"facts": {"crypt": 1, "clevis": 1}, "waits": True}}).values())
+        machine = {"name": "lychee", "way": "by itself", "line": "via papaya", "chip": "Tang", "rings": [], "power_cut": "opens"}
+        place = ui.nbde([machine], ("ok", ""), pcs=pcs)
+        top = place["parts"][0]["rows"][0]
+        self.assertEqual((top["title"], [b["do"] for b in top["buttons"]]), ("dev-1 waits for unlock", ["run:unlock:dev-1"]))
+        rows = {r["title"]: r for p in place["parts"] if p.get("title") == "PCs and laptops" for r in p["rows"]}
+        self.assertEqual(sorted(rows), ["alone", "desk-1", "dev-1", "dev-2", "dev-book"])
+        self.assertEqual(rows["dev-1"]["pills"], [("Tang", "acc"), ("Waiting for unlock", "warn")])
+        self.assertEqual({n: [b["style"] for b in r.get("buttons") or []] for n, r in rows.items()},
+                         {"dev-1": ["suggested"], "desk-1": ["flat"], "alone": ["flat"], "dev-2": [], "dev-book": []})
+        self.assertNotIn("PCs and laptops", [p.get("title") for p in ui.nbde([machine], ("ok", ""))["parts"]])
+        for p in pcs:
+            self.assertLessEqual(len(ui.unlock_pc_line(p)), 50)
+
+    def test_on_the_command_line(self):
+        out = []
+        f = self.network()
+        unlock.say_picture(unlock.picture(f, self.roles, self.ms), out=out.append, pcs=list(self.rows(f).values()))
+        self.assertIn("PCs and laptops", out)
+        self.assertTrue([x for x in out if x.split() == "dev-1 On demand · via papaya [Tang]".split()], out)
+
+    def test_in_the_tables_and_on_its_page(self):
+        report = {"name": "dev-1", "state": "away", "seen": 1000, "facts": {"crypt": 1, "clevis": 1}, "waits": True}
+        d = machtable.desktops({"dev-1": {}}, {"dev-1": report})[0]
+        self.assertEqual((d["state"], d["level"], machtable.DESKTOP_WORDS[d["state"]]), ("unlock", "warn", "Waiting for unlock"))
+        r = ui.desktop_row({"name": "dev-1", "kind": "", "report": report})
+        self.assertEqual((r["cells"]["state"]["text"], r["menu"][0]["do"]), ("Waiting for unlock", "run:unlock:dev-1"))
+        v = {"name": "dev-1", "row": d, "report": report, "block": {"unlock": {"rings": ["infra"]}}}
+        place = ui.desktop_place(v)
+        self.assertEqual((place["parts"][0]["kind"], place["parts"][0]["title"], place["parts"][0]["button"]["do"]), ("banner", "Waiting for unlock", "run:unlock:dev-1"))
+        self.assertEqual(place["menu"][0]["label"], "Unlock disk")
+        self.assertNotIn("banner", [p["kind"] for p in ui.desktop_place(dict(v, locked=True))["parts"]])
+        self.assertNotIn("Unlock disk", [m["label"] for m in ui.desktop_place(dict(v, block={}, report=dict(report, waits=False)))["menu"]])
+        group = ui.waiting_part({"machines": [], "pcs_waiting": ["dev-1"]})[0]
+        self.assertEqual([(x["title"], x["go"], x["buttons"][0]["do"]) for x in group["rows"]], [("dev-1", "/desktops/dev-1", "run:unlock:dev-1")])
+        self.assertFalse(group.get("buttons"))
+
+
+class TestOnTheControlNode(FormsBase):
+    PCS, network = Network.PCS, Network.network
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.dict(os.environ, KIWI_UI="shared"))
+
+    def waits(self, *names, seen=None):
+        """papaya's report says that these ask its Tang server in vain; dev-1 reported `seen` seconds ago."""
+        os.makedirs(os.path.join(self.c.reports_dir, "clients"), exist_ok=True)
+        util.write_text(os.path.join(self.c.reports_dir, "papaya.txt"), "tang_asks=infra %s,\n" % ",".join(names))
+        path = clientagent.report_path(self.c.reports_dir, "dev-1")
+        util.write_text(path, "crypt 1\nclevis 1\nchassis laptop\n")
+        os.utime(path, (time.time() - (seen or 0),) * 2)
+
+    def test_said_wherever_a_machine_says_it(self):
+        self.log_in()
+        self.network()
+        self.waits("dev-1", "fig", seen=900)
+        row = next(c for c in self.c.clients() if c["name"] == "dev-1")
+        self.assertTrue(row["waits"])
+        self.assertEqual(self.c.pcs_waiting(), ["dev-1"])
+        machine = {"name": "fig", "way": "by itself", "line": "via papaya", "chip": "Tang", "rings": [], "power_cut": "opens"}
+        with mock.patch.object(self.c, "unlock_picture", lambda: [dict(machine)]), mock.patch.object(self.c, "unlock_kit_state", lambda who: {}):
+            got = self.call("GET", "/api/unlock")
+            status, page = self.ask("/unlock")
+        self.assertEqual((got[0], {p["name"]: (p["kind"], p["waits"]) for p in got[1].get("pcs") or []}.get("dev-1")), (200, ("laptop", True)), got[1])
+        self.assertEqual(status, 200)
+        self.assertIn("dev-1 waits for unlock", page)
+        self.assertIn("PCs and laptops", page)
+        for path in ("/desktops/dev-1", "/", "/machines", "/devices"):
+            status, page = self.ask(path)
+            self.assertEqual((status, "Waiting for unlock" in page), (200, True), path)
+        with mock.patch.object(self.c, "watch_of", lambda t: "phone" if t == "w" else None), mock.patch.object(self.c, "role_of", lambda *a, **k: "admin"):
+            got = self.call("GET", "/api/watch", token="w")[1]
+        self.assertEqual([w["name"] for w in got["waiting_pcs"]], ["dev-1"])
+        self.assertNotIn("dev-1", [w["name"] for w in got["waiting"]])
+        self.waits("dev-1", seen=0)                                 # it reported since: it runs
+        self.assertEqual(self.c.pcs_waiting(), [])
+        self.assertNotIn("waits", next(c for c in self.c.clients() if c["name"] == "dev-1"))
+
+    def test_the_button_is_a_job_like_a_machines(self):
+        self.log_in()
+        self.network()
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts, **k: started.append((action, list(hosts))) or "20261230-200000-abcdef"):
+            self.assertEqual(self.call("POST", "/api/jobs", {"action": "unlock", "hosts": ["dev-1"]})[0], 200)
+        self.assertEqual(started, [("unlock", ["dev-1"])])
+        self.assertEqual(self.c.argv("unlock", ["dev-1"])[-2:], [self.c.fleet_path, "dev-1"])
+        self.assertTrue(self.c.has_pc("dev-1"))
+        self.assertFalse(self.c.has_pc("fig"))
+
+    def test_its_disk_is_bound_anew_and_the_key_before_goes(self):
+        """The control node's part: Kiwi Agent binds the disk by the binding it has, so the Tang servers answer meanwhile, and not on and on."""
+        import base64
+        import hashlib
+        import subprocess
+        self.log_in()
+        f, ran = self.network(), []
+        old, new = (hashlib.sha256(x).hexdigest()[:12] for x in (b'{"t":1}', b'{"t":2}'))
+        profile = b"kind x\nunlock " + base64.b64encode(b'{"t":2}') + b"\n"
+        row = {"name": "dev-1", "state": "on", "facts": {"unlock": "bound", "bound_to": old}}
+        tangkeys.note_renewed(f, "dev-1")
+        run = lambda argv, **k: ran.append(argv[len(self.c.kiwi):]) or subprocess.CompletedProcess(argv, 0, "", "")     # noqa: E731
+        with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (profile, "x")), \
+                mock.patch("kiwiserver.control.subprocess.run", run), mock.patch.object(self.c, "_sync_store", lambda: None):
+            row["state"] = "away"
+            self.assertEqual((self.c.pc_bind_tick(now=0), ran), ([], []))
+            row["state"] = "on"
+            for now in (0, 60, 600, 1200, 1800, 9000):
+                self.c.pc_bind_tick(now=now)
+            self.assertEqual(ran, [["unlock", self.c.fleet_path, "dev-1", "--lend"]] * 3)          # (three times, ten minutes apart)
+            self.assertEqual(self.c._pc_policy("dev-1"), new)
+            del ran[:]
+            row["facts"]["bound_to"] = new
+            self.assertEqual(self.c.pc_bind_tick(now=9060), ["dev-1"])
+            self.assertEqual(ran, [["rotate", self.c.fleet_path, "tang", "dev-1", "--bound"]])
+            tangkeys.note_renewed(f, "dev-1", False)
+            del ran[:]
+            self.assertEqual((self.c.pc_bind_tick(now=9120), ran), ([], []))
+            row["facts"] = {"unlock": "bound"}                          # an agent from before says nothing: left alone
+            self.assertEqual((self.c.pc_bind_tick(now=9999), ran), ([], []))
+
+    def test_what_a_new_key_waits_for(self):
+        f = self.network()
+        tangkeys.note_renewed(f, "dev-1")
+        for state, facts, words in (("away", {"bound_to": "0" * 12}, "offline"), ("never", {}, "to report"), ("on", {"crypt": 1}, "update its agent"),
+                                    ("on", {"bound_to": "0" * 12}, "within minutes")):
+            self.assertIn(words, clientagent.tang_waits(f, [{"name": "dev-1", "state": state, "facts": facts}])["dev-1"])
+        self.assertEqual(clientagent.parse("bound_to 0123456789ab\n")["bound_to"], "0123456789ab")
+        self.assertNotIn("bound_to", clientagent.parse("bound_to ../../x\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

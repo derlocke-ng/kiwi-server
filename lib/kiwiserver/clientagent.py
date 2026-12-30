@@ -78,7 +78,8 @@ LIMIT = 64 * 1024
 # 71: check the space for a Tang binding and prove its replacement before removing it
 # 72: the network's old LUKS password goes off the disk only once another way in is proven, and the agent says so
 # 73: the signed disk reply can also carry passwords in groups of five
-VERSION = 73        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 74: says which Clevis policy its disk is bound to, so that the network takes an old Tang key out only once a new one opens the disk
+VERSION = 74        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -120,6 +121,7 @@ fi
 [ -e /var/lib/kiwi-client/ca.none ] && echo "trust none"       # its system has no place for the network's CA (agent 24)
 [ -s /var/lib/kiwi-client/kind ] && echo "kind $(cat /var/lib/kiwi-client/kind)"
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
+[ ! -s /var/lib/kiwi-client/unlock.slot ] || [ ! -s /var/lib/kiwi-client/unlock.sum ] || echo "bound_to $(cut -c1-12 /var/lib/kiwi-client/unlock.sum)"
 # two masters, everything through the VPN: which one carries its Internet now (a: its first connection, b: its
 # second), and where that connection asks its master for names, which is the master itself (its first DNS server):
 # which master is first goes by its group's exit, so only the address names it (agent 18; 48: no longer the first
@@ -3476,6 +3478,8 @@ def parse(text):
             out[k] = int(v)
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
             out[k] = plain(v)[:200]
+        elif k == "bound_to" and re.fullmatch(r"[0-9a-f]{12}", v):      # the sum of the Clevis policy its disk is bound to (agent 74)
+            out[k] = v
         elif k == "chassis" and v == "laptop":     # (agent 68)
             out[k] = v
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
@@ -3555,6 +3559,13 @@ def rows(folder, clients, boxes=None, now=None):
                     "box_of": (boxes or {}).get(facts.get("box")), "kind": kind(name),
                     **refused(name)})
     return out
+
+
+def waits_for_unlock(row, asked):
+    """Does this computer (a row of rows()) wait for unlock at boot now? `asked`: when a Tang server's machine said last that it asks in
+    vain (cli.tang_asked); None: it does not. That holds for three minutes after it asked (facts.py), so one that has reported since,
+    or up to one report before, runs."""
+    return asked is not None and (row.get("seen") or 0) < asked - 90
 
 
 def answer_text(what, name, body, nonce=""):
@@ -4131,6 +4142,18 @@ def disk_waits(fleet, folder=None, now=None, reports=None):
             else:
                 why = "The agent is checking how to open the disk."
         waits[name] = why
+    return waits
+
+
+def tang_waits(fleet, reports):
+    """{PC: one sentence} for those whose disk is still bound to the Tang key before (`rotate tang`; tangkeys.renewed)."""
+    from . import tangkeys
+    waits, said = {}, {r["name"]: r for r in reports}
+    for name in tangkeys.renewed(fleet):
+        r = said.get(name) or {}
+        f = r.get("facts") or {}
+        waits[name] = ("The computer is offline." if r.get("state") == "away" else "The network is waiting for the computer to report." if not f else
+                       "The computer needs to update its agent." if not f.get("bound_to") else "Its disk takes the new key within minutes.")
     return waits
 
 

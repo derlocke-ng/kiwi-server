@@ -4,6 +4,7 @@ runtime"; docs/design/engine.md, "A question"): what `kiwi-server apply` and the
 
     tests/drills/runtime-change-vm.py up
     tests/drills/runtime-change-vm.py ssh | agent | backup | data | back | cut | power     (each on the machine as the one before left it)
+    tests/drills/runtime-change-vm.py data ssh | data agent       one of its two halves
     tests/drills/runtime-change-vm.py all           every step above, in that order
     tests/drills/runtime-change-vm.py down          the VM, its disk and the drill's network are gone
 
@@ -442,7 +443,7 @@ def control_on():
     tree()
     runtime(now())
     push()
-    must("umask 077; head -c 24 /dev/urandom | base64 > /root/drill/token; systemctl start drill-control; for i in $(seq 1 60); do curl -s -o /dev/null --cacert /root/drill/ca.pem https://control.home/ && exit 0; sleep 1; done; exit 1")
+    must("umask 077; head -c 24 /dev/urandom | base64 > /root/drill/token; systemctl restart drill-control; for i in $(seq 1 60); do curl -s -o /dev/null --cacert /root/drill/ca.pem https://control.home/ && exit 0; sleep 1; done; exit 1")
 
 
 def control_off():
@@ -592,7 +593,7 @@ SIDE = r"(?:Docker|Podman)(?:, which it runs on now)?: /\S+, ([\d.]+ [KMG]?B), l
 @step
 def data():
     """Each round: the machine moves, a paste is written, something changes in the volume it left, and it is to move back."""
-    for route in ("ssh", "agent"):
+    for route in sys.argv[2:3] or ("ssh", "agent"):
         if route == "agent":
             control_on()
             by_agent("nothing new")
@@ -650,6 +651,8 @@ def data():
                 left = must("ls -d %s/privatebin_data.left-* | tail -n 1" % VOLUMES[to])
                 check(mark in vm("ls %s" % left)[1].split(), "the data that was not chosen is still there, in %s" % left)
                 check(vm("test -e %s/%s" % (of(to), mark))[0] != 0, "and not among the app's")
+    if route != "agent":
+        return
     # the agent's question, answered over SSH: the agent is through with it too, and makes the next change
     here = now()
     to = OTHER[here]

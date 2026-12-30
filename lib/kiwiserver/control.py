@@ -38,8 +38,8 @@ import urllib.parse
 import yaml
 
 from . import targets as systems
-from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
-from . import applyask, fleetstate, ownapply, shape as shapemod, updateskip
+from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, oauth, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
+from . import applyask, config, fleetstate, ownapply, shape as shapemod, updateskip
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -2175,7 +2175,7 @@ class Control:
             self._note_files()
         if leaving.waits(self.fleet_dir):       # (only now is a removed machine out of the file on the disk: what its name has goes)
             try:
-                leaving.finish(self.fleet_path)
+                leaving.finish(self.fleet_path, tell=self._oauth_notice)
             except util.LockBusy:
                 pass                            # (that removal is about to write the file)
             except (KiwiError, OSError) as e:   # (tried again at the next save and each round of the loop: save_again)
@@ -4870,6 +4870,26 @@ class Control:
                 self._people_looked = 0
                 util.warn("control: what people may do in the apps: %s" % e)
         threading.Thread(target=work, daemon=True).start()
+
+    def _oauth_notice(self, _message):
+        self.audit_later("control", "accounts: sign-in removal waiting")
+
+    _oauth_at = 0
+
+    def oauth_tick(self):
+        """A removal an agent confirmed, or one the accounts could not confirm before a restart."""
+        if self.locked() or self.clock() < self._oauth_at or not oauth.pending(fleetstate.read(self.fleet_dir)):
+            return
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            if not self._pushed():
+                self._oauth_at = self.clock() + 300
+                oauth.settle(config.Fleet.load(self.fleet_path), self._oauth_notice)
+                if oauth.pending(fleetstate.read(self.fleet_dir)):
+                    self._oauth_at = self.clock() + 3600        # (the accounts are away: a job would wait for this look too)
+        finally:
+            self.lock.release()
 
     def people_tick(self):
         """An app that did not have it is asked again every five minutes; the accounts are read once an hour (what a
@@ -8162,6 +8182,8 @@ class Control:
                 try:
                     if self.store.is_open():
                         self._save()            # (a push over SSH while it ran wins: the next look takes it)
+                        if oauth.pending(fleetstate.read(self.fleet_dir), retry=False):
+                            oauth.settle(config.Fleet.load(self.fleet_path), self._oauth_notice)
                 except (KiwiError, OSError) as e:
                     util.warn("control: what the job %s changed was not saved: %s" % (meta["id"], e))
                     if isinstance(e, util.LockBusy) and not e.short:
@@ -8180,7 +8202,7 @@ class Control:
                     except (OSError, ValueError) as e:
                         util.warn("control: the last status check still names %s: %s" % (", ".join(meta["hosts"]), e))
                 if meta["action"] == "remove-erase" and rc == 0 and meta["hosts"]:    # (a data disk it did not take: no "done", wipe.KEPT)
-                    from . import fleetstate, wipe
+                    from . import wipe
                     with contextlib.suppress(OSError, ValueError):
                         got = (fleetstate.read(self.fleet_dir).get(wipe.KEPT) or {}).get(meta["hosts"][0])
                         if isinstance(got, dict) and got.get("disks"):
@@ -15119,16 +15141,21 @@ class Control:
         is being erased (`boot`, wipe.record): those pieces go with its disks."""
         from . import config, fleetstate, machineagent, names, pieces
         runs = (engine or {}).get("runs")
-        if not runs or (engine.get("agent") or 0) < pieces.WHOLE_AGENT or self._noted.get(name) == tuple(runs):
+        ready = not (engine or {}).get("held") and not (engine or {}).get("failed")
+        stamp = tuple(runs or ()) + (ready,)
+        if not runs or (engine.get("agent") or 0) < pieces.WHOLE_AGENT or self._noted.get(name) == stamp:
             return
         sums = pieces.read_sums(self.pieces_dir, name) or {}
         if (sums.get("plain"), sums.get("secret")) != tuple(runs) or not sums.get("print"):
             return
 
         # the control node's own machine: the page answers at its present address from now on (cli.control_url_moves)
-        url = ""
+        url, ended = "", []
         try:
             fleet = config.Fleet.load(self.fleet_path)
+            if ready and sums.get("oauth_left"):
+                current = oauth.fingerprints(fleet, name, sums["oauth_left"])
+                ended = [k for k, digest in current.items() if digest == sums["oauth_left"][k]]
             own = machineagent.control_host(fleet)
             if own is not None and own.name == name:
                 url = machineagent.url(fleet, self._modules()) or ""
@@ -15139,6 +15166,8 @@ class Control:
             erasing = (state.get("erase") or {}).get(name)
             if boot and isinstance(erasing, dict) and erasing.get("boot") == boot:
                 return "erasing"
+            if ready:
+                oauth.applied(state, name, ended)
             if url:             # with the name before among the former ones, or the next pieces leave it out and its desktops stay behind
                 names.applied(state, fleet, names.host_in(url))
             if (state.get("rendered") or {}).get(name) == sums["print"] and name in (state.get("applied") or {}) \
@@ -15154,7 +15183,7 @@ class Control:
         try:
             if fleetstate.change(self.fleet_dir, note) == "erasing":
                 return                      # (not noted as said: the same pieces from its next start count)
-            self._noted[name] = tuple(runs)
+            self._noted[name] = stamp
             try:                    # what the fleet remembers is another: the page's list of machines is read anew
                 os.remove(os.path.join(self.run, "fleet.json"))
             except OSError:
@@ -16744,6 +16773,10 @@ class Control:
                     self.prune_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the backup servers' prune: %s" % e)
+                try:
+                    self.oauth_tick()
+                except (KiwiError, OSError, ValueError):
+                    util.warn("control: Kiwi could not check the sign-ins that are waiting for removal.")
                 try:                            # who may no longer use the apps: told to those that do not have it
                     self.people_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

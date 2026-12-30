@@ -1134,8 +1134,8 @@ runtime() {
         write(wgplain.conf_path(f, "crumble-b"), "x")
         mine = [cli.accounts_file(f, "crumble-b", "cloud"), cli.accounts_file(f, "crumble-b", "control-page")]
         other = cli.accounts_file(f, "crumble-b-old", "cloud")
-        for p in mine + [other]:
-            write(p, "{}")
+        for p, client in zip(mine + [other], ("cloud-crumble-b", "control-page-crumble-b", "cloud-crumble-b-old")):
+            write(p, json.dumps(dict(client=client, secret="test")))
         self.assertTrue([n for n in self.secrets() if n.endswith("@crumble-b.conf")])
         self.assertIn(2, [t.count("[Peer]") for t in [util.read_text(p) for _n, p in masters.device_files(f)]])
         with mock.patch.object(cli.remote, "answering", return_value=None), mock.patch.object(cli.remote, "reach", side_effect=KiwiError("away")), \

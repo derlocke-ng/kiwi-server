@@ -31,10 +31,23 @@
 {% if internal %}
 #                                            --group: only these groups' members may sign in there (else everyone)
 {% endif %}
+#   accounts.sh oauth-list                    the clients' names only, as JSON
+#   accounts.sh oauth-delete CLIENT           remove one service and its scope maps; say whether it was there
 #   accounts.sh setup                        the rules for everyone, and the sign-up page's token (every apply)
 # Each call takes the admin over afresh (its password is never kept: a new one each time) and
 # runs Kanidm's own command line in a container that is gone afterwards.
 set -eu
+name_ok() { echo "$1" | grep -Eq '^[a-z][a-z0-9_-]{1,31}$' || { echo "accounts: a name is 2-32 lowercase letters, digits, - and _" >&2; exit 2; }; }
+# Kanidm's own groups{% if internal %} (and the one that not_admins keeps){% endif %}: never through this script, and no person is called so
+not_own() { case $1 in idm_*|system_*|domain_*{% if internal %}|kiwi_not_admin{% endif %}) echo "accounts: $1 is one of Kanidm's own groups" >&2; exit 2 ;; esac; }
+if [ "${1:-}" = oauth-delete ]; then
+    [ "$#" = 2 ] || { echo "accounts: Give the name of one client." >&2; exit 2; }
+    case $2 in
+        *[!a-z0-9_-]*) echo "accounts: This client name is invalid." >&2; exit 2 ;;
+        admin|anonymous|kiwi-display-name|kiwi-signup) echo "accounts: Kanidm needs this name." >&2; exit 2 ;;
+    esac
+    name_ok "$2"; not_own "$2"
+fi
 # one call at a time: each takes the admin over with a new password, and with that Kanidm ends the login of the call before
 # (-o: nothing that is started here keeps the lock)
 if [ -z "${KIWI_ACCOUNTS_LOCK:-}" ]; then
@@ -75,6 +88,40 @@ admins_claims() {
 KANIDM_PASSWORD=$pw; export KANIDM_PASSWORD
 k login >/dev/null 2>&1 || { echo "accounts: the admin could not log in to Kanidm" >&2; exit 1; }
 unset KANIDM_PASSWORD
+if [ "${1:-}" = oauth-list ]; then
+    k system oauth2 list -o json > "$work/clients" 2>/dev/null && grep -Eq '^\[.*\]$' "$work/clients" || exit 4
+    printf '[%s]\n' "$(grep -o '"name": *\["[a-z][a-z0-9_-]*"' "$work/clients" | cut -d'[' -f2 | paste -sd, -)"
+    exit 0
+fi
+# A client made by hand since the app went away can have the same name.
+# kiwi-server sends the secret it saved on stdin, never in the command.
+same_client() {
+    IFS= read -r expected && [ -n "$expected" ] || exit 4
+    actual=$(k system oauth2 show-basic-secret "$1" 2>/dev/null) || exit 4
+    [ -n "$actual" ] || exit 4
+    [ "$actual" = "$expected" ] && [ "$actual" != "No secret configured" ]
+}
+# No policy or group changes on this call. Kanidm can refuse a command and still exit successfully.
+if [ "${1:-}" = oauth-delete ]; then
+    failed() { echo "accounts: Kanidm did not confirm the removal of the client." >&2; exit 4; }
+    missing() {
+        k system oauth2 get "$1" > "$work/client" 2>/dev/null || failed
+        [ "$(cat "$work/client")" = 'No matching entries' ]
+    }
+    deleted=false
+    if ! missing "$2"; then
+        grep -qx "name: $2" "$work/client" || failed
+        if [ "${KIWI_CHECK_CLIENT:-}" = 1 ] && ! same_client "$2"; then
+            printf '{"client": "%s", "deleted": false, "kept": true}\n' "$2"
+            exit 0
+        fi
+        k system oauth2 delete "$2" >/dev/null 2>&1 || failed
+        missing "$2" || failed
+        deleted=true
+    fi
+    printf '{"client": "%s", "deleted": %s}\n' "$2" "$deleted"
+    exit 0
+fi
 in_group() {        # GROUP: its members' names, one a line. Fails when Kanidm did not answer or has no such group: that is not an
     # empty one. (`group list-members` says nothing and ends well for a group that is not there, and puts its names in quotes)
     k group get "$1" > "$work/group" 2>/dev/null && grep -qx "name: $1" "$work/group" || return 1
@@ -187,9 +234,6 @@ no_consent() {      # CLIENT, one of the network's own: no page "Consent to Proc
 token() {   # the link's token, out of what Kanidm prints
     k person credential create-reset-token "$1" --ttl "${2:-86400}" 2>/dev/null | grep -o 'token=[A-Za-z0-9_-]*' | head -1 | cut -d= -f2
 }
-name_ok() { echo "$1" | grep -Eq '^[a-z][a-z0-9_-]{1,31}$' || { echo "accounts: a name is 2-32 lowercase letters, digits, - and _" >&2; exit 2; }; }
-# Kanidm's own groups{% if internal %} (and the one that not_admins keeps){% endif %}: never through this script, and no person is called so
-not_own() { case $1 in idm_*|system_*|domain_*{% if internal %}|kiwi_not_admin{% endif %}) echo "accounts: $1 is one of Kanidm's own groups" >&2; exit 2 ;; esac; }
 # The names of deleted accounts, "NAME DAY ID" a line. The apps know people by the id, so the earlier person's data is found by it;
 # Forgejo and Immich keep the name and the address for them too, and refuse whoever has it next (tried on 22 Dec 2026).
 # Written here only; the sign-up page's container reads them

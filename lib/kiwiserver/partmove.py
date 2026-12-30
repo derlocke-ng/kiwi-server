@@ -392,6 +392,16 @@ def carry_kept(fleet, part, src, dst, kept):
     return n
 
 
+def left_sign_in(fleet, ms, part, name):
+    """The new machine runs it now. The old one may be gone, so its Apply may never come."""
+    from . import fleetstate, oauth
+    ended = oauth.left(fleet, ms, name, part=part)
+    if ended:
+        fleetstate.change(fleet.dir, lambda state: oauth.applied(state, name, ended))
+        if not os.environ.get(util.PARENT_SAVES):
+            oauth.settle(fleet)
+
+
 def way_in(backup_settings, src):
     """What `kiwi-stack restore --from` reads on standard input: the old machine's way into its
     backups, from its backup part's settings as they resolve (the secrets from the seed)."""

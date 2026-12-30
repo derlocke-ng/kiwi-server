@@ -7525,6 +7525,8 @@ def cmd_apply(args):
                 if image_rc not in (0, 75):   # the role ran: finish its disk and backup work even when its update failed
                     failed.append(h.name)
                     images_failed.add(h.name)
+            if getattr(args, "new_host_key", False) and args.ssh and not args.no_run:
+                remote.installed_anew(h, args.ssh)      # (its role ran there: it is this machine)
             # the very last step: it may switch off the tunnel this session runs over
             if joinmod.joined_at(fleet, h):  # its first apply came over its one-time way onto the VPN
                 try:

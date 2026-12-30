@@ -9842,7 +9842,8 @@ class TestJoinOverVpn(Base):
         self.assertEqual(got[targets.AGENT_INSTALL_KEY]["mode"], 0o600)
         self.assertEqual(got[targets.AGENT_INSTALL_KEY]["contents"]["inline"], "the-agent-key")
         self.assertEqual(got[targets.AGENT_INSTALL]["mode"], 0o700)
-        self.assertIn(targets.AGENT_INSTALL, armbian_t.files(h, "#!/bin/sh\n"))
+        with mock.patch.object(h, "target", "armbian"):                          # (a board's image is made for a board only)
+            self.assertIn(targets.AGENT_INSTALL, armbian_t.files(h, "#!/bin/sh\n"))
         late = debian_t.late_script(h)
         self.assertIn("cp $S/agent-install.key $T%s" % targets.AGENT_INSTALL_KEY, late)
         # the renderer tells it only where a control node is to report to (a Debian machine: its media need no tools)
@@ -10129,6 +10130,37 @@ class TestJoinOverVpn(Base):
         self.assertIn("\naddress1=10.9.1.4/32\nnever-default=true\n", text)
         self.assertNotIn("0.0.0.0", text)
         self.assertTrue(os.path.isfile(f.resolve_path("secrets/join/annas-laptop.desktop.conf")))
+
+    def test_a_machine_set_up_anew_is_reached_by_its_name(self):
+        """node1 was installed anew and set up at its LAN address: its name and its VPN address kept the key of the install before, so
+        every job that reaches it by name was refused (30 Dec 2026). An address another machine has keeps that one's key."""
+        f = self.site_fleet()
+        h = f.hosts["nashi"]
+        h.cfg["network"] = dict(h.cfg["network"], dhcp=False, address="192.168.5.9/24")
+        other = next(o for o in f.hosts.values() if o.name != "nashi")
+        keys = []
+        for n in ("old", "new"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(self.tmp, n)], check=True)
+            keys.append(" ".join(util.read_text(os.path.join(self.tmp, n + ".pub")).split()[:2]))
+        old, new = keys
+        known = os.path.join(self.tmp, "known_hosts")
+        own = [h.hostname, "10.8.0.31", "192.168.5.9"]
+        with mock.patch.object(remote, "KNOWN_HOSTS", known):
+            for login, met in (("root@192.168.5.77", "192.168.5.77"), ("ssh://root@192.168.5.77:2222", "[192.168.5.77]:2222"), ("root@192.168.5.9", "192.168.5.9")):
+                write(known, "".join("%s %s\n" % (a, old) for a in own + [other.hostname] if a != met) + "%s %s\n" % (met, new))
+                remote.installed_anew(h, login)
+                self.assertEqual([remote._keys_at(a) for a in own], [[new]] * 3, login)
+                self.assertEqual(remote._keys_at(other.hostname), [old])
+                before = util.read_text(known)
+                remote.installed_anew(h, login)                                         # again: nothing twice
+                self.assertEqual(util.read_text(known), before)
+            with mock.patch.object(remote, "addresses", lambda o: own if o.name == "nashi" else [own[2]]):      # (that address is another machine's)
+                write(known, "".join("%s %s\n" % (a, old) for a in own) + "192.168.5.77 %s\n" % new)
+                remote.installed_anew(h, "root@192.168.5.77")
+                self.assertEqual([remote._keys_at(a) for a in own], [[new], [new], [old]])
+            write(known, "".join("%s %s\n" % (a, old) for a in own))                    # no key on record where it was set up: nothing goes
+            remote.installed_anew(h, "root@192.168.5.77")
+            self.assertEqual([remote._keys_at(a) for a in own], [[old]] * 3)
 
     def test_its_own_vpn_address_takes_its_key_also_from_a_machine_before(self):
         """nashi got the VPN address of a machine removed earlier, and the control node kept that one's SSH host key: nobody

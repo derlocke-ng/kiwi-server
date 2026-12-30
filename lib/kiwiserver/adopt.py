@@ -196,6 +196,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
         runner(["ssh"] + opts + ["-O", "exit", login], capture_output=True)
         if r.returncode != 0:
             raise KiwiError("%s: the adopt script exited with %d" % (host.name, r.returncode))
+    remote.installed_anew(host, login)
     tgt = admin_target(host, login)
     if taken:
         taken()

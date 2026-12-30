@@ -305,6 +305,20 @@ def same_key(host, met_at):
             f.write("".join("%s %s\n" % (a, k) for a in new for k in keys))
 
 
+def installed_anew(host, login):
+    """A person just set this machine up at `login`: its host key counts for its name and its own addresses, and another key there is
+    the one of the install before. Set up forgot that at the address it logged in at only, so no job reached the machine by its name
+    any more (node1, 30 Dec 2026). An address another machine of the network has stays as it is."""
+    met_at = recorded_as(address_of(login), port_of(login))
+    keys = set(_keys_at(met_at)) if met_at else set()
+    if not keys:
+        return
+    others = {a for o in host.fleet.hosts.values() if o.name != host.name for a in addresses(o)}
+    mine = [a for a in addresses(host) if a not in others and a not in ("127.0.0.1", "localhost", met_at)]
+    forget([a for a in mine if _on_record(a) and not keys & set(_keys_at(a))])
+    same_key(host, met_at)
+
+
 def _through_jump(address, port, timeout, greeting=False):
     """With KIWI_SSH_JUMP: is the port open as the jump host sees it (and does SSH greet there)? None
     without a jump host. Where every login goes through it, "answers from where we are" means from there:

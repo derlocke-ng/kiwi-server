@@ -543,7 +543,8 @@ def _role_groups(doc, host, role, mods):
         kind = role.get("node_type") or "node"
         offered = [m for m in mods if kind in (mods[m].get("node_types") or [kind]) or m in on]
         main.append({"path": [name, "modules"], "name": "%s.modules" % name, "type": "modules", "label": "Apps",
-                     "help": "What runs on it. An app that another one needs comes along by itself.",
+                     "help": "What runs on it; what an app needs comes along. Taken off, its data stays here, its last database copy "
+                             "for 90 days if it is backed up.",
                      "options": [{"value": m, "label": mods[m]["title"], "help": mods[m].get("description", ""),
                                   "on": m in on, "needs": needs.get(m) or [],
                                   "category": mods[m].get("category") or "", "source": mods[m].get("source") or ""} for m in offered],

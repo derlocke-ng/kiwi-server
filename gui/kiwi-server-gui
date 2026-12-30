@@ -1538,7 +1538,8 @@ class Form:
         head = Adw.PreferencesGroup(
             title="Apps",
             description="What runs on %s. An app that is on has its own entry in the list on the left; one that another "
-                        "app needs comes along by itself. Save, then Apply brings the change to the machine."
+                        "app needs comes along by itself. Save, then Apply brings the change to the machine. The data of an app you take "
+                        "off stays there, its last database copy for 90 days if it is backed up."
                         % ("it" if self.scope != "defaults" else "every machine that does not choose its own"))
         head.add(find)
         groups, rows, kinds, by = [head], [], dict(self.PART_KINDS), {}

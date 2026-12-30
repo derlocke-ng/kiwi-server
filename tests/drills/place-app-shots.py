@@ -7,7 +7,8 @@
 A place is a `do` of kiwiserver.ui, as a row's button has it: a path (/backups, /hosts/quince?tab=settings&section=mod:cloud) or
 something that opens a dialog (move:papaya, snapshots:papaya). Pictures are numbered in the order given; `*-whole.png` is a
 place's whole content. KIWI_SHOTS_ON_VPN=1: as on a computer that is on the network's VPN. KIWI_SHOTS_DETAILS=1: a
-machine's System fold open (its maintenance window, what is installed). Nothing real is asked; what
+machine's System fold open (its maintenance window, what is installed). KIWI_SHOTS_UNFOLD=lime: the rows of these titles opened (comma),
+KIWI_SHOTS_PRESS="Publicly available": then this row's switch pressed, for the question it asks. Nothing real is asked; what
 would change something is not for here.
 """
 import os
@@ -42,6 +43,15 @@ def script(win):
             continue
         then()
         yield from settled(2000)
+        rows = [x for x in shots["walk"](win) if isinstance(x, shots["Adw"].ExpanderRow) and x.get_mapped()]
+        for title in filter(None, os.environ.get("KIWI_SHOTS_UNFOLD", "").split(",")):
+            for r in [x for x in rows if x.get_title() == title][-1:]:      # (the last of that name: the Tang server's, below the machine's)
+                r.set_expanded(True)
+                yield 700
+        for r in [x for x in shots["walk"](win) if os.environ.get("KIWI_SHOTS_PRESS") and isinstance(x, shots["Adw"].ActionRow)
+                  and x.get_title() == os.environ["KIWI_SHOTS_PRESS"] and x.get_mapped()][:1]:
+            [x for x in shots["walk"](r) if isinstance(x, shots["Gtk"].Switch)][0].activate()
+            yield 900
         yield from shot(name, win)
         dialog = win.get_visible_dialog()
         if dialog is not None:

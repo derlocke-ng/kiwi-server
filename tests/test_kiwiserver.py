@@ -9802,9 +9802,12 @@ class TestJoinOverVpn(Base):
         f = self.site_fleet()
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
+        unlock._keep_json(fleet, unlock.CONTROLLER_KEYS_IN, {"nashi": False, "yuzu": False})
         with mock.patch.object(util, "warn") as warned:
             r.render(fleet.hosts["nashi"])
         self.assertIn("not made yet", str(warned.call_args))               # render alone does not touch the master
+        # (its Boot SSH was taken out before: that says nothing of the system these media put there)
+        self.assertEqual(unlock._json_at(fleet, unlock.CONTROLLER_KEYS_IN), {"yuzu": False})
         write(joinmod.path(fleet, fleet.hosts["nashi"]), joinmod.tunnel_config(self.WG, "10.9.0.0/16"))
         o, _produced = r.render(fleet.hosts["nashi"])
         files = os.path.join(o.dir, "nashi.kiwi-server")

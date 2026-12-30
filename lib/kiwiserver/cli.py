@@ -1380,6 +1380,7 @@ class Renderer:
         host.agent_install = agentmod.install_text(self.fleet, host, self.ms)
         # (not the machine's own key: one of these media's own, good for their first contact; machineagent.first_key)
         host.agent_key = agentmod.media_install_key(self.fleet, host) if host.agent_install else None
+        unlock.boot_ssh_anew(host)          # (every system's: CoreOS's media have no password that says so, luks.install_key)
         host.join_conf = None
         if joinmod.wanted(host):
             jp = joinmod.path(self.fleet, host)

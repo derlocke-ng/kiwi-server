@@ -41,6 +41,12 @@ The network can keep a computer's VPN, certificate, disk encryption and updates 
 The page shows an enrolment code. Type it into [Kiwi Agent](https://github.com/derlocke-ng/kiwi-agent) on that computer, under *Enrol…*.
 The code works once, within a day. [Desktops](machines-reference.md#desktops) has the details.
 
+## Say whose it is
+
+**Person** at *Add device* takes the name of who uses the device. It may stay empty. With the accounts app it is an account, without it a
+name you type once. A network where nobody was named yet does not ask: use **⋮ → Person…** at the device.
+The name gives no rights. It tells [**Offboard…**](control-reference.md#offboard-a-person) which devices to take off the VPN.
+
 ## Change or remove a device
 
 **Devices** lists all of them. The ⋮ at a device shows its QR code again, changes its tunnel or its VPN groups, or

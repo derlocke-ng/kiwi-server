@@ -21942,9 +21942,9 @@ class TestWeb(WebBase):
         self.assertEqual((out["devices"], out["groups"], out["default_group"]), (["annas-phone", "laptop"], ["devices", "guests"], "devices"))
         self.assertEqual(out["rows"], [
             {"name": "annas-phone", "address": "10.8.3.2", "group": "devices", "groups": ["devices"], "reaches": "", "exit_from": "", "waits": None, "master": "sorbet", "site": "hoster", "split": True,
-             "places": [], "internet": "", "own_key": True, "tunnel_choice": None},
+             "places": [], "internet": "", "own_key": True, "tunnel_choice": None, "person": ""},
             {"name": "laptop", "address": "10.8.4.7", "group": "guests", "groups": ["guests"], "reaches": "", "exit_from": "", "waits": None, "master": "sorbet", "site": "hoster", "split": False,
-             "places": [], "internet": "", "own_key": False, "tunnel_choice": None}])
+             "places": [], "internet": "", "own_key": False, "tunnel_choice": None, "person": ""}])
         # the Machines table, as the page shows it: the masters, each site's machines with its desktops under them
         out = said["/api/machine-table"][1]
         self.assertEqual((out["all"], out["shown"], out["filtered"], out["q"]), (5, 5, False, ""))

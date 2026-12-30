@@ -37,7 +37,7 @@ VERBS = {"admin-login": "Admin login changed", "peer-remove": "Removed a VPN pee
          "at-boot": "Set At boot:", "unlock-pause": "Paused or resumed automatic unlock",
          "unlock-group": "Automatic unlock for a VPN group", "unlock-group-stop": "Stopped automatic unlock of a VPN group",
          "self-unlock-on": "Turned self-unlock on:", "self-unlock-off": "Turned self-unlock off:", "self-unlock over": "Self-unlock ended:",
-         "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
+         "erase": "Erased a person everywhere", "handover": "Handed over what a person owns on", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
          "ai-load": "Loaded a model on", "card": "Wrote the SD card of", "ssh login": "Logged in by SSH", "ssh sudo": "Ran with sudo",
          "ssh logins left out": "SSH logins left out"}
@@ -50,7 +50,7 @@ FAILED = {"admin-login": "Admin login unchanged", "peer-remove": "VPN peer remov
           "rotate-ca": "CA rotation failed", "rotate-wireguard": "WireGuard key rotation failed",
           "vps-revert": "Server snapshot not put back", "vps-rescue": "Rescue system not switched", "reboot": "Reboot failed",
           "self-unlock-on": "Self-unlock not on", "self-unlock-off": "Self-unlock still on",
-          "remove-erase": "Erase not finished", "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
+          "handover": "Hand-over failed", "remove-erase": "Erase not finished", "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
           "firmware-now": "Firmware update failed", "netboot": "Reinstall failed", "card": "SD card not written"}
 # while it runs or waits (the control page's words since 2.200)
 DOING = {"admin-login": "Changing admin login", "peer-remove": "Removing a VPN peer from", "status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
@@ -74,12 +74,12 @@ DOING = {"admin-login": "Changing admin login", "peer-remove": "Removing a VPN p
         "old-data": "Removing old data", "remove-left": "Removing old app folders from",
         "start-new": "Backing up without restoring:", "start-anyway": "Starting without all of its data on", "backup-to": "Setting where backups go:", "prune": "Removing old backups on",
         "doctor": "Checking the tools of this machine", "service": "Restarting, stopping or starting a container on",
-        "erase": "Erasing a person everywhere", "export": "Exporting a person's data",
+        "erase": "Erasing a person everywhere", "handover": "Handing over what a person owns on", "export": "Exporting a person's data",
         "netboot": "Preparing a reinstall over the network of",
         "netboot-cancel": "Cancelling a reinstall over the network of", "mtu": "Measuring the MTU of", "mtu-write": "Writing the MTU found for",
         "ai-load": "Loading a model on", "card": "Writing the SD card of"}
 KIND_OF = {"peer-remove": "change", "apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "switch-gone": "change", "remove": "change", "remove-erase": "change",
-           "old-data": "change", "remove-left": "change",
+           "old-data": "change", "remove-left": "change", "handover": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "rotate-machine-key": "change", "update": "update",
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "start-anyway": "start", "backup-to": "change", "reboot": "start", "wake": "start",
@@ -208,7 +208,7 @@ def _logged(e):
         from . import wipe
         info = " ".join([x for x in (info,) if x] + wipe.besides(e["left"]))
         detail = detail if e.get("kept") else info[:200]
-    if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person
+    if a in ("erase", "export", "handover") and e.get("name"):      # whom: the account's name, nothing more of the person
         what += " · %s" % e["name"]
     # told later than it happened (an unlock while the control node itself was down): in its place by when it happened
     at = e.get("when") or e.get("time")

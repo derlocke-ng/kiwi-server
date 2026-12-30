@@ -150,6 +150,12 @@ store beside the controllers' keys (`secrets/controllers.json`: names, and the s
   reads that for a shared controller only, and believes it as it believes the controller itself;
 - `-`, nobody: its own name, as before. Not set: the same, and its row offers **Set person…**.
 
+Since 30 December 2026 (backlog 742) also in a network without accounts, where the person is a typed name, and for devices:
+`"devices": {NAME: {"person", "id"}}` in the same record (persons.py). A device's person gives no right; it is what Offboard goes
+by, and it goes with its device. A controller's own device is its controller's person's. **Add controller…** asks for the person and the
+invite carries it: that account's role counts for the new controller at once (`login` in its record), and *Controller roles* stay as they
+were for the others. A network with one admin and no accounts is asked nothing until somebody was named.
+
 An audit entry and a job keep both, `user` (the controller) and `person`; entries from before are not
 changed. `GET /api/controllers` has `person` for each, `POST /api/controllers/NAME/person` {"person"} sets
 it, `GET /api/jobs` has `person`, and `by` of a planned restart is the person where there is one. A
@@ -223,7 +229,8 @@ order without a rule, and for a rule without a route.
   whatever happens to the controllers with a person: `"roles": true` in the same record. **Controller roles** under
   Admins turns them off and on (`POST /api/controllers/roles` {"on"}, `kiwi-server control admins NETWORK --roles
   on|off`), an admin's, in the audit log. Off, or never on: every controller is an admin. A controller cannot turn
-  them on when it would be no admin itself then (it would lock itself out): that is done on the control page. A
+  them on when it would be no admin itself then (it would lock itself out): that is done on the control page. The first person a
+  controller names is recorded and turns nothing on, so it is not refused either; the only controller may name itself once. A
   network without the accounts app has nothing that gives a role: a person set there is for the audit log only.
 - The accounts do not answer: the roles as last read count (`control/roles.json`: names and roles), also after a
   restart; a viewer's and an operator's for twelve hours, an admin's for seven days. Read anew every ten minutes
@@ -548,8 +555,30 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
   over once every master has it again.
 - **Who did it**: the removals and jobs carry the person who began it (`Control.done_for`), also from the control
   node's loop. The page's own users (`admin`, `account:…`) have no person, and no controller is called `admin`.
-- API: `POST /api/accounts/offboard/NAME` with `{}` (what it would do, or how far it is), `{"rotate": [keys]}`
-  (begin) or `{"key", "what": "retry"|"skip"|"done"}`; `GET /api/accounts/offboard` lists the open ones.
+- **Who takes over** (backlog 742, `handover.py`). The view asks the apps what is theirs (`take`: a row for each app, `take_error`), kept two
+  minutes; an app that does not answer is a row that says so. A choice is a step `over:APP@MACHINE` with `to`, a job
+  `handover` before the rotations: `kiwi-server accounts FLEET handover NAME APP@MACHINE WHO`.
+  - Access ends first. The step waits until the account's step is `ok`, and the command has the app end the access of a disabled or deleted
+    account by its id before it moves anything (`people.ended`); an app that has not is an error. Without accounts a step
+    `off:APP@MACHINE` of its own disables the app's user, in every app before the first hand-over; it cannot be skipped alone.
+  - A record on the machine (`/var/lib/kiwi-server/hand-over/APP-LEAVER-NEWOWNER`, ids as hashes) lists by number what is to go. The step
+    is `ok` when every number of it is the new owner's; what is gone from both is an error, and so is a list that nobody can check any
+    more. With `.done` beside it the same command answers again what it did, after another
+    look at the new owner's side. A record is kept for 90 days.
+  - One hand-over per app and machine at a time (`flock`, and `APP.now` while it runs in the background). Who waited reads the list anew.
+  - Nextcloud's own transfer runs as a unit of the machine (`kiwi-hand-over-cloud`): neither a cut connection nor a restarting control
+    node stops it between the files and their shares, and whoever comes again waits for it.
+  - Paperless' documents move in one transaction with the order for the search index: a queue that is down moves nothing.
+  - An app that did not answer at the beginning is a failed `over:` step with `to: ""`. **Retry** asks it; then the step carries `people`,
+    `has` and `user`, and `{"what": "give", "to": who}` chooses.
+- API: `POST /api/accounts/offboard/NAME` with `{}` (what it would do, or how far it is), `{"rotate": [keys], "over": {"APP@MACHINE": who, or "-"}}`
+  (begin; `"last": true` for the last admin) or `{"key", "what": "retry"|"skip"|"done"|"give", "to"}`; `GET /api/accounts/offboard` lists the open ones.
+- **An app's own users at Enable single sign-on** (`handover.users`, `handover.join`). Who logs in with an account gets a new, empty
+  user in Nextcloud, Immich and Paperless. The question's answer is kept in the network's state (`people.join`), because the app
+  knows the accounts only after an apply; the end of that apply does it (`cli.joins_now`), and one that failed is tried again with the next.
+  Paperless ties the account to the old user, Nextcloud's things go to the account's user, which is made before its first login.
+  Afterwards the same place is *Own users…*, and a job does it at once. API: `GET` and `POST /api/accounts/sign-on/MACHINE/APP`, `{"join": {user: account}}`,
+  with `"enable": false` only noted: `accounts join` of a controller goes this way.
 - Not covered: sessions that are still open inside the apps, and what a person wrote down or copied by other
   means. The page says what is left to do by hand.
 

@@ -93,6 +93,7 @@ JOBS = {
     "self-unlock-on": "settings", "self-unlock-off": "settings",       # (its TPM: Restart with self-unlock above is the same)
     "ring-off": "settings", "ring-on": "settings",
     "erase": "accounts", "export": "accounts",
+    "handover": "accounts",
     "rotate": "controllers", "rotate-seed": "controllers", "rotate-machine-key": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
     "rotate-ca": "controllers", "rotate-wireguard": "controllers", "boot-keys": "controllers", "boot-key-accept": "controllers",
     "address-allow": "controllers",     # past the gate that keeps a stolen machine out
@@ -243,6 +244,7 @@ ROUTES.update(_routes(
     "POST:/api/desktops/{name}/media POST:/unlock/pause POST:/unlock/at-boot POST:/unlock/set",
     # devices and desktops (a new one's VPN configuration or enrolment code is shown once to who made it)
     "GET:/add POST:/add/{what} GET:/api/add POST:/api/add POST:/devices/{what} GET:/devices/{name}/group POST:/devices/{name}/group",
+    "GET:/devices/{name}/person",
     "POST:/api/devices PUT:/api/devices/{name} DELETE:/api/devices/{name} DELETE:/api/desktops/{name}",
     "PUT:/api/desktops/{name}/install PUT:/api/desktops/{name}/settings POST:/api/client/invite",
     # access rules, hidden services, linked networks
@@ -258,6 +260,8 @@ ROUTES.update(_routes(
     # people's names and addresses, invite codes and password links: the whole area
     "GET:/accounts GET:/accounts/new GET:/accounts/invite GET:/accounts/import POST:/accounts/import GET:/accounts/scim",
     "POST:/accounts/scim POST:/accounts/scim/drop GET:/accounts/erase-deleted POST:/accounts/erase POST:/accounts/erase/list",
+    "GET:/accounts/sign-on/{host}/{app} POST:/accounts/sign-on/{host}/{app}",
+    "GET:/api/accounts/sign-on/{host}/{app} POST:/api/accounts/sign-on/{host}/{app}",
     "POST:/accounts/{what} GET:/api/accounts POST:/api/accounts POST:/api/accounts/where GET:/api/jobs/{jid}/export.zip",
     "GET:/api/scim/token POST:/api/scim/token DELETE:/api/scim/token"))
 ROUTES.update(_routes(
@@ -269,7 +273,7 @@ ROUTES.update(_routes(
     "GET:/hosts/{name}/new-address",
     "POST:/recovery-kept GET:/recovery/try POST:/recovery/try POST:/api/recovery/try",
     "GET:/hosts/{name}/luks-new POST:/hosts/{name}/luks-new",
-    "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
+    "GET:/controllers/{name}/person GET:/controllers/add GET:/api/persons POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",
     "POST:/api/controllers/password POST:/api/controllers/stopped/{person}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/controllers/{name}/admin-here",

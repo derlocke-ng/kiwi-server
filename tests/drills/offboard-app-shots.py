@@ -93,7 +93,7 @@ def script(win):
     yield from shot("11-app-offboard", win)
     whole("11-app-offboard", area.nav.get_visible_page())            # (and what is below the window's edge)
     page = area.nav.get_visible_page()
-    button(page, "Offboard…").emit("clicked")
+    button(page, "Offboard carla").emit("clicked")
     yield from settled(700)
     asks = win.get_visible_dialog()
     yield from shot("12-app-asks", win)

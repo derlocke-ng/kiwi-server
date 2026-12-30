@@ -180,6 +180,21 @@ class TestTheJob(Unit, WebBase):
         self.c._own_applied()
         self.assertEqual(self.job(), {k: v for k, v in got.items() if k != "unsaid"})
 
+    def test_users_that_an_account_takes_over_are_done_after_it(self):
+        """The command that does it at the end of an apply was cut with the page (cli.joins_now)."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        fleetstate.change(self.c.fleet_dir, lambda s: s.setdefault("people", {}).update(join={
+            "paperless@fig": {n: {"id": "id of " + n, "name": n} for n in ("carla", "ben")}, "cloud@plum": {"carla": {"id": "id of carla", "name": "carla"}}}))
+        for end, want in (("role 1\nexit 1\n", []), ("role 0\nexit 0\n", [(("handover", ["fig"], "anna"), {"module": "paperless", "at": "="})])):
+            self.cut(action="apply", end=end)
+            self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+            with mock.patch.object(self.c, "start") as start:
+                self.c._own_applied()
+                self.c._say_cut()
+            self.assertEqual([(c.args, c.kwargs) for c in start.call_args_list], want)
+        self.assertEqual(self.c._joins_of("paperless", "fig"), ["ben", "carla"])
+        self.assertEqual(self.c.argv("handover", ["fig"], "=", "paperless")[-3:], [self.c.fleet_path, "join", "paperless@fig"])
+
     def test_a_full_disk_at_its_end_is_tried_again(self):
         self.cut(end="role 0\nexit 0\n")
         with mock.patch.object(util, "write_text", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):

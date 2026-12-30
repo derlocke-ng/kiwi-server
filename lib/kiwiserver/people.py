@@ -16,8 +16,9 @@ What is kept (the network's state, "people"; no secret): `gone` {id: {name, day,
 {id: {name, day}} until every app has it (dicts: a list is sent to the control node item by item, and kept there sorted), `unread`
 {why, since}: the accounts did not answer the last look, `admins` [ids], `asked` {on|noadmin: [names]}: a person's word not worked out yet,
 `ended` {name: when}: the logins at the control page and the game page that began before then are over (Control), `play_ended` the
-same for the game page alone ("*": everybody's), `players` {id: name}: who was in its group at the last look, `apps` {"MACHINE/APP": {told: {sum: when}, state, why, open}}. Written before any app is asked: a cut in between is made up for by
-the next look. Erasing data is a step of its own (erase.py); nothing here deletes any."""
+same for the game page alone ("*": everybody's), `players` {id: name}: who was in its group at the last look, `apps` {"MACHINE/APP": {told: {sum: when}, state, why, open}},
+`join` {"APP@MACHINE": {user of the app's own: {id, name} of the account that takes it over}} (joins). Written before any app is asked: a cut in
+between is made up for by the next look. Erasing data is a step of its own (erase.py); nothing here deletes any."""
 import hashlib
 import json
 import re
@@ -62,7 +63,7 @@ def read(answer):
             a = e.get("attrs") or e
             pid, name = (a.get("uuid") or [""])[0], (a.get("name") or [""])[0]
             if ID.match(pid) and name:
-                people[pid] = (name, not _expired(a, now), _names(a.get("memberof") or []))
+                people[pid] = (name, not expired(a, now), _names(a.get("memberof") or []))
         deleted = {x["id"]: (x["name"], x["until"]) for x in earlier if ID.match(x["id"]) and x["id"] not in people}
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         raise NotKnown("the accounts app gave no list of its accounts")
@@ -71,7 +72,7 @@ def read(answer):
     return people, deleted
 
 
-def _expired(a, now):
+def expired(a, now):
     """Disabled is an expiry that has passed (accounts.sh disable). Not "valid from": who starts next month was never here."""
     return bool(a.get("account_expire")) and not scim.active({"account_expire": a["account_expire"]}, now)
 
@@ -148,6 +149,31 @@ def look(kept, answer, now=None, play=""):
 def orders(kept):
     """{op: [ids]} for every app, in the order they are done."""
     return {"begin": sorted(kept.get("back") or {}), "noadmin": sorted(kept.get("lost") or {}), "end": sorted(kept.get("gone") or {})}
+
+
+def joins(kept):
+    """What Enable single sign-on was told of users that the apps have already: [("APP@MACHINE", their user, the account's name, its id)], done
+    with the next apply of the machine (handover.join). The id counts: the account may have another name by then."""
+    return [(k, u, a["name"], a["id"]) for k, pairs in sorted((kept.get("join") or {}).items()) for u, a in sorted(pairs.items())]
+
+
+def join(kept, key, user, name="", pid=""):
+    """The account `name` (`pid`: its id) takes over the app's own `user` with that apply; without one nobody does (any more)."""
+    pairs = kept.setdefault("join", {}).setdefault(key, {})
+    if pid:
+        pairs[user] = {"id": pid, "name": name}
+    else:
+        pairs.pop(user, None)
+    kept["join"] = {k: v for k, v in kept["join"].items() if v}
+
+
+def ended(m, app, ids, ssh=None, run=None, reach=None):
+    """These ids named to one app now, for what may not wait for the next look (a hand-over): True once it has ended them all, False when Kiwi has no
+    script there. KiwiError when it did not do it."""
+    got = ask_apps([(m, app)], {"end": list(ids)}, ssh, run, reach)["%s/%s" % (m.name, app)]
+    if got["state"] == "waiting":
+        raise KiwiError("%s has not ended their access: %s" % (TITLES.get(app, app), got["why"]))
+    return got["state"] == "ok"
 
 
 def _sum(kept):

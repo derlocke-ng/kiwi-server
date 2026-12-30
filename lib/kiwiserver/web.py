@@ -2623,7 +2623,7 @@ name="action" value="unlock"><input type="hidden" name="host" value="{{ m.name }
 # what the pages call things
 KIND = machtable.KIND
 # a device's row for a controller (GET /api/devices): what control.device_rows() reads, never its key or config
-DEVICE_FIELDS = ("name", "address", "group", "groups", "reaches", "waits", "exit_from", "master", "site", "split", "places", "internet", "own_key", "tunnel_choice")
+DEVICE_FIELDS = ("name", "address", "group", "groups", "reaches", "waits", "exit_from", "master", "site", "split", "places", "internet", "own_key", "tunnel_choice", "person")
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable", "unknown": "Pending"}
 JOBWORD = {"waiting": "waiting", "running": "running", "ok": "done", "failed": "failed", "stopped": "stopped"}
 FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's phases before it is set up
@@ -5917,7 +5917,8 @@ def make_app(control: Control):
         return shared_place(request, "/devices", uimod.add_device_place(
             kind, way, control.group_choices() if way or kind == "phone" else [],
             kw.get("group") or info.get("default_group") or "",         # (with the admin pages for a network's first device only)
-            kw.get("name") or "", addone.missing(way, info.get("hosts")) if way else "", alone()), error=kw.get("error"))
+            kw.get("name") or "", addone.missing(way, info.get("hosts")) if way else "", alone(),
+            control.persons().choices() if way or kind == "phone" else None), error=kw.get("error"))
 
     @app.get("/add")
     def add_one_get(request: Request):
@@ -5941,7 +5942,7 @@ def make_app(control: Control):
         try:
             made = await run_in_threadpool(control.add_one, what, name, group, form.get("manage") == "yes",
                                            str(form.get("traffic") or "") or None, u, base_url(request),
-                                           tunnel_choice=form.get("tunnel_choice") == "yes")
+                                           tunnel_choice=form.get("tunnel_choice") == "yes", person=str(form.get("person") or ""))
         except KiwiError as e:
             return add_one_page(request, kind=kind, way=way, error=str(e), name=name, group=group)
         if made.get("config") and wgconf.own_key(made["config"]):
@@ -8366,7 +8367,7 @@ def make_app(control: Control):
                              "the lines below say why.")
         back = ("/" if j["action"] in ("remove", "remove-erase") else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "start-anyway", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-machine-key", "rotate-ca", "rotate-wireguard")
                 else "/help" if j["action"] == "doctor"
-                else "/accounts" if j["action"] in ("erase", "export")
+                else "/accounts" if j["action"] in ("erase", "export", "handover")
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
         asked = ""
@@ -9445,6 +9446,19 @@ def make_app(control: Control):
         return shared_place(request, "/devices", uimod.vpn_group_place(row["name"], row, control.group_choices(),
                                                                                 (control.fleet_info() or {}).get("group_exits")))
 
+    @app.get("/devices/{name}/person")
+    def device_person(request: Request, name: str):
+        """Whose a device or a desktop is, a page of its own (its ⋮: Person…; ui.device_person_place, Kiwi Server's too)."""
+        if not user(request):
+            return login_page()
+        name, persons = name.strip().lower(), control.persons()
+        if name not in persons.there() and name not in {d["name"] for d in control.device_rows()}:
+            return RedirectResponse("/devices", status_code=303)
+        now = persons.of_devices().get(name, "")
+        if persons.controller_of(name):
+            return RedirectResponse("/controllers/%s/person" % urllib.parse.quote(persons.controller_of(name), safe=""), status_code=303)
+        return shared_place(request, "/devices", uimod.device_person_place(name, now, persons.choices(), persons.theirs(now) if now else None))
+
     @app.post("/devices/{name}/group")
     @in_a_thread
     async def device_groups_do(request: Request, name: str):
@@ -9664,17 +9678,98 @@ def make_app(control: Control):
         try:
             v = control.offboarding().view(name)
         except KiwiError as e:
-            return accounts_page(request, error=str(e))
-        return shared_place(request, "/accounts", dict(uimod.offboard_place(v), confirmed=name.strip().lower() if v.get("last_admin") else ""),
-                            error=error)
+            return accounts_page(request, error=str(e)) if control.has_accounts() else controllers_page(request, error=str(e))
+        return shared_place(request, "/accounts" if v["account"] else "/controllers",
+                            dict(uimod.offboard_place(v), confirmed=name.strip().lower() if v.get("last_admin") else ""), error=error)
 
-    def offboard_begin(name, chosen, who, last=False):
+    def offboard_begin(name, chosen, who, last=False, over=None):
         """Their access now; the keys out of the store and the first rotation with the look right after it (offboard.py)."""
         came = control.clock()
         with control.accounts_alone():
-            last_admin_first(name.strip().lower(), who, last, came)
-            control.offboarding().begin(name, chosen, who)
+            if control.has_accounts() and not control.accounts_wait():
+                last_admin_first(name.strip().lower(), who, last, came)
+            rec = control.offboarding().begin(name, chosen, who, over)
         control.offboarding().soon()
+        return rec
+
+    def sign_on_view(host, app):
+        """The users an app has of its own beside the accounts' (handover.users), for the question at Enable single sign-on."""
+        if not HOST.match(host) or app not in uimod.SIGN_ON_USERS:
+            raise KiwiError("no such app: %s on %s" % (app[:40], host[:64]))
+        got = control.accounts("users", "%s@%s" % (app, host))
+        people = uimod.account_people(control.accounts_read("list") or [])
+        return dict(got, host=host, app=app, admins=[p["name"] for p in people if p.get("admin") and not p.get("off")])
+
+    def sign_on_do(host, app, join, who, enable=True):
+        """`join` {the app's own user: whose account it is, "-" for nobody's}. An app without single sign-on gets it (`enable` False: not here), and they are
+        taken over with the apply; else a job does it now. (the job's id, what Enable says)."""
+        v = sign_on_view(host, app)
+        mine = {u["user"] for u in v["users"] if u["how"] == "join"}
+        if not all((k in mine or v.get("more")) and a in ["-"] + v["accounts"] for k, a in join.items()):       # (one that is not listed: the command looks)
+            raise KiwiError("These users changed meanwhile. Nothing was changed: look again.")
+        pairs = ["%s=%s" % x for x in sorted(join.items())]
+        if v["connected"]:
+            pairs = [p for p in pairs if not p.endswith("=-")]
+            if not pairs:
+                raise KiwiError("Choose an account first.")
+            return control.start("handover", [host], user=who, module=app, at=",".join(pairs)), {}
+        if pairs:
+            control.accounts("join", "%s@%s" % (app, host), *pairs, user=who)
+        if not enable:
+            return "", {}
+        return "", dict(accounts_act("connect", who, name=host, note=app), note="")
+
+    @app.get("/accounts/sign-on/{host}/{app}")
+    def sign_on_get(request: Request, host: str, app: str):
+        """Enable single sign-on for an app people use already, and its own users that are left afterwards."""
+        if not user(request):
+            return login_page()
+        try:
+            v = sign_on_view(host, app)
+        except KiwiError as e:
+            return accounts_page(request, error=str(e))
+        return shared_place(request, "/accounts", uimod.sign_on_place(v))
+
+    @app.post("/accounts/sign-on/{host}/{app}")
+    @in_a_thread
+    async def sign_on_post(request: Request, host: str, app: str, csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        join = {k[5:]: str(v) for k, v in (await request.form()).items() if k.startswith("join:")}
+        try:
+            jid, shown = await run_in_threadpool(sign_on_do, host, app, join, u)
+        except KiwiError as e:
+            return went(request, "/accounts", error=str(e))
+        if jid:
+            return RedirectResponse("/jobs/%s" % jid, status_code=303)
+        return accounts_page(request, shown=shown)
+
+    @app.get("/api/accounts/sign-on/{host}/{app}")
+    def api_sign_on(request: Request, host: str, app: str):
+        """{connected, title, admin, admins, accounts, users: [{user, has, how, account, noted}]}: who has a user of the app's own (handover.users)."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            return sign_on_view(host, app)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+
+    @app.post("/api/accounts/sign-on/{host}/{app}")
+    async def api_sign_on_do(request: Request, host: str, app: str):
+        """{"join": {USER: account, or "-"}} -> {"job": id}, or {"job": ""} where single sign-on is enabled and an apply does the rest; with
+        "enable": false that is only noted (accounts join)."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        join = (body or {}).get("join", {})
+        if body is None or not isinstance(join, dict) or not all(isinstance(x, str) for x in join.values()):
+            return JSONResponse({"error": 'a JSON object: {"join": {user: account}}'}, status_code=400)
+        try:
+            return {"job": (await run_in_threadpool(sign_on_do, host, app, join, who, body.get("enable") is not False))[0]}
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
 
     @app.get("/accounts/offboard/{name}")
     def offboard_get(request: Request, name: str):
@@ -9690,32 +9785,37 @@ def make_app(control: Control):
         if not u:
             return login_page()
         form = await request.form()
-        chosen = [k[7:] for k in form if k.startswith("rotate:")]
+        chosen = [k[7:] for k, v in form.items() if k.startswith("rotate:") and v in ("on", "yes")]
+        over = {k[5:]: str(v) for k, v in form.items() if k.startswith("take:")}
         place = "/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe="")
         try:
-            await run_in_threadpool(offboard_begin, name, chosen, u, form.get("last") == "1")
+            rec = await run_in_threadpool(offboard_begin, name, chosen, u, form.get("last") == "1", over)
         except KiwiError as e:
             return went(request, place, error=str(e))
-        return went(request, place, "%s is being offboarded: their access ends now." % name.strip().lower())
+        return went(request, *offboard_said(rec["name"], rec, "%s is being offboarded: their access ends now." % rec["name"]))
 
     @app.post("/accounts/offboard/{name}/{what}")
-    def offboard_mark(request: Request, name: str, what: str, key: str = Form(""), csrf: str = Form("")):
-        """Retry or Skip of one rotation, Done of what only a person changes."""
+    def offboard_mark(request: Request, name: str, what: str, key: str = Form(""), to: str = Form(""), csrf: str = Form("")):
+        """Retry or Skip of one rotation, Done of what only a person changes, Hand over (`to`) for an app that did not answer before."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         who = name.strip().lower()
         place = "/accounts/offboard/%s" % urllib.parse.quote(who, safe="")
         try:
-            rec = control.offboarding().mark(name, key, what, u)
+            rec = control.offboarding().mark(name, key, what, u, to)
             control.offboarding().soon()
         except KiwiError as e:
             return went(request, place, error=str(e))
         title = next((x["title"] for x in rec["steps"] + rec["hand"] if x["key"] == key), "")
-        said = "%s: %s." % (title, {"retry": "tried again now", "skip": "skipped"}.get(what, "done"))
-        if not control.offboarding().under_way(who):        # the last line of it: back to the list
-            return went(request, "/accounts", "%s Nothing is left: %s is offboarded." % (said, who))
-        return went(request, place, said)
+        said = "%s: %s." % (title, {"retry": "tried again now", "skip": "skipped", "give": "goes over"}.get(what, "done"))
+        return went(request, *offboard_said(who, rec, said))
+
+    def offboard_said(who, rec, said):
+        """(where to, what is said): its place again; back to the list when that was the last line of it."""
+        if control.offboarding().under_way(who):
+            return "/accounts/offboard/%s" % urllib.parse.quote(who, safe=""), said
+        return "/accounts" if any(s["key"] == "account" for s in rec["steps"]) else "/controllers", "%s Nothing is left: %s is offboarded." % (said, who)
 
     @app.get("/api/accounts/offboard")
     def api_offboarding(request: Request):
@@ -9726,24 +9826,26 @@ def make_app(control: Control):
 
     @app.post("/api/accounts/offboard/{name}")
     async def api_offboard(request: Request, name: str):
-        """{} -> what offboarding this person does, or how far it is (Offboarding.view); {"rotate": [keys]} begins it;
-        {"key", "what": "retry"|"skip"|"done"} is a person's word on one line. The answer is the view after it."""
+        """{} -> what offboarding this person does, or how far it is (Offboarding.view); {"rotate": [keys], "over": {"APP@MACHINE": who takes over}} begins it;
+        {"key", "what": "retry"|"skip"|"done"} is a person's word on one line; {"key", "what": "give", "to"}: who takes over in an app that did not answer
+        before. The answer is the view after it, or `ended` when nothing of it is left."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
-        if body is None or ("rotate" in body and not isinstance(body["rotate"], list)):
-            return JSONResponse({"error": 'a JSON object: {}, {"rotate": [...]} or {"key", "what"}'}, status_code=400)
+        if body is None or ("rotate" in body and not isinstance(body["rotate"], list)) or not (
+                isinstance(body.get("over") or {}, dict) and all(isinstance(x, str) for x in (body.get("over") or {}).values()) and isinstance(body.get("to", ""), str)):
+            return JSONResponse({"error": 'a JSON object: {}, {"rotate": [...], "over": {...}} or {"key", "what"}'}, status_code=400)
 
         def do():
-            o = control.offboarding()
+            o, rec = control.offboarding(), None
             if "rotate" in body:
-                offboard_begin(name, body["rotate"], who, body.get("last") is True)
+                rec = offboard_begin(name, body["rotate"], who, body.get("last") is True, body.get("over") or {})
             elif body.get("what"):
-                rec = o.mark(name, str(body.get("key") or ""), str(body["what"]), who)
+                rec = o.mark(name, str(body.get("key") or ""), str(body["what"]), who, body.get("to") or "")
                 o.soon()
-                if not o.under_way(rec["name"]):
-                    return {"name": rec["name"], "record": None, "ended": True}
+            if rec and not o.under_way(rec["name"]):
+                return {"name": rec["name"], "record": None, "ended": True}
             return o.view(name)
         try:
             return JSONResponse(await run_in_threadpool(do), headers={"Cache-Control": "no-store"})
@@ -9852,7 +9954,8 @@ def make_app(control: Control):
                 return {"title": "Account login on", "value": "", "text": "Admins log in with their account and second factor."}
             return {"title": "Single sign-on for %s on %s is enabled" % (label, name.strip()), "value": "",
                     "text": "Apply that machine now (Machines, %s, Apply): then its %s logs people in with these accounts." % (name.strip(), label),
-                    "note": "Nothing changes for people who already have a %s user of the same name: they are linked at their first login." % label}
+                    "note": "Who has a user in %s already: the account starts with a new one there, unless Own users… hands it over." % label
+                    if module in uimod.SIGN_ON_USERS else ""}
         raise KiwiError("not a thing to do here")
 
     last_asked = {}                         # {(who, account): when it was told that this account is the last admin}
@@ -9912,6 +10015,10 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
+        if what == "connect" and note.strip() in uimod.SIGN_ON_USERS:       # (people use it already: whose are they? It does not answer: no question)
+            with contextlib.suppress(KiwiError):
+                if sign_on_view(name.strip(), note.strip())["users"]:
+                    return RedirectResponse("/accounts/sign-on/%s/%s" % (name.strip(), note.strip()), status_code=303)
         try:
             shown, said = accounts_done(what, u, name, note, last=last == "1", hint=hint, uses=uses, days=days)
         except KiwiError as e:
@@ -9982,7 +10089,7 @@ def make_app(control: Control):
     @app.post("/devices/{what}")
     def devices_do(request: Request, what: str, name: str = Form(""), group: str = Form(""), csrf: str = Form(""),
                    split: str = Form(""), vpn: str = Form(""), back: str = Form(""), traffic: str = Form(""),
-                   managed: str = Form(""), manage: str = Form(""), way: str = Form(""), on: str = Form("")):
+                   managed: str = Form(""), manage: str = Form(""), way: str = Form(""), on: str = Form(""), person: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -9995,7 +10102,7 @@ def make_app(control: Control):
                 kind = "managed" if managed == "yes" else "desktop"
                 try:
                     made = control.add_one(kind, name, group, manage == "yes", traffic or None, u, base_url(request),
-                                           vpn=vpn == "yes")
+                                           vpn=vpn == "yes", person=person)
                 except KiwiError as e:
                     return add_one_page(request, kind="pc", way=kind, error=str(e), name=name, group=group)
                 return desktop_page(request, name, join=made["join_code"], invite=made.get("invite"))
@@ -10027,6 +10134,9 @@ def make_app(control: Control):
                     return devices_page(request, own=wgconf.OWN_KEY % name, through=through)
                 return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config or "")),
                                     dns_domains=split_domains(), through=through)
+            if what == "person":                   # whose it is (its page: device_person)
+                control.persons().set(name, person, u, any(c for _w, c in asking(request)))
+                return went(request, "/devices", "%s: %s" % (name, "%s's from now on." % person.strip().lower() if person.strip() else "nobody's."))
             if what == "tunnel-choice":            # may its person change its tunnel (a controller's own phone)
                 control.set_tunnel_choice(name, on == "on", u)
                 return went(request, "/devices", "%s: %s" % (name, "its person may change its tunnel now." if on == "on"
@@ -10120,6 +10230,19 @@ def make_app(control: Control):
             out["said"] = said
         return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/persons")
+    def api_persons(request: Request):
+        """{accounts, persons: [{name, account, display, controllers, devices}], choices}: who has what (persons.py): every person who stands at a
+        controller or a device, and the accounts. `choices`: whom Add device and Add controller offer ({device, controller}), null where
+        they do not ask: a network without accounts where nobody was named yet."""
+        who = bearer(request) or user(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        persons = control.persons()
+        return JSONResponse({"accounts": control.has_accounts(), "persons": persons.everybody(),
+                             "choices": {"device": persons.choices(), "controller": persons.choices(who, controller=True)}},
+                            headers={"Cache-Control": "no-store"})
+
     @app.get("/api/add")
     def api_add_kinds(request: Request):
         """What Add a phone or computer offers (addone.py): {kinds, pc_ways, groups: [{name, says, admin, default}],
@@ -10136,7 +10259,7 @@ def make_app(control: Control):
     @app.post("/api/add")
     @in_a_thread
     async def api_add(request: Request):
-        """{kind, name, group, manage, traffic, vpn, tunnel_choice} -> what Add a phone or computer gives (control.add_one):
+        """{kind, name, group, manage, traffic, vpn, tunnel_choice, person} -> what Add a phone or computer gives (control.add_one):
         kind phone + manage: {link, qr, until, vpn}: the one QR code for the Kiwi app (addone.phone_link);
         kind phone or vpn: {config, qr, dns_search} (its private key inside: shown once); kind desktop or managed:
         {join_code}; with manage on vpn or desktop also {invite, invite_qr}. `traffic`: everything (the default;
@@ -10151,7 +10274,8 @@ def make_app(control: Control):
             made = await run_in_threadpool(control.add_one, str(body.get("kind") or ""), str(body.get("name") or ""),
                                            str(body.get("group") or ""), body.get("manage") is True,
                                            str(body.get("traffic") or "") or None, who, base_url(request),
-                                           vpn=body.get("vpn") is not False, tunnel_choice=body.get("tunnel_choice") is True)
+                                           vpn=body.get("vpn") is not False, tunnel_choice=body.get("tunnel_choice") is True,
+                                           person=str(body.get("person") or ""))
         except KiwiError as e:
             taken = util.named(e, "device-exists", "exists already") or util.named(e, "computer-exists", "manages the network already")
             return JSONResponse({"error": str(e)}, status_code=409 if taken else 400)
@@ -10320,7 +10444,8 @@ def make_app(control: Control):
     @app.put("/api/devices/{name}")
     @in_a_thread
     async def api_device_change(request: Request, name: str):
-        """{split}, {groups} or {tunnel_choice}, or more of them -> what GET gives (api_device): `tunnel_choice`, the person of
+        """{split}, {groups}, {tunnel_choice} or {person}, or more of them -> what GET gives (api_device): `person`, whose it is, "" for
+        nobody (persons.py; also of a desktop without a place on the VPN); `tunnel_choice`, the person of
         a phone that is a controller may change its tunnel (an admin's to say). `split`, only the network through the device's VPN
         (true) or everything (false), as the Devices page's Split tunnel… and Full tunnel…; `groups`, its VPN groups, as its
         VPN groups page: what they give is added up, [] is none; its address and config stay, and the masters take it with their next
@@ -10337,16 +10462,19 @@ def make_app(control: Control):
                 return JSONResponse({"error": "Give one group or a list of groups."}, status_code=400)
             group = body.pop("group")
             body["groups"] = [] if group == "none" else [group]
-        if not isinstance(body, dict) or not ({"split", "groups", "tunnel_choice"} & set(body)) \
+        if not isinstance(body, dict) or not ({"split", "groups", "tunnel_choice", "person"} & set(body)) \
+                or ("person" in body and not isinstance(body["person"], str)) \
                 or ("tunnel_choice" in body and not isinstance(body["tunnel_choice"], bool)) \
                 or ("split" in body and not isinstance(body["split"], bool)) \
                 or ("groups" in body and not (isinstance(body["groups"], list) and all(isinstance(g, str) for g in body["groups"]))):
-            return JSONResponse({"error": "a JSON object: {split: true or false}, {groups: [its VPN groups]} or {tunnel_choice: true or false}"},
+            return JSONResponse({"error": "a JSON object: {split: true or false}, {groups: [its VPN groups]}, {tunnel_choice: true or false} or {person: NAME}"},
                                 status_code=400)
         name = name.strip().lower()
         if not allowed(request, "settings") and set(body) != {"split"}:     # (its own phone: the tunnel and nothing else)
             raise Refused("settings", role(request))
         try:
+            if "person" in body:
+                await run_in_threadpool(control.persons().set, name, body["person"], who, True)
             if "tunnel_choice" in body:
                 await run_in_threadpool(control.set_tunnel_choice, name, body["tunnel_choice"], who)
             if "groups" in body:
@@ -11843,7 +11971,8 @@ def make_app(control: Control):
                 "unmute": {"post": "/hosts/%s/unquiet" % rest.split(":")[0], "fields": {"key": host}},
                 "ack": {"post": "/ack", "fields": {"key": rest}},
                 "store": {"post": "/lock"} if not net.get("locked") else {"href": "/login"},
-                "add-controller": {"post": "/controllers/invite"}, "invites": {"href": "/controllers?show=invites#invites"},
+                "add-controller": {"href": "/controllers/add"} if control.persons().asks() else {"post": "/controllers/invite"},
+                "add-controller-make": {"post": "/controllers/invite"}, "invites": {"href": "/controllers?show=invites#invites"},
                 "remove-controller": {"post": "/controllers/remove", "fields": {"name": rest}},
                 "controller-person": {"href": "/controllers/%s/person" % rest},
                 "controller-person-set": {"post": "/controllers/person", "fields": {"name": rest}},
@@ -11875,6 +12004,7 @@ def make_app(control: Control):
                 **{"emergency-%s" % w: {"post": "/emergency-login/" + w, "fields": {"ident": rest}} for w in emergencylogin.ANSWERS},
                 "join-allow": joins("allow"), "join-refuse": joins("refuse"), "join-not-me": joins("not-me"), "join-again": joins("again"),
                 "reset-ask": None, "reset-finish": None, "page-password": {"post": "/controllers/password"},
+                "network-password": {"href": "/controllers/lost#network-password"},
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
                 "source-add": {"post": "/modules/add"}, "sources-check": {"href": "/modules?check=1"},
@@ -11888,6 +12018,7 @@ def make_app(control: Control):
                 "device-tunnel": {"post": "/devices/through", "fields": {"name": host}},
                 # its VPN group: a page of its own; its Move (a desktop's on its Settings, back there with what happened)
                 "device-group": {"href": "/devices/%s/group" % host},
+                "device-person": {"href": "/devices/%s/person" % host}, "device-person-set": {"post": "/devices/person", "fields": {"name": host}},
                 "vpn-group": {"post": "/desktops/%s/group?tab=settings" % host} if here.startswith("/desktops/")
                 else {"post": "/devices/%s/group" % host},
                 "device-remove": {"post": "/devices/remove", "fields": {"name": host}},
@@ -11952,7 +12083,7 @@ def make_app(control: Control):
                 "account-delete": {"post": "/accounts/%sdelete" % kind, "fields": dict({"name": host}, **last)},
                 "account-offboard": {"href": "/accounts/offboard/%s" % host},
                 "account-offboard-go": dict({"post": "/accounts/offboard/%s" % host}, **({"fields": last} if last else {})),
-                "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"),
+                "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"), "offboard-give": offboard("give"),
                 "offboard-job": {"href": "/jobs/%s" % rest},
                 "account-export": {"post": "/run", "fields": {"action": "export", "at": host}},
                 "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},
@@ -11960,6 +12091,8 @@ def make_app(control: Control):
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud, Immich and Paperless from the next login there." % host}
                                          if rest.startswith("admins:on:") else {})),
                 "account-role": {"post": "/accounts/role", "fields": dict({"name": host, "note": rest.split(":")[0]}, **last)},
+                "sso-users": {"href": "/accounts/sign-on/%s/%s" % (host, rest.split(":")[0])},
+                "sso-go": {"post": "/accounts/sign-on/%s/%s" % (host, rest.split(":")[0])},
                 "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "sso-public": {"post": "/accounts/public-connect", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "incident-make": {"get": "/compliance/incident.md"}}
@@ -12123,7 +12256,9 @@ def make_app(control: Control):
         except DeviceError as e:
             net["devices"] = []
             kw.setdefault("error", str(e))
-        net["desktops_seen"] = [{"name": c["name"], "kind": c.get("kind") or "", "report": c} for c in clients]
+        whose = control.persons().of_devices() if not net.get("locked") else {}
+        net["desktops_seen"] = [dict({"name": c["name"], "kind": c.get("kind") or "", "report": c}, **(
+            {} if net.get("locked") else {"person": whose.get(c["name"], "")})) for c in clients]
         place = lists(request, "/devices", uimod.devices(net, q))
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         warning = kw.pop("say", "")
@@ -12154,6 +12289,8 @@ def make_app(control: Control):
             for c in net["controllers"]:
                 c["me"] = c["name"] == me
         net["spare"], net["reset"], net["joining"] = control.spare_state(), reset_state(request), joining(request)
+        from . import offboard
+        net["leaving"] = offboard.leaving(control.offboarding().under_way()) if allowed(request, "controllers") else []
         place = lists(request, "/controllers", uimod.controllers(net))
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
         common = dict(kw, tok=tok, ca=control.sshca(), old_store=bool(control.store.old_files()), invites=control.invites_out(), alone=alone(),
@@ -12442,6 +12579,17 @@ def make_app(control: Control):
         a = control.admins()
         return shared_place(request, "/controllers", uimod.admins_add_place(a.get("all") or []))
 
+    @app.get("/controllers/add")
+    def controllers_add(request: Request):
+        """Add controller: whose it is, then its invite (ui.add_controller_place). A network without accounts where nobody was named yet has
+        the button alone (persons.asks)."""
+        if not user(request):
+            return login_page()
+        people = control.persons().choices(user(request), controller=True)
+        if people is None:
+            return RedirectResponse("/controllers", status_code=303)
+        return shared_place(request, "/controllers", uimod.add_controller_place(people))
+
     @app.get("/controllers/{name}/person")
     def controller_person(request: Request, name: str):
         """Whose a controller is, a page of its own (ui.controller_person_place, Kiwi Server's too)."""
@@ -12452,7 +12600,8 @@ def make_app(control: Control):
             return RedirectResponse("/controllers", status_code=303)
         return shared_place(request, "/controllers", uimod.controller_person_place(
             c["name"], c["person"], control.admins().get("all") or [], phone=c["kind"] == "phone", admin_here=c.get("admin_here"),
-            mine=c["name"] in [w for w, by_key in asking(request) if by_key]))
+            mine=c["name"] in [w for w, by_key in asking(request) if by_key],
+            names=None if control.has_accounts() else control.persons().named(), things=control.persons().theirs(c["person"]) if c["person"] else None))
 
     @app.get("/controllers/recovery")
     def recovery_get(request: Request):
@@ -12669,7 +12818,7 @@ def make_app(control: Control):
             return went(request, "/controllers", "The old secret store is deleted." if gone else "There is no old secret store any more.")
         try:
             if what == "invite":
-                link = control.new_invite(base_url(request), u)
+                link = control.invite_for(base_url(request), person, u)
                 return controllers_page(request, invite=link, invite_qr=markupsafe.Markup(control.qr_svg(link)))
             if what == "remove":
                 if name == bearer(request):       # also when the page's login is sent beside the controller's token
@@ -13498,14 +13647,16 @@ def make_app(control: Control):
         return JSONResponse(control.where(), headers={"Cache-Control": "no-store"})
 
     @app.post("/api/invite")
-    def api_invite(request: Request):
+    async def api_invite(request: Request):
         """A computer that manages the network already makes the link for one more: the same
-        invite as the page's button, asked for with that computer's key instead of a login."""
+        invite as the page's button, asked for with that computer's key instead of a login. {person}: whose the new one will be,
+        an account's name (in a network without accounts any), "*" for a shared computer, "-" for nobody; without it nobody is asked."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request) or {}
         try:
-            link = control.new_invite(base_url(request), who)
+            link = await run_in_threadpool(control.invite_for, base_url(request), str(body.get("person") or ""), who)
             return {"link": link, "id": control.invite_id(link)}      # (id: GET /api/controllers/waiting names it)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)

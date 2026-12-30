@@ -127,6 +127,8 @@ WORDS = (
      "What it saw before, it knows. See Recovery plan, Controller lost."),
     (r"whose the controllers are could not be read in the network backup.*", "Controllers without persons", "Not readable in the network backup. Set each person again"),
     (r"removed controller (.+?): it gets nothing new.*", "Controller {0} removed", "", "What it saw before, it knows. See Recovery plan, Controller lost."),
+    (r"the device (.+): person not set", "Device {0}", "Belongs to nobody"),
+    (r"the device (.+): (.+)'s", "Device {0}", "Belongs to {1}"),
     (r"(.+): person not set", "Controller {0}", "Belongs to nobody yet"),
     (r"(.+): shared, by the account logged in", "Controller {0}", "Shared, by the account logged in"),
     (r"(.+): nobody's", "Controller {0}", "Belongs to nobody"),
@@ -275,6 +277,7 @@ WORDS = (
     (r"(.+): the person may not change its tunnel", "Tunnel choice off", "{0}: only an admin changes it"),
     (r"VPN configuration shown", "VPN configuration shown", ""), (r"password link shown", "Password link shown", "{name}"),
     (r"game server passwords shown", "Game passwords shown", "{host}"),
+    (r"accounts: join", "Users of an app set to accounts", "{name}"),
     (r"accounts: role", "Account role changed", "{name}"),
     # a person who managed the network leaves (offboard.py)
     (r"offboarding begun", "Offboarding begun", "{name}"), (r"offboarding finished", "Offboarding finished", "{name}"),

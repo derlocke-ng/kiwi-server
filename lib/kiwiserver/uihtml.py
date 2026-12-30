@@ -759,10 +759,13 @@ def setting(r, ctx):
                 '<input name="%s" value="%s" placeholder="%s"%s>%s</label><span class="adw-rs">%s%s%s</span></div>' % (
                     mark, esc(r["title"]), esc(name), esc(f["value"]), esc(f["hint"]) or " ", extra, error, hint, clear, tail))
     if f["kind"] == "switch":           # (Settings sends a switch turned off as "no"; a sheet's is not sent when off)
+        # (one that goes with another one, ui.tied: on whenever that one is, in the browser; the server does the same)
+        tie = ' onchange="var o=this.form.elements[%s];if(o&amp;&amp;o.checked)this.checked=true"' % esc(_js(f["with"])) if f.get("with") else \
+            ' onchange="var t=this.form.elements[%s];if(t&amp;&amp;this.checked)t.checked=true"' % esc(_js(f["ties"])) if f.get("ties") else ""
         off = "" if f.get("post") else '<input type="hidden" name="%s" value="%s">' % (esc(name), esc(f.get("off", "no")))
         return ('<label class="adw-row adw-set"%s><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">%s'
-                '%s<input class="adw-sw" type="checkbox" role="switch" name="%s" value="yes"%s></span></label>' % (
-                    mark, esc(r["title"]), error, tail, off, esc(name), " checked" if f["value"] else ""))
+                '%s<input class="adw-sw" type="checkbox" role="switch" name="%s" value="yes"%s%s></span></label>' % (
+                    mark, esc(r["title"]), error, tail, off, esc(name), " checked" if f["value"] else "", tie))
     if f["kind"] == "multi":            # (a switch each, in sight, the row open: Kiwi Server's AdwExpanderRow of switches)
         said = " ".join(f["value"]) or f["hint"] or "none"
         inner = "".join('<label class="adw-row adw-set"><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">'
@@ -928,12 +931,12 @@ def form_of(p, ctx, inside, cls, here=False):
     # once a setting only an apply carries out is among them: data-apply, ui.APPLY_ONLY; FOOT_JS)
     bar = '<button class="adw-btn pill" type="reset" disabled>Discard</button>' + "".join(
         '<button class="adw-btn pill%s" name="then" value="%s"%s>%s</button>' % (
-            " suggested" if b.get("style") == "suggested" else "", "apply" if b["do"].startswith("settings-apply") else "",
+            " " + b["style"] if b.get("style") in ("suggested", "destructive") else "", "apply" if b["do"].startswith("settings-apply") else "",
             ' data-blue="apply"' if b["do"].startswith("settings-apply") else ' data-blue="save"' if b.get("style") == "suggested" else "",
             esc(b["label"])) for b in p["buttons"])
     note = p.get("note", "Only what you change is saved.")
-    return ('<form class="%s" method="post" action="%s" autocomplete="off">%s%s%s<div class="adw-sbar" data-apply="%s"><span class="dim caption" '
-            'data-note="%s">%s</span>%s</div></form>%s%s' % (cls, esc(save["post"]), ctx.tok, hidden, body,
+    return ('<form class="%s" method="post" action="%s" autocomplete="off"%s>%s%s%s<div class="adw-sbar" data-apply="%s"><span class="dim caption" '
+            'data-note="%s">%s</span>%s</div></form>%s%s' % (cls, esc(save["post"]), asks(p["buttons"][0].get("ask"), label=p["buttons"][0]["label"]), ctx.tok, hidden, body,
                                                           esc(" ".join(".".join(k) for k in ui.APPLY_ONLY)), esc(note), esc(note),
                                                           bar, FOOT_JS, outside))
 

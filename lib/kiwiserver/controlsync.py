@@ -774,11 +774,11 @@ def home_address(fleet_dir):
     return None
 
 
-def invite_api(fleet_dir, key=None):
+def invite_api(fleet_dir, key=None, person=""):
     """An invite link for one more computer, made by the control node for this one: what the
-    page's button makes, without opening the page. It works once, for fifteen minutes."""
+    page's button makes, without opening the page. It works once, for fifteen minutes. `person`: whose the new one will be."""
     api, _key = api_for(fleet_dir, key)
-    status, out = api.call("POST", "/api/invite", {})
+    status, out = api.call("POST", "/api/invite", {"person": person} if person else {})
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or make the controller invite on "
                         "its page (Controllers, Add controller)")
@@ -841,6 +841,27 @@ def controllers_api(fleet_dir, remove=None, key=None, person=None, admin_here=No
 
 
 ADMINS_ONLY = "Only an admin sees the network's controllers."      # (the control node gives anybody else their own devices, for Kiwi)
+
+
+def persons_api(fleet_dir, key=None):
+    """Who has which controllers and devices ({accounts, persons, choices}, GET /api/persons)."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("GET", "/api/persons")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
+
+
+def join_api(fleet_dir, host, app, pairs, key=None):
+    """Which account takes over which user of an app's own ({user: account, "-" for nobody}), at the control node (POST /api/accounts/sign-on/HOST/APP), which keeps
+    it for the next apply or does it now: {"job": id or ""}."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/accounts/sign-on/%s/%s" % (urllib.parse.quote(host, safe=""), urllib.parse.quote(app, safe="")), {"join": pairs, "enable": False})
+    if status in (404, 405) and "error" not in out:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
 
 
 def offboard_api(fleet_dir, name, body=None, key=None):
@@ -987,7 +1008,7 @@ def rotation_api(fleet_dir, key=None):
     return rot
 
 
-def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=None):
+def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=None, person=""):
     """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
     makes, for the desktop app. A phone that may manage the network gets its one QR code there: the
     invite is the control node's, and so is its one-time place on the VPN, which it takes off by itself."""
@@ -995,6 +1016,7 @@ def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=Non
     status, out = api.call("POST", "/api/add", dict({"kind": kind, "name": name, "group": group, "manage": bool(manage)},
                                                     **({"traffic": traffic} if traffic else {}),
                                                     **({"tunnel_choice": tunnel_choice} if tunnel_choice is not None else {}),
+                                                    **({"person": person} if person else {}),
                                                     **({"vpn": bool(vpn)} if vpn is not None else {})))
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or add it on its control page")
@@ -1005,7 +1027,7 @@ def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=Non
 
 def device_change_api(fleet_dir, name, key=None, **changes):
     """A device changed on the control node (PUT /api/devices/NAME): `split`, its tunnel; `tunnel_choice`, whether the person of a
-    controller's own phone may change that. Its {name, split, ...} as it is then."""
+    controller's own phone may change that; `person`, whose it is ("": nobody's). Its {name, split, ...} as it is then."""
     api, _key = api_for(fleet_dir, key)
     status, out = api.call("PUT", "/api/devices/" + urllib.parse.quote(name, safe=""), changes)
     if status != 200:

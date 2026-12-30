@@ -1101,13 +1101,11 @@ class WhoHasWhichRoleTest(WebBase):
 
     def test_nobody_locks_their_controller_out_with_the_first_person(self):
         self.read()
-        with self.assertRaises(util.NamedError) as e:
-            self.c.set_person("pixel", "olga", "lime", True)                    # lime has no person itself
-        self.assertIn("do this on the control page", str(e.exception))
-        self.assertEqual(self.c.controller_persons(), {})
         status, said = self.get("/api/controllers/pixel/person", {"Authorization": "Bearer " + self.c._controller_token("lime")}, "POST",
-                                {"person": "olga"})
-        self.assertEqual((status, "on the control page" in said["error"]), (409, True))
+                                {"person": "olga"})                             # lime has no person itself: kept, and no role counts yet
+        self.assertEqual((status, self.c.controller_persons(), self.c._whose().get("roles")), (200, {"pixel": "olga"}, None))
+        self.assertEqual(self.c.role_of("lime", controller=True), "admin")
+        self.c.set_person("pixel", "", "lime", True)
         self.assertEqual(self.get("/api/controllers/unknown/person", {"Authorization": "Bearer " + self.c._controller_token("lime")}, "POST",
                                   {"person": "olga"})[0], 404)
         with self.assertRaisesRegex(util.KiwiError, "own controller"):
@@ -1120,13 +1118,11 @@ class WhoHasWhichRoleTest(WebBase):
         token = self.c._controller_token("lime")
         req = urllib.request.Request(self.url + "/controllers/person", data=urllib.parse.urlencode({"name": "pixel", "person": "olga"}).encode(),
                                      headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
-        with self.assertRaises(urllib.error.HTTPError) as refused, urllib.request.urlopen(req, timeout=20):
+        with urllib.request.urlopen(req, timeout=20):
             pass
-        with refused.exception as r:
-            self.assertEqual((r.code, "do this on the control page" in r.read().decode()), (400, True))
-        self.assertEqual(self.c.controller_persons(), {})
-        self.c.set_person("pixel", "olga", "admin")                             # the page's login may
-        self.assertEqual(self.c.controller_persons(), {"pixel": "olga"})
+        self.assertEqual((self.c.controller_persons(), self.c._whose().get("roles")), ({"pixel": "olga"}, None))
+        self.c.set_person("pixel", "olga", "admin")                             # the page's login turns the roles on with it
+        self.assertEqual((self.c.controller_persons(), self.c._whose()["roles"]), ({"pixel": "olga"}, True))
 
     # ---- only an admin's controller opens the secret store ----
     def with_key(self, name):

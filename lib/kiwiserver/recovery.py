@@ -927,7 +927,7 @@ def by_accounts(st):
     return False
 
 
-def ways_in(fleet, roles, hosts):
+def ways_in(fleet, roles, hosts, state=None, checks=None):
     """Every key and password that opens something, what it opens and where it is looked up: [{id, title, line, info}].
     No secret in it, only names and counts (docs/design/ways-in.md)."""
     from . import luks
@@ -957,6 +957,16 @@ def ways_in(fleet, roles, hosts):
         out.append({"id": "luks", "title": "LUKS passwords", "line": "The disks of %s" % util.count(len(here), "machine"),
                     "info": ("In each machine's ⋮: Show LUKS password." if kept else "")
                     + ((" Not on record: %s." % names(gone)) if gone else "")})
+    if kept and state is None:
+        from . import fleetstate
+        state = fleetstate.read(fleet.dir)
+    for name in kept:
+        check = luks.tried(hosts[name], state)
+        title = "LUKS password for %s" % name
+        line = luks.tried_line(name, check) if check else "The agent has not checked this password yet."
+        out.append({"id": "luks:" + name, "title": title, "line": line, "info": ""})
+        if check and check["rejected"] and checks is not None:
+            checks.append(_check("luks:" + name, False, (title, luks.REJECTED), line, luks.ADVICE))
     out.append({"id": "logins", "title": "Logins", "line": "On each machine's Services tab",
                 "info": "The machines' admin user and the first admin of each app."})
     return out
@@ -1288,8 +1298,9 @@ def report(fleet, roles, ms, status=None, fleet_arg=None, now=None, new=()):
               + master_checks(fleet, roles, hosts, applied, fleet_arg, new)
               + control_checks(fleet, there)
               + [ways_check(fleet, fleet_arg)] + key_check(fleet, state, now))
+    ways = ways_in(fleet, roles, there, state, checks)
     checks.sort(key=lambda c: ORDER[c["ok"]])
-    return {"fleet": fleet.path, "looked": looked, "checks": checks, "ways": ways_in(fleet, roles, there),
+    return {"fleet": fleet.path, "looked": looked, "checks": checks, "ways": ways,
             "cases": cases(fleet, roles, ms, hosts, state, fleet_arg, new)}
 
 
@@ -1321,6 +1332,11 @@ def human(rep, width=96):
                 else:
                     lines.append("    %-28s %s" % (label, cmds[0]))
                     lines += ["    %-28s %s" % ("", c) for c in cmds[1:]]
+    disks = [w for w in rep.get("ways", []) if w["id"].startswith("luks:")]
+    if disks:
+        lines += ["", "Ways in"]
+        for w in disks:
+            lines.append(wrap(w["line"], "  " + w["title"] + "  ", "    "))
     return "\n".join(lines)
 
 

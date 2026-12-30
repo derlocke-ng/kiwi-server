@@ -1208,6 +1208,7 @@ def parse(data, local_now=None):
 
 # what a person can do about each kind of problem: with it in the app, on the page and in messages
 HINTS = {
+    "disk-password": luks.ADVICE,
     "unreachable": "Is it on and on the network? Look at its screen or reboot it.",
     "locked": "Its disk waits for its LUKS password, or for the Tang servers it is bound to.",
     "boot-key": "Its boot system shows an SSH key the network has not on record: installed anew, or another machine at its "
@@ -1411,6 +1412,7 @@ BACKUP_JOBS = {"kn-backup.service": "its backup", "kn-backup-test.service": "its
 # 22 Dec 2026). The title three words at most, the line one fact; {who}: the app or container. `text` is the sentence of
 # the command line and of messages.
 WORDS = {
+    "disk-password": ("LUKS password", "The saved one does not open the disk"),
     "unreachable": ("Unreachable", "Check power and network"),
     "locked": ("Waits for unlock", "Its disk is locked"),
     "boot-key": ("Unknown boot key", "Check it before you unlock the disk"),
@@ -1961,6 +1963,8 @@ def assess(f, quiet=(), now=None):
     if f.get("certificates"):
         good = int(min(c["left"] for c in f["certificates"]) / 86400)
         notes.append(Note("certificates good for %d days" % good, "Certificates", "Valid for %s" % util.count(good, "day")))
+    if (f.get("luks_tried") or {}).get("rejected"):
+        problems.append(warn(luks.REJECTED, "disk-password"))
     encryption = f.get("encryption")
     if encryption == "none":    # encrypted is the default: a machine without it says so, every time
         problems.append(warn("disk not encrypted: readable by whoever has it", "disk-plain"))

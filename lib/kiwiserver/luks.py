@@ -420,6 +420,47 @@ def shown_key(host):
     return one_time_key(host) if at_first_boot(host) or unasked(host) else current_key(host)
 
 
+TRY_DAYS = 30       # a machine's LUKS password is tried this often, and after each change
+REJECTED = "The saved LUKS password did not unlock the disk."
+ADVICE = "Check that you have another way to unlock the disk before you restart this machine."
+
+
+def disk_tag(key, password):
+    """Use the desktop's sum, keyed for this machine. The shared state must
+    not contain a password verifier for a password a person chose."""
+    import hmac
+    from . import clientagent
+    return hmac.new(key.encode(), ("disk-check\n" + clientagent.disk_sum(password)).encode(), hashlib.sha256).hexdigest()
+
+
+def tried(host, state):
+    """The last check of the password still shown for this machine, without its tag."""
+    from . import machineagent
+    records = state.get("luks_tried")
+    last = records.get(host.name) if isinstance(records, dict) else None
+    if not isinstance(last, dict) or last.get("result") not in ("yes", "no", "unknown") or not host.fleet.has_seed():
+        return
+    try:
+        password = shown_key(host)
+        if password and last.get("tag") == disk_tag(machineagent.key(host.fleet, host), password):
+            at, checked = last.get("at"), last.get("checked")
+            if type(at) is int and 0 < at < 10**11:
+                return dict(at=at, result=last["result"], rejected=last.get("rejected") is True,
+                            checked=checked if type(checked) is int and 0 < checked <= at else None)
+    except (KiwiError, OSError, ValueError):
+        return None
+
+
+def tried_line(name, check):
+    lines = []
+    if check["checked"]:
+        lines.append("The disk on %s %s the saved LUKS password on %s." % (
+            name, "rejected" if check["rejected"] else "accepted", util.at(check["checked"], "%d %b %Y")))
+    if check["result"] == "unknown":
+        lines.append("The agent could not check the password on %s." % util.at(check["at"], "%d %b %Y"))
+    return " ".join(lines)
+
+
 def pending_key(host):
     """The new LUKS password of a change that was cut off, or "": the disk has it already, or still the one of shown_key. The next
     apply finds out."""

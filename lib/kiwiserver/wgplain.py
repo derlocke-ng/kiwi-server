@@ -566,6 +566,8 @@ def push(host, tgt, runner=subprocess.run, loaded=None, state=None):
     f = shlex.quote(_conf_on(host))
     script = "f=%s\n" % f + PUT_SH.replace("@SUM@", hashlib.sha256(text).hexdigest()).replace("@NUMBER@", str(number)).replace(
         "@OWNER@", owner(host)) + LOADED_SH.replace("@CONF@", f)
+    if loaded is not None:
+        runner = remote.checked(runner)
     out = remote.run(tgt, script, text, runner=runner)
     if re.search(rb"(?m)^newer \d+$", out):
         raise KiwiError("%s has a newer WireGuard key than the network's data: end its key switch, or apply it" % host.name)
@@ -619,11 +621,12 @@ def own_conf(host):
     return own if own and own != os.path.basename(mine) and os.path.realpath(host.fleet.resolve_path(own)) != os.path.realpath(mine) else ""
 
 
-def push_all(fleet, master, ssh=None, off="", loaded=None, warn=None):
+def push_all(fleet, master, ssh=None, off="", loaded=None, warn=None, say=None):
     """push() to the master and its standbys: [the ones that are not reached]. Those get it with their next update. `off`: the machine that
     leaves the VPN with it. `loaded`, for a join that waits for the masters: a dict that gets {the master's name: whether its running VPN
     server has the peers now}; then one that does not answer now is not logged in to (that takes ssh's 15 s, and the join's answer with it)."""
     warn = warn or util.warn
+    say = say or util.say
     silent = []
     for h in [master] + list(fleet.standbys(owner(master))):
         try:
@@ -633,8 +636,10 @@ def push_all(fleet, master, ssh=None, off="", loaded=None, warn=None):
                 tgt = remote.answering(h)
             if tgt is None:
                 raise KiwiError("no address of it answers")
-            if push(h, tgt, loaded=loaded if h is master else None):
-                util.say("%s: its VPN server has the network's peers now" % h.name)
+            # A join waits for the standby's SSH connection too, but only the master serves peers.
+            report = loaded if h is master or loaded is None else {}
+            if push(h, tgt, loaded=report):
+                say("%s: its VPN server has the network's peers now" % h.name)
             if own_conf(h):
                 warn("%s: its VPN server's config is a file of your own (%s): change it there too, its next update brings that file back"
                      % (h.name, own_conf(h)))

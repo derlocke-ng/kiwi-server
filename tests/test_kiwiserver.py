@@ -13137,6 +13137,41 @@ class TestManage(Base):
         self.assertEqual(util.read_text(os.path.join(d, "desk.conf")).count("[Peer]"), 1)
         self.assertEqual(util.read_text(os.path.join(d, "desk@gate-b.conf")).count("[Peer]"), 1)
 
+    def test_device_removal_waits_for_masters_together_and_reports_in_order(self):
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}}})
+        self.enterContext(mock.patch.object(remote, "reach", lambda h, o=None: h.name))
+        for name in ("phone", "phone-join"):
+            with mock.patch.object(remote, "run", return_value=b"ends\nput\n"):
+                rc, out, err = self.run_cli("enroll", f.path, name, *(["--ends", "1765203300"] if name.endswith("-join") else []))
+                self.assertEqual(rc, 0, err)
+            for offline in (True, False):
+                together = threading.Barrier(2, timeout=3)
+                timers = []
+
+                def run(tgt, script, data=None, **kw):
+                    together.wait()
+                    if offline:
+                        raise KiwiError("away")
+                    if "disable --now" in script:
+                        timers.append(tgt)
+                    return b"put\n"
+
+                with mock.patch.object(remote, "run", run), mock.patch.object(wgplain, "applied", return_value=True):
+                    rc, out, err = self.run_cli("enroll", f.path, name, "--remove")
+                if offline:
+                    self.assertEqual(rc, 1, err)
+                    self.assertLess(err.index("gate does not answer"), err.index("gate-b does not answer"))
+                    self.assertRegex(err, name + r" is still on gate .*gate-b \(")
+                else:
+                    self.assertEqual(rc, 0, err)
+                    self.assertEqual(sorted(timers), ["gate", "gate-b"] if name.endswith("-join") else [])
+                    self.assertEqual([s for s in out.splitlines() if "its VPN server" in s or "is off the VPN" in s],
+                                     [s for m in ("gate", "gate-b") for s in (
+                                         ":: %s: its VPN server has the network's peers now" % m,
+                                         ":: %s is off the VPN: its WireGuard key no longer works" % name)])
+
     def test_a_one_time_place_ends_on_each_master_and_comes_off_both(self):
         """docs/design/phone-vpn.md, One QR code: a phone's one-time place (NAME-join) ends by itself on every master
         even while the control node is locked. A failed removal leaves that master's config for the next try."""
@@ -33583,6 +33618,77 @@ class TestRecovery(Base):
             self.assertEqual(access(), ["recovery", "password", "logins"])
             ways.append(("office", "d"))
             self.assertEqual(access(), ["recovery", "password", "reset", "controllers", "logins"])
+
+    def test_ways_in_and_status_follow_the_password_that_was_tried(self):
+        from kiwiserver import clientagent, machineagent, pieces, ui
+        f = self.network()
+        h = f.hosts["papaya"]
+        password = "  a private password  "
+        write(luks.key_file(h), password)
+        now = 1765203300
+        c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: now, run_dir=os.path.join(self.tmp, "ram"))
+        self.enterContext(mock.patch.object(c, "locked", return_value=False))
+        request = b"luks=1\nkiwi-engine disk-check\n"
+        self.assertEqual(c.answer("papaya", b"luks=1\n"), [])
+        self.assertEqual(c.answer("lychee", request), ["disk-check - -"])
+        with mock.patch.object(c, "restored", return_value={"at": now}):
+            self.assertEqual(c.answer("papaya", request), [])
+        reply, = c.answer("papaya", request)
+        kind, tag, sealed = reply.split()
+        self.assertEqual(kind, "disk-check")
+        self.assertEqual(pieces.unseal(machineagent.key(f, h), base64.b64decode(sealed)), password.encode())
+        self.assertEqual(c.answer("papaya", b"luks=none\nkiwi-engine disk-check\n"), ["disk-check %s -" % tag])
+
+        def check(result, warning, words):
+            body = ("kiwi-engine disk-tried %s %s %d\n" % (tag, result, now)).encode()
+            self.assertEqual(c.answer("papaya", body), [])
+            rep, checks = self.report(f)
+            line = next(w["line"] for w in rep["ways"] if w["id"] == "luks:papaya")
+            self.assertIn(words, line)
+            if warning and result == "unknown":
+                self.assertIn("rejected", line)
+                self.assertIn(util.at(now - 86400, "%d %b %Y"), line)
+            self.assertIn(util.at(now, "%d %b %Y"), line)
+            self.assertIn(line, str(ui.recovery(rep)))
+            self.assertIn(line, recovery.human(rep, width=500))
+            self.assertEqual("luks:papaya" in checks, warning)
+            with mock.patch.object(remote, "answering", return_value="root@papaya"), \
+                    mock.patch.object(remote, "run", return_value=b"--- kiwi-facts ---\nluks=1\napplied=yes\n"):
+                rc, out, err = self.run_cli("status", f.path, h.name, "--porcelain")
+            self.assertEqual(rc, 0, err)
+            row = json.loads(out)["hosts"][0]
+            self.assertEqual([p["level"] for p in row["problems"] if p["key"] == "disk-password"], ["warn"] if warning else [])
+            for secret in (password.strip(), clientagent.disk_sum(password)):
+                self.assertNotIn(secret, str([cli.fleet_state(f), rep, reply, out, err]))
+        check("unknown", False, "could not")
+        now += 86400
+        check("no", True, "rejected")
+        # If it has since rebooted, the warning matters most while it waits for an unlock.
+        with mock.patch.object(remote, "answering", return_value=None), \
+                mock.patch.object(unlock, "waiting_place", return_value=("its Tang servers", 0, None)):
+            _, out, _ = self.run_cli("status", f.path, h.name, "--porcelain")
+            row = json.loads(out)["hosts"][0]
+            self.assertTrue(row["locked"])
+            self.assertIn("disk-password", [p["key"] for p in row["problems"]])
+            self.assertIn(luks.REJECTED, self.run_cli("status", f.path, h.name)[1])
+        state = c.take_state([["del", ["luks_tried", h.name]]])
+        self.assertTrue(state["luks_tried"][h.name]["rejected"])
+        cli.forget_machine(state, h.name)
+        self.assertNotIn(h.name, state["luks_tried"])
+        now += 86400
+        check("unknown", True, "could not")
+        now += 86400
+        check("yes", False, "accepted")
+        for days, due in ((0, False), (29, False), (30, True)):         # (a try costs the machine memory: once a month)
+            with mock.patch.object(c, "clock", lambda: now + days * 86400):
+                self.assertEqual(c.answer("papaya", request)[0].startswith("disk-check %s " % tag), due, days)
+        write(luks.key_file(h), "a different password")
+        self.assertRegex(c.answer("papaya", request)[0], "^disk-check (?!%s)[0-9a-f]{64} [^-]" % tag)
+        c.answer("papaya", ("kiwi-engine disk-tried %s no %d\n" % (tag, now + 1)).encode())
+        self.assertEqual(cli.fleet_state(f)["luks_tried"]["papaya"]["result"], "yes")
+        rep, checks = self.report(f)
+        self.assertNotIn("luks:papaya", checks)
+        self.assertNotIn("accepted", str(rep["ways"]))
 
     def test_only_encrypted_disks_with_a_kept_password_offer_to_show_it(self):
         f = self.network()

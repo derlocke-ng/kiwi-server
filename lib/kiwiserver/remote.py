@@ -133,6 +133,34 @@ def _reused(opts):
     return out + ["-o", "ControlPersist=120"]
 
 
+def checked(runner):
+    """For a join, check the kept SSH connection before handing over the peer file.
+    -O check only talks to the local process. A round trip catches a dead link even
+    when a new TCP connection answers. Never time out or repeat the write itself."""
+    def run(argv, **kwargs):
+        if "ControlMaster=auto" in argv:
+            ssh, tgt = argv[:-2], argv[-2]
+
+            def answers(*args):
+                return runner(ssh + list(args), stdin=subprocess.DEVNULL, capture_output=True, timeout=1 if args[0] == "-O" else 3).returncode == 0
+
+            try:
+                dead = answers("-O", "check", tgt) and not answers(tgt, "true")
+            except subprocess.TimeoutExpired:
+                dead = True
+            if dead:
+                # Stop accepting new sessions without interrupting existing ones.
+                # If the local process itself is stuck, bypass its socket once.
+                try:
+                    stopped = answers("-O", "stop", tgt)
+                except subprocess.TimeoutExpired:
+                    stopped = False
+                if not stopped:
+                    argv = ["ssh"] + ssh_opts(tgt=tgt) + argv[-2:]
+        return runner(argv, **kwargs)
+    return run
+
+
 def ssh_port(host):
     return int((host.admin or {}).get("ssh_port") or 22)
 

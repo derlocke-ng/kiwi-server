@@ -157,6 +157,36 @@ skip_take() {
         return
     done < "$1"
 }
+disk_due() {
+    local at now
+    now=$(date +%s) || return 1
+    at=$(cat "$st/disk.at" 2>/dev/null)
+    [[ ! $at =~ ^[1-9][0-9]{0,10}$ ]] || (( now < at || now - at >= 86400 ))
+}
+disk_check() {
+    # Only from the signed reply to today's request (which says most days that none is due). The password goes from
+    # openssl straight to cryptsetup, never through a shell variable or file.
+    local kind tag sealed dev status now result=unknown
+    read -r kind tag sealed < <(grep '^disk-check ' "$1" | head -n 1) || return
+    now=$(date +%s) || return
+    if [[ $tag =~ ^[0-9a-f]{64}$ ]]; then
+        dev=$(own_disks)
+        if [[ $dev == /dev/* && $dev != *$'\n'* && $sealed != - ]]; then
+            ulimit -c 0
+            printf '%s' "$sealed" | base64 -d |
+                openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$d/key" |
+                timeout 60 cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null
+            status="${PIPESTATUS[*]}"
+            case "$status" in
+                "0 0 0 0") result=yes ;;
+                "0 0 0 2") result=no ;;
+            esac
+        fi
+        echo "kiwi-engine disk-tried $tag $result $now" >> "$st/told" || return
+    elif [ "$tag" != - ]; then return
+    fi
+    echo "$now" > "$st/disk.at"
+}
 orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGNATURE"
     local kind id what target at sign want now services said rc
     while read -r kind id what target at sign; do
@@ -977,6 +1007,8 @@ else
     # agent 10 and 11: the WireGuard keys its tunnels and its VPN server run with; agent 12: it checks the answer to this report;
     # agent 13: it takes a person's answer to what an apply asked)
     echo "kiwi-engine agent 13" >> "$body"
+    ask_disk=
+    if disk_due; then ask_disk=yes; echo "kiwi-engine disk-check" >> "$body"; fi
     echo "kiwi-engine updates-skip ${skip_until:-0}" >> "$body"
     goodbye=$(cat "$st/goodbye" 2>/dev/null)
     if [ -n "$boot" ] && [ -n "$goodbye" ] && [ "${goodbye%% *}" != "$boot" ]; then
@@ -1079,6 +1111,7 @@ if [ "$out" = 200 ]; then
         fi
         engine_ran=1
     fi
+    if [ "$ask_disk" = yes ]; then (disk_check "$resp") 2>/dev/null || true; fi
     # an order ran, or other pieces were tried: what came of it goes at once, not with the next minute's report (once)
     if { [ -s "$st/told" ] || [ -n "$engine_ran" ]; } && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
         case $0 in */kiwi-agent) sleep 1; exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac

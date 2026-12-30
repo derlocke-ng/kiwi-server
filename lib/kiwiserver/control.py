@@ -14312,6 +14312,53 @@ class Control:
         sign = machineagent.skip_signature(key, name, until, now)
         return "updates-skip %d %d %s" % (until, now, sign)
 
+    def _disk_check(self, name, body):
+        """A daily request or the result in the next signed report. Only this
+        machine's current agent may receive its own sealed password: once a month, after each change, and daily
+        while the last try did not show that it opens (one try takes up to 1 GB of memory for two seconds)."""
+        from . import config, facts, luks, machineagent, pieces, unlock
+        if self.locked() or self.charge.holds() or self.restored() is not None:
+            return
+        body = facts.directives(body)
+        tried = re.search(rb"(?m)^kiwi-engine disk-tried ([0-9a-f]{64}) (yes|no|unknown) ([1-9][0-9]{0,10})$", body)
+        asked = b"kiwi-engine disk-check" in body.splitlines()
+        if not tried and not asked:
+            return
+        fleet = config.Fleet.load(self.fleet_path)
+        host = fleet.hosts.get(name)
+        key = self._agent_keys().get(name)
+        if not host or not key or key != machineagent.key(fleet, host):
+            return
+        password = luks.shown_key(host) if unlock._way(host) not in ("not encrypted", "in RAM") else ""
+        if not password:
+            return "disk-check - -" if asked else None
+        tag = luks.disk_tag(key, password)
+        if tried and tried[1].decode() == tag and int(tried[3]) <= self.clock() + machineagent.SKEW:
+            at, result = int(tried[3]), tried[2].decode()
+
+            def remember(state):
+                records = state.setdefault("luks_tried", {})
+                last = records.get(name) or {}
+                if last.get("tag") != tag:
+                    last = {}
+                if last.get("at", 0) < at:
+                    # An inconclusive check cannot clear a known rejection.
+                    record = dict(tag=tag, at=at, result=result)
+                    if result == "unknown":
+                        record.update(checked=last.get("checked"), rejected=last.get("rejected", False))
+                    else:
+                        record.update(checked=at, rejected=result == "no")
+                    records[name] = record
+            fleetstate.change(self.fleet_dir, remember)
+        if asked:
+            last = (fleetstate.read(self.fleet_dir).get("luks_tried") or {}).get(name) or {}
+            if last.get("tag") == tag and last.get("result") == "yes" and 0 <= self.clock() - last.get("at", 0) < luks.TRY_DAYS * 86400:
+                return "disk-check - -"
+            sealed = "-"
+            if re.search(rb"(?m)^luks=[0-9]+$", body):
+                sealed = base64.b64encode(pieces.seal(key, password.encode())).decode()
+            return "disk-check %s %s" % (tag, sealed)
+
     def answer(self, name, body):
         """What a machine's agent is told after its report was taken (report() gave None): the
         lines of its orders. Nothing for a last report: the machine goes down."""
@@ -14325,6 +14372,13 @@ class Control:
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the jobs for %s: %s" % (name, e))
             return None             # the machine drops its results when we answer
+        if b"kiwi-engine disk-" in body:
+            try:
+                line = self._disk_check(name, body)
+                if line:
+                    out.append(line)
+            except (KiwiError, OSError, ValueError):
+                util.warn("The disk password check for %s could not be completed." % name)
         try:
             out += self.standby_answer(name, body)
         except (KiwiError, OSError, ValueError) as e:

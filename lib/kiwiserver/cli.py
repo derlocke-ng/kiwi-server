@@ -2308,7 +2308,7 @@ def forget_machine(state, name, formatted=False):
     """A machine that left, out of what the network remembers. `formatted`: the network backup on its boot partition went with that."""
     from . import partmove
     for key in ("applied", "apply_waiting", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
-                "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
+                "hold_parts", "off", "installed_media", "luks_tried", "lost", "seen_ok", "gone", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
         if isinstance(state.get(key), dict):
             state[key].pop(name, None)
     for key in ("backup_last", "standby_kept"):
@@ -9997,6 +9997,7 @@ def cmd_status(args):
     asking = tang_asking(getattr(args, "reports", None)) if not args.ssh else set()
 
     def asked(h):
+        tried = luks.tried(h, remembered)
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
         # its agent's report of the last minutes is enough; without one a login, but only where it
         # answers: a machine that is off is said at once, no login waits for it (1 Dec 2026)
@@ -10064,6 +10065,8 @@ def cmd_status(args):
             if st:                      # (its story says why it does not answer: not "check power" beside it)
                 problems = [facts.problem("warn", st["text"], "rebuilt", st["line"], title=st["title"])] + \
                     [p for p in problems if p["key"] != "unreachable"]
+            if tried and tried["rejected"]:
+                problems.append(facts.problem("warn", luks.REJECTED, "disk-password"))
             return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "down", "locked": bool(at),
                     # waits where only a person unlocks it: through that master's tunnel (backlog 209)
                     "through": place[2] if place and place[2] else "",
@@ -10072,6 +10075,8 @@ def cmd_status(args):
         # a report's time is the one it came at, up to a minute ago: measured against now, every clock
         # looked a minute late ("the clock is -38 s off", the control page, 20 Nov 2026)
         measured = facts.parse(data, local_now=came)
+        if tried:
+            measured["luks_tried"] = tried
         peers = measured.pop("vpn_peers", None)
         if h.role != "master" or h.standby_of:
             measured.pop("vpn_error", None)
@@ -10150,6 +10155,8 @@ def cmd_status(args):
         elif o.get("story"):
             print("   ! %s" % o["story"])
             print("     %s" % facts.HINTS["rebuilt"])
+        if not o["ok"] and any(p["key"] == "disk-password" for p in o["problems"]):
+            print("   ! %s" % luks.REJECTED)
     accounts_again(args, fleet, roles, ms, up)
 
 
@@ -10528,7 +10535,7 @@ def _push_device(pushes, ready):
                 util.warn(message)
 
 
-def _enroll_one(args, pushes=None):
+def _enroll_one(args, pushes=None, messages=None):
     fleet, roles, ms = load(args)
     every = fleet.masters()
     if args.name not in fleet.hosts:
@@ -10555,12 +10562,29 @@ def _enroll_one(args, pushes=None):
         had = fleet.resolve_path("secrets/devices/%s.conf" % args.name)
         had = util.read_text(had) if device and os.path.isfile(had) else ""
         if args.remove:         # off every master: one that has it no longer is passed, one that does not answer said
-            gone, still = [], []
+            # Prepare the peer files in order, then overlap only the calls to the masters.
+            # Finish under the same lock, in order, including a failure during preparation.
+            removals, errors = [], {}
             for m in every:
                 one = copy.copy(args)
-                one.master, one.ssh = m.name, args.ssh if m is every[0] else None       # (--ssh is one machine's address)
+                one.master, one.ssh = m.name, args.ssh if m is every[0] else None
+                lines = []
                 try:
-                    enroll_one(one)
+                    push, finish = _enroll_one(one, messages=lines)
+                except KiwiError as e:
+                    errors[m.name] = e
+                    push, finish = None, None
+                removals.append((m, lines, push, finish))
+            gone, still = [], []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(every))) as pool:
+                work = [(m, lines, pool.submit(push) if push else None, finish) for m, lines, push, finish in removals]
+            for m, lines, result, finish in work:
+                for write, message in lines:
+                    write(message)
+                try:
+                    if m.name in errors:
+                        raise errors[m.name]
+                    finish(result.result())
                     gone.append(m.name)
                 except KiwiError as e:
                     if "there is no device called" not in str(e):
@@ -10643,11 +10667,14 @@ def _enroll_one(args, pushes=None):
         raise KiwiError("%s is a machine: it has one VPN group" % name)
     if len(set(wanted)) != len(wanted) or (len(wanted) > 1 and accessmod.JOIN_GROUP in wanted):
         raise KiwiError("--group %s: each group once, and %s alone" % (args.group, accessmod.JOIN_GROUP))
+    # During a removal each master's messages accompany its result, including the default group.
+    say = util.say if messages is None else lambda msg: messages.append((util.say, msg))
+    warn = util.warn if messages is None else lambda msg: messages.append((util.warn, msg))
     if host is None and not args.group and not args.address and not args.existing and accessmod.default_group(groups):
         # a new device: in a group without the admin pages, unless one is chosen
         args.group = accessmod.default_group(groups)
         wanted = [args.group]
-        util.say("%s: group %s (the default for a new device; --group chooses another)" % (name, args.group))
+        say("%s: group %s (the default for a new device; --group chooses another)" % (name, args.group))
     closed = accessmod.closed_of(vs, fleet.vpn_subnet())
     if host is None and not args.remove and not args.group and not args.address and not args.existing:
         # no group that a device could get without being asked for: never everything
@@ -10678,55 +10705,69 @@ def _enroll_one(args, pushes=None):
             try:
                 hold_address(fleet, accessmod.checked_address(name, address))
             except accessmod.DeviceError as e:      # (a device goes in any case: with it here no machine could be applied)
-                util.warn("%s Apply the masters before you add another device." % e)
+                warn("%s Apply the masters before you add another device." % e)
         if c is not None:
             note_vpn_off(fleet, master, [c["name"]])
             peers.delete(c["id"])
         mastersmod.forget_exit(fleet, name)
         for b in mastersmod.changing(fleet):        # a second master in use until lately: it runs with its own keys and peers yet
             if mastersmod.key_left(fleet, b.name, name) and not cut_left(fleet, b, name):
-                util.warn("%s did not answer: its VPN server takes %s until its next apply" % (b.name, name))
+                warn("%s did not answer: its VPN server takes %s until its next apply" % (b.name, name))
             mastersmod.drop_left(fleet, b.name, name)
-        silent = []
-        if c is not None or had:        # before its files here go, so the same command can finish after a cut
-            silent = wgplain.push_all(fleet, master, args.ssh, off=client_name)
-            if master.name in silent:       # (its files here stay: the same command goes on from there)
-                raise util.NamedError("vpn-place-kept", "%s did not answer: it accepts the WireGuard key of %s until its next update. "
-                                      "Remove it again" % (master.name, name))
-            if not silent:
-                note_vpn_off(fleet, master, [client_name], done=True)
-        if had:
-            os.remove(dest)
-        if os.path.isfile(pubfile):
-            os.remove(pubfile)
-        if c is None and not had:
-            raise KiwiError("there is no device called %s" % name)
-        ends = fleet.resolve_path("secrets/devices/%s.ends" % name)
-        left = [f for f in os.listdir(os.path.dirname(dest)) if f == name + ".conf" or (f.startswith(name + "@") and f.endswith(".conf"))] \
-            if os.path.isdir(os.path.dirname(dest)) else []
-        if not left:       # off every master: its groups and its end go too
-            now = config.Fleet.load(fleet.path)
-            if name in now.member_of():
-                save_members(now, now.masters()[0], {n: v for n, v in now.member_of().items() if n != name})
-            waits = _groups_wait(fleet)
-            if waits.pop(name, None):
-                _write_waits(fleet, waits)
-            from . import control
-            try:
-                control.Control.device_removed(fleet, name)
-            except KiwiError as e:      # (the device is off already: a second try would not find it any more)
-                util.warn("%s: its invitation could not be ended. %s" % (name, e))
-            if os.path.isfile(ends):
-                os.remove(ends)
-        if name.endswith("-join"):      # a one-time place: the master's own timer for it goes too
-            for m in [master] + list(fleet.standbys(master.name)):
+
+        timers = []
+
+        def push():
+            if c is None and not had:
+                return []
+            output = dict(say=say, warn=warn) if messages is not None else {}
+            silent = wgplain.push_all(fleet, master, args.ssh, off=client_name, **output)
+            if master.name not in silent and name.endswith("-join"):
+                for m in [master] + list(fleet.standbys(master.name)):
+                    try:
+                        backupmod.drop_end(remote.reach(m, args.ssh if m is master else None), client_name)
+                    except KiwiError as e:
+                        timers.append("%s: its timer for %s stays; it ends a VPN key that is gone (%s)" % (m.name, name, e))
+            return silent
+
+        def finish(silent):
+            if c is not None or had:
+                if master.name in silent:       # (its files here stay: the same command goes on from there)
+                    raise util.NamedError("vpn-place-kept", "%s did not answer: it accepts the WireGuard key of %s until its next update. "
+                                          "Remove it again" % (master.name, name))
+                if not silent:
+                    note_vpn_off(fleet, master, [client_name], done=True)
+            if had:
+                os.remove(dest)
+            if os.path.isfile(pubfile):
+                os.remove(pubfile)
+            if c is None and not had:
+                raise KiwiError("there is no device called %s" % name)
+            ends = fleet.resolve_path("secrets/devices/%s.ends" % name)
+            left = [f for f in os.listdir(os.path.dirname(dest)) if f == name + ".conf" or (f.startswith(name + "@") and f.endswith(".conf"))] \
+                if os.path.isdir(os.path.dirname(dest)) else []
+            if not left:       # off every master: its groups and its end go too
+                now = config.Fleet.load(fleet.path)
+                if name in now.member_of():
+                    save_members(now, now.masters()[0], {n: v for n, v in now.member_of().items() if n != name})
+                waits = _groups_wait(fleet)
+                if waits.pop(name, None):
+                    _write_waits(fleet, waits)
+                from . import control
                 try:
-                    backupmod.drop_end(remote.reach(m, args.ssh if m is master else None), client_name)
-                except KiwiError as e:
-                    util.warn("%s: its timer for %s stays; it ends a VPN key that is gone (%s)" % (m.name, name, e))
-        if not silent:                  # (else said there: a master that did not answer accepts its key until its next update)
-            util.say("%s is off the VPN: its WireGuard key no longer works" % name)
-        return
+                    control.Control.device_removed(fleet, name)
+                except KiwiError as e:      # (the device is off already: a second try would not find it any more)
+                    util.warn("%s: its invitation could not be ended. %s" % (name, e))
+                if os.path.isfile(ends):
+                    os.remove(ends)
+            for message in timers:
+                util.warn(message)
+            if not silent:                  # (else said there: a master that did not answer accepts its key until its next update)
+                util.say("%s is off the VPN: its WireGuard key no longer works" % name)
+
+        if messages is not None:
+            return push, finish
+        return finish(push())
     if own and any(x.get("publicKey") == own and x.get("name") != client_name for x in peers.clients()):
         raise KiwiError("something else on the VPN of %s has this WireGuard key: a phone makes a key of its own" % master.name)
     made = c is None

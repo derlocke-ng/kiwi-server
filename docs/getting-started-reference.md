@@ -37,7 +37,7 @@ wrong codes, restart from the stick to try again.
   the one you press is erased and installed on, the others stay as they are.
   (Or unplug the others and start again.)
 - One disk that is too small (under 16 GB): it installs nothing and says so.
-- The disk is encrypted. Until a network adopts the machine, its TPM unlocks
+- The disk is encrypted. Until a network adopts the machine and it was rebooted once after that, its TPM unlocks
   it; then the network's Tang servers do (network unlock: NBDE, Network-bound disk encryption),
   or a LUKS password you type at its screen. A machine
   without a TPM 2.0 (look for TPM, fTPM or PTT in its firmware settings) or with

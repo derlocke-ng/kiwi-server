@@ -238,9 +238,10 @@ less, use `target: debian`.
 
 **The starter stick** encrypts too, before there is any Tang server (a service on another
 machine that lets the disk unlock at boot, see [Disk unlock](#disk-unlock)): the machine's TPM 2.0 unlocks
-the disk until the network adopts it. Then `apply` adds the LUKS password for the console,
-binds the disk to the network's Tang servers (or leaves the LUKS password alone, when there is
-no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. A machine
+the disk until the network adopts it. Then `apply` adds the LUKS password for the console and Boot SSH, which needs a reboot.
+After that reboot the control node binds the disk to the network's Tang servers (or leaves the LUKS password alone, when there is
+no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. Until then the machine's page shows **TPM binding:
+Stays until its next reboot**, and whoever has the whole machine can start it. A machine
 without a TPM is installed plain only after PLAIN at its console. A disk that unlocks only with
 its LUKS password (no Tang server) means the machine no longer reboots automatically for updates:
 they are fetched and take effect with the next reboot, which someone does, with the LUKS
@@ -248,9 +249,7 @@ password at the console or sent by Kiwi if Boot SSH is on. A disk that is not en
 (under *Problems*), on the machine's page and in `status`.
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
-when they answer at build time, else the TPM at first. The first apply sets up Boot SSH, which needs a restart. After that
-restart the control node replaces the TPM binding with Tang by itself. Until then the machine's page shows **TPM binding: Stays
-until its next reboot**, and whoever has the whole machine can start it. First-run setup picks the
+when they answer at build time, else the TPM at first, as with the starter stick. First-run setup picks the
 Tang servers: the first machine on site with a static IP address runs the Tang server `home`,
 and the others are unlocked by it at boot; that first machine is unlocked with its LUKS
 password (a Tang server cannot unlock the machine it runs on). After a power cut someone types

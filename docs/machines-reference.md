@@ -38,8 +38,8 @@ there.
   The disk is encrypted. When the machine's Tang servers answer at build time,
   Clevis binds the disk to them (network unlock, NBDE: Tang
   servers on other machines unlock the disk at boot, see
-  [Security](security-reference.md#disk-unlock)). Otherwise its TPM stands in until the first
-  apply binds the Tang servers (or leaves only its LUKS password). The install checks for a TPM 2.0
+  [Security](security-reference.md#disk-unlock)). Otherwise its TPM stands in until the first reboot after
+  the first apply. Then the Tang servers unlock it (or only its LUKS password). The install checks for a TPM 2.0
   and 4 GB of memory first and stops with what to do when one is missing;
   *Disk encryption* off (its settings, Next install; `encryption: false` in the
   network file) installs it plain, by choice, and every

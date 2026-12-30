@@ -3583,7 +3583,7 @@ class OffboardDialog(OffboardPages, Area):
             return self.win.toast(said)
         again = Gtk.Button(label="Retry", halign=Gtk.Align.CENTER, css_classes=["pill"])
         again.connect("clicked", lambda *_: self.ask())
-        self.wait_for("Not offboarded", said, again)
+        self.wait_for("Not available now", said[:1].upper() + said[1:], again)
 
     def load(self):
         """Nothing is left of it, or a step back: the lists behind it anew."""

@@ -565,7 +565,7 @@ class AppPlaces(unittest.TestCase):
         # one that does not answer says so in that place, with Retry, and that asks again
         d, ran = self.offboard("the control node does not answer", self.VIEW)
         self.assertEqual((len(d.nav.stack), d.asking), (1, True))
-        self.assertEqual(self.env["Adw"].StatusPage.call_args.kwargs["title"], "Not offboarded")
+        self.assertEqual(self.env["Adw"].StatusPage.call_args.kwargs["title"], "Not available now")
         self.env["Gtk"].Button.return_value.connect.call_args.args[1](None)
         self.assertEqual((len(ran), len(d.nav.stack), d.asking), (2, 1, False))
         # a step that fails leaves its page as it is

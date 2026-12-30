@@ -42,8 +42,10 @@ def view(alone=False):
 def record():
     return {"name": "carla", "display": "Carla from the club", "account": True, "record": {"name": "carla", "steps": [
         {"key": "account", "title": "Account", "state": "ok"}, {"key": "controller:office-laptop", "title": "office-laptop", "state": "ok"},
-        {"key": "over:cloud@papaya", "title": "Files (Nextcloud)", "why": "To anna: 212 files, 1 calendar", "to": "anna", "state": "ok"},
+        {"key": "over:cloud@papaya", "title": "Files (Nextcloud)", "why": "To anna: 212 files, 1 calendar", "to": "anna", "came": "212 files, 1 calendar", "state": "ok"},
         {"key": "over:git@medlar", "title": "Git (Forgejo)", "why": "To bert: 3 repositories", "to": "bert", "state": "failed", "error": "Forgejo does not run", "job": "j2"},
+        {"key": "over:paperless@papaya", "title": "Documents (Paperless)", "why": "To hand over: 38 documents", "to": "", "state": "failed", "error": "", "has": "38 documents", "user": "carla",
+         "people": [["anna", "anna"], ["bert", "bert"]]},        # (it did not answer when this began; it does now)
         {"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "state": "running", "job": "j3"}],
         "hand": [dict(h, done=False) for h in view()["hand"]]}}
 
@@ -57,6 +59,8 @@ def cli(c, argv, *a, **k):
         return 0, json.dumps(PERSONS), ""
     if argv[:2] == ["control", "offboard"]:
         ASKED.append(argv[3:])
+        if NOW.pop("silent", False):
+            return 1, "", "error: the control node does not answer (papaya.home: No route to host)\n"
         if argv[3] == "--porcelain":
             return 0, json.dumps({"open": []}), ""
         if "--yes" in argv:
@@ -112,9 +116,15 @@ def script(win):
     yield from shot("b2-app-offboard-going", win)
     area.nav.pop()
     yield from settled(1500)
-    NOW["view"] = view(alone=True)
-    gui.OffboardDialog(win, "carla").present(win)
+    NOW["view"], NOW["silent"] = view(alone=True), True
+    dlg = gui.OffboardDialog(win, "carla")
+    dlg.present(win)
     yield from settled(1500)
+    yield from shot("b2-app-offboard-silent", win)
+    button(win.get_visible_dialog(), "Retry").emit("clicked")
+    yield from settled(1500)
+    if len(dlg.nav.get_navigation_stack()) != 1:
+        raise RuntimeError("a page is left under the answer")
     yield from shot("b2-app-offboard-alone", win)
     win.get_visible_dialog().force_close()
     yield from settled(700)

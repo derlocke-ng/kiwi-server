@@ -5796,7 +5796,7 @@ def make_app(control: Control):
         except KiwiError:               # the services are listed all the same
             hidden = {}
         by = {}
-        for t in with_logins(tiles([m for m in ms if m["phase"] not in ("enroll", "build", "install", "invalid", "bare")]), info):
+        for t in with_logins(tiles([m for m in ms if m["phase"] not in ("enroll", "build", "install", "invalid", "bare")]), info if allowed(request, "secrets") else None):
             t["public"] = not t["site"].endswith(domain)
             t["asked"], t["down"] = t["site"] in asked, asked.get(t["site"]) is False
             t["onion"] = hidden.get("%s.%s" % (t["site"].split(".", 1)[0], t["machine"]))
@@ -6832,7 +6832,7 @@ def make_app(control: Control):
         m["mesh"] = machtable.mesh_of(machtable.masters_in_use(_info)).get(name, "")     # two masters: a master's range
         shared = {}
         if not classic(request):            # Kiwi Server's hero, view switcher and Overview (kiwiserver.ui)
-            net = page_net()[0]
+            net = page_net(request=request)[0]
             if tab == "overview":           # (its System fold's app chips say their titles when pointed at)
                 net["titles"] = module_titles()
             for x in net["machines"]:       # its reinstall over the network in full: whether it can be, and why not
@@ -6874,7 +6874,7 @@ def make_app(control: Control):
                               ui_body=uihtml.draw(place["parts"], PageCtx(request, net, marks, "/hosts/%s?tab=%s" % (name, tab)
                                                                           if tab == "history" else "/hosts/" + name))
                               if tab in ("overview", "services", "backups", "history") else "")
-        return page("host.html", request, "/machines", live=True, m=m, **shared, tiles=tiles([m]), logins=logins_of(_info, name), tab=tab,
+        return page("host.html", request, "/machines", live=True, m=m, **shared, tiles=tiles([m]), logins=logins_of(_info, name) if allowed(request, "secrets") else [], tab=tab,
                     chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, starts=starts, own=own,
                     days=days, show=show, show_filters=timeline.FILTERS, badge=timeline.badge, clock=timeline.clock,
                     targets=same_kind(m, ms) if tab == "services" else [], fresh=machtable.FRESH,
@@ -9332,7 +9332,7 @@ def make_app(control: Control):
         what the control node knows of them, the note at the foot. Only reads, as /api/status."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        net = page_net()[0]
+        net = page_net(request=request)[0]
         net["health"], net["onion"] = services_known(net), onion_or_none() or {}
         return uimod.services_json(net, time.time())
 
@@ -10388,8 +10388,6 @@ def make_app(control: Control):
         if not any(m["name"] == name for m in net["machines"]):
             return RedirectResponse("/machines", status_code=303)
         shown, error, api = None, "", wants_json(request)
-        if show:
-            need(request, "secrets")
         if show and not api:
             try:
                 shown = control.login_password(user(request), name, show, address=address(request))
@@ -11479,8 +11477,10 @@ def make_app(control: Control):
             return request.query_params.get("look") == "classic"
         return os.environ.get("KIWI_UI") == "classic"
 
-    def page_net(full=False):
-        """What the shared places read, from the control node's state: the same fields as Kiwi Server's."""
+    def page_net(full=False, request=None):
+        """What the shared places read, from the control node's state: the same fields as Kiwi Server's. `request`: of a place
+        that leads to a machine's logins, which are an admin's: nobody else is told of them."""
+        logins = request is None or allowed(request, "secrets")
         ms, st, info = machines()
         said = {h.get("host"): h for h in st.get("hosts") or []}
         locked = control.locked()
@@ -11506,7 +11506,7 @@ def make_app(control: Control):
             x.update(windows.get(m["name"], {}))
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
-            x["logins"] = logins_of(info, m["name"])
+            x["logins"] = logins_of(info, m["name"]) if logins else []
             out.append(x)
         others = {x["name"]: x for x in out}
         for x in out:                       # (its apps that a person may start on their warm standby while it does not answer)
@@ -11988,7 +11988,7 @@ def make_app(control: Control):
     def shared_services(request):
         """Services from kiwiserver.ui: Kiwi Server's groups by machine, with what the control node knows of each service
         (up or down, its 90 days, its availability and response time)."""
-        net, _ms, _st, _info = page_net()
+        net, _ms, _st, _info = page_net(request=request)
         net["health"], net["onion"] = services_known(net), onion_or_none() or {}
         place = lists(request, "/services", uimod.services(net, time.time()))
         body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/services"))

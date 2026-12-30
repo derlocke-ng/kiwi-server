@@ -218,10 +218,7 @@ def add_standby(path, address, name=""):
     # required to build an ISO"), and once written in, media without Boot SSH, which waited at its console for a LUKS
     # password while Set up said nothing of it (the simulated network, 25 Dec 2026, backlog 523)
     in_ram = systems.get((hosts[master] or {}).get("target") or (data.get("defaults") or {}).get("target")).IN_RAM
-    opens = master_unlock(list(rings_at_home(data)))
-    # (off for every machine that says nothing: a rented server without a Tang server needs it, and its owner sees that it is on here)
-    if not opens and ((data.get("defaults") or {}).get("unlock") or {}).get("ssh") is False:
-        opens = {"ssh": True}
+    opens = master_unlock(list(rings_at_home(data)), data.get("defaults"))
     have[name] = {"endpoint": ip} if in_ram else dict({"endpoint": ip, "disk": "auto"}, **({"unlock": opens} if opens else {}))
     text = fleettext.put(util.read_text(path), ["hosts", master, "standby"], have)
     if text is None:
@@ -316,10 +313,13 @@ def rings_at_home(data):
     return {r: out[r] for r in AT_HOME if r in out}
 
 
-def master_unlock(rings):
+def master_unlock(rings, defaults=None):
     """`unlock` of a master away from home: the Tang servers at home, one of them is enough. Boot SSH is on by itself, with them and
-    without (config.boot_ssh_reasons): `ssh` is a person's word alone (backlog 770)."""
-    return {"rings": list(rings), "via": {r: FORWARDED[r] for r in rings}} if rings else {}
+    without (config.boot_ssh_reasons): `ssh` is a person's word alone (backlog 770). Written where the network's `defaults` switch it off
+    for every machine: a rented one that no Tang server opens without it waits at a screen nobody sees, and here its owner finds it on."""
+    all_of_them = (defaults or {}).get("unlock") or {}
+    on = {"ssh": True} if all_of_them.get("ssh") is False and (rings or not all_of_them.get("rings")) else {}
+    return dict(on, **({"rings": list(rings), "via": {r: FORWARDED[r] for r in rings}} if rings else {}))
 
 
 def second_tang(data, name):
@@ -513,11 +513,14 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         address = str(address or "").strip()     # one YAML string, even a name like yes or 123
         system = systems.get(target) if target else systems.for_add("master")
         if hasattr(system, "ENCRYPT_LINE") or master_target(provider) and not system.IN_RAM:   # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
-            rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
+            opens = master_unlock(list(rings_at_home(data)), data.get("defaults"))      # the Tang servers at home open it, as every machine
+            says = ["ssh: true"] if opens.get("ssh") else []
+            if opens.get("rings"):
+                says += ["rings: [%s]" % ", ".join(opens["rings"]), "via: { %s }" % ", ".join('%s: "%s"' % x for x in opens["via"].items())]
             if hasattr(system, "ENCRYPT_LINE"):
                 lines.append(system.ENCRYPT_LINE)
-            if rings:
-                lines.append("    unlock: { rings: [%s], via: { %s } }" % (", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)))
+            if says:
+                lines.append("    unlock: { %s }" % ", ".join(says))
         lines += ["" if target else "    target: %s" % system.NAME, "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
                   "      vpn-server: { wg_host: %s }" % json.dumps(address) if address else     # (empty: `validate` asks for it)

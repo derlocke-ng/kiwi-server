@@ -7025,33 +7025,57 @@ fi
             for x in marks:
                 write(os.path.join(st, x), "")
             write(os.path.join(st, "listing"), listing)
-            env = dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"], KIWI_AGENT_RUN=run)
+            env = dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"], KIWI_AGENT_RUN=run, KIWI_BOUND_ANEW=os.path.join(m, "anew", "bound"))
             subprocess.run(["bash", "-c", "eng=%s\n%s\nrings" % (shlex.quote(eng), body)], env=env, check=True, capture_output=True)
             said = util.read_text(os.path.join(eng, "rings")).strip() if os.path.exists(os.path.join(eng, "rings")) else None
             log = util.read_text(os.path.join(st, "log")).splitlines() if os.path.exists(os.path.join(st, "log")) else []
             return said, log
         a, b = "http://10.0.0.1:7500", "http://203.0.113.5:7612"
-        # its Boot SSH is out (cli.ring_tree_files): other Tang servers or another number are an apply's, new keys are not
-        stays = os.path.join(folder, "stays")
-        write(stays, "")
-        for listing, want in ((bound(1, b), tree(1, a)), (bound(1, a, b), tree(2, a, b)), (bound(1, a, b), tree(1, a))):
-            write(os.path.join(folder, "tree.json"), want + "\n")
+        # its Boot SSH is not confirmed (cli.ring_tree_files names the tree keys.json): other Tang servers, another number, the emergency key
+        # beside them, or one it does not know the way of are an apply's. New keys for exactly the way it is bound now are not
+        anew, way, summed, seen = (os.path.join(*x) for x in ((m, "anew", "bound"), (folder, "way"), (eng, "rings.sum"), (eng, "rings.way")))
+
+        def only_keys(text):
+            write(os.path.join(folder, "keys.json"), text + "\n")
+            write(way, unlock.way_print(json.loads(text)) + "\n")
+        plain, two = unlock.tree_of([{"url": a, "adv": {}}], 1), [{"url": u, "adv": {}} for u in (a, b)]
+        ways = {"one": plain, "two": unlock.tree_of(two, 2), "one of two": unlock.tree_of(two, 1),
+                "with the emergency key": unlock.tree_of(two, 2, [{"url": u, "adv": {"n": 1}} for u in (a, b)])}
+        self.assertEqual(len({unlock.way_print(t) for t in ways.values()}), 4)
+        renewed = unlock.tree_of([{"url": a, "adv": {"new": 1}}], 1)
+        self.assertEqual(unlock.way_print(renewed), unlock.way_print(plain))
+        for listing, was, want in ((bound(1, b), "one", plain), (bound(2, a, b), "with the emergency key", ways["two"]),
+                                   (bound(2, a, b), "two", ways["with the emergency key"]), (bound(1, a, b), "two", ways["one of two"]),
+                                   (bound(1, a), None, plain), (bound(1, a) + bound(1, a).replace("1:", "2:", 1), "one", plain)):
+            only_keys(json.dumps(want, separators=(",", ":"), sort_keys=True))
+            write(summed, "the keys before\n")
+            if was:
+                write(seen, unlock.way_print(ways[was]) + "\n")
+            elif os.path.exists(seen):
+                os.unlink(seen)
             said, log = go(listing)
-            self.assertEqual(log, [])
+            self.assertEqual(log, [], (listing, was, want))
             self.assertIn("Run Apply", said)
-        write(os.path.join(eng, "rings.sum"), "the keys before\n")
-        tree(1, a)
+        self.assertFalse(os.path.exists(anew))
+        only_keys(json.dumps(renewed, separators=(",", ":"), sort_keys=True))
+        write(summed, "the keys before\n")
+        write(seen, unlock.way_print(plain) + "\n")
+        go(bound(1, a), "transient")                                            # it did not take: tried again, not given to an apply
+        self.assertEqual(util.read_text(seen).strip(), unlock.way_print(plain))
+        os.utime(os.path.join(eng, "rings.tried"), (1, 1))
         self.assertEqual(go(bound(1, a))[1][-1], "unbind 1")
-        self.assertEqual(go(bound(1, a))[1], [])
-        for x in (stays, os.path.join(eng, "rings.sum")):
+        # (bound anew: this start says nothing of the binding that is there now, unlock.OPENED_BY_TANG)
+        self.assertTrue(os.path.exists(anew))
+        self.assertEqual((go(bound(1, a))[1], util.read_text(seen).strip()), ([], unlock.way_print(plain)))
+        for x in (os.path.join(folder, "keys.json"), way, seen, summed, anew, os.path.join(eng, "rings")):
             os.unlink(x)
-        os.unlink(os.path.join(eng, "rings"))
         tree(1, a)
         self.assertEqual(go(bound(1, a)), ("ok", []))                           # bound as named: nothing to do
         new = tree(1, b)                                                        # its Tang server moved to the master
         said, log = go(bound(1, a))
         self.assertTrue(said.startswith("bound "), said)
         self.assertEqual(log, ["bind k1 %s" % new, "unbind 1"])                   # the new one first, then the old one goes
+        self.assertTrue(os.path.exists(anew))
         self.assertEqual([x for x in os.listdir(run) if x != "kiwi-apply.lock"], [])   # the key it opened with is gone
         self.assertEqual(go(bound(1, b))[1], [])                                # and now it is bound so
         tree(2, a, b)                                                           # two of them now
@@ -11905,6 +11929,7 @@ class TestUnlock(Base):
         reports = os.path.join(self.tmp, "reports")
         os.makedirs(reports, exist_ok=True)
         h = f.hosts["lychee"]
+        unlock._boot_ssh_is(h, "there")
         files = lambda: cli.ring_tree_files(f, self.roles, self.ms, h)                     # noqa: E731
         adv = {"payload": "x", "protected": "y", "signature": "z"}
         with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": reports}):

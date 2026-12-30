@@ -666,6 +666,126 @@ class TestSafeApply(t.Base):
             self.install.return_value, bound[0] = self.PENDING, b"free /dev/vda3\n"
             self.assertEqual(apply()[2:], ("install", {}, False))
 
+    def test_every_old_way_waits_not_only_the_first(self):
+        """The disk is bound twice (a new binding that was cut off, or one a person made), or has the slot of its TPM: only the first Tang
+        binding was looked at, and each of the others was removed before Boot SSH had started once (Codex, 30 Dec 2026)."""
+        other, tpm = self.listing.replace("http://one", "http://old").splitlines()[1].replace("1:", "2:"), "3: tpm2 '{\"hash\":\"sha256\"}'"
+        first = self.listing
+        for name, listing, word in (("a second Tang binding", first + other + "\n", "replace"), ("the TPM", first + tpm + "\n", "tpm"),
+                                    ("the TPM alone", "device /dev/vda3\n" + tpm + "\n", "tpm"),
+                                    ("both", first + other + "\n" + tpm + "\n", "replace")):
+            for target in ("ucore", "debian"):
+                h = self.host_as_it_is(ssh=True, target=target)
+                boot = targets.get(target).boot
+                with self.subTest(old=name, target=target), mock.patch.object(boot, "prepare", return_value=""), \
+                        mock.patch.object(boot, "before_bind", create=True), \
+                        mock.patch.object(boot, "install_ssh", return_value=self.PENDING) as install:
+                    self.listing, self.proofs = listing, []
+                    unlock._boot_ssh_is(h, "gone")
+                    with self.assertRaises(unlock.BootSSHWaits) as waits:
+                        unlock.bind(h, "t", {})
+                    self.assertIn("TPM binding" if word == "tpm" else "old Tang binding", str(waits.exception))
+                    self.assertEqual((self.proofs, self.word(h), h.boot_ssh_next), ([], word, word))
+                    install.side_effect = util.KiwiError("full")
+                    with self.assertRaises(unlock.BootSSHFailed):
+                        unlock.bind(h, "t", {})
+                    self.assertEqual(self.proofs, [])
+                    install.side_effect, install.return_value = None, (b"ssh-ed25519 AAAAboot", [])
+                    sent = []
+                    with mock.patch.object(unlock, "_listing", side_effect=[listing, first]), mock.patch.object(
+                            unlock.remote, "run", lambda t, script, data=None, **k: sent.append(data) or b"" if script == unlock.BIND_SCRIPT else b""):
+                        unlock.bind(h, "t", {})             # it started with it: now all of them go
+                    self.assertEqual([d.decode().splitlines()[3] for d in sent], [" ".join(ln[0] for ln in listing.splitlines()[1:])])
+        self.listing = first
+
+    def test_the_tpms_slot_of_a_coreos_machine_stays_until_boot_ssh_has_started(self):
+        """No Tang server, or none that answers, and the TPM's slot from its install is the one way in: it went with the apply that only
+        staged Boot SSH. After a power cut its boot system had neither (Codex, 30 Dec 2026)."""
+        ran = []
+
+        def run(tgt, script, data=None, **kw):
+            ran.append(script)
+            return b"dev /dev/vda3\n1: tpm2 '{}'\n" if "bindings \"$d\"" in script else b"free /dev/vda3\n" if script == unlock.BOUND_SCRIPT else b""
+        with mock.patch.object(unlock.remote, "run", run):
+            for settings, step in (({"rings": []}, lambda h: cli.without_tang(h, "t")),
+                                   ({"rings": []}, lambda h: cli.without_tang(h, "t", control=True)),
+                                   ({"rings": ["one"], "ssh": True}, lambda h: cli.tang_away(h, "t", {}, util.KiwiError("silent")))):
+                h = self.fleet({"hosts": {"client": {"target": "ucore", "unlock": settings}}}).hosts["client"]
+                util.make_folder(os.path.dirname(unlock.luks.key_file(h)))
+                util.write_text(unlock.luks.key_file(h), "password", 0o600)
+                self.listing = "device /dev/vda3\n1: tpm2 '{}'\n"
+                with mock.patch.object(util, "warn"), mock.patch.object(cli, "data_disk_keys"):
+                    unlock._boot_ssh_is(h, "")
+                    for answer, gone, word in ((self.PENDING, False, "tpm"), (self.PENDING, False, "tpm"), (util.KiwiError("full"), False, "tpm"),
+                                               ((b"ssh-ed25519 AAAAboot", []), True, "there")):
+                        ran.clear()
+                        unlock.forget_images(h)
+                        self.install.side_effect = [answer]
+                        step(h)
+                        with self.subTest(settings=settings, answer=answer):
+                            self.assertEqual((unlock.DROP_TPM_SCRIPT in ran, self.word(h)), (gone, word))
+            # switched off by a person: it goes, as it did
+            h = self.fleet({"hosts": {"client": {"target": "ucore", "unlock": {"rings": [], "ssh": False}}}}).hosts["client"]
+            ran.clear()
+            cli.without_tang(h, "t")
+            self.assertIn(unlock.DROP_TPM_SCRIPT, ran)
+
+    def test_a_listing_that_says_nothing_is_no_disk_without_a_binding(self):
+        """Clevis failed, or named no binding though the disk's header has one: read as "not bound", the machine was bound anew without
+        waiting for Boot SSH, its TPM's slot went, and its Tang servers forgot it (Codex, 30 Dec 2026)."""
+        dump = "LUKS header information\nVersion:       \t2\nTokens:\n%sDigests:\n  0: pbkdf2\n"
+        token = "  %d: clevis\n\tKeyslot:    1\n"
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("clevis", 'cat "$D/list"; exit "$(cat "$D/rc")"'), ("cryptsetup", '[ -s "$D/dump" ] && cat "$D/dump"')):
+                util.write_text(os.path.join(d, name), "#!/bin/bash\n" + text + "\n")
+                os.chmod(os.path.join(d, name), 0o755)
+            for listed, rc, header, says in (
+                    ("1: sss '{}'\n", 0, dump % (token % 0), "bound"), ("1: tang '{}'\n", 0, "", "bound"), ("", 0, dump % "", "free"),
+                    ("", 1, dump % "", "free"), ("1: tpm2 '{}'\n", 0, dump % (token % 0), "free"), ("", 0, dump % (token % 0), "unknown"),
+                    ("", 1, dump % (token % 0), "unknown"), ("1: tpm2 '{}'\n", 0, dump % (token % 0 + token % 1), "unknown"),
+                    ("", 0, "", "unknown"), ("", 1, "", "unknown"), ("", 1, "Version:       \t1\n", "free")):
+                for name, text in (("list", listed), ("rc", str(rc)), ("dump", header)):
+                    util.write_text(os.path.join(d, name), text)
+                got = subprocess.run(["bash", "-c", "set -eu\n" + unlock.BINDS + "binds /dev/vda3"], capture_output=True, text=True, check=True,
+                                     env={"PATH": d + ":" + os.environ["PATH"], "D": d}).stdout.strip()
+                self.assertEqual(got, says, (listed, rc, header))
+        h = self.host()
+        for out, is_ in ((b"", None), (b"unknown /dev/vda3\n", None), (b"free /dev/vda3\nunknown /dev/vdb\n", None),
+                         (b"free /dev/vda3\nbound /dev/vdb\n", True), (b"free /dev/vda3\n", False)):
+            with mock.patch.object(unlock.remote, "run", return_value=out):
+                self.assertIs(unlock.tang_bound(h, "t"), is_, out)
+        # its Tang servers go on answering for it while one of its disks may have a binding
+        h = self.fleet({"hosts": {"client": {}}}).hosts["client"]
+        tangkeys.applied_now(h.fleet, "client", {"rings": ["one"], "threshold": 1})
+        with mock.patch.object(unlock.remote, "run", return_value=b"left /dev/vda3\n"), self.assertRaisesRegex(util.KiwiError, "may still have"):
+            unlock.unbind_rings(h, "t")
+        self.assertIn("client", tangkeys.applied(h.fleet))
+        # and nothing of the machine's own changes where the binding is not known
+        ran = []
+        with mock.patch.object(unlock, "rings_bound", side_effect=util.KiwiError("no answer")), mock.patch.object(util, "warn"), \
+                mock.patch.object(cli, "data_disk_keys"), \
+                mock.patch.object(unlock.remote, "run", lambda tgt, script, data=None, **kw: ran.append(script) or b""):
+            cli.tang_away(h, "t", {}, util.KiwiError("silent"))
+        self.assertNotIn(unlock.DROP_TPM_SCRIPT, ran)
+
+    def test_the_listing_of_an_apply_that_lacks_what_the_header_names(self):
+        self.doCleanups()
+        super().setUp()
+        h = self.host_as_it_is()
+        code = lambda text: base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")  # noqa: E731
+        inner = {"clevis": {"pin": "tang", "tang": {"url": "http://one", "adv": {"keys": [{"key_ops": ["deriveKey"], "crv": "P-521", "x": "x", "y": "y"}]}}}}
+        top = {"clevis": {"pin": "sss", "sss": {"t": 1, "jwe": [code(json.dumps(inner)) + ".x"]}}}
+        token = "token %s\n" % json.dumps({"type": "clevis", "keyslots": ["1"], "jwe": {"protected": code(json.dumps(top))}})
+        for out, bad in (("device /dev/vda3\n" + token, "did not list"), ("", "no disk"),
+                         ("device /dev/vda3\n1: tang '{\"url\":\"http://one\"}'\n" + token, None),        # (one a person made: left alone)
+                         ("device /dev/vda3\n1: sss '{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"http://one\"}]}}'\n" + token, None), ("device /dev/vda3\n", None)):
+            with mock.patch.object(unlock.remote, "run", return_value=out.encode()), mock.patch.object(unlock.luks, "keep_opens"), \
+                    mock.patch.object(unlock.luks, "known_opens", return_value=""):
+                if bad:
+                    self.assertRaisesRegex(util.KiwiError, bad, unlock._listing, h, "t", "k")
+                else:
+                    self.assertEqual(unlock._listing(h, "t", "k"), out)
+
     def test_a_new_control_node_gets_ssh_before_replacing_a_binding(self):
         h = self.fleet({"hosts": {"client": {"role": "node", "node": {"modules": ["control"]},
                                              "unlock": {"rings": ["one", "two"], "threshold": 2}}}}).hosts["client"]
@@ -823,7 +943,8 @@ class TestSafeApply(t.Base):
             away.add("two")
             apply(False, 1800)                          # one that cannot be asked cannot say it
             away.clear()
-            for minutes_end, proven in (("close", True), ("", False)):      # "": by a timer of an older release, which notes nothing
+            # "": by a timer of an older release, which notes nothing: its end counts from the first look that finds it closed
+            for minutes_end, proven in (("close", True), ("", False)):
                 at(6000)
                 boxes["two"].t("open", "15", "client.now")
                 at(6060)
@@ -833,6 +954,17 @@ class TestSafeApply(t.Base):
                     os.remove(os.path.join(boxes["two"].ram(), "client.now.jwk"))
                 at(6500)
                 apply(proven, 400)
+            at(7000)
+            apply(True, 450)                            # (it started after that look)
+            # opened, opened by, and taken out of the memory by that timer; then a start, and nobody looked before it
+            boxes["two"].t("open", "60", "client.now")
+            os.remove(os.path.join(boxes["two"].ram(), "client.now.jwk"))
+            at(7400)
+            apply(False, 300)
+            at(7500)
+            apply(False, 300)
+            at(7900)
+            apply(True, 300)
             at(20)                                      # the Tang servers' machine started since: what was before is not known
             for ring in boxes:
                 for name in os.listdir(boxes[ring].ram()):
@@ -982,6 +1114,25 @@ class TestSwitch(test_unlock_set.Controls):
                 now = config.Fleet(path, data).hosts
                 self.assertTrue(unlock.tang_only(now["quince"]))
                 self.assertEqual((now["gate"].boot_ssh_reason, now["gate"].cfg["unlock"]["ssh"]), ("set", True))        # (a person's stays)
+
+    def test_a_rented_master_is_added_with_boot_ssh_where_the_network_switched_it_off(self):
+        """defaults: unlock.ssh false, and no Tang server at home, or one that comes through Boot SSH's own tunnel: the standby master was added
+        without a word, inherited "off", and waited at a screen nobody sees. 2.452.0 wrote it on (Codex, 30 Dec 2026)."""
+        path = os.path.join(self.tmp, "rented.yaml")
+        for tang, off, on in ((False, True, True), (True, True, True), (False, False, False), (True, False, False)):
+            node = {"role": "node", "node": {"modules": ["mesh", "tang"], "tang": {"rings": {"home": 7500}}} if tang else {"modules": ["mesh"]}}
+            util.write_text(path, yaml.safe_dump({"defaults": self.base_defaults(**({"unlock": {"ssh": False}} if off else {})), "hosts": {
+                "gate": {"role": "master", "target": "debian", "debian": {"encrypt": True}, "unlock": {"ssh": True},
+                         "master": {"vpn-server": {"wg_host": "203.0.113.7"}}},
+                "fig": dict(node, network={"dhcp": False, "address": "192.168.2.30/24", "gateway": "192.168.2.1"})}}))
+            setup.add_standby(path, "203.0.113.8")
+            setup.add_host(path, "plum", "master", target="debian", address="203.0.113.9")
+            data, hosts = yaml.safe_load(util.read_text(path))["hosts"], config.Fleet.load(path).hosts
+            for name, own in (("gate-b", data["gate"]["standby"]["gate-b"]), ("plum", data["plum"])):
+                with self.subTest(name=name, tang=tang, off=off):
+                    self.assertEqual((own.get("unlock") or {}).get("ssh"), True if on else None)
+                    self.assertEqual((own.get("unlock") or {}).get("rings"), ["home"] if tang else None)
+                    self.assertTrue(hosts[name].cfg["unlock"]["ssh"])
 
     def test_settings_in_the_app_and_on_the_page_show_the_same_choice(self):
         # Exercise the app's Settings rows without a display, as in TestForm.

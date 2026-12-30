@@ -471,13 +471,14 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
         else ring_why="$unknown_room The old binding stays. The agent will try again."; fi
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     }
-    # (this start was not opened by the binding that is there from now on: unlock.OPENED_BY_TANG)
+    # (before it changes: this start was not opened by the binding that is there from then on, unlock.OPENED_BY_TANG)
     [ -z "${4:-}" ] || { mkdir -p "${KIWI_BOUND_ANEW%/*}" && : > "$KIWI_BOUND_ANEW"; } || { rm -rf "$tmp"; return 1; }
     rm -f "${sum%.sum}.way"
     if ! LC_ALL=C clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$tree" > "$tmp/log" 2>&1; then
         if grep -Eiq 'no free (key|token) ?slot|all key ?slots (are )?full|header (is )?full|no space for (a )?new keyslot|not enough space in (the )?(LUKS )?(header|metadata)' "$tmp/log"; then
             delay=full; ring_why="$no_room The old binding stays. Run Apply."
         else ring_why="The new Tang binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-120)"; fi
+        [ -z "$have_w" ] || echo "$have_w" > "${sum%.sum}.way"
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
     fresh=$(new_sss_slot "$dev" "$slots")
@@ -485,6 +486,7 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
         || ! cryptsetup open --test-passphrase --key-slot "$fresh" --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
         [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
         ring_why="Its new Tang binding waits: the new Tang servers do not open the disk from this machine now."
+        [ -z "$have_w" ] || echo "$have_w" > "${sum%.sum}.way"
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
     echo "$want_s" > "$sum"

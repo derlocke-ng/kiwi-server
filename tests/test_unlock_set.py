@@ -75,7 +75,7 @@ class Controls(t.Base):
             "lime/home": {host: json.dumps(ADV), host + ".now": json.dumps(ADV)}}))
         with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": reports}):
             got = cli.ring_tree_files(f, self.roles, self.ms, f.hosts[host])
-        return json.loads(got[cli.RING_TREE][0].decode()) if got else None
+        return json.loads((got.get(cli.RING_TREE) or got[cli.RING_KEYS])[0].decode()) if got else None
 
 
 class TestTang(Controls):

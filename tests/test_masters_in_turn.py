@@ -638,6 +638,7 @@ class TestUpdateTakesThemInTurn(Base):
         """An update of gate that stops at its last look, with `needs` as careful.needs_restart: the calls that end its minutes."""
         from kiwiserver import tangkeys
         with mock.patch.object(careful, "needs_restart", needs), mock.patch.object(careful, "kept_from_restart", return_value=""), \
+                mock.patch.object(unlock, "_initramfs_ssh", lambda h, *a, **k: unlock._boot_ssh_is(h, "there") or []), \
                 mock.patch.object(tangkeys, "acts", return_value="planned"), mock.patch.object(unlock, "wanted", return_value=True), \
                 mock.patch.object(unlock, "waiting_place", return_value=None), mock.patch.object(unlock, "ring_servers", return_value={}), \
                 mock.patch.object(tangkeys, "let", return_value={"gate": ["lime"]}), mock.patch.object(tangkeys, "shut", return_value={}) as close:
@@ -1207,24 +1208,27 @@ class TestUpdateTakesThemInTurn(Base):
         util.write_text(luks.key_file(gate), "password", 0o600)
         key, own = b"ssh-ed25519 AAAAboot\n", dict(KIWI_CONTROL_HOST="gate", KIWI_CONTROL_JOB="1")
         for bad, env, flags in [(b, e, f) for b in (True, False) for e in ({}, own) for f in (["--careful", "--update"], ["--update"], ["--careful"], [])]:
-            cli.change_state(self.f, lambda s: s.pop("rendered", None))
+            cli.change_state(self.f, lambda s: [s.pop(k, None) for k in ("rendered", cli.BOOT_LEFT, unlock.BOOT_SSH)])
+            self.prints = b"free /dev/vda3\n"
             with mock.patch.dict(os.environ, env), mock.patch.object(targets.get("ucore").boot, "install_ssh", **(
                     {"side_effect": KiwiError("no room")} if bad else {"return_value": (key + b"boot-pending\n", [])})):
                 rc, out, err = self.run_cli("apply", self.f.path, *flags, "gate")
             with self.subTest(failed=bad, own=bool(env), flags=flags):
-                rendered, text = cli.fleet_state(self.f)["rendered"]["gate"], out + err
+                state, text = cli.fleet_state(self.f), out + err
+                left = (state.get(cli.BOOT_LEFT) or {}).get("gate")
                 done = re.search(r"^:: gate: (applied|update complete|applying itself, detached.*)$", text, re.M)
                 if bad:
-                    self.assertEqual((rc, rendered), (1, "failed"), text)
+                    self.assertEqual((rc, left), (1, "apply"), text)
+                    self.assertIn("gate", cli.since_apply(self.f, self.roles, cli.Renderer(self.f, self.roles, os.path.join(self.tmp, "r"), None, self.ms))[0])
                     self.assertNotIn("update complete", text)
                     self.assertTrue(done is None or env, text)              # (its own apply was started all the same)
                     self.assertIn("not all boot systems are as set on gate: the next apply tries again", err)
                 else:
                     self.assertEqual(rc or 0, 0, text)
-                    self.assertNotEqual(rendered, "failed")
+                    self.assertIsNone(left)
                     self.assertTrue(done, text)
                     self.assertEqual("gate: update complete" in text, "--update" in flags and bool(env or "--careful" in flags), text)
-                self.assertEqual(unlock.next_start(self.f, "gate")[0], "" if bad else "install")
+                self.assertEqual(unlock.boot_ssh_word(self.f, "gate")[0], "try" if bad else "install")
 
     def test_an_existing_self_apply_cannot_answer_for_an_update(self):
         self.prints = b"kiwi-self-apply: running"

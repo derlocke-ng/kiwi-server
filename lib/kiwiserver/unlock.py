@@ -2159,7 +2159,7 @@ def _listing(host, tgt, key):
     luks.keep_opens(host, key, listing)
     if not listing.startswith("device "):
         raise KiwiError("%s: no disk on the machine opens with the LUKS password on record" % host.name)
-    if {s for s, sig in _bound_keys(listing).items() if sig} - {b[0] for b in _bound(listing)}:
+    if {s for s, sig in _bound_keys(listing).items() if sig} - set(re.findall(r"^(\d+): ", listing, re.M)):
         raise KiwiError("%s: Clevis did not list all bindings of its disk" % host.name)
     return listing
 

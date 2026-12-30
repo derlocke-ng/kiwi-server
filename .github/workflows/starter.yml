@@ -37,7 +37,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           fetch-depth: 0
@@ -65,7 +65,7 @@ jobs:
           docker run --rm -v "$PWD/out:/out" -v "$PWD/cache:/cache" --entrypoint kiwi-server "$image" \
               build --starter --output /out/kiwi-starter.iso --cache /cache --toolchain native
           (cd out && sha256sum kiwi-starter.iso > SHA256SUMS && cat SHA256SUMS)
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
         if: steps.has.outputs.done != '1'
       - name: sign it
         if: steps.has.outputs.done != '1'

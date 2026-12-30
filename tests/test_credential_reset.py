@@ -537,6 +537,31 @@ class TestCredentialReset(WebBase):
                 controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", Api(), self.keys["laptop"], NEW, self.recovery, asked - 5)
         self.all_new()
 
+    def test_a_lost_answer_while_the_step_still_waits(self):
+        """It waits at the control node for a job to end, and is done after the first look: nobody may be told that nothing changed."""
+        self.do("ask", "laptop")
+        self.do("confirm", "phone")
+        asked, looks = self.r.wait.request["at"], []
+
+        def finish(late):
+            looks.clear()
+
+            def call(api, method, path, body=None):
+                if path.endswith("/finish"):
+                    self.sent = body
+                    return 502, {}
+                looks.append(path)
+                if len(looks) == late:
+                    self.assertEqual(self.api("POST", "/api/credential-reset/finish", "laptop", self.sent)[0], 200)
+                return self.api(method, path, "laptop")
+            with mock.patch.object(controlsync, "pull_api"), mock.patch.object(controlsync.time, "sleep"):
+                controlsync.reset_finish(self.c.fleet_dir, "fleet.yaml", type("Api", (), {"call": call})(), self.keys["laptop"], NEW, self.recovery, asked)
+        with self.assertRaisesRegex(KiwiError, "^keep the new recovery key and password: both may be new already") as e:
+            finish(0)
+        self.assertEqual(util.error_name(e.exception), "recovery-not-sent")
+        finish(3)
+        self.all_new()
+
     def test_told_on_the_channels_with_the_store_closed(self):
         """Who closes the store and asks then is told of all the same: asking takes its key, for the notification settings."""
         del self.r._tell

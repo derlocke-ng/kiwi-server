@@ -2911,12 +2911,20 @@ def reset_finish(fleet_dir, fleet_name, api, key, password, recovery, asked=0):
         # the answer is lost, not what was done: how it ended is asked
         try:
             now = reset_api(api)
+            for _ in range(6):          # (the step may still wait there for a job to end: Control.MOVE_WAIT)
+                if now.get("state") != "ready" or now.get("begun"):
+                    break
+                time.sleep(5)
+                now = reset_api(api)
         except (KiwiError, OSError):
             raise util.NamedError("recovery-not-sent", KEEP_BOTH + "the control node did not say whether it took them (%s)" % e)
         if now.get("begun"):
             raise util.NamedError("recovery-not-sent", KEEP_BOTH + "they count from now on, and the control node's disk failed in the last step")
         last = now.get("last") or {}
         if last.get("how") != "done" or last.get("asked") != asked:
+            if now.get("state") == "ready":         # (refused, or still under way there)
+                raise util.NamedError("recovery-not-sent", KEEP_BOTH + "both may be new already. Look at the credential reset again in "
+                                      "some minutes: while it is still ready, it can be finished again")
             raise KiwiError("the control node did not take them (%s): nothing changed" % e)
     try:
         pull_api(fleet_dir, fleet_name, key=key)

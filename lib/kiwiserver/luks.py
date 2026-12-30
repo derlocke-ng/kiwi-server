@@ -114,10 +114,16 @@ still() { [ -n "$known" ] && [ "$kdev" = "$dev" ] && [ "$(headsum "$kdev")" = "$
 # the scripts here and in unlock.py are about the disk its system is on, and find that one alone (atrest.OWN_DISKS).
 DATA_TABLE = "/etc/kiwi-server/disks/table"
 DATA_OPENER = "/usr/local/sbin/kiwi-data-disks"
-# Which disk each of them was at the last apply (NAME LUKS-UUID ID a line), by what the disk itself says: its WWN, else its serial number, and
-# no line for one that says neither. A copy of a disk has its LUKS UUID and not its ID: an erase leaves it (wipe.LOOK)
+# Which disk each of them was at the last apply (NAME LUKS-UUID ID a line), and no line for one that says nothing of itself. A copy of a
+# disk has its LUKS UUID and not its ID: an erase leaves it (wipe.LOOK). An ID is a sum of what the disk says of itself, its WWN, else its
+# serial number, and of the partition's own id: a copy can be on another partition of the same disk. Several disks (RAID, multipath): one each
 DATA_DEVICES = "/etc/kiwi-server/disks/devices"
-DISK_ID = r"""disk_id() { lsblk -n -s -P -o TYPE,SERIAL,WWN "$1" 2>/dev/null | awk -F'"' '$2 == "disk" { x = $6 != "" ? $6 : $4; gsub(/[^A-Za-z0-9._:-]/, "_", x); if (x != "") print x }' | sort -u | paste -sd, -; }"""
+DISK_ID = r"""disk_id() {
+    rows_=$(lsblk -n -s -P -o TYPE,SERIAL,WWN,PARTUUID "$1" 2>/dev/null) || return 1
+    printf '%s\n' "$rows_" | awk -F'"' '$2 == "part" { p = $8 } $2 == "disk" { if ($6 != "") w["wwn " $6 " " p]; else if ($4 != "") s["serial " $4 " " p] }
+        END { for (x in w) { print x; n = 1 } if (!n) for (x in s) print x }' | sort | while IFS= read -r x_; do printf '%s' "$x_" | sha256sum | cut -c1-24; done | paste -sd, -
+}
+same_disk() { for x_ in $(echo "$1" | tr , ' '); do case ",$2," in *",$x_,"*) return 0 ;; esac; done; return 1; }"""
 
 
 def opens_path(host):

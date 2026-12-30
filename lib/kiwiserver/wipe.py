@@ -66,6 +66,7 @@ slots() {
 #   twice WHERE                  two disks have its LUKS id (a copy of it is attached) and neither is mounted there
 #   copy WHERE                   a disk has its LUKS id and is not the disk of the last apply (luks.DATA_DEVICES): a copy of it. Never erased
 #   sought UUID                  after each of those three: the LUKS id it was looked for by
+#   is UUID ID                   after a data disk: which disk it is (luks.DISK_ID). ERASE takes no other one
 #   also WHERE                   another volume on the system's LUKS disk (LVM): it goes with it
 #   other DEV UUID SIZE WHERE    any other LUKS disk ("-": not mounted; UUID "-": its header does not say it)
 #   plain DEV SIZE WHERE         anything else that is not encrypted ("-": not mounted; "swap")
@@ -126,10 +127,11 @@ while IFS='	' read -r at spec before; do
             d=$(blkid -c /dev/null -t UUID="$id" -o device 2>/dev/null)
             [ "$(printf '%s\n' "$d" | wc -l)" = 1 ] || { echo "twice $at"; echo "sought $id"; continue; }
         fi
-        was=$(awk -v u="$id" '$2 == u { print $3; exit }' /etc/kiwi-server/disks/devices 2>/dev/null)
+        was=$(awk -v u="$id" '$2 == u { print $3; exit }' /etc/kiwi-server/disks/devices 2>/dev/null) || [ ! -e /etc/kiwi-server/disks/devices ] || echo "unread devices"
+        is=; [ -z "$d" ] || is=$(disk_id "$d")
         if [ -z "$d" ]; then echo "missing $at"; echo "sought $id"
-        elif [ -n "$was" ] && [ "$(disk_id "$d")" != "$was" ]; then echo "copy $at"; echo "sought $id"        # (mounted or not: the machine opens a copy at its start as well)
-        elif ! known "$d"; then echo "data $d $(uuid "$d") $(slots "$d") $at"; fi
+        elif [ -n "$was" ] && ! same_disk "$is" "$was"; then echo "copy $at"; echo "sought $id"        # (mounted or not: the machine opens a copy at its start as well)
+        elif ! known "$d"; then echo "data $d $(uuid "$d") $(slots "$d") $at"; [ -z "$is" ] || echo "is $(uuid "$d") $is"; fi
         continue
     fi
     src=$(from --mountpoint "$real")
@@ -291,20 +293,22 @@ boot_copy() {
     .replace("@COPY@", backup.BOOT + "/" + backup.BOOT_FOLDER).replace("@FS@", "|".join(backup.BOOT_FS)) \
     .replace("@WORK@", backup.BOOT_WORK).replace("@WAIT@", "60")
 COPY_WORDS = ("gone", "none", "stays", "unsure", "unseen")
-ERASE = _WHOSE + BOOT_COPY + r'''
+ERASE = _WHOSE + BOOT_COPY + luks.DISK_ID + r'''
 trap '' HUP INT TERM PIPE
 list=$(cat)
-while read -r _kind u d; do
+# the disk that was looked at: by its LUKS id, and a data disk by what it says of itself too (a copy of it can stand at that name by now)
+that() { [ "$(uuid "$d")" = "$u" ] && { [ -z "$i" ] || same_disk "$(disk_id "$d")" "$i"; }; }
+while read -r _kind u d i; do
     [ -n "$d" ] || continue
-    [ "$(uuid "$d")" = "$u" ] && [ "$(slots "$d")" != '?' ] || { echo "absent $u"; exit 0; }
+    that && [ "$(slots "$d")" != '?' ] || { echo "absent $u"; exit 0; }
 done <<EOF
 $list
 EOF
 boot_copy
-while read -r kind u d; do
+while read -r kind u d i; do
     [ -n "$d" ] || continue
     # (the ones before it took their time: a disk that was unplugged leaves its name to another one)
-    [ "$(uuid "$d")" = "$u" ] || { echo "left $u"; [ "$kind" != system ] || exit 0; continue; }
+    that || { echo "left $u"; [ "$kind" != system ] || exit 0; continue; }
     had=$(slots "$d"); now=$had
     if [ "$had" != 0 ]; then
         cryptsetup luksErase --batch-mode "$d" </dev/null >/dev/null 2>&1
@@ -723,7 +727,7 @@ def shown_as(fleet, host, seen):
     # (on a rented server its provider formats every disk: what else is on them goes too, so it is in the mark. A review, 25 Dec 2026)
     others = [sorted([d["dev"], d.get("uuid") or ""] for d in f["other"]), sorted([d["dev"], d["at"]] for d in f["plain"] + f["open"])] if rented and f is not None else []
     text = json.dumps([fleet.machine_mark(host), bool(seen["tgt"]), None if f is None else [f["ram"], sorted(d["uuid"] for d in f["system"]),
-                       sorted(d["uuid"] for d in f["data"]), sorted(f["also"])] + others, _inventory(seen["server"]) if rented else seen.get("key", "")])
+                       sorted(d["uuid"] + d.get("id", "") for d in f["data"]), sorted(f["also"])] + others, _inventory(seen["server"]) if rented else seen.get("key", "")])
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -848,9 +852,12 @@ def look(host, tgt, mark, was=None, options=()):
             out[kind] += [] if kind == "also" and w[1] in out["also"] else [w[1]]       # (a volume group on several of its volumes)
         elif kind == "boot" and n == 2:
             out["boot"] += [] if w[1] in out["boot"] else [w[1]]
+        elif kind == "is" and n == 3:
+            for d in out["data"]:
+                d.update({"id": w[2]} if d["uuid"] == w[1] else {})
         elif kind == "sought" and n == 2:
             out["sought"] = out.get("sought", []) + [w[1]]
-        elif kind in ("open", "plain", "other", "missing", "twice", "copy", "also", "boot", "sought"):
+        elif kind in ("open", "plain", "other", "missing", "twice", "copy", "also", "boot", "sought", "is"):
             # (one left out in silence could be a disk in the clear that nobody is told of)
             raise KiwiError("%s: what it said of a disk does not read (%s)" % (host.name, line.strip()[:120]))
     return out
@@ -883,7 +890,7 @@ def erase(host, tgt, found, mark, options=()):
     for sure. What is raised has that word too (`copy`)."""
     disks = [("data", d) for d in found["data"]] + [("system", d) for d in found["system"]]
     system = {d["uuid"] for d in found["system"]}
-    lines = mark + "\n" + "".join("%s\t%s\t%s\n" % (k, d["uuid"], d["dev"]) for k, d in disks)
+    lines = mark + "\n" + "".join("%s\t%s\t%s%s\n" % (k, d["uuid"], d["dev"], "\t" + d["id"] if d.get("id") else "") for k, d in disks)
     said = remote.run(tgt, ERASE, lines.encode(), options=options, timeout=ERASE_SECONDS, strict=True).decode(errors="replace").splitlines()
     if said:            # (none at all: the connection ended, and nobody knows)
         _whose(host, said)
@@ -1000,7 +1007,7 @@ def luks_stays(rest):
     """Whether a LUKS disk stays as it was, by the sentences about what an erase left (remains, run): a data disk that is not attached or
     whose keys are not gone, or one that is in no settings (a data disk taken out of them, for one). A data disk opens with the machine's LUKS
     passwords, so those are set aside then and not deleted."""
-    return any(words in line for line in rest for words in ("the data disk at ", "the LUKS disk ", "the data disk with LUKS UUID "))
+    return any(words in line for line in rest for words in ("the data disk at ", "the disk at ", "the LUKS disk ", "the data disk with LUKS UUID "))
 
 
 def when_silent(host):

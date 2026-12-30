@@ -791,6 +791,10 @@ to `hello` also has `page`, the control page's address by the network's settings
 that knows another one goes there once `GET /api/charge` answers there as `acting`, with a
 certificate of the network's CA.
 
+404 `{"error": "unknown"}`: no controller of the network has this name. 503 `{"error": "store-closed",
+"closed": true}`: the control node cannot say it yet, because its secret store is closed, for example
+right after a restart. Ask again after a moment.
+
 A controller that can open the store sends `{"name":"pixel","can":["store-open"]}`
 to `POST /api/controller/hello`. The optional list holds up to eight distinct words
 matching `[a-z][a-z0-9-]{0,31}`. Other values are ignored. The first request with the returned

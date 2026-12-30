@@ -1,5 +1,6 @@
 """The secret store closed: every GET route of the page and the API says so, or answers without it, and none ends with 500
 (the Kiwi app's session, 30 Dec 2026: GET /devices and GET /api/control/where did, with a traceback)."""
+import contextlib
 import json
 import logging
 import os
@@ -121,6 +122,31 @@ class TestClosedStore(FormsBase):
         with mock.patch.object(self.c, "where", side_effect=KiwiError("another fault")):
             self.assertEqual(self.get("/api/control/where", APP)[0], 500)
 
+
+    def hello(self, name):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/api/controller/hello", data=json.dumps({"name": name}).encode(),
+                                                               headers={"Content-Type": "application/json"}), timeout=20) as r:
+                return r.status, sorted(json.loads(r.read()))
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_a_controller_is_not_told_that_it_was_removed(self):
+        """Whose a controller is that opens no store stands in the store: closed, right after a start, the control node cannot say that it
+        does not know it (spare lab, 25 Dec 2026). With the record's copy it can."""
+        self.assertEqual(self.hello("pixel"), (404, {"error": "unknown"}))
+        self.close()
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.c._persons_file())
+        self.assertEqual(self.hello("pixel"), (503, {"error": "store-closed", "closed": True}))
+        known = [n for n, _k in self.c.store.ways() if n != store.EMERGENCY][0]
+        self.assertEqual(self.hello(known)[0], 200)
+        util.write_text(self.c._persons_file(), json.dumps({"controllers": {}}))
+        self.assertEqual(self.hello("pixel"), (404, {"error": "unknown"}))
+        os.remove(self.c._persons_file())
+        with mock.patch.object(self.c.store, "ways", return_value=[]):      # (its copy is lost: the command offers what repairs it)
+            self.assertEqual(self.hello("pixel"), (404, {"error": "unknown"}))
 
 if __name__ == "__main__":
     unittest.main()

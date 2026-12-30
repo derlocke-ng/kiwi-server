@@ -5454,6 +5454,12 @@ class Control:
         """Can it not be said now whose the controllers are (_whose: the store is closed and has no copy of it)?"""
         return self._whose() is None
 
+    def knows_later(self, name):
+        """Can it not be said now whether `name` is a controller? The keys that only prove whose they are stand in the store (controllers),
+        and right after a start it is not open yet: "unknown" would tell that controller that it was removed. A node that knows no
+        controller at all has lost its copy, which no opening brings back: there "unknown" leads to what repairs it."""
+        return self.locked() and self.store.exists() and bool(self.store.ways()) and self.whose_unknown() and name not in self.barred()[0]
+
     def persons_gone(self):
         """Do roles count while not one controller has a person? After a restore from a network backup without them
         (backup.roles_restored), or with a record that cannot be read: an admin sets them again on the page."""

@@ -13,12 +13,14 @@ one fails test_every_name_used_is_made_to_happen.
 import ast
 import contextlib
 import glob
+import http.server
 import io
 import json
 import os
 import sys
 import tempfile
 import shutil
+import threading
 import types
 import unittest
 from unittest import mock
@@ -514,6 +516,45 @@ class TestNames(unittest.TestCase):
             rc, out, err = self.run_cli("control", "push", self.path)
         self.assertEqual((rc, err.names), (1, ("unknown-controller",)), err)
         self.assertIn("--by-ssh --force", err)
+
+    def refused_login(self, status, body):
+        """(name, words) of the error a controller's login ends with when the control node's address answers `status` with `body`."""
+        class Answers(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Answers)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        with self.assertRaises(KiwiError) as c:
+            controlsync.Api("http://127.0.0.1:%d" % srv.server_address[1]).login("desk", "AGE-SECRET-KEY-1X", self.tmp)
+        return util.error_name(c.exception), str(c.exception)
+
+    # (each of these was told "does not know a controller called desk", and Kiwi Server then offered to send its network data: backlog 486)
+    def test_store_closed(self):
+        name, words = self.refused_login(503, b'{"error": "store-closed", "closed": true}')
+        self.assertEqual(name, "store-closed")
+        self.assertIn("is closed, and only the store says whether desk is a controller", words)
+
+    def test_vpn_only(self):
+        page = util.read_text(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules", "reverse-proxy", "nginx.conf.j2"))
+        page = next(line for line in page.splitlines() if "vpn-only" in line).strip()[len('default "'):-2]
+        name, words = self.refused_login(403, page.encode())
+        self.assertEqual(name, "vpn-only")
+        self.assertIn("opens on the VPN only: turn the VPN on", words)
+
+    def test_a_login_while_the_control_page_starts(self):
+        name, words = self.refused_login(502, b"<html><h1>502 Bad Gateway</h1></html>")
+        self.assertEqual(name, "control-node-silent")
+        self.assertIn("does not answer (502)", words)
+        self.assertEqual(self.refused_login(404, b'{"error": "unknown"}')[0], "unknown-controller")
 
     def test_not_joined(self):
         """client list, client invite --code and control order, on a copy that belongs to no control node."""

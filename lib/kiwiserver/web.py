@@ -13030,6 +13030,8 @@ def make_app(control: Control):
             else:
                 blob = await run_in_threadpool(control.challenge, asked)
         if blob is None:
+            if await run_in_threadpool(control.knows_later, asked):
+                return JSONResponse({"error": "store-closed", "closed": True}, status_code=503, headers={"Cache-Control": "no-store"})
             return JSONResponse({"error": "unknown"}, status_code=404)
         # (`page`: the control page's address by the network's settings. A controller keeps the one it joined at until it knows this)
         page = await run_in_threadpool(control.page_named) if over is None else ""

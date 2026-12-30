@@ -179,18 +179,24 @@ class Update(unittest.TestCase):
             c = self.node()
             c.fleet_info = lambda: {"hosts": [{"name": "lime", "phase": "applied"}]}
             c.controllers = lambda: []
-            c._run = mock.Mock()
+
+            def finish(meta, *args):
+                meta.update(state="ok", started=c.clock(), ended=c.clock(), rc=0)
+                c._write(meta)
+            c._run = finish
+            start = c.start
+            c.start = lambda *a, **kw: start(*a, **dict(kw, wait=True))
             c.audit = mock.Mock()
             return c
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "lime"}), mock.patch.object(control, "VERSION", "2.1.0"):
             c = node()
             c.newest_release = lambda: "2.2.0"
             first = c.start("update", wait=True)
-            self.assertEqual(c.job(first)["action"], "self-update")
+            self.assertEqual((c.job(first)["action"], c.job(first)["state"]), ("self-update", "ok"))
             with mock.patch.object(control, "VERSION", "2.2.0"):
                 back = node()
                 job = back.job(back.handed_tick())
-            self.assertEqual((job["action"], job["hosts"], job.get("self_job")), ("update", ["lime"], first))
+            self.assertEqual((job["action"], job["hosts"], job.get("self_job"), job["state"]), ("update", ["lime"], first, "ok"))
             # handed over by the release before, which did not write whose job it was: it starts all the same
             c = node()
             c.newest_release = lambda: "2.2.0"

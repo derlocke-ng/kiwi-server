@@ -425,12 +425,14 @@ class RoutesTest(WebBase):
         jobs = {JOB: {"id": JOB, "action": "rotate-seed", "hosts": [], "state": "running", "ask": {}},
                 JOB[:-1] + "0": {"id": JOB[:-1] + "0", "action": "apply", "hosts": [self.machine], "state": "failed", "ask": {}},
                 JOB[:-1] + "1": {"id": JOB[:-1] + "1", "action": "service", "hosts": [self.machine], "state": "failed", "ask": {"at": "go-back"}},
-                JOB[:-1] + "2": {"id": JOB[:-1] + "2", "action": "apply", "hosts": [self.machine], "state": "failed", "ask": {"at": "192.168.1.30"}}}
+                JOB[:-1] + "2": {"id": JOB[:-1] + "2", "action": "apply", "hosts": [self.machine], "state": "failed", "ask": {"at": "192.168.1.30"}},
+                JOB[:-1] + "3": {"id": JOB[:-1] + "3", "action": "apply", "hosts": [self.machine], "state": "waiting", "ask": {"module": "without-backup:app"}}}
         done = []
         with mock.patch.object(self.c, "job", lambda jid: jobs.get(jid)), \
                 mock.patch.object(self.c, "stop", lambda jid, user="admin": done.append(("stop", jid)) or True), \
                 mock.patch.object(self.c, "again", lambda jid, user="admin", skip=False: done.append(("again", jid)) or JOB):
-            for jid, word in ((JOB, "controllers"), (JOB[:-1] + "0", "jobs"), (JOB[:-1] + "1", "updates"), (JOB[:-1] + "2", "settings")):
+            for jid, word in ((JOB, "controllers"), (JOB[:-1] + "0", "jobs"), (JOB[:-1] + "1", "updates"),
+                              (JOB[:-1] + "2", "settings"), (JOB[:-1] + "3", "settings")):
                 for role in may.ROLES:
                     with self.as_role(role):
                         del done[:]
@@ -444,6 +446,18 @@ class RoutesTest(WebBase):
                         self.refused(got[0], may.needs(word))
                         self.refused(got[1], may.needs(word))
                         self.assertEqual(done, [])
+
+    def test_stop_is_offered_only_to_who_may_apply_with_that_answer(self):
+        self.info["hosts"][0]["modules"] = ["app"]
+        with mock.patch.object(threading.Thread, "start"), mock.patch.object(self.c, "fleet_info", return_value=self.info):
+            jid = self.c.start("apply", [self.machine], module="without-backup:app")
+        for role in may.ROLES:
+            with self.as_role(role), self.subTest(role=role):
+                queue = self.call("GET", "/api/activity")[1]["queue"]
+                jobs = self.call("GET", "/api/jobs")[1]["queue"]
+                page = self.ask("/jobs/" + jid)[1]
+                self.assertEqual((queue[0].get("can_stop", True), jobs[0].get("can_stop", True), 'id="stop"' in page),
+                                 (role == "admin",) * 3)
 
     def test_a_jobs_log_is_for_who_may_start_jobs(self):
         """What a machine printed: a viewer sees how a job ended, not its log."""
@@ -467,8 +481,8 @@ class RoutesTest(WebBase):
                     self.assertEqual((log[0], log[1]["text"], text), (200, "the machine said so\n", (200, b"the machine said so\n")), role)
 
     def test_retry_is_offered_to_who_may_start_the_job(self):
-        for action, least in (("apply", "operator"), ("remove", "admin")):
-            job = {"id": JOB, "action": action, "hosts": [self.machine], "user": "admin", "state": "failed", "started": 1, "ended": 2, "rc": 1}
+        for action, ask, least in (("apply", {}, "operator"), ("remove", {}, "admin"), ("apply", {"module": "data-from:app:docker"}, "admin")):
+            job = {"id": JOB, "action": action, "ask": ask, "hosts": [self.machine], "user": "admin", "state": "failed", "started": 1, "ended": 2, "rc": 1}
             with mock.patch.object(self.c, "job", lambda jid: dict(job) if jid == JOB else None), \
                     mock.patch.object(self.c, "retry", lambda j: {"ask": "", "skip": False}):
                 for role in may.ROLES:

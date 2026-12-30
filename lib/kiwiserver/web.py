@@ -1424,9 +1424,11 @@ while, and when it is OK again. What everyone on your network sees without a log
 <label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off" required>
 <button class="primary">Adopt again</button></form>{% endif %}
 {% if archive %}<a class="btn primary" href="{{ archive.href }}">Download zip</a> <span class="muted">One download only.</span>{% endif %}
+{% if can_stop %}
 {% if job.state == "running" and not job.goes_on %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
 {% if job.state == "waiting" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? It has not begun: nothing changes.')">{{ tok }}<button>Stop</button></form>{% endif %}
+{% endif %}
 {% if following %}<details><summary>After this job</summary>
 <p>The next job starts only if this one succeeds and the machines it restarted report with their disks unlocked.</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="after" value="{{ job.id }}">
@@ -3978,13 +3980,16 @@ def make_app(control: Control):
             return ""
         return next((h["name"] for h in hosts if "dns" in (h.get("modules") or [])), hosts[0]["name"])
 
+    def job_args(j):
+        ask = j.get("ask") or {}
+        return j["action"], ask.get("at") or "", ask.get("module") or ""
+
     def queue_for(request):
         queued = control.queue()
         if queued:
             r = role(request)
             for q in queued:
-                ask = (control.job(q["id"]) or {}).get("ask") or {}
-                needs = maymod.job_needs(q["action"], ask.get("at") or "")
+                needs = maymod.job_needs(*job_args(control.job(q["id"]) or q))
                 if r is not None and needs and not maymod.allows(r, needs):
                     q["can_stop"] = False
         return queued
@@ -8252,7 +8257,8 @@ def make_app(control: Control):
                "restarted": "The control node restarted during this job: its own update. It is back.",
                "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
         may_log = allowed(request, "jobs")      # (its log is asked for by who may read it; its state and summary by everyone)
-        retry = may_retry(request, j)
+        can_stop = may_run(request, j)
+        retry = control.retry(j) if can_stop else None
         # SSH and sudo ask in the job, after Add machine has closed. Offer the field here, for that same machine only.
         adoption = None
         if j["action"] == "adopt-debian" and j["state"] == "failed" and j.get("error") in (adopt.SSH_PASSWORD, adopt.SUDO_PASSWORD) and allowed(request, "settings"):
@@ -8270,6 +8276,7 @@ def make_app(control: Control):
             say["ok"] = say["restarted"] = "The control node updated itself. The network's update starts by itself when it is back."
             say["stopped"] = "Stopped. The network's update does not follow; Update network starts both again."
             say["failed"] = ("This maintenance window is left out. The update starts by itself in the next one." if j.get("left_out") else
+                             j["error"] if not j.get("started") and j.get("error") else
                              "The control node did not update itself; the log says why. The network's update starts by itself in up to "
                              "%d minutes, on the release it has." % (selfupdate.FALLBACK // 60))
         elif cut:
@@ -8359,17 +8366,16 @@ def make_app(control: Control):
         machines = [h["name"] for h in (control.fleet_info() or {}).get("hosts") or []] if following else []
         return page("job.html", request, "/activity", following=following if machines else [], machines=machines,
                     asked=asked, job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
-                    retry=retry, may_log=may_log, archive=archive, adoption=adoption)
+                    retry=retry, can_stop=can_stop, may_log=may_log, archive=archive, adoption=adoption)
 
-    def may_retry(request, j):
-        """What Retry of a job would do (control.retry); None for who may not start it."""
-        return control.retry(j) if allowed(request, maymod.job_needs(j.get("action"), (j.get("ask") or {}).get("at") or "") or "jobs") else None
+    def may_run(request, j):
+        return allowed(request, maymod.job_needs(*job_args(j)) or "jobs")
 
     def need_job_of(request, jid):
         """A job's Stop and Retry take what starting it takes."""
         j = control.job(jid or "")          # (as Control.stop and Control.again find it)
         if j:
-            need_job(request, j.get("action"), (j.get("ask") or {}).get("at") or "")
+            need_job(request, *job_args(j))
 
     @app.post("/jobs/{jid}/stop")
     def job_stop(request: Request, jid: str, csrf: str = Form("")):
@@ -13500,7 +13506,7 @@ def make_app(control: Control):
         """The newest tasks (/api/v1/jobs): what each did, on which machines, how it ended. No output."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        return {"jobs": [job_fields(j) for j in control.jobs(50)], "queue": control.queue()}
+        return {"jobs": [job_fields(j) for j in control.jobs(50)], "queue": queue_for(request)}
 
     @app.get("/api/applying")
     def api_applying(request: Request, job: str = ""):
@@ -13525,7 +13531,7 @@ def make_app(control: Control):
         j = control.job(jid)
         if not j:
             return JSONResponse({"error": "no such job"}, status_code=404)
-        answer = dict(job_fields(j), retry=may_retry(request, j))
+        answer = dict(job_fields(j), retry=control.retry(j) if may_run(request, j) else None)
         archive = export_act(request, j)
         if archive:
             answer["file"] = archive

@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import careful, cli, control as controlmod, power, remote, timeline, util  # noqa: E402
+from kiwiserver import careful, cli, control as controlmod, power, remote, selfupdate, timeline, util  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, eventually, have, serve_app  # noqa: E402
 
 HOSTS = ["a", "b", "c"]
@@ -289,6 +289,47 @@ class TestJobQueue(QueueBase):
         self.c = controlmod.Control(self.f.path, kiwi_cmd=old.kiwi, run_dir=old.run + "-new")
         self.c.fleet_info, self.c.look, self.c.QUEUE_TICK = old.fleet_info, lambda: None, 0.1
 
+    def test_a_restored_job_asks_accounts_once_even_if_they_do_not_answer(self):
+        self.let("all")
+        for answer, state in ((util.KiwiError("Accounts did not answer."), "ok"), ([{"name": ["anna"]}], "failed")):
+            with self.subTest(state=state):
+                self.c._roles_put({"anna": ["operators"]})
+                with mock.patch.object(threading.Thread, "start"):
+                    jid = self.c.start("plan", ["a"], user="account:anna")
+                with mock.patch.object(controlmod.Control, "has_accounts", return_value=True), \
+                        mock.patch.object(controlmod.Control, "accounts_read", side_effect=[answer]) as read:
+                    self.restart()
+                    self.ended(jid, state)
+                    read.assert_called_once_with("list")
+        self.assertEqual(self.said(), ["plan-a"])
+
+    def test_a_password_job_cannot_run_after_switching_to_accounts(self):
+        with mock.patch.object(threading.Thread, "start"):
+            jid = self.c.start("plan", ["a"], user="admin")
+        self.let("all")
+        with mock.patch.object(controlmod.Control, "network_mode", return_value="accounts"):
+            self.restart()
+            self.ended(jid, "failed")
+        self.assertIn("password", self.c.job(jid)["error"])
+        self.assertEqual(self.said(), [])
+
+    def test_resume_waits_for_the_first_look_and_obeys_a_takeover(self):
+        with mock.patch.object(threading.Thread, "start"):
+            jid = self.c.start("plan", ["a"])
+        row = self.c._queue[0]["saved"]
+
+        def looked(timeout):
+            self.c._looked = True
+            self.c.charge.over = (1, "b")
+
+        with mock.patch.object(self.c.charge, "asks", return_value=True), mock.patch.object(self.c._turns, "wait", looked):
+            with self.assertRaisesRegex(util.KiwiError, "b is the control node"):
+                self.c._resume(self.c.job(jid), row)
+        self.c.charge.over = None
+        with mock.patch.object(self.c.charge, "now", return_value={"role": "spare"}):
+            with self.assertRaisesRegex(util.KiwiError, "spare"):
+                self.c._resume(self.c.job(jid), row)
+
     def test_restart_keeps_the_order_until_login_and_takes_each_job_only_once(self):
         # The service disappeared after accepting the jobs, before their threads ran.
         with mock.patch.object(threading.Thread, "start"), mock.patch.dict(os.environ, KIWI_CONTROL_HOST="a"):
@@ -356,6 +397,47 @@ class TestJobQueue(QueueBase):
         self.assertIn("hour", self.c.job(old)["error"])
         self.assertEqual(self.said(), [])
 
+    def test_damaged_jobs_do_not_hide_the_others_at_restart(self):
+        self.c._keep(dict(id="active", action="status", hosts=["a"], state="running"))
+        with mock.patch.object(threading.Thread, "start"):
+            waiting = self.c.start("plan", ["b"])
+        folder = os.path.join(self.c.dir, "jobs")
+        for jid, bad in (("bad", None), ("list", []), ("number", 0), ("missing", {"state": "running", "action": "apply"}),
+                         ("empty", {"state": "running", "id": "empty"}), ("wrong", {"id": "active", "action": "status", "state": "running"}),
+                         ("went", {"id": "went", "action": "reboot", "state": "ok", "went": []})):
+            util.write_text(os.path.join(folder, jid + ".json"), json.dumps(bad))
+        util.write_text(os.path.join(folder, "broken.json"), "{")
+        self.let("all")
+        self.restart()
+        self.ended(waiting)
+        self.assertEqual(self.state("active"), "restarted")
+        self.assertEqual([j["id"] for j in self.c._cut], ["active"])
+        self.assertEqual({j["id"] for j in self.c.jobs()}, {"active", waiting})
+
+    def test_a_damaged_old_job_does_not_break_the_next_save(self):
+        folder = os.path.join(self.c.dir, "jobs")
+        os.makedirs(folder, exist_ok=True)
+        for n in range(201):
+            util.write_text(os.path.join(folder, "%03d.json" % n), "null")
+        self.c._keep(dict(id="new", action="status", state="ok", ended=time.time()))
+        self.assertEqual(self.state("new"), "ok")
+
+    def test_a_full_disk_cannot_turn_a_recorded_end_into_a_restart(self):
+        self.let("all")
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                with mock.patch.object(self.c, "_keep", side_effect=OSError("disk full")):
+                    jid = self.c.start("plan", ["a"], wait=True)
+                end = self.c.job(jid)["ended"]
+                self.assertEqual(self.state(jid), "ok")
+                if retry:
+                    self.c.save_again()
+                else:
+                    self.c = controlmod.Control(self.f.path, kiwi_cmd=self.c.kiwi, run_dir=self.c.run)
+                    self.assertEqual(self.c._cut, [])
+                self.restart()       # this time the RAM disk is gone
+                self.assertEqual((self.state(jid), self.c.job(jid)["ended"]), ("ok", end))
+
     def test_running_job_is_not_replayed_even_with_the_old_queue(self):
         path = os.path.join(self.c.dir, "queue.json")
         with mock.patch.object(threading.Thread, "start"):
@@ -385,6 +467,24 @@ class TestJobQueue(QueueBase):
         restore.assert_not_called()
         self.assertEqual(self.state("active"), "running")
 
+    def test_stop_only_takes_effect_when_it_can_be_kept(self):
+        with mock.patch.object(threading.Thread, "start"):
+            jid = self.c.start("plan", ["a"])
+        with mock.patch.object(self.c, "_keep", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.c.stop(jid)
+        self.assertNotIn(jid, self.c._stopped)
+        self.assertTrue(self.c.stop(jid))
+
+    def test_a_kept_stop_stands_even_if_the_queue_cannot_be_written(self):
+        with mock.patch.object(threading.Thread, "start"):
+            jid = self.c.start("plan", ["a"])
+        with mock.patch.object(self.c, "_save_queue", side_effect=OSError("disk full")):
+            self.assertTrue(self.c.stop(jid))
+        self.restart()
+        self.assertEqual(self.state(jid), "stopped")
+        self.assertEqual(self.c.queue(), [])
+
     def test_stop_survives_a_restart_before_the_worker_wakes(self):
         with mock.patch.object(threading.Thread, "start"):
             jid = self.c.start("plan", ["a"])
@@ -394,8 +494,70 @@ class TestJobQueue(QueueBase):
         self.assertIn("stopped by pixel before it began", self.c.log(jid)[0])
         self.assertEqual(self.c.queue(), [])
 
+    def waiting_update(self):
+        with mock.patch.object(threading.Thread, "start"), mock.patch.dict(os.environ, KIWI_CONTROL_HOST="a"), \
+                mock.patch.object(controlmod, "VERSION", "2.1.0"), mock.patch.object(self.c, "newest_release", return_value="2.2.0"):
+            return self.c.start("update")
+
+    def test_a_refused_self_update_cannot_hand_over_the_password_job(self):
+        first = self.waiting_update()
+        self.let("all")
+        with mock.patch.object(controlmod.Control, "network_mode", return_value="accounts"):
+            self.restart()
+            self.ended(first, "failed")
+        self.assertIsNone(selfupdate.read(self.c.dir))
+
+    def test_stop_cancels_the_network_update_before_the_worker_wakes(self):
+        first = self.waiting_update()
+        self.assertTrue(self.c.stop(first))
+        self.assertIsNone(selfupdate.read(self.c.dir))
+
+    def test_a_worker_that_cannot_remove_the_hand_over_still_records_the_stop(self):
+        first = self.waiting_update()
+        worker = self.c._queue[0]["thread"]
+        with mock.patch.object(selfupdate, "done", side_effect=OSError("disk full")):
+            self.assertTrue(self.c.stop(first))
+            worker.start()
+            worker.join()
+        self.restart()
+        self.assertEqual(self.state(first), "stopped")
+        with mock.patch.object(controlmod, "VERSION", "2.2.0"), mock.patch.object(self.c, "start"):
+            self.assertIsNone(self.c.handed_tick())
+
+    def test_restart_finishes_a_stop_even_if_the_hand_over_remained(self):
+        first = self.waiting_update()
+        self.c._keep(dict(self.c.job(first), stopped_by="pixel"))
+        self.restart()
+        self.assertEqual(self.state(first), "stopped")
+        self.assertIsNone(selfupdate.read(self.c.dir))
+
+    def test_an_expired_self_update_has_no_following_update(self):
+        with mock.patch.object(self.c, "clock", return_value=time.time() - 3601):
+            first = self.waiting_update()
+        self.restart()
+        self.assertEqual(self.state(first), "failed")
+        self.assertIsNone(selfupdate.read(self.c.dir))
+        page = self.ask("/jobs/" + first)[1]
+        self.assertNotIn("update starts by itself in up to", page)
+        self.assertIn("more than an hour ago", page)
+
+    def test_a_changed_self_update_has_no_following_update(self):
+        first = self.waiting_update()
+        with mock.patch.object(controlmod.Control, "_command_check", return_value="changed"):
+            self.restart()
+            self.ended(first, "failed")
+        self.assertIsNone(selfupdate.read(self.c.dir))
+
+    def test_a_late_hand_over_cannot_revive_a_stopped_job(self):
+        first = self.waiting_update()
+        self.c._keep(dict(self.c.job(first), state="stopped", ended=time.time()))
+        self.restart()
+        with mock.patch.object(controlmod, "VERSION", "2.2.0"), mock.patch.object(self.c, "start") as start:
+            self.assertIsNone(self.c.handed_tick())
+            start.assert_not_called()
+        self.assertIsNone(selfupdate.read(self.c.dir))
+
     def test_a_network_update_still_in_the_queue_is_not_handed_over_twice(self):
-        from kiwiserver import selfupdate
         # A late restart: the fallback was accepted, but had not got its turn.
         with mock.patch.object(threading.Thread, "start"):
             selfupdate.hand_over(self.c.dir, "admin", "2.1.0", "2.2.0", time.time(), self_job="first")
@@ -407,6 +569,8 @@ class TestJobQueue(QueueBase):
                 self.restart()
                 self.assertIsNone(self.c.handed_tick())
             self.assertEqual([q["id"] for q in self.c.queue()], [jid])
+            self.assertTrue(self.c.stop(jid))
+            self.assertIsNone(selfupdate.read(self.c.dir))
 
     def test_a_waiting_job_cannot_be_submitted_under_the_same_id_again(self):
         with mock.patch.object(threading.Thread, "start"):
@@ -414,6 +578,40 @@ class TestJobQueue(QueueBase):
             with self.assertRaises(util.KiwiError):
                 self.c.start("check", job=first)
             self.assertEqual([q["action"] for q in self.c.queue()], ["plan"])
+
+    def test_a_cycle_does_not_hold_up_the_rest_of_the_queue(self):
+        with mock.patch.object(threading.Thread, "start"):
+            one, two, three, good = [self.c.start("plan", ["a"]) for _ in range(4)]
+        path = os.path.join(self.c.dir, "queue.json")
+        rows = json.loads(util.read_text(path))
+        for row, parent in zip(rows, (two, three, one)):
+            row["after"] = parent
+        util.write_text(path, json.dumps(rows))
+        self.let("all")
+        self.restart()
+        self.assertEqual(eventually(lambda: self.state(good), lambda s: s == "ok", seconds=3), "ok")
+        self.assertEqual(self.c.queue(), [])
+        self.assertEqual(json.loads(util.read_text(path)), [])
+        self.assertEqual(self.said(), ["plan-a"])
+
+    def test_bad_rows_do_not_replace_or_prevent_a_good_request(self):
+        with mock.patch.object(threading.Thread, "start"):
+            good = self.c.start("plan", ["a"])
+        path = os.path.join(self.c.dir, "queue.json")
+        row, = json.loads(util.read_text(path))
+        broken = [{"user": ""}, {"user": 3}, {"asked": float("nan")}, {"asked": float("inf")}, {"asked": 10 ** 400},
+                  {"ask": {"why": "extra"}}, {"ask": {"module": []}}, {"ask": {"only": "false"}}, {"person": []}]
+        rows = [dict(row, id="bad%d" % i, **change) for i, change in enumerate(broken)]
+        util.write_text(path, json.dumps(rows + [dict(row, hosts=None), row]))
+        with mock.patch.object(threading.Thread, "start"):
+            self.restart()
+        self.assertEqual([q["id"] for q in self.c.queue()], [good])
+        self.assertEqual(json.loads(util.read_text(path)), [row])
+
+    def test_a_queue_too_deep_to_read_does_not_prevent_startup(self):
+        util.write_text(os.path.join(self.c.dir, "queue.json"), "[" * 10000 + "]" * 10000)
+        self.restart()
+        self.assertEqual(self.c.queue(), [])
 
     def test_a_restart_does_not_change_what_was_confirmed(self):
         with mock.patch.object(threading.Thread, "start"):
@@ -478,6 +676,52 @@ class TestJobQueue(QueueBase):
         self.let("all")
         self.ended(waiting)
         self.assertEqual(self.said(), ["check", "apply-a", "plan-a"])
+
+    def test_after_poweroff_does_not_wait_for_another_boot(self):
+        self.let("all")
+        first = self.c.start("poweroff", ["a"], wait=True)
+        self.assertEqual(self.c._after(first), "")
+
+    def test_after_a_restart_times_out_even_with_a_locked_disk(self):
+        from kiwiserver import watchdog
+        self.let("all")
+        first = self.c.start("reboot", ["a"], wait=True)
+        end = self.c.job(first)["ended"]
+        with mock.patch.object(self.c, "clock", return_value=end + watchdog.PLANNED_WAIT):
+            self.assertIn("report", self.c._after(first))
+        with mock.patch.object(self.c, "clock", return_value=end + watchdog.PLANNED_WAIT + 1):
+            for locked in (False, True):
+                with self.subTest(locked=locked):
+                    if locked:
+                        self.c._boots["a"] = "new"
+                        self.c._reported_at["a"] = self.c._boot_seen["a"] = self.c.clock()
+                        self.c._data_locked["a"] = True
+                    with self.assertRaisesRegex(controlmod.NotBegun, "%d minutes" % (watchdog.PLANNED_WAIT // 60)):
+                        self.c._after(first)
+
+    def test_waiting_for_a_boot_does_not_reserve_the_network(self):
+        self.let("all")
+        first = self.c.start("reboot", ["a"], wait=True)
+        child = self.c.start("check", after=first)
+        self.assertIn("report", eventually(lambda: self.c.job(child).get("waits")))
+        other = self.c.start("plan", ["b"])
+        self.assertEqual(eventually(lambda: self.state(other), lambda s: s == "ok", seconds=3), "ok")
+        self.assertEqual(self.state(child), "waiting")
+        self.assertTrue(self.c.stop(child))
+        self.ended(child, "stopped")
+
+    def test_a_timer_can_take_its_turn_even_if_its_follower_was_queued_first(self):
+        enqueue = self.c._enqueue
+
+        def delayed(meta, thread, saved):
+            if meta["priority"] == "control":
+                self.c.start("plan", ["a"], after=meta["id"])
+            return enqueue(meta, thread, saved)
+
+        self.let("all")
+        with mock.patch.object(self.c, "_enqueue", delayed):
+            self.c.start("status", ["a"], user="control")
+        self.assertEqual(eventually(self.said, lambda tags: len(tags) == 2, seconds=3), ["status-a", "plan-a"])
 
     def test_after_a_reboot_needs_a_new_boot_and_open_disks_even_after_a_restart(self):
         self.c._boots["a"] = "old"

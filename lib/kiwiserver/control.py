@@ -21,6 +21,7 @@ import datetime
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets as pysecrets
@@ -589,6 +590,8 @@ class Control:
         keep = os.environ.get("KIWI_STORE_RAM")
         self.logs_dir = os.path.join(runtime_dir(self.fleet_path, keep), "logs") if keep else self.jobs_dir
         self._kept_logs = {}                  # a job that runs: its id -> what is kept of its log so far (_mirror)
+        self._ending = threading.Lock()       # what a job does when it ends, one job at a time
+        self._unkept = {}                     # job ends that did not fit on disk yet
         if resume_jobs:                  # serve --set-password leaves the running service's jobs alone
             self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
@@ -614,7 +617,6 @@ class Control:
         self._boot_keys_at = 0                # not before: the boot systems' SSH keys (boot_keys_tick)
         self._watch_lock = threading.Lock()   # watch.json (watch_token): no job reads it, so nothing waits for one
         self.lock = Gate(self._change_begins, self._change_ends)       # alone for what changes the fleet; jobs on different machines side by side
-        self._ending = threading.Lock()       # what a job does when it ends, one job at a time
         self._working = {}                    # a running job's id -> its machines, or EVERY
         self._procs = {}                      # a running job's id -> its process (Stop: control.stop)
         self._stopped = {}                    # a job's id -> who stopped it
@@ -2080,6 +2082,8 @@ class Control:
     def save_again(self):
         """Each round of the loop, after a save that failed (a full disk) or a removal that was cut off (leaving.py): once more, when no
         job holds the network's data."""
+        for meta in list(self._unkept.values()):
+            self._keep_end(meta)
         if not (self._unsaved or leaving.waits(self.fleet_dir)) or self.locked() or self._pushed() or not self.lock.acquire(blocking=False):
             return
         try:
@@ -4020,6 +4024,13 @@ class Control:
                 return None
         return None
 
+    def _cancel_handover(self, meta):
+        if meta["action"] in ("self-update", "update"):
+            with self._ending, contextlib.suppress(OSError):
+                got = selfupdate.read(self.dir) or {}
+                if (got.get("job") or got.get("self_job")) == meta["id"]:
+                    selfupdate.done(self.dir)
+
     def handed_tick(self, now=None):
         """The network's update its self-update handed over (selfupdate.py): started once this node runs the newer
         release, or FALLBACK seconds after a self-update that brought no restart. The job's id, or None."""
@@ -4034,7 +4045,11 @@ class Control:
                 # A late restart can leave the fallback waiting in the restored queue.
                 # Its existing worker owns this hand-over until it ends.
                 prior = got.get("job") or got.get("self_job")
-                if prior and (self.job(prior) or {}).get("state") in ("waiting", "running"):
+                job = (prior and self.job(prior)) or {}
+                if job.get("state") in ("waiting", "running"):
+                    return None
+                if job.get("state") in ("stopped", "failed") and not job.get("started"):
+                    selfupdate.done(self.dir)
                     return None
                 jid = self.job_id()
                 if (selfupdate.read(self.dir) or {}).get("self_job") != got.get("self_job"):
@@ -4887,7 +4902,7 @@ class Control:
             return
         self.role_groups()
         busy = bool(live) or self._at_work > idle
-        used = busy or bool(self.admin_client()) or self.roles_on()
+        used = now or busy or bool(self.admin_client()) or self.roles_on()
         if not used or (not now and self._roles_looked > self.clock() - (600 if busy or not self._roles_read else 3600)):
             return
         self._roles_looked = self.clock()
@@ -7583,26 +7598,45 @@ class Control:
                 raise ValueError
         except FileNotFoundError:
             return
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             util.warn("The control node could not read its job queue.")
             return
-        seen = set()
+        waiting = {}
+        answers = {"at": str, "module": str, "only": bool, "again": bool, "confirmed": str}
         for row in rows:
             try:
                 jid, action, hosts = row["id"], row["action"], row["hosts"]
-                if not isinstance(jid, str) or not jid.replace("-", "").isalnum() or jid in seen:
+                if not isinstance(jid, str) or not jid.replace("-", "").isalnum() or jid in waiting:
                     continue
-                seen.add(jid)
                 if (action not in ACTIONS or action in self.NEEDS_INPUT or action in self.FREE and hosts and not row.get("after")
                         or "after" in row and (not isinstance(row["after"], str) or not row["after"].replace("-", "").isalnum() or row["after"] == jid)
+                        or not isinstance(row["user"], str) or not row["user"].strip() or not isinstance(row.get("person", ""), str)
+                        or type(row["asked"]) not in (int, float) or not math.isfinite(row["asked"])
                         or row["priority"] != "person" or row["user"] in self.OWN or row["state"] != "waiting"
                         or not isinstance(hosts, list) or not all(HOST.fullmatch(h) for h in hosts)
-                        or not isinstance(row["ask"], dict) or not isinstance(row["check"], str)):
+                        or not isinstance(row["ask"], dict) or any(type(v) is not answers.get(k) for k, v in row["ask"].items())
+                        or not isinstance(row["check"], str)):
                     continue
-                if os.path.exists(os.path.join(self.dir, "jobs", jid + ".json")):
-                    continue
+                if not os.path.exists(os.path.join(self.dir, "jobs", jid + ".json")):
+                    waiting[jid] = row
+            except (KeyError, TypeError, OverflowError):
+                util.warn("The control node could not restore a waiting job.")
+        # Follow each link once. A repeated job and the links back to it form a cycle.
+        links = {jid: row["after"] for jid, row in waiting.items() if "after" in row}
+        for jid in list(links):
+            chain = set()
+            while jid in links:
+                chain.add(jid)
+                jid = links.pop(jid)
+            while jid in chain:
+                chain.remove(jid)
+                jid = waiting.pop(jid)["after"]
+        for jid, row in waiting.items():
+            try:
+                action, hosts = row["action"], row["hosts"]
                 meta = {k: v for k, v in row.items() if k not in ("check", "server", "confirmation")}
                 if self.clock() - row["asked"] > 3600:
+                    self._cancel_handover(meta)
                     meta.update(state="failed", ended=self.clock(), rc=1, error="This job was requested more than an hour ago. Start this job again.")
                     self._keep(meta)
                     self._write(meta)
@@ -7632,15 +7666,14 @@ class Control:
 
     def _resume(self, meta, row):
         with self._turns:
-            while self.locked() and meta["id"] not in self._stopped:
+            while meta["id"] not in self._stopped and (self.locked() or self.looks_first()):
                 if meta.get("after"):
                     self._after(meta["after"])       # a chain can stop even while the store is closed
                 self._turns.wait(min(1, self.QUEUE_TICK))
             if meta["id"] in self._stopped:
                 return []
-        why = self.charge.holds() if self.charge.over is not None else ""
-        if why:
-            raise KiwiError(why)
+        if self.charge.over is not None or self.charge.now()["role"] != chargemod.ACTING:
+            raise KiwiError("This job cannot start because %s." % self.charge.holds())
         action, ask = meta["action"], meta["ask"]
         argv = self.argv(action, meta["hosts"], job=meta["id"], network_update=meta.get("network_update", False),
                          check_masters=not meta.get("named_one"), **ask)
@@ -7648,6 +7681,9 @@ class Control:
             argv.append("--confirmed=" + row["confirmation"])
         if self._command_check(argv) != row["check"]:
             raise KiwiError("The request has changed since the control node restarted. Check it and start this job again.")
+        if meta["user"] not in self.OWN and not emergencylogin.by_password(meta["user"]) and self.has_accounts():
+            with contextlib.suppress(KiwiError):      # when Accounts cannot answer, account_role uses the last known role
+                self.roles_tick(now=True)
         return argv
 
     def _enqueue(self, meta, thread=None, saved=None, restoring=False):
@@ -7679,12 +7715,14 @@ class Control:
         it in the queue that do (it passes jobs on other machines, never one it would hold up). Called with _turns held."""
         if me.get("free"):
             return 0
-        ahead = [q for q in self._queue[:self._queue.index(me)] if not q.get("rules_hold") and not q.get("free")]     # (_join_rules: it holds up nobody)
+        ahead = [q for q in self._queue[:self._queue.index(me)]
+                 if not q.get("rules_hold") and not q.get("after_hold") and not q.get("free")]
         return len([1 for m in self._going.values() if self._clash(m, me["machines"])]) \
             + len([1 for q in ahead if self._clash(q["machines"], me["machines"])])
 
     def _after(self, jid):
         """Under _turns. A successful power command can finish long before the machine reports."""
+        from . import watchdog
         previous = self._unwritten.get(jid) or self._record(jid)[0] or {}
         state = previous.get("state")
         if state in ("waiting", "running"):
@@ -7702,10 +7740,15 @@ class Control:
                 reported = self._reported_at.get(name, 0)
                 back = boot != before if before else previous.get("back") or reported > previous["ended"] + 60
                 # report() records arrival before _reported_boot reads the disk states.
-                if not boot or not reported or self._boot_seen.get(name) != reported or not back or name in self._goodbye:
+                ready = boot and reported and self._boot_seen.get(name) == reported and back and name not in self._goodbye
+                if ready and not self._data_locked.get(name):
+                    continue
+                if self.clock() - previous["ended"] > watchdog.PLANNED_WAIT:
+                    raise NotBegun("This job did not start because %s was still not ready %d minutes after job %s ended."
+                                   % (name, watchdog.PLANNED_WAIT // 60, jid))
+                if not ready:
                     return "This job is waiting for %s to report after its restart." % name
-                if self._data_locked.get(name):
-                    return "This job is waiting for the disks on %s to unlock." % name
+                return "This job is waiting for the disks on %s to unlock." % name
         return ""
 
     def _held_ids(self):
@@ -7732,6 +7775,7 @@ class Control:
                 self._queue[:] = [q for q in self._queue if q is me or q["thread"] is None or q["thread"].ident is None or q["thread"].is_alive()]
                 n = self._before(me)
                 hold = self._after(meta["after"]) if meta.get("after") else ""
+                me["after_hold"] = bool(hold)
                 hold, refused = (hold, "") if n or hold else self._other_master(meta, me, masters)
                 me["rules_hold"] = False
                 if not n and not hold and not refused:
@@ -7792,6 +7836,8 @@ class Control:
         # (a click on the game page: play_start asked for its group; a step of an offboarding goes on without who began it)
         if who in self.OWN or who in self.AUTOMATIC or who.startswith("play:") or meta.get("step"):
             return ""
+        if who == "admin" and self.network_mode() == "accounts":
+            return "This job cannot start because the network password no longer allows a login."
         account, page = who[8:] if who.startswith("account:") else "", emergencylogin.by_password(who) or who.startswith("account:")
         names, (controllers, accounts) = dict(self.controllers()), self.barred()
         gone = names and who not in names and (meta.get("controller") or self.roles_on())
@@ -7851,9 +7897,9 @@ class Control:
         from . import watchdog
         d = os.path.join(self.dir, "jobs")
         for f in sorted(os.listdir(d))[-20:] if os.path.isdir(d) else []:
-            with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
-                j = json.loads(util.read_text(os.path.join(d, f)))
-                if j.get("state") in ("failed", "stopped"):
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, OverflowError):
+                j = self._job_file(os.path.join(d, f))
+                if not j or j.get("state") in ("failed", "stopped"):
                     continue
                 if "went" in j:         # (of several: those it did not wait for, or was at when this node went)
                     for h, at in j["went"].items():
@@ -7969,10 +8015,8 @@ class Control:
         except (KiwiError, OSError) as e:
             self._cancel_restart(meta["id"])
             stopped = isinstance(e, NotBegun)
-            if stopped and meta["action"] == "self-update":
-                with self._ending:
-                    if (selfupdate.read(self.dir) or {}).get("self_job") == meta["id"]:
-                        selfupdate.done(self.dir)
+            if not meta.get("started"):
+                self._cancel_handover(meta)
             # A process lock can time out even before _turn has taken this job out of the queue.
             with self._turns:
                 with contextlib.suppress(OSError):
@@ -7985,8 +8029,7 @@ class Control:
             with contextlib.suppress(OSError):
                 with open(os.open(os.path.join(self.jobs_dir, meta["id"] + ".log"), os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600), "a") as out:
                     out.write(str(e) + "\n")
-            with contextlib.suppress(OSError, ValueError):
-                self._keep(meta)
+            self._keep_end(meta)
             self._write(meta)
             with self._turns:
                 self._turns.notify_all()
@@ -8014,7 +8057,6 @@ class Control:
         mine = self._machines_of(meta)
         if meta["id"] in self._stopped:         # stopped while it waited for another job: not begun at all
             refuse = "stopped by %s before it began" % self._stopped[meta["id"]]
-        left_out = False        # the control node's own update, its window skipped while the job waited
         erased = ""             # an account the job erased: its logins and invites end after the lock
         # its turn in the queue, then the lock (which what changes the network's data holds too); one stopped while it
         # waited takes neither and ends at once
@@ -8034,7 +8076,7 @@ class Control:
                     refuse = "The control node can no longer unlock the data disks automatically."
                 if meta["action"] == "self-update" and set(meta["hosts"]) & self.skips.current(self.clock()).keys():
                     refuse = "The control node skips this window."
-                    self._release_started, left_out = "", True      # its next window starts it anew
+                    self._release_started = ""      # its next window starts it anew
                     meta["left_out"] = True
                 if (meta["action"] == "rotate-wireguard" and ask.get("at") == "switch"
                         and ask.get("module") in self.skips.current(self.clock())
@@ -8058,6 +8100,7 @@ class Control:
                 with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "w") as fh, self._spare_asked(meta, env):
                     try:
                         if refuse or meta["id"] in self._stopped:      # (also stopped in the moment it got its turn)
+                            meta["started"] = None
                             fh.write((refuse or "stopped by %s before it began" % self._stopped[meta["id"]]) + "\n")
                             rc = 1
                         else:
@@ -8192,16 +8235,14 @@ class Control:
                         # (one this node stopped itself, because it said nothing any more, failed: as any other)
                         person = meta["id"] in self._stopped and not self._stopped[meta["id"]].startswith("control (")
                         if (selfupdate.read(self.dir) or {}).get("self_job") == meta["id"]:
-                            selfupdate.done(self.dir) if person or left_out else selfupdate.ended(self.dir, time.time())
+                            selfupdate.done(self.dir) if person or refuse else selfupdate.ended(self.dir, time.time())
                 if meta["action"] == "update":          # the update a self-update handed over has ended: taken
                     with contextlib.suppress(OSError, ValueError):
                         if (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
                             selfupdate.done(self.dir)
                 self._sweep_jobs()      # before its end is written: who sees the job ended sees the old files gone
                 # A restart of this node as soon as the job says done must still hold the other master (_down_from_jobs).
-                kept = {}
-                with contextlib.suppress(OSError, ValueError):
-                    kept = self._keep(meta)
+                kept = self._keep_end(meta)
                 self._write(meta)
         if meta["action"] == "erase":
             with contextlib.suppress(OSError, ValueError, KiwiError):
@@ -11456,14 +11497,25 @@ class Control:
         """Does this job's log say how each of its machines went? Also a restart of several."""
         return meta.get("action") in self.SUMMED or (meta.get("action") == "reboot" and len(meta.get("hosts") or []) > 1)
 
+    @staticmethod
+    def _job_file(path):
+        """A damaged job is missing. In particular it cannot speak for another job."""
+        with contextlib.suppress(ValueError, RecursionError):
+            job = json.loads(util.read_text(path))
+            if (isinstance(job, dict) and job.get("id") == os.path.basename(path)[:-5]
+                    and job["id"].replace("-", "").isalnum() and isinstance(job.get("action"), str) and job["action"]
+                    and isinstance(job.get("state"), str) and isinstance(job.get("went", {}), dict)):
+                return job
+        return None
+
     def _record(self, jid):
         """(what is kept of a job, is it this service's own record of it, in memory?). One in memory that a full RAM disk left as running
         does not count beside the kept one that has ended."""
         live, kept = os.path.join(self.jobs_dir, jid + ".json"), os.path.join(self.dir, "jobs", jid + ".json")
-        meta = json.loads(util.read_text(live)) if os.path.isfile(live) else None
+        meta = self._job_file(live) if os.path.isfile(live) else None
         if not (meta and meta.get("ended")) and os.path.isfile(kept):
-            old = json.loads(util.read_text(kept))
-            if meta is None or old.get("ended"):
+            old = self._job_file(kept)
+            if old and (meta is None or old.get("ended")):
                 return old, False
         return meta, True
 
@@ -11488,8 +11540,10 @@ class Control:
         own = ownapply.read(self.dir)
         for f in (sorted(f for f in os.listdir(d) if f.endswith(".json")) if os.path.isdir(d) else []):
             p = os.path.join(d, f)
-            with contextlib.suppress(OSError, ValueError):
-                meta = json.loads(util.read_text(p))
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                meta = self._job_file(p)
+                if not meta:
+                    continue
                 # the restart of this very machine, asked for here: it is back now
                 if meta.get("action") in ("reboot", "firmware-now") and meta.get("state") == "ok" and not meta.get("back") \
                         and meta.get("hosts") == [os.environ.get("KIWI_CONTROL_HOST")] and time.time() - float(meta.get("ended") or 0) < 7200:
@@ -11497,9 +11551,15 @@ class Control:
                 if meta.get("unsaid"):          # (its end was still to be said when this node restarted once more)
                     cut.append(meta)
                 elif meta.get("stopped_by") and meta.get("state") == "waiting":
+                    self._cancel_handover(meta)
                     meta.update(state="stopped", ended=time.time(), rc=1, error="This job was stopped by %s before it began." % meta["stopped_by"])
                     util.write_text(p, json.dumps(meta), 0o600)
                 elif meta.get("state") in ("waiting", "running"):
+                    live = os.path.join(self.jobs_dir, f)
+                    end = self._job_file(live) if os.path.isfile(live) else None
+                    if end and end.get("ended") and (not meta.get("started") or meta["started"] == end.get("started")):
+                        self._keep_end(end)
+                        continue
                     # its own machine goes on applying itself, or is through: the job ends with that (_own_applied)
                     goes_on = bool(os.environ.get("KIWI_CONTROL_HOST")) and own.get("job") == meta["id"] and meta.get("action") in self.OWN_APPLIES and ("exit" in own or ownapply.runs(own))
                     if goes_on:
@@ -11776,14 +11836,16 @@ class Control:
             # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything,
             # and right after (a Stop in the instant between "running" and its process: CI, 13 Dec 2026)
             with self._turns:                   # Stop must survive a restart before the worker wakes.
-                self._stopped[jid] = user
                 for q in self._queue:
                     if q["id"] == jid and q.get("saved"):
                         self._keep(dict(meta, stopped_by=user))
                         q["saved"] = None
-                        self._save_queue()
+                        with contextlib.suppress(OSError):     # the kept stop takes precedence
+                            self._save_queue()
                         break
+                self._stopped[jid] = user
                 self._turns.notify_all()
+            self._cancel_handover(meta)
             late = self._procs.get(jid)         # registered meanwhile, past _run's own look: signalled here
             if late is not None and late.poll() is None:
                 import signal
@@ -11842,6 +11904,15 @@ class Control:
                 s["unlocked"] = meta["unlocks"][s["name"]]
         return summary
 
+    def _keep_end(self, meta):
+        try:
+            kept = self._keep(meta)
+            self._unkept.pop(meta["id"], None)
+            return kept
+        except (OSError, ValueError):
+            self._unkept[meta["id"]] = meta
+            return {}
+
     def _keep(self, meta):
         """An ended job's meta and summary on disk (no log: it can hold what a machine printed), the last 200, and any whose end is still to
         come or to be said: that is read from here (_own_applied, _say_cut)."""
@@ -11851,10 +11922,9 @@ class Control:
         util.write_text(os.path.join(d, meta["id"] + ".json"), json.dumps(kept), 0o600)
         for old in sorted(f for f in os.listdir(d) if f.endswith(".json"))[:-200]:
             with contextlib.suppress(OSError):
-                with contextlib.suppress(ValueError):
-                    was = json.loads(util.read_text(os.path.join(d, old)))
-                    if not was.get("ended") or was.get("unsaid"):
-                        continue
+                was = self._job_file(os.path.join(d, old))
+                if was and (not was.get("ended") or was.get("unsaid")):
+                    continue
                 os.remove(os.path.join(d, old))
         return kept
 
@@ -15035,7 +15105,7 @@ class Control:
         return sorted(n for n, age in self.reported().items()
                       if self.SILENT < age < 3600 and (rows.get(n) or {}).get("state") in ("ok", "warn", "bad"))
 
-    TAKES_DOWN = ("reboot", "poweroff", "firmware-now", "vps-restart")
+    TAKES_DOWN = ("reboot", "firmware-now", "vps-restart")
     GOING = {"reboot": "reboot", "poweroff": "poweroff"}    # the jobs that take their machines down on purpose
     TOLD_BEFORE = 5         # seconds between telling the open apps and pages that this node itself goes, and its going
     TOLD_TICK = 2           # seconds between two looks for the machine whose turn it is, when several restart (careful.TOLD waits for it)

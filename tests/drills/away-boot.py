@@ -88,8 +88,8 @@ if [ "$1" = base ]; then
     cryptsetup luksFormat -q --type luks2 --key-file /root/pw $L; cryptsetup open --key-file /root/pw $L lap; mkfs.ext4 -q /dev/mapper/lap
     mkdir -p /mnt/r; mount /dev/mapper/lap /mnt/r
     rsync -aHAXx --exclude='/mnt/r/*' --exclude='/var/cache/*' --exclude='/usr/share/doc/*' --exclude='/usr/share/man/*' --exclude='/usr/share/locale/*' --exclude='/root/*.adv' / /mnt/r/
-    [ -e "/mnt/r/boot/vmlinuz-$K" ] || rsync -a /boot/ /mnt/r/boot/
-    u=$(cryptsetup luksUUID $L); echo "lap UUID=$u none luks,discard" > /mnt/r/etc/crypttab; echo "/dev/mapper/lap / ext4 defaults 0 1" > /mnt/r/etc/fstab
+    for d in boot home var; do ! mountpoint -q /$d || rsync -aHAXx --exclude=/cache/ /$d/ /mnt/r/$d/; done       # (subvolumes of their own on Fedora)
+    u=$(cryptsetup luksUUID $L); echo "lap UUID=$u none luks,discard" > /mnt/r/etc/crypttab; mkdir -p /mnt/r/var/cache; echo "/dev/mapper/lap / ext4 defaults 0 1" > /mnt/r/etc/fstab
     touch /mnt/r/etc/cloud/cloud-init.disabled; [ ! -e /mnt/r/etc/selinux/config ] || sed -i 's/^SELINUX=.*/SELINUX=permissive/' /mnt/r/etc/selinux/config
     printf '[Unit]\nAfter=multi-user.target\n[Service]\nType=oneshot\nExecStart=/bin/sh -c "{ cat /run/kiwi-away/*.log; echo LK461-UP; } > /dev/ttyS0 2>&1"\n[Install]\nWantedBy=multi-user.target\n' \
         > /mnt/r/etc/systemd/system/lk461-up.service
@@ -101,8 +101,8 @@ cp /root/pw /root/agent.sh /root/home.json /root/away.json /mnt/r/root/
 in_there() { chroot /mnt/r bash -c ". /root/agent.sh; luks() { readlink -f $L; }; $1"; }
 if [ "$1" = base ]; then
     in_there 'clevis luks bind -y -k /root/pw -d '$L' sss "$(cat /root/home.json)" && cp /root/home.json $st/unlock.json && sha256sum < $st/unlock.json | cut -d" " -f1 > $st/unlock.sum && echo 1 > $st/unlock.slot'
-    if [ -e /mnt/r/usr/share/initramfs-tools/hook-functions ]; then chroot /mnt/r update-initramfs -u -k "$K" >/dev/null 2>&1
-    else chroot /mnt/r dracut -f --no-hostonly --kver "$K" "/boot/initramfs-$K.img" >/dev/null 2>&1; echo 'hostonly="no"' > /mnt/r/etc/dracut.conf.d/lk461.conf; fi
+    if [ -e /mnt/r/usr/share/initramfs-tools/hook-functions ]; then chroot /mnt/r update-initramfs -u -k "$K" > /root/image.log 2>&1 || { tail -n 20 /root/image.log; exit 1; }
+    else chroot /mnt/r dracut -f --no-hostonly --kver "$K" "/boot/initramfs-$K.img" > /root/image.log 2>&1 || { tail -n 20 /root/image.log; exit 1; }; echo 'hostonly="no"' > /mnt/r/etc/dracut.conf.d/lk461.conf; fi
 else
     in_there 'cp /root/pw $st/disk.key; away "$(cat /root/away.json)"; rm $st/disk.key; away_boot on; cat /root/said; cat $st/away.slot $st/boot.sum'
 fi
@@ -263,7 +263,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
             for n, text in (("pw", "a-drills-password"), ("agent.sh", self.agent()), ("home.json", policy["home"]), ("away.json", policy["away"]),
                             ("build", BASE.replace("@INSTALL@", BUILD[system]))):
                 self.vm("bld-" + system, "cat > /root/" + n, text.encode())
-            print(self.vm("bld-" + system, "bash /root/build %s 2>&1" % what, check=False))
+            print(self.vm("bld-" + system, "bash /root/build %s 2>&1; echo \"build %s: exit $?\"" % (what, what), check=False), flush=True)
             for f in ("initrd-" + what, "vmlinuz", "uuid"):
                 self.sh("mkdir -p %s/boot-%s; cat > %s/boot-%s/%s" % (D, system, D, system, f), self.vm("bld-" + system, "cat /root/" + f, raw=True))
             self.vm("bld-" + system, "poweroff", check=False)

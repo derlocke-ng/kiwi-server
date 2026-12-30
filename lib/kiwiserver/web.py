@@ -13522,7 +13522,7 @@ def make_app(control: Control):
         pcs = net.get("pcs_waiting") or []
         since = sorted(control.waiting_since(names + pcs).items())
         return ([dict({"name": n, "since": s}, **({"new_address": new[n]} if n in new else {})) for n, s in since if n not in pcs],
-                [{"name": n, "since": s} for n, s in since if n in pcs])
+                [dict({"name": n, "since": s}, **({"away": True} if n in (net.get("pcs_away") or []) else {})) for n, s in since if n in pcs])
 
     @app.post("/api/watch")
     async def api_watch_make(request: Request):
@@ -13548,9 +13548,9 @@ def make_app(control: Control):
 
     @app.get("/api/watch")
     async def api_watch(request: Request):
-        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since, new_address}], waiting_pcs: [{name, since}], down,
+        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since, new_address}], waiting_pcs: [{name, since, away}], down,
         emergencies: [{key, text, since}], odd: [{key, text, at}], restarted: [{host, at, how}]}: the machines that wait for
-        their unlock now, and the PCs and laptops, `since` when this node first saw that wait (a notification once per name and since), and those down
+        their unlock now, and the PCs and laptops (`away`: true away from home, else left out), `since` when this node first saw that wait (a notification once per name and since), and those down
         on purpose (control.down), and those back from a restart nobody planned (control.restarted, a day). 401: the
         token is not (or no longer) valid; stop asking. From the VPN and from a controller LAN. ?device=NAME adds
         {vpn_next} of that device (null: none announced; left out: no such device)."""

@@ -247,7 +247,11 @@ class TestOnTheControlNode(FormsBase):
             self.assertEqual((status, "Waiting for unlock" in page), (200, True), path)
         with mock.patch.object(self.c, "watch_of", lambda t: "phone" if t == "w" else None), mock.patch.object(self.c, "role_of", lambda *a, **k: "admin"):
             got = self.call("GET", "/api/watch", token="w")[1]
-        self.assertEqual([w["name"] for w in got["waiting_pcs"]], ["dev-1"])
+        self.assertEqual([(w["name"], "away" in w) for w in got["waiting_pcs"]], [("dev-1", False)])
+        rows = [dict(r, waits_away=True) if r["name"] == "dev-1" else r for r in self.c.clients()]
+        with mock.patch.object(self.c, "watch_of", lambda t: "phone" if t == "w" else None), mock.patch.object(self.c, "role_of", lambda *a, **k: "admin"), \
+                mock.patch.object(self.c, "clients", lambda *a, **k: rows):
+            self.assertEqual([(w["name"], w.get("away")) for w in self.call("GET", "/api/watch", token="w")[1]["waiting_pcs"]], [("dev-1", True)])
         self.assertNotIn("dev-1", [w["name"] for w in got["waiting"]])
         self.waits("dev-1", seen=0)                                 # it reported since: it runs
         self.assertEqual(self.c.pcs_waiting(), [])

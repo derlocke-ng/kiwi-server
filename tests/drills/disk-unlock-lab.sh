@@ -632,7 +632,7 @@ try:
     unlock.bind(m, tgt('$MC'), servers)
 except util.KiwiError as e:
     cli.tang_away(m, tgt('$MC'), servers, e)
-print('done' if not m.boot_ssh_pending and not unlock.images_left(m)[0] else 'NOT DONE')" 2>&1 | sed 's/^/    /' | tee "$L/apply.txt"; tail -n 1 "$L/apply.txt" | grep -qx ' *done'; }
+print('done' if not m.boot_ssh_pending and not unlock.images_left(m)[0] else 'NOT DONE')" 2>&1 | sed 's/^/    /' | tee "$L/apply-$MC.txt"; tail -n 1 "$L/apply-$MC.txt" | grep -qx ' *done'; }
 rings_both() { setm "{'ssh': $1, 'rings': ['t1', 't2']}"; kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet; }     # either one opens it
 recorded() { kpy "
 got = unlock._json_at(fleet, unlock.CONTROLLER_KEYS_IN).get(P + '-$MC')
@@ -731,7 +731,7 @@ step_boot_ssh_way() {
     on $T1 "ip addr add $N.12/24 dev \$(ip -4 route show default | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)"
     setm "{'via': {'t1': 'http://$N.12:7500'}}"
     apply_disk; s=$(there); check $? "bound to the new address: Boot SSH is back first ($s)"
-    grep -n "Boot SSH is back" "$L/apply.txt" >/dev/null; check $? "...and the apply says so"
+    grep -n "Boot SSH is back" "$L/apply-m.txt" >/dev/null; check $? "...and the apply says so"
     s=$(watch_cut); o=$(opens 150) && [ "$s" = "SSH at boot" ]; check $? "a power cut: it unlocked by itself ($o), $s"
     apply_disk; s=$(gone); check $? "the next apply takes it out ($s)"
     setm "{'via': None}"; apply_disk; s=$(there); check $? "back to the address before: Boot SSH is there until the next start ($s)"
@@ -774,6 +774,7 @@ disk = '/dev/disk/by-partlabel/root'
 print(json.dumps({
     'ignition': {'version': '3.4.0'}, 'kernelArguments': {'shouldExist': boot.boot_network_kargs(c)},
     'passwd': {'users': [{'name': 'core', 'sshAuthorizedKeys': c.ssh_keys()}]},
+    'systemd': {'units': [{'name': 'zincati.service', 'mask': True}]},        # (no OS update of its own meanwhile)
     'storage': {'luks': [{'name': 'root', 'label': 'luks-root', 'device': disk, 'wipeVolume': True, 'discard': True, 'clevis': clevis}],
                 'filesystems': [{'device': '/dev/mapper/root', 'format': 'xfs', 'label': 'root', 'wipeFilesystem': True}],
                 'files': [{'path': '/etc/hostname', 'mode': 420, 'contents': {'source': 'data:,' + c.name}}]}}))" > "$L/core.ign" || return 1
@@ -846,7 +847,7 @@ data_up() {
         umask 077; mkdir /var/lib/kiwi-lab-data /mnt/data
         cd /var/lib/kiwi-lab-data; truncate -s 64M volume.img
         test -f volume.img
-        cryptsetup luksFormat -q --type luks2 --pbkdf argon2id --pbkdf-memory 262144 --key-file=- volume.img
+        cryptsetup luksFormat -q --type luks2 --sector-size 512 --pbkdf argon2id --pbkdf-memory 262144 --key-file=- volume.img      # (an ISO does not mount on sectors of 4096)
         dev=$(losetup --find --show volume.img)
         udevadm settle
         uuid=$(cryptsetup luksUUID "$dev")
@@ -871,7 +872,7 @@ sync
 ''')"
 }
 data_down() {
-    on $M 'set -e; systemctl disable --now kiwi-data-disks.service
+    on $M 'set -e; if systemctl cat kiwi-data-disks.service >/dev/null 2>&1; then systemctl disable --now kiwi-data-disks.service; fi
         if mountpoint -q /mnt/data; then umount /mnt/data; fi
         if [ -e /dev/mapper/kiwi-data-mnt-data ]; then cryptsetup close kiwi-data-mnt-data; fi
         image=/var/lib/kiwi-lab-data/volume.img
@@ -879,7 +880,8 @@ data_down() {
         sed -i "/ # kiwi-lab$/d" /etc/fstab
         rm -f /etc/systemd/system/kiwi-data-disks.service.d/lab.conf /etc/systemd/system/kiwi-data-disks.service
         rm -f /usr/local/sbin/kiwi-data-disks /run/kiwi-server/data-disks /etc/kiwi-server/disks/table "$image"
-        rmdir /etc/systemd/system/kiwi-data-disks.service.d /var/lib/kiwi-lab-data /mnt/data
+        [ ! -d /etc/systemd/system/kiwi-data-disks.service.d ] || rmdir /etc/systemd/system/kiwi-data-disks.service.d
+        rmdir /var/lib/kiwi-lab-data /mnt/data
         systemctl daemon-reload' && mounts_m None
 }
 

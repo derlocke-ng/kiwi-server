@@ -21,9 +21,9 @@ from kiwiserver import addflow, config, form, luks, setup, targets, util  # noqa
 
 FOLDER = os.path.join(ROOT, "lib", "kiwiserver", "targets")
 # what a fact may say, where it is one of a few words (targets/__init__.py explains them)
-WORDS = {"MEDIA": ("ignition", "preseed", "board", "live"), "ADOPT": ("ssh", "starter", ""), "BOOT": ("initramfs-tools", "dracut", ""),
+WORDS = {"MEDIA": ("ignition", "preseed", "autoinstall", "board", "live"), "ADOPT": ("ssh", "starter", ""), "BOOT": ("initramfs-tools", "dracut", ""),
          "UPDATES": ("apt", "zincati", "rpm-ostree", "image"), "FIREWALL": ("nftables", "firewalld"), "RUNTIME": ("packages", "image")}
-NAMES = "debian|coreos|ucore|armbian|coreos-ram"
+NAMES = "debian|coreos|ucore|armbian|coreos-ram|ubuntu"
 # a name compared or looked up in a list: target == "debian", target in ("coreos", …), .get("target") != "armbian"
 COMPARED = re.compile(r"""(==|!=)\s*["'](%s)["']|["'](%s)["']\s*(==|!=)|\bin\s*\(\s*["'](%s)["']""" % (NAMES, NAMES, NAMES))
 # the same words with another meaning
@@ -68,8 +68,8 @@ class TestTheFolders(unittest.TestCase):
                              ([], ("", [])))
 
     def test_the_lists_come_from_the_folders(self):
-        self.assertEqual(list(config.TARGETS), ["coreos", "ucore", "debian", "armbian", "coreos-ram"])
-        self.assertEqual(list(form.TARGETS), ["ucore", "coreos", "debian", "armbian", "coreos-ram"])
+        self.assertEqual(list(config.TARGETS), ["coreos", "ucore", "debian", "armbian", "coreos-ram", "ubuntu"])
+        self.assertEqual(list(form.TARGETS), ["ucore", "coreos", "debian", "armbian", "coreos-ram", "ubuntu"])
         for name, _label in addflow.OS_CHOICES:
             self.assertTrue(targets.get(name).INSTALLS, name)
 
@@ -106,7 +106,7 @@ class TestWhatTheSettingsSayOfADisk(unittest.TestCase):
             os.remove(luks.key_file(plain))
 
     def test_debians_luks_password_is_no_other_systems(self):
-        for system in ("coreos", "ucore", "coreos-ram"):
+        for system in ("coreos", "ucore", "coreos-ram", "ubuntu"):
             self.assertEqual(luks.current_key(self.host(target=system)), "", system)
         self.assertEqual(luks.current_key(self.host(target="debian", debian={"encrypt": True})), "of the Debian ones")
         self.assertEqual(luks.current_key(self.host(target="armbian", armbian={"board": "odroidm1", "passphrase": "the board's"})), "the board's")
@@ -117,10 +117,10 @@ class TestWhatTheSettingsSayOfADisk(unittest.TestCase):
             out = dict(setup.second_tang({"defaults": defaults, "hosts": {"quince": dict(node, **first), "fig": {}}}, "fig"))
             return out.get("quince", {}).get("rings")
         for first in ({"target": "debian", "debian": {"encrypt": True}}, {"target": "debian", "debian": {"partitioning": "crypto"}},
-                      {"target": "ucore"}, {"target": "armbian", "armbian": {"encrypt": True}}):
+                      {"target": "ucore"}, {"target": "ubuntu"}, {"target": "armbian", "armbian": {"encrypt": True}}):
             self.assertEqual(rings(first), ["house"], first)
         for first in ({"target": "debian"}, {"target": "debian", "debian": {"partitioning": "lvm"}}, {"target": "ucore", "encryption": False},
-                      {"target": "armbian"}):
+                      {"target": "armbian"}, {"target": "ubuntu", "ubuntu": {"encrypt": False}}):
             self.assertIsNone(rings(first), first)
         self.assertEqual(rings({}, target="debian", debian={"encrypt": True}), ["house"])       # (said once for all machines)
         self.assertIsNone(rings({}, target="debian"))

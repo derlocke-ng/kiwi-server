@@ -55,7 +55,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(len(lines), 3)
 
     def test_disabled_nftables_still_has_the_ssh_port_and_rules_to_apply(self):
-        for name in ("debian", "armbian", "coreos", "coreos-ram"):
+        for name in ("debian", "armbian", "coreos", "coreos-ram", "ubuntu"):
             h = self.host(name, firewall=False, admin={"ssh_port": 222}, open_ports=["8123/tcp"])
             lines = roles.baseline_setting_lines(h, None)
             self.assertEqual(lines[:3], ["KS_BASELINE_FIREWALL=0", "KS_BASELINE_SSH='222'", "KS_BASELINE_OPEN='tcp:8123'"])
@@ -65,7 +65,7 @@ class Runtime(unittest.TestCase):
     def test_skip_follows_the_folders_services_even_when_updates_are_off(self):
         for s in targets.every():
             h = self.host(s.NAME, updates={"enabled": False})
-            expected = {"debian": ["apt-daily-upgrade"], "armbian": ["apt-daily-upgrade"], "coreos-ram": []}
+            expected = {"debian": ["apt-daily-upgrade"], "armbian": ["apt-daily-upgrade"], "ubuntu": ["apt-daily-upgrade"], "coreos-ram": []}
             services = expected.get(s.NAME, ["rpm-ostreed-automatic", "zincati"])
             self.assertEqual([os.path.basename(f[4]) for f in updateskip.services(h)],
                              [u + ".service" for u in ["kiwi-stack-update"] + services])
@@ -73,16 +73,17 @@ class Runtime(unittest.TestCase):
                 self.assertIn("/usr/lib/systemd/system/test-updater.service", "\n".join(roles.window_file_lines(h)))
 
     def test_apt_never_reboots_and_the_script_precedes_the_old_inline_reboot_unit(self):
-        for target in ("debian", "armbian"):
+        for target in ("debian", "armbian", "ubuntu"):
             h = self.host(target)
             how, files = targets.os_updates(h)
             self.assertEqual(how, "apt")
             self.assertIn('Automatic-Reboot "false"', files[1][1])
-            script, service, timer = targets.window_files(h)
+            script, service, timer = targets.window_files(h)[:3]
             self.assertEqual((script[4], service[0], service[3]), (targets.REBOOT_UNIT, targets.REBOOT_UNIT, ""))
             self.assertEqual((script[0], script[2], timer[3]), (targets.WINDOW_SCRIPT, 0o755, "kiwi-reboot-if-required.timer"))
             h.cfg["updates"]["enabled"] = False
-            off, = targets.os_updates(h)[1]
+            off, *policy = targets.os_updates(h)[1]
+            self.assertEqual(policy, files[1:] if target == "ubuntu" else [])
             self.assertIn('Unattended-Upgrade "0"', off[1])
             self.assertEqual(roles.window_timer(h), (timer[3], "0"))
 

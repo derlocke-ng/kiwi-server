@@ -12,7 +12,7 @@ import shlex
 import subprocess
 import time
 
-from . import remote, util
+from . import remote, targets, util
 from .util import KiwiError
 
 WAIT = 90       # seconds for the machine to answer at its new address, or again at the old one
@@ -120,12 +120,23 @@ def _settle_rest(host, tgt, want, differs, say, warn, wait, sleep):
     warn("%s did not take them%s" % (host.name, ": " + why if why else ": look at its network (%s)" % differs))
 
 
+def before_self_apply(host, tgt):
+    """A detached role cannot confirm its own change over a new SSH connection."""
+    want = wanted(host)
+    if want and hasattr(targets.get(host.target), "settle_address"):
+        return settle(host, tgt), None
+    return tgt, want if want and want[1] else None
+
+
 def settle(host, tgt, say=util.say, warn=util.warn, wait=WAIT, sleep=time.sleep):
     """The machine at the address the fleet file gives it, with its gateway and name servers. Returns where it answers
     from now on."""
     want = wanted(host)
     if not want:
         return tgt
+    settle_address = getattr(targets.get(getattr(host, "target", "")), "settle_address", None)
+    if settle_address:
+        return settle_address(host, tgt, say, warn, wait, sleep)
     address, gateway, dns = want
     ip = address.split("/")[0]
     try:

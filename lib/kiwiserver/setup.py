@@ -911,7 +911,7 @@ def questions(found=None):
                                  "so it looks free. Empty: your router gives it one."},
                         {"id": "name", "label": "Name", "default_from": "fruits", "advanced": True},
                         {"id": "target", "label": "Operating system", "type": "choice", "default": systems.DEFAULT, "advanced": True,
-                         "options": [{"value": s.NAME, "label": s.SETUP_LABEL} for s in systems.choices()]},
+                         "options": [systems.option(s.NAME, s.SETUP_LABEL) for s in systems.choices()]},
                         {"id": "disk", "label": "Its disk", "default": "auto", "advanced": True,
                          "help": "auto: the install finds the machine's one disk. A device like /dev/nvme0n1 when it has "
                                  "several. Everything on it is erased."}]},

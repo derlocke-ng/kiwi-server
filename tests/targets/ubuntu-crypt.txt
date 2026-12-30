@@ -1,0 +1,811 @@
+======== file .build-ubuntu-crypt 0600
+======== file ubuntu-crypt/README.txt 0644
+ubuntu-crypt — ubuntu-crypt.home
+OS: ubuntu    role: bare    install disk: the machine's one disk (found at the install)
+
+ubuntu-crypt.role.sh
+    The first-boot script: runs once as root on the installed machine
+    (kiwi-role.service). Also usable on an existing Ubuntu Server system:
+        scp ubuntu-crypt.role.sh MACHINE:  &&  ssh MACHINE sudo bash ubuntu-crypt.role.sh
+    It contains this machine's secrets — keep it private.
+
+ubuntu-crypt.iso installs Ubuntu Server and erases the machine's one disk (found at the install) without asking.
+The installer reboots when it finishes. Remove the ISO and start from the disk.
+Keep the ISO, ubuntu-crypt.autoinstall.yaml and ubuntu-crypt.kiwi-server/ private.
+Use the console for recovery. Remote unlock is untried on real hardware.
+Run kiwi-server apply <network> ubuntu-crypt after the first boot.
+======== file ubuntu-crypt/ubuntu-crypt.autoinstall.yaml 0600
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  timezone: Europe/Berlin
+  identity:
+    username: core
+    hostname: ubuntu-crypt
+    password: $6$golden$notarealpasswordhash
+  ssh:
+    install-server: true
+    authorized-keys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+      golden@kiwi
+    allow-pw: false
+  network:
+    version: 2
+    renderer: networkd
+    ethernets:
+      eth0:
+        dhcp4: false
+        addresses:
+        - 192.0.2.10/24
+        routes:
+        - to: default
+          via: 192.0.2.1
+        nameservers:
+          addresses:
+          - 192.0.2.1
+          - 192.0.2.2
+  early-commands:
+  - - sh
+    - -ec
+    - cd /cdrom && sha256sum -c kiwi-server/SHA256SUMS && exec python3 kiwi-server/guard.py
+  storage:
+    swap:
+      size: 0
+    config:
+    - id: disk
+      type: disk
+      path: /dev/kiwi-guard-required
+      match:
+        path: /dev/kiwi-guard-required
+      ptable: gpt
+      wipe: superblock-recursive
+    - id: firmware
+      type: partition
+      device: disk
+      size: 1G
+      flag: boot
+      grub_device: true
+    - id: efi-fs
+      type: format
+      volume: firmware
+      fstype: fat32
+    - id: boot
+      type: partition
+      device: disk
+      size: 2G
+    - id: boot-fs
+      type: format
+      volume: boot
+      fstype: ext4
+      label: kiwi-boot
+    - id: system
+      type: partition
+      device: disk
+      size: -1
+    - id: crypt
+      type: dm_crypt
+      dm_name: kiwi-crypt
+      volume: system
+      keyfile: /cdrom/kiwi-server/luks.key
+    - id: vg
+      type: lvm_volgroup
+      name: kiwi-vg
+      devices:
+      - crypt
+    - id: root
+      type: lvm_partition
+      name: root
+      volgroup: vg
+      size: -1
+    - id: root-fs
+      type: format
+      volume: root
+      fstype: ext4
+    - id: root-mount
+      type: mount
+      device: root-fs
+      path: /
+    - id: boot-mount
+      type: mount
+      device: boot-fs
+      path: /boot
+    - id: efi-mount
+      type: mount
+      device: efi-fs
+      path: /boot/efi
+  packages:
+  - sudo
+  - curl
+  - ca-certificates
+  - git
+  - gnupg
+  - lvm2
+  - unattended-upgrades
+  - needrestart
+  - python3-yaml
+  - iputils-ping
+  - dracut
+  - dracut-network
+  - cryptsetup
+  - clevis
+  - clevis-luks
+  - clevis-dracut
+  - openssh-server
+  - htop
+  updates: security
+  late-commands:
+  - - sh
+    - /cdrom/kiwi-server/late.sh
+  shutdown: reboot
+======== file ubuntu-crypt/ubuntu-crypt.iso 0600
+golden iso
+======== file ubuntu-crypt/ubuntu-crypt.iso.id 0644
+golden-media-id
+======== file ubuntu-crypt/ubuntu-crypt.iso.install 0600
+{"name": "ubuntu-crypt", "target": "ubuntu", "disk": "auto", "scratch": "", "erase": [], "mirror": [], "data": [], "id": "golden-media-id", "bare": false, "sha256": "7d7b6f31e64f50a526419b60fcc90af6c2d7839048617f683eeb482e204602a5", "stamp": "FILE"}
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/20auto-upgrades 0644
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/52kiwi-updates 0644
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/52kiwi-updates 0644)
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/90-kiwi.conf 0644
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/90-kiwi.conf 0644)
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/SHA256SUMS 0600
+c5b81e67e9583c5de02fc2b5b85811255bdb12c43c48b06c8332374d3a979d4b  autoinstall.yaml
+25d5f70c415f9c35a5390f583130309637510a388ce050c9af94073607f78ddd  kiwi-server/kiwi-netplan
+6a74be0419b8fca21c609a264ce8b0a62de2f0c10555418b358b7fe0fb6f02cd  kiwi-server/disable-cloud-network.cfg
+a8228f584668daf15b86a22650bf749efe535b562d3b1553723ce2124fea434e  kiwi-server/guard.py
+6d1dbb9c582de44ad1dbc0d24eca4d831d8172bef0593680ecd24f6d0ce9def5  kiwi-server/disk
+3c73e8c0f87e4aee575a60cce78b2a0a680af1ba985faac6f5e9e70ea2fa482c  kiwi-server/data-disks.sh
+fe12a4633717a30303f507e7351b5393cf4b11c515470d6a419266789055cf53  kiwi-server/late.sh
+542279368c4b5db3e3e6726873e8e847076c951a4634e0fc5c3083c8d9196cd1  kiwi-server/role.sh
+a8fe37e641c5c1ae4c66418511ec59e4fe36e590c21a575ee1ce056501053c25  kiwi-server/kiwi-role.service
+a61bbb3cbd6a0bd05ea4bb822d716cc87348501839118e26b7b1d8bc128589a6  kiwi-server/sudoers-kiwi
+87e95e7564445110057c3e0563e80077ccdab840ac81fccc5e66aaef991bb298  kiwi-server/sshd-kiwi.conf
+d3ee6388afe33954850cc0759692e6865f801488287f9b38fac3adafb9fe6e64  kiwi-server/authorized_keys
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  kiwi-server/motd
+4cff688230b01063719eefa5891968d32c444f6789bebea2c6af86f88ddd728f  kiwi-server/luks.key
+3b3e23612e0d93c2903d96f2e1d3f5a08279c28b32725fdbd8f46c4a94bd1646  kiwi-server/boot.sh
+b3f1e1e4a9fe6e425d5bd2921575bce7846f07e27a7e28ce110cb051645ecbf5  kiwi-server/guard-restart.sh
+248aa783533b9b7b797e92e1d49c13b6dd8582e52277487b5b8df3d05cb97551  kiwi-server/boot-authorized_keys
+16fd543c0c612c847cb1a66608efef4e023162adc3e81e5e1364e70091d8685e  kiwi-server/agent-install.sh
+4a9420148cde93452bc9a049bb87ff90aaf47aa3aad32ab1f4caa28438e442c5  kiwi-server/agent-install.key
+2c86bcc0191f2408858f74d8a8a6a9df876d5f690a99b3449272df1b23a55442  kiwi-server/window-restart.sh
+776b756743e6717e76c22a1df2bcde1a83a67108389c8f37f7c194b387b36b63  kiwi-server/kiwi-reboot-if-required.service
+3be8fa1e21568dd46ebd67454d4a7f0c33d00d7352dfd170b12d0c1b389e8aee  kiwi-server/kiwi-reboot-if-required.timer
+a040a39d3f62e27b23a7ab01558aceaec94b813bcf10f079dabfdfbc33ae485c  kiwi-server/kiwi-window.conf
+1a949d3445a2636b61db1f6794797c7a5b4648228ad04f4430e57a3f272a5107  kiwi-server/90-kiwi.conf
+2b0d4c4924428a54a1191fc4f2eb720451cb9e56577a16cffecf178436a0ec79  kiwi-server/20auto-upgrades
+04f5451e87ea3d0d9261afaf6a5544c6d880e3bc96f4b3088863e91a5df76dd5  kiwi-server/52kiwi-updates
+4cc4a6b1ad2ed3a9ff847343da8467ed4d382a5d267c7e736d36f79cbf23c33f  kiwi-server/media-id
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/agent-install.key 0600
+golden-agent-key
+(no line break at its end)
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/agent-install.sh 0600
+THE AGENT
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/authorized_keys 0600
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/boot-authorized_keys 0600
+restrict,command="case $SSH_ORIGINAL_COMMAND in unlock) exec /usr/bin/kiwi-boot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/boot.sh 0700
+set -eu
+umask 077
+exec 9>/run/kiwi-dracut.lock
+flock -w 900 9
+d=/etc/kiwi-boot
+install -d -m 0700 "$d" /var/lib/kiwi-server
+put() {
+    [ -d "$(dirname "$1")" ] || install -d -m 0755 "$(dirname "$1")"
+    cat > "$1.new"
+    chmod "$2" "$1.new"
+    mv -f "$1.new" "$1"
+}
+
+mkdir -p /etc/kiwi-curl /etc/systemd/system/clevis-luks-askpass.service.d
+printf 'connect-timeout = 5\nmax-time = 20\n' > /etc/kiwi-curl/.curlrc
+printf '[Service]\n# a ring that does not answer is given up on after seconds, not minutes\nEnvironment=CURL_HOME=/etc/kiwi-curl\n' \
+    > /etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf
+
+put /usr/local/sbin/kiwi-dracut 0755 <<'KIWI_FILE'
+#!/usr/bin/python3
+"""Build on /boot, verify the candidate there and keep the last image that actually booted."""
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+BOOT = Path("/boot")
+STATE = Path("/var/lib/kiwi-server")
+CONF = Path("/etc/kiwi-boot")
+RELAY = Path("/etc/kiwi-server/boot-relay")
+LOCK = "/run/kiwi-dracut.lock"
+
+
+def required(ssh, relay):
+    paths = {"etc/cmdline.d/90-kiwi.conf", "etc/crypttab", "etc/kiwi-boot/id",
+             "etc/systemd/system/kiwi-id.service", "etc/systemd/system/initrd.target.wants/kiwi-id.service",
+             "usr/bin/clevis-decrypt-tang", "usr/bin/clevis-decrypt-sss",
+             "etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf", "etc/kiwi-curl/.curlrc"}
+    if ssh:
+        paths.update({"usr/sbin/sshd", "etc/kiwi-boot/host", "etc/kiwi-boot/authorized_keys",
+                      "etc/kiwi-boot/sshd_config", "usr/bin/kiwi-boot-unlock", "usr/lib/systemd/systemd-reply-password",
+                      "etc/systemd/system/kiwi-sshd.service", "etc/systemd/system/initrd.target.wants/kiwi-sshd.service"})
+        if relay:
+            paths.update({"etc/kiwi-relay/key", "usr/bin/ssh", "etc/kiwi-relay/targets", "etc/kiwi-relay/run",
+                          "etc/systemd/system/initrd.target.wants/kiwi-relay.service"})
+    return paths
+
+
+def content(image, name):
+    return subprocess.check_output(["lsinitrd", "-f", name, image])
+
+
+def image_id(image):
+    return content(image, "etc/kiwi-boot/id").decode().strip()
+
+
+def verify(image):
+    listing = subprocess.check_output(["lsinitrd", image], text=True)
+    words = set(listing.split())
+    ssh = (CONF / "authorized_keys").exists()
+    relay = ssh and (RELAY / "targets").exists()
+    if not required(ssh, relay) <= words or not image_id(image):
+        return False
+    if any(n.endswith(("/luks.key", "/agent-install.key", "/role.sh")) or
+           n.startswith("etc/ssh/ssh_host_") and n.endswith("_key") for n in words):
+        return False
+    if not ssh and {"usr/sbin/sshd", "etc/kiwi-boot/authorized_keys", "etc/kiwi-boot/host"} & words:
+        return False
+    if not relay and "etc/kiwi-relay/key" in words:
+        return False
+    if not {"systemd-cryptsetup", "clevis-luks-askpass.service", "lvm"} <= {os.path.basename(n) for n in words}:
+        return False
+    crypttab = [line.split() for line in content(image, "etc/crypttab").splitlines()]
+    if not any(row[:1] == [b"kiwi-crypt"] and row[2:3] == [b"none"] for row in crypttab):
+        return False
+    if not any(s in listing for s in ("systemd-networkd", "nm-initrd-generator", "dhclient", "network-legacy")):
+        return False
+    copies = {"etc/cmdline.d/90-kiwi.conf": CONF / "cmdline",
+              "etc/systemd/system/kiwi-id.service": CONF / "kiwi-id.service"}
+    if ssh:
+        copies["usr/bin/kiwi-boot-unlock"] = CONF / "unlock"
+        copies["etc/systemd/system/kiwi-sshd.service"] = CONF / "kiwi-sshd.service"
+        copies.update(("etc/kiwi-boot/" + f, CONF / f) for f in ("host", "authorized_keys", "sshd_config"))
+    if relay:
+        copies["etc/systemd/system/kiwi-relay.service"] = CONF / "kiwi-relay.service"
+        copies.update(("etc/kiwi-relay/" + f, RELAY / f) for f in ("key", "targets", "run"))
+    return all(content(image, name) == path.read_bytes() for name, path in copies.items())
+
+
+def publish(src, dest):
+    os.chmod(src, 0o600)
+    with src.open("rb") as f:
+        os.fsync(f.fileno())
+    os.replace(src, dest)
+    fd = os.open(dest.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def save(image, *, proven=False):
+    folder = BOOT / "kiwi-previous"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    backup = folder / image.name
+    if image.is_file() and (proven or not backup.exists()):
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            path = Path(temp, "saved")
+            shutil.copyfile(image, path)
+            publish(path, backup)
+
+
+def prove(kernel, running):
+    image = BOOT / ("initrd.img-" + kernel)
+    if running and image_id(image) == running and verify(image):
+        save(image, proven=True)
+
+
+def rebuild(kernel):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_~-]*", kernel):
+        raise ValueError("Invalid kernel name.")
+    live = BOOT / ("initrd.img-" + kernel)
+    with tempfile.TemporaryDirectory(dir=BOOT, prefix=".kiwi-") as work:
+        candidate = Path(work, "initrd")
+        subprocess.run(["dracut", "-f", "--kver", kernel, str(candidate)], check=True)
+        if not verify(candidate):
+            raise ValueError("The boot image failed inspection.")
+        save(live)
+        publish(candidate, live)
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    for path in [*sorted(CONF.glob("*")), *sorted(RELAY.glob("**/*")), Path("/etc/crypttab"),
+                 Path("/usr/lib/dracut/modules.d/95kiwi/module-setup.sh"), Path("/etc/dracut.conf.d/90-kiwi.conf")]:
+        if path.is_file() and path.name not in ("host", "key"):
+            digest.update(os.fsencode(path) + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def build(kernel, force):
+    live = BOOT / ("initrd.img-" + kernel)
+    stamp = STATE / ("dracut-" + kernel)
+    digest = fingerprint()
+    if not force and stamp.is_file() and live.exists():
+        try:
+            if stamp.read_text() == digest + " " + image_id(live) and verify(live):
+                return "ok"
+        except subprocess.CalledProcessError:
+            pass  # The distribution can have rebuilt the image without Kiwi's ID.
+    rebuild(kernel)
+    stamp.write_text(digest + " " + image_id(live))
+    return "made"
+
+
+def main(args):
+    os.umask(0o077)
+    if args[0] == "prove":
+        prove(os.uname().release, Path("/run/kiwi-boot-id").read_text().strip())
+        return
+    cmdline = subprocess.check_output(["/usr/local/sbin/kiwi-netplan", "boot"])
+    (CONF / "cmdline").write_bytes(cmdline)
+    kernels = [p.name[8:] for p in BOOT.glob("vmlinuz-*")] if args[0] == "all" else args
+    if not kernels:
+        raise SystemExit("No installed kernel was found.")
+    failed = False
+    for kernel in kernels:
+        try:
+            if not Path("/lib/modules", kernel).is_dir():
+                raise ValueError("The kernel modules are missing.")
+            state = build(kernel, args[0] != "all")
+            print("image", kernel, state)
+        except (OSError, ValueError, subprocess.CalledProcessError) as e:
+            print("image", kernel, "failed 0 - unmarked")
+            print("Kiwi could not verify the new boot image for %s. %s" % (kernel, e), file=sys.stderr)
+            failed = True
+    if failed:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--locked":
+        main(sys.argv[2:])
+    else:
+        with open(LOCK, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            main(sys.argv[1:])
+KIWI_FILE
+put /usr/lib/dracut/modules.d/95kiwi/module-setup.sh 0755 <<'KIWI_FILE'
+#!/bin/bash
+# This module runs in dracut's builder. Only the dedicated boot identity goes into the image.
+check() { return 0; }
+depends() { echo "systemd network crypt lvm clevis"; }
+
+install() {
+    local d=/etc/kiwi-boot r=/etc/kiwi-server/boot-relay file
+    local units="$initdir/etc/systemd/system"
+    mkdir -p "$units/initrd.target.wants" "$initdir$d" || return 1
+    inst_multiple cp grep sed sleep || return 1
+    inst_simple "$d/cmdline" /etc/cmdline.d/90-kiwi.conf || return 1
+    inst_simple /etc/crypttab || return 1
+    inst_simple /etc/kiwi-curl/.curlrc || return 1
+    inst_simple /etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf || return 1
+    inst_simple "$d/kiwi-id.service" /etc/systemd/system/kiwi-id.service || return 1
+    ln -sf ../kiwi-id.service "$units/initrd.target.wants/kiwi-id.service" || return 1
+    cat /proc/sys/kernel/random/uuid > "$initdir$d/id" || return 1
+    if [[ -s $d/authorized_keys ]]; then
+        inst_multiple /usr/sbin/sshd /usr/lib/systemd/systemd-reply-password /bin/sh || return 1
+        for file in /usr/{lib/openssh,libexec/openssh,libexec}/{sshd-session,sshd-auth}; do
+            if [[ -x $file ]]; then inst_binary "$file" || return 1; fi
+        done
+        for file in host authorized_keys sshd_config; do
+            inst_simple "$d/$file" || return 1
+        done
+        inst_simple "$d/unlock" /usr/bin/kiwi-boot-unlock || return 1
+        inst_simple "$d/kiwi-sshd.service" /etc/systemd/system/kiwi-sshd.service || return 1
+        ln -sf ../kiwi-sshd.service "$units/initrd.target.wants/kiwi-sshd.service" || return 1
+        # Privilege separation needs the sshd account. Never copy the machine's shadow file.
+        grep -q '^sshd:' "$initdir/etc/passwd" || grep '^sshd:' /etc/passwd >> "$initdir/etc/passwd" || return 1
+        grep -q '^root:' "$initdir/etc/passwd" || echo 'root:x:0:0:root:/root:/bin/sh' >> "$initdir/etc/passwd"
+        printf 'root:*:19000:0:99999:7:::\n' > "$initdir/etc/shadow" || return 1
+        chmod 0600 "$initdir/etc/shadow" "$initdir$d/host" || return 1
+        if [[ -s $r/targets && -s $d/kiwi-relay.service ]]; then
+            inst_multiple ssh || return 1
+            mkdir -p "$initdir/etc/kiwi-relay" || return 1
+            cp -a "$r"/{hosts,targets,run,key} "$initdir/etc/kiwi-relay/" || return 1
+            inst_simple "$d/kiwi-relay.service" /etc/systemd/system/kiwi-relay.service || return 1
+            ln -sf ../kiwi-relay.service "$units/initrd.target.wants/kiwi-relay.service" || return 1
+        fi
+    fi
+}
+KIWI_FILE
+put /etc/kiwi-boot/kiwi-id.service 0644 <<'KIWI_FILE'
+[Unit]
+DefaultDependencies=no
+Conflicts=initrd-switch-root.target
+Before=initrd-switch-root.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'cp /etc/kiwi-boot/id /run/kiwi-boot-id'
+KIWI_FILE
+put /etc/systemd/system/kiwi-boot-proven.service 0644 <<'KIWI_FILE'
+[Unit]
+Description=Keep the boot image that started this machine
+After=network-online.target ssh.service ssh.socket
+ConditionPathExists=/run/kiwi-boot-id
+
+[Service]
+Type=oneshot
+ExecCondition=/bin/sh -c 'systemctl is-active --quiet ssh.service || systemctl is-active --quiet ssh.socket'
+ExecStart=/usr/local/sbin/kiwi-dracut prove
+
+[Install]
+WantedBy=multi-user.target
+KIWI_FILE
+put /etc/kernel/postinst.d/zz-kiwi-dracut 0755 <<'KIWI_FILE'
+#!/bin/sh
+set -eu
+exec /usr/local/sbin/kiwi-dracut "$1"
+KIWI_FILE
+put /etc/dracut.conf.d/90-kiwi.conf 0644 <<'KIWI_FILE'
+add_dracutmodules+=" systemd network crypt lvm clevis kiwi "
+KIWI_FILE
+put /etc/kiwi-boot/kiwi-sshd.service 0644 <<'KIWI_FILE'
+[Unit]
+DefaultDependencies=no
+Conflicts=initrd-switch-root.target
+Before=initrd-switch-root.target
+
+[Service]
+RuntimeDirectory=sshd
+ExecStart=/usr/sbin/sshd -D -e -f /etc/kiwi-boot/sshd_config
+Restart=on-failure
+KIWI_FILE
+put /etc/kiwi-boot/sshd_config 0600 <<'KIWI_FILE'
+HostKey /etc/kiwi-boot/host
+AuthorizedKeysFile /etc/kiwi-boot/authorized_keys
+PermitRootLogin forced-commands-only
+AllowUsers root
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+PermitTTY no
+X11Forwarding no
+PermitTunnel no
+PermitUserRC no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+AllowTcpForwarding remote
+GatewayPorts no
+LoginGraceTime 20
+MaxAuthTries 3
+KIWI_FILE
+put /etc/kiwi-boot/unlock 0755 <<'KIWI_FILE'
+#!/bin/sh
+# kiwi-server: the disk's LUKS password, from stdin
+a=${KIWI_ASK:-/run/systemd/ask-password}; reply=${KIWI_REPLY:-/usr/lib/systemd/systemd-reply-password}
+IFS= read -r pw || [ -n "$pw" ] || { echo "no LUKS password came" >&2; exit 1; }
+given='' n=0
+while [ $n -lt 90 ]; do
+    n=$((n + 1)); asked=''
+    for f in "$a"/ask.*; do
+        [ -f "$f" ] || continue
+        grep -q '^Id=cryptsetup:' "$f" || continue
+        s=$(sed -n 's/^Socket=//p' "$f")
+        [ "$s" != "$given" ] || { asked=$s; continue; }
+        if [ -n "$given" ]; then echo "the LUKS password does not open the disk" >&2; exit 2; fi
+        echo "kiwi-unlock-given"
+        printf '%s' "$pw" | "$reply" 1 "$s" || { echo "systemd did not take the LUKS password" >&2; exit 1; }
+        given=$s asked=$s
+    done
+    if [ -n "$given" ] && [ -z "$asked" ] && [ -e "${KIWI_ROOT:-/dev/mapper/kiwi-crypt}" ]; then echo "the disk is open"; exit 0; fi
+    sleep 1
+done
+if [ -n "$given" ]; then echo "the disk did not open within 90 s" >&2; else echo "nothing asked for a LUKS password within 90 s" >&2; fi
+exit 3
+KIWI_FILE
+
+k=$d/host
+if [ ! -e "$k" ]; then ssh-keygen -q -t ed25519 -N '' -C kiwi-boot -f "$k" </dev/null; fi
+chmod 0600 "$k"
+ssh-keygen -y -f "$k" </dev/null > "$k.pub.new"
+mv -f "$k.pub.new" "$k.pub"
+cat > "$d/authorized_keys.new"
+test -s "$d/authorized_keys.new"
+chmod 0600 "$d/authorized_keys.new"
+mv -f "$d/authorized_keys.new" "$d/authorized_keys"
+
+# the unlock tunnel (backlog 209, 18 Dec 2026): this boot system dials the masters and offers its SSH there
+r=/etc/kiwi-server/boot-relay
+relay='' relay_key='' relay_on=''
+relay_put() {       # PATH MODE: stdin becomes PATH, unless it is that already
+    cat > "$1.new"
+    if cmp -s "$1.new" "$1"; then rm -f "$1.new"; else chmod "$2" "$1.new"; mv -f "$1.new" "$1"; changed=1; fi
+}
+if [ -n "$relay_key" ]; then
+    mkdir -p $r; chmod 0700 $r
+    if [ ! -s $r/key ]; then ssh-keygen -q -t ed25519 -N '' -C kiwi-relay -f $r/key; changed=1; fi
+fi
+if [ -n "$relay_on" ]; then
+    relay=1
+    relay_put "${r:?}/targets" 0600 <<'KIWI_EOF'
+KIWI_EOF
+    rm -f "${r:?}/known_hosts"
+    relay_put "${r:?}/run" 0755 <<'KIWI_EOF'
+#!/bin/sh
+# kiwi-server: the unlock tunnel (backlog 209, 18 Dec 2026). While the disk waits, this boot system dials the network's
+# masters and offers its own SSH there on a port of its own; a phone or computer on the VPN reaches it through a master,
+# which passes the bytes on and nothing else. kiwi-relay.service ends with the boot system.
+d=/etc/kiwi-relay
+dial() {        # MASTER ADDRESS SSH-PORT LISTEN PORT BOOT-PORT
+    while :; do
+        ssh -i $d/key -o IdentitiesOnly=yes -o UserKnownHostsFile="$d/hosts/$1" -o GlobalKnownHostsFile=/dev/null \
+            -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -N -p "$3" -R "$4:$5:127.0.0.1:$6" "kiwi-relay@$2" < /dev/null
+        echo "kiwi-relay: $1 again in 20 s"
+        sleep 20
+    done
+}
+while read -r m a p l lp bp; do
+    [ -n "$bp" ] || continue
+    dial "$m" "$a" "$p" "$l" "$lp" "$bp" &
+done < $d/targets
+wait
+KIWI_EOF
+    relay_put $d/kiwi-relay.service 0644 <<'KIWI_EOF'
+[Unit]
+Description=kiwi-server: the unlock tunnel to the masters
+DefaultDependencies=no
+Wants=network-online.target
+After=network-online.target
+Conflicts=initrd-switch-root.target
+Before=initrd-switch-root.target
+
+[Service]
+ExecStart=/bin/sh /etc/kiwi-relay/run
+KIWI_EOF
+else
+    rm -f "${r:?}/targets" "${r:?}/known_hosts" "${r:?}"/hosts/* "${r:?}/run" $d/kiwi-relay.service
+fi
+
+
+systemctl enable kiwi-boot-proven.service
+/usr/local/sbin/kiwi-dracut --locked all
+cut -d' ' -f1,2 $k.pub
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/data-disks.sh 0600
+set -eu
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/disable-cloud-network.cfg 0644
+network: {config: disabled}
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/disk 0600
+auto
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/guard-restart.sh 0700
+
+set -eu
+install -d /usr/local/sbin
+cat > /usr/local/sbin/kiwi-key-only.new <<'KIWI_EOF'
+#!/bin/sh
+# kiwi-server: may this machine restart by itself? Its disk opens with its LUKS password only: yes while the control node says
+# that it sends it (exit 0), no otherwise (exit 1)
+# or while Self-unlock is on, unless another disk that has to open at boot needs a person. An argument: its window's restart,
+# which has Self-unlock for updates turned on first
+opener=${KIWI_OPENER:-/run/kiwi-server/opener}
+opener_there() {
+    at=$(head -c 20 "$opener" 2>/dev/null | tr -cd 0-9); now=$(date +%s)
+    [ -n "$at" ] && [ $((now - at)) -le 300 ] && [ $((at - now)) -le 120 ]
+}
+opener_there && exit 0
+if [ "${1:-}" = window ] && grep -qsx self=updates /var/lib/kiwi-server/window-restart.sh /var/lib/kiwi-server/staged-reboot.sh; then exit 0; fi
+if self=$([ -x /usr/local/sbin/kiwi-self-unlock ] && /usr/local/sbin/kiwi-self-unlock ready); then
+    while read -r _ disk key how _; do
+        case $disk in '') continue ;; *=*) disk=$(blkid -c /dev/null -t "$disk" -o device | head -n 1) ;; esac
+        case $key in ''|none|-) ;; *) continue ;; esac      # (a key file: on the system's disk)
+        case ",$how," in *,noauto,*|*,nofail,*) continue ;; esac
+        [ "$(readlink -f "$disk")" != "$(readlink -f "$self")" ] || continue
+        for slot in $(clevis luks list -d "$disk" 2>/dev/null </dev/null | cut -d: -f1); do
+            if timeout 40 clevis luks pass -d "$disk" -s "$slot" >/dev/null 2>&1 </dev/null; then continue 2; fi
+        done
+        echo "kiwi-server: $disk needs its LUKS password at boot: no restart for updates by itself"; exit 1
+    done <<X
+$(grep -v '^[[:space:]]*#' /etc/crypttab 2>/dev/null)
+X
+    exit 0
+fi
+echo "kiwi-server: this disk opens with its LUKS password only, and the control node does not say that it sends it: no restart for updates by itself"
+exit 1
+KIWI_EOF
+chmod 0755 /usr/local/sbin/kiwi-key-only.new
+mv /usr/local/sbin/kiwi-key-only.new /usr/local/sbin/kiwi-key-only
+changed=
+for unit in kiwi-staged-reboot kiwi-reboot-if-required; do
+    d=/etc/systemd/system/$unit.service.d
+    grep -qsx 'ExecCondition=/usr/local/sbin/kiwi-key-only window' $d/key-only.conf && continue
+    mkdir -p $d
+    printf '[Service]\nExecCondition=/usr/local/sbin/kiwi-key-only window\n' > $d/key-only.conf
+    changed=1
+done
+systemctl daemon-reload
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/guard.py 0644
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/guard.py 0644)
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/kiwi-netplan 0755
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/kiwi-netplan 0755)
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/kiwi-reboot-if-required.service 0644
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/kiwi-reboot-if-required.timer 0644
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/kiwi-role.service 0644
+[Unit]
+Description=Kiwi Server first-boot role setup (bare on ubuntu-crypt.home)
+Documentation=https://github.com/derlocke-ng/kiwi-server
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/var/lib/kiwi-server/role.done
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/bash /var/lib/kiwi-server/role.sh
+SuccessExitStatus=76
+ExecStartPost=-/usr/bin/bash -c '[ -f /var/lib/kiwi-server/agent-install.sh ] || exit 0; /usr/bin/bash /var/lib/kiwi-server/agent-install.sh < /var/lib/kiwi-server/agent-install.key && rm -f /var/lib/kiwi-server/agent-install.sh /var/lib/kiwi-server/agent-install.key'
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/kiwi-window.conf 0644
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/kiwi-window.conf 0644)
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/late.sh 0700
+#!/bin/sh
+set -eu
+S=/cdrom/kiwi-server
+T=/target
+inside() { curtin in-target --target=/target -- "$@"; }
+install -d -m 0700 $T/var/lib/kiwi-server
+install -D -m 0755 $S/kiwi-netplan $T/usr/local/sbin/kiwi-netplan
+python3 $S/kiwi-netplan install $T
+install -D -m 0644 $S/disable-cloud-network.cfg $T/etc/cloud/cloud.cfg.d/99-kiwi-network.cfg
+inside netplan generate
+install -m 0700 $S/role.sh $T/var/lib/kiwi-server/role.sh
+install -m 0644 $S/kiwi-role.service $T/etc/systemd/system/
+install -m 0440 $S/sudoers-kiwi $T/etc/sudoers.d/kiwi-admin
+install -m 0644 $S/sshd-kiwi.conf $T/etc/ssh/sshd_config.d/00-kiwi.conf
+if [ -s $S/motd ]; then install -m 0644 $S/motd $T/etc/motd; fi
+install -m 0700 $S/agent-install.sh $T/var/lib/kiwi-server/agent-install.sh
+install -m 0600 $S/agent-install.key $T/var/lib/kiwi-server/agent-install.key
+install -D -m 0755 $S/window-restart.sh $T/var/lib/kiwi-server/window-restart.sh
+install -D -m 0644 $S/kiwi-reboot-if-required.service $T/etc/systemd/system/kiwi-reboot-if-required.service
+install -D -m 0644 $S/kiwi-reboot-if-required.timer $T/etc/systemd/system/kiwi-reboot-if-required.timer
+install -D -m 0644 $S/kiwi-window.conf $T/etc/systemd/system/apt-daily-upgrade.timer.d/kiwi-window.conf
+install -D -m 0644 $S/90-kiwi.conf $T/etc/needrestart/conf.d/90-kiwi.conf
+install -D -m 0644 $S/20auto-upgrades $T/etc/apt/apt.conf.d/20auto-upgrades
+install -D -m 0644 $S/52kiwi-updates $T/etc/apt/apt.conf.d/52kiwi-updates
+inside systemctl enable apt-daily-upgrade.timer
+inside systemctl enable kiwi-reboot-if-required.timer
+dev=$(cryptsetup status kiwi-crypt | awk '$1 == "device:" {print $2}')
+cryptsetup isLuks --type luks2 "$dev"
+cryptsetup open --test-passphrase --key-file "$S/luks.key" "$dev"
+sed -i '/^kiwi-crypt[[:space:]]/s|/cdrom/kiwi-server/luks.key|none|' $T/etc/crypttab
+awk '$1 == "kiwi-crypt" && $3 == "none" { ok=1 } END { exit !ok }' $T/etc/crypttab
+install -m 0700 $S/boot.sh $T/root/kiwi-boot.sh
+install -m 0700 $S/guard-restart.sh $T/root/kiwi-guard-restart.sh
+inside sh /root/kiwi-guard-restart.sh
+install -m 0600 $S/boot-authorized_keys $T/root/kiwi-boot.keys
+inside sh -ec 'sh /root/kiwi-boot.sh < /root/kiwi-boot.keys'
+rm -f $T/root/kiwi-boot.keys
+rm -f $T/root/kiwi-boot.sh $T/root/kiwi-guard-restart.sh
+inside systemctl enable kiwi-role.service
+test -s $S/media-id
+echo "ubuntu-crypt $(cat $S/media-id) $(date -u +%Y-%m-%dT%H:%MZ)" > $T/boot/kiwi-installed
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/luks.key 0600
+golden-one-time
+(no line break at its end)
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/media-id 0644
+golden-media-id
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/motd 0644
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/role.sh 0600
+THE ROLE SCRIPT
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/sshd-kiwi.conf 0644
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/sshd-kiwi.conf 0644)
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/sudoers-kiwi 0440
+core ALL=(ALL) NOPASSWD: ALL
+======== file ubuntu-crypt/ubuntu-crypt.kiwi-server/window-restart.sh 0755
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/window-restart.sh 0755)
+======== file ubuntu-crypt/ubuntu-crypt.role.sh 0600
+THE ROLE SCRIPT
+======== commands
+$ xorriso -osirrox on -indev TMP/cache/ubuntu.iso -extract /.disk/info TMP/live-server/ubuntu-crypt/out/ubuntu-crypt/WORK/release
+$ xorriso -osirrox on -indev TMP/cache/ubuntu.iso -extract /boot/grub/grub.cfg TMP/live-server/ubuntu-crypt/out/ubuntu-crypt/WORK/grub.cfg
+$ xorriso -osirrox on -indev TMP/cache/ubuntu.iso -extract /md5sum.txt TMP/live-server/ubuntu-crypt/out/ubuntu-crypt/WORK/md5sum.txt
+$ xorriso -indev TMP/cache/ubuntu.iso -outdev TMP/live-server/ubuntu-crypt/out/ubuntu-crypt/WORK/out.iso -boot_image any replay -map TMP/live-server/ubuntu-crypt/out/ubuntu-crypt/WORK/grub.cfg /boot/grub/grub.cfg -map TMP/live-server/ubuntu-crypt/out/ubuntu-crypt/ubuntu-crypt.autoinstall.yaml /autoinstall.yaml -map TMP/live-server/ubuntu-crypt/out/ubuntu-crypt/ubuntu-crypt.kiwi-server /kiwi-server -map TMP/live-server/ubuntu-crypt/out/ubuntu-crypt/WORK/md5sum.txt /md5sum.txt -end
+    < TMP/live-server/ubuntu-crypt/out/ubuntu-crypt/WORK/grub.cfg
+    | set default=kiwi-auto
+    | set timeout=1
+    | menuentry 'Kiwi installs Ubuntu Server and erases the selected disk.' --id kiwi-auto {
+    |     linux /casper/vmlinuz autoinstall ---
+    |     initrd /casper/initrd
+    | }
+
+said:
+======== window /var/lib/kiwi-server/window-restart.sh 0755 unit= beside=/etc/systemd/system/kiwi-reboot-if-required.service
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/window-restart.sh 0755)
+======== window /etc/systemd/system/kiwi-reboot-if-required.service 0644 unit= beside=
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/kiwi-reboot-if-required.service 0644)
+======== window /etc/systemd/system/kiwi-reboot-if-required.timer 0644 unit=kiwi-reboot-if-required.timer beside=
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/kiwi-reboot-if-required.timer 0644)
+======== window /etc/systemd/system/apt-daily-upgrade.timer.d/kiwi-window.conf 0644 unit=apt-daily-upgrade.timer beside=
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/kiwi-window.conf 0644)
+======== window /etc/needrestart/conf.d/90-kiwi.conf 0644 unit= beside=/etc/needrestart/needrestart.conf
+(the same as ubuntu: file ubuntu/ubuntu.kiwi-server/90-kiwi.conf 0644)
+======== OS updates: apt
+---- /etc/apt/apt.conf.d/20auto-upgrades
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+---- /etc/apt/apt.conf.d/52kiwi-updates
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Allowed-Origins {
+    "Ubuntu:resolute";
+    "Ubuntu:resolute-security";
+    "UbuntuESMApps:resolute-apps-security";
+    "UbuntuESM:resolute-infra-security";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
+Unattended-Upgrade::Remove-Unused-Dependencies "false";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
+======== skipped update units
+/etc/systemd/system/kiwi-stack-update.service
+/usr/lib/systemd/system/apt-daily-upgrade.service
+======== Self-unlock
+Debian's boot system is made ready: False
+======== adopted as it runs
+ubuntu-crypt: a machine that runs CoreOS is adopted as target: coreos (its target is ubuntu)
+======== answers
+atrest.written: true
+config._disk_encrypted: true
+unlock.ssh: true
+unlock._way: "by itself"
+unlock.plain_system: false
+unlock.debian_like: false
+unlock.ssh_port: 22
+unlock.takes_password: true
+unlock.ssh_only: false
+unlock._ssh_nets: [["10.8.0.0/16", "VPN"], ["192.0.2.0/24", "Its LAN"]]
+luks.uses_one_time_key: true
+luks.on_media: ["golden-one-time", ""]
+luks.supplied_key: ""
+luks.current_key: ""
+luks.at_first_boot: true
+luks.unasked: true
+luks.shown_key: "golden-one-time"
+luks.wants_reencrypt: false
+netboot.KINDS: false
+netboot.takes_noswap: false
+netboot.holder_refusal: null
+baseline.sysctl: true
+baseline.nftables: true
+baseline lines: ["KS_BASELINE_FIREWALL=1"]
+firmware.restart: ["It reboots in its maintenance window (Sunday from 03:30) to finish them.", true]
+wake.is_board: null
+careful._not_waited: "asked"
+compliance._disk: "encrypted"
+install.disks: {"data": [], "disk": "auto", "erase": [], "mirror": [], "name": "ubuntu-crypt", "scratch": "", "target": "ubuntu"}
+machtable.as_it_runs: false
+ui.boot_ssh_can: true
+cli.built_image_end: ".img"
+status: {"config": false, "ignition": false, "iso": false, "iso_size": 0, "script": false, "stack": false}
+roles: ["bare", "master", "node", "node-cloud", "node-gw"]
+validate: [[], []]

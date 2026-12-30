@@ -191,7 +191,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
         "Your router's address: no machine reports it yet, and this one keeps its IP address." if form == "stick" else
         "Your router's address, needed with a static IP address: no machine reports it yet."))]
     os_pick = _f("target", "Operating system", "choice", systems.get(systems.DEFAULT).ADD_HELP, default=systems.DEFAULT,
-                  choices=[{"value": k, "label": t} for k, t in OS_CHOICES])
+                  choices=[systems.option(k, t) for k, t in OS_CHOICES])
     if form == "stick":
         return systems.for_add("starter").add_fields(picker(), name, asked_gateway)
     if form == "debian":

@@ -252,7 +252,7 @@ class TargetMedia(unittest.TestCase):
             win.spawn.reset_mock()
 
     def test_installer_rejects_missing_disk_before_replacing_existing_media(self):
-        for name in ("debian", "coreos", "ucore"):
+        for name in ("debian", "coreos", "ucore", "ubuntu"):
             h = self.fleet.hosts[name]
             h.cfg["disk"] = None
             o = cli.Outputs(self.folder, h)

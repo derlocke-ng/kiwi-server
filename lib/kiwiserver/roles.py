@@ -475,7 +475,7 @@ def mount_lines(mounts, ways=None):
            "                fi",
            "                [[ -s $kf ]] || ks_die \"the key of the data disk $dev is not on this machine yet: an apply from the control node brings it\"",
            "                ks_say \"encrypting the empty disk $dev (LUKS), a filesystem ($fmt) in it\"",
-           "                cryptsetup luksFormat --batch-mode --type luks2 --uuid \"$made\" --key-file \"$kf\" \"$real\" || ks_die \"the data disk $dev could not be encrypted\"",
+           "                cryptsetup luksFormat --batch-mode --type luks2 --uuid \"$made\" " + luks.FORMAT_OPTIONS + " --key-file \"$kf\" \"$real\" || ks_die \"the data disk $dev could not be encrypted\"",
            "                fs=crypto_LUKS",
            "            else",
            "                ks_say \"making a filesystem ($fmt) on the empty disk $dev\"",

@@ -865,16 +865,22 @@ class Renderer:
                     ip = ipaddress.ip_address(address.strip("[]"))
                     lan = any(ip in net for net in mastersmod.LANS)
                 for c in e["clients"]:
-                    if int(c.cfg["unlock"].get("threshold") or 1) > 1:
-                        continue        # both ways of two servers and the emergency key: 24 KB, a LUKS header takes 12 (the lab, 29 Dec 2026)
                     missing = [h.name for h in (c, servers[ring][0]) if "mesh" not in (h.modules or []) or not h.module_files.get("mesh/config_b")
                                or lan and site_of(h) != site_of(master)]
-                    if not missing:
+                    if not missing and int(c.cfg["unlock"].get("threshold") or 1) > 1:
+                        c.extra_relays = dict(getattr(c, "extra_relays", {}), **{ring: [url]})
+                    elif not missing:
                         c.relay_urls = dict(getattr(c, "relay_urls", {}), **{ring: [url]})
-                    elif c.name not in warned:
+                    elif c.name not in warned and int(c.cfg["unlock"].get("threshold") or 1) == 1:
                         util.warn("%s: no second way to the Tang server %s: no direct mesh connection to %s from %s" %
                                   (c.name, ring, master.name, " and ".join(missing)))
                         warned.add(c.name)
+        reports = os.environ.get("KIWI_AGENT_REPORTS")
+        if reports:
+            for c in self.fleet.hosts.values():
+                if getattr(c, "extra_relays", None):
+                    report = agentmod.fresh_report(reports, c.name)
+                    unlock.select_relays(c, facts.parse(report or "").get("luks_metadata_size"))
 
     def dns_records(self):
         self.scan()

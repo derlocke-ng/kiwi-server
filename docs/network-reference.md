@@ -372,8 +372,9 @@ last connected from. kiwi-server sets that up automatically (`vpn-server.unlock_
 machine's `unlock.via`); apply the master once after the machine is on the VPN. A Tang
 server at home is no help to it directly: its initramfs has no VPN yet. With two masters the
 machine reaches its Tang server through either of them, as long as one response is enough
-(*Required responses* 1). With more, both ways do not fit into a LUKS header, and it goes
-through the first master.
+(*Required responses* 1). When several responses are required, machines with enough
+space in their LUKS2 header can also use either master. Machines with the default
+16 KiB header continue to use the first master. Each Tang server counts only once.
 
 When a home gets a new address from its provider in a power cut, its machines wait at boot
 without the VPN, and none of them is an address the master knows yet. Give the master the

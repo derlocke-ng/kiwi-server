@@ -96,6 +96,8 @@ def cryptsetup(args, s):
         print(json.dumps({"type": "clevis", "keyslots": [token], "jwe": {"protected": b64(jwe_head(d["clevis"][token]["tree"]))}}))
         return 0
     if cmd == "luksFormat":
+        opt(args, "--luks2-metadata-size")
+        opt(args, "--luks2-keyslots-size")
         d = disk(s, args[0])
         if s.get("cut") == "wipe":                      # (the power goes while the place of the header is overwritten)
             d["content"] = "a piece of it"
@@ -146,9 +148,13 @@ def cryptsetup(args, s):
         d["slots"][old[0]] = sum_of(args[1])
         return 0
     if cmd == "luksDump":
-        d = disk(s, args[0])
+        d = disk(s, args[-1])
         if d.get("dump_fails"):
             return 1
+        if "--dump-json-metadata" in args:
+            print(json.dumps({"keyslots": {}, "tokens": {}, "fill": "x" * d.get("used", 900)}))
+            return 0
+        print("Metadata area: %d [bytes]" % d.get("area", 16384))
         print(json.dumps({"slots": sorted(d["slots"]), "clevis": sorted(d["clevis"])}))
         print("Keyslots:" + "".join("\n  %s: luks2" % n for n in sorted(d["slots"])))
         tokens = sorted(n for n, c in d["clevis"].items() if "tree" in c)
@@ -160,6 +166,9 @@ def cryptsetup(args, s):
 
 
 def clevis(args, s):
+    if args[:2] == ["encrypt", "sss"]:
+        print(b64(jwe_head(json.loads(args[2]))) + "..iv.ct.tag")
+        return 0
     if args[:1] != ["luks"]:
         return 1
     cmd = args[1]

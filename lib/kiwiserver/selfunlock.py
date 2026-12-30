@@ -112,7 +112,7 @@ OWN_DISKS_HERE
 # a disk's LUKS header, read whole ($head), for what follows
 head=
 look() {
-    head=$(cryptsetup luksDump "$1" 2>/dev/null </dev/null) || head=
+    head=$(LC_ALL=C cryptsetup luksDump "$1" 2>/dev/null </dev/null) || head=
     case $head in *Keyslots:*Tokens:*Digests:*|*"Key Slot 0:"*) return 0 ;; esac         # (LUKS1 has no tokens: nothing of ours)
     echo "the LUKS header of $1 cannot be read" >&2; return 1
 }
@@ -220,9 +220,12 @@ on)
     # (the password in no file: a connection that ends in the middle leaves nothing of it)
     printf %s "$key" | cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null 2>&1 || no disk
     look "$dev" || no header
-    area=$(printf '%s\n' "$head" | sed -n 's/^Metadata area:[^0-9]*\([0-9]*\).*/\1/p')
-    used=$(dd if="$dev" bs=4096 skip=1 count=$((area / 4096 - 1)) 2>/dev/null | tr -d '\0' | wc -c)
-    [ $((area - 4096 - used)) -ge 1632 ] || no room
+    area=$(printf '%s\n' "$head" | metadata_size)
+    [ -n "$area" ] || no header
+    printf '%s\n' "$head" | enough_slots 2 || no room
+    # Count the NUL padding actually read. A short read cannot grant extra space.
+    free=$(dd if="$dev" bs=4096 skip=1 count=$((area / 4096 - 1)) 2>/dev/null | tr -cd '\0' | wc -c)
+    [ "$free" -ge 1632 ] || no room
     # a slot from the top: Clevis, cryptsetup and Kiwi Server's own bindings take the first free one from the bottom
     s=31; while slots | grep -qx "$s"; do s=$((s - 1)); done
     [ "$s" -gt 0 ] || no room
@@ -266,7 +269,7 @@ start)
     drop ;;
 *) echo "on, off, start, over, left, ready or state" >&2; exit 2 ;;
 esac
-'''.replace("TOKEN_HERE", TOKEN).replace("OWN_DISKS_HERE\n", atrest.OWN_DISKS)
+'''.replace("TOKEN_HERE", TOKEN).replace("OWN_DISKS_HERE\n", atrest.OWN_DISKS + luks.METADATA_SIZE + luks.SLOTS)
 
 SERVICE = """[Unit]
 Description=kiwi-server: Self-unlock ends, its TPM's key slot goes

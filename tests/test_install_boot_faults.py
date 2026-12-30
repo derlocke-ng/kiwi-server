@@ -52,6 +52,30 @@ class TestTheInstallersFiles(Base):
             if text is not None:
                 write(os.path.join(self.cd, name), text.replace(debian.CDROM_DIR, self.cd).replace("/tmp/kiwi-guard", self.t + "/mnt"))
 
+    def test_partman_sizes_only_the_new_header(self):
+        path = self.t + "/crypto-base.sh"
+        fmt = "/sbin/cryptsetup -c $cipher-$iv -h $hash -s $size luksFormat $device $pass"
+        other = "/sbin/cryptsetup -d $pass luksOpen $device $mapping"
+        for settings in ({}, {"encrypt": True}, {"partitioning": "crypto"}):
+            _, ps, files = self.made(debian=settings)
+            self.files(files)
+            write(path, fmt + "\n" + other)
+            for _ in range(2):
+                self.early(ps.replace("/lib/partman/lib/crypto-base.sh", path), "partman/early_command")
+                want = fmt.replace("luksFormat", "luksFormat --luks2-metadata-size 64k --luks2-keyslots-size 16646144") if settings else fmt
+                self.assertEqual(util.read_text(path), want + "\n" + other)
+
+    def test_an_unknown_partman_format_is_left_alone_and_reported(self):
+        _, ps, files = self.made(debian={"encrypt": True})
+        self.files(files)
+        path = self.t + "/crypto-base.sh"
+        other = "/sbin/cryptsetup luksFormat --hw-opal-only $device $pass"
+        write(path, other)
+        write(self.t + "/bin/logger", '#!/bin/sh\necho "$*"\n')
+        line = self.early(ps.replace("/lib/partman/lib/crypto-base.sh", path), "partman/early_command")
+        self.assertIn("This installer could not set the LUKS metadata size. It will use its own default.", line)
+        self.assertEqual(util.read_text(path), other)
+
     def test_no_disk_is_touched_without_the_guard(self):
         for disk in ("/dev/sda", "auto"):
             _h, ps, files = self.made(disk=disk)

@@ -8,7 +8,7 @@ import os
 import re
 import shlex
 
-from . import atrest, util
+from . import atrest, luks, util
 from .util import KiwiError
 
 # the images a computer is installed from: Fedora's Silverblue, Universal Blue's Bluefin Classic (called Bluefin until
@@ -120,16 +120,18 @@ def _disk_post(password, policy):
         return ""
     import json
     # (the disk just installed to, by what / is on; not seen from in here: the only LUKS disk there is, never one of several)
-    return (atrest.OWN_DISKS.replace("%", "%%") +
+    return ((atrest.OWN_DISKS + luks.TANG_ROOM).replace("%", "%%") +
             "dev=$(own_disks); [ -n \"$dev\" ] || dev=$(blkid -t TYPE=crypto_LUKS -o device)\n"
             "if [ \"$(printf '%%s\\n' \"$dev\" | grep -c .)\" = 1 ] && command -v clevis >/dev/null 2>&1; then\n"
             "    install -d -m 0700 /var/lib/kiwi-client\n"
             "    printf '%%s' %s > /var/lib/kiwi-client/unlock.json\n"
             "    before=$(clevis luks list -d \"$dev\" 2>/dev/null | cut -d: -f1 | sort)\n"
-            "    if printf '%%s' %s | clevis luks bind -y -k - -d \"$dev\" sss \"$(cat /var/lib/kiwi-client/unlock.json)\"; then\n"
+            "    if tang_fits \"$dev\" \"$(cat /var/lib/kiwi-client/unlock.json)\"; then\n"
+            "      if printf '%%s' %s | clevis luks bind -y -k - -d \"$dev\" sss \"$(cat /var/lib/kiwi-client/unlock.json)\"; then\n"
             "        clevis luks list -d \"$dev\" | cut -d: -f1 | sort | comm -13 <(printf '%%s\\n' \"$before\") - | head -n 1 > /var/lib/kiwi-client/unlock.slot\n"
             "        sha256sum < /var/lib/kiwi-client/unlock.json | cut -d' ' -f1 > /var/lib/kiwi-client/unlock.sum\n"
-            "    fi\n"
+            "      fi\n"
+            "    elif [ \"$?\" = 4 ]; then echo \"$no_room\" >&2; else echo \"$unknown_room\" >&2; fi\n"
             "fi\n" % (shlex.quote(json.dumps(policy, sort_keys=True, separators=(",", ":"))), shlex.quote(password)))
 
 

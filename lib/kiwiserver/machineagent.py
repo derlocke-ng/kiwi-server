@@ -15,7 +15,7 @@ import re
 import secrets as pysecrets
 import time
 
-from . import applyask, atrest, facts, linkinfo, modules as modmod, names as namesmod, remote, spare, unitsh, updateskip, util
+from . import applyask, atrest, facts, linkinfo, luks, modules as modmod, names as namesmod, remote, spare, unitsh, updateskip, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/agent"
@@ -381,10 +381,10 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
     systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null
     logger -t kiwi-agent "its SSH host certificate from the control node is in sshd"
 }
-# One sum and retry time per disk. Only a full header needs an Apply.
+''' + luks.TANG_ROOM + r'''# One sum and retry time per disk. Only a full header needs an Apply.
 ring_bind() {   # DEV FILE SUM
     local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u have_t have_u want_s have_s tmp fresh
-    local tried=${3%.sum}.tried last delay why
+    local tried=${3%.sum}.tried last delay why tree
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
     listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
@@ -422,16 +422,19 @@ ring_bind() {   # DEV FILE SUM
         ring_why="Its new Tang binding waits: the Tang servers of the old one do not answer now."
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
-    if ! LC_ALL=C clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$(cat "$f")" > "$tmp/log" 2>&1; then
+    tree=$(cat "$f")
+    tang_fits "$dev" "$tree" || {
+        if [ "$?" = 4 ]; then delay=full; ring_why="$no_room The old binding stays. Run Apply."
+        else ring_why="$unknown_room The old binding stays. The agent will try again."; fi
+        rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
+    }
+    if ! LC_ALL=C clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$tree" > "$tmp/log" 2>&1; then
         if grep -Eiq 'no free (key|token) ?slot|all key ?slots (are )?full|header (is )?full|no space for (a )?new keyslot|not enough space in (the )?(LUKS )?(header|metadata)' "$tmp/log"; then
-            delay=full; ring_why="The disk's header has no room for a second binding. The old one stays. Run Apply."
+            delay=full; ring_why="$no_room The old binding stays. Run Apply."
         else ring_why="The new Tang binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-120)"; fi
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
-    fresh=                          # (the old bindings go only when the new one gave the key, as unlock.DATA_SCRIPT)
-    for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p'); do
-        case " $slots" in *" $slot "*) ;; *) fresh=$slot ;; esac
-    done
+    fresh=$(new_sss_slot "$dev" "$slots")
     if [ -z "$fresh" ] || ! clevis luks pass -d "$dev" -s "$fresh" 2>/dev/null > "$tmp/said" || ! tail -n 1 "$tmp/said" > "$tmp/key" \
         || ! cryptsetup open --test-passphrase --key-slot "$fresh" --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
         [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1

@@ -265,45 +265,109 @@ done
 exit 0
 '''
 
-# stdin: the disk's key, the device, the Clevis tree, the slots to free, "prove" or nothing, and what else is good enough: a
-# smaller tree, "keep" (the binding it has) or nothing. The new binding is in place before an old one goes, and with "prove"
-# its slot has given a key that opens this disk (its Tang servers answer for it these minutes: _rebind). A header with no room
-# for both (16 KB, CoreOS: Ignition's binding fills it) lets them change places, once all of that has worked on a copy of the
-# header in RAM: seconds in which the LUKS password opens the disk. 3: not proven, 4: no room; the disk is as it was.
-BIND_SCRIPT = luks._PRELUDE + r'''
-IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r prove; IFS= read -r fallback || fallback=
+# stdin: the disk's key, device, Clevis tree, old slots, proof flag (for older
+# callers), then a smaller tree, "keep" or nothing. Always prove a replacement.
+# 3: proof failed, 4: no room. A good single route can stay in either case.
+BIND_SCRIPT = luks._PRELUDE + luks.TANG_ROOM + r'''
+IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r _; IFS= read -r fallback || fallback=
 printf %s "$key" > "$d/key"
 slots() { clevis luks list -d "$1" </dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p' | tr '\n' ' '; }
-fit() { # DEVICE: the tree or the smaller one; $took is what it took
-    took=$tree; if clevis luks bind -y -k "$d/key" -d "$1" sss "$tree"; then return 0; fi
-    took=$fallback; [ -n "$took" ] && [ "$took" != keep ] && clevis luks bind -y -k "$d/key" -d "$1" sss "$took"
+fits() {
+    tang_fits "$1" "$2" && return 0
+    [ $? = 4 ] || no "$unknown_room" 1
+    return 1
 }
-proven() { # DEVICE BEFORE: the slot that is not among BEFORE gives a key for exactly that slot
-    [ -n "$prove" ] || return 0
-    new=; for s in $(slots "$1"); do case " $2" in *" $s "*) ;; *) new=$s ;; esac; done
+fit() {
+    took=$tree
+    if ! fits "$1" "$tree"; then
+        [ -n "$fallback" ] && [ "$fallback" != keep ] || return 1
+        took=$fallback
+        fits "$1" "$took" || return 1
+    fi
+    clevis luks bind -y -k "$d/key" -d "$1" sss "$took" </dev/null || no "The new binding could not be added." 1
+}
+proven() { # DEVICE KNOWN: the slot that is not among KNOWN gives a key for exactly that slot
+    new=$(new_sss_slot "$1" "$2")
     [ -n "$new" ] && timeout 40 clevis luks pass -d "$1" -s "$new" </dev/null > "$d/said" 2>/dev/null \
         && tail -n 1 "$d/said" > "$d/new" && [ -s "$d/new" ] \
         && cryptsetup open --test-passphrase --key-slot "$new" --key-file="$d/new" "$1" >/dev/null 2>&1
 }
-no() { echo "$1 The binding before stays." >&2; exit "$2"; }
+no() {
+    if [ -n "$old" ]; then echo "$1 The old binding stays." >&2; else echo "$1" >&2; fi
+    exit "$2"
+}
 before=$(slots "$dev")
 if fit "$dev"; then
-    if [ -n "$old" ] && ! proven "$dev" "$before"; then
+    if [ -n "$old" ] && ! proven "$dev" "$before $old"; then
         [ -z "$new" ] || clevis luks unbind -f -d "$dev" -s "$new" </dev/null >/dev/null 2>&1
         no "The new binding did not open the disk from here." 3
     fi
     for s in $old; do clevis luks unbind -f -d "$dev" -s "$s" || exit 1; done
 else
-    [ -n "$old" ] || exit 1
-    [ "$fallback" != keep ] && cryptsetup luksHeaderBackup "$dev" --header-backup-file "$d/header" >/dev/null 2>&1 \
-        || no "The LUKS header has no room for a second binding." 4
-    for s in $old; do clevis luks unbind -f -d "$d/header" -s "$s" >/dev/null 2>&1; done
-    before=$(slots "$d/header")
-    fit "$d/header" >/dev/null 2>&1 || no "The new binding does not fit the LUKS header." 4
-    proven "$d/header" "$before" || no "The new binding did not open the disk from here." 3
-    trap '' HUP PIPE        # (a lost connection does not end it between the two)
-    for s in $old; do clevis luks unbind -f -d "$dev" -s "$s" || exit 1; done
-    clevis luks bind -y -k "$d/key" -d "$dev" sss "$took" || { echo "The disk opens only with its LUKS password now. Run Apply again." >&2; exit 1; }
+    # A small header can sometimes hold both keyslots but just one token.
+    # Free only that token on a copy in RAM. The new slot must be free on both.
+    [ -n "$old" ] && [ "$fallback" != keep ] || no "$no_room" 4
+    cryptsetup luksHeaderBackup "$dev" --header-backup-file "$d/header" >/dev/null 2>&1 || no "$unknown_room" 1
+    chmod u+w "$d/header" || no "$unknown_room" 1
+    dump=$(LC_ALL=C cryptsetup luksDump "$d/header") || no "$unknown_room" 1
+    token_for() {
+        printf '%s\n' "$1" | awk -v slot="$2" '/^Tokens:/ {t=1} /^Digests:/ {t=0}
+            t && /^  [0-9]+:/ {id=$1; sub(":", "", id); kind=$2}
+            t && $1=="Keyslot:" {refs[id]++; if ($2==slot) {n++; if (kind=="clevis") found=id}}
+            END {if (n==1 && refs[found]==1) print found}'
+    }
+    # (two old ones, left by a renewal that was cut off: both tokens go on the copy, and the first gives its place)
+    ids=
+    for s in $old; do
+        one=$(token_for "$dump" "$s")
+        case $one in ''|*[!0-9]*) no "$no_room" 4 ;; esac
+        cryptsetup token remove --token-id "$one" "$d/header" || no "$unknown_room" 1
+        ids="$ids $one"
+    done
+    ids=${ids# }; id=${ids%% *}; first=${old%% *}
+    known="$before $old"; whole=
+    if ! fits "$d/header" "$tree"; then     # (full to the brim: the old key slot has to go first as well)
+        whole=1
+        for s in $old; do cryptsetup luksKillSlot --batch-mode --key-file="$d/key" "$d/header" "$s" || no "$unknown_room" 1; done
+        known=$(slots "$d/header")
+    fi
+    fit "$d/header" || no "$no_room" 4
+    proven "$d/header" "$known" || no "The new binding did not open the disk from here." 3
+    next=$(token_for "$(LC_ALL=C cryptsetup luksDump "$d/header")" "$new")
+    [ -n "$next" ] || no "$unknown_room" 1
+    cryptsetup token export --token-id "$next" "$d/header" > "$d/token" || no "$unknown_room" 1
+
+    # Install exactly the key and token that passed. Replace the token in one
+    # metadata update, with both slots usable even if power goes out here.
+    [ "$dump" = "$(LC_ALL=C cryptsetup luksDump "$dev")" ] || no "The disk changed during the check." 1
+    add() { cryptsetup luksAddKey --batch-mode --key-file="$d/key" --key-slot "$new" --pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$dev" "$d/new"; }
+    alone() { echo "The disk opens only with its LUKS password now. Run Apply again." >&2; exit 1; }
+    gone=
+    out() { # the old ones before the new one: seconds in which the LUKS password opens the disk. All of it has worked on the copy
+        gone=1; trap '' HUP PIPE        # (a lost connection does not end it between the two)
+        for one in $ids; do cryptsetup token remove --token-id "$one" "$dev" || return 1; done
+        for s in $old; do cryptsetup luksKillSlot --batch-mode --key-file="$d/key" "$dev" "$s" || return 1; done
+    }
+    if [ -n "$whole" ] || ! add 2>/dev/null; then out && add || alone; fi
+    if ! cryptsetup open --test-passphrase --key-slot "$new" --key-file="$d/new" "$dev" >/dev/null 2>&1 ||
+       ! cryptsetup token import --token-id "$id" --token-replace "$dev" < "$d/token"; then
+        [ -z "$gone" ] || alone
+        if [ "$(token_for "$(LC_ALL=C cryptsetup luksDump "$dev")" "$first")" = "$id" ]; then
+            cryptsetup luksKillSlot --batch-mode --key-file="$d/key" "$dev" "$new"
+            no "The new binding could not be added." 1
+        fi
+        echo "The disk could not confirm the new binding. Both key slots were kept." >&2
+        exit 1
+    fi
+    if ! cryptsetup token export --token-id "$id" "$dev" > "$d/check" || [ "$(cat "$d/token")" != "$(cat "$d/check")" ]; then
+        [ -z "$gone" ] || alone
+        echo "The disk could not confirm the new binding. Both key slots were kept." >&2
+        exit 1
+    fi
+    if [ -z "$gone" ]; then
+        for one in $ids; do [ "$one" = "$id" ] || cryptsetup token remove --token-id "$one" "$dev" || exit 1; done
+        for s in $old; do cryptsetup luksKillSlot --batch-mode --key-file="$d/key" "$dev" "$s" || exit 1; done
+    fi
 fi
 [ "$took" = "$tree" ] || echo "one way only"
 '''
@@ -2041,6 +2105,12 @@ class BootSSHFailed(KiwiError):
     """The binding was made or checked before Boot SSH failed."""
 
 
+def select_relays(host, area):
+    # Two required servers, each over two masters, plus the emergency key take
+    # about 24 KiB. The default 16 KiB area holds only 12 KiB of JSON.
+    host.relay_urls = host.extra_relays if luks.metadata_bytes(area) >= 32768 else {}
+
+
 def _binding_trees(host, servers, fresh=False):
     if not getattr(host, "relay_urls", None):
         return tree(host, servers, fresh), ()
@@ -2057,6 +2127,9 @@ def bind(host, tgt, servers, force=False):
     key = luks.current_key(host)
     if not key:
         raise KiwiError("%s: unlock: is set but its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
+    if isinstance(getattr(host, "extra_relays", None), dict):
+        # The installed disk may have changed since the last report.
+        select_relays(host, remote.run(tgt, luks.SYSTEM_METADATA).decode(errors="replace").strip())
     wanted_tree, singles = _binding_trees(host, servers, force)
     leash = leash_script(host, wanted_tree)     # (a leash that cannot work is refused before the disk changes)
     iface = str((host.cfg.get("network") or {}).get("interface") or "")     # a board with two ports: the one named
@@ -2200,7 +2273,7 @@ def put_data_keys(host, tgt):
 #      and no Tang binding stays on it.
 # stdout, a line per disk: "data PLACE STATE…": bound | file (its way is in place), waits WHY (it opens as before),
 # plain (not in LUKS), absent (the role has not set it up yet), missing (not plugged in), locked (nothing here opens it), failed WHAT.
-DATA_SCRIPT = luks._PRELUDE + r"""
+DATA_SCRIPT = luks._PRELUDE + luks.TANG_ROOM + r"""
 table=%s
 IFS= read -r pw; IFS= read -r nold
 printf %%s "$pw" > "$d/pw"
@@ -2268,19 +2341,28 @@ while read -r at way key <&3; do
             for u in $want_u; do timeout 15 curl -sf "$u/adv" >/dev/null 2>&1 && stale=1 && break; done
             [ -n "$stale" ] || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
         fi
-        if [ -n "$stale" ] && ! clevis luks bind -y -k "$auth" -d "$dev" sss "$tree" >/dev/null 2>"$d/err"; then
-            if [ "$key" = plain ]; then stale=     # already bound to these keys, through one master
-            elif [ -z "$plain" ] || ! clevis luks bind -y -k "$auth" -d "$dev" sss "$plain" >/dev/null 2>"$d/err"; then
+        if [ -n "$stale" ]; then
+            take=$tree
+            tang_fits "$dev" "$tree" || {
+                [ "$?" = 4 ] || { echo "data $at failed $unknown_room"; continue; }
+                if [ "$key" = plain ]; then stale=
+                elif [ -z "$plain" ]; then echo "data $at failed $no_room"; continue
+                else
+                    take=$plain
+                    tang_fits "$dev" "$take" || {
+                        if [ "$?" = 4 ]; then echo "data $at failed $no_room"; else echo "data $at failed $unknown_room"; fi
+                        continue
+                    }
+                fi
+                echo "data $at one way only"
+            }
+            if [ -n "$stale" ] && ! clevis luks bind -y -k "$auth" -d "$dev" sss "$take" >/dev/null 2>"$d/err"; then
                 echo "data $at failed it was not bound to the Tang servers: $(tail -n 1 "$d/err" | cut -c1-120)"; continue
             fi
-            echo "data $at one way only"
         fi
         if [ -n "$stale" ]; then
             # the bindings it had go only when the new one gave the key; else the new one goes, and the next run tries again
-            fresh=
-            for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): .*/\1/p'); do
-                case " $slots " in *" $slot "*) ;; *) fresh=$slot ;; esac
-            done
+            fresh=$(new_sss_slot "$dev" "$slots")
             if [ -n "$slots" ] && ! { [ -n "$fresh" ] && by_tang "$fresh"; }; then
                 [ -n "$fresh" ] && clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
                 [ "$key" = plain ] || { echo "data $at waits its new Tang servers do not give its key from this machine now"; continue; }
@@ -2438,7 +2520,9 @@ def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, a
                 "bound now": "bound to its Tang servers", "key changed": "a new key in its key file",
                 "unbound": "its Clevis binding removed (the machine names no Tang server)"}[words]))
         elif words == "one way only":
-            util.warn("%s: its data disk at %s is bound through one master only" % (host.name, at))
+            util.warn("%s: The data disk at %s is bound through one master only." % (host.name, at))
+        elif words.startswith("failed The "):
+            util.warn("%s: The data disk at %s keeps its current bindings. %s" % (host.name, at, words[7:]))
         elif words.startswith(("waits", "failed", "locked", "missing")):
             util.warn("%s: its data disk at %s %s" % (host.name, at, {
                 "locked": "opens with nothing on record here (not its LUKS password, its key file or its Tang servers)",
@@ -2554,25 +2638,32 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=()):
     old = " ".join(b[0] for b in _bound(listing))
     from . import tangkeys
     # its Tang servers answer for it these minutes, where they can be asked from the machine now (not the controller's own)
-    lend = bool(old) and servers is not None and not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]]
+    lend = bool(old) and servers is not None
+    options = []
+    if lend:
+        for ring in _forwarded_rings(host):
+            try:        # (one that is off brings nothing: whether the others open the disk says the proof)
+                options.extend(["-R", _forward(host, servers, ring)[1]])
+            except KiwiError as e:
+                util.warn("%s: %s" % (host.name, str(e).splitlines()[-1][:160]))
     keep = bool(old) and not force and any(_right(listing, t) for t in singles)
     lines = [key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if lend else "",
              "keep" if keep else json.dumps(singles[0], separators=(",", ":")) if singles else ""]
     if lend:
         tangkeys.lend(host.fleet, servers, [host.name], 2)
     try:
-        said = remote.run(tgt, BIND_SCRIPT, ("\n".join(lines) + "\n").encode())
+        said = remote.run(tgt, BIND_SCRIPT, ("\n".join(lines) + "\n").encode(), **({"options": options} if options else {}))
     except KiwiError as e:
         if not keep or getattr(e, "status", None) not in (3, 4):
             raise
-        util.warn("%s: the second way to its Tang servers was not added: %s" % (host.name, str(e).splitlines()[-1][:160]))
+        util.warn("%s: The second route to the Tang servers was not added. %s" % (host.name, str(e).splitlines()[-1][:160]))
         return False
     finally:
         if lend:
             tangkeys.unlend(host.fleet, servers, [host.name])
     if b"one way only" in said:
         wanted_tree = singles[0]
-        util.warn("%s: its disk is bound through the first master only: its header has no room for both ways" % host.name)
+        util.warn("%s: The disk is bound through the first master only. Its LUKS header has no room for both routes." % host.name)
     after = _listing(host, tgt, key)        # (by the tokens: which keys it is bound to now, without asking a Tang server)
     if _bound_keys(after) and not _right(after, wanted_tree):
         raise KiwiError("%s: its disk is not bound to the keys its Tang servers have for it now" % host.name)

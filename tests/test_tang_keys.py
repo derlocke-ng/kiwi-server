@@ -1207,7 +1207,7 @@ class TestTheNewBindingFirst(unittest.TestCase):
     """The outside review of 25 Dec 2026 (3.4): BIND_SCRIPT took the old binding out without trying the new one, and where
     the header had no room it took it out first without a word."""
 
-    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n"):
+    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n", fail_import=False):
         """`room`: True, "swap" (for one binding only, as CoreOS' headers) or False (the new one fits nowhere)."""
         from kiwiserver import unlock
         d = tempfile.mkdtemp(prefix="bind-")
@@ -1217,22 +1217,41 @@ class TestTheNewBindingFirst(unittest.TestCase):
         slots = os.path.join(d, "slots")
         os.mkdir(slots)
         util.write_text(os.path.join(slots, "1"), "")
-        bind = {True: "touch $at/2", "swap": "[ -z \"$(ls $at)\" ] && touch $at/1 || { echo 'No free key slot.' >&2; exit 1; }",
-                False: "echo 'No free key slot.' >&2; exit 1"}[room]
         tools = {
-            # (the disk's header is the folder `slots`, and the copy one of its own beside it)
+            # A folder stands for each header. Its files are the slots.
             "clevis": stub + """for last; do case ${before:-} in -d) [ "$last" = /dev/vda3 ] && at=%s || at=$last ;; esac; before=$last; done
 case "$1 $2" in
-"luks bind") %s ;;
+"encrypt sss") echo "$3" ;;
+"luks bind") touch "$at/2" ;;
 "luks list") for s in $(ls "$at"); do echo "$s: sss '{}'"; done ;;
 "luks pass") printf %s ;;
 "luks unbind") rm "$at/$last" ;;
 esac
-""" % (slots, bind, "real" if passes else "wrong"),
-            "cryptsetup": stub + """for last; do :; done
-if [ "$1" = luksHeaderBackup ]; then cp -r %s "$last"; exit; fi
-for a; do case $a in --key-file=*) grep -Eq "^(real|k)$" "${a#*=}"; exit ;; esac; done; exit 1
-""" % slots,
+""" % (slots, "real" if passes else "wrong"),
+            "cryptsetup": stub + r"""for last; do dev=$before; before=$last; done
+live=%s; at=$last; [ "$at" != /dev/vda3 ] || at=$live
+case "$1" in
+luksDump)
+    [ ! -f "$live.uncertain" ] || exit 1
+    if [ "$2" = --dump-json-metadata ]; then
+        echo '{"keyslots":{},"tokens":{}}'
+        case %s in False) head -c 12000 /dev/zero | tr '\0' x ;; swap) [ ! -e "$at/1" ] || head -c 12000 /dev/zero | tr '\0' x ;; esac
+    else
+        echo 'Label: Key Slot 0:'
+        echo 'Metadata area: 16384 [bytes]'
+        echo 'Tokens:'
+        if [ %s = tokens ]; then for i in $(seq 2 32); do echo "  $i: other"; done; fi
+        for s in $(ls "$at"); do echo "  $s: clevis"; echo "  Keyslot: $s"; done
+        echo 'Digests:'
+    fi ;;
+luksHeaderBackup) cp -r "$live" "$last" ;;
+token) case $2 in remove) rm "$at/1" ;; export) echo token ;; import) case %s in uncertain) touch "$live.uncertain"; exit 1 ;; True) exit 1 ;; esac ;; esac ;;
+luksAddKey) touch "$live/2" ;;
+luksKillSlot) if [ "$dev" = /dev/vda3 ]; then rm "$live/$last"; else rm -f "$dev/$last"; fi ;;     # (the copy's went with its token)
+open) for a; do case $a in --key-file=*) grep -Eq "^(real|k)$" "${a#*=}"; exit ;; esac; done; exit 1 ;;
+*) exit 1 ;;
+esac
+""" % (slots, room, room, fail_import),
             "timeout": '#!/bin/sh\nshift; exec "$@"\n', "mktemp": '#!/bin/sh\nmkdir -p %s/t; echo %s/t\n' % (d, d)}
         for n, text in tools.items():
             with open(os.path.join(d, n), "w") as f:
@@ -1243,25 +1262,74 @@ for a; do case $a in --key-file=*) grep -Eq "^(real|k)$" "${a#*=}"; exit ;; esac
         self.at, self.slots = slots, sorted(os.listdir(slots))
         return got, util.read_text(log) if os.path.exists(log) else ""
 
+    def test_the_header_needs_a_free_token_number_as_well_as_bytes(self):
+        got, log = self.run_bind(True, room="tokens", data=b"k\n/dev/vda3\n{}\n\n\n")
+        self.assertEqual(got.returncode, 4)
+        self.assertNotIn("luks bind", log)
+        self.assertEqual(self.slots, ["1"])
+
+    def test_no_attempt_to_bind_a_token_that_cannot_fit(self):
+        for old in (b"", b"1"):
+            got, log = self.run_bind(True, data=b"k\n/dev/vda3\n" + b"x" * 15000 + b"\n" + old + b"\nprove\n")
+            self.assertEqual(got.returncode, 4)
+            self.assertIn(b"does not fit the LUKS header.", got.stderr)
+            self.assertNotIn("luks bind", log)
+            self.assertNotIn("luks unbind", log)
+            self.assertEqual(self.slots, ["1"])
+
+    def test_an_uncertain_import_never_discards_either_key(self):
+        got, log = self.run_bind(True, room="swap", fail_import="uncertain")
+        self.assertNotEqual(got.returncode, 0)
+        self.assertNotIn("luksKillSlot", log)
+        self.assertIn(b"Both key slots were kept.", got.stderr)
+
     def test_a_header_with_room_for_one_lets_them_change_places(self):
         """CoreOS: Ignition's binding fills the header. Such a machine could never get other Tang keys."""
         got, log = self.run_bind(True, room="swap")
-        self.assertEqual((got.returncode, self.slots), (0, ["1"]), got.stderr)
-        order = [log.index(x) for x in ("luksHeaderBackup", "luks pass", "--key-slot 1", "luks unbind -f -d /dev/vda3")]
-        self.assertEqual(order, sorted(order))      # (all of it on the copy first)
-        self.assertLess(order[-1], log.rindex("luks bind -y -k %s/t/key -d /dev/vda3" % os.path.dirname(self.at)))
+        self.assertEqual((got.returncode, self.slots), (0, ["2"]), got.stderr)
+        order = [log.index(x) for x in ("luksHeaderBackup", "luks pass", "--key-slot 2", "luksAddKey", "--token-replace", "luksKillSlot")]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("luks unbind -f -d /dev/vda3", log)
+        self.assertEqual(log.count("luks bind"), 1)     # the exact token that passed, never generated a second time
+        got, log = self.run_bind(True, room="swap", fail_import=True)
+        self.assertEqual((got.returncode, self.slots), (1, ["1"]), got.stderr)
         for passes, room, status in ((False, "swap", 3), (True, False, 4)):
             with self.subTest(passes=passes, room=room):
                 got, log = self.run_bind(passes, room=room)
                 self.assertEqual((got.returncode, self.slots), (status, ["1"]), got.stderr)
                 self.assertNotIn("luks unbind -f -d /dev/vda3", log)
-                self.assertIn(b"The binding before stays.", got.stderr)
+                self.assertIn(b"The old binding stays.", got.stderr)
 
-    def test_tang_servers_that_cannot_be_asked_now_need_no_proof(self):
+    def test_the_forwarded_ring_can_answer_for_the_proof(self):
+        from kiwiserver import unlock
+        h = types.SimpleNamespace(name="lime", fleet=object(),
+                                  cfg={"unlock": {"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}})
+        listing = """device /dev/vda3
+1: sss '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}'
+"""
+        forward = "127.0.0.1:7500:192.168.1.2:7500"
+        with mock.patch.object(unlock, "_listing", return_value=listing), \
+                mock.patch.object(unlock, "_forward", return_value=("home", forward)), \
+                mock.patch.object(tangkeys, "lend"), mock.patch.object(tangkeys, "unlend") as close, \
+                mock.patch.object(unlock.remote, "run", return_value=b"") as run:
+            unlock._rebind(h, "lime", "pw", {"t": 1, "pins": {"tang": [{"url": "http://127.0.0.1:7500"}]}}, servers={})
+        self.assertEqual(run.call_args.kwargs.get("options"), ["-R", forward])
+        close.assert_called_once()
+        # One that is off does not end the renewal: the proof says whether the others open the disk.
+        h.cfg["unlock"] = {"rings": ["home", "away"], "via": {"home": "http://127.0.0.1:7500", "away": "http://127.0.0.1:7501"}}
+        with mock.patch.object(unlock, "_listing", return_value=listing), mock.patch.object(unlock.util, "warn") as warn, \
+                mock.patch.object(unlock, "_forward", side_effect=[util.KiwiError("the Tang server home does not answer"), ("away", forward)]), \
+                mock.patch.object(tangkeys, "lend"), mock.patch.object(tangkeys, "unlend"), \
+                mock.patch.object(unlock.remote, "run", return_value=b"") as run:
+            unlock._rebind(h, "lime", "pw", {"t": 1, "pins": {"tang": [{"url": "http://127.0.0.1:7500"}]}}, servers={})
+        self.assertEqual(run.call_args.kwargs.get("options"), ["-R", forward])
+        self.assertIn("does not answer", warn.call_args.args[0])
+
+    def test_no_old_binding_goes_even_when_proof_was_not_requested(self):
         """The controller's own Tang server and one behind a tunnel do not answer the machine during an Apply."""
         got, log = self.run_bind(False, data=b"k\n/dev/vda3\n{}\n1\n\n")
-        self.assertEqual((got.returncode, self.slots), (0, ["2"]), got.stderr)
-        self.assertNotIn("luks pass", log)
+        self.assertEqual((got.returncode, self.slots), (3, ["1"]), got.stderr)
+        self.assertIn("luks pass", log)
 
     def test_the_old_one_goes_only_after_the_new_one_gave_the_key(self):
         got, log = self.run_bind(passes=True)
@@ -1320,7 +1388,7 @@ for a; do case $a in --key-file=*) grep -Eq "^(real|k)$" "${a#*=}"; exit ;; esac
             before = {"t": 1, "pins": {"tang": [{"url": "http://" + route}]}}
             self.assertFalse(self.apply(before, room=False))
             self.assertNotIn("luks unbind", self.log)
-            self.assertEqual(self.log.count("luks bind"), 1)
+            self.assertEqual(self.log.count("luks bind"), 0)
             self.assertFalse(self.apply(before, room=True, passes=False))
             self.assertNotIn("unbind -f -d /dev/vda3 -s 1", self.log)
 

@@ -332,6 +332,35 @@ class LanUnlockTest(Base):
         install = cli.coreos_t.build_butane(h, "true\n")["boot_device"]["luks"]
         self.assertEqual((install["threshold"], len(install["tang"])), (2, 2))   # Ignition has a flat list
 
+    def test_only_a_roomy_system_gets_both_routes_for_two_required_servers(self):
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.tmp):
+            for size in ("16384", "bogus", "65536"):
+                util.write_text(self.tmp + "/lime.txt", "luks=1\nluks_metadata_size=%s\n" % size)
+                h, tree = self.binding(both=True)
+                normal, emergency = tree["pins"]["sss"]
+                self.assertEqual((normal["t"], emergency["t"]), (2, 1))
+                if size != "65536":
+                    self.assertEqual(len(unlock.tang_urls(tree)), 4)
+                    continue
+                self.assertEqual(len(unlock.tang_urls(emergency)), 4)
+                self.assertEqual(len(normal["pins"]["sss"]), 2)
+                for pin in normal["pins"]["sss"]:
+                    self.assertEqual(pin["t"], 1)
+                    self.assertEqual({urlsplit(u).hostname for u in unlock.tang_urls(pin)}, {"vpn.example.org", "198.51.100.8"})
+                    self.assertEqual(len({t["adv"]["key"] for t in pin["pins"]["tang"]}), 1)
+            self.assertEqual(len(unlock.tang_urls(self.binding(both=True, via="http://chosen:7500")[1])), 6)
+            self.assertEqual(len(unlock.tang_urls(self.binding(both=True, single="lime")[1])), 4)
+
+    def test_apply_checks_the_installed_disk_even_before_the_first_report(self):
+        h, _ = self.binding(both=True)
+        for size, routes in ((b"65536", 2), (b"32768", 2), (b"16384", 0), (b"", 0)):
+            with mock.patch.object(unlock.luks, "current_key", return_value="key"), \
+                    mock.patch.object(unlock.remote, "run", return_value=size), \
+                    mock.patch.object(unlock, "_binding_trees", side_effect=util.KiwiError("stop")):
+                with self.assertRaisesRegex(util.KiwiError, "stop"):
+                    unlock.bind(h, "lime", {})
+                self.assertEqual(len(getattr(h, "relay_urls", {})), routes)
+
     def test_a_second_route_does_not_hide_the_local_tang_server_from_the_leash(self):
         h = self.fleet(self.hosts()).hosts["lime"]
         local = "http://192.168.2.30:7500"

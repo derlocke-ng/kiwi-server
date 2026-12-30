@@ -38,12 +38,40 @@ disk roomy 0
 bind roomy "$(one 2)" "$(old roomy)" prove ""
 [ "$rc" = 0 ] && [ "$(by roomy)" = "7502 " ] && opens roomy; ok $? "room for both: bound to the new server ($rc, $(by roomy))"
 
+# The same two Tang servers through two routes each, with their emergency keys.
+# The large header must fit a second copy while the first is still working.
+dual=$(PYTHONPATH=/src/lib python3 - "$(adv 1)" "$(adv 2)" <<'PY'
+import json
+import sys
+from kiwiserver import unlock
+
+pins = [{"url": "http://127.0.0.1:750%d" % n, "also": ["http://localhost:750%d" % n], "adv": adv}
+        for n, adv in enumerate(sys.argv[1:], 1)]
+print(json.dumps(unlock.tree_of(pins, 2, pins), separators=(",", ":")))
+PY
+) || exit 1
+opts=$(PYTHONPATH=/src/lib python3 -c 'from kiwiserver import luks; print(luks.FORMAT_OPTIONS)')
+truncate -s 40M large
+cryptsetup luksFormat -q --type luks2 $opts --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file pw large || exit 1
+bind large "$dual" "" "" ""
+[ "$rc" = 0 ] && opens large; ok $? "both routes and emergency keys fit on a new disk ($rc)"
+bind large "$dual" "$(old large)" prove ""
+[ "$rc" = 0 ] && [ "$(old large | wc -w)" = 1 ] && opens large; ok $? "both routes can be renewed without losing the old slot first ($rc)"
+
 disk full 0; n=11
 while printf '{"type":"fill","keyslots":[],"x":"%s"}' "$(head -c 750 /dev/zero | tr '\0' x)" | cryptsetup token import --token-id "$n" full 2>/dev/null; do n=$((n + 1)); done
 bind full "$(one 2)" "$(old full)" prove keep
 [ "$rc" = 4 ] && [ "$(by full)" = "7501 " ] && opens full; ok $? "full, the binding it has is good enough: it stays ($rc)"
 bind full "$(one 2)" "$(old full)" prove ""
 [ "$rc" = 0 ] && [ "$(by full)" = "7502 " ] && opens full; ok $? "full: old and new change places ($rc, $(by full))"
+disk twin 0; clevis luks bind -y -k pw -d twin sss "$(one 1)"; n=11      # (two old ones: a renewal was cut off between new and old)
+while printf '{"type":"fill","keyslots":[],"x":"%s"}' "$(head -c 750 /dev/zero | tr '\0' x)" | cryptsetup token import --token-id "$n" twin 2>/dev/null; do n=$((n + 1)); done
+bind twin "$(one 2)" "$(old twin | sed 's/ $//')" prove ""
+[ "$rc" = 0 ] && [ "$(by twin)" = "7502 " ] && [ "$(old twin | wc -w)" = 1 ] && [ "$(cryptsetup luksDump twin | grep -c ': clevis')" = 1 ] && opens twin; ok $? "full with two old ones: the new one takes their place ($rc, $(by twin))"
+# (not one byte more: the new key slot fits only when the old token is gone)
+disk brim 0; for x in 750 200 60 20; do n=0; while [ "$n" -lt 32 ]; do printf '{"type":"fill","keyslots":[],"x":"%s"}' "$(head -c "$x" /dev/zero | tr '\0' x)" | cryptsetup token import --token-id "$n" brim 2>/dev/null; n=$((n + 1)); done; done
+bind brim "$(one 2)" "$(old brim | sed 's/ $//')" prove ""
+[ "$rc" = 0 ] && [ "$(by brim)" = "7502 " ] && [ "$(old brim | wc -w)" = 1 ] && opens brim; ok $? "full to the brim: the old token makes room for the new one ($rc, $(by brim): $(tail -n 1 out | cut -c1-90))"
 three=$(printf '{"t":2,"pins":{"tang":[%s,%s,%s]}}' "$(tang 1)" "$(tang 2)" "$(tang 3)")
 now=$(sha256sum < full)
 bind full "$three" "$(old full)" prove ""
@@ -57,7 +85,7 @@ bind full "$tree" "$(old full)" prove ""
 bind roomy "$tree" "$(old roomy)" prove ""
 [ "$rc" = 3 ] && [ "$(by roomy)" = "7502 " ] && opens roomy; ok $? "room, the new server does not answer: the old one stays ($rc, $(by roomy))"
 bind roomy "$tree" "$(old roomy)" "" ""
-[ "$rc" = 0 ] && [ "$(by roomy)" = "7501 " ]; ok $? "a server that cannot be asked from here: bound without the proof ($rc, $(by roomy))"
+[ "$rc" = 3 ] && [ "$(by roomy)" = "7502 " ] && opens roomy; ok $? "without a proof request, the old binding still stays ($rc)"
 kill "${pids[@]}" 2>/dev/null
 ls /run/kiwi-luks.* >/dev/null 2>&1; [ $? != 0 ]; ok $? "nothing is left in /run"
 if [ "$fails" = 0 ]; then echo "tang-header: all passed"; else echo "tang-header: $fails FAILED"; exit 1; fi

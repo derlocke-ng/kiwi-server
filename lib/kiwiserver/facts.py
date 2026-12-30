@@ -10,7 +10,7 @@ import ipaddress
 import json
 import re
 import time
-from . import applyask, atrest, bootopen, card, diskhealth, firmware, osimage, selfunlock, util, volumeleft
+from . import applyask, atrest, bootopen, card, diskhealth, firmware, luks, osimage, selfunlock, util, volumeleft
 
 MARK = "--- kiwi-facts ---"
 MARK_LINE = "^" + MARK + r"(?:\r?\n|\Z)"
@@ -35,6 +35,9 @@ DISK = atrest.HOLDS + selfunlock.BINDINGS + r"""case $kiwi_disk in
        kv luks_tang "$(printf '%s\n' "$kiwi_bound" | grep -o '"url":"[^"]*"' | cut -d'"' -f4 | sort -u | tr '\n' ' ')" ;;
 esac
 kv swap "$kiwi_swap"
+kiwi_area=$(
+""" + luks.SYSTEM_METADATA + r""")
+case $kiwi_area in ''|*[!0-9]*) ;; *) kv luks_metadata_size "$kiwi_area" ;; esac
 """
 
 # a machine's whole disks with what is on each (disks_of reads it). UUID and PTUUID: what datadisk.mark_of marks.
@@ -1146,6 +1149,9 @@ def parse(data, local_now=None):
         out["tang_opened"] = [{"ring": n, "at": int(local_now if local_now is not None else time.time()) - (remote_now - t)}
                               for n, t in tang_opened]
     out.update(selfunlock.said(raw, remote_now, int(local_now if local_now is not None else time.time())))
+    area = luks.metadata_bytes(raw.get("luks_metadata_size"))
+    if area:
+        out["luks_metadata_size"] = area
     if "luks_tang" in raw:              # the Tang servers it is bound to, as its boot system asks them (Control.bind_tick)
         out["tang_urls"] = raw["luks_tang"].split()[:20]
     if raw.get("datadisks"):            # its data disks as it has them now: [{at, state, way}]

@@ -290,7 +290,7 @@ golden-media-id
 ======== file ucore/ucore.role.sh 0600
 THE ROLE SCRIPT
 ======== commands
-$ the image build on builder: BOARD=odroidm1 BRANCH=current RELEASE=trixie BUILD_MINIMAL=yes BUILD_DESKTOP=no KERNEL_CONFIGURE=no CRYPTROOT_ENABLE=yes CRYPTROOT_SSH_UNLOCK=yes CRYPTROOT_SSH_UNLOCK_PORT=2222 PREFER_DOCKER=no COMPRESS_OUTPUTIMAGE=sha,xz
+$ the image build on builder: BOARD=odroidm1 BRANCH=current RELEASE=trixie BUILD_MINIMAL=yes BUILD_DESKTOP=no KERNEL_CONFIGURE=no CRYPTROOT_ENABLE=yes CRYPTROOT_PARAMETERS='--luks2-metadata-size 64k --luks2-keyslots-size 16646144' CRYPTROOT_SSH_UNLOCK=yes CRYPTROOT_SSH_UNLOCK_PORT=2222 PREFER_DOCKER=no COMPRESS_OUTPUTIMAGE=sha,xz
     LUKS password: golden-one-time
     | #!/bin/bash
     | # kiwi-server: for armbian-crypt

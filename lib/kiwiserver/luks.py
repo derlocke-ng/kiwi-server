@@ -26,6 +26,69 @@ ALPHABET = "abcdefghijkmnpqrstuvwx23456789"
 ONCE_LENGTH = 14
 KEY_LENGTH = 16
 
+# Keep the payload at 16 MiB after the two metadata copies and the keyslots.
+# Only for luksFormat. Reencryption rotates the volume key on an existing, live filesystem.
+FORMAT_OPTIONS = "--luks2-metadata-size 64k --luks2-keyslots-size 16646144"
+
+# One metadata area includes the 4 KiB binary header. Only this machine's own
+# system disk can say how much space it has, including on the first apply.
+METADATA_SIZE = r'''metadata_size() {
+    awk '$1 == "Metadata" && $2 == "area:" && $3 ~ /^[0-9]+$/ && $4 == "[bytes]" {print $3; exit}'
+}
+'''
+SYSTEM_METADATA = atrest.OWN_DISKS + METADATA_SIZE + r'''
+own_disk
+LC_ALL=C cryptsetup luksDump "$dev" 2>/dev/null </dev/null | metadata_size
+'''
+
+
+# LUKS2 has 32 keyslot and 32 token numbers, irrespective of the area size.
+# Each binding takes a keyslot. Self-unlock needs a second token for its marker.
+SLOTS = r'''enough_slots() {
+    awk -v need="$1" '/^Keyslots:/ {k=1} /^Tokens:/ {k=0;t=1} /^Digests:/ {t=0}
+        /^  [0-9]+:/ {keys+=k; tokens+=t} END {exit (keys>=32 || tokens+need>32)}'
+}
+'''
+
+# A Clevis sss token stores the encrypted key, including every nested Tang
+# advertisement. Measure a dummy key with the same encoding (40 random bytes
+# become 54 base64url characters). No disk key goes to the sizing command.
+# The compact JWE grows by 64 bytes as JSON. Reserve another 384 for the
+# token wrapper, pbkdf2 keyslot, digest reference, separators and trailing NUL.
+# Read the active metadata through cryptsetup, including unrelated tokens.
+TANG_ROOM = METADATA_SIZE + SLOTS + r'''
+tang_fits() (
+    export LC_ALL=C
+    head=$(cryptsetup luksDump "$1" </dev/null 2>/dev/null) || exit 1
+    # LUKS1 has no JSON token area. Clevis uses LUKSMeta there.
+    printf '%s\n' "$head" | grep -Eq '^Version:[[:space:]]+1[[:space:]]*$' && exit 0
+    area=$(printf '%s\n' "$head" | metadata_size)
+    [ -n "$area" ] || exit 1
+    json=$(cryptsetup luksDump --dump-json-metadata "$1" </dev/null 2>/dev/null) || exit 1
+    case $json in *'"keyslots"'*'"tokens"'*|*'"tokens"'*'"keyslots"'*) ;; *) exit 1 ;; esac
+    used=$(printf '%s' "$json" | sed 's/^ *//' | tr -d '\n' | wc -c)
+    [ "$used" -gt 0 ] || exit 1
+    printf '%s\n' "$head" | enough_slots 1 || exit 4
+    sample=$(printf '%054d' 0 | clevis encrypt sss "$2" -y 2>/dev/null) && [ -n "$sample" ] || exit 1
+    [ $((area - 4096 - used)) -ge $((${#sample} + 448)) ] || exit 4
+)
+# Print a slot only if exactly one new sss binding appeared. An ambiguous
+# result is never proof and never permission to remove either slot.
+new_sss_slot() {
+    clevis luks list -d "$1" </dev/null 2>/dev/null | awk -v old=" $2 " '
+        /^[0-9]+: sss / {s=$1; sub(":", "", s); if (!index(old, " " s " ")) {fresh=s; n++}}
+        END {if (n==1) print fresh}'
+}
+no_room="The new binding does not fit the LUKS header."
+unknown_room="The space needed in the LUKS header could not be checked."
+'''
+
+
+def metadata_bytes(size):
+    # The sizes cryptsetup accepts, in bytes. An old report or a failed probe gives no extra routes.
+    return int(size) if str(size) in ("16384", "32768", "65536", "131072", "262144", "524288", "1048576", "2097152", "4194304") else 0
+
+
 _PRELUDE = r'''
 set -u
 umask 077

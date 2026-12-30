@@ -6953,7 +6953,8 @@ class TestSshCa(Base):
         ("waits WHY")."""
         from kiwiserver import machineagent
         s = machineagent.SCRIPT
-        body = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, s, re.S | re.M).group(0) for f in ("own_disks", "apply_lock", "ring_bind", "rings"))
+        body = luks.TANG_ROOM + "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, s, re.S | re.M).group(0)
+                                          for f in ("own_disks", "apply_lock", "ring_bind", "rings"))
         self.assertIn("(rings) || true", s)
         m = tempfile.mkdtemp(dir=self.tmp)
         eng, run, bin_, st = (os.path.join(m, x) for x in ("engine", "run", "bin", "clevis"))
@@ -6966,6 +6967,7 @@ class TestSshCa(Base):
         write(os.path.join(bin_, "clevis"), r"""#!/bin/bash
 S=%s
 case "$1 $2" in
+"encrypt sss") echo "dummy.jwe" ;;
 "luks list") cat "$S/listing" 2>/dev/null ;;
 "luks pass") echo x >> "$S/asked"; [ -f "$S/dead" ] && exit 1; printf 'k%%s' "${@: -1}" ;;
 "luks bind") [ -f "$S/transient" ] && exit 1
@@ -6975,7 +6977,12 @@ case "$1 $2" in
 esac
 """ % st)
         # (cryptsetup open --test-passphrase: the key of any of those slots opens it)
-        write(os.path.join(bin_, "cryptsetup"), "#!/bin/bash\nfor x; do case $x in --key-file=*) grep -qx 'k[0-9]' \"${x#*=}\"; exit ;; esac; done; exit 1\n")
+        write(os.path.join(bin_, "cryptsetup"), """#!/bin/bash
+if [ "$1" = luksDump ]; then
+    if [ "$2" = --dump-json-metadata ]; then echo '{"keyslots":{},"tokens":{}}'; else echo "Metadata area: 16384 [bytes]"; fi
+    exit 0
+fi
+""" + "for x; do case $x in --key-file=*) grep -qx 'k[0-9]' \"${x#*=}\"; exit ;; esac; done; exit 1\n")
         write(os.path.join(bin_, "findmnt"), "#!/bin/sh\necho /dev/mapper/root\n")
         write(os.path.join(bin_, "lsblk"), "#!/bin/sh\necho '/dev/mapper/root crypt'; echo '/dev/vda4 part'\n")
         write(os.path.join(bin_, "logger"), "#!/bin/sh\nexit 0\n")

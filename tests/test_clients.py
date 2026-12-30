@@ -587,9 +587,19 @@ case $1 in status) [ ! -s silent ] || { [ "$(cat silent)" = after ] && [ -e sys/
         """clevis on a disk /dev/vda3: `luks list` from a file of slots, bind adds slot 2, pass and
         unbind are written down."""
         self.w("slots", "1: sss {}\n")
+        self.w("bin/cryptsetup", """case "$1" in
+luksDump)
+    if [ "$2" = --dump-json-metadata ]; then
+        echo '{"keyslots":{},"tokens":{}}'
+        [ ! -e %(t)s/full ] || head -c 12000 /dev/zero | tr '\\0' x
+    else echo "Metadata area: 16384 [bytes]"; fi ;;
+open) [ ! -e %(t)s/no-proof ] && [ "$4" = 2 ] && [ "$(cat)" = the-old-key ] ;;
+*) exit 1 ;;
+esac
+""" % {"t": self.t}, 0o755)
         self.w("bin/clevis", 'echo "clevis $*" >> %(t)s/clevis\n'
-               'case "$1 $2" in "luks list") cat %(t)s/slots ;; "luks pass") echo the-old-key ;;'
-               ' "luks bind") cat > %(t)s/bind-key; echo "2: sss {}" >> %(t)s/slots ;;'
+               'case "$1 $2" in "encrypt sss") echo jwe ;; "luks list") cat %(t)s/slots ;; "luks pass") echo the-old-key ;;'
+               ' "luks bind") cat > %(t)s/bind-key; echo "2: sss {}" >> %(t)s/slots; if [ -e %(t)s/extra ]; then echo "3: sss {}" >> %(t)s/slots; fi ;;'
                ' "luks unbind") grep -v "^$6:" %(t)s/slots > %(t)s/slots.new; mv %(t)s/slots.new %(t)s/slots ;; esac\n' % {"t": self.t}, 0o755)
         self.w("bin/lsblk", "echo '/dev/vda3 crypto_LUKS'\n", 0o755)
         # the bind runs as root on a computer: here as whoever runs the tests (CI is no root)
@@ -636,6 +646,7 @@ case $1 in status) [ ! -s silent ] || { [ "$(cat silent)" = after ] && [ -e sys/
         self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         self.run_agent()
+        self.assertLess(self.read("clevis").index("encrypt sss"), self.read("clevis").index("luks bind"))
         self.assertIn("luks bind -y -k - -d /dev/vda3 sss", self.read("clevis"))
         self.assertEqual(self.read("bind-key"), "abcdefgh23456789")
         self.assertEqual(self.read("state/unlock.slot").strip(), "2")
@@ -768,6 +779,34 @@ case $1 in status) [ ! -s silent ] || { [ "$(cat silent)" = after ] && [ -e sys/
             self.w("bin/clevis", real, 0o755)                               # they answer again: it is bound anew by itself
             self.run_agent()
         self.assertEqual(self.read("state/unlock.slot").strip(), "2")
+
+    def test_two_new_slots_cannot_prove_which_one_is_ours(self):
+        self.clevis_stub()
+        self.w("state/unlock.slot", "1\n")
+        self.w("state/unlock.sum", "an-older-policy\n")
+        self.with_unlock('{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}')
+        self.w("extra", "")
+        self.run_agent()
+        self.assertNotIn("luks unbind", self.read("clevis"))
+        self.assertEqual(self.read("state/unlock.slot"), "1\n")
+
+    def test_a_replacement_must_fit_and_open_the_new_slot(self):
+        self.clevis_stub()
+        self.w("state/unlock.slot", "1\n")
+        self.w("state/unlock.sum", "an-older-policy\n")
+        self.with_unlock('{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}')
+        self.w("full", "")
+        self.run_agent()
+        self.assertNotIn("luks bind", self.read("clevis"))
+        self.assertIn("does not fit the LUKS header.", self.read("logged"))
+        os.unlink(self.t + "/full")
+        self.w("no-proof", "")
+        os.utime(self.t + "/state/unlock.tried", (1, 1))
+        self.run_agent()
+        self.assertIn("luks pass -d /dev/vda3 -s 2", self.read("clevis"))
+        self.assertNotIn("luks unbind -d /dev/vda3 -s 1", self.read("clevis"))
+        self.assertEqual(self.read("state/unlock.slot"), "1\n")
+        self.assertEqual(self.read("slots"), "1: sss {}\n")
 
     def test_a_bound_disk_follows_its_policy_without_a_passphrase(self):
         self.clevis_stub()

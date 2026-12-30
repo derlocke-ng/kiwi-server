@@ -26,6 +26,10 @@ class TestBoardBuild(unittest.TestCase):
         self.host = config.Fleet(self.d + "/fleet.yaml", {"hosts": {"opi": opi}}).hosts["opi"]
         self.cfg = self.host.cfg["armbian"]
 
+    def test_new_root_header(self):
+        args = shlex.split(armbian_build.compile_args(self.cfg))
+        self.assertIn("CRYPTROOT_PARAMETERS=--luks2-metadata-size 64k --luks2-keyslots-size 16646144", args)
+
     def test_build_settings(self):
         self.assertEqual(self.cfg["build_ref"], "release")
         self.assertIs(self.cfg.get("kernel_build"), False)

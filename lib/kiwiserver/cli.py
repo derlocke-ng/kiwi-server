@@ -6351,6 +6351,8 @@ def secrets_store(args):
                               "move_pending": bool(controlsync.move_pending(st.dir))}))
             return
         print("%s; opens with: %s; %s keys" % ("open" if st.is_open() else "closed", ", ".join(names), store.kind(st.pq())))
+        if st.cut_off():
+            util.warn(st.cut_off())
 
 
 def cmd_secrets(args):

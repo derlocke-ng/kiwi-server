@@ -15070,6 +15070,53 @@ class TestStore(StoreBase):
         with open(os.path.join(self.secrets, *path)) as fh:
             return fh.read()
 
+    def test_a_store_cut_off_while_it_was_made_says_the_way_out(self):
+        """A power cut between secrets.age and the end of its making: the recovery key was never on the screen, and every
+        command asked for it (668, tried at five points on 30 Dec 2026)."""
+        for point in ("age", "aside", "link"):
+            with self.subTest(point), tempfile.TemporaryDirectory(dir=self.tmp) as d:
+                folder = os.path.join(d, "secrets")
+                write(os.path.join(folder, "seed"), "S" * 32)
+                st = store.Store(d)
+                self.assertEqual(st.cut_off(), "")
+                child = os.fork()
+                if not child:               # the cut: this process is gone, with everything it wanted to take back
+                    try:
+                        encrypt, rename, link = store.Store._encrypt, os.rename, os.symlink
+                        if point == "age":
+                            store.Store._encrypt = lambda *a, **k: (encrypt(*a, **k), os._exit(9))
+                        if point == "aside":
+                            os.rename = lambda a, b, **k: (rename(a, b, **k), str(b).endswith(".replaced") and os._exit(9))
+                        if point == "link":
+                            os.symlink = lambda a, b, **k: (link(a, b, **k), os._exit(9))
+                        st.init()
+                    finally:
+                        os._exit(1)
+                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), 9)
+                plain = folder if point == "age" else folder + ".replaced"
+                self.assertTrue(os.path.isfile(os.path.join(plain, "seed")))
+                with mock.patch.object(store, "keyring_get", lambda *_a: None), mock.patch.object(sys.stdin, "isatty", lambda: False), \
+                        self.assertRaises(KiwiError) as no:
+                    st.identity()
+                self.assertIn(plain + " still holds the network's secrets in plain text", str(no.exception))
+                self.assertEqual("name that folder secrets" in str(no.exception), point != "age")
+                # and the way it names works
+                os.rename(os.path.join(d, "secrets.age"), os.path.join(d, "a"))
+                with self.assertRaises(KiwiError) as no:
+                    st.init()
+                self.assertIn("secrets.recipients is left of an earlier try. Move it aside", str(no.exception)) if point == "age" else None
+                os.rename(os.path.join(d, "secrets.recipients"), os.path.join(d, "b"))
+                if point != "age":
+                    if os.path.islink(folder):
+                        os.remove(folder)
+                    os.rename(plain, folder)
+                shutil.rmtree(self.run_dir)
+                os.makedirs(self.run_dir, 0o700)
+                st.init()
+                self.assertEqual(st.cut_off(), "")
+                self.assertEqual(util.read_text(os.path.join(folder, "seed")), "S" * 32)
+                st.lock()
+
     FIRST_KEY, FIRST_PSK, FIRST_OFFSITE = ("eXhpdC1rZXktb2YtYS10ZXN0LW5ldHdvcmstb25seQ=", "cHJlLXNoYXJlZC1rZXktb2YtYS10ZXN0LW5ldHdvcms=",
                                            "offsite-pass-of-a-test")
 

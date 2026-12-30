@@ -919,6 +919,17 @@ class Store:
                             "secrets.age and secrets.recipients aside in %s before trying again" % self.dir)
         return os.path.isfile(self.file)
 
+    def cut_off(self):
+        """What to do where a power cut stopped the store's making: the secrets in plain text are still beside the encrypted
+        file, and its recovery key may never have been on the screen. "" in every other state."""
+        aside, folder = self.link + ".replaced", os.path.isdir(self.link) and not os.path.islink(self.link)
+        plain = next((d for d in (aside, folder and self.link) if d and os.path.isfile(os.path.join(d, "seed"))), "")
+        if not plain or not os.path.isfile(self.file):
+            return ""
+        return ("%s still holds the network's secrets in plain text, because making the secret store was interrupted. If its recovery key "
+                "never appeared: move %s and %s aside%s, then make the store again. If you have the key: open the store, compare, "
+                "then delete that folder" % (plain, FILE, RECIPIENTS, " and name that folder secrets" if plain == aside else ""))
+
     def store_id(self):
         """What each computer's keyring files its key under: the hash of the first key, or the
         `# store:` line written once that key had to go."""
@@ -2322,7 +2333,10 @@ class Store:
         text = ("# who can open secrets.age: one public key per way of opening it\n"
                 "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
         try:
-            fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            try:
+                fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileExistsError:
+                raise KiwiError("%s is left of an earlier try. Move it aside and try again" % self.recipients) from None
             run.created(self.recipients)
             with os.fdopen(fd, "w") as f:
                 f.write(text)
@@ -2558,7 +2572,9 @@ class Store:
         if key:
             return key
         if not sys.stdin.isatty():
-            raise KiwiError("no key in the keyring and nobody to ask: give the recovery key with --identity FILE")
+            raise KiwiError(self.cut_off() or "no key in the keyring and nobody to ask: give the recovery key with --identity FILE")
+        if self.cut_off():
+            util.warn(self.cut_off())
         key = getpass.getpass("Recovery key (AGE-SECRET-KEY-...): ").strip()
         if not key:
             raise KiwiError("no key given")

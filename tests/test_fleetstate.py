@@ -84,6 +84,16 @@ class TestSteps(Base):
 
 
 class TestChange(Base):
+    def test_notes_kept_before_a_restart_give_way_to_newer_changes(self):
+        fs._write(self.dir, {"apply_waiting": {"fig": 1}})
+        with mock.patch.object(fs.time, "time", return_value=100):
+            steps = fs.planned(self.dir, lambda: fs.change(self.dir, lambda s: (s.clear(), s.update(applied={"fig": 100}, control_url="here"))))
+        with mock.patch.object(fs.time, "time", return_value=200):
+            fs.change(self.dir, lambda s: s.update(applied={"fig": 200}, apply_waiting={"fig": "update"}))
+        with mock.patch.object(fs.time, "time", return_value=300):
+            self.assertEqual(fs.receive(self.dir, steps), {"applied": {"fig": 200}, "apply_waiting": {"fig": "update"}, "control_url": "here"})
+            self.assertEqual(fs._times(self.dir)['["control_url"]'], 100)
+
     def test_a_broken_install_map_does_not_hide_backup_notes(self):
         with open(fs.path(self.dir), "w") as f:
             f.write('{"installed_media":false,"backup_clients":{"lime":["gate"]}}')

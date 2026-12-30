@@ -678,7 +678,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
         them, the control node's own apply, and an apply whose Tang servers are away (renew_boot_ssh)."""
         src = util.read_text(os.path.join(ur.ROOT, "lib", "kiwiserver", "unlock.py"))
         bind = src[src.index("def bind(host, tgt, servers"):src.index("# ---- data disks")]
-        self.assertLess(bind.index("boot_ssh_off(host, tgt"), bind.index("RING_TIMEOUTS_COREOS"))
+        self.assertLess(bind.index("boot_ssh_off(host, tgt"), bind.index("boot.timeouts(host, tgt)"))
         apply = util.read_text(os.path.join(ur.ROOT, "lib", "kiwiserver", "cli.py"))
         self.assertEqual(apply.count("elif not unlock.wanted(h):      # Boot SSH off: out of its boot system"), 2)
         went = []

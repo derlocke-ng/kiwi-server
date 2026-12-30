@@ -53,6 +53,11 @@ CARD_WORDS = re.compile(r"(?i)\b(sd|mmc|sdhc|sdxc|micro ?sd|card|cardreader|read
 BY_ID = re.compile(r"/dev/disk/by-id/[A-Za-z0-9._:+@,=-]{1,200}")
 SEEN = re.compile(r"[0-9a-f]{16}")
 
+# Only the SSH writer needs Python on the machine with the reader. Check the same PATH as the receiver.
+HAS_PYTHON = "command -v python3 >/dev/null 2>&1"
+WRITER = HAS_PYTHON + " && echo card_python=yes || echo card_python=no\n"
+NO_PYTHON = "This machine cannot write SD cards without python3."
+
 # A reader may keep its serial and device number across card changes. diskseq counts changes since this boot (Linux 5.15
 # and newer; "-" before: such a drive is listed, and refused before its first byte)
 GENERATIONS = r"""
@@ -78,10 +83,13 @@ printf '%s\n' "$kiwi_cards"
 """
 
 
-def generations(text, lines):
-    if not lines:
+def generations(text, lines, python=None):
+    """Add the machine's answers to lsblk's JSON. Older reports say nothing about Python."""
+    if not lines and python != "no":
         return text
     data = json.loads(text)
+    if python == "no":
+        data["card_python"] = False
     disks = {d["name"]: d for d in data["blockdevices"]}
     for line in lines:
         fields = line.split()
@@ -116,15 +124,18 @@ def size_said(n):
 def parse_probe(text):
     """(lsblk's JSON, {/dev/sdX: [by-id names]}) of PROBE's output."""
     body, _sep, links = str(text or "").partition("--- by-id")
-    ids, seq = {}, []
+    ids, seq, python = {}, [], None
     for line in links.splitlines():
+        if line.startswith("card_python="):
+            python = line.partition("=")[2]
+            continue
         if line.startswith("cardseq="):
             seq.append(line[8:])
             continue
         dev, _s, name = line.strip().partition(" ")
         if dev and name:
             ids.setdefault(dev, []).append(name)
-    return generations(body, seq), ids
+    return generations(body, seq, python), ids
 
 
 def aliases(d, links):
@@ -164,7 +175,8 @@ def drives(text, links=None, known=None, need=0):
     plainly an SD card); both "" for an empty SD card. `known`: known_names()'s, the network's own disks; `need`: the image's bytes. Only
     drives that are removable at all are listed: an internal disk is never offered."""
     try:
-        devs = json.loads(text).get("blockdevices") or []
+        data = json.loads(text)
+        devs = data.get("blockdevices") or []
     except (ValueError, AttributeError, TypeError):
         return []
     known = known or {}
@@ -221,6 +233,8 @@ def drives(text, links=None, known=None, need=0):
              "ptuuid": d.get("ptuuid"), "pttype": d.get("pttype"), "wwn": d.get("wwn"), "mounts": _mounts(d),
              "parts": parts, "refused": refused, "ask": ask, "unmount": [m for m in mounts if AUTOMOUNT.fullmatch(m)]}
         x["seen"] = seen(x)
+        if data.get("card_python") is False and not refused:
+            x.update(refused=NO_PYTHON, ask="")
         out.append(judged(x, known, need))
     return out
 
@@ -362,6 +376,8 @@ def pick(found, ident):
 def allowed(d, seen_as="", typed=""):
     """A KiwiError when the drive may not be written as asked: refused, not as it was shown, or its name not typed where it
     has to be."""
+    if d["refused"] == NO_PYTHON:
+        raise KiwiError(NO_PYTHON + " Nothing was written.")
     if d["refused"]:
         raise KiwiError("%s (%s, %s): %s. Nothing was written" % (d["name"], d["model"], d["size_said"], d["refused"]))
     if seen_as and seen_as != d["seen"]:
@@ -901,11 +917,11 @@ def _receive():
 def probe_on(tgt):
     """(lsblk's JSON, by-id names) of a machine, as PROBE gives them, over its SSH."""
     from . import remote
-    return parse_probe(remote.run(tgt, PROBE, timeout=60).decode(errors="replace"))
+    return parse_probe(remote.run(tgt, PROBE + WRITER, timeout=60).decode(errors="replace"))
 
 
 # the receiver (this file) is run by the machine's python3; a machine without one writes nothing
-PYTHON = r'''command -v python3 >/dev/null 2>&1 || { echo "kiwi-card: python3 is not installed there" >&2; exit 20; }
+PYTHON = HAS_PYTHON + r''' || { echo "kiwi-card: python3 is not installed there" >&2; exit 20; }
 exec python3 -c "$1"'''
 
 

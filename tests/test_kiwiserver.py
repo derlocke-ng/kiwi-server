@@ -5602,7 +5602,7 @@ class TestSetup(Base):
             with mock.patch.object(cli, "next_step", phases), mock.patch.object(remote, "_answers", lambda *a, **k: True), \
                     mock.patch.object(cli.luks, "at_first_boot", lambda h: waits), \
                     mock.patch.object(remote, "speaks_ssh", lambda addr, port: waits and next(asked)), \
-                    mock.patch.object(cli, "_has_started", lambda h, addr: started), \
+                    mock.patch.object(cli, "_has_started", lambda h, addr: (addr, 22, [KEY]) if started else None), \
                     mock.patch.object(cli, "main", lambda argv: calls.append(argv) or 0), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 rc = real_main(["next", dest, "mango", "--yes"] + list(argv))
@@ -5615,7 +5615,7 @@ class TestSetup(Base):
         # its system came up in time: the set-up follows in the same run
         self.assertEqual(run("--at", "192.168.2.77", waits=True, started=True)[0], 0)
         self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"],
-                                 ["apply", dest, "mango", "--ssh", "core@192.168.2.77", "--new-host-key"]])
+                                 ["apply", dest, "mango", "--ssh", "core@192.168.2.77"]])
         # its name on the local network, as apply --ssh takes one
         self.assertEqual(run("--at", "mango.fritz.box")[0], 0)
         self.assertEqual(calls, [["apply", dest, "mango", "--ssh", "core@mango.fritz.box", "--new-host-key"]])
@@ -5630,7 +5630,7 @@ class TestSetup(Base):
         write(dest, yaml.safe_dump(data, sort_keys=False))
         self.assertEqual(run("--at", "192.168.2.77", waits=True, started=True)[0], 0)
         self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"],
-                                 ["adopt", dest, "mango", "--as", "root@192.168.2.77", "--new-host-key"]])
+                                 ["adopt", dest, "mango", "--as", "root@192.168.2.77"]])
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_next_set_up_only_never_builds_or_installs(self):
@@ -12126,7 +12126,10 @@ class TestUnlock(Base):
         self.assertEqual(run("root=UUID=x rd.neednet=1 %s" % want[1]), ("", ""))   # already there: nothing
         out, did = run("rd.neednet=1 ip=dhcp")                                 # its own ip= stays
         self.assertEqual((out, did), ("", ""))
-        self.assertIn("BOOT_NETWORK_COREOS", util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "unlock.py")).split("def bind(")[1])
+        from kiwiserver import targets
+        with mock.patch.object(remote, "run", return_value=b"") as send:
+            targets.get(h.target).boot.after_bind(h, "t")
+            send.assert_called_once_with("t", unlock.BOOT_NETWORK_COREOS, ("\n".join(want) + "\n").encode())
         self.assertIn("ostree admin finalize-staged", unlock.BOOT_NETWORK_COREOS)          # (a power cut keeps them)
 
     def test_via_names_the_way_to_a_ring_off_the_lan(self):
@@ -16058,6 +16061,7 @@ class TestEraseCommand(Base):
             erased = [s for _t, s in sent if "KIWI-PART" not in s]
             self.assertIn("occ user:delete 7c9e6679-7425-40de-944b-e07fc1f90ae7", erased[0])
             self.assertIn("forgejo admin user delete --id 5 --username dora --purge", erased[1])
+            self.assertIn('w=$($rt exec "$p-git" stat -c %u:%g /var/lib/gitea); [ "${w%%:*}" != 0 ] || w=git\n$rt exec --user "$w" ', erased[1])
             self.assertIn('sh "$S" delete "$name"', erased[2])              # the account last
             self.assertEqual(len(erased), 3)                                # Paperless keeps hers: her id stays noted
             sent.clear()
@@ -21702,7 +21706,7 @@ class TestWeb(WebBase):
             self.assertFalse(self.c.locked())
             self.assertIs(call("/api/status")[1]["locked"], False)
             self.assertIs(call("/api/home")[1]["locked"], False)
-            self.assertEqual(call("/api/store/open", {"password": "anything"}), (200, {"open": True}))   # (open already)
+            self.assertEqual(call("/api/store/open", {"password": "anything"})[0], 403)   # (open already)
             # nobody can say whose the controllers are (the store closed, its copy gone): no role, and the way on is said
             self.assertEqual((call("/api/me")[1]["role"], "why" in call("/api/me")[1]), ("admin", False))
             self.c.lock_store()
@@ -22011,6 +22015,16 @@ class TestWeb(WebBase):
         self.assertEqual(sorted(os.listdir(self.c.reports_dir)), ["kumquat.txt"])          # the next "a" has said nothing yet
         self.assertEqual((self.c._noted, self.c._reported_at), ({}, {}))
         self.assertEqual(self.c.gone(), [])                                                  # no "has not answered" for it
+
+    def test_the_rotation_page_says_why_a_disk_is_waiting_once(self):
+        from kiwiserver import clientagent
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        why = clientagent.DISK_RESULT["proof"]
+        with mock.patch.object(self.c, "disk_waits", return_value={"desk": why}):
+            for look in ("shared", "classic"):
+                status, page = self.ask("/controllers/lost?look=" + look)
+                self.assertEqual(status, 200)
+                self.assertEqual(page.count(why), 1, look)
 
     def test_the_page_changes_its_password_and_replaces_the_keys(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
@@ -23050,7 +23064,7 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "remove", lambda name, user="admin", own=False: removed.append((name, user)) or ways.remove(
                     next(w for w in ways if w[0] == name))):
             rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "machine_pending": [], "machine_last": None, "seed_desktops": [],
-                   "seed_left": ["fig immich"], "seed_off": ["fig paperless (switched off)"],
+                   "seed_left": ["fig immich"], "seed_off": ["fig paperless (switched off)"], "disk_waits": {"desk": "The computer is offline."},
                    "rings": [{"name": "infra", "pending": ["fig"], "under_way": True, "last": None}]}
             with mock.patch.object(self.c, "rotation", lambda: rot):
                 status, got = ask("GET", "/api/controllers", "tok")
@@ -23257,7 +23271,8 @@ class TestWeb(WebBase):
             self.assertEqual(ask("GET", "/api/devices/annas-phone")[0], 401)
             code, out, cache = ask("GET", "/api/devices/annas-phone", "tok")
             self.assertEqual((code, out["config"], out["split"], len(out["sum"]), cache), (200, configs["annas-phone"], True, 16, "no-store"))
-            self.assertEqual(ask("GET", "/api/devices/nobody", "tok")[0], 404)
+            with mock.patch.object(self.c, "locked", lambda: False):        # (with a closed store nothing says that it is not there)
+                self.assertEqual(ask("GET", "/api/devices/nobody", "tok")[0], 404)
             self.assertEqual(ask("PUT", "/api/devices/annas-phone", "tok", {"split": "no"})[0], 400)
             self.assertEqual(ask("PUT", "/api/devices/annas-phone", None, {"split": False})[0], 401)
             code, out, _ = ask("PUT", "/api/devices/annas-phone", "tok", {"split": False})
@@ -29349,7 +29364,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(mine()["key"], public)                                 # and the machines need nothing new
         # who manages it with Kiwi never logs in to the page: the password Kiwi opens the store with is noted too
         os.unlink(os.path.join(folder, "secrets", copylogin.FILE))
-        self.assertTrue(c2.open_store("not the password", "phone"))             # (open already)
+        self.assertFalse(c2.open_store("not the password", "phone"))             # (open already)
         self.assertEqual(mine(), {})
         self.assertTrue(c2.open_store(self.PW, "phone"))
         self.assertEqual(mine()["key"], public)
@@ -30622,6 +30637,7 @@ class TestFirstRunPage(StoreBase):
         # the page has another name, and this machine goes on reporting to the one before (machineagent.py): said once it
         # lasts longer than the run that changes it, on its page and in the audit log, until it reports to the new one
         self.assertEqual(self.c._reported_to[b][0], "127.0.0.1")
+        self.assertEqual(util.read_text(os.path.join(self.c.reports_dir, b + ".from")), "127.0.0.1")
         notes = lambda: {h["host"]: h["notes"] for h in self.c.status()["hosts"]}        # noqa: E731
         still = [e for e in self.c.audit_tail(50) if "address before" in e["what"]]
         self.assertEqual(still, [])
@@ -34393,6 +34409,27 @@ class TestDesktopLuksPassword(Base):
         self.assertEqual(clientagent.disk_step(config.Fleet.load(f.path), "own"), 0)
         rc, out, err = self.run_cli("rotate", f.path, "luks", "nobody")
         self.assertNotEqual(rc, 0)
+
+    def test_only_the_enrolled_agent_can_confirm_these_old_passwords(self):
+        import hashlib
+        from kiwiserver import clientagent
+        f = self.desk_fleet()
+        old = clientagent.disk_password(f, "desk")
+        clientagent.disk_renew(f, "desk")
+        current = clientagent.disk_sum(clientagent.disk_password(f, "desk"))
+        signing = clientagent.SIGNING % "desk"
+        f.change_pins(lambda p: p.update({clientagent.HAD_DISK % "desk": current, signing: "first"}))
+        report = {"name": "desk", "state": "on", "facts": {"agent": str(clientagent.RETIRE_AGENT - 1), "disk": current}}
+        self.assertEqual(clientagent.disk_retirement(f, "desk", report["facts"]), ({}, b""))
+        self.assertIn("update", clientagent.disk_waits(f, reports=[report])["desk"])
+        report["facts"]["agent"] = str(clientagent.RETIRE_AGENT)
+        _, body = clientagent.disk_retirement(f, "desk", report["facts"])
+        self.assertEqual(body.decode().split()[1:], [current, old])
+        report["facts"]["retired"] = hashlib.sha256(body).hexdigest() + " busy"
+        self.assertEqual(clientagent.disk_waits(f, reports=[report])["desk"], clientagent.DISK_RESULT["busy"])
+        f.change_pins(lambda p: p.update({signing: "next"}))
+        self.assertNotEqual(clientagent.disk_waits(f, reports=[report])["desk"], clientagent.DISK_RESULT["busy"])
+        self.assertNotEqual(clientagent.disk_retirement(f, "desk", report["facts"])[1], body)
 
     def test_the_report_says_which_password_its_disk_takes(self):
         from kiwiserver import clientagent

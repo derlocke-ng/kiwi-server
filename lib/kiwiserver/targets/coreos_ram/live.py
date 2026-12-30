@@ -168,6 +168,11 @@ def live_kargs(host):
     return kargs
 
 
+def check_offline():
+    raise util.Worded("a coreos-ram image never carries the role: build it without --self-contained, then kiwi-server apply",
+                      "a RAM image never carries the role: make its install media without the role in them, then Apply")
+
+
 def iso(tc, host, ign_path, out_iso, cache_dir):
     """The stock live ISO with this host's live Ignition: the whole system, no installer."""
     from ... import iso as isomod

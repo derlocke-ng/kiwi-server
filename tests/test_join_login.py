@@ -400,7 +400,7 @@ class TestJoins(Joins):
         self.assertEqual(self.begin(name="pixel", at=OTHER)[1]["name"], "pixel-2")
         code = self.c.new_invite("https://control.test", "admin", {"as": "pixel"}).split("#join=", 1)[1]
         self.assertEqual(self.c.join(code, "", storemod.keygen(self.c.store.pq())[1], OTHER, "kiwi-app"), "pixel-3")
-        pq = storemod.keygen(not self.c.store.pq())[1]
+        pq = storemod.keygen(False)[1] if self.c.store.pq() else "age1pq1" + "q" * 1952       # (an older age makes no hybrid one)
         self.assertIn("error", self.send("/api/join", body={"name": "tab", "key": pq, "login": True})[1])
         self.assertEqual(self.send("/api/join", body={"name": "tab", "key": storemod.keygen(self.c.store.pq())[1]})[0], 403)     # no code, no login
 

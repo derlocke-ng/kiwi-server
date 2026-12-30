@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import UNIT_HERE, WebBase, _have_web, have, write  # noqa: E402
-from kiwiserver import cli, control as controlmod, ownapply, timeline, util  # noqa: E402
+from kiwiserver import cli, control as controlmod, fleetstate, ownapply, timeline, util  # noqa: E402
 
 JOB = "20261230-030000-abcdef"
 TOOLS = {"systemctl": '[ "$1" != is-active ] || exit 3\n', "systemd-run": UNIT_HERE,
@@ -267,6 +267,46 @@ class TestTheJob(Unit, WebBase):
         self.c._own_applied()
         self.assertEqual((self.job()["state"], self.states()), ("ok", {"fig": "ok"}))
 
+    def test_the_network_knows_what_it_got_though_the_restart_ended_the_command(self):
+        """Its own machine stood as "changes not applied yet" for good."""
+        folder = self.c.fleet_dir
+
+        def noted():
+            fleetstate.change(folder, lambda s: (s.setdefault("rendered", {}).update(fig="new"), s.setdefault("apply_waiting", {}).pop("fig", None)))
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        for end, job, rendered, waits in (("role 0\nexit 0\n", JOB, "new", {}), ("role 7\nexit 7\n", JOB, "old", {"fig": 1}),
+                                          ("role 0\nexit 0\n", "another", "old", {"fig": 1})):
+            with self.subTest(end=end, job=job):
+                fleetstate.change(folder, lambda s: s.update(rendered={"fig": "old"}, apply_waiting={"fig": 1}))
+                steps = fleetstate.planned(folder, noted)
+                self.assertEqual(fleetstate.read(folder)["rendered"], {"fig": "old"})       # (nothing written yet)
+                ownapply.keep(self.c.dir, job, steps)
+                self.ended(":: fig: applying itself, detached (this page may drop for a moment)\n", "apply", ("fig",), end)
+                state = fleetstate.read(folder)
+                self.assertEqual((state["rendered"], state.get("apply_waiting") or {}), ({"fig": rendered}, waits))
+                self.assertEqual(os.path.exists(os.path.join(self.c.dir, ownapply.STEPS)), job != JOB)
+
+    def test_the_notes_wait_for_a_write_that_succeeds(self):
+        self.assertTrue(self.c.login(self.PW))
+        path = os.path.join(self.c.dir, ownapply.STEPS)
+        ownapply.keep(self.c.dir, JOB, [["set", ["rendered", "fig"], "new"]])
+        self.cut(end="role 0\nexit 0\nupdate \n")
+        self.c._own_applied()
+        for error in (util.LockBusy(), OSError("The disk is full.")):
+            with mock.patch.object(fleetstate, "receive", side_effect=error):
+                self.c._say_cut()
+            self.assertTrue(os.path.exists(path))
+            self.assertTrue(self.job().get("unsaid"))
+        with mock.patch.object(ownapply, "util") as files:
+            files.read_text.side_effect = [OSError(), util.read_text(path)]
+            self.c._say_cut()
+        self.assertTrue(os.path.exists(path))
+        self.c._say_cut()
+        self.assertEqual(fleetstate.read(self.c.fleet_dir)["rendered"]["fig"], "new")
+        self.assertFalse(os.path.exists(path))
+        self.assertNotIn("unsaid", self.job())
+        self.assertEqual(self.audited(), [("update", "ok")])
+
     def ended(self, *a, **k):
         """(state, error or what it said, {machine: its state}, its lines in the audit log) of a job that a restart did not cut."""
         self.cut(*a, **k)
@@ -311,10 +351,17 @@ class TestTheJob(Unit, WebBase):
         """Whether images were fetched is the unit's word, not the job's action."""
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         log = ":: fig: applying itself and updating its container images\n"
+        self.c._write_waiting({"fig": {"action": "update"}})
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(apply_waiting={"fig": "update"}))
+        ownapply.keep(self.c.dir, JOB, [["del", ["apply_waiting", "fig"]]])
         got = self.ended(log, "apply", ("fig",), "role 0\nexit 0\nupdate \nimages: photo=held\n")
         self.assertEqual((got[0], got[2]), ("stopped", {"fig": "waiting"}))
+        self.assertEqual(fleetstate.read(self.c.fleet_dir)["apply_waiting"], {"fig": "update"})
+        self.assertEqual(self.c.waiting()["fig"]["action"], "update")
+        ownapply.keep(self.c.dir, JOB, [["del", ["apply_waiting", "fig"]]])
         got = self.ended(log, "apply", ("fig",), "role 0\nexit 0\nupdate \nimages: photo=new\n")
         self.assertEqual((got[0], got[2]), ("ok", {"fig": "ok"}))
+        self.assertNotIn("apply_waiting", fleetstate.read(self.c.fleet_dir))
         self.assertEqual(self.c.waiting(), {})
 
     def test_what_is_still_to_be_said_survives_another_restart(self):
@@ -370,13 +417,26 @@ class TestTheJob(Unit, WebBase):
 
     def test_a_machine_it_had_not_reached_keeps_its_retry(self):
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        ownapply.keep(self.c.dir, JOB, [["set", ["rendered", "fig"], "new"]])
         self.cut(":: olive: sending the role script to x\n:: fig: sending the role script to x\n", "apply", end="role 0\nexit 0\n")
         self.c._own_applied()
         got = self.job()
         self.assertEqual((got["state"], self.states()), ("restarted", {"olive": "running", "fig": "ok"}))
         self.assertEqual(self.c.retry(got)["hosts"], ["olive"])
         self.c._say_cut()
+        self.assertEqual(fleetstate.read(self.c.fleet_dir).get("rendered"), {"fig": "new"})
+        self.assertFalse(os.path.exists(os.path.join(self.c.dir, ownapply.STEPS)))
         self.assertEqual([(e["result"], e["left"]) for e in self.c.audit_tail(5) if e.get("job") == JOB], [("restarted", ["olive"])])
+
+    def test_a_completed_update_leaves_the_book_even_when_another_machine_was_cut(self):
+        self.assertTrue(self.c.login(self.PW))
+        self.c._write_waiting({h: {"action": "update", "tries": 2} for h in ("olive", "fig")})
+        self.cut(":: olive: sending the role script to x\n:: fig: applying itself and updating its container images\n",
+                 "apply", end="role 0\nexit 0\nupdate \n")
+        os.remove(self.c._log_path(JOB))      # The unit's answer survives the loss of the log in RAM.
+        self.c._own_applied()
+        self.c._say_cut()
+        self.assertEqual(self.c.waiting(), {"olive": {"action": "update", "tries": 2}})
 
     def test_a_unit_that_never_said_its_end(self):
         """A power cut in its middle, an older word for another job, none at all: cut by the restart, as before."""
@@ -390,13 +450,16 @@ class TestTheJob(Unit, WebBase):
                 self.note = was
                 self.assertEqual((got["state"], "goes_on" in got, got["summary"]["steps"][1]["state"]), ("restarted", False, "running"))
                 self.assertEqual(self.c.retry(got)["hosts"], ["fig"])
-        got = self.cut()                                    # killed later: nobody touches its word any more
+        ownapply.keep(self.c.dir, JOB, [["set", ["rendered", "fig"], "new"]])
+        got = self.cut(":: olive: update complete\n")        # killed later: nobody touches its word any more
         self.assertEqual(got["state"], "running")
         os.utime(os.path.join(self.c.dir, "own-apply"), (1, 1))
         self.c._own_applied()
         self.assertEqual((self.job()["state"], "goes_on" in self.job()), ("restarted", False))
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         self.c._say_cut()
+        self.assertFalse(os.path.exists(os.path.join(self.c.dir, ownapply.STEPS)))
+        self.assertNotIn("rendered", fleetstate.read(self.c.fleet_dir))
         self.assertEqual(self.audited()[:1], [("update", "restarted")])
 
     def test_its_page_says_that_it_still_runs(self):

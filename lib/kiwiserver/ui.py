@@ -508,6 +508,13 @@ def install_done_words(name, on_done, start):
             ": take the %s out and power it on again." % out]
 
 
+def media_start(m):
+    """Step two on the page and in the setup API, including its link to After install."""
+    if m["ram_boot"]:
+        return [m["ram_boot"]]
+    return install_done_words(m["name"], m["on_done"], "them" if m["role"] == "master" else "the USB stick")
+
+
 def no_role_words(name):
     """A machine with no role yet: where it gets one."""
     return ["Set it in its settings, under ", said_link("Role", settings_at(name, "role")), "."]
@@ -629,7 +636,7 @@ def applying(jobs=(), engine=None, seen=(), now=None):
     got it yet. None: nothing runs. -> {level ("run", "bad"), title, count, failed, fraction, go, button, job}"""
     now = now or time.time()
     jobs = [j for j in jobs or () if j.get("id")]
-    run = next((j for j in jobs if j.get("state") in ("waiting", "running")), None)
+    run = next((j for state in ("running", "waiting") for j in jobs if j.get("state") == state), None)
     if run:
         return bar_job(run)
     last = next((j for j in jobs if j.get("ended")), None)
@@ -1719,11 +1726,11 @@ def first_step(m, first=""):
     for and the button that leads there. No warning: nothing is wrong with it. `first`: a master that is not installed
     either, which gives it its WireGuard config."""
     name, phase = m["name"], m["phase"]
-    board = systems.get(m.get("target")).MEDIA == "board"        # (a board: its disk image, written to its SD card; backlog 539)
-    media = button("Disk image" if board else "Install media", "machine:media:%s" % name, "suggested")
-    words, act = {"build": ("Waits for its %s" % ("disk image" if board else "install media"), media),
-                  "install": ("Next: write its image to its SD card" if board else "Next: boot its install media", media)}.get(
-        phase, ("Waits for its settings", button("Settings", "/hosts/%s/settings" % name, "suggested")))
+    actions = systems.get(m.get("target")).actions
+    if phase in actions.FIRST:
+        words, act = actions.FIRST[phase], button(actions.LABEL, "machine:media:%s" % name, "suggested")
+    else:
+        words, act = "Waits for its settings", button("Settings", "/hosts/%s/settings" % name, "suggested")
     if m.get("adopts") or m.get("adopted"):         # (its button is under Next step, right below)
         return group("", [row("Not set up" if m.get("adopted") else "Not adopted",
                               "Adopted, its apps are missing" if m.get("adopted") else "It runs Debian already")], where="controller", key="first-step")
@@ -3414,29 +3421,15 @@ def submenu(key):
     return name, line, dict(entries)
 
 
-def board_image_parts(name, media, builder="", job="", kernel_build=False):
-    """A board's disk image (backlog 539): Being built, or Image ready with its file, size and SHA-256, Download, and the three
-    lines of what follows; Build image (again). `builder`: the machine that builds it encrypted ("": Armbian's own)."""
-    state = media.get("state") or "none"
-    _title, line, info = addflow.board_build(builder, kernel_build)
-    if state == "building":
-        return [group("", [row("Being built", ("On %s" if kernel_build else "On %s, some minutes") % builder if builder else "Some minutes",
-                               go="/jobs/%s" % job if job else None)])]
-    build = row(addflow.BUILD_IMAGE, ("Encrypted, on %s" % builder) if builder else "Armbian's own, not encrypted",
-                info=info_of(line, info) if builder else "",
-                buttons=[button("Build again" if state == "ready" else "Build", "run:build:%s" % name,
-                                ask=["Build the disk image of %s?" % name, " ".join((line, info)).strip(), addflow.BUILD_IMAGE])])
-    if state != "ready":
-        return [group("", [build])]
-    sha = media.get("sha256") or ""
-    ready = [row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
-                 "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
-                 icon=["dialog-warning-symbolic", "warn", "Build it again"] if media.get("outdated") else None,
-                 buttons=[button("Download", "media-file:%s" % name, "suggested"), button(WRITE_CARD, "/hosts/%s/card" % name),
-                          button("Remove", "media-drop:%s" % name, "flat")])]
-    if sha:
-        ready.append(row("SHA-256", sha, copy=True, lines=0, buttons=[button("Copy", "copy:" + sha, icon="edit-copy-symbolic")]))
-    return [group(addflow.IMAGE_READY, ready), group("Then", [row(x, lines=0) for x in addflow.board_steps(builder)]), group("", [build])]
+board_image_parts = systems.for_add("board").actions.board_image_parts
+
+
+def media_ready_row(name, media, again, buttons):
+    """The file, the warning about old keys and the actions available before removal."""
+    return row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
+               "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
+               icon=["dialog-warning-symbolic", "warn", again] if media.get("outdated") else None,
+               buttons=buttons + [button("Remove", "media-drop:%s" % name, "flat")])
 
 
 # Write card… beside a board's Download (backlog 542): its SD card written in this computer (Kiwi Server) or in a machine of the
@@ -3499,7 +3492,8 @@ def card_drive_place(board, on, d, image):
                              row("Name", "%s · %s" % (d["name"], d["id"].rsplit("/", 1)[-1]), property=True, lines=0)]),
              group("On it", [row(a, b) for a, b in card.on_it(d)] or [row("Nothing", "No partitions")])]
     if d["refused"]:
-        parts.append({"kind": "note", "text": "Not written: %s." % card_refused(d)[0], "links": []})
+        why = card_refused(d)[0]
+        parts.append({"kind": "note", "text": why if why == card.NO_PYTHON else "Not written: %s." % why, "links": []})
     elif d["ask"]:
         parts.append({"kind": "form", "title": "Write", "do": do, "key": "card", "complete": True, "desc": CARD_ASK_DESC % d["ask"],
                       "info": CARD_ASK_INFO,
@@ -3522,37 +3516,11 @@ def media_place(name, media, *, provider="", disk="", target="", job="", builder
     that makes them now; `builder`: a board's (board_image_parts). Kiwi Server makes them on the computer and opens their
     folder instead."""
     title, _line, words = submenu("media")
-    if systems.get(target).MEDIA == "board":
-        return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
-                "parts": board_image_parts(name, media, builder, job, kernel_build) + [
-                    {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
-    make = words["build"].rstrip("…")
-    state = media.get("state") or "none"
-    rows = []
-    if state == "building":
-        rows.append(row("Being made", "A few minutes", go="/jobs/%s" % job if job else None))      # (to its job, as the audit log)
-    elif state == "none" and media.get("outdated"):
-        from . import install
-        rows.append(row("Make install media again", install.MAKE_AGAIN, buttons=[button("Remove", "media-drop:%s" % name, "flat")]))
-    elif state == "ready":
-        rows.append(row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
-                        "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
-                        icon=["dialog-warning-symbolic", "warn", "Make it again"] if media.get("outdated") else None,
-                        buttons=[button("Fetch", "media-file:%s" % name, "suggested"), button("Remove", "media-drop:%s" % name, "flat")]))
-    if state != "building":
-        wipes = systems.get(target).MEDIA not in ("board", "live")
-        if wipes and not disk:
-            rows.append(row(make, "No disk in its settings: set one first", off=True))
-        else:
-            ask = ["Make install media for %s?" % name,
-                   ("They install without asking and wipe %s. " % disk if wipes else "") +
-                   "They carry the base system only: Apply brings its role afterwards.", "Make media"]
-            rows.append(row(make, "%s is wiped when it starts from them" % disk if wipes else
-                            "A disk image for its board" if systems.get(target).MEDIA == "board" else "It starts from them every time",
-                            buttons=[button("Make again" if state == "ready" else "Make", "run:build:%s" % name, ask=ask)]))
+    system = systems.get(target)
+    parts = system.actions.parts(name, media, system=system, provider=provider, disk=disk, job=job, builder=builder,
+                                 kernel_build=kernel_build, words=words)
     return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
-            "parts": [group("", rows, desc=providers.iso_words(provider)),
-                      {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
+            "parts": parts + [{"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
 
 
 INSPECT_VIEWS = ("status", "stack", "script")       # the page's order: how it is now, then what it is made of
@@ -4650,6 +4618,8 @@ def desktop_overview(v, said, now):
             row("VM host", (rep or {}).get("box_of") or ("bare metal" if f.get("box") else "–"), property=True, lines=0),
             row("VPN", ", ".join("%s %s" % (x.get("link"), x.get("address") or "") for x in f.get("vpn") or []).strip()
                 or ("none" if rep else "–"), property=True, lines=0)]
+    if (rep or {}).get("disk_wait"):
+        rows.append(row("Disk password", rep["disk_wait"], property=True, lines=0))
     if v.get("exit"):
         rows.append(row("Exit", "through %s" % v["exit"], property=True, lines=0, info=DESK_EXIT_INFO))
     if enrol:
@@ -4924,15 +4894,49 @@ def named(words, names, most=TEXT_LIMITS["title"]):
     return "%s %d machine%s" % (words, len(names), "" if len(names) == 1 else "s"), False
 
 
-def audit_log(items, show="all", missing=(), host=None):
+def waiting_words(job):
+    """The queue's short reasons as sentences, also for the terminal."""
+    waits = job.get("waits") or ""
+    if not waits:
+        return "This job is waiting for its turn."
+    if waits.endswith(" before it"):
+        return "One job is ahead of this one." if waits == "1 job before it" else "%s are ahead of this one." % waits.removesuffix(" before it")
+    if waits.startswith("until "):
+        return "This job is waiting %s." % waits
+    return capital(waits).rstrip(".") + "."
+
+
+def waiting_jobs(queue):
+    """In the order the node gave, including jobs older than the newest ones in Activity."""
+    rows = []
+    for j in queue:
+        name = j.get("person") or timeline.person(j.get("user"))
+        words = timeline.DOING.get(j["action"], capital(j["action"]))
+        title, whole = named(words, j["hosts"]) if j["hosts"] else (words, True)
+        stop = button("Stop", "stop-job:" + j["id"], "destructive",
+                      ask=["Stop this job?", "If it has already begun, the changes it made will stay.", "Stop"])
+        rows.append(row(title, " · ".join(x for x in (name, waiting_words(j)) if x), lines=0,
+                        info="" if whole else ", ".join(j["hosts"]), go="/jobs/" + j["id"],
+                        buttons=[stop] if j.get("can_stop", True) else []))
+    return group("Waiting jobs", rows)
+
+
+def outside_queue(items, queue):
+    ids = {j["id"] for j in queue}
+    return [i for i in items if i.get("job") not in ids]
+
+
+def audit_log(items, show="all", missing=(), host=None, queue=()):
     """The audit log as Kiwi Server has it (kiwiserver.timeline: the control node's tasks and its log, and a machine's own
     journal when it is a machine's): the filters as linked toggle buttons, then a group per day, newest first, each
     thing a row with when and who, and its state where it did not just work. `items`: timeline.merge's."""
-    shown = timeline.keep(items, show)
+    shown = timeline.keep(outside_queue(items, queue), show)
     parts = [{"kind": "filters", "items": [{"label": label, "on": key == show, "do": "show:%s" % key} for key, label in timeline.FILTERS],
               "info": "What was done here, by whom, newest first." + ("" if host else " A machine's own audit log is on its page.")}]
     if missing:
         parts.append(group("", [row(m, dot="warn", lines=0) for m in missing]))
+    if queue:
+        parts.append(waiting_jobs(queue))
     for day, entries in timeline.by_day(shown):
         rows = []
         for i in entries[:150]:
@@ -4954,7 +4958,7 @@ def audit_log(items, show="all", missing=(), host=None):
                             lines=3, go="/jobs/%s" % i["job"] if i.get("job") else None, needs=False,      # (by time, whatever failed)
                             pills=[(word, "bad" if i.get("state") == "failed" else "dim")] if word else []))
         parts.append(group(day, rows, list="activity", few=STEP))
-    if not shown:
+    if not shown and not queue:
         parts.append({"kind": "status", "icon": "document-open-recent-symbolic", "title": "Nothing here",
                       "desc": "Nothing of this kind in the last 30 days." if host
                       else "Nothing of this kind since the control node's secret store was last opened."})
@@ -5779,7 +5783,9 @@ def _offboard_state(name, rec):
                 sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
             elif rest and waits:
                 sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
-        if s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
+        if s["state"] == "begun" and s.get("disk_waits") and (kindof == "luks" or not waits):
+            sub = "Waiting for the old disk password to be removed."
+        elif s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
             sub = "Waits for a report of: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 23)
             rest = "" if sub.endswith(": " + ", ".join(waits)) else info_of("%s that wait: %s" % ("Desktops" if kindof == "luks" else "Machines",
                                                                                              ", ".join(waits)))
@@ -5807,7 +5813,12 @@ def _offboard_state(name, rec):
         return first + [button("Done", "offboard-done:%s:%s" % (name, h["key"]))]
     going = {s["key"] for s in rec["steps"] if s["state"] != "skipped"}
     ends = [s for s in rec["steps"] if s["key"].partition(":")[0] in ("account", "controller", "device")]
-    parts = [group("Access", [line(s) for s in ends]), group("Rotate", [line(s) for s in rec["steps"] if s not in ends], info=OFFBOARD_INFO)]
+    rotations = []
+    for step in rec["steps"]:
+        if step not in ends:
+            rotations.append(line(step))
+            rotations.extend(row(desk, why, lines=0) for desk, why in (step.get("disk_waits") or {}).items())
+    parts = [group("Access", [line(s) for s in ends]), group("Rotate", rotations, info=OFFBOARD_INFO)]
     if rec["hand"]:
         parts.append(group("By hand", [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h),
                                            info=info_of(h.get("info"))) for h in rec["hand"]]))
@@ -6614,12 +6625,13 @@ def rotate_keys(net, rot):
                                         "stop working.", "Rotate"],
         "It takes the new secrets at its next update.")]
         + ([row("Desktops", "Keys from before: %s" % facts.listed(rot["seed_desktops"], 36),
-                info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else [])
+                lines=0)] if rot.get("seed_desktops") else [])
+        + [row(name, why, lines=0) for name, why in (rot.get("disk_waits") or {}).items()]
         + ([row("Old secrets", facts.listed(rot["seed_left"], TEXT_LIMITS["sub"]), buttons=[button("Retry", "rotate:seed:again")],
                 info="They kept their value when the service secrets were rotated: an app did not answer, or its machine was off.")]
            if rot.get("seed_left") else [])
         + ([row("Not reached", facts.listed(rot["seed_off"], TEXT_LIMITS["sub"]),
-                info="Passwords from before. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.")]
+                info="Switch the app on and press Retry.")]
            if rot.get("seed_off") else []),
         info="Inter-app passwords, Pi-hole's admin password. Some apps restart. A password you gave an app admin stays."))
     parts.append(group("Machine WireGuard keys", [_rotation_row(

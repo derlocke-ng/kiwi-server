@@ -30,6 +30,7 @@ class TestClientIso(unittest.TestCase):
         self.assertIn("psk=wifi-pass-1\n", ks)
         self.assertIn("autopart --type=btrfs --encrypted --luks-version=luks2 --passphrase=abcdefgh23456789\n", ks)
         self.assertLess(ks.index('tang_fits "$dev"'), ks.index('clevis luks bind'))
+        self.assertNotIn("%%s", ks[ks.index("metadata_size()"):ks.index("clevis luks bind")])       # (the shell's own words, not doubled)
         self.assertIn("printf '%s' abcdefgh23456789 | clevis luks bind -y -k - -d", ks)    # phoenix: its rings from its first start
         self.assertNotIn("kiwi-client-disk", ks)                             # the password is nowhere on the disk
         self.assertIn('bootloader --append="rd.neednet=1 ip=dhcp"', ks)

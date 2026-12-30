@@ -191,6 +191,14 @@ def cli_env():
     return dict(os.environ, **{NAMES_ASKED: "1"})
 
 
+def job_env(args):
+    env = cli_env()
+    # The window can explicitly choose this computer, including a first setup over its own SSH connection.
+    if args[:1] == ["apply"] and ("--ssh" in args or not gui_conf().get("apply_on_node", True)):
+        env["KIWI_NO_FORWARD"] = "1"
+    return env
+
+
 def start_agent(cli):
     """The resident kiwi-server, for as long as the app runs (an older one without `agent` just ends)."""
     if not cli or not agent_socket() or agent_ask({"argv": ["version"]}, 2):
@@ -2402,7 +2410,7 @@ class RebuildDialog(Adw.Dialog):
             host, st.get("modules") or [], role), self.follow))
         g = Adw.PreferencesGroup()
         self.address = None
-        self.ram = providersmod.ram_boot(st.get("scratch_disk")) if systems.get(st.get("target")).IN_RAM else ""
+        self.ram = systems.boot_words(st.get("target"), st.get("scratch_disk"))
         if "backup" in (st.get("modules") or []):
             row = long_row("First: back up its data", "If the machine still answers. Installed anew, it gets back what "
                                                     "its last backup holds; what changed since would be gone.")
@@ -3414,14 +3422,16 @@ class ActivityDialog(Area):
 
     def fill(self):
         from kiwiserver import timeline
+        queue = [q for q in (self.got or {}).get("queue") or [] if self.mine(q)]
+        self.handlers = {"show": self.pick, "stop-job": lambda jid: self.win.stop_node_job(jid, self.load)}
         if not CLASSIC_UI:          # the audit log from kiwiserver.ui, as the control page draws it
             missing = (["The control node did not answer (%s): what was done through it is not here." % self.why]
                        if self.got is None else []) + (["%s did not answer: what it remembers itself is not here." % self.host]
                                                         if self.host and self.own is None else [])
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=18, margin_bottom=30, margin_start=14,
                           margin_end=14)        # (a Column's measures, in the scrolling window this area has)
-            for w in self.win.ui_long(self, uimod.audit_log(self.items, getattr(self, "which", "all"), missing, self.host), "/activity",
-                                      self.fill, local={"show": self.pick}):
+            for w in self.win.ui_long(self, uimod.audit_log(self.items, getattr(self, "which", "all"), missing, self.host, queue),
+                                      "/activity", self.fill, local=self.handlers):
                 box.append(w)
             adj = self.scroll.get_vadjustment()
             GLib.idle_add(lambda top=adj.get_value(): adj.set_value(min(top, max(0.0, adj.get_upper() - adj.get_page_size()))) and False)
@@ -3438,7 +3448,10 @@ class ActivityDialog(Area):
             for m in missing:
                 g.add(plain_row(m))
             page.add(g)
-        shown = timeline.keep(self.items, getattr(self, "which", "all"))
+        if queue:
+            for w in self.win.ui_draw([uimod.waiting_jobs(queue)], local=self.handlers):
+                page.add(w)
+        shown = timeline.keep(uimod.outside_queue(self.items, queue), getattr(self, "which", "all"))
         for day, entries in timeline.by_day(shown):
             g = Adw.PreferencesGroup(title=day)
             for i in entries[:150]:
@@ -3453,7 +3466,7 @@ class ActivityDialog(Area):
                     row.add_suffix(Gtk.Label(label=word, css_classes=["error" if i["state"] == "failed" else "dim-label"]))
                 g.add(row)
             page.add(g)
-        if not shown:
+        if not shown and not queue:
             words = ("Nothing of this kind in the last 30 days." if self.host
                      else "Nothing of this kind since the control node's secret store was last opened.")
             if not missing:
@@ -8894,6 +8907,9 @@ class Window(Adw.ApplicationWindow):
         # a job of the control node's (heard_bar); the ones opened here; the ones that were this window's own
         self._node_bar, self._node_seen, self._node_mine = None, set(), set()
         content_tb.add_top_bar(self.jobbar)
+        self.job_queue = Gtk.ScrolledWindow(visible=False, propagate_natural_height=True, max_content_height=180,
+                                            hscrollbar_policy=Gtk.PolicyType.NEVER)
+        content_tb.add_top_bar(self.job_queue)
         self.content_page = Adw.NavigationPage(title="Overview", child=content_tb)
 
         self.split = Adw.NavigationSplitView(sidebar=self.side_page, content=self.content_page,
@@ -9491,6 +9507,8 @@ class Window(Adw.ApplicationWindow):
         path = os.path.abspath(path)
         network_zone(path)              # every time shown (util.at)
         self.generation += 1
+        self.job_queue.set_visible(False)
+        self.job_queue.set_child(None)
         self.polling = False
         if was is None:         # another network. The same one read again keeps what is known until the new answers
             # come: emptied, every page stood without its groups, states and counts for that moment, and a page
@@ -10293,16 +10311,15 @@ class Window(Adw.ApplicationWindow):
     def board_image(self, h):
         """A board's disk image on this computer, when it is built: {path, file, size}, or None."""
         st = self.status.get(h) or {}
-        path = st.get("iso") or ""
-        if systems.get(st.get("target")).MEDIA != "board" or not (st.get("status") or {}).get("iso") or not os.path.isfile(path):
-            return None
-        return {"path": path, "file": os.path.basename(path), "size": os.path.getsize(path)}
+        find = getattr(systems.get(st.get("target")).media, "card_image", None)
+        return find(st) if find else None
 
     def board_image_groups(self, h):
         """Image ready (backlog 539), as the control page has it: the file, its size and SHA-256, Save… (a file chooser: then
         written with any image writer, here or on another computer), the three lines, Set up."""
         im, builder = self.board_image(h), (self.status.get(h) or {}).get("builder") or ""
-        g = Adw.PreferencesGroup(title=addflow.IMAGE_READY)
+        actions = systems.get(self.status[h]["target"]).actions
+        g = Adw.PreferencesGroup(title=actions.IMAGE_READY)
         top = Adw.ActionRow(use_markup=False, title=im["file"], subtitle="%d MB · it holds its secrets" % max(1, im["size"] >> 20))
         save = Gtk.Button(label="Save…", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
         save.connect("clicked", lambda *_: self.save_board_image(h))
@@ -10331,7 +10348,7 @@ class Window(Adw.ApplicationWindow):
         if not sums.get(key):
             threading.Thread(target=summed, daemon=True).start()
         then = Adw.PreferencesGroup(title="Then")
-        for line in addflow.board_steps(builder):
+        for line in actions.board_steps(builder):
             then.add(Adw.ActionRow(use_markup=False, title=line, title_lines=3))
         go = Adw.PreferencesGroup()
         row = Adw.ActionRow(use_markup=False, title="Board started", subtitle="Its first start waits for Set up")
@@ -10457,13 +10474,14 @@ class Window(Adw.ApplicationWindow):
         text, or a sentence of kiwiserver.ui with its links (a list)."""
         phase = self.phase_of(h)
         st0 = self.status.get(h) or {}
-        if systems.get(st0.get("target")).MEDIA == "board" and phase in ("build", "install"):
+        actions = systems.get(st0.get("target")).actions
+        if hasattr(actions, "board_steps") and phase in ("build", "install"):
             # a board (backlog 539): its image built, saved and written with any image writer; its first start unlocked by Set up
-            if phase == "build" or not self.board_image(h):
-                title, line, _info = addflow.board_build(st0.get("builder") or "", st0.get("kernel_build"))
-                return ("%s %s" % (title, line), addflow.BUILD_IMAGE, lambda: self.confirm_build(h))
-            im = self.board_image(h)
-            return ("%s: %s, %d MB. %s" % (addflow.IMAGE_READY, im["file"], im["size"] >> 20, " ".join(addflow.board_steps(st0.get("builder") or ""))),
+            im = self.board_image(h) if phase == "install" else None
+            if not im:
+                title, line, _info = actions.build_words(st0)
+                return ("%s %s" % (title, line), actions.BUILD, lambda: self.confirm_build(h))
+            return ("%s: %s, %d MB. %s" % (actions.IMAGE_READY, im["file"], im["size"] >> 20, " ".join(actions.board_steps(st0.get("builder") or ""))),
                     "Set up", lambda: self.confirm_apply(h))
         if machtable.not_set_up(st0):
             return " ".join(uimod.ADOPTED_WORDS), "Set up", lambda: self.confirm_apply(h)
@@ -10482,7 +10500,7 @@ class Window(Adw.ApplicationWindow):
         if phase in ("build", "install") and provider:
             # a hoster kiwi-server installs at by itself: `next` makes the media, installs the server and
             # starts it. (The guide spoke of a USB stick for every machine: the review of 1 Dec 2026.)
-            words = (providersmod.ram_boot(st.get("scratch_disk")) if systems.get(st.get("target")).IN_RAM else
+            words = (systems.boot_words(st.get("target"), st.get("scratch_disk")) or
                      "The Kiwi Server app installs it at %s for you: it makes the install media, installs the server from them "
                      "and starts it. Everything on that server is erased." % provider)
             return words, "Install at %s…" % provider, lambda: self.install_at(h, provider)
@@ -10492,16 +10510,17 @@ class Window(Adw.ApplicationWindow):
         if phase == "build":
             return ("Make its install media: one file. " + (there if there else
                 "Your hosting provider starts the server from it (uploaded as an ISO), and it installs itself." if master else
-                "From a USB stick with it, the machine installs itself."), "Make install media", lambda: self.confirm_build(h))
+                "From a USB stick with it, the machine installs itself."), actions.BUILD, lambda: self.confirm_build(h))
         if phase == "install":         # (the page's sentence, its After install a link: 514 step 3)
             media = self.media_file(h) or ""
             image = installmod.saved_media(self.doc.path, h, media)
-            if not image and (not media or media.endswith(".iso")):     # (a board's disk image has no such record)
+            if not image and (not media or installmod.has_record(media)):     # (a board's disk image has no such record)
                 return (installmod.MAKE_AGAIN, "Set up", lambda: self.confirm_apply(h))
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
             # (a machine: its install media go onto a USB stick first, Write stick… beside the button does it)
             words = [there + " "] if there else [] if master else ["Write its install media to a USB stick (Write stick…). "]
-            words += ([providersmod.ram_boot(image["scratch"])] if image and systems.get(image["target"]).IN_RAM else
+            boot = installmod.image_boot(image) if image else ""
+            words += ([boot] if boot else
                       uimod.install_done_words(h, on_done, "the install media" if master else "the USB stick"))
             return (words + [" When it is on again:"],
                     "Set up", lambda: self.confirm_apply(h))
@@ -10518,7 +10537,7 @@ class Window(Adw.ApplicationWindow):
         """Its install media on this computer (output/NAME/NAME.iso, .img of a board: its target's, never the file a
         target before left), or None."""
         target = self.doc.get(h, ("target",)) or self.doc.get("defaults", ("target",)) or systems.LOCAL_MEDIA_DEFAULT
-        f = os.path.join(self.doc.dir, "output", h, h + (".img" if systems.get(target).MEDIA == "board" else ".iso"))
+        f = os.path.join(self.doc.dir, "output", h, h + systems.get(target).media.LOCAL_SUFFIX)
         return f if os.path.isfile(f) else None
 
     def add_stick(self, row, h):
@@ -10534,7 +10553,7 @@ class Window(Adw.ApplicationWindow):
         hand; Install at … (asks, then erases it) where one is. None for any other."""
         st = self.status.get(h) or {}
         provider = providersmod.installs_name(st.get("provider") or "")
-        if self.phase_of(h) != "install" or not provider or systems.get(st.get("target")).MEDIA == "board":
+        if self.phase_of(h) != "install" or not provider or not systems.get(st.get("target")).media.RECORDED:
             return None
         label, act = (("Install at %s…" % provider, lambda: self.install_at(h, provider)) if st.get("installed") else
                       ("Set up", lambda: self.confirm_apply(h)))
@@ -10545,7 +10564,7 @@ class Window(Adw.ApplicationWindow):
     def stick_button(self, h):
         """The Write stick… button of a machine that waits for its install and has its media here, or None."""
         media = self.media_file(h) if self.phase_of(h) == "install" and self.group_of(h) != "Masters" else None
-        if not media or media.endswith(".iso") and not installmod.saved_media(self.doc.path, h, media):
+        if not media or installmod.has_record(media) and not installmod.saved_media(self.doc.path, h, media):
             return None
         b = Gtk.Button(label="Write stick…", valign=Gtk.Align.CENTER)
         b.connect("clicked", lambda *_: self.write_stick(h, media))
@@ -10553,7 +10572,7 @@ class Window(Adw.ApplicationWindow):
 
     def has_record(self, h, media):
         """A machine's .iso has its build's record beside it; a board's image and a desktop's .iso are read for their sum."""
-        return media.endswith(".iso") and h not in self.clients_of()
+        return installmod.has_record(media) and h not in self.clients_of()
 
     def write_stick(self, h, media):
         """The sticks are asked of the computer beside the window (lsblk, UDisks2), then the question."""
@@ -12898,6 +12917,8 @@ class Window(Adw.ApplicationWindow):
         own = (getattr(self, "ui_local", None) or {}).get(verb)
         if own:                             # (the area being drawn has its own way: taken now, it is gone after the drawing)
             return lambda *typed: own(rest, *typed)
+        if verb == "stop-job":
+            return lambda: self.doc.path == path and self.stop_node_job(rest)
         if do.startswith("https://"):
             return lambda: Gtk.UriLauncher.new(do).launch(self, None, None)
         if do.startswith("/"):
@@ -15474,7 +15495,32 @@ class Window(Adw.ApplicationWindow):
                     if self.watching != gen:
                         return
                     time.sleep(1)
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, name="kiwi-control-watch", daemon=True).start()
+
+    def stop_node_job(self, jid, again=None):
+        """Stop through the same controller that reads Activity. A job here may still be busy."""
+        from kiwiserver import controlsync
+        if not jid.replace("-", "").isalnum():
+            return
+        folder, gen = self.doc.dir, self.generation
+
+        def done(error):
+            if self.generation == gen:
+                if error:
+                    self.toast(error, "bad")
+                if again:
+                    again()
+            return False
+
+        def work():
+            try:
+                api, _key = controlsync.api_for(folder)
+                status, got = api.call("POST", "/api/jobs/%s/stop" % jid, {})
+                ok = status == 200 and got.get("stopped")
+                GLib.idle_add(done, "" if ok else got.get("error") or "This job could not be stopped.")
+            except (KiwiError, OSError) as e:
+                GLib.idle_add(done, str(e))
+        threading.Thread(target=work, daemon=True).start()
 
     def heard_bar(self, gen, bar):
         """The bar of a job on the control node, whoever started it (the page, Kiwi, another controller), as its event
@@ -15483,6 +15529,11 @@ class Window(Adw.ApplicationWindow):
         if gen != self.generation:
             return False
         bar = bar if isinstance(bar, dict) and bar.get("title") else None
+        queue = (bar or {}).get("queue") or []
+        self.job_queue.set_child(self.ui_draw([uimod.waiting_jobs(queue)])[0] if queue else None)
+        self.job_queue.set_visible(bool(queue))
+        if queue and any(q["id"] == bar.get("job") for q in queue):
+            bar = None                 # the waiting job already has its row
         if bar and bar.get("job") and self.busy and self._job_lines is not None:
             self._node_mine.add(bar["job"])
         self._node_bar = bar
@@ -16273,36 +16324,15 @@ class Window(Adw.ApplicationWindow):
     def confirm_build(self, host):
         if not self.ensure_saved():
             return
-        if host and systems.get((self.status.get(host) or {}).get("target")).MEDIA == "board":
-            # a board: nothing is wiped by its image; it is built on its builder, or Armbian's own is fetched (backlog 539)
-            st = self.status.get(host) or {}
-            words = addflow.board_build(st.get("builder") or "", st.get("kernel_build"))     # (minutes, or why it may stop)
-            dlg = Adw.AlertDialog(heading="Build the disk image of %s?" % host, body=" ".join(words).strip())
-            dlg.add_response("cancel", "Cancel")
-            dlg.add_response("build", addflow.BUILD_IMAGE)
-            dlg.set_response_appearance("build", Adw.ResponseAppearance.SUGGESTED)
-            dlg.set_close_response("cancel")
-            dlg.connect("response", lambda _d, r: r == "build" and self.spawn(["build", self.doc.path, host],
-                                                                             "Building the disk image of %s…" % host))
-            dlg.present(self)
-            return
-        names = [host] if host else self.doc.hosts()
-        lines = []
-        for n in names:
-            disk = self.doc.get(n, ("disk",)) or self.doc.get("defaults", ("disk",))
-            lines.append("%s  →  %s" % (n, disk or "(no disk set — the build will refuse)"))
-        dlg = Adw.AlertDialog(
-            heading="Make install media%s?" % ("" if len(names) == 1 else " for %d machines" % len(names)),
-            body="Install media install WITHOUT ASKING and wipe the disk they are told to:\n\n%s\n\n"
-                 "Base images are downloaded once into the cache. The media carry the base "
-                 "system only; Apply brings the machine's role and its secrets afterwards." % "\n".join(lines))
+        st = (self.status.get(host) or {}) if host else {}
+        actions = systems.get(st.get("target")).actions
+        heading, body, label, destructive, progress = actions.confirmation(host, st, self.doc)
+        dlg = Adw.AlertDialog(heading=heading, body=body)
         dlg.add_response("cancel", "Cancel")
-        dlg.add_response("build", "Make media")
-        dlg.set_response_appearance("build", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.add_response("build", label)
+        dlg.set_response_appearance("build", Adw.ResponseAppearance.DESTRUCTIVE if destructive else Adw.ResponseAppearance.SUGGESTED)
         dlg.set_close_response("cancel")
-        dlg.connect("response", lambda _d, r: r == "build" and
-                    self.spawn(["build", self.doc.path] + ([host] if host else []),
-                               "Making install media for %s…" % (host or "every machine")))
+        dlg.connect("response", lambda _d, r: r == "build" and self.spawn(["build", self.doc.path] + ([host] if host else []), progress))
         dlg.present(self)
 
     def first_address(self, host):
@@ -16656,7 +16686,7 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(self.append_log, "\n$ %s\n" % " ".join(shlex.quote(c) for c in shown))
             rc, lines, names, sign_in, sign_in_named = 1, [], [], False, False
             try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=cli_env(),
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=job_env(args),
                                         stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL, start_new_session=True)
                 if secret is not None:          # a password given once (Add a machine): on its stdin, kept nowhere
                     try:

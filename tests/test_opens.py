@@ -138,13 +138,13 @@ class TestLowMemory(unittest.TestCase):
 
     def test_every_script_that_keeps_the_bindings_key_drops_the_warning(self):
         lib = os.path.dirname(os.path.abspath(unlock.__file__))
-        for name in ("unlock.py", "machineagent.py", "clientagent.py", "selfunlock.py"):
+        for name in ("unlock.py", "targets/coreos/slots.py", "machineagent.py", "clientagent.py", "selfunlock.py"):
             with open(os.path.join(lib, name)) as f:
                 lines = f.read().splitlines()
             for n, ln in enumerate(lines):
                 if "clevis luks pass" not in ln or ln.lstrip().startswith("#") or re.search(r"(^|[^0-9])>/dev/null", ln.split("clevis luks pass", 1)[1].split("|")[0]):
                     continue                    # (only whether it opens: the key is thrown away)
-                self.assertTrue(any("tail -n 1" in x for x in lines[n:n + 2]),
+                self.assertTrue(any("tail -n 1" in x or "##*$'\\n'" in x for x in lines[n:n + 2]),
                                 "%s:%d keeps cryptsetup's warning in the key: %s" % (name, n + 1, ln.strip()))
 
 

@@ -1657,6 +1657,15 @@ def cmd(args):
     if args.porcelain:
         util.QUIET = True           # (a line said on the way, a CA made, is no JSON)
     fleet, roles, ms = cli.load(args)
+    there = not dry and (back or places or args.in_use) and cli.to_control_node(fleet.dir)
+
+    def send(**change):
+        from . import controlsync
+        body = dict(change, name=args.name)
+        return controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.masters_api(fleet.dir, body))
+
+    if there and back and (args.anyway or args.asked):
+        raise KiwiError("The control node must check which devices still need this master. Run the command without --anyway or --asked.")
     if back:
         if dry:
             rep = looked(fleet, roles, ms, args.name)
@@ -1665,14 +1674,15 @@ def cmd(args):
                 say_back(looked(fleet, roles, ms, args.name), fleet.path, True)
                 if input("%s? [y/N] " % ask_back(args.name)).strip().lower() not in ("y", "yes"):
                     raise KiwiError("nothing is changed")
-            rep = stand_by(fleet, roles, ms, args.name, getattr(args, "anyway", False), json.load(sys.stdin) if args.asked else None)
+            rep = send(standby=True) if there else stand_by(fleet, roles, ms, args.name, getattr(args, "anyway", False),
+                                                              json.load(sys.stdin) if args.asked else None)
         if args.porcelain:
             print(json.dumps(rep, indent=1))
         else:
             say_back(rep, fleet.path, dry)
         return
     if places:
-        got = give_places(fleet, args, args.name)
+        got = send(places=True) if there else give_places(fleet, args, args.name)
         if args.porcelain:
             print(json.dumps(got, indent=1))
         else:
@@ -1690,9 +1700,12 @@ def cmd(args):
                 say(preview(fleet, roles, ms, args.name, args.vpn_subnet or ""), fleet.path, True)
                 if input("Put %s in use as a master? [y/N] " % args.name).strip().lower() not in ("y", "yes"):
                     raise KiwiError("nothing is changed")
-            done = in_use(fleet, args.name, args.vpn_subnet or "")
-            fleet, roles, ms = cli.load(args)
-            rep = report(fleet, roles, ms, done)
+            if there:
+                rep = send(in_use=True, vpn_subnet=args.vpn_subnet or "")
+            else:
+                done = in_use(fleet, args.name, args.vpn_subnet or "")
+                fleet, roles, ms = cli.load(args)
+                rep = report(fleet, roles, ms, done)
         if args.porcelain:
             print(json.dumps(rep, indent=1))
         else:

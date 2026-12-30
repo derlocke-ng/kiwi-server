@@ -74,7 +74,7 @@ def seen(host, folders):
 
 def removal_script():
     from . import machineagent, partmove
-    return r'''set -f
+    return (r'''set -f
 stop() { echo "kiwi-stop $1"; exit 0; }
 exec 9>@LOCK@
 flock -n 9 || stop "An apply is running. Try again when it finishes."
@@ -83,6 +83,9 @@ expected=$(cat)
 . /etc/kiwi-server/stack.env
 rt=${STACK_RUNTIME:-podman}
 case $rt in podman|docker) ;; *) stop "The container runtime is unknown." ;; esac
+''' + LOOK + r'''
+[ -n "$expected" ] && [ "$expected" = "$left" ] || stop "@CHANGED@"
+# (the containers last, right before the folders go: the sizes above can take seconds)
 base=
 # A container of the other runtime can have a bind mount too. Do not start a retired Docker daemon.
 runtimes=$rt
@@ -91,13 +94,11 @@ if [ "$rt" = docker ]; then
 elif systemctl is-active --quiet docker.service; then runtimes="podman docker"; fi
 all=
 for rt in $runtimes; do
-'''.replace("@LOCK@", machineagent.APPLY_LOCK) + partmove.MOUNTS + r'''
+''' + partmove.MOUNTS + r'''
     all="$all
 $used"
 done
 used=$all
-''' + LOOK + r'''
-[ -n "$expected" ] && [ "$expected" = "$left" ] || stop "@CHANGED@"
 paths=$(printf '%s\n' "$left" | cut -d' ' -f1 | cut -d= -f2)
 for p in $paths; do
     [ -z "$(busy "$p")" ] || stop "A container uses $p. All folders were kept."
@@ -106,4 +107,4 @@ for p in $paths; do
     if rm -rf --one-file-system -- "$p"; then echo "kiwi-removed path $p"; else echo "kiwi-failed path $p"; fi
 done
 echo kiwi-done
-'''.replace("@CHANGED@", CHANGED)
+''').replace("@CHANGED@", CHANGED).replace("@LOCK@", machineagent.APPLY_LOCK)

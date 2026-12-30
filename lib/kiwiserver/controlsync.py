@@ -1025,6 +1025,22 @@ def desktop_remove_api(fleet_dir, name, key=None):
     return out
 
 
+def accounts_connect_api(fleet_dir, body, key=None):
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/accounts", body)
+    if status != 200 or out.get("done") != body["op"]:
+        raise KiwiError(out.get("error") or "The control node could not connect the app.")
+    return out
+
+
+def masters_api(fleet_dir, body, key=None):
+    api, _key = api_for(fleet_dir, key, timeout=600)
+    status, out = api.call("POST", "/api/masters", body)
+    if status != 200:
+        raise KiwiError(out.get("error") or "The control node could not change the masters.")
+    return out
+
+
 def machine_add_api(fleet_dir, body, key=None):
     """A machine added on the control node as its page's Add machine does (POST /api/machines/add: {kind, way, its
     form's fields}): {kind, name, machine, job, next}. The node's data changes, not a copy (authority.md §1b, step 2)."""
@@ -2485,7 +2501,7 @@ def erase_question(fleet_dir, name):
 
 
 def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at="", bare=False, yes=False,
-            confirmed=False, away=""):
+            confirmed=False, away="", after=""):
     """An action as a job on the control node, as the page's buttons start one: this copy goes there
     first (the node applies what it has), then the job's log comes here as it is written, and what
     the job changed comes back. True when the job ended well.
@@ -2497,6 +2513,8 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         push_api(fleet_dir, fleet_name, key=key)
     api, _key = api_for(fleet_dir, key)
     job = {"action": action, "hosts": list(hosts)}
+    if after:
+        job["after"] = after
     if confirmed:
         job["confirmed"] = True
     if module:
@@ -2541,12 +2559,12 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         if jid is None:
             return False
     state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait, gone=away)
-    if state is None and jid != first:
+    if state in (None, "restarted") and jid != first:
         # A late restart cuts the fallback. The newer release starts its replacement from the same hand-over.
         jid, api = handed_over(fleet_dir, first, api, key=key, write=write, wait=wait, replaced=jid)
         state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
-    if state is None:                           # the page is back without the job: it ended with the page
-        if action == "apply" and again and not module:      # (with a person's answer: that was for one apply)
+    if state in (None, "restarted"):
+        if action == "apply" and again and not module and not after:      # (with a person's answer: that was for one apply)
             util.say("the control page is back; job %s ended with it. Running it once more: an apply that "
                      "has nothing left to do ends at once" % jid)
             return run_api(fleet_dir, fleet_name, action, hosts, key=key, write=write, wait=wait, again=False,
@@ -2663,7 +2681,7 @@ def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0, replaced=No
 def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0, gone=""):
     """A job on the control node followed here: its log as it is written (`write`, stdout by default), through a
     restart of the control page (waited for, PATIENCE). Its state at its end, or 75 for an unfinished update; None when
-    the page came back without it (its jobs live in memory), or says the restart ended it. `gone`: what this job itself may have
+    the page came back without it (older nodes kept jobs in memory). `gone`: what this job itself may have
     taken from this computer, said when the page stays away."""
     def say(text):
         sys.stdout.write(text)
@@ -2709,15 +2727,13 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0, gone=""
             raise KiwiError("the control node lost job %s (%d)" % (jid, status))
         away = login = None
         if out.get("waits") and out["waits"] != waits:     # why it waits, each time that changes (install media: for the masters)
-            util.say("job %s waits: %s" % (jid, out["waits"]))
+            util.say(out["waits"] if out["waits"].endswith(".") else "job %s waits: %s" % (jid, out["waits"]))
         waits = out.get("waits")
         if out.get("text"):
             write(out["text"])
         offset, state = out.get("offset", offset), out.get("state") or state
-        if state in ("ok", "failed", "stopped") and not out.get("text"):
+        if state in ("ok", "failed", "stopped", "restarted") and not out.get("text"):
             return 75 if state == "stopped" and out.get("rc") == 75 else state
-        if state == "restarted" and not out.get("text"):
-            return None                         # the page's restart ended it (it keeps such a job since 13 Dec 2026)
         time.sleep(wait)
 
 

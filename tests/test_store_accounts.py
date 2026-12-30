@@ -545,7 +545,7 @@ class Accounts(tk.StoreBase):
         with mock.patch.object(store, "public_of", side_effect=util.KiwiError("age-keygen failed")), mock.patch.object(util, "warn") as warn:
             for _ in range(5):
                 self.assertIsNone(c.login(OLD))
-                self.assertEqual(c.login_why, c.NOT_THE_KEY)
+                self.assertEqual(c.login_why, c.NOT_CHECKED)
                 self.assertIsNone(c.unlock_page(self.login, OLD))
             self.assertFalse(c.failures["?"])
             self.assertIn("age-keygen failed", str(warn.call_args_list))

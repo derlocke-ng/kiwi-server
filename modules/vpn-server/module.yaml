@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.21.0
+  version: 1.22.0
   description: "WireGuard connects devices, desktops and nodes to the network."
   category: core
   node_types: [master]
@@ -27,6 +27,7 @@ templates:
   compose: docker-compose.yml.j2
   start_script: start.sh.j2
   fed_key: wg-fed.key.j2
+  shares_rules: shares.rules.j2
   groups_rules: groups.rules.j2
   groups_spare: groups.rules.j2
   groups_minimum: groups.rules.j2
@@ -51,6 +52,7 @@ outputs:
   start_script: { path: "{{ container_prefix }}-vpn-server/start.sh", mode: 0755 }
   # the link to partner networks: its private key, for nobody but root (start.sh, which every user here may read, held it)
   fed_key: { path: "{{ container_prefix }}-vpn-server/wg-fed.key", mode: 0600, when: federation }
+  shares_rules: { path: "{{ container_prefix }}-vpn-server/shares.rules", mode: 0644, when: federation, live: true }
   # (start.sh loads it again when it changes: another rule restarts nothing)
   groups_rules: { path: "{{ container_prefix }}-vpn-server/groups.rules", mode: 0644, live: true }
   # The spare has the same rules. The minimum keeps the group restrictions on SSH and the control node.

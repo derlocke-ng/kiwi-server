@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import time
 
-from . import luks, machineagent, unitsh, util
+from . import atrest, luks, machineagent, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-client"
@@ -74,8 +74,10 @@ LIMIT = 64 * 1024
 # 68: says that it is a laptop (Disk unlock names a VPN group's PCs and laptops, backlog 460); leave waits for a run under way, and switches
 #     a kill switch off that the network had switched on (on its own word alone)
 # 69: a connection that wg_next turned to a key the network has forgotten since is made anew from its profile
-# 70: check the space for a Tang binding and prove its replacement before removing it
-VERSION = 70        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 70: the name of its VPN connection is written in one step: a power cut left an empty file, and Auto-connect did nothing from then on
+# 71: check the space for a Tang binding and prove its replacement before removing it
+# 72: the network's old LUKS password goes off the disk only once another way in is proven, and the agent says so
+VERSION = 72        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -186,6 +188,165 @@ CIL = """(type kanidm_unixd_var_run_t)
 (allow nsswitch_domain unconfined_service_t (unix_stream_socket (connectto)))
 """
 
+DISK_RESULT = {
+    "proof": "The agent is waiting for Tang or your disk password through sudo kiwi-client-agent prove-disk.",
+    "busy": "The computer must finish updating or restarting first.",
+    "disk": "The agent could not verify the disk and its key slots.",
+    "last": "The old password is the only way to open the disk.",
+    "backup": "The agent could not copy the disk header into memory.",
+    "restored": "The agent restored the disk header after a failed check.",
+    "recovery": "Keep the computer on and ask an administrator to check the disk header.",
+    "channel": "The agent could not verify the network's reply.",
+    "done": "The old network password no longer opens the disk.",
+}
+DISK_WORDS = "disk_words() { case $1 in\n" + "".join(
+    "%s) echo %s ;;\n" % (key, shlex.quote(words)) for key, words in DISK_RESULT.items()) + "esac; }\n"
+
+
+# The body of a separate signed answer stays in the shell. Never put it in
+# the saved profile, report response, status, environment or a command line.
+RETIRE = atrest.OWN_DISKS.partition("boot_disks()")[0] + r'''
+disk_idle() {
+    local jobs state
+    [ ! -e /run/systemd/shutdown/scheduled ] && [ ! -e /system-update ] || return 1
+    ! grep -Eq '^order [^ ]+ (update|restart) ' "$resp" || return 1
+    state=$(systemctl is-system-running 2>/dev/null)
+    case $state in running|degraded) ;; *) return 1 ;; esac
+    jobs=$(systemctl list-units --no-legend --state=activating,active,deactivating 'kiwi-order-*' kiwi-update-now.service \
+        kiwi-staged-reboot.service kiwi-reboot-if-required.service rpm-ostreed-automatic.service \
+        apt-daily-upgrade.service dnf-automatic.service shutdown.target reboot.target 2>/dev/null) && [ -z "$jobs" ]
+}
+disk_slots() {   # Active slots only. A partial or unfamiliar dump gives no permission to write.
+    awk '/^Version:/ {v=$2}
+        /^Key Slot [0-7]: ENABLED/ && v==1 {print substr($3,1,1)}
+        /^Keyslots:/ {k=1} /^Tokens:/ {k=0;t=1} /^Digests:/ {d=1}
+        k && /^  [0-9]+: / {if ($2!="luks2") exit 1; sub(":","",$1); if (NF==2) print $1}     # ("(unbound)": it opens nothing)
+        END {if (v!=1 && !(v==2 && t && d)) exit 1}'
+}
+can_unbind() {  # With the network password gone, Tang might be the only slot.
+    local head active
+    head=$(LC_ALL=C cryptsetup luksDump "$1" 2>/dev/null) && active=$(printf '%s\n' "$head" | disk_slots) &&
+        grep -qx "$2" <<< "$active" && [ "$(grep -c . <<< "$active")" -gt 1 ]
+}
+token_slot() {  # (LUKS1 has no tokens in its header: Clevis says which slots are its own)
+    grep -Eq "^[[:space:]]+Keyslot:[[:space:]]+$1[[:space:]]*$" <<< "$head" || clevis luks list -d "$dev" </dev/null 2>/dev/null | grep -q "^$1:"
+}
+disk_test() {   # SLOT, with the password on stdin
+    cryptsetup open --test-passphrase --key-slot "$1" --key-file=- "$dev" >/dev/null 2>&1
+}
+tang_password() {
+    local key
+    key=$(timeout "${KIWI_CLEVIS_WAIT:-20}" clevis luks pass -d "$1" -s "$2" </dev/null 2>/dev/null) || return 1
+    key=${key##*$'\n'}   # A memory warning can precede the key (unlock.ADD_KEY_SCRIPT).
+    [ -n "$key" ] && printf %s "$key"
+}
+disk_proof() {
+    local slot uptime cache line unit keys
+    # The network keeps this disk's password: the new one, tried on its own slot, is the other way in.
+    if [ "${current:-own}" != own ]; then
+        proof=$(cat "$st/disk.key")
+        for slot in $active; do
+            [ -z "${drop[$slot]:-}" ] && ! token_slot "$slot" || continue
+            if printf %s "$proof" | disk_test "$slot"; then survivor=$slot; return 0; fi
+        done
+    fi
+    proof=
+    if [ "$1" = prove-disk ]; then
+        printf 'Type your own disk password: ' >&2
+        IFS= read -rs proof || return 1
+        printf '\n' >&2
+    else
+        # systemd-cryptsetup caches typed passphrases briefly in the kernel.
+        # Only at this start, and only a single answer, tested again below.
+        read -r uptime _ < /proc/uptime
+        if [ "${uptime%%.*}" -lt 150 ] && unit=$(systemd-escape --template=systemd-cryptsetup@.service "luks-$uuid") &&
+                systemctl is-active -q "$unit" && cache=$(keyctl search @u user cryptsetup 2>/dev/null); then
+            mapfile -d '' -t keys < <(keyctl pipe "$cache" 2>/dev/null)
+            [ "${#keys[@]}" = 1 ] && proof=${keys[0]}
+        fi
+    fi
+    if [ -n "$proof" ] && [ "$proof" != "$(cat "$st/disk.key" 2>/dev/null)" ]; then
+        for slot in $active; do
+            [ -z "${drop[$slot]:-}" ] && ! token_slot "$slot" || continue
+            if printf %s "$proof" | disk_test "$slot"; then survivor=$slot; return 0; fi
+        done
+    fi
+    while read -r slot line; do
+        [[ $slot =~ ^[0-9]+:$ ]] || continue
+        case $line in
+            tang\ *) ;;
+            sss\ *'"tang"'*)
+                # Only a tree of Tang pins. A mixed tree might have opened locally.
+                if grep -Eo '"[^"]+"[[:space:]]*:' <<< "$line" | grep -Evq '^"(t|pins|sss|tang|url|thp)"'; then continue; fi ;;
+            *) continue ;;
+        esac
+        slot=${slot%:}
+        grep -qx "$slot" <<< "$active" || continue
+        proof=$(tang_password "$dev" "$slot") || continue
+        if [ -n "$proof" ] && printf %s "$proof" | disk_test "$slot"; then survivor=$slot; return 0; fi
+    done < <(clevis luks list -d "$dev" </dev/null 2>/dev/null)
+    return 1
+}
+retire_slots() (
+    set +ax
+    ulimit -c 0
+    export -n old password proof keys key    # even if the caller exported variables with these names
+    umask 077
+    export LC_ALL=C
+    stop_disk() { echo "$1"; exit 0; }
+    disk_idle || stop_disk busy
+    dev=$(own_disks)
+    [ -n "$dev" ] && [[ $dev != *$'\n'* ]] || stop_disk disk
+    uuid=$(cryptsetup luksUUID "$dev" 2>/dev/null) && [ -n "$uuid" ] || stop_disk disk
+    [ ! -s "$st/unlock.uuid" ] || [ "$uuid" = "$(cat "$st/unlock.uuid")" ] || stop_disk disk
+    network_opens() {
+        [ "${current:-own}" = own ] || { [ "$current" = "$(disksum "$st/disk.key")" ] &&
+            cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1; }
+    }
+    network_opens || stop_disk disk
+    head=$(cryptsetup luksDump "$dev" 2>/dev/null) || stop_disk disk
+    active=$(printf '%s\n' "$head" | disk_slots) && [ -n "$active" ] || stop_disk disk
+    # Match each pinned password to a specific slot. 2 means a rejected
+    # passphrase. Other errors are not evidence that a password is absent.
+    drop=()
+    for password in $old; do
+        match=
+        for slot in $active; do
+            if printf %s "$password" | disk_test "$slot"; then
+                [ -z "$match" ] && ! token_slot "$slot" || stop_disk disk
+                match=$slot
+            else [ "$?" = 2 ] || stop_disk disk; fi
+        done
+        [ -z "$match" ] || drop[$match]=$password
+    done
+    [ "${#drop[@]}" -lt "$(grep -c . <<< "$active")" ] || stop_disk last
+    disk_proof "${1:-}" && [ -z "${drop[$survivor]:-}" ] || stop_disk proof
+    [ "${#drop[@]}" != 0 ] || stop_disk "done"     # cut off after the change, before its report
+    [ "$(stat -f -c %T /dev/shm)" = tmpfs ] || stop_disk backup
+    ram=$(mktemp -d /dev/shm/kiwi-disk.XXXXXX) || stop_disk backup
+    trap 'rm -f "$ram/header"; rmdir "$ram"' EXIT
+    cryptsetup luksHeaderBackup "$dev" --header-backup-file "$ram/header" >/dev/null 2>&1 && [ -s "$ram/header" ] || stop_disk backup
+    same_disk() { [ "$dev" = "$(own_disks)" ] && [ "$uuid" = "$(cryptsetup luksUUID "$dev" 2>/dev/null)" ]; }
+    rollback() {
+        same_disk && cryptsetup luksHeaderRestore --batch-mode "$dev" --header-backup-file "$ram/header" >/dev/null 2>&1 \
+            && printf %s "$proof" | disk_test "$survivor" && stop_disk restored
+        trap - EXIT     # Leave the private RAM copy for recovery.
+        stop_disk recovery
+    }
+    for slot in "${!drop[@]}"; do
+        printf %s "${drop[$slot]}" | disk_test "$slot" || stop_disk disk
+        printf %s "$proof" | disk_test "$survivor" || stop_disk proof
+        disk_idle || stop_disk busy
+        same_disk && [ "$head" = "$(cryptsetup luksDump "$dev" 2>/dev/null)" ] || stop_disk disk
+        printf %s "$proof" | cryptsetup luksKillSlot --batch-mode --key-file=- "$dev" "$slot" >/dev/null 2>&1 || rollback
+        head=$(cryptsetup luksDump "$dev" 2>/dev/null) || rollback
+        active=$(printf '%s\n' "$head" | disk_slots) && ! grep -qx "$slot" <<< "$active" \
+            && printf %s "$proof" | disk_test "$survivor" && network_opens || rollback
+    done
+    stop_disk "done"
+)
+'''
+
 SCRIPT = r'''#!/bin/bash
 # kiwi-server: this computer's agent (docs/design/clients.md). Every minute it tells the control
 # node how this computer is. Signed with a key pair of its own (sign.pem, which never leaves it), sent
@@ -203,7 +364,7 @@ ks_needs() { if [ "$(cat "$st/kind" 2>/dev/null)" = managed ]; then echo "$KS_MA
 ks_new() { local n; n=$(ks_needs); [ -n "$1" ] && [ "$(printf '%%s\n%%s\n' "$n" "$1" | sort -V | head -n 1)" = "$n" ]; }      # VERSION: new enough
 # With the kill switch in full, the control node's LAN address is not reached (the LAN is closed): its VPN address is, at home too
 ''' + machineagent.WAYS.strip("\n").replace("%", "%%") + "\n" + unitsh.HMAC.strip("\n").replace("%", "%%") + r'''
-''' + luks.TANG_ROOM.replace("%", "%%") + r'''
+''' + (DISK_WORDS + RETIRE + luks.TANG_ROOM).replace("%", "%%") + r'''
 luks() {        # the LUKS disk the system starts from (under /sysroot on Fedora Atomic, else /), and once bound the one with
     # its UUID: not the first one lsblk lists, which may be a stick or a second encrypted disk (the outside review of
     # 20 Dec 2026, L1: its slot was unbound on whatever disk came first)
@@ -218,6 +379,12 @@ luks() {        # the LUKS disk the system starts from (under /sysroot on Fedora
     lsblk -rpno NAME,FSTYPE 2>/dev/null | awk '$2 == "crypto_LUKS" {n++; d = $1} END {if (n == 1) print d}'
 }
 slots() { clevis luks list -d "$1" 2>/dev/null | cut -d: -f1 | sort; }
+if [ "${1:-}" = prove-disk ]; then
+    [ "$(id -u)" = 0 ] || { echo "Run sudo kiwi-client-agent prove-disk on this computer." >&2; exit 2; }
+fi
+if [ "${1:-}" = bind ] || [ "${1:-}" = update ]; then
+    exec 6>/run/kiwi-client-disk.lock && flock -w 60 6 || exit 1
+fi
 if [ "${1:-}" = bind ]; then
     # once, by the person at the computer: its disk bound to the network's rings (its profile's
     # policy), beside its passphrase, which keeps working. clevis asks for that passphrase.
@@ -247,8 +414,8 @@ if [ "${1:-}" = bind ]; then
     fi
     cfg=$(cat "$st/unlock.json")
     tang_fits "$dev" "$cfg" || {
-        if [ "$?" = 4 ]; then echo "$no_room" >&2; else echo "$unknown_room" >&2; fi
-        exit 4
+        [ "$?" = 4 ] || { echo "$unknown_room" >&2; exit 1; }
+        echo "$no_room" >&2; exit 4
     }
     before=$(slots "$dev")
     if [ "${2:-}" = --stdin ]; then      # the app: the passphrase on stdin, from its own field
@@ -393,7 +560,8 @@ if [ "${1:-}" = leave ]; then
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
     nft delete table ip kiwi_client_near 2>/dev/null; nft delete table ip kiwi_client_way 2>/dev/null; ip route flush proto 76 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
-    if [ -n "$slot" ] && [ -n "$dev" ]; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"; fi
+    if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot"; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"
+    elif [ -n "$slot" ] && [ -n "$dev" ]; then echo "The disk still unlocks through the network's Tang servers. It has no other way in."; fi
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
     if [ -n "$con" ] && [ -f "$st/vpn.sum" ] && nmcli connection delete "$con" >/dev/null 2>&1; then echo "its VPN connection $con is gone"; fi
     if [ -n "$con" ] && [ -f "$st/vpn-b.sum" ] && nmcli connection delete "$con-b" >/dev/null 2>&1; then echo "its VPN connection $con-b is gone"; fi
@@ -460,7 +628,9 @@ if [ "${1:-}" = watch ] || [ "${1:-}" = look ] || [ "${1:-}" = forget ]; then
     # Auto-connect's watch, beside the minute's report and never waiting for it (backlog 196, 18 Dec 2026)
     err=$(mktemp) || exit 1; trap 'rm -f "$err"' EXIT
 else
-    exec 9>/run/kiwi-client-agent.lock; flock -n 9 || exit 0
+    exec 9>/run/kiwi-client-agent.lock
+    if [ "${1:-}" = prove-disk ]; then flock -w 60 9 || { echo "The agent is busy. Try again in a minute."; exit 1; }
+    else flock -n 9 || exit 0; fi
     body=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; err=$(mktemp) || exit 0; trap 'rm -f "$body" "$resp" "$err"' EXIT
 fi
 held=$(cat "$d/answers.pub" 2>/dev/null)        # the public half of the key the control node signs its answers with; a new one comes with the profile
@@ -502,8 +672,10 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     local cfg=$1 dev slot key new sum before proof
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
     if [ -z "$cfg" ]; then
-        if [ -n "$slot" ] && [ -n "$dev" ] && clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1; then
+        if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot" && clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1; then
             say "its disk no longer unlocks by the network's Tang servers: the profile has none"
+        elif [ -n "$slot" ] && [ -n "$dev" ] && ! can_unbind "$dev" "$slot"; then      # (its number stays: unbound once there is another way in)
+            disksay "its disk keeps its binding to the network's Tang servers: it has no other way in"; return 0
         fi
         rm -f "$st/unlock.json" "$st/unlock.slot" "$st/unlock.sum" "$st/unlock.uuid"; return 0
     fi
@@ -520,8 +692,7 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     # its rings must answer now, else it is tried again with the next report
     # (20 s: servers that cannot be reached held every report for over two minutes, 19 Dec 2026)
     : > "$st/unlock.tried"
-    key=$(timeout "${KIWI_CLEVIS_WAIT:-20}" clevis luks pass -d "$dev" -s "$slot" 2>/dev/null) || { say "its disk's new Clevis policy waits: its Tang servers do not answer now"; return 0; }
-    key=$(printf '%%s' "$key" | tail -n 1)          # (cryptsetup's warning on a machine low on memory comes before the key, unlock.ADD_KEY_SCRIPT)
+    key=$(tang_password "$dev" "$slot") || { say "its disk's new Clevis policy waits: its Tang servers do not answer now"; return 0; }
     tang_fits "$dev" "$cfg" || {
         if [ "$?" = 4 ]; then say "$no_room The old binding stays."; else say "$unknown_room The old binding stays."; fi
         return 0
@@ -530,8 +701,8 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     if printf '%%s' "$key" | clevis luks bind -y -k - -d "$dev" sss "$cfg" >/dev/null 2>"$err"; then
         new=$(new_sss_slot "$dev" "$before $slot")
         if [ -z "$new" ] ||
-           ! proof=$(timeout "${KIWI_CLEVIS_WAIT:-20}" clevis luks pass -d "$dev" -s "$new" 2>/dev/null) || [ -z "$proof" ] ||
-           ! printf '%%s' "$proof" | tail -n 1 | cryptsetup open --test-passphrase --key-slot "$new" --key-file=- "$dev" >/dev/null 2>&1; then
+           ! proof=$(tang_password "$dev" "$new") ||
+           ! printf '%%s' "$proof" | disk_test "$new"; then
             [ -z "$new" ] || clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1
             say "The new binding did not open the disk from here. The old binding stays."
             return 0
@@ -1022,6 +1193,7 @@ forget() {      # the masters are the other end of its VPN again: when its watch
 # shell's own, and what they find goes into a variable, not through a subshell
 clock() { printf -v NOW '%%(%%s)T' -1; }                               # NOW: the time in seconds
 line() { local l_=; [ ! -e "$2" ] || IFS= read -r l_ 2>/dev/null < "$2"; printf -v "$1" %%s "$l_"; }       # VAR FILE: its first line
+one_step() { [ "$(cat "$1" 2>/dev/null)" = "$2" ] || { printf '%%s\n' "$2" > "$1.new" && put "$1"; }; }     # FILE WORD: the same, never left empty by a cut
 note() { local n_; line n_ "$1"; [ "$n_" = "$2" ] || echo "$2" > "$1"; }                                       # FILE WORD: written only when it is another
 declare -A MN=() MA=() MH=() MC=()
 masters_read() { # the masters of its profile, each by its letter: MN its name, MC its connection, MA its address there (a second master's is in its
@@ -1879,9 +2051,12 @@ look() {        # [quick]: one look: the mode, the masters' connections with it,
     # nothing else is asked then, so that a laptop's watch costs next to nothing between two changes. One at a time with the
     # profile's apply, which changes the same connections (the lock, review of 18 Dec 2026)
     LOOKED=
-    [ -s "$st/masters" ] && [ -s "$st/vpn.name" ] && command -v nmcli >/dev/null 2>&1 || return 0
+    [ -s "$st/masters" ] && { [ -s "$st/vpn.name" ] || [ -s "$st/vpn.sum" ]; } && command -v nmcli >/dev/null 2>&1 || return 0
     [ -d "$wst" ] || mkdir -m 0700 "$wst" 2>/dev/null
     exec 7>"$wst/lock"; flock -n 7 || return 0
+    # (its connection was made and the name is empty: a power cut in an agent before 70)
+    [ -s "$st/vpn.name" ] || one_step "$st/vpn.name" "$(sed -n 's/^connection //p' "$st/vpn.profile" 2>/dev/null | head -n 1)"
+    [ -s "$st/vpn.name" ] || { exec 7>&-; return 0; }
     looked "${1:-}"
     exec 7>&-                               # (closed is given back: nothing it started goes on)
 }
@@ -2117,11 +2292,9 @@ disksay() {     # WORDS: said once, not with every report while it is tried agai
     [ "$(cat "$st/disk.said" 2>/dev/null)" = "$1" ] && return 0
     printf '%%s\n' "$1" > "$st/disk.said"; say "$1"
 }
-newkey() {      # DEVICE NEW: its disk takes the LUKS password NEW beside the one it has ($st/disk.key). That one goes to
-    # $st/disk.old and opens the disk until the control node took a report with the new one's sum (oldkey_gone): the
-    # password it shows opens the disk at any moment, also when the power goes out in between
-    local dev=$1 new                # (the Clevis binding has a key of its own: it stays)
-    [ ! -s "$st/disk.old" ] || return 1         # (one from before still has to go)
+newkey() {      # Add and prove the replacement. Its predecessor stays in the network's store until retirement, and in
+    # $st/disk.old: a network restored from an older backup does not have it
+    local dev=$1 new was
     new=$(mktemp /run/kiwi-disk.XXXXXX) || return 1
     printf '%%s' "$2" > "$new"
     if cryptsetup open --test-passphrase --key-file "$new" "$dev" >/dev/null 2>&1; then :     # it has it (cut off after adding it)
@@ -2131,9 +2304,8 @@ newkey() {      # DEVICE NEW: its disk takes the LUKS password NEW beside the on
             || ! cryptsetup open --test-passphrase --key-file "$new" "$dev" >/dev/null 2>&1; then
         rm -f "$new"; disksay "its disk did not take its new LUKS password: $(tail -n 1 "$err" | cut -c1-120)"; return 1
     fi
-    if cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1; then
-        ( umask 077; cat "$st/disk.key" > "$st/disk.old.new" ) && put "$st/disk.old" || { rm -f "$new"; return 1; }
-    fi
+    ( umask 077; for was in $(cat "$st/disk.old" "$st/disk.key" 2>/dev/null); do [ "$was" = "$2" ] || echo "$was"; done | sort -u > "$st/disk.old.new" ) \
+        && put "$st/disk.old" || { rm -f "$new"; return 1; }
     rm -f "$st/disk.sum"            # (cut off here: the next run works it out from the password it finds)
     ( umask 077; cat "$new" > "$st/disk.key.new" ) && put "$st/disk.key" || { rm -f "$new"; return 1; }
     disksum "$new" > "$st/disk.sum"; rm -f "$new" "$st/disk.said"
@@ -2141,17 +2313,29 @@ newkey() {      # DEVICE NEW: its disk takes the LUKS password NEW beside the on
     AGAIN=1                         # (its next report says so at once)
 }
 put() { sync "$1.new" 2>/dev/null; mv -f "$1.new" "$1" && { sync -f "$1" 2>/dev/null || true; }; }     # FILE.new becomes FILE in one step, for good
-oldkey_gone() { # the report just taken named the LUKS password in $st/disk.key: the one from before opens the disk no longer
-    local dev; dev=$(luks); [ -n "$dev" ] && [ -s "$st/disk.key" ] || return 0
-    grep -qx "disk $(disksum "$st/disk.key")" "$body" || return 0
-    cmp -s "$st/disk.old" "$st/disk.key" && { rm -f "$st/disk.old"; return 0; }
-    cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1 || return 0
-    if cryptsetup open --test-passphrase --key-file "$st/disk.old" "$dev" >/dev/null 2>&1 \
-            && ! cryptsetup luksRemoveKey --batch-mode "$dev" "$st/disk.old" >/dev/null 2>"$err"; then
-        disksay "its LUKS password of before still opens its disk: $(tail -n 1 "$err" | cut -c1-120)"; return 0
-    fi
-    rm -f "$st/disk.old" "$st/disk.said"
-}
+retire_disk() ( # ID, agent command. Only the HTTP headers go to a file.
+    set +ax
+    export -n reply old
+    ulimit -c 0
+    asks disk || exit 1
+    h=$(mktemp) || exit 1
+    trap 'rm -f "$h"' EXIT
+    reply=$(curl -q -fsS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -D "$h" "${hdr[@]}" "$URL/api/client/disk" 2>/dev/null) || exit 1
+    sum=$(printf '%%s' "$reply" | sha256sum | cut -d' ' -f1)
+    [ "$sum" = "$1" ] && answered disk "$h" "$sum" || exit 1
+    [[ $reply =~ ^[0-9a-f]{64}\ (own|[0-9a-f]{16})(\ [a-z2-9]{16})+$ ]] || exit 1
+    reply=${reply#* }
+    current=${reply%%%% *}
+    old="${reply#* } $(cat "$st/disk.old" 2>/dev/null)"
+    retire_slots "$2"
+)
+retire_own() (  # agent command. The network took the new password and knows no earlier one: what is left is noted here alone.
+    set +ax
+    export -n old
+    current=$(disksum "$st/disk.key")
+    old=$(cat "$st/disk.old")
+    retire_slots "$1"
+)
 disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS password, which the network keeps
     local key dev pw="$st/disk.key" boot
     dev=$(luks)
@@ -2278,7 +2462,7 @@ vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connectio
     killswitch
     [ -n "$vpn" ] || return 0
     command -v nmcli >/dev/null 2>&1 || { say "no NetworkManager here: the profile's VPN is not set up"; return 1; }
-    mode=$(sed -n 's/^vpn_mode //p' "$p"); search=$(sed -n 's/^search //p' "$p"); echo "$mode" > "$st/vpn.mode"
+    mode=$(sed -n 's/^vpn_mode //p' "$p"); search=$(sed -n 's/^search //p' "$p"); one_step "$st/vpn.mode" "$mode"
     # (the mode and the connection its person protects in own, asked once; which were up before)
     unset ACTIVE FILES; ks_now; first=$(mode_of); own=; [ "$first" != own ] || own=$(printf '%%s\n' "$STAT" | ks_key vpn)
     on=yes; case $first in own|off) on=no ;; esac
@@ -2322,7 +2506,7 @@ vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connectio
         # another first connection (its group's exit changed, the order of its masters with it): the Internet goes
         # through it, not through the one that was the second while the first did not answer (agent 18)
         [ "$sum" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] && [ "$(cat "$st/exit" 2>/dev/null)" = b ] && rm -f "$st/exit"
-        echo "$sum" > "$st/vpn.sum"; echo "$con" > "$st/vpn.name"
+        one_step "$st/vpn.name" "$con"; echo "$sum" > "$st/vpn.sum"
         say "its VPN connection $con is made"; made=1
     fi
     # (`again`: only the one that was made anew is set and brought up; the other is as the looks keep it)
@@ -2766,6 +2950,7 @@ for f in "$st"/update-*.done; do
     cat "$f" >> "$body" || exit 1
     updates+=("$f")
 done
+if [ -s "$st/disk.result" ]; then cat "$st/disk.result" >> "$body" || exit 1; fi
 if [ -s "$st/told" ]; then cat "$st/told" >> "$body" || exit 1; fi
 now=$(date +%%s)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
@@ -2892,10 +3077,30 @@ wg_next
 # with Auto-connect its watch looks within seconds; this minute's look only when the watch does not run (Auto-connect off)
 systemctl is-active -q kiwi-client-watch.service 2>/dev/null || look
 joined_over_vpn
+if [ "${1:-}" = prove-disk ] && [ "$out" != 200 ]; then echo "The computer could not reach the control node."; exit 1; fi
 if [ "$out" = 200 ]; then
     : > "$st/told"
     [ "${#updates[@]}" = 0 ] || rm -f "${updates[@]}"
-    [ -s "$st/disk.old" ] && oldkey_gone
+    retire=$(sed -n 's/^retire //p' "$resp")
+    if [ "${KIWI_AGENT_AGAIN:-}" = disk ] && grep -q "^retired $retire " "$body"; then
+        :   # This run just delivered the result. Retry at the next regular report.
+    elif [[ $retire =~ ^[0-9a-f]{64}$ ]]; then
+        result=$( (if flock -n 6; then retire_disk "$retire" "${1:-}"; else echo busy; fi) 6>/run/kiwi-client-disk.lock ) || result=channel
+        words=$(disk_words "$result")
+        if [ "$result" = done ]; then rm -f "$st/disk.old" "$st/disk.said"
+        else disksay "$words"; fi
+        [ "${1:-}" != prove-disk ] || { echo "$words"; [ "$result" = done ] || UNPROVED=1; }
+        if ! grep -qx "retired $retire $result" "$body"; then
+            echo "retired $retire $result" > "$st/disk.result.new" && put "$st/disk.result" && DISK_AGAIN=1
+        fi
+    else
+        [ ! -s "$st/disk.result" ] || rm -f "$st/disk.result" "$st/disk.said"
+        if [ -s "$st/disk.old" ] && [ -s "$st/disk.key" ] && grep -qx "disk $(disksum "$st/disk.key")" "$body"; then
+            result=$( (if flock -n 6; then retire_own "${1:-}"; else echo busy; fi) 6>/run/kiwi-client-disk.lock ) || result=disk
+            if [ "$result" = done ]; then rm -f "$st/disk.old" "$st/disk.said"; else disksay "$(disk_words "$result")"; fi
+        fi
+        [ "${1:-}" != prove-disk ] || echo "The network has not asked to remove an old disk password."
+    fi
     want=$(sed -n 's/^profile //p' "$resp" | head -n 1)
     if [ -n "$want" ] && [ "$want" != "$(cat "$st/profile.sum" 2>/dev/null)" ]; then profile "$want"
     # (every five minutes: what comes after it, a new agent too, has its turn in between)
@@ -2912,6 +3117,12 @@ if [ "$out" = 200 ]; then
     orders "$resp"
     roles_again
     # an order ran, or its disk has a new LUKS password: that goes at once, not with the next minute's report (once)
+    # A replacement can take three reports: the old password, the new one,
+    # then confirmation that the old slot is gone. Bound retries even on error.
+    [ -z "${UNPROVED:-}" ] || exit 1
+    if [ -n "${DISK_AGAIN:-}" ] && [ "${KIWI_AGENT_AGAIN:-}" != disk ]; then
+        case $0 in */kiwi-client-agent) exec 9>&-; KIWI_AGENT_AGAIN=disk exec "$0" ;; esac
+    fi
     if { [ -s "$st/told" ] || [ -n "${AGAIN:-}" ]; } && [ -z "${KIWI_AGENT_AGAIN:-}" ]; then
         case $0 in */kiwi-client-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac
     fi
@@ -3286,6 +3497,8 @@ def parse(text):
         elif k == "network_choice" and v in ("true", "false"):   # its person may change it (kiwi-killswitch 0.5.0)
             out[k] = v == "true"
         elif k == "exit_via" and re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", v):     # and its address (agent 18)
+            out[k] = v
+        elif k == "retired" and re.fullmatch(r"[0-9a-f]{64} [a-z]{1,16}", v):
             out[k] = v
         elif k == "disk" and re.fullmatch(r"[0-9a-f]{16}", v):     # which LUKS password its disk takes (agent 27)
             out[k] = v
@@ -3721,6 +3934,7 @@ LUKS_LETTERS = "abcdefghijkmnpqrstuvwx23456789"     # the same key on every keyb
 
 
 DISK_AGENT = 27     # the agent that gives its disk a new LUKS password itself (disk_network); older ones keep theirs
+RETIRE_AGENT = 72   # separate, signed slot retirement and its confirmation
 
 
 def disk_step(fleet, name):
@@ -3756,8 +3970,7 @@ def disk_aside(pins, keys):
 
 def disk_kept(fleet, name):
     """{pin: value}: the password the network wants on its disk now, kept (secrets/pins.json) before it wants another one or
-    gets a new seed, until its agent said that its disk has a newer one (Control._has_new). So the oldest one kept is the one its
-    disk had when it last said so."""
+    gets a new seed, until its agent confirms that the old password is gone (Control._has_new)."""
     parts = _disk_parts(fleet, name, disk_step(fleet, name))
     return {"/".join(parts): fleet.derive_secret(*parts)}
 
@@ -3788,7 +4001,7 @@ def disk_password_for(fleet, name, agent=None):
 def disk_password_now(fleet, name, facts=None):
     """(the LUKS password that opens its disk as far as the network knows, whether that is the one the network wants on
     it). By its last report: the sum of the one its disk takes (agent 27), else an older agent's by its name alone; no
-    report here (the control node started since): the oldest one from before that is still kept (disk_kept), else the one
+    report here (the control node started since): the last one confirmed, else the oldest one still kept, else the one
     its install media set. A sum the network does not know (an earlier desktop of that name had the disk): (the network's
     one, False), which its agent gives the disk at its next report."""
     want, facts = disk_password(fleet, name), facts or {}
@@ -3799,6 +4012,11 @@ def disk_password_now(fleet, name, facts=None):
                 return pw, pw == want
         return want, False
     kept = fleet.pins() if not facts else {}
+    confirmed = kept.get(HAD_DISK % name)
+    if confirmed and confirmed != "1":
+        # The control node restarted after taking a report and before the
+        # agent confirmed removal. The oldest pin might no longer open it.
+        return disk_password_now(fleet, name, {"disk": confirmed})
     for n in before:
         if "/".join(_disk_parts(fleet, name, n)) in kept:
             return disk_password(fleet, name, n), False
@@ -3820,10 +4038,76 @@ HAD_DISK = ".had-disk/desktop/%s"        # in secrets/pins.json: its disk takes 
 
 def note_disk(fleet, name):
     """This desktop's disk takes a LUKS password of the network's: with its install media, or its report said so. The note stays
-    when its person keeps the password later: the one from before is not taken off the disk (rotate.left_behind)."""
+    until the agent confirms removal when the person keeps the password later."""
     pin = HAD_DISK % name
     if pin not in fleet.pins():
         fleet.change_pins(lambda pins: pins.update({pin: "1"}))
+
+
+def can_retire(facts):
+    agent = str(facts.get("agent") or "")
+    return agent.isdecimal() and int(agent) >= RETIRE_AGENT
+
+
+def disk_retirement(fleet, name, facts):
+    """(pins, private reply) for this enrolment and rotation. Only a signed report
+    of a newer working password permits retiring earlier ones on a network disk."""
+    block = names(fleet).get(name)
+    if block is None or not can_retire(facts):
+        return {}, b""
+    pins = fleet.pins()
+    network = disk_by_network(block)
+    if network:
+        if not facts.get("disk") or pins.get(HAD_DISK % name) != facts["disk"]:
+            return {}, b""
+        candidates = disk_older(fleet, name, facts["disk"])
+    elif HAD_DISK % name in pins:
+        candidates = ["/".join(_disk_parts(fleet, name, n)) for n in range(disk_step(fleet, name))]
+    else:
+        return {}, b""
+    kept = {k: pins[k] for k in candidates if k in pins}
+    if not kept:
+        return {}, b""
+    current = facts["disk"] if network else "own"
+    context = "%s %s %s %s" % (name, pins.get(SIGNING % name), disk_step(fleet, name), current)
+    words = [hashlib.sha256(context.encode()).hexdigest(), current] + [_disk_text(v) for v in kept.values()]
+    return kept, " ".join(words).encode()
+
+
+def disk_waits(fleet, folder=None, now=None, reports=None):
+    """One sentence per pending disk. Only a fresh report about these exact pins can explain a wait."""
+    pins = fleet.pins()
+    desks = names(fleet)
+    disks = {k.split("/")[0] for k in pins if k.split("/")[1:2] == ["client-disk"]}
+    pending = {n for n in disks & desks.keys() if disk_by_network(desks[n]) or HAD_DISK % n in pins}
+    if reports is None:
+        reports = rows(folder, pending, now=now) if folder else []
+    reports = {r["name"]: r for r in reports}
+    waits = {}
+    for name in sorted(pending):
+        report = reports.get(name) or {}
+        facts = report.get("facts") or {}
+        if facts and not facts.get("disk") and disk_by_network(desks[name]) and HAD_DISK % name not in pins:
+            continue        # (no encrypted disk: also while it is off)
+        if report.get("enrol"):
+            why = "The computer needs to be enrolled again."
+        elif report.get("state") == "away":
+            why = "The computer is offline."
+        elif not facts:
+            why = "The network is waiting for the computer to report."
+        else:
+            _, body = disk_retirement(fleet, name, facts)
+            tag, _, status = (facts.get("retired") or "").partition(" ")
+            if not can_retire(facts):
+                why = "The computer needs to update its agent."
+            elif body and tag == hashlib.sha256(body).hexdigest() and status in DISK_RESULT and status != "done":
+                why = DISK_RESULT[status]
+            elif not body and disk_by_network(desks[name]):
+                why = "The computer needs to confirm its new disk password."
+            else:
+                why = "The agent is checking how to open the disk."
+        waits[name] = why
+    return waits
 
 
 def disk_by_network(block):

@@ -62,9 +62,9 @@ def fetches(host, roles):
 def holds(name, reports=None):
     """Does this machine's agent hold a zone? Its last report to the control node says one (`kiwi-engine names SUM`; the
     control node's reports, KIWI_AGENT_REPORTS). Any zone it took: it takes a newer one at its next report, and asking for
-    the newest would move a server back to the records at every change of a name. False without the reports (an apply
-    from a computer: the render keeps the records). A machine that has not reported since the control node started: what
-    it said before (HELD). The reports are in memory, and an update of the network starts right after the control node's
+    the newest would move a server back to the records at every change of a name. False without the reports (see
+    _has_zone for a controller). A machine that has not reported since the control node started: what it said before
+    (HELD). The reports are in memory, and an update of the network starts right after the control node's
     own: it rendered every container without its name servers and the next one with them, and each restarted Nextcloud
     (kiwi2, 22 Dec 2026)."""
     reports = (os.environ.get(REPORTS) or "") if reports is None else reports
@@ -86,6 +86,18 @@ def held(folder):
     return [str(n) for n in got] if isinstance(got, list) else []
 
 
+def _has_zone(r, host):
+    """For a name server on a joined controller, use the control node's last word at sync.
+    A local report, even one without a zone, always takes precedence."""
+    from . import fleetstate
+    if os.environ.get(REPORTS):
+        return holds(host.name)
+    if not takes(host, r.roles) or not fleetstate.kept_elsewhere(r.fleet.dir):
+        return False
+    names = fleetstate.read(r.fleet.dir).get("zones_held")
+    return isinstance(names, list) and host.name in names
+
+
 def view(r, host, role):
     """How this machine's Pi-hole answers the network's names from the zone its agent holds (kiwi-stack's
     KS_STACK_NAMES_VIEW; docs/design/names.md, "The move"): "master NAME" on a master (a standby: the master it stands
@@ -95,7 +107,7 @@ def view(r, host, role):
     no zone. `r`: a cli.Renderer; the host prepared."""
     if not role.stack or not takes(host, r.roles) or not (host.module_settings.get("dns") or {}).get("fleet_records", True):
         return ""
-    if not holds(host.name):
+    if not _has_zone(r, host):
         return ""
     if role.node_type == "master":
         name = host.standby_of or host.name
@@ -146,8 +158,8 @@ def asks(r, host, role, spec=None):
     this order: its own Pi-hole, its site's gateway (gateway_of), the masters it reaches (a master asks its own Pi-hole
     only). kiwi-stack sets systemd-resolved up with them before its hosts file keeps only the names `kept` says, and its
     containers ask them too. "" for every other machine, which stays as it was: one without a stack, one whose agent
-    holds no zone (an apply from a computer), one with nobody to ask. `spec`: its StackSpec, when the render has one."""
-    return servers(r, host, role, spec) if holds(host.name) else ""
+    holds no zone, one with nobody to ask. `spec`: its StackSpec, when the render has one."""
+    return servers(r, host, role, spec) if _has_zone(r, host) else ""
 
 
 def servers(r, host, role, spec=None):

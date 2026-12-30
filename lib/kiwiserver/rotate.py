@@ -416,7 +416,7 @@ def seed_asked(fleet):
 
 def seed_desktops(pins, desktops):
     """The desktops for which a LUKS password from before a new seed, or the pair whose public half they had before, is still
-    kept (secrets/pins.json): each takes the new ones while it is on, nobody has to do anything (docs/design/rotate-seed.md)."""
+    kept (secrets/pins.json). Disk pins stay until the agent confirms removal."""
     from . import clientagent
     keys = {k.split("/")[2] for k in pins if k.startswith(".old-key/desktop/")}
     disks = {k.split("/")[0] for k in pins if k.split("/")[1:2] == ["client-disk"]}
@@ -715,10 +715,9 @@ def stuck(fleet, ms):
             and not ((by_host[n].role_settings_raw or {}).get(m) or {}).get(s.key)]     # (written in the fleet file: not ours)
 
 
-def left_behind(fleet, ms, unknown=()):
-    """[name (why)]: what still opens with a value from before a new seed and that no rotation reaches now: the database of an
-    app that is switched off (its password is changed while it runs), and the disk of a desktop whose person keeps the LUKS
-    password, when it had the network's. A machine whose settings are not worked out is left out (`unknown`, see resolve)."""
+def left_behind(fleet, ms, unknown=(), disks=True):
+    """[name (why)]: switched-off apps with old passwords and, for offboarding, personal disks waiting for the agent to
+    confirm removal of the network's old password. Leave out machines whose settings could not be resolved."""
     from . import clientagent
     pins, out = fleet.pins(), []
     is_old = _from_before(fleet, pins)
@@ -728,6 +727,8 @@ def left_behind(fleet, ms, unknown=()):
                     and any(s.key == key and getattr(s, "rotate", "") == "exec" for s in ms.get(module).settings) \
                     and is_old(module, key, pins["%s/%s/%s" % (host, module, key)]):
                 out.append("%s %s (switched off)" % (h.name, module))
+    if not disks:
+        return list(dict.fromkeys(out))
     out += ["%s (LUKS password)" % n for n, block in clientagent.names(fleet).items()
             if not clientagent.disk_by_network(block) and clientagent.HAD_DISK % n in pins
             and any(k.startswith(n + "/client-disk/") for k in pins)]
@@ -824,10 +825,11 @@ def seed_kept_words(fleet, ms):
     own = ["%s %s.%s" % x for x in theirs(fleet)]
     if own:
         out.append("another one than any the network had, look in the app: %s" % ", ".join(own))
-    old = left_behind(fleet, ms)
+    old = left_behind(fleet, ms, disks=False)
     if old:
-        out.append("still opens with the password from before: %s. An app: switch it on, then rotate seed --again. A desktop: its "
-                   "person keeps the LUKS password now, and the network's old one may still open its disk" % ", ".join(old))
+        out.append("still opens with the password from before: %s. Switch the app on and run rotate seed --again." % ", ".join(old))
+    for name, why in clientagent.disk_waits(fleet, os.environ.get("KIWI_AGENT_REPORTS")).items():
+        out.append("%s (LUKS password)  %s" % (name, why))
     if any(onion.services_raw(h) for h in fleet.hosts.values()):
         out.append("onion services keep their addresses and client keys; a new one: kiwi-server onion <network> SERVICE.MACHINE "
                    "--new-address")
@@ -1230,7 +1232,8 @@ def overview(fleet, ms=None, unknown=()):
             "machine_pending": machinekey.pending(fleet, state), "machine_last": last.get("machine-key"),
             "seed_last": last.get("seed"), "seed_desktops": seed_desktops(fleet.pins(), clientagent.names(fleet)),
             "seed_left": lacking_words(lacking(fleet, ms, unknown)) if ms is not None else [],
-            "seed_off": left_behind(fleet, ms, unknown) if ms is not None else [],
+            "seed_off": left_behind(fleet, ms, unknown, disks=False) if ms is not None else [],
+            "disk_waits": clientagent.disk_waits(fleet, os.environ.get("KIWI_AGENT_REPORTS")),
             "rings": [{"name": r, "pending": ring_pending(fleet, r, state), "under_way": bool((state.get("rings") or {}).get(r)),
                        "last": last.get("ring:" + r)} for r in named],
             "ca": ca, "wireguard": masters}
@@ -2044,7 +2047,7 @@ def waits_words(waits):
     return ", ".join("%s (%s)" % (n, why) for n, why in waits)
 
 
-def plan(fleet, control_ways=(), ms=None, unknown=()):
+def plan(fleet, control_ways=(), ms=None, unknown=(), disk_waits=None):
     """[(what, state, how)]: what a computer that managed this network could read, and how
     each is replaced. `unknown`: the machines whose settings do not resolve (resolve)."""
     from . import clientagent, onion
@@ -2077,14 +2080,17 @@ def plan(fleet, control_ways=(), ms=None, unknown=()):
         left = lacking_words(lacking(fleet, ms, unknown))
         if left:
             rows.append(("Service secrets from before the rotation", ", ".join(left), "rotate seed --again"))
-        off = left_behind(fleet, ms, unknown)
+        off = left_behind(fleet, ms, unknown, disks=False)
         if off:
             rows.append(("Passwords that no rotation reaches", ", ".join(off),
-                         "an app: switch it on, then rotate seed --again; a desktop: its person changes it"))
+                         "Switch the app on and run rotate seed --again."))
         desks = seed_desktops(fleet.pins(), clientagent.names(fleet))
         if desks:
             rows.append(("LUKS passwords of the desktops", "from before the rotation: %s" % ", ".join(desks),
-                         "each desktop takes the new ones while it is on"))
+                         ""))
+        if disk_waits is None:
+            disk_waits = clientagent.disk_waits(fleet, os.environ.get("KIWI_AGENT_REPORTS"))
+        rows.extend(("%s (LUKS password)" % name, why, "") for name, why in disk_waits.items())
         if any(config.mounts_of(h.cfg) for h in fleet.hosts.values()):
             rows.append(("LUKS keys of the machines' data disks", "kept as they are", "not built yet"))
         if any(onion.services_raw(h) for h in fleet.hosts.values()):

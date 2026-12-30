@@ -74,6 +74,50 @@ class AppPlaces(unittest.TestCase):
         bind(w, self.env, "Window", "ui_action", "ui_then", "ui_menu", "machine_ways", "machine_menu", "add_app",
              "ui_net", "answer_fleet", "control_page", "network_ca", "save_ca", "save_file", "incident_report", "write_card")
 
+    def test_waiting_jobs_beside_the_bar_and_in_activity(self):
+        w = self.w
+        bind(w, self.env, "Window", "heard_bar", "stop_node_job")
+        w.busy, w.job_queue = False, mock.Mock()
+        w.ui_draw.return_value = [mock.Mock()]
+        queue = [dict(id="job-1", action="apply", hosts=["a"], person="Anna", waits="until b is back"),
+                 dict(id="job-2", action="status", hosts=["b"], user="admin", waits="the secret store is closed", can_stop=False)]
+        bar = dict(title="Checking", job="job-3", queue=queue)
+        w.heard_bar(0, bar)
+        w.ui_draw.assert_not_called()
+        w.heard_bar(1, bar)
+        w.job_queue.set_visible.assert_called_with(True)
+        group = w.ui_draw.call_args.args[0][0]
+        first, second = group["rows"]
+        self.assertIn("Anna", first["sub"])
+        self.assertIn("This job is waiting until b is back.", first["sub"])
+        self.assertIn("The secret store is closed.", second["sub"])
+        self.assertFalse(second.get("buttons"))
+        stop, = first["buttons"]
+        self.assertEqual(stop["label"], "Stop")
+        api = mock.Mock()
+        api.call.return_value = (200, {"stopped": True})
+        with mock.patch.object(controlsync, "api_for", return_value=(api, None)):
+            w.ui_action(stop["do"])()
+        api.call.assert_called_once_with("POST", "/api/jobs/job-1/stop", {})
+        self.assertEqual(w._node_bar, bar)
+        w.heard_bar(1, dict(bar, job="job-1"))
+        self.assertIsNone(w._node_bar)
+        w.heard_bar(1, None)
+        w.job_queue.set_visible.assert_called_with(False)
+        dlg = types.SimpleNamespace(win=w, got={"queue": queue}, items=[dict(job="job-1", time="", what="Applying")],
+                                    host=None, scroll=mock.Mock(), pick=mock.Mock(), load=mock.Mock())
+        bind(dlg, self.env, "ActivityDialog", "mine", "fill")
+        self.env["GLib"].idle_add = mock.Mock()
+        w.ui_long.return_value = []
+        dlg.fill()
+        parts = w.ui_long.call_args.args[1]["parts"]
+        self.assertIn(group, parts)
+        self.assertEqual(list(actions(parts)).count("/jobs/job-1"), 1)
+        self.env["CLASSIC_UI"] = True
+        w.ui_draw.reset_mock()
+        dlg.fill()
+        self.assertEqual(w.ui_draw.call_args.args[0], [group])
+
     def card_handlers(self):
         """The card dialog handles both Back paths itself. Nothing is probed or written."""
         w, gtk = self.w, self.env["Gtk"]

@@ -500,6 +500,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         tries=0
         [ "$(cut -d' ' -f1,2 "$eng/failed" 2>/dev/null)" = "$plain $secret" ] && tries=$(cut -d' ' -f3 "$eng/failed")
         case $tries in ""|*[!0-9]*) tries=0 ;; esac
+        had_tries=$tries
         answer_take "$plain" "$secret" "$now"
         # (a person answered: tried once more, and nothing of it waits for the window. `kiwi-stack held` would want the backup again)
         [ -z "$answered" ] || { tries=0; hold=0; }
@@ -521,6 +522,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
                 [ -z "$answered" ] || logger -t kiwi-agent "a person's answer goes with these pieces: $answered"
                 { [ -z "$answered" ] || echo "kiwi-server: answered $answered"
                   KIWI_NO_BACKUP_FOR=$no_backup KIWI_DATA_FROM=$data_from run_pieces "$new.new" "$than" "$hold"; } > "$eng/last.log" 2>&1 || rc=$?
+                # (the role's own tee writes its last lines a moment after it ended)
+                for x in 1 2 3 4 5 6 7 8 9 10; do [ "$rc" != 0 ] && ! grep -q '^error: ' "$eng/last.log" || break; sleep 0.3; done
                 # (the error it ended with: what it puts back after that is said later, Docker switched off again for one)
                 why=$(grep '^error: ' "$eng/last.log" | tail -n 1)
                 [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(printf '%s' "${why:-$(tail -n 1 "$eng/last.log")}" | tr -d '\r' | cut -c1-160)"
@@ -541,7 +544,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         else
             # only an apply that ran and failed counts as a try: pieces that could not be fetched (the control
             # node locked or away, a proxy in between) are asked for again with the next report
-            [ "$applied" = 1 ] && tries=$((tries + 1))
+            if [ "$applied" = 1 ]; then tries=$((tries + 1)); else tries=$had_tries; fi
             echo "$plain $secret $tries $engine_said" > "$eng/failed"
             # what it asked, before the way back writes into the log (facts.sh says it)
             if [ "$applied" = 1 ]; then (umask 077; asks_of < "$eng/last.log" > "$eng/asks"); [ -s "$eng/asks" ] || rm -f "$eng/asks"; fi

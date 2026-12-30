@@ -797,7 +797,7 @@ class TestEveryFile(unittest.TestCase):
     def test_only_plain_names_go(self):
         for name in ("control/audit.jsonl", "control/a-later-release.json", "control/pieces/papaya/sums", ".kiwi-state.json"):
             self.assertTrue(spare.travels(name), name)
-        for name in ("control/auto.key", "control/charge", "control/../fleet.yaml", "control/a/../../fleet.yaml", "control//x", "control/jobs/1.log", "control/.pull.age", "control/x.json.12-3.tmp",
+        for name in ("control/auto.key", "control/charge", "control/../fleet.yaml", "control/a/../../fleet.yaml", "control//x", "control/jobs/1.log", "control/queue.json", "control/.pull.age", "control/x.json.12-3.tmp",
                      "control/", "control", "secrets/seed", "control/a b", "control/-x", "/control/audit.jsonl", "control/salt",
                      "control/open.json.classic", "control/open.json.pq-new", "control/auto.key.classic"):
             self.assertFalse(spare.travels(name), name)         # (the salt is part of the network data)

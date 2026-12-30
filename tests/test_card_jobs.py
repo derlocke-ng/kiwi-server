@@ -99,6 +99,31 @@ sys.exit(cli.main(sys.argv[1:]))
                     cli.cmd_card(args)
             writer.assert_not_called()
 
+    def test_command_refuses_a_reader_without_python_before_sending_the_image(self):
+        import contextlib
+        import io
+        fleet = mock.Mock(dir=self.folder, data={})
+        board = mock.Mock(target="armbian", cfg={"armbian": {}})
+        board.name = "loquat"
+        reader = mock.Mock()
+        reader.name = "lime"
+        fleet.select.side_effect = lambda names: [board if names == ["loquat"] else reader]
+        text, links = self.look
+        reply = text + "\n--- by-id\n" + "".join("%s %s\n" % (dev, n) for dev in links for n in links[dev]) + "card_python=no\n"
+        argv = ["card", self.path, "loquat", "--on", "lime", "--file", self.image]
+        why = "This machine cannot write SD cards without python3."
+        with mock.patch.object(cli, "load", return_value=(fleet, None, None)), mock.patch.object(cli.remote, "reach", return_value="lime"), \
+                mock.patch.object(cli.remote, "run", return_value=reply.encode()), mock.patch.object(card, "write_on") as writer:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cli.cmd_card(cli.build_parser().parse_args(argv))
+            self.assertIn(why, out.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cli.cmd_card(cli.build_parser().parse_args(argv + ["--porcelain"]))
+            self.assertEqual(json.loads(out.getvalue())["drives"][0]["refused"], why)
+            with self.assertRaisesRegex(util.KiwiError, "without python3. Nothing was written"):
+                cli.cmd_card(cli.build_parser().parse_args(argv[:3] + [CARD] + argv[3:] + ["--erase", "--seen", self.mark, "--typed", "sda"]))
+            writer.assert_not_called()
+
     def test_card_broken_pipe_fails(self):
         with mock.patch.object(cli, "cmd_card", side_effect=BrokenPipeError), mock.patch.object(cli, "save_store"), \
                 mock.patch.object(os, "dup2"), mock.patch.object(os, "open", return_value=19):

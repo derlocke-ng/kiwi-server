@@ -157,7 +157,7 @@ ROUTES.update(_routes(
     "POST:/api/report POST:/api/machines/report POST:/api/agent/first-key GET:/api/pieces/{kind} GET:/api/bundle/{kind}",
     "GET:/api/netboot/{mac} POST:/api/client/report POST:/api/desktops/report POST:/api/client-report",
     "GET:/api/client/join/{code} GET:/api/desktops/enrol/{code} GET:/api/client/code/{code_id} GET:/api/client/agent",
-    "GET:/api/client/profile GET:/api/client/near POST:/api/client/first-key",
+    "GET:/api/client/profile GET:/api/client/disk GET:/api/client/near POST:/api/client/first-key",
     # a phone, signed with the pre-shared key of its WireGuard config
     "GET:/api/device/near",
     # a controller that joins or proves its key

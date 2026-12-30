@@ -2267,6 +2267,18 @@ class TestTheQuietWatch(Harness):
             self.assertLess(time.time() - t, 8.5)
         self.watching(2, then, **self.FAST)
 
+    def test_the_name_of_its_connection_is_never_left_empty(self):
+        """A cut right after the connection was made emptied the file, and the watch ended each look before it began, for good (CI, 30 Dec 2026)."""
+        name = os.path.join(self.t, "state/vpn.name")
+        before = os.stat(name).st_ino
+        self.w("nmfiles/kiwi-home", self.read("nmfiles/kiwi-home").replace("endpoint=203.0.113.10", "endpoint=198.51.100.9"))
+        self.look()
+        self.assertIn("endpoint=203.0.113.10", self.read("nmfiles/kiwi-home"))
+        self.assertEqual(os.stat(name).st_ino, before)          # (made anew under the same name: the file is not touched)
+        self.w("state/vpn.name", "")
+        self.looks_again("another router", lambda: self.lan("192.0.2.1"))
+        self.assertEqual(self.read("state/vpn.name"), "kiwi-home\n")
+
     def test_what_no_event_tells_of_is_noticed_with_the_next_round(self):
         def mine():
             self.w("sys/kiwi-killswitch/network.json", "{}\n")

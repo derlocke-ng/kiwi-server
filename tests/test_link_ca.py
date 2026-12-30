@@ -612,6 +612,9 @@ class TestTheControlNodeHears(Base):
         what it said last counts in the end: its end is said once, everything else again every ten minutes."""
         now = [1_800_000_000.0]
         self.c.clock = lambda: now[0]
+        # (the machines' pieces are made within the minute, as in a network: here one lasted several of these minutes, and wrote the store too)
+        publish = self.c.publish
+        self.c.publish = lambda wait=True: publish(wait=True)
         last = {True: self.body(ended=True), False: self.body(trusts="a")}
 
         def ended():

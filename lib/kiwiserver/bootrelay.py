@@ -44,6 +44,11 @@ import threading
 import time
 
 from . import remote, unitsh, util
+# Older callers also build and inspect the two boot clients directly.
+from .targets._boot import RETRY  # noqa: F401
+from .targets.debian.relay import (DEBIAN_BOTTOM, DEBIAN_CONF, DEBIAN_HOOK, DEBIAN_PART, DEBIAN_POST_UPDATE,  # noqa: F401
+                                   DEBIAN_PREMOUNT, DEBIAN_PRIVATE, POST_UPDATE_PATH, debian_part)
+from .targets.coreos.relay import COREOS_PART, COREOS_RUN, COREOS_SAY, COREOS_UNIT, coreos_part  # noqa: F401
 from .util import KiwiError
 
 BASE, SPAN, MASTERS = 61000, 2048, 15       # 61000-65535 is SELinux's unreserved_port_t, above Linux's ephemeral ports
@@ -68,7 +73,6 @@ DROP_IN = "/etc/ssh/sshd_config.d/45-kiwi-relay.conf"
 GATE_PATH = "/usr/local/sbin/kiwi-relay-gate"
 GATE_UNIT = "kiwi-relay-gate"
 ON_MACHINE = "/etc/kiwi-server/boot-relay"      # the key, the masters and their host keys, on the encrypted root
-RETRY = 20
 _UNREACHED = set()      # (network, master) not reached in this run: the next machine does not wait for it again
 
 
@@ -1634,7 +1638,7 @@ def no_boot_ssh(host, run=None):
 def boot_targets(host, run=None):
     """[(master, address, SSH port, listen address, port, boot port)]: the masters this machine's boot system dials, each
     with its SSH host key on record. A master that has none on record yet is set up first (its side; its host key back)."""
-    from . import unlock
+    from . import targets as systems
     fleet = host.fleet
     parts = participants(fleet)
     if host.name not in parts:
@@ -1653,7 +1657,7 @@ def boot_targets(host, run=None):
             rec = _record(fleet)
         address = _ipv4(_public(m))
         if address and listen_address(m):
-            out.append((m.name, address, _ssh_port(m), listen_address(m), parts[host.name], unlock.ssh_port(host)))
+            out.append((m.name, address, _ssh_port(m), listen_address(m), parts[host.name], systems.get(host.target).boot.SSH_PORT))
     return out
 
 
@@ -1681,210 +1685,6 @@ def _hosts_part(host, targets):
             "        case $keep in *\" ${f##*/} \"*) ;; *) if [ -e \"$f\" ]; then rm -f \"$f\"; changed=1; fi ;; esac\n"
             "    done\n" % " ".join(t[0] for t in targets))
     return out
-
-
-# Debian, Armbian: initramfs-tools. The client is dropbear's own (dropbear-bin, which dropbear-initramfs needs). Busybox sh.
-DEBIAN_HOOK = r'''#!/bin/sh
-# kiwi-server: the unlock tunnel's client, key and masters into the boot system (backlog 209, 18 Dec 2026)
-[ "$1" = prereqs ] && exit 0
-. /usr/share/initramfs-tools/hook-functions
-s=/etc/kiwi-server/boot-relay
-[ -s $s/targets ] && [ -s $s/key ] || exit 0
-copy_exec /usr/bin/dbclient /bin
-mkdir -p "$DESTDIR/etc/kiwi-relay"
-cp -p "$s/key" "$s/targets" "$DESTDIR/etc/kiwi-relay/"
-cp -pR "$s/hosts" "$DESTDIR/etc/kiwi-relay/"
-'''
-DEBIAN_PREMOUNT = r'''#!/bin/sh
-# kiwi-server: the unlock tunnel (backlog 209, 18 Dec 2026). While the disk waits, this boot system dials the network's
-# masters and offers its own SSH there on a port of its own; a phone or computer on the VPN reaches it through a master,
-# which passes the bytes on and nothing else. init-bottom/kiwi-relay ends it before the system starts.
-[ "$1" = prereqs ] && exit 0
-d=/etc/kiwi-relay
-run=/run/kiwi-relay
-[ -s $d/targets ] && [ -s $d/key ] || exit 0
-mkdir -p $run
-way_out() {     # a default route: shell only, the boot system may have no awk
-    while read -r _i dest _rest; do [ "$dest" = 00000000 ] && return 0; done < /proc/net/route
-    return 1
-}
-dial() {        # MASTER ADDRESS SSH-PORT LISTEN PORT BOOT-PORT
-    # each master its own known_hosts: dbclient looks a key up by the address alone
-    mkdir -p "$run/$1/.ssh"
-    cp "$d/hosts/$1" "$run/$1/.ssh/known_hosts"
-    while [ ! -e $run/stop ]; do
-        if way_out 2>/dev/null; then
-            # what the last try said, per master ($run is the system's /run later: the place to look why)
-            HOME="$run/$1" dbclient -i $d/key -N -K 15 -o ExitOnForwardFailure=yes -p "$3" -R "$4:$5:127.0.0.1:$6" \
-                "kiwi-relay@$2" < /dev/null > "$run/$1.log" 2>&1 &
-            echo $! > "$run/$1.pid"
-            wait $!
-        fi
-        sleep @RETRY@
-    done
-}
-while read -r m a p l lp bp; do
-    [ -n "$bp" ] || continue
-    dial "$m" "$a" "$p" "$l" "$lp" "$bp" &
-    echo $! >> $run/loops
-done < $d/targets
-exit 0
-'''.replace("@RETRY@", str(RETRY))
-DEBIAN_BOTTOM = r'''#!/bin/sh
-# kiwi-server: the unlock tunnel ends before the system starts (backlog 209, 18 Dec 2026)
-[ "$1" = prereqs ] && exit 0
-run=/run/kiwi-relay
-[ -d $run ] || exit 0
-: > $run/stop
-for f in $run/loops $run/*.pid; do
-    [ -f "$f" ] || continue
-    for p in $(cat "$f"); do kill "$p" 2>/dev/null; done
-done
-exit 0
-'''
-# the boot system holds a private key now: its image unreadable for the machine's users (initramfs.conf(5))
-DEBIAN_CONF = "UMASK=0077\n"
-# UMASK covers initramfs-tools' own image; Armbian's post-update hook (99-uboot) and flash-kernel make a u-boot copy
-# (uInitrd) with the default mode: after every rebuild, by whatever made it, all of them for root only. run-parts takes
-# them by name: zz-kiwi-relay after 99-uboot and zz-flash-kernel. A boot partition on FAT (/boot/firmware) has no modes.
-DEBIAN_POST_UPDATE = r'''#!/bin/sh
-# kiwi-server: Boot SSH's host key is in the boot system: its images for root only (backlog 209, 18 Dec 2026)
-for f in /boot/initrd.img-* /boot/uInitrd-* /boot/uInitrd /boot/initrd.img; do
-    if [ -e "$f" ]; then chmod 0600 "$f"; fi
-done
-exit 0
-'''
-POST_UPDATE_PATH = "/etc/initramfs/post-update.d/zz-kiwi-relay"
-
-# Even without a tunnel, Dropbear has its own private host key. Before the first boot and before apt can rebuild an image.
-DEBIAN_PRIVATE = r'''
-it=/etc/initramfs-tools
-pu=@POST_UPDATE_PATH@
-relay_put() {       # PATH MODE: stdin becomes PATH, unless it is that already
-    cat > "$1.new"
-    if cmp -s "$1.new" "$1" && [ "$(stat -c %a "$1")" = "${2#0}" ]; then rm -f "$1.new"; else chmod "$2" "$1.new"; mv -f "$1.new" "$1"; changed=1; fi
-}
-mkdir -p $it/conf.d "$(dirname $pu)"
-relay_put $it/conf.d/kiwi-relay 0644 <<'KIWI_EOF'
-@CONF@KIWI_EOF
-relay_put $pu 0755 <<'KIWI_EOF'
-@POST_UPDATE@KIWI_EOF
-sh $pu          # (the images there now: a rebuild below runs it again)
-'''.replace("@CONF@", DEBIAN_CONF).replace("@POST_UPDATE_PATH@", POST_UPDATE_PATH).replace("@POST_UPDATE@", DEBIAN_POST_UPDATE)
-
-# A part of unlock.PREPARE_DROPBEAR (`changed` when a file changed), which makes every kernel's boot system after it where one
-# lacks what is set (unlock.BOOT_IMAGES). stdout: "relay KEY".
-DEBIAN_PART = r'''
-# the unlock tunnel (backlog 209, 18 Dec 2026): this boot system dials the masters and offers its SSH there
-r=@ON_MACHINE@
-relay_key='@KEY@' relay_on='@ON@'
-if [ -n "$relay_key" ]; then
-    mkdir -p $r; chmod 0700 $r
-    if [ ! -s $r/key ]; then dropbearkey -t ed25519 -f $r/key >/dev/null 2>&1; changed=1; fi
-    echo "relay $(dropbearkey -y -f $r/key | grep '^ssh-ed25519' | cut -d' ' -f1,2)"
-fi
-if [ -n "$relay_on" ]; then
-    relay_put "${r:?}/targets" 0600 <<'KIWI_EOF'
-@TARGETS@KIWI_EOF
-@HOSTS@    rm -f "${r:?}/known_hosts"
-    relay_put $it/hooks/kiwi-relay 0755 <<'KIWI_EOF'
-@HOOK@KIWI_EOF
-    relay_put $it/scripts/init-premount/kiwi-relay 0755 <<'KIWI_EOF'
-@PREMOUNT@KIWI_EOF
-    relay_put $it/scripts/init-bottom/kiwi-relay 0755 <<'KIWI_EOF'
-@BOTTOM@KIWI_EOF
-else
-    for f in $it/hooks/kiwi-relay $it/scripts/init-premount/kiwi-relay $it/scripts/init-bottom/kiwi-relay; do
-        if [ -e $f ]; then rm -f $f; changed=1; fi
-    done
-    rm -f "${r:?}/targets" "${r:?}/known_hosts" "${r:?}"/hosts/*
-fi
-'''
-
-
-def debian_part(host, targets):
-    """The tunnel's part of Debian's boot system set-up: its key (made there, once), the masters it dials (each with its
-    own known_hosts) and the initramfs-tools scripts; without a master to dial they go. Nothing secret in it: the key
-    never leaves the machine."""
-    on = bool(targets)
-    return (DEBIAN_PART.replace("@ON_MACHINE@", ON_MACHINE).replace("@KEY@", "1" if host.name in participants(host.fleet) else "")
-            .replace("@ON@", "1" if on else "").replace("@TARGETS@", _targets_text(targets))
-            .replace("@HOSTS@", _hosts_part(host, targets) if on else "")
-            .replace("@HOOK@", DEBIAN_HOOK).replace("@PREMOUNT@", DEBIAN_PREMOUNT).replace("@BOTTOM@", DEBIAN_BOTTOM))
-
-
-# CoreOS, uCore: dracut, with systemd. The client is OpenSSH's; kiwi-relay.service runs it until the system starts.
-COREOS_RUN = r'''#!/bin/sh
-# kiwi-server: the unlock tunnel (backlog 209, 18 Dec 2026). While the disk waits, this boot system dials the network's
-# masters and offers its own SSH there on a port of its own; a phone or computer on the VPN reaches it through a master,
-# which passes the bytes on and nothing else. kiwi-relay.service ends with the boot system.
-d=/etc/kiwi-relay
-dial() {        # MASTER ADDRESS SSH-PORT LISTEN PORT BOOT-PORT
-    while :; do
-        ssh -i $d/key -o IdentitiesOnly=yes -o UserKnownHostsFile="$d/hosts/$1" -o GlobalKnownHostsFile=/dev/null \
-            -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes \
-            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -N -p "$3" -R "$4:$5:127.0.0.1:$6" "kiwi-relay@$2" < /dev/null
-        echo "kiwi-relay: $1 again in @RETRY@ s"
-        sleep @RETRY@
-    done
-}
-while read -r m a p l lp bp; do
-    [ -n "$bp" ] || continue
-    dial "$m" "$a" "$p" "$l" "$lp" "$bp" &
-done < $d/targets
-wait
-'''.replace("@RETRY@", str(RETRY))
-COREOS_UNIT = """[Unit]
-Description=kiwi-server: the unlock tunnel to the masters
-DefaultDependencies=no
-Wants=network-online.target
-After=network-online.target
-Conflicts=initrd-switch-root.target
-Before=initrd-switch-root.target
-
-[Service]
-ExecStart=/bin/sh /etc/kiwi-relay/run
-"""
-# A part of unlock.PREPARE_DRACUT_SSHD, after `changed=` and with `d` its folder: sets `relay` when the boot system gets
-# the tunnel (the script adds the files and OpenSSH's client to it then). stdout: "relay KEY". The mode of the image
-# rpm-ostree builds is still to be looked at on a VM (the review of 18 Dec 2026).
-COREOS_PART = r'''
-# the unlock tunnel (backlog 209, 18 Dec 2026): this boot system dials the masters and offers its SSH there
-r=@ON_MACHINE@
-relay='' relay_key='@KEY@' relay_on='@ON@'
-relay_put() {       # PATH MODE: stdin becomes PATH, unless it is that already
-    cat > "$1.new"
-    if cmp -s "$1.new" "$1"; then rm -f "$1.new"; else chmod "$2" "$1.new"; mv -f "$1.new" "$1"; changed=1; fi
-}
-if [ -n "$relay_key" ]; then
-    mkdir -p $r; chmod 0700 $r
-    if [ ! -s $r/key ]; then ssh-keygen -q -t ed25519 -N '' -C kiwi-relay -f $r/key; changed=1; fi
-fi
-if [ -n "$relay_on" ]; then
-    relay=1
-    relay_put "${r:?}/targets" 0600 <<'KIWI_EOF'
-@TARGETS@KIWI_EOF
-@HOSTS@    rm -f "${r:?}/known_hosts"
-    relay_put "${r:?}/run" 0755 <<'KIWI_EOF'
-@RUN@KIWI_EOF
-    relay_put $d/kiwi-relay.service 0644 <<'KIWI_EOF'
-@UNIT@KIWI_EOF
-else
-    rm -f "${r:?}/targets" "${r:?}/known_hosts" "${r:?}"/hosts/* "${r:?}/run" $d/kiwi-relay.service
-fi
-'''
-# printed also when the script stops early (nothing changed): the key's line goes on record at every apply
-COREOS_SAY = '[ ! -s @ON_MACHINE@/key.pub ] || echo "relay $(cut -d\' \' -f1,2 @ON_MACHINE@/key.pub)"'
-
-
-def coreos_part(host, targets):
-    """The tunnel's part of CoreOS's boot system set-up (unlock.PREPARE_DRACUT_SSHD): (files, say)."""
-    on = bool(targets)
-    key = "1" if host.name in participants(host.fleet) else ""
-    part = (COREOS_PART.replace("@ON_MACHINE@", ON_MACHINE).replace("@KEY@", key).replace("@ON@", "1" if on else "")
-            .replace("@TARGETS@", _targets_text(targets)).replace("@HOSTS@", _hosts_part(host, targets) if on else "")
-            .replace("@RUN@", COREOS_RUN).replace("@UNIT@", COREOS_UNIT))
-    return part, COREOS_SAY.replace("@ON_MACHINE@", ON_MACHINE) if key else ""
 
 
 def took(host, out, targets, run=None):

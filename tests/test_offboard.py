@@ -1565,6 +1565,17 @@ class OffboardTest(WebBase):
         self.assertIn(row["sub"], lines)
         self.assertIn("carlas-pc", lines)                   # (and the one without a person, as the page lists it)
 
+    def test_10_the_command_explains_a_waiting_disk(self):
+        from kiwiserver import cli, controlsync
+        why = "The computer is offline."
+        step = {"key": "luks", "state": "begun", "disk_waits": {"desk": why}}
+        got = {"record": {"steps": [step], "hand": []}}
+        out = io.StringIO()
+        with mock.patch.object(controlsync, "offboard_api", return_value=got), contextlib.redirect_stdout(out):
+            cli.main(["control", "offboard", self.c.fleet_path, "carla"])
+        self.assertIn("desk", out.getvalue())
+        self.assertEqual(out.getvalue().count(why), 1)
+
     def test_10_the_command_lists_and_with_yes_begins(self):
         """As it is typed: `control offboard NETWORK NAME` lists, `--yes` begins it, `--only` some of the rotations."""
         from kiwiserver import cli, controlsync

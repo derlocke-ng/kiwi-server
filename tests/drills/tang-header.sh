@@ -68,6 +68,11 @@ disk twin 0; clevis luks bind -y -k pw -d twin sss "$(one 1)"; n=11      # (two 
 while printf '{"type":"fill","keyslots":[],"x":"%s"}' "$(head -c 750 /dev/zero | tr '\0' x)" | cryptsetup token import --token-id "$n" twin 2>/dev/null; do n=$((n + 1)); done
 bind twin "$(one 2)" "$(old twin | sed 's/ $//')" prove ""
 [ "$rc" = 0 ] && [ "$(by twin)" = "7502 " ] && [ "$(old twin | wc -w)" = 1 ] && [ "$(cryptsetup luksDump twin | grep -c ': clevis')" = 1 ] && opens twin; ok $? "full with two old ones: the new one takes their place ($rc, $(by twin))"
+two=$(printf '{"t":1,"pins":{"tang":[%s,%s]}}' "$(tang 2)" "$(tang 3)")
+disk pair 0; clevis luks bind -y -k pw -d pair sss "$(one 1)"; n=11       # (the larger new one needs the room of both old ones)
+while printf '{"type":"fill","keyslots":[],"x":"%s"}' "$(head -c 750 /dev/zero | tr '\0' x)" | cryptsetup token import --token-id "$n" pair 2>/dev/null; do n=$((n + 1)); done
+bind pair "$two" "$(old pair | sed 's/ $//')" prove ""
+[ "$rc" = 0 ] && [ "$(by pair)" = "7502 7503 " ] && [ "$(old pair | wc -w)" = 1 ] && opens pair; ok $? "two old ones make room for one larger new one ($rc, $(by pair): $(tail -n 1 out | cut -c1-90))"
 # (not one byte more: the new key slot fits only when the old token is gone)
 disk brim 0; for x in 750 200 60 20; do n=0; while [ "$n" -lt 32 ]; do printf '{"type":"fill","keyslots":[],"x":"%s"}' "$(head -c "$x" /dev/zero | tr '\0' x)" | cryptsetup token import --token-id "$n" brim 2>/dev/null; n=$((n + 1)); done; done
 bind brim "$(one 2)" "$(old brim | sed 's/ $//')" prove ""

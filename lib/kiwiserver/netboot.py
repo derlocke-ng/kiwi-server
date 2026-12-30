@@ -21,8 +21,6 @@ machine itself (quiet: [disk-plain]) is not enough for other machines' secrets.
     piece(...)   the machine's installer for the netboot node: its scripts, piece.json, its files
     tar(piece)   as the node's `netboot.py put MAC` takes it
 """
-import base64
-import gzip
 import hashlib
 import io
 import ipaddress
@@ -33,13 +31,13 @@ import re
 import shlex
 import subprocess
 import tarfile
-import tempfile
 import time
 from urllib.parse import urlparse
 
 from . import targets as systems
 from . import atrest, facts, iso as isomod, remote, util
-from .targets.debian import install as debian_t
+from .targets.coreos.pxe import coreos_piece, fcos_pxe, fcos_pxe_files, tail_of  # noqa: F401
+from .targets.debian.pxe import EFI_ARCH, debian_piece  # noqa: F401
 from .util import KiwiError
 
 CONTAINER = "kn-netboot"
@@ -222,14 +220,18 @@ def nodes(fleet, host, modules_of, via=None):
     return out
 
 
+def unsupported(host):
+    names = [s.SHORT_SECTION or s.LABEL for s in systems.every() if s.NETBOOT]
+    return "%s: netboot installs %s machines; %s is not one" % (host.name, systems.listed(names, "and"), host.target)
+
+
 def check(fleet, host, modules_of, mac=None, via=None, said=None):
     """(its netboot node, its MAC) when `host` can be reinstalled over the network as things are; else KiwiError
     with the reason. The checks `kiwi-server netboot` makes before it makes the installer, and the control node's
     `can` (GET /api/machines/NAME/netboot). `said(node)`: (what the node says of its disk, of its swap) for
     holder_refusal; None: not asked (a dry run, --out)."""
     if host.target not in KINDS:
-        raise no("%s: netboot installs CoreOS, uCore and Debian machines; %s is not one" % (host.name, host.target),
-                 "Not for its operating system")
+        raise no(unsupported(host), "Not for its operating system")
     mac = mac_of(fleet, host, mac)
     node = nodes(fleet, host, modules_of, via)[0]
     if not host.cfg.get("disk"):
@@ -267,65 +269,6 @@ def newc(entries):
     add("TRAILER!!!", b"", 0, 0)
     out.extend(b"\0" * (-len(out) % 512))
     return bytes(out)
-
-
-def fcos_pxe(tc, stream, cache_dir):
-    """The stream's live PXE files: ({kernel, initramfs, rootfs: {location, sha256, signature}}, its release)."""
-    r = tc.run(["curl", "-fsSL", "--retry", "5", "https://builds.coreos.fedoraproject.org/streams/%s.json" % stream],
-               mounts=[cache_dir], capture=True)
-    try:
-        metal = json.loads(r.stdout)["architectures"]["x86_64"]["artifacts"]["metal"]
-        pxe = metal["formats"]["pxe"]
-        return {k: {"location": pxe[k]["location"], "sha256": pxe[k]["sha256"], "signature": pxe[k].get("signature") or
-                    pxe[k]["location"] + ".sig"} for k in ("kernel", "initramfs", "rootfs")}, metal.get("release", "")
-    except (ValueError, KeyError, TypeError):
-        raise KiwiError("Fedora CoreOS's stream %s names no live PXE files" % stream)
-
-
-def fcos_pxe_files(tc, stream, cache_dir, arts):
-    """The live PXE files in the build cache, each checked against Fedora's signature by `coreos-installer download`
-    (as the ISO of the install media is, fcos_base_iso), then against the stream's checksums: the checksums the
-    netboot node checks its own copies against are Fedora's signed files. From the LAN's cache first, where
-    coreos-installer finds them with their signatures. {kernel, initramfs, rootfs: path}."""
-    os.makedirs(cache_dir, exist_ok=True)
-    out = {k: os.path.join(cache_dir, os.path.basename(urlparse(a["location"]).path)) for k, a in arts.items()}
-    if isomod.LAN_CACHE:
-        for k, a in arts.items():
-            if os.path.isfile(out[k]) and os.path.isfile(out[k] + ".sig"):
-                continue
-            if isomod.through_cache(tc, a["signature"], out[k] + ".sig", cache_dir) and \
-                    not isomod.through_cache(tc, a["location"], out[k], cache_dir):
-                os.unlink(out[k] + ".sig")
-    r = isomod.fcos_download(tc, stream, "pxe", cache_dir)
-    said = {os.path.basename(ln.strip()) for ln in (r.stdout or "").splitlines() if ln.strip()}
-    for k, path in out.items():
-        if os.path.basename(path) not in said or not os.path.isfile(path):
-            raise KiwiError("coreos-installer download did not give Fedora CoreOS's %s (%s): stream %s changed? Try again"
-                            % (k, os.path.basename(path), stream))
-        if util.sha256_file(path) != arts[k]["sha256"]:
-            raise KiwiError("Fedora CoreOS's %s (%s) is signed but not the one stream %s names: it changed in between? "
-                            "Try again" % (k, os.path.basename(path), stream))
-    return out
-
-
-def tail_of(custom, stock, stock_sha256):
-    """What `pxe customize` appended to the stock initramfs: the machine's own part. The stock one must be
-    the start of it, byte for byte (its checksum), or the node's copy and this one would not fit together."""
-    n = os.path.getsize(stock)
-    h = hashlib.sha256()
-    with open(custom, "rb") as f:
-        left = n
-        while left:
-            chunk = f.read(min(left, 1 << 20))
-            if not chunk:
-                break
-            h.update(chunk)
-            left -= len(chunk)
-        rest = f.read()
-    if h.hexdigest() != stock_sha256 or not rest:
-        raise KiwiError("coreos-installer pxe customize changed the initramfs itself, not only added to it: netboot cannot "
-                        "send the machine's part alone")
-    return rest
 
 
 def consoles(kargs):
@@ -366,103 +309,11 @@ def ca_hash(ca_pem):
     return h
 
 
-def coreos_piece(tc, host, ign_path, cache_dir, mac, https, ca_pem):
-    """A CoreOS or uCore machine: Fedora CoreOS's live PXE system installs it, as its install media do. Its
-    live Ignition (made by `pxe customize`, with everything the install needs) is its own file, fetched by
-    Ignition over HTTPS: the public stub tells it where, the checksum, and the network's CA."""
-    arts, release = fcos_pxe(tc, host.cfg["coreos"]["stream"], cache_dir)
-    stock = fcos_pxe_files(tc, host.cfg["coreos"]["stream"], cache_dir, arts)["initramfs"]
-    # the options of its install media, without their power-off: the machine starts from its disk afterwards
-    # (the netboot node answers it no more), as nobody has to take a stick out
-    with tempfile.TemporaryDirectory(dir=util.parent(ign_path)) as work:
-        opts, mid = isomod.customize_args(tc, host, ign_path, work, poweroff=False)
-        custom = os.path.join(work, host.name + ".pxe-initramfs.img")
-        tail, stub_ign, stub_img = (os.path.join(work, host.name + x) for x in (".pxe-own.img", ".pxe-stub.ign", ".pxe-stub.img"))
-        tc.run(["coreos-installer", "pxe", "customize"] + opts + ["-o", custom, stock],
-               mounts=[util.parent(ign_path), cache_dir])
-        util.write_bytes(tail, tail_of(custom, stock, arts["initramfs"]["sha256"]), 0o600)
-        own = tc.run(["coreos-installer", "pxe", "ignition", "unwrap", tail], mounts=[work], capture=True).stdout
-        own = own.encode() if isinstance(own, str) else own
-        json.loads(own)
-        url = "%s/m/%s/live.ign" % (https, mac)
-        stub = {"ignition": {"version": "3.4.0",
-                             "config": {"merge": [{"source": url, "verification": {
-                                 "hash": "sha512-" + hashlib.sha512(own).hexdigest()}}]},
-                             "security": {"tls": {"certificateAuthorities": [{
-                                 "source": "data:;base64," + base64.b64encode(ca_pem).decode()}]}}}}
-        util.write_text(stub_ign, json.dumps(stub), 0o644)
-        tc.run(["coreos-installer", "pxe", "ignition", "wrap", "-i", stub_ign, "-o", stub_img], mounts=[work])
-        stub_bytes = util.read_bytes(stub_img)
-    kargs = ["coreos.live.rootfs_url=@BASE@/%s" % shared(arts["rootfs"]["location"]),
-             "ignition.firstboot", "ignition.platform.id=metal", bootif(mac), "console=tty0"]
-    kargs += consoles(["console=%s" % host.cfg["coreos"]["console"]] if host.cfg["coreos"].get("console") else [])
-    ipxe, grub = scripts(host, "Fedora CoreOS %s" % release, shared(arts["kernel"]["location"]), kargs,
-                         [("main", shared(arts["initramfs"]["location"])), ("stub", "m/%s/stub.img" % mac)])
-    return {"boot.ipxe": ipxe, "grub.cfg": grub, "id": mid, "loader": "fedora", "https": https,
-            "efi": {"rootfs": arts["rootfs"]["location"]},
-            "public": {"stub.img": stub_bytes}, "secret": {"live.ign": own},
-            "fetch": [{"url": arts[k]["location"], "sha256": arts[k]["sha256"]} for k in ("kernel", "initramfs", "rootfs")]}
-
-
-def debian_piece(tc, host, preseed_text, files_dir, cache_dir, mac, https, ca_pem):
-    """A Debian machine: Debian's netboot installer (its shim and GRUB for UEFI, signed for Secure Boot). Its
-    public initrd adds the network's CA to the installer's certificates; the installer fetches its preseed over
-    HTTPS (url=), and that preseed the ISO's /kiwi-server folder to the same place (/cdrom/kiwi-server, where
-    its late command reads), then sets up the network again as the preseed says (a static address)."""
-    d = host.cfg["debian"]
-    arch = d.get("arch") or "amd64"
-    release = str(d.get("release") or "stable")
-    base = "https://%s%s/dists/%s/main/installer-%s/current/images/" % (
-        d.get("mirror") or "deb.debian.org", (d.get("directory") or "/debian").rstrip("/"), release, arch)
-    signed = isomod.debian_sums(tc, base, cache_dir, release, arch)
-    sums = {}
-    for line in signed.splitlines():
-        parts = line.split()
-        if len(parts) == 2:
-            sums[parts[1].lstrip("./")] = parts[0]
-    want = {k: "netboot/debian-installer/%s/%s" % (arch, f) for k, f in (
-        ("kernel", "linux"), ("initrd", "initrd.gz"), ("shim", "bootnet%s.efi" % EFI_ARCH.get(arch, "x64")),
-        ("grub", "grub%s.efi" % EFI_ARCH.get(arch, "x64")))}
-    if any(w not in sums for w in want.values()):
-        raise KiwiError("%sSHA256SUMS names no netboot installer for %s" % (base, arch))
-    mid = isomod.media_id()
-    # its own files: the ISO's /kiwi-server folder as a tar, and the preseed that fetches it first
-    raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as t:
-        for root, _dirs, files in sorted(os.walk(files_dir)):
-            for f in sorted(files):
-                p = os.path.join(root, f)
-                rel = os.path.relpath(p, files_dir)
-                if rel == "media-id":
-                    continue
-                data = util.read_bytes(p)
-                info = tarfile.TarInfo(rel)
-                info.size, info.mode, info.mtime = len(data), os.stat(p).st_mode & 0o777, 0
-                t.addfile(info, io.BytesIO(data))
-        info = tarfile.TarInfo("media-id")
-        info.size, info.mode = len(mid) + 1, 0o644
-        t.addfile(info, io.BytesIO((mid + "\n").encode()))
-    folder = "%s/m/%s/kiwi-server.tar" % (https, mac)
-    own_preseed = preseed_text.rstrip("\n") + "\n\n### netboot: its files over HTTPS, then the network as above\n" + (
-        "d-i preseed/early_command string mkdir -p %s && fetch-url %s /tmp/kiwi-server.tar && tar -xf /tmp/kiwi-server.tar "
-        "-C %s && rm -f /tmp/kiwi-server.tar || %s; kill-all-dhcp; netcfg\n"       # (without them: no guard, and no late command)
-        % (debian_t.CDROM_DIR, folder, debian_t.CDROM_DIR, debian_t._STOP % "its files could not be fetched from the netboot node"))
-    # public: the network's CA among the installer's certificates (its wget checks the netboot node's against them)
-    h = ca_hash(ca_pem)
-    stub = gzip.compress(newc([("etc", None, 0o755), ("etc/ssl", None, 0o755), ("etc/ssl/certs", None, 0o755),
-                               ("etc/ssl/certs/%s.0" % h, ca_pem, 0o644)]), 9)
-    url = {k: base + w for k, w in want.items()}
-    kargs = (debian_t.KERNEL_ARGS.split() + ["url=%s/m/%s/preseed.cfg" % (https, mac), bootif(mac)]
-             + consoles(d.get("kernel_arguments")) + ["---"])
-    ipxe, grub = scripts(host, "Debian %s" % release, shared(url["kernel"]), kargs,
-                         [("initrd", shared(url["initrd"])), ("stub", "m/%s/stub.img" % mac)])
-    return {"boot.ipxe": ipxe, "grub.cfg": grub, "id": mid, "loader": "debian", "https": https,
-            "efi": {"shim": url["shim"], "grub": url["grub"]},
-            "public": {"stub.img": stub}, "secret": {"preseed.cfg": own_preseed.encode(), "kiwi-server.tar": raw.getvalue()},
-            "fetch": [{"url": url[k], "sha256": sums[want[k]]} for k in ("kernel", "initrd", "shim", "grub")]}
-
-
-EFI_ARCH = {"amd64": "x64", "arm64": "aa64"}
+def piece(tc, host, o, produced, cache_dir, mac, https, ca_pem):
+    """The target's PXE installer, using only inputs from this render."""
+    if host.target not in KINDS:
+        raise KiwiError(unsupported(host))
+    return systems.get(host.target).media.netboot(tc, host, o, produced, cache_dir, mac, https, ca_pem)
 
 
 def tar(host, piece, hours=HOURS, clock=time.time, mac="", via=""):

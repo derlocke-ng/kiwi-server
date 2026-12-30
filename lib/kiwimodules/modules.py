@@ -534,6 +534,7 @@ def _jinja():
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
     env.filters["vpn_sums"] = _vpn_sums
+    env.filters["sha256"] = lambda text: hashlib.sha256(text.encode()).hexdigest()
     env.filters["lans_beside"] = _lans_beside
     env.filters["bad_block"] = _bad_block
     env.filters["vpn_device_error"] = _vpn_device_error

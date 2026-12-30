@@ -30,8 +30,8 @@ On the control page or in Kiwi Server:
    what the disk gets and who unlocks it at boot: the site's Tang servers, the
    control node over Boot SSH, or you in Kiwi.
 3. **Add machine**. On its page: **Connect to VPN**, then **Build image**. The
-   build takes some minutes if Armbian has the kernel ready; otherwise
-   [the job stops](#when-armbian-has-no-kernel-ready) and says so.
+   default build looks for [a ready kernel](#when-armbian-has-no-kernel-ready)
+   on the newest release branch and reports the commit it uses.
 4. **Image ready** shows the file (`NAME.img.xz`), its size and its SHA-256, and
    **Download** (on the page and in Kiwi for Android) or **Save…** (Kiwi Server).
    Write it to the SD card with any image writer: balenaEtcher, Raspberry Pi
@@ -56,8 +56,12 @@ whoever has the card can read its passwords and keys.
 The builder takes the kernel from Armbian's cache, where Armbian's CI puts
 the kernels it builds. For some hours after a change to Armbian's kernel
 patches, the cache can have none for the newest state of the build framework.
-Then the job stops and says so: nothing is compiled unasked. In the board's
-**Settings**, under **Armbian**:
+With **Build version** set to `release`, the builder tries earlier commits
+on the same release branch, newest first. The log shows the commit it uses.
+If none has a kernel ready, the build stops. A branch, tag or commit you
+choose explicitly stays fixed.
+
+You can change these settings under **Armbian** on the board's page.
 
 - **Build version**: an older tag, or the full ID (40 hex digits) of an earlier
   commit of [Armbian's build framework](https://github.com/armbian/build/commits/main/).

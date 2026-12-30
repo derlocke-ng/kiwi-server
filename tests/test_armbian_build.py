@@ -2,6 +2,7 @@
 import hashlib
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,7 @@ class TestBoardBuild(unittest.TestCase):
 
     def test_new_root_header(self):
         args = shlex.split(armbian_build.compile_args(self.cfg))
-        self.assertIn("CRYPTROOT_PARAMETERS=--luks2-metadata-size 64k --luks2-keyslots-size 16646144", args)
+        self.assertIn("CRYPTROOT_PARAMETERS=--pbkdf pbkdf2 --luks2-metadata-size 64k --luks2-keyslots-size 16646144", args)
 
     def test_build_settings(self):
         self.assertEqual(self.cfg["build_ref"], "release")
@@ -298,6 +299,7 @@ class TestBoardBuild(unittest.TestCase):
     def test_the_board_guide_names_both_settings_as_on_the_page(self):
         guide = util.read_text(os.path.join(os.path.dirname(__file__), "..", "docs", "boards.md"))
         section = guide.partition("### When Armbian has no kernel ready")[2].split("\n#", 1)[0]
+        self.assertIn("same release branch", section)
         fields = {f["path"][1]: f["label"] for f in dict(form.BASE_GROUPS)["Armbian"]}
         for key in ("build_ref", "kernel_build"):
             self.assertIn(fields[key], section)
@@ -349,6 +351,7 @@ case "$1" in
                 wrong) echo wrong > "$image.sha" ;;
                 *) sha256sum "$image" > "$image.sha" ;;
             esac
+        elif [[ $2 == cat ]]; then if [[ -n ${IMAGE_KEY:-} ]]; then echo "$IMAGE_KEY"; fi
         elif [[ $2 == rm ]]; then rm -f "$HOME/$1.pass"; fi ;;
     stop) rm -f "$HOME/$2.pass" "$HOME/$2.dir" ;;
 esac
@@ -388,6 +391,38 @@ esac
                 self.assertEqual(util.read_text(dest), "previous")
                 self.assertEqual(util.read_text(path), luks.one_time_key(self.host))
                 self.assertEqual(os.path.exists(path + ".sha"), case != "missing")
+
+    def test_a_fresh_board_has_a_key_to_prove_before_adoption(self):
+        from kiwiserver import cli
+        self.builder()
+        key = "ecdsa-sha2-nistp256 " + "A" * 140
+        with mock.patch.dict(os.environ, IMAGE_KEY=key), mock.patch.object(util, "say") as say:
+            armbian_build.image(self.host, self.d + "/opi.img.xz")
+        say.assert_any_call("opi: building its encrypted disk image on lime (minutes)")
+        self.assertIn(key, cli._running_keys(self.host))
+        self.assertFalse(luks._met(self.host))
+        self.assertIn("HostKey /etc/kiwi-server/", armbian_build.customize(self.host))
+        with mock.patch.dict(os.environ, IMAGE_KEY=key.replace("A", "B"), SUM="wrong"), self.assertRaises(util.KiwiError):
+            armbian_build.image(self.host, self.d + "/opi.img.xz")
+        self.assertIn(key, cli._running_keys(self.host))
+
+    def test_a_board_whose_sshd_does_not_yet_read_drop_ins(self):
+        overlay = self.d + "/tmp/overlay"
+        os.makedirs(overlay + "/kiwi-setup")
+        keygen = next(s for s in armbian_build.PREPARE.splitlines() if s.startswith("ssh-keygen "))
+        subprocess.run(shlex.split(keygen.replace("userpatches/overlay", overlay)), check=True)
+        config = self.d + "/etc/ssh/sshd_config"
+        util.write_text(config, "# Armbian\nPort 22\n")
+        custom = armbian_build.customize(self.host)
+        put = custom[custom.index("install -d /etc/kiwi-server"):custom.index("\nKEYS\n") + 6]
+        subprocess.run(["bash", "-ec", put.replace("/etc/", self.d + "/etc/").replace("/tmp/overlay", overlay)], check=True)
+        key = self.d + "/etc/kiwi-server/setup_host_key"
+        self.assertEqual(os.stat(key).st_mode & 0o777, 0o600)
+        self.assertEqual(util.read_bytes(key), util.read_bytes(overlay + "/kiwi-setup/host"))
+        self.assertIn("Include ", util.read_text(config))
+        if shutil.which("sshd"):
+            out = subprocess.check_output(["sshd", "-T", "-f", config], text=True, stderr=subprocess.PIPE)
+            self.assertIn("hostkey " + key, out)
 
     def test_nothing_on_the_builder_is_deleted(self):
         """Its folder can hold images of other people, and names and times do not tell whose one is (a review, 28 Dec 2026)."""
@@ -556,6 +591,7 @@ exit "$RESULT"
                 for word in ("Armbian", "Build version", "older", "Build kernel", "hours"):
                     self.assertIn(word, error)
                 self.assertTrue(error.startswith("opi: Armbian has no kernel ready"), error)
+                self.assertTrue(error.endswith("."), error)
                 self.assertNotIn(". ", error)            # one sentence
 
     def test_only_a_kernel_miss_stops_it(self):
@@ -574,6 +610,63 @@ exit "$RESULT"
         self.assertIn("checkout -q FETCH_HEAD", self.prepare)
         self.assertIn("continued", log)
         self.assertTrue(self.fetch, error)
+
+    def test_release_tries_only_its_first_parents_and_says_which_worked(self):
+        env = dict(os.environ, HOME=self.d, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+                   GIT_AUTHOR_EMAIL="t@example.org", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org",
+                   PATH=self.d + ":" + os.environ["PATH"], KIWI_DEV=self.d, MISS=MISS)
+        up = self.d + "/up"
+        os.mkdir(up)
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", up, *args], env=env, text=True).strip()
+
+        git("init", "-q", "-b", "v26.11")
+        git("config", "uploadpack.allowReachableSHA1InWant", "true")
+        commits = []
+        for n in range(4):
+            util.write_text(up + "/compile.sh", """#!/bin/bash
+[[ $CRYPTROOT_PASSPHRASE == password ]] || exit 3
+echo @N@ >> tries
+if (( @N@ > READY )); then echo "$MISS"; sleep 3; exit 2; fi
+exit "$RESULT"
+""".replace("@N@", str(n)), 0o755)
+            git("add", "compile.sh")
+            git("commit", "-qm", str(n))
+            commits.append(git("rev-parse", "HEAD"))
+        git("branch", "main", commits[0])
+        git("branch", "v26.08", commits[0])
+        util.write_text(self.d + "/mountpoint", "#!/bin/sh\nexit 0\n", 0o755)
+        util.write_text(self.d + "/setpriv", '#!/bin/sh\nshift 4\nexec "$@"\n', 0o755)
+        util.write_text(self.d + "/docker", '#!/bin/sh\nshift 2\nexec "$@"\n', 0o755)
+
+        def build(ref, ready, result=0, kernel="no"):
+            d = tempfile.mkdtemp(dir=self.d)
+            os.mkdir(d + "/secret")
+            util.write_text(d + "/secret/pass", "password")
+            prepare = armbian_build.PREPARE % {"dir": d, "ref": ref, "c": "c", "image": "i"}
+            checkout = prepare[prepare.index("[ -d .git ]"):prepare.index("# The new board")]
+            checkout = checkout.replace("https://github.com/armbian/build", "file://" + up)
+            build = armbian_build.BUILD % {"c": "c", "args": "BOARD=x", "kernel_build": kernel}
+            script = 'set -eu\nas() { "$@"; }\n' + checkout + build
+            script = script.replace("/secret/", d + "/secret/").replace("cd /armbian", "cd " + d).replace("/tmp/dev", d + "/dev")
+            r = subprocess.run(["bash", "-c", script], cwd=d, capture_output=True, timeout=20, text=True,
+                               env=dict(env, KIWI_REF=ref, READY=str(ready), RESULT=str(result)))
+            self.assertFalse(os.path.exists(d + "/secret/pass"), r.stderr)
+            self.assertNotIn("password", r.stdout + r.stderr)
+            return r.returncode, util.read_text(d + "/tries").splitlines(), r.stdout + r.stderr
+
+        status, tries, log = build("release", 1)
+        self.assertEqual((status, tries), (0, ["3", "2", "1"]), log)
+        self.assertIn(commits[1], log)
+        self.assertIn("v26.11", log)
+        self.assertEqual(build("release", -1)[:2], (42, ["3", "2", "1", "0"]))
+        self.assertEqual(build("release", 2, result=9)[:2], (9, ["3", "2"]))
+        self.assertEqual(build(commits[3], 1)[:2], (42, ["3"]))
+        self.assertEqual(build("v26.11", 1)[:2], (42, ["3"]))
+        self.assertEqual(build("release", 3, kernel="yes")[:2], (0, ["3"]))
+        git("tag", "v26.11", commits[0])    # A tag with the same name must not win over the release branch.
+        self.assertEqual(build("release", 1)[:2], (0, ["3", "2", "1"]))
 
     def test_a_full_commit_id_is_checked_out(self):
         """PREPARE's own git lines, run against a repository of three commits: a full commit id that no branch or tag names

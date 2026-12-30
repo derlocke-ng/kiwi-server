@@ -12,11 +12,13 @@ where they are missing (the control image, CI's Ubuntu); CI runs it in a job of 
 KIWI_APP_TEST=must turns "skipped" into "failed". On a desktop it only ever runs in a private
 session (tools/private-session.sh): tests/drills/app-preview.sh sees to that.
 """
+import ast
 import os
 import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 PROBE = ("import gi, sys\ngi.require_version('Gtk', '4.0')\ngi.require_version('Adw', '1')\n"
@@ -39,6 +41,45 @@ def missing():
     if rc == 3:
         return "libadwaita is older than 1.6 (the app's button rows and spinners need it)"
     return "GTK 4 and libadwaita for Python (gi) are not installed" if rc else None
+
+
+class TestSettled(unittest.TestCase):
+    def setUp(self):
+        # Drive the real generator without GTK or wall clock sleeps.
+        path = os.path.join(ROOT, "tests", "drills", "app-walk.py")
+        with open(path) as f:
+            functions = [n for n in ast.parse(f.read()).body if isinstance(n, ast.FunctionDef) and n.name in ("settled", "until")]
+        threads = mock.Mock()
+        self.live = [threads.main_thread()]
+        threads.enumerate.side_effect = lambda: list(self.live)
+        env = dict(threading=threads)
+        exec(compile(ast.Module(functions, []), path, "exec"), env)
+        self.settle = env["settled"]
+
+    def test_a_slow_worker_is_never_counted_as_a_watcher(self):
+        from test_app_places import bind
+        win, threads = mock.Mock(generation=1, watching=None), mock.Mock()
+        win.doc.path = os.path.join(ROOT, "fleet.yaml")
+        bind(win, dict(os=os, threading=threads), "Window", "watch_control")
+        with mock.patch.object(os.path, "isfile", return_value=True):
+            win.watch_control()
+        watcher = mock.Mock()
+        watcher.name = threads.Thread.call_args.kwargs.get("name")
+        self.live.append(watcher)
+        self.assertEqual(list(self.settle()), [350, 200])
+        slow = mock.Mock()
+        slow.name = "loading"
+        self.live.append(slow)
+        draw = self.settle()
+        self.assertEqual(next(draw), 350)
+        for _ in range(42):       # still busy after eight seconds
+            self.assertEqual(next(draw), 200)
+        self.live.remove(slow)
+        self.assertEqual(list(draw), [200])
+        self.live.remove(watcher)
+        self.live.append(slow)   # same number of threads, different work
+        with self.assertRaises(RuntimeError):
+            list(self.settle(limit=400))
 
 
 class TestAppStarts(unittest.TestCase):

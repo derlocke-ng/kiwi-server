@@ -55,9 +55,39 @@ def jump_opts():
     return ["-o", "ProxyJump=%s" % j] if j else []
 
 
-def ssh_opts(identities=True):
+# A setup can move from port 22 to admin.ssh_port and run in an apply worker.
+# Keep the proof across both connections, including a nested CLI load/configure.
+_SETUP_KEYS = {}
+
+
+@contextlib.contextmanager
+def setup_key(address, keys):
+    with tempfile.TemporaryDirectory(prefix="kiwi-setup-") as work:
+        path = os.path.join(work, "known_hosts")
+        util.write_text(path, "".join("kiwi-setup %s\n" % k for k in keys), 0o600)
+        if address in _SETUP_KEYS:
+            raise KiwiError("A setup is already running at %s." % address)
+        _SETUP_KEYS[address] = path
+        try:
+            yield path
+        finally:
+            del _SETUP_KEYS[address]
+
+
+def setup_opts(tgt):
+    path = _SETUP_KEYS.get(address_of(tgt)) if tgt else None
+    if not path:
+        return []
+    return ["-o", "HostKeyAlias=kiwi-setup", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=%s" % path]
+
+
+def ssh_opts(identities=True, tgt=None):
     opts = list(SSH_OPTS) + jump_opts()
-    if KNOWN_HOSTS:
+    proof = setup_opts(tgt)
+    if proof:
+        opts += proof
+    elif KNOWN_HOSTS:
         opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % KNOWN_HOSTS]
     if IDENTITIES and identities:
         opts += ["-o", "IdentitiesOnly=yes"]
@@ -87,7 +117,7 @@ def _reused(opts):
     some twenty calls to one machine, and a login is most of each one's second. Only for the plain
     calls to a machine (run, run_stream, put); a probe, the boot system and a test of a new key
     each log in anew. KIWI_SSH_REUSE=0: never."""
-    if os.environ.get("KIWI_SSH_REUSE", "1") == "0" or not hasattr(os, "getuid"):
+    if "HostKeyAlias=kiwi-setup" in opts or os.environ.get("KIWI_SSH_REUSE", "1") == "0" or not hasattr(os, "getuid"):
         return opts
     d = os.path.join(tempfile.gettempdir(), "kiwi-ssh-%d" % os.getuid())
     try:
@@ -110,6 +140,10 @@ def ssh_port(host):
 def with_port(tgt, port):
     """user@address on a port: ssh's own URI form, which every ssh call here takes."""
     user_host = tgt[len("ssh://"):] if tgt.startswith("ssh://") else tgt
+    if user_host.count(":") > 1:
+        user, sep, addr = user_host.rpartition("@")
+        addr = addr[1:addr.index("]")] if addr.startswith("[") and "]" in addr else addr
+        user_host = user + sep + (util.bracketed(addr) if int(port) != 22 else addr)
     if user_host.count(":") == 1 and "[" not in user_host:
         user_host = user_host.rsplit(":", 1)[0]
     return user_host if int(port) == 22 else "ssh://%s:%d" % (user_host, int(port))
@@ -124,6 +158,8 @@ def port_of(tgt):
 def address_of(tgt):
     rest = tgt[len("ssh://"):] if tgt.startswith("ssh://") else tgt
     rest = rest.rsplit("@", 1)[-1]
+    if rest.startswith("[") and "]" in rest:
+        return rest[1:rest.index("]")]
     return rest.rsplit(":", 1)[0] if tgt.startswith("ssh://") and rest.count(":") == 1 else rest
 
 
@@ -163,7 +199,7 @@ def _strict(opts):
 
 def run_ok(tgt, timeout=30):
     """Does a login there work, the host key checked as everywhere?"""
-    argv = ["ssh"] + ssh_opts() + ["-o", "ConnectTimeout=10", tgt, "true"]
+    argv = ["ssh"] + ssh_opts(tgt=tgt) + ["-o", "ConnectTimeout=10", tgt, "true"]
     try:
         return subprocess.run(argv, capture_output=True, timeout=timeout).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -201,10 +237,11 @@ def own_key(host):
         same_key(host, "127.0.0.1")
 
 
-def _keys_at(address):
+def _keys_at(address, path=None, hashed_only=False):
     """The host keys on record for an address, as "type key"."""
-    r = subprocess.run(["ssh-keygen", "-F", address, "-f", KNOWN_HOSTS], capture_output=True, text=True)
-    return [" ".join(x.split()[1:3]) for x in r.stdout.splitlines() if x.strip() and not x.startswith(("#", "@"))]
+    r = subprocess.run(["ssh-keygen", "-F", address, "-f", path or KNOWN_HOSTS], capture_output=True, text=True)
+    return [" ".join(x.split()[1:3]) for x in r.stdout.splitlines() if x.strip() and not x.startswith(("#", "@"))
+            and (not hashed_only or x.startswith("|1|"))]
 
 
 def forget(names):
@@ -395,6 +432,8 @@ def reach(host, override=None):
     """
     _guard(host)
     if override:
+        if setup_opts(override):
+            return override        # the port that proved the key, even if another one is open
         return target(host, override) if remote_port_answers(override, ssh_port(host)) else override
     there = answering(host)
     if there is None and not os.environ.get("KIWI_SSH_JUMP", "").strip() and leads_nowhere(target(host).rsplit("@", 1)[-1].split(":")[0]):
@@ -439,7 +478,7 @@ def _ca_known():
 def _certified(tgt):
     """Does the machine there show a host certificate of the fleet's CA? Strict, so a key
     nobody vouches for is refused rather than recorded."""
-    argv = ["ssh"] + _strict(ssh_opts()) + ["-o", "ConnectTimeout=8", tgt, "true"]
+    argv = ["ssh"] + _strict(ssh_opts(tgt=tgt)) + ["-o", "ConnectTimeout=8", tgt, "true"]
     try:
         return subprocess.run(argv, capture_output=True, timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -593,7 +632,8 @@ def run(tgt, script, data=None, runner=subprocess.run, options=(), timeout=None,
     `timeout`: seconds for all of it, then a KiwiError (a look at a machine must end). `strict`: a connection of its own, to a
     machine whose host key is on record already: for what cannot be taken back."""
     # with options of its own (a forward of a ring): a connection of its own, the forward ends with it
-    opts = _strict(ssh_opts()) if strict else ssh_opts() if options else _reused(ssh_opts())
+    opts = ssh_opts(tgt=tgt)
+    opts = _strict(opts) if strict else opts if options else _reused(opts)
     argv = ["ssh"] + opts + list(options) + [tgt, as_root(script)]
     began = time.time()
     try:
@@ -614,7 +654,7 @@ _PRINT = threading.Lock()
 def run_into(tgt, script, out, chunk=1 << 20, popen=subprocess.Popen):
     """Like run(), but its output goes into `out` (a binary file) as it comes: a large one (a person's files, for their
     export) never sits in memory here. The bytes written; a KiwiError with its last line of stderr when it fails."""
-    argv = ["ssh"] + _reused(ssh_opts()) + [tgt, as_root(script)]
+    argv = ["ssh"] + _reused(ssh_opts(tgt=tgt)) + [tgt, as_root(script)]
     try:
         p = popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except FileNotFoundError:
@@ -664,7 +704,7 @@ class Pieces:
 
     def __init__(self, tgt, script, data=b"", first=180, quiet=60, total=20 * 3600, popen=subprocess.Popen):
         self.tgt, self.quiet, self.said, self.ended = tgt, quiet, b"", False
-        argv = ["ssh"] + _strict(["-o", "ConnectTimeout=10"] + ssh_opts()) + [tgt, as_root(script)]
+        argv = ["ssh"] + _strict(["-o", "ConnectTimeout=10"] + ssh_opts(tgt=tgt)) + [tgt, as_root(script)]
         now = time.monotonic()
         self.until, self.end = now + first, now + total
         try:
@@ -738,7 +778,7 @@ def run_stream(tgt, script, runner=subprocess.run, prefix=""):
     """Like run(), but the output goes straight to the terminal (a role
     script takes minutes and talks). `prefix`: each line under the machine's name, for
     several machines at once."""
-    argv = ["ssh"] + _reused(ssh_opts()) + [tgt, as_root(script)]
+    argv = ["ssh"] + _reused(ssh_opts(tgt=tgt)) + [tgt, as_root(script)]
     if prefix:
         try:
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -811,7 +851,7 @@ def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, slee
     seen, away, began = 0, None, time.time()
     while True:
         # (looked for again: a connection of its own, not the kept one, which may hang on the way that went away)
-        argv = ["ssh"] + (_reused(ssh_opts()) if away is None else ssh_opts()) + [tgt, as_root(FOLLOW_UNIT % dict(names, line=seen + 1))]
+        argv = ["ssh"] + (_reused(ssh_opts(tgt=tgt)) if away is None else ssh_opts(tgt=tgt)) + [tgt, as_root(FOLLOW_UNIT % dict(names, line=seen + 1))]
         try:
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
         except FileNotFoundError:

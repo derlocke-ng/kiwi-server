@@ -93,7 +93,7 @@ THE AGENT
 ======== file debian-crypt/debian-crypt.kiwi-server/authorized_keys 0600
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
 ======== file debian-crypt/debian-crypt.kiwi-server/dropbear-authorized_keys 0600
-no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900; exit;; esac || { rc=$?; if [ -r /cryptroot/crypttab ]; then ( set -f; d=; while read -r name src rest; do case $name in ''|'#'*) continue;; esac; [ x$d = x ] || exit; case $src in UUID=?*) d=/dev/disk/by-uuid/${src#UUID=};; PARTUUID=?*) d=/dev/disk/by-partuuid/${src#PARTUUID=};; LABEL=?*) d=/dev/disk/by-label/${src#LABEL=};; /dev/?*) d=$src;; *) exit;; esac; done < /cryptroot/crypttab; [ x$d != x ] || exit; if [ -e $d ]; then echo kiwi-unlock-device present; exit; fi; case $d in /dev/mmcblk*) kind=mmc;; /dev/disk/*) kind=unknown;; *) kind=disk;; esac; echo kiwi-unlock-device missing $kind ); fi; exit $rc; }" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
 ======== file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644
 (the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644)
 ======== file debian-crypt/debian-crypt.kiwi-server/guard.sh 0755
@@ -146,7 +146,7 @@ THE AGENT
 ======== file debian-parts/debian-parts.kiwi-server/authorized_keys 0600
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
 ======== file debian-parts/debian-parts.kiwi-server/dropbear-authorized_keys 0600
-no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900; exit;; esac || { rc=$?; if [ -r /cryptroot/crypttab ]; then ( set -f; d=; while read -r name src rest; do case $name in ''|'#'*) continue;; esac; [ x$d = x ] || exit; case $src in UUID=?*) d=/dev/disk/by-uuid/${src#UUID=};; PARTUUID=?*) d=/dev/disk/by-partuuid/${src#PARTUUID=};; LABEL=?*) d=/dev/disk/by-label/${src#LABEL=};; /dev/?*) d=$src;; *) exit;; esac; done < /cryptroot/crypttab; [ x$d != x ] || exit; if [ -e $d ]; then echo kiwi-unlock-device present; exit; fi; case $d in /dev/mmcblk*) kind=mmc;; /dev/disk/*) kind=unknown;; *) kind=disk;; esac; echo kiwi-unlock-device missing $kind ); fi; exit $rc; }" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
 ======== file debian-parts/debian-parts.kiwi-server/dropbear.conf 0644
 (the same as debian-crypt: file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644)
 ======== file debian-parts/debian-parts.kiwi-server/guard.sh 0755
@@ -287,8 +287,13 @@ $ sh -c 'xz -dc TMP/cache/armbian.img.xz > TMP/out/armbian/WORK/armbian.img.part
 $ sfdisk -J TMP/out/armbian/WORK/armbian.img.part
 $ sh -c 'dd if=TMP/out/armbian/WORK/armbian.img.part of=TMP/out/armbian/WORK/root.ext4 bs=512 skip=8192 count=4194304 status=none'
 $ debugfs -R 'stat /etc' TMP/out/armbian/WORK/root.ext4
+$ debugfs -R 'stat /etc/initramfs-tools' TMP/out/armbian/WORK/root.ext4
+$ debugfs -R 'stat /etc/initramfs-tools/hooks' TMP/out/armbian/WORK/root.ext4
+$ debugfs -R 'stat /etc/kiwi-server' TMP/out/armbian/WORK/root.ext4
 $ debugfs -R 'stat /etc/systemd' TMP/out/armbian/WORK/root.ext4
 $ debugfs -R 'stat /etc/systemd/system' TMP/out/armbian/WORK/root.ext4
+$ debugfs -R 'stat /etc/udev' TMP/out/armbian/WORK/root.ext4
+$ debugfs -R 'stat /etc/udev/rules.d' TMP/out/armbian/WORK/root.ext4
 $ debugfs -R 'stat /var' TMP/out/armbian/WORK/root.ext4
 $ debugfs -R 'stat /var/lib' TMP/out/armbian/WORK/root.ext4
 $ debugfs -R 'stat /var/lib/kiwi-server' TMP/out/armbian/WORK/root.ext4
@@ -296,6 +301,11 @@ $ debugfs -R 'stat /var/lib/kiwi-server' TMP/out/armbian/WORK/root.ext4
 $ debugfs -R 'stat /var/lib/kiwi-server/adopt' TMP/out/armbian/WORK/root.ext4
 $ debugfs -w -f TMP/out/armbian/WORK/debugfs.cmds TMP/out/armbian/WORK/root.ext4
     < TMP/out/armbian/WORK/debugfs.cmds
+    | mkdir /etc/initramfs-tools
+    | mkdir /etc/initramfs-tools/hooks
+    | mkdir /etc/kiwi-server
+    | mkdir /etc/udev
+    | mkdir /etc/udev/rules.d
     | mkdir /var/lib/kiwi-server
     | mkdir /var/lib/kiwi-server/adopt
     | sif /var/lib/kiwi-server mode 040700
@@ -304,78 +314,93 @@ $ debugfs -w -f TMP/out/armbian/WORK/debugfs.cmds TMP/out/armbian/WORK/root.ext4
     | sif /var/lib/kiwi-server/adopt mode 040700
     | sif /var/lib/kiwi-server/adopt uid 0
     | sif /var/lib/kiwi-server/adopt gid 0
+    | rm /etc/initramfs-tools/hooks/kiwi-mac
+    | write TMP/out/armbian/WORK/f000 /etc/initramfs-tools/hooks/kiwi-mac
+    | sif /etc/initramfs-tools/hooks/kiwi-mac mode 0100755
+    | sif /etc/initramfs-tools/hooks/kiwi-mac uid 0
+    | sif /etc/initramfs-tools/hooks/kiwi-mac gid 0
+    | rm /etc/kiwi-server/wired-mac
+    | write TMP/out/armbian/WORK/f001 /etc/kiwi-server/wired-mac
+    | sif /etc/kiwi-server/wired-mac mode 0100755
+    | sif /etc/kiwi-server/wired-mac uid 0
+    | sif /etc/kiwi-server/wired-mac gid 0
     | rm /etc/systemd/system/kiwi-adopt.service
-    | write TMP/out/armbian/WORK/f000 /etc/systemd/system/kiwi-adopt.service
+    | write TMP/out/armbian/WORK/f002 /etc/systemd/system/kiwi-adopt.service
     | sif /etc/systemd/system/kiwi-adopt.service mode 0100644
     | sif /etc/systemd/system/kiwi-adopt.service uid 0
     | sif /etc/systemd/system/kiwi-adopt.service gid 0
     | rm /etc/systemd/system/kiwi-role.service
-    | write TMP/out/armbian/WORK/f001 /etc/systemd/system/kiwi-role.service
+    | write TMP/out/armbian/WORK/f003 /etc/systemd/system/kiwi-role.service
     | sif /etc/systemd/system/kiwi-role.service mode 0100644
     | sif /etc/systemd/system/kiwi-role.service uid 0
     | sif /etc/systemd/system/kiwi-role.service gid 0
+    | rm /etc/udev/rules.d/70-kiwi-mac.rules
+    | write TMP/out/armbian/WORK/f004 /etc/udev/rules.d/70-kiwi-mac.rules
+    | sif /etc/udev/rules.d/70-kiwi-mac.rules mode 0100644
+    | sif /etc/udev/rules.d/70-kiwi-mac.rules uid 0
+    | sif /etc/udev/rules.d/70-kiwi-mac.rules gid 0
     | rm /var/lib/kiwi-server/adopt/20auto-upgrades
-    | write TMP/out/armbian/WORK/f002 /var/lib/kiwi-server/adopt/20auto-upgrades
+    | write TMP/out/armbian/WORK/f005 /var/lib/kiwi-server/adopt/20auto-upgrades
     | sif /var/lib/kiwi-server/adopt/20auto-upgrades mode 0100644
     | sif /var/lib/kiwi-server/adopt/20auto-upgrades uid 0
     | sif /var/lib/kiwi-server/adopt/20auto-upgrades gid 0
     | rm /var/lib/kiwi-server/adopt/52kiwi-updates
-    | write TMP/out/armbian/WORK/f003 /var/lib/kiwi-server/adopt/52kiwi-updates
+    | write TMP/out/armbian/WORK/f006 /var/lib/kiwi-server/adopt/52kiwi-updates
     | sif /var/lib/kiwi-server/adopt/52kiwi-updates mode 0100644
     | sif /var/lib/kiwi-server/adopt/52kiwi-updates uid 0
     | sif /var/lib/kiwi-server/adopt/52kiwi-updates gid 0
     | rm /var/lib/kiwi-server/adopt/adopt.sh
-    | write TMP/out/armbian/WORK/f004 /var/lib/kiwi-server/adopt/adopt.sh
+    | write TMP/out/armbian/WORK/f007 /var/lib/kiwi-server/adopt/adopt.sh
     | sif /var/lib/kiwi-server/adopt/adopt.sh mode 0100700
     | sif /var/lib/kiwi-server/adopt/adopt.sh uid 0
     | sif /var/lib/kiwi-server/adopt/adopt.sh gid 0
     | rm /var/lib/kiwi-server/adopt/authorized_keys
-    | write TMP/out/armbian/WORK/f005 /var/lib/kiwi-server/adopt/authorized_keys
+    | write TMP/out/armbian/WORK/f008 /var/lib/kiwi-server/adopt/authorized_keys
     | sif /var/lib/kiwi-server/adopt/authorized_keys mode 0100600
     | sif /var/lib/kiwi-server/adopt/authorized_keys uid 0
     | sif /var/lib/kiwi-server/adopt/authorized_keys gid 0
     | rm /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.service
-    | write TMP/out/armbian/WORK/f006 /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.service
+    | write TMP/out/armbian/WORK/f009 /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.service
     | sif /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.service mode 0100644
     | sif /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.service uid 0
     | sif /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.service gid 0
     | rm /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.timer
-    | write TMP/out/armbian/WORK/f007 /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.timer
+    | write TMP/out/armbian/WORK/f010 /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.timer
     | sif /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.timer mode 0100644
     | sif /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.timer uid 0
     | sif /var/lib/kiwi-server/adopt/kiwi-reboot-if-required.timer gid 0
     | rm /var/lib/kiwi-server/adopt/motd
-    | write TMP/out/armbian/WORK/f008 /var/lib/kiwi-server/adopt/motd
+    | write TMP/out/armbian/WORK/f011 /var/lib/kiwi-server/adopt/motd
     | sif /var/lib/kiwi-server/adopt/motd mode 0100644
     | sif /var/lib/kiwi-server/adopt/motd uid 0
     | sif /var/lib/kiwi-server/adopt/motd gid 0
     | rm /var/lib/kiwi-server/adopt/sshd-kiwi.conf
-    | write TMP/out/armbian/WORK/f009 /var/lib/kiwi-server/adopt/sshd-kiwi.conf
+    | write TMP/out/armbian/WORK/f012 /var/lib/kiwi-server/adopt/sshd-kiwi.conf
     | sif /var/lib/kiwi-server/adopt/sshd-kiwi.conf mode 0100644
     | sif /var/lib/kiwi-server/adopt/sshd-kiwi.conf uid 0
     | sif /var/lib/kiwi-server/adopt/sshd-kiwi.conf gid 0
     | rm /var/lib/kiwi-server/adopt/sudoers-kiwi
-    | write TMP/out/armbian/WORK/f010 /var/lib/kiwi-server/adopt/sudoers-kiwi
+    | write TMP/out/armbian/WORK/f013 /var/lib/kiwi-server/adopt/sudoers-kiwi
     | sif /var/lib/kiwi-server/adopt/sudoers-kiwi mode 0100644
     | sif /var/lib/kiwi-server/adopt/sudoers-kiwi uid 0
     | sif /var/lib/kiwi-server/adopt/sudoers-kiwi gid 0
     | rm /var/lib/kiwi-server/adopt/window-restart.sh
-    | write TMP/out/armbian/WORK/f011 /var/lib/kiwi-server/adopt/window-restart.sh
+    | write TMP/out/armbian/WORK/f014 /var/lib/kiwi-server/adopt/window-restart.sh
     | sif /var/lib/kiwi-server/adopt/window-restart.sh mode 0100755
     | sif /var/lib/kiwi-server/adopt/window-restart.sh uid 0
     | sif /var/lib/kiwi-server/adopt/window-restart.sh gid 0
     | rm /var/lib/kiwi-server/agent-install.key
-    | write TMP/out/armbian/WORK/f012 /var/lib/kiwi-server/agent-install.key
+    | write TMP/out/armbian/WORK/f015 /var/lib/kiwi-server/agent-install.key
     | sif /var/lib/kiwi-server/agent-install.key mode 0100600
     | sif /var/lib/kiwi-server/agent-install.key uid 0
     | sif /var/lib/kiwi-server/agent-install.key gid 0
     | rm /var/lib/kiwi-server/agent-install.sh
-    | write TMP/out/armbian/WORK/f013 /var/lib/kiwi-server/agent-install.sh
+    | write TMP/out/armbian/WORK/f016 /var/lib/kiwi-server/agent-install.sh
     | sif /var/lib/kiwi-server/agent-install.sh mode 0100700
     | sif /var/lib/kiwi-server/agent-install.sh uid 0
     | sif /var/lib/kiwi-server/agent-install.sh gid 0
     | rm /var/lib/kiwi-server/role.sh
-    | write TMP/out/armbian/WORK/f014 /var/lib/kiwi-server/role.sh
+    | write TMP/out/armbian/WORK/f017 /var/lib/kiwi-server/role.sh
     | sif /var/lib/kiwi-server/role.sh mode 0100700
     | sif /var/lib/kiwi-server/role.sh uid 0
     | sif /var/lib/kiwi-server/role.sh gid 0

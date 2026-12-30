@@ -364,7 +364,7 @@ def private_copy(fleet_path):
         raise utilmod.NamedError("store-locked", "the secret store is closed: unlock the page first")
     real = os.path.realpath(os.environ.get("KIWI_SECRETS_DIR") or os.path.join(os.path.dirname(os.path.abspath(fleet_path)), "secrets"))
     base = st.runtime() if st.exists() else (os.environ.get("XDG_RUNTIME_DIR") or os.path.dirname(real))
-    os.makedirs(base, mode=0o700, exist_ok=True)
+    utilmod.make_folder(base)
     tmp = tempfile.mkdtemp(prefix="inspect-", dir=base)
     copy = os.path.join(tmp, "secrets")
     try:

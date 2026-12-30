@@ -7189,7 +7189,7 @@ class Control:
         if action == "desk-build":  # a person's computer: Fedora's installer with its system and a join code
             if len(hosts) != 1:
                 raise KiwiError("which desktop?")
-            os.makedirs(self.media_dir(), mode=0o700, exist_ok=True)
+            util.make_folder(self.media_dir())
             isomod.room_for(self.media_dir(), hosts[0], isomod.DESK_ROOM)
             out = os.path.join(self.media_dir(), hosts[0], hosts[0] + ".iso")
             # how it is installed comes from its settings (its page, Settings); its join command on the input
@@ -7198,7 +7198,7 @@ class Control:
         if action == "build":       # about 1 GB of memory each: one at a time, asked for by name
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            os.makedirs(self.media_dir(), mode=0o700, exist_ok=True)
+            util.make_folder(self.media_dir())
             row = next((h for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") == hosts[0]), {})
             small = systems.get(row.get("target")).MEDIA in ("ignition", "live")          # (thin.py)
             isomod.room_for(self.media_dir(), hosts[0], isomod.THIN_ROOM if small else isomod.MEDIA_ROOM)

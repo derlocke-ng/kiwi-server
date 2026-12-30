@@ -22,6 +22,7 @@ import lzma
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -2035,9 +2036,32 @@ class Store:
                     util.write_text(os.path.join(ram, "fleet-dir"), self.dir, 0o600)
                 return True
         except (OSError, ValueError):
-            if not os.path.lexists(ram):
+            if not os.path.lexists(ram) or self._nobodys(ram):
                 return False
         raise KiwiError("Cannot tell which network uses %s. Check its fleet-dir file before saving or closing the secret store" % ram)
+
+    def _nobodys(self, ram):
+        """A folder in the open store's place in memory that no opening made: an opening puts a whole one there, with its owner
+        in it. Until 2.450.0 a write that came just after a close made one (util.guard_store_dir)."""
+        try:
+            info = os.lstat(ram)
+            return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not os.path.lexists(os.path.join(ram, "fleet-dir"))
+                    and not self._leads_to(self.dir, ram))
+        except OSError:
+            return False
+
+    def _leftover_aside(self, ram):
+        """Such a folder out of the way of the opening. Rendered files go; anything else somebody wrote stays in memory, and is named."""
+        gone = tempfile.mkdtemp(prefix=".left-", dir=os.path.dirname(ram))
+        os.rename(ram, gone)
+        shutil.rmtree(os.path.join(gone, "output"), ignore_errors=True)
+        with contextlib.suppress(OSError):
+            if not os.path.getsize(os.path.join(gone, ".kiwi-lock")):
+                os.remove(os.path.join(gone, ".kiwi-lock"))
+        try:
+            os.rmdir(gone)
+        except OSError:
+            util.warn("Files written while the secret store closed are in %s in memory. Look at them before this machine restarts" % gone)
 
     def _tree(self):
         return os.path.join(self.runtime(), "secrets")
@@ -2206,7 +2230,7 @@ class Store:
         old = self._linked_runtime()
         home = self._home_runtime()
         busy = util.NamedError("store-in-use", "%s is in use. Close the other copy of the secret store first" % home)
-        if os.path.lexists(home) and not self._owns(home):
+        if os.path.lexists(home) and not self._owns(home) and not self._nobodys(home):
             raise busy
         # Publish only a nonempty directory with an owner. Two copies cannot rename over each other.
         base = os.path.dirname(home)
@@ -2224,7 +2248,9 @@ class Store:
                 self.close_kept(kept)
             elif self.is_open() and self.changed():
                 raise KiwiError("the open secret store changed while it was being opened again. Try again")
-            if os.path.lexists(home):
+            if self._nobodys(home):
+                self._leftover_aside(home)
+            elif os.path.lexists(home):
                 self._discard(home)
             try:
                 os.rename(work, home)

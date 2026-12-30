@@ -355,7 +355,7 @@ rm -f /run/kiwi-server/going-down
 echo "$why, but the reboot was refused: the next window"
 stay
 ======== file debian-crypt/debian-crypt.preseed.cfg 0600
-# kiwi-server 2.449.0 — Debian preseed for host debian-crypt (debian-crypt.home)
+# kiwi-server VERSION — Debian preseed for host debian-crypt (debian-crypt.home)
 # Made for the ISO built next to it: the late command reads /cdrom/kiwi-server.
 
 ### localisation

@@ -236,7 +236,7 @@ kiwi ALL=(ALL) NOPASSWD: ALL
 ======== file debian-parts/debian-parts.kiwi-server/window-restart.sh 0755
 (the same as debian: file debian/debian.kiwi-server/window-restart.sh 0755)
 ======== file debian-parts/debian-parts.preseed.cfg 0600
-# kiwi-server 2.449.0 — Debian preseed for host debian-parts (debian-parts.home)
+# kiwi-server VERSION — Debian preseed for host debian-parts (debian-parts.home)
 # Made for the ISO built next to it: the late command reads /cdrom/kiwi-server.
 
 ### localisation

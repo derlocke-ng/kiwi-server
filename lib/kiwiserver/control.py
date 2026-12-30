@@ -13248,7 +13248,7 @@ class Control:
         """A machine whose disk is not bound to all its Tang servers yet: the master of a new network, set up before the first
         machine on site ran one, and both when a second machine on site gets one. As soon as they answer, unlock --bind
         binds the disk without an apply. Where the machine agent can replace a binding itself (cli.ring_tree_files),
-        this leaves it alone. The job, or None."""
+        this leaves it alone; without Boot SSH the agent does not (unlock.agent_may_move). The job, or None."""
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
@@ -13355,7 +13355,7 @@ class Control:
                 except KiwiError:           # (no way to one at boot: its settings say so)
                     continue
                 out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
-                               not unlock._forwarded_rings(h))
+                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h))
             return out
         return self._read_once("binds", read)
 

@@ -7031,6 +7031,21 @@ fi
             log = util.read_text(os.path.join(st, "log")).splitlines() if os.path.exists(os.path.join(st, "log")) else []
             return said, log
         a, b = "http://10.0.0.1:7500", "http://203.0.113.5:7612"
+        # its Boot SSH is out (cli.ring_tree_files): other Tang servers or another number are an apply's, new keys are not
+        stays = os.path.join(folder, "stays")
+        write(stays, "")
+        for listing, want in ((bound(1, b), tree(1, a)), (bound(1, a, b), tree(2, a, b)), (bound(1, a, b), tree(1, a))):
+            write(os.path.join(folder, "tree.json"), want + "\n")
+            said, log = go(listing)
+            self.assertEqual(log, [])
+            self.assertIn("Run Apply", said)
+        write(os.path.join(eng, "rings.sum"), "the keys before\n")
+        tree(1, a)
+        self.assertEqual(go(bound(1, a))[1][-1], "unbind 1")
+        self.assertEqual(go(bound(1, a))[1], [])
+        for x in (stays, os.path.join(eng, "rings.sum")):
+            os.unlink(x)
+        os.unlink(os.path.join(eng, "rings"))
         tree(1, a)
         self.assertEqual(go(bound(1, a)), ("ok", []))                           # bound as named: nothing to do
         new = tree(1, b)                                                        # its Tang server moved to the master
@@ -11905,6 +11920,46 @@ class TestUnlock(Base):
             self.assertEqual(files(), {})
         h.cfg["unlock"]["rings"] = ["infra"]
         self.assertEqual(files(), {})                                            # not on the control node: nothing
+
+    def test_without_boot_ssh_the_agent_moves_no_disk_to_other_tang_servers(self):
+        """Its Boot SSH is out, and its settings name a Tang server elsewhere: its agent bound the disk there by itself and removed the old
+        binding, before Boot SSH was back. No start had shown that its boot system reaches the new one. The control node does it."""
+        f = self.unlock_fleet()
+        h = f.hosts["lychee"]
+        self.assertTrue(unlock.tang_only(h))
+        util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"papaya/infra": {"lychee": json.dumps({"payload": "x"})}}))
+        c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: 10.0 ** 6, run_dir=os.path.join(self.tmp, "ram"))
+        row = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": ["http://192.168.2.99:7500"]}}
+        jobs, stays = [], os.path.join(os.path.dirname(cli.RING_TREE), "stays")
+        for out, waits, by_itself in ((None, "", True), (["a key"], "", True), (["a key"], "keys", True), (False, "", False),
+                                      (None, "install", False), (None, "replace", False)):
+            util.write_text(f.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps({} if out is None else {"lychee": out}))
+            util.write_text(f.resolve_path(unlock.NEXT_START), json.dumps({"lychee": {"what": waits, "at": 5}} if waits else {}))
+            c.__dict__.pop("_bind_tried", None)
+            c._reads.clear()            # (what an ended job does)
+            with self.subTest(record=out, waits=waits), mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": self.tmp}), \
+                    mock.patch.object(controlmod.Control, "locked", lambda _self: False), \
+                    mock.patch.object(c, "status", lambda: {"hosts": [row]}), mock.patch.object(c, "_tang_there", lambda p: True), \
+                    mock.patch.object(c, "start", lambda action, hosts, user="": jobs.append((action, hosts)) or "job"):
+                files = cli.ring_tree_files(f, self.roles, self.ms, h)
+                self.assertIn(cli.RING_TREE, files)                             # (new keys at the same address are bound all the same)
+                self.assertEqual(stays not in files, by_itself)
+                self.assertEqual(c.bind_tick(), None if by_itself else "job")
+        self.assertEqual(jobs, [("nbde-bind", ["lychee"])] * 3)
+
+    def test_what_waits_for_a_restart_is_noted_by_the_binding_alone_too(self):
+        """Control.bind_tick's job: Boot SSH is only in the next boot system, and the old binding stays. No failure, and it is on record at
+        once: without that the agent, or an apply, would take Boot SSH for there."""
+        f = self.unlock_fleet()
+        util.write_text(f.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps({"lychee": False}))
+
+        def bind(h, tgt, servers):
+            h.boot_ssh_next = "replace"
+            raise unlock.BootSSHWaits("The old Tang binding stays.")
+        with mock.patch.object(unlock, "bind", bind), mock.patch.object(remote, "reach", lambda h: "t"), mock.patch.object(util, "say") as say:
+            cli.main(["unlock", f.path, "lychee", "--bind"])
+        self.assertIn("The old Tang binding stays.", say.call_args_list[-1].args[0])
+        self.assertEqual(unlock.next_start(f, "lychee")[0], "replace")
 
     def test_after_a_restart_nothing_green_waits_for_a_person(self):
         """The owner, 12 Dec 2026, on kiwi2's NBDE page: "everything comes back unlocked", green, for crumble (a master

@@ -4293,13 +4293,14 @@ def host_cert_files(fleet, h, out):
 
 
 RING_TREE = "kiwi/unlock/tree.json"
+RING_STAYS = "kiwi/unlock/stays"        # its agent binds new keys only: Boot SSH is not there for a start with other Tang servers
 
 
 def ring_tree_files(fleet, roles, ms, h):
     """The Tang servers its disk opens with, for its pieces (docs/design/engine.md, "Tang servers"): how many must answer, each
     Tang URL and the machine's own key there (its advertisement, tangkeys.ADVS, as the binding of an apply made it), and its
     emergency key where more than one is required. Its machine agent binds the disk to them by itself when its disk is bound
-    otherwise. {} where it does not: no Tang servers, a forwarded one or the controller's, or a Tang server that has not given
+    otherwise; only an apply does while its Boot SSH is out (RING_STAYS, unlock.agent_may_move). {} where it does not: no Tang servers, a forwarded one or the controller's, or a Tang server that has not given
     it its key yet (the binding at its first apply, or Control.bind_tick, does that)."""
     from . import tangkeys
     if not os.environ.get("KIWI_AGENT_REPORTS") or not unlock.wanted(h) or unlock._forwarded_rings(h):
@@ -4323,7 +4324,8 @@ def ring_tree_files(fleet, roles, ms, h):
         tree = unlock.tree_of(pins(h.name), int(cfg.get("threshold") or 1), pins(h.name + ".now") if unlock.emergency(h) else None)
     except (KeyError, KiwiError, ValueError, TypeError):
         return {}
-    return {RING_TREE: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644)}
+    return dict({RING_TREE: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644)},
+                **({} if unlock.agent_may_move(h) else {RING_STAYS: (b"", 0o644)}))
 
 
 def cmd_pieces(args):
@@ -16327,6 +16329,7 @@ def cmd_unlock(args):
                     unlock.note_next_start(h, only_keys=True)
                     util.say("%s needs to restart before Kiwi can confirm its Boot SSH keys." % h.name)
                 else:
+                    unlock.note_next_start(h, only_keys=True)       # (what was to come with a start has come)
                     util.say("%s: its boot system has the SSH keys of now" % h.name)
             except KiwiError as e:
                 if isinstance(e, remote.Unreachable) or unlock.waiting_place(h):    # (off, asleep, or it waits at boot: no failure)
@@ -16400,7 +16403,12 @@ def cmd_unlock(args):
     if getattr(args, "bind", False):    # its disk bound to its Tang servers now, nothing else applied (Control.bind_tick)
         h = fleet.select(names[:1])[0]
         Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
-        unlock.bind(h, remote.reach(h), servers)
+        try:
+            unlock.bind(h, remote.reach(h), servers)
+        except unlock.BootSSHWaits as e:    # (no failure: its page says so, and the control node tries again)
+            util.say("%s: %s" % (h.name, e))
+        finally:
+            unlock.note_next_start(h)
         return
     if getattr(args, "over", False):    # a planned restart is over (the control node saw the new boot): its minutes end now
         for h in fleet.select(names):

@@ -59,6 +59,9 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   one of a machine that has no Tang server any more, stays until a start had Boot SSH. The apply is done all the same;
   `secrets/unlock_next_start.json` has what waits and since when, the machine's page and `kiwi-server status` say it, and
   after that start the machine counts as changed until an apply has finished it.
+  The machine's own agent, which binds its disk to other Tang servers by itself, does not while its Boot SSH is out or waits
+  for a start (`unlock.agent_may_move`): the control node does it then, Boot SSH first. On Debian and Armbian a new boot image
+  is on the disk (`sync`) before an apply goes on.
   A machine without Boot SSH that does not answer is shown as unreachable with "it may wait for its Tang servers, or its
   LUKS password at its screen". Switching Boot SSH off yourself needs no Tang check. Add and the first questions never write
   `unlock.ssh`: it is a person's word alone.

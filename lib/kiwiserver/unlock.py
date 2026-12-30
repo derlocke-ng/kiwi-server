@@ -1180,6 +1180,13 @@ def _boot_ssh_out(host):
     return _json_at(host.fleet, CONTROLLER_KEYS_IN).get(host.name) is False
 
 
+def agent_may_move(host):
+    """May its machine agent bind its disk to other Tang servers by itself? Not where Boot SSH would have to be there first (_rebind)
+    and is out, or comes with its next start only."""
+    return not (install_ssh(host) and systems.get(host.target).boot.SERVER
+                and (_boot_ssh_out(host) or next_start(host.fleet, host.name)[0] in ("install", "replace", "remove")))
+
+
 def boot_ssh_anew(host):
     """Install media made for it, or a machine that is new under this name: what was taken out of the one before says nothing of it."""
     with _recording(host.fleet):
@@ -1328,6 +1335,7 @@ def _initramfs_ssh(host, tgt, servers=None, images=None):
             had = got.get(host.name)
             host.boot_ssh_next = "" if had == now else "keys" if isinstance(had, list) else "install"
             if had is False:
+                _next_start_is(host, "install")         # (with the False gone, this alone says that it is not there yet)
                 del got[host.name]
                 _keep_json(host.fleet, CONTROLLER_KEYS_IN, got)
         elif install_ssh(host) and not left:

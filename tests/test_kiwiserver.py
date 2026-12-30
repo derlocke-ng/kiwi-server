@@ -61,6 +61,10 @@ from kiwiserver import fleettext, onion as onionmod  # noqa: E402
 from kiwiserver import qr, starter  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 import vpn_start  # noqa: E402
+from test_run_apart import AS_SYSTEMD  # noqa: E402
+
+# systemd-run --collect --unit=NAME COMMAND: the unit here and now, its command as systemd reads it ($$, ${NAME})
+UNIT_HERE = 'mapfile -d "" -t cmd < <(' + AS_SYSTEMD + '"${@:3}")\nexec "${cmd[@]}"\n'
 from vpn_start import as_commands  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+0000000000000000000 test@kiwi"
@@ -1534,6 +1538,24 @@ class TestAdopt(Base):
         self.assertIn("authorized_keys", names)
         self.assertNotIn("role.sh", names)                  # apply sends the role, not adopt
 
+    def test_a_phone_on_a_usb_cable_does_not_get_the_fixed_address(self):
+        """It is an Ethernet card to both network services, and a profile that names no card took it too (backlog 411)."""
+        from kiwiserver.targets.armbian import build as armbian_build
+
+        def files(**net):
+            h = self.host(network=dict({"dhcp": False, "address": "192.168.1.31/24", "gateway": "192.168.1.1"}, **net))
+            line = next(x for x in armbian_build.customize(h).splitlines() if x.endswith("> /etc/systemd/network/05-kiwi-static.network"))
+            unit = subprocess.run(["sh", "-c", line.split(" > ")[0]], capture_output=True, text=True, check=True).stdout
+            return coreos_t.nm_keyfile(h).split("\n\n"), unit.split("\n\n")
+        nm, unit = files()
+        self.assertEqual(nm[1], "[match]\ndriver=!rndis_host;!ipheth;")
+        # (one "!" negates the whole list, measured with networkd 255 and 257: a second one would be part of a name)
+        self.assertIn("[Match]\nName=e*\nDriver=!rndis_host ipheth cdc_ether cdc_ncm", unit[0])
+        nm, unit = files(interface="eth1")                      # the card a person named: whatever drives it
+        self.assertIn("interface-name=eth1", nm[0])
+        self.assertTrue(unit[0].endswith("[Match]\nName=eth1"), unit[0])
+        self.assertNotIn("driver", "".join(nm + unit).lower())
+
     def test_a_board_gets_its_fixed_address(self):
         """Seen on lime, 19 Nov 2026: flashed anew it came up on DHCP, since nothing wrote its address."""
         self.assertEqual(adoptmod.network_script(self.host(network={"dhcp": True})), "")
@@ -1962,7 +1984,7 @@ class TestAdopt(Base):
         self.addCleanup(shutil.rmtree, work, True)
         os.makedirs(os.path.join(work, "bin"))
         for name, text in (("systemctl", 'echo "systemctl $*" >> %s/did\n[ "$1" = is-active ] && exit 3\nexit 0\n' % work),
-                           ("systemd-run", 'shift 2\nexec "$@"\n')):     # the unit: its command, here and now
+                           ("systemd-run", UNIT_HERE)):     # the unit: its command, here and now
             path = os.path.join(work, "bin", name)
             write(path, "#!/bin/bash\n" + text)
             os.chmod(path, 0o755)
@@ -1995,7 +2017,7 @@ class TestAdopt(Base):
         control node's own machine before its update, and the job said ok: no new release ever reached it."""
         work = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, work, True)
-        for name, text in (("systemctl", '[ "$1" = is-active ] && exit 3\nexit 0\n'), ("systemd-run", 'shift 2\nexec "$@"\n')):
+        for name, text in (("systemctl", '[ "$1" = is-active ] && exit 3\nexit 0\n'), ("systemd-run", UNIT_HERE)):
             write(os.path.join(work, name), "#!/bin/bash\n" + text)
             os.chmod(os.path.join(work, name), 0o755)
         env = dict(os.environ, PATH=work + os.pathsep + os.environ["PATH"])

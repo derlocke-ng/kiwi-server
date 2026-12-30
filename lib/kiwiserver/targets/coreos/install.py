@@ -69,7 +69,12 @@ def nm_keyfile(host):
     lines = ["[connection]", "id=kiwi-static", "type=ethernet"]
     if iface:
         lines.append("interface-name=%s" % iface)
-    lines += ["autoconnect=true", "", "[ipv4]", "method=manual",
+    lines.append("autoconnect=true")
+    if not iface:
+        # a phone on a USB cable is an Ethernet card too, and got the machine's address (backlog 411). cdc_ether and cdc_ncm can be the
+        # machine's own card: `kiwi-stack address` leaves those out as well, once it runs there and sees the card
+        lines += ["", "[match]", "driver=!rndis_host;!ipheth;"]
+    lines += ["", "[ipv4]", "method=manual",
               "address1=%s,%s" % (net["address"], net["gateway"] or "")]
     if net["dns"]:
         lines.append("dns=%s;" % ";".join(net["dns"]))

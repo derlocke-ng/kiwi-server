@@ -306,6 +306,8 @@ def node_digest(fleet_dir):
     return h.hexdigest() if found and os.path.isfile(os.path.join(fleet_dir, "secrets.age")) else ""
 
 
+VPN_ONLY = "%s opens on the VPN only: turn the VPN on. If it is on, the VPN group of this device may not open it"
+VPN_ONLY_MARK = b"content='vpn-only'"
 CONNECT_TAKES = 5       # seconds a control node gets to take a connection; what it is asked may take longer
 
 
@@ -393,7 +395,8 @@ class Api:
         try:
             got = json.loads(raw or b"{}")
         except ValueError:
-            return r.status, {}
+            # (the reverse proxy's page, before the control node is asked: kiwi-modules reverse-proxy, nginx.conf.j2)
+            return r.status, {"error": VPN_ONLY % self.u.netloc, "name": "vpn-only"} if r.status == 403 and VPN_ONLY_MARK in raw else {}
         said = got.get("error") if isinstance(got, dict) else None
         if r.status == 503 and said == "starting":      # (it asks first whether another one took over: Control.looks_first)
             raise KiwiError("the control node at %s is starting: try again in a moment" % self.u.netloc)
@@ -523,6 +526,13 @@ class Api:
             time.sleep(wait)                # too many ask at this moment: it knows us all the same
         if code == 429:
             raise util.NamedError("control-node-silent", "the control node at %s is busy: try again in a moment" % self.u.netloc)
+        if code == 403 and out.get("name") == "vpn-only":
+            raise util.NamedError("vpn-only", out["error"])
+        if code == 503 and out.get("error") == "store-closed" or out.get("closed") is True:
+            raise util.NamedError("store-closed", "the secret store of the control node at %s is closed, and only the store says whether %s is a "
+                                  "controller: try again in a moment, or open it on the control page" % (self.u.netloc, name))
+        if code >= 500:                     # (nothing it says of this controller: the reverse proxy while the control page starts, a fault)
+            raise util.NamedError("control-node-silent", "the control node at %s does not answer (%d): try again in a moment" % (self.u.netloc, code))
         if code != 200 or "challenge" not in out:
             raise util.NamedError("unknown-controller", "the control node does not know a controller called %s (not accepted yet, "
                                   "or removed)" % name)

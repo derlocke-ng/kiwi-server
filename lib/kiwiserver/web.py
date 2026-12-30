@@ -18,6 +18,7 @@ import secrets as pysecrets
 import subprocess
 import threading
 import time
+import traceback
 import urllib.parse
 import weakref
 
@@ -1419,7 +1420,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 <label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off" required>
 <button class="primary">Adopt again</button></form>{% endif %}
 {% if archive %}<a class="btn primary" href="{{ archive.href }}">Download zip</a> <span class="muted">One download only.</span>{% endif %}
-{% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
+{% if job.state == "running" and not job.goes_on %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
 {% if job.state == "waiting" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? It has not begun: nothing changes.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- each machine: how it went, why one failed, who is left (jobsummary.py); the full log behind it -#}
@@ -1458,7 +1459,7 @@ if(!r.ok){if(r.status==401||r.status==404){if(since){kiwiReload();return}}return
 let d;try{d=await r.json()}catch(e){return away()}
 {% if may_log %}log.textContent+=d.text;off=d.offset;{% endif %}el.textContent=d.state=="waiting"&&d.waits?"Waiting: "+d.waits+".":say[d.state]||d.state;
 el.className="banner "+(d.state=="ok"||(d.state=="restarted"&&!{{ "true" if cut else "false" }})?"{{ 'warn' if job.said else 'ok' }}":d.state=="failed"?"bad":"warn");
-if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"||"{{ job.state }}"=="waiting"))return kiwiReload();
+if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"||"{{ job.state }}"=="waiting"{% if job.goes_on %}||d.state=="restarted"{% endif %}))return kiwiReload();
 {% if may_log %}const u=log.textContent.match(/https:\\/\\/[^\\s"']+/g),o=document.getElementById("open");
 if(u&&d.state=="running"){const a=document.getElementById("openlink");a.href=a.textContent=u[u.length-1];o.style.display=""}else o.style.display="none";{% endif %}
 if(d.state=="waiting"||d.state=="running")setTimeout(poll,1500)}
@@ -1916,12 +1917,14 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 {% else %}{% if w.waits %}<p class="small" style="margin:4px 0 0">Finish waits for: {% for x in w.waits %}<strong>{{ x.name }}</strong> ({{ x.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
 <button class="small primary" disabled title="Finish waits until every machine and desktop answers through the new key">Finish now</button>
 {% else %}{% if w.finishes_words %}<p class="small" style="margin:4px 0 0">Finishes by itself on {{ w.finishes_words }}.</p>{% endif %}
-<form class="inline" method="post" action="/run">{{ tok }}
+<form class="inline" method="post" action="/run"{% if w.phones %} onsubmit="return confirm({{ no_vpn_words(w.phones) | tojson | forceescape }})"{% endif %}>{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="finish"><button class="small primary">Finish now</button></form>{% endif %}
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Put the old WireGuard key on {{ w.name }} again? Its VPN server starts again; machines and desktops go back by themselves.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Use old key</button></form>{% endif %}
-{% if w.devices and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
-{{ w.devices|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
+{% if w.phones %}<p class="small" style="margin:4px 0 0">{{ no_vpn_words(w.phones) }}</p>{% endif %}
+{% set plain = (w.devices or [])|reject("in", w.phones or [])|list %}
+{% if plain and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
+{{ plain|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
 {% if not accounts_mode %}<details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Network password</b><small>Logs in to this page</small></span><span class="go">›</span></summary><div class="lb">
 <form method="post" action="/controllers/password">{{ tok }}
 <input type="password" name="old" placeholder="Current password" autocomplete="current-password" required>
@@ -3197,7 +3200,7 @@ def make_app(control: Control):
     env.globals.update(version=VERSION, ago=ago, age=age, hint=hint, words=lambda s: WORDS.get(s, s),
                        kind=lambda r, standby_of="": ("Standby master of %s" % standby_of) if standby_of else KIND.get(r, r), verb=lambda a: VERB.get(a, a), jobword=lambda s: JOBWORD.get(s, s),
                        to_text=formmod.to_text, icon=icon, size=size, navitems=NAV, yesno=lambda v: "" if v is None else "yes" if v else "no")
-    env.globals.update(switch_names=uimod.switch_names, not_fetched_words=uimod.not_fetched_words, hhmm=hhmm, said_at=timeline.said_at, checked_line=checked_line, place_name=place_name)
+    env.globals.update(switch_names=uimod.switch_names, not_fetched_words=uimod.not_fetched_words, no_vpn_words=uimod.no_vpn_words, hhmm=hhmm, said_at=timeline.said_at, checked_line=checked_line, place_name=place_name)
 
     # ---- roles (may.py; docs/design/controllers.md, Roles): one gate before every route. It only ever refuses: who is
     # not logged in gets each route's own answer, as before. -------------------------------------------------------------
@@ -3417,9 +3420,28 @@ def make_app(control: Control):
 
     @app.middleware("http")
     async def asks(request: Request, call_next):
-        """What this request runs in the page's threads waits for the lock in line (control.ASKS, Gate.WAITERS)."""
+        """What this request runs in the page's threads waits for the lock in line (control.ASKS, Gate.WAITERS). A route that found the
+        network's files gone while the secret store is closed, or was closed under it, says that it is closed: no error of the
+        server's (30 Dec 2026: 500 for GET /devices and GET /api/control/where)."""
         ASKS.set(True)
-        return await call_next(request)
+        try:
+            return await call_next(request)
+        except Exception as e:      # noqa: BLE001 -- with the store open it stays the server's own
+            if not await run_in_threadpool(control.locked):
+                raise
+            at = traceback.extract_tb(e.__traceback__)[-1]
+            util.warn("control: %s %s: the secret store is closed (%s, %s:%s)" % (
+                request.method, getattr(request.scope.get("route"), "path", ""), type(e).__name__, os.path.basename(at.filename), at.lineno))
+            return await run_in_threadpool(store_closed, request)
+
+    def store_closed(request):
+        """The answer while the secret store is closed: 403 with `closed` for a program, the page's own closed place in a browser."""
+        if request.url.path.startswith(("/api/", "/scim/")) or wants_json(request) or "authorization" in request.headers:
+            return JSONResponse({"error": util.STORE_CLOSED, "closed": True}, status_code=403, headers={"Cache-Control": "no-store"})
+        try:
+            return closed_page(request) if control.network_mode() == "accounts" else login_page()
+        except storeopen.Damaged as e:
+            return login_view(request, damage=[e.file])
 
     @app.middleware("http")
     async def api_v1(request: Request, call_next):
@@ -8184,7 +8206,7 @@ def make_app(control: Control):
         if j["action"] == "update" and j.get("network_update") is False:
             title = "Updating %s" % what
         say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
-               "running": "Working… this can take a few minutes.",
+               "running": "The control node restarted. Its own apply still runs." if j.get("goes_on") else "Working… this can take a few minutes.",
                "ok": "Done.", "failed": uimod.job_failed(j),
                "restarted": "The control node restarted during this job: its own update. It is back.",
                "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
@@ -8306,7 +8328,8 @@ def make_app(control: Control):
             return login_page()
         need_job_of(request, jid)
         if not control.stop(jid, user=u):
-            return went(request, "/jobs/" + jid, error="Nothing was stopped: this job had ended.")
+            return went(request, "/jobs/" + jid, error="Nothing was stopped: the control node's own apply still runs."
+                        if (control.job(jid) or {}).get("goes_on") else "Nothing was stopped: this job had ended.")
         return went(request, "/jobs/" + jid, "This job stops now: what it changed until now stays.")
 
     @app.post("/jobs/{jid}/again")
@@ -9312,7 +9335,7 @@ def make_app(control: Control):
     def devices(request: Request):
         if not user(request):
             return login_page()
-        return devices_page(request)
+        return store_closed(request) if control.locked() else devices_page(request)
 
     @app.get("/devices/use")
     def devices_use(request: Request):
@@ -13013,6 +13036,8 @@ def make_app(control: Control):
             else:
                 blob = await run_in_threadpool(control.challenge, asked)
         if blob is None:
+            if await run_in_threadpool(control.knows_later, asked):
+                return JSONResponse({"error": "store-closed", "closed": True}, status_code=503, headers={"Cache-Control": "no-store"})
             return JSONResponse({"error": "unknown"}, status_code=404)
         # (`page`: the control page's address by the network's settings. A controller keeps the one it joined at until it knows this)
         page = await run_in_threadpool(control.page_named) if over is None else ""
@@ -13334,6 +13359,8 @@ def make_app(control: Control):
         gives no connection; TLS keeps the name). The research of 13 Dec 2026, B6."""
         if not user(request):
             return JSONResponse({"error": "log in first"}, status_code=401)
+        if control.locked():            # (Kiwi asks after every login, also of one that opened no store)
+            return store_closed(request)
         return JSONResponse(control.where(), headers={"Cache-Control": "no-store"})
 
     @app.post("/api/invite")
@@ -13370,6 +13397,7 @@ def make_app(control: Control):
 
     # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
     JOB_FIELDS = ("id", "action", "hosts", "user", "person", "state", "started", "ended", "rc", "module", "summary", "error", "restarts_control", "back", "unlocked",
+                  "goes_on",        # (this node restarted under it, and its own machine still applies itself: it cannot be stopped)
                   # its place in the queue (docs/design/jobs.md): who it yields to, and while it waits how many are before it
                   "priority", "asked", "position", "waits")
 

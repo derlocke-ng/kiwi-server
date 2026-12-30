@@ -1136,6 +1136,18 @@ class TestWhoARotationWaitsFor(_Rotations):
                 waits.extend([{"name": "off", "why": "away"}, {"name": "ctl", "why": "old"}])
                 self.assertEqual(cli._rotation_waits(args, self.f, kind, "gate"), [("ctl", "old")])
 
+    def test_the_command_names_the_phones_without_vpn_at_finish(self):
+        """As the page and Kiwi Server do; nothing when nobody is concerned, and the control node finishes either way (backlog 733)."""
+        from kiwiserver import cli, controlsync
+        for phones, words in ((["annas-pixel"], ["No VPN until Kiwi is opened there: annas-pixel."]), ([], [])):
+            said, sent = [], []
+            with self.subTest(phones=phones), mock.patch.object(cli, "to_control_node", lambda *a: True), \
+                    mock.patch.object(cli, "forward_to_control", lambda _f, action, *a, **k: sent.append((action, k["at"])) or True), \
+                    mock.patch.object(controlsync, "rotation_api", lambda *a: {"wireguard": [{"name": "gate", "phones": phones}]}), \
+                    mock.patch.object(util, "warn", said.append):
+                cli.main(["rotate", self.f.path, "wireguard", "gate", "--finish"])
+            self.assertEqual((said, sent), (words, [("rotate-wireguard", "finish")]))
+
     def test_finish_and_switch_need_the_lists_of_machines_and_desktops(self):
         from kiwiserver import cli
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
@@ -1965,11 +1977,45 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         row = next(m for m in self.c.rotation()["wireguard"] if m["name"] == "gate")
         self.assertEqual((row["switch_waits"], row["devices"]), ([], ["old-tablet"]))   # (a plain WireGuard app: to update)
         self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(row["phones"], [])
         # a phone Kiwi left long ago holds nothing back
         self.c.note_phone("old-tablet", [])
         self.now += 31 * 86400
         self.assertEqual(self.c.kiwi_phones(), {})
         self.assertEqual(rotate.switch_waits(self.f, "gate", self.reports, self.c._seen_path(), self.c._phones_path(), self.now), [])
+
+    def test_a_phone_that_was_not_told_is_named_after_the_switch(self):
+        """The master switched while a phone had not fetched the new key: it has no VPN until Kiwi is opened there. The page says so, and
+        Finish asks with its name (key switch lab, 29 Dec 2026). A device with a plain WireGuard app needs its new config, as before."""
+        from kiwiserver import ui
+        conf = "[Interface]\nAddress = 10.8.0.7/32\n[Peer]\nPublicKey = %s\nEndpoint = gate.example:51820\n"
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        for n in ("annas-pixel", "berts-pixel", "old-tablet"):
+            write(self.f.resolve_path("secrets/devices/%s.conf" % n), conf % new)       # (the switch wrote the new key into them)
+        write(self.f.resolve_path("secrets/devices/desk1.conf"), conf % self.old)
+        self.c.note_phone("annas-pixel", [])
+        self.c.note_phone("berts-pixel", [{"new": new}])
+
+        def row():
+            return next(m for m in self.c.rotation()["wireguard"] if m["name"] == "gate")
+        self.assertEqual(row()["phones"], [])                           # (announced only: nobody is cut off yet)
+        state = rotate.load(self.f)
+        state["wireguard"]["gate"]["switched"] = "2026-12-29T03:30:00+0100"
+        rotate._save(self.f, state)
+        got = row()
+        self.assertEqual((got["phones"], got["devices"]), (["annas-pixel"], ["annas-pixel", "old-tablet"]))
+
+        def shown(w):
+            net = {"machines": [], "info": {}, "side": "page"}
+            rows = {r["title"]: r for p in ui.rotate_keys(net, dict(self.c.rotation(), wireguard=[dict(w, waits=[])]))["parts"]
+                    if p["kind"] == "group" for r in p["rows"]}
+            return (rows.get("gate: devices to update") or {}).get("sub"), rows["gate"]["buttons"][0]["ask"][1]
+        self.assertEqual(shown(got), ("No VPN until Kiwi is opened there: annas-pixel. New WireGuard config: old-tablet",
+                                      "No VPN until Kiwi is opened there: annas-pixel."))
+        self.c.note_phone("annas-pixel", [{"new": new}])                # Kiwi was opened: nobody is concerned any more
+        os.remove(self.f.resolve_path("secrets/devices/old-tablet.conf"))
+        self.assertEqual(shown(row()), (None, "The announcement goes; every machine and desktop keeps the new key."))
 
     def behind(self):
         """Whom a switch now would cut off: as the page says it, and the same from the one place that decides it."""

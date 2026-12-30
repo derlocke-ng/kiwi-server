@@ -122,6 +122,9 @@ else changes there until its admin ends the link too. The word counts only over 
 **Silence is never read as an end:** a network that was off meanwhile sees a link without an answer. When the network says anything else
 again, or its link file is taken again, `ended` goes.
 
+What a linked network says writes the secret store at most seven times an hour. After six changes the next one waits, except an end: the
+end is said once, everything else again every ten minutes, so what was said last always counts, also after a restart of the control node.
+
 `tests/test_link_end.py` cuts it at every write.
 
 ## Names and certificates

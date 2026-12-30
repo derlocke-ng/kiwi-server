@@ -17,6 +17,7 @@ from . import jobsummary, util
 NOTE = "own-apply"          # in the control node's folder (control/)
 JOB = "KIWI_JOB_ID"         # in the environment of a job's command: the job
 BEAT, SILENT = 30, 300      # seconds between two touches; without one for this long the unit runs no more
+MOST = 4 * 3600             # seconds it is said to run
 BOOT = "/proc/sys/kernel/random/boot_id"        # (one kernel: the page's container reads the machine's)
 FAILED = "/var/lib/kiwi-server/role.failed"
 
@@ -34,7 +35,8 @@ own_beat=
 if [ -n "$own_file" ] && [ -d "$own_file/control" ]; then
     own_file=$own_file/control/KIWI_NOTE own_images=$(mktemp)
     own_says < /dev/null
-    ( while sleep KIWI_BEAT; do touch -c "$own_file"; done ) > /dev/null 2>&1 < /dev/null &
+    # (four hours at most: a step that hangs is then no longer said to run, and the job can be asked for again)
+    ( for i in $(seq KIWI_BEATS); do sleep KIWI_BEAT; touch -c "$own_file"; done ) > /dev/null 2>&1 < /dev/null &
     own_beat=$!
 else own_file=; fi
 """
@@ -57,7 +59,7 @@ def job():
 
 
 def begins(jid):
-    return BEGINS.replace("KIWI_JOB", shlex.quote(jid)).replace("KIWI_BOOT", BOOT).replace("KIWI_NOTE", NOTE).replace("KIWI_BEAT", str(BEAT))
+    return BEGINS.replace("KIWI_JOB", shlex.quote(jid)).replace("KIWI_BOOT", BOOT).replace("KIWI_NOTE", NOTE).replace("KIWI_BEATS", str(MOST // BEAT)).replace("KIWI_BEAT", str(BEAT))
 
 
 def ends():

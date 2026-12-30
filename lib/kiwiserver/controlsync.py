@@ -528,7 +528,7 @@ class Api:
             raise util.NamedError("control-node-silent", "the control node at %s is busy: try again in a moment" % self.u.netloc)
         if code == 403 and out.get("name") == "vpn-only":
             raise util.NamedError("vpn-only", out["error"])
-        if code == 503 and out.get("error") == "store-closed":
+        if code == 503 and out.get("error") == "store-closed" or out.get("closed") is True:
             raise util.NamedError("store-closed", "the secret store of the control node at %s is closed, and only the store says whether %s is a "
                                   "controller: try again in a moment, or open it on the control page" % (self.u.netloc, name))
         if code >= 500:                     # (nothing it says of this controller: the reverse proxy while the control page starts, a fault)

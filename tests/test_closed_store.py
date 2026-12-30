@@ -104,7 +104,8 @@ class TestClosedStore(FormsBase):
         with mock.patch.object(self.c, "where", closes(where)):
             status, body = self.get("/api/control/where", APP)
         self.assertEqual((status, json.loads(body)), (403, CLOSED))
-        said.assert_called_once_with("control: GET /api/control/where: the secret store is closed (KiwiError)")
+        said.assert_called_once()
+        self.assertRegex(said.call_args[0][0], r"^control: GET /api/control/where: the secret store is closed \(KiwiError, \w+\.py:\d+\)$")      # (and where)
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         with mock.patch.object(self.c, "update_windows", closes(windows)):
             status, body = self.get("/devices", APP)

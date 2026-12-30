@@ -18,6 +18,7 @@ import secrets as pysecrets
 import subprocess
 import threading
 import time
+import traceback
 import urllib.parse
 import weakref
 
@@ -1458,7 +1459,7 @@ if(!r.ok){if(r.status==401||r.status==404){if(since){kiwiReload();return}}return
 let d;try{d=await r.json()}catch(e){return away()}
 {% if may_log %}log.textContent+=d.text;off=d.offset;{% endif %}el.textContent=d.state=="waiting"&&d.waits?"Waiting: "+d.waits+".":say[d.state]||d.state;
 el.className="banner "+(d.state=="ok"||(d.state=="restarted"&&!{{ "true" if cut else "false" }})?"{{ 'warn' if job.said else 'ok' }}":d.state=="failed"?"bad":"warn");
-if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"||"{{ job.state }}"=="waiting"))return kiwiReload();
+if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"||"{{ job.state }}"=="waiting"{% if job.goes_on %}||d.state=="restarted"{% endif %}))return kiwiReload();
 {% if may_log %}const u=log.textContent.match(/https:\\/\\/[^\\s"']+/g),o=document.getElementById("open");
 if(u&&d.state=="running"){const a=document.getElementById("openlink");a.href=a.textContent=u[u.length-1];o.style.display=""}else o.style.display="none";{% endif %}
 if(d.state=="waiting"||d.state=="running")setTimeout(poll,1500)}
@@ -3428,8 +3429,9 @@ def make_app(control: Control):
         except Exception as e:      # noqa: BLE001 -- with the store open it stays the server's own
             if not await run_in_threadpool(control.locked):
                 raise
-            util.warn("control: %s %s: the secret store is closed (%s)" % (
-                request.method, getattr(request.scope.get("route"), "path", ""), type(e).__name__))
+            at = traceback.extract_tb(e.__traceback__)[-1]
+            util.warn("control: %s %s: the secret store is closed (%s, %s:%s)" % (
+                request.method, getattr(request.scope.get("route"), "path", ""), type(e).__name__, os.path.basename(at.filename), at.lineno))
             return await run_in_threadpool(store_closed, request)
 
     def store_closed(request):

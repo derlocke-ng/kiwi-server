@@ -164,6 +164,23 @@ class TestTheJob(Unit, WebBase):
         self.c._own_applied()
         self.assertEqual(self.job(), got)
 
+    def test_a_full_disk_at_its_end_is_tried_again(self):
+        self.cut(end="role 0\nexit 0\n")
+        with mock.patch.object(util, "write_text", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):
+            self.c._own_applied()
+        self.assertEqual(self.job()["state"], "running")
+        self.c._own_applied()
+        self.assertEqual(self.job()["state"], "ok")
+
+    def test_a_summary_without_its_own_machine_gets_it(self):
+        self.cut(":: one after the other, each asked before the next: olive\n:: olive: update complete\n", hosts=("olive",), end="role 1\nexit 1\n")
+        self.c._own_applied()
+        self.assertEqual((self.job()["state"], self.states()), ("failed", {"olive": "ok", "fig": "failed"}))
+
+    def test_without_its_own_name_a_job_was_cut(self):
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST=""):
+            self.assertEqual(self.cut(end="role 1\nexit 1\n")["state"], "restarted")
+
     def test_each_end_of_the_role_with_the_store_closed_and_open(self):
         """From the role's exit status to the job's end, for an update and for an apply alone. 76: an app still waits, the role is in.
         75 of the role: the lock was not free; 75 of the images: the machine tries again."""

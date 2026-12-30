@@ -539,9 +539,10 @@ class TestNames(unittest.TestCase):
 
     # (each of these was told "does not know a controller called desk", and Kiwi Server then offered to send its network data: backlog 486)
     def test_store_closed(self):
-        name, words = self.refused_login(503, b'{"error": "store-closed", "closed": true}')
-        self.assertEqual(name, "store-closed")
-        self.assertIn("is closed, and only the store says whether desk is a controller", words)
+        for status, said in ((503, b'{"error": "store-closed", "closed": true}'), (403, b'{"error": "the secret store is closed: open it first", "closed": true}')):
+            name, words = self.refused_login(status, said)
+            self.assertEqual(name, "store-closed")
+            self.assertIn("is closed, and only the store says whether desk is a controller", words)
 
     def test_vpn_only(self):
         page = util.read_text(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules", "reverse-proxy", "nginx.conf.j2"))

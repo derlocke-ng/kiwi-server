@@ -11193,7 +11193,7 @@ class Control:
                     util.write_text(p, json.dumps(dict(meta, back=time.time())), 0o600)
                 if meta.get("state") in ("waiting", "running"):
                     # its own machine goes on applying itself, or is through: the job ends with that (_own_applied)
-                    goes_on = own.get("job") == meta["id"] and meta.get("action") in self.OWN_APPLIES and ("exit" in own or ownapply.runs(own))
+                    goes_on = bool(os.environ.get("KIWI_CONTROL_HOST")) and own.get("job") == meta["id"] and meta.get("action") in self.OWN_APPLIES and ("exit" in own or ownapply.runs(own))
                     if goes_on:
                         meta.update(state="running", goes_on=True)
                         self._own_job = meta["id"]
@@ -11205,10 +11205,10 @@ class Control:
                         if self._summed(meta) and os.path.isfile(self._log_path(meta["id"])):
                             meta["summary"] = self.summary(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
+                    if meta.get("action") == "admin-login" or os.path.isfile(os.path.join(self.jobs_dir, f)):     # (job() reads that one first)
+                        util.write_text(os.path.join(self.jobs_dir, f), json.dumps(meta), 0o600)
                     if goes_on:
                         continue
-                    if meta.get("action") == "admin-login":
-                        util.write_text(os.path.join(self.jobs_dir, f), json.dumps(meta), 0o600)
                     cut.append(meta)
 
     OWN_APPLIES = ("apply", "update", "setup")      # (not self-update: the network's update follows its restart, handed_tick)
@@ -11224,9 +11224,9 @@ class Control:
         mine = note.get("job") == self._own_job
         if mine and "exit" not in note and ownapply.runs(note):
             return
-        jid, self._own_job = self._own_job, None
         meta = json.loads(util.read_text(p))
-        if meta["id"] != jid or meta.get("ended"):
+        if meta["id"] != self._own_job or meta.get("ended"):
+            self._own_job = None
             return
         meta.pop("goes_on", None)
         meta["ended"] = self.clock()
@@ -11235,6 +11235,7 @@ class Control:
         else:
             meta["state"] = "restarted"
         util.write_text(p, json.dumps(meta), 0o600)
+        self._own_job = None                # (only now: with a full disk it is tried again)
         self._write(meta)
         self._cut.append(meta)
 
@@ -11265,7 +11266,7 @@ class Control:
             meta.update(state="stopped", rc=75, said="Update unfinished. Choose Retry to try again now.")
         else:
             meta.update(state="ok", rc=0)
-        meta["summary"] = dict(said, steps=[mine if s["name"] == me else s for s in said.get("steps") or [mine]])
+        meta["summary"] = dict(said, steps=[mine if s["name"] == me else s for s in said.get("steps") or []] + ([] if len(steps) < len(said.get("steps") or []) else [mine]))
 
     def _say_guard(self):
         """What the guard of this node's own update did while no page answered (kiwi-own-guard on its machine: the image

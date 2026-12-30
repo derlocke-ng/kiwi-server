@@ -26,7 +26,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import FakeNetcup, StoreBase, _have_web, have, needs_setup_keys, serve_app, write  # noqa: E402
-from kiwiserver import config, control as controlmod, modules as modmod, roles as rolesmod, starter, store, util  # noqa: E402
+from kiwiserver import rotate, config, control as controlmod, modules as modmod, roles as rolesmod, starter, store, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PW = "a long enough password"
@@ -547,6 +547,10 @@ class TestFirstRunApi(StoreBase):
         self.assertTrue(session and recovery.startswith("AGE-SECRET-KEY-"))
         self.assertFalse(self.c.fresh())
         self.assertFalse(os.path.exists(os.path.join(self.c.fleet_dir, controlmod.FIRST_RUN)))
+        # a new CA or WireGuard key waits for no machine that was never installed
+        fleet = config.Fleet.load(self.c.fleet_path)
+        self.assertTrue(fleet.hosts)
+        self.assertEqual(rotate.agents_seen(self.c._seen_path(), fleet, 1000.0), [])
         # a record that came back does not open a network that is not the one it names
         util.write_text(os.path.join(self.c.fleet_dir, controlmod.FIRST_RUN), json.dumps({store.FILE: "0" * 64, "fleet.yaml.age": "0" * 64}))
         self.assertFalse(self.c.fresh())

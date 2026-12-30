@@ -1156,6 +1156,8 @@ class Control:
             session = self.login(password, address)
         except Exception as e:      # noqa: BLE001 - a full disk, say: logging in on the page works later
             util.warn("first-run setup: the network is made, but %s" % e)
+        with contextlib.suppress(OSError):      # nothing of it was ever installed: a new key waits for nobody yet (a missing list counts all, rotate.py)
+            util.write_text(self._seen_path(), "{}\n", 0o600)
         return recovery, session
 
     def first_network(self):

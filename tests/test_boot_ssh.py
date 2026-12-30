@@ -211,6 +211,16 @@ class TestSafeApply(t.Base):
         self.assertFalse(unlock.takes_password(h))
         self.assertFalse(h.boot_ssh_pending)
 
+    def test_staged_removal_keeps_unlock_and_prepares_tang(self):
+        h = self.host()
+        self.remove.return_value = (b"removed\nboot-pending\n", [])
+        with mock.patch.object(targets.get(h.target).boot, "timeouts") as timeouts:
+            unlock.bind(h, "t", {})
+        self.assertIsNone(self.record(h))
+        self.assertTrue(unlock.takes_password(h))
+        unlock.bootrelay.no_boot_ssh.assert_not_called()
+        timeouts.assert_called_once_with(h, "t")
+
     def test_a_start_that_tang_opened_takes_it_out(self):
         """The running system reaches Tang over the VPN, the boot system does not: only a start says that it works (30 Dec 2026)."""
         h = self.host()

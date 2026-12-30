@@ -32,7 +32,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
 from . import targets as systems
-from . import addflow, addone, adminlogin, adopt, applyask, freshlogin
+from . import addflow, addone, adminlogin, adopt, applyask, freshlogin, people as peoplemod
 from .access import DeviceError
 from . import areas as areasmod
 from .areas import ICONS, NAV
@@ -1226,6 +1226,7 @@ control node remembers that address.</span></p>
 {% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->"|safe, overview_details())|replace("<!--kiwi:extras-->"|safe, overview_extras())|replace("<!--kiwi:next-step-->"|safe, overview_step()) }}</div>
 {% elif tab in ("services", "backups", "history") and ui_body %}<div class="adw-col adw-ov">{{ ui_body }}</div>
 {% elif tab == "overview" %}
+{% if m.join_waiting %}<p class="banner">{{ m.join_waiting }}</p>{% endif %}
 {% if m.bars %}<div class="stats">{% if m.facts.uptime is number and m.facts.uptime %}<div class="stat"><span class="lbl">Uptime</span>
 <b>{{ age(m.facts.uptime) }}</b><span class="cap">since its last boot</span></div>{% endif %}
 {% for b in m.bars %}<div class="stat"><span class="lbl">{{ b.label }}</span><b class="{{ b.level }}">{{ b.pct }}<small> %</small></b>
@@ -2997,7 +2998,7 @@ def wants_json(request):
 # field the page shows empty while the app shows it: At boot on the Overview, 25 Dec 2026)
 LISTED = ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip",
           "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready",
-          "standby", "address", "at_boot")
+          "standby", "address", "at_boot", "join_waiting")
 
 
 def in_a_thread(route):
@@ -6893,12 +6894,17 @@ def make_app(control: Control):
         show = show if show in dict(timeline.FILTERS) else "all"
         days = timeline.by_day(timeline.keep(timeline.merge(own=own, jobs=jobs, log=mine), show)) if tab == "history" else []
         m["mesh"] = machtable.mesh_of(machtable.masters_in_use(_info)).get(name, "")     # two masters: a master's range
+        # A restart or a handover can leave the cached listing behind the state.
+        if tab == "overview":
+            m["join_waiting"] = uimod.JOIN_WAITING if name in peoplemod.joining(control._joins_of()) else ""
         shared = {}
         if not classic(request):            # Kiwi Server's hero, view switcher and Overview (kiwiserver.ui)
             net = page_net(request=request)[0]
             if tab == "overview":           # (its System fold's app chips say their titles when pointed at)
                 net["titles"] = module_titles()
             for x in net["machines"]:       # its reinstall over the network in full: whether it can be, and why not
+                if x["name"] == name and tab == "overview":
+                    x["join_waiting"] = bool(m["join_waiting"])
                 if x["name"] == name and not net["locked"]:
                     try:
                         x["netboot"] = control.netboot_state(name)
@@ -8988,7 +8994,9 @@ def make_app(control: Control):
         at = {m["name"]: m for m in placed([])[0]}
         busy = control.building()
         nb = control.netboot_states()       # a reinstall over the network under way: its state (none: left out)
+        joining = peoplemod.joining(control._joins_of())
         out["hosts"] = [dict({k: v for k, v in h.items() if k not in ("dir", "iso")},
+                             join_waiting=h["name"] in joining,
                              where=str((at.get(h.get("name")) or {}).get("site") or h.get("site") or "home"),
                              moved=bool((at.get(h.get("name")) or {}).get("moved")),
                              media={k: v for k, v in control.media_state(h.get("name") or "", building=busy).items()
@@ -9707,9 +9715,8 @@ def make_app(control: Control):
         mine = {u["user"] for u in v["users"] if u["how"] == "join"}
         if not all((k in mine or v.get("more")) and a in ["-"] + v["accounts"] for k, a in join.items()):       # (one that is not listed: the command looks)
             raise KiwiError("These users changed meanwhile. Nothing was changed: look again.")
-        pairs = ["%s=%s" % x for x in sorted(join.items())]
+        pairs = uimod.sign_on_pairs(v, join)
         if v["connected"]:
-            pairs = [p for p in pairs if not p.endswith("=-")]
             if not pairs:
                 raise KiwiError("Choose an account first.")
             return control.start("handover", [host], user=who, module=app, at=",".join(pairs)), {}

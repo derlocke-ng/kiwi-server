@@ -1026,7 +1026,8 @@ def boot_keys_out(fleet):
         has, gone, out = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), []
         keep = {}
         for p, e in gone.items():
-            there = [m for m in fleet.hosts if p in (has.get(m) or [])]
+            # A missing entry cannot settle a notice made while the key was still there.
+            there = [m for m in fleet.hosts if p in (has.get(m) or []) or (m not in has and m in (e.get("still") or []))]
             out += [(e.get("name") or "", m) for m in e.get("still") or [] if m in fleet.hosts and m not in there]
             if there:
                 keep[p] = dict(e, still=[m for m in e.get("still") or [] if m in there])
@@ -1143,9 +1144,15 @@ def install_ssh(host):
 
 def takes_password(host):
     """Can its boot system take the LUKS password over SSH: where Tang is to do, until an apply has taken Boot SSH out."""
-    if not systems.get(host.target).boot.SERVER:
+    boot = systems.get(host.target).boot
+    if not boot.SERVER:
         return False
-    return bool(host.cfg["unlock"].get("ssh")) or (tang_only(host) and not _boot_ssh_out(host))
+    if host.cfg["unlock"].get("ssh"):
+        return True
+    if tang_only(host):
+        return not _boot_ssh_out(host)
+    # Even an empty list means the running deployment still has Boot SSH.
+    return boot is _dracut and host.fleet is not None and isinstance(_json_at(host.fleet, CONTROLLER_KEYS_IN).get(host.name), list)
 
 
 def _boot_ssh_out(host):
@@ -1260,7 +1267,9 @@ def _initramfs_ssh(host, tgt, servers=None, images=None):
         # which controllers' keys its boot system has now: the kit says `ready` by it (a kernel's that was not made has the ones of
         # before, and may still let a controller in that is gone)
         got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
-        if install_ssh(host) and not left:
+        if "boot-pending" in out:
+            host.boot_ssh_pending = True
+        elif install_ssh(host) and not left:
             if got.get(host.name) != now:
                 _keep_json(host.fleet, CONTROLLER_KEYS_IN, dict(got, **{host.name: now}))
         elif left and got.get(host.name) is False:      # (in some of its kernels again)
@@ -1403,6 +1412,11 @@ def boot_ssh_off(host, tgt, images=None, proven=False):
         host.boot_ssh_pending = True
         util.warn("%s: its Boot SSH is off, but still in its boot system: %s. The next apply tries again" % (host.name, str(e).splitlines()[-1][:160]))
         return False
+    if b"boot-pending" in out.splitlines():
+        host.boot_ssh_pending = True
+        if went:
+            util.say("%s will stop using Boot SSH when the new deployment starts." % host.name)
+        return went
     bootrelay.no_boot_ssh(host)
     if left:
         host.boot_ssh_pending = True
@@ -1514,11 +1528,12 @@ def bind(host, tgt, servers, force=False):
         from . import tangkeys
         tangkeys.applied_now(host.fleet, host.name, tangkeys.binding(host.cfg["unlock"]))
     if alone:
+        removed = False
         if proof and not there and not images_left(host)[0]:
-            boot_ssh_off(host, tgt, said, proven=True)
+            removed = boot_ssh_off(host, tgt, said, proven=True)
         elif not _boot_ssh_out(host):
             keep_boot_ssh(host, tgt, servers, said)
-        if _boot_ssh_out(host) and hasattr(boot, "timeouts"):
+        if (removed or _boot_ssh_out(host)) and hasattr(boot, "timeouts"):
             boot.timeouts(host, tgt)
     return changed
 

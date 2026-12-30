@@ -106,6 +106,16 @@ class TestControllersApi(test_api_node_writes.NodeApi):
 
 
 class TestAsSoonAsItAnswers(Node):
+    def test_a_missing_record_does_not_confirm_a_key_is_gone(self):
+        self.c.set_unlock_key("pixel", KEYS[0])
+        self.has("lime", keys=KEYS[:1])
+        self.states = {"lime": "down"}
+        self.assertEqual(self.c.set_unlock_key("pixel", None), ["lime"])
+        unlock._keep_json(self.f, unlock.CONTROLLER_KEYS_IN, {})
+        self.assertEqual(unlock.boot_keys_out(self.f), [])
+        self.has("lime")
+        self.assertEqual(unlock.boot_keys_out(self.f), [("pixel", "lime")])
+
     def test_a_key_that_comes_is_written_machine_by_machine_and_later_where_one_is_off(self):
         self.has(*self.HOSTS)
         self.states = {"lime": "down", "quince": "asleep"}
@@ -358,6 +368,16 @@ class TestTheCommand(Net):
                 mock.patch.dict(os.environ, KIWI_CONTROL_JOB="1"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             rc = cli.main(["unlock", self.f.path, *names, "--boot-keys"])
         return rc, wrote, out.getvalue()
+
+    def test_the_command_does_not_claim_staged_keys_or_turn_boot_ssh_back_on(self):
+        with mock.patch.object(unlock, "install_ssh", side_effect=lambda h: h.name != "lime"):
+            with mock.patch.object(unlock, "_initramfs_ssh") as put, mock.patch.object(remote, "reach", return_value="t"), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                put.side_effect = lambda h, *a: setattr(h, "boot_ssh_pending", True)
+                cli.main(["unlock", self.f.path, "lime", "quince", "--boot-keys"])
+            self.assertEqual([c.args[0].name for c in put.call_args_list], ["quince"])
+            self.assertNotIn("has the SSH keys of now", out.getvalue())
+            self.assertIn("restart", out.getvalue())
 
     def test_off_or_waiting_at_boot_is_no_failure(self):
         rc, wrote, out = self.run_it(waits=["quince"], lime=remote.Unreachable("lime: timed out"), quince=KiwiError("the machine is waiting"))

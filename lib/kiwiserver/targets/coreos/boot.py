@@ -61,6 +61,7 @@ mf=/etc/kiwi-server/unlock-boot.mark
 if [ -n "${MARK:-}" ] && [ "$(cat $mf 2>/dev/null)" = "$MARK" ] && [ -f /etc/ssh/dracut_ssh_host_ed25519_key.pub ] \
         && [ "$(cat /etc/dracut-sshd/authorized_keys 2>/dev/null)" = "$keys" ] \
         && rpm-ostree initramfs 2>/dev/null | grep -q 'Initramfs regeneration: enabled'; then
+    deployment_state "$(next_deployment)"
     cut -d' ' -f1,2 /etc/ssh/dracut_ssh_host_ed25519_key.pub
     # KIWI_RELAY_SAY
     exit 0
@@ -157,6 +158,7 @@ rpm-ostree initramfs | grep -q 'Initramfs regeneration: enabled' ||
 if [ -n "${MARK:-}" ]; then mkdir -p /etc/kiwi-server; printf %s "$MARK" > $mf; fi
 # KIWI_RELAY_SAY
 cut -d' ' -f1,2 $k.pub
+deployment_state "$(next_deployment)"
 '''
 
 # CoreOS: the same time limits for the unlock in its initramfs, and the hardware watchdog
@@ -212,7 +214,12 @@ next_deployment() {
     esac
 }
 field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\[\([^]]*\)\].*/\1/p"; }
+# A staged change, or no answer, says nothing about the running boot system.
+deployment_state() {
+    case $1 in *'"booted":true'*) ;; *) echo boot-pending ;; esac
+}
 '''
+PREPARE_DRACUT_SSHD = NEXT_DEPLOYMENT + PREPARE_DRACUT_SSHD
 RING_TIMEOUTS_COREOS = "set -eu" + RING_TIMEOUT_FILES + NEXT_DEPLOYMENT + r'''
 set -- --track /etc/kiwi-curl/.curlrc --track /etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf
 [ -f /etc/systemd/system.conf.d/50-kiwi-watchdog.conf ] && set -- "$@" --track /etc/systemd/system.conf.d/50-kiwi-watchdog.conf
@@ -296,7 +303,7 @@ esac
 layered() { case $(field "$1" requested-packages) in *'"dracut-sshd"'*) true ;; *) false ;; esac; }
 if layered "$nx"; then there=1; fi
 for f in $d $k $k.pub $r $mf; do if [ -e "$f" ]; then there=1; fi; done
-[ -n "$there" ] || exit 0
+[ -n "$there" ] || { deployment_state "$nx"; exit 0; }
 if [ -n "$regen" ] && ! out=$(ostree_waits initramfs --disable 2>&1); then
     case $out in *"already disabled"*) ;; *) printf '%s\n' "$out" >&2; exit 1 ;; esac
 fi
@@ -308,7 +315,9 @@ fi
 rm -rf "${d:?}" "${r:?}"; rm -f $k $k.pub $mf
 echo removed
 # another deployment, kept for a rollback, still has it in its boot system on /boot (the next one: no longer)
-nx=$(next_deployment) || exit 0
+nx=$(next_deployment) || nx=
+deployment_state "$nx"
+[ -n "$nx" ] || exit 0
 had() { tr -d ' \n' | grep -o '"requested-packages":\[[^]]*\]' | grep -c '"dracut-sshd"' || true; }
 if [ "$(rpm-ostree status --json 2>/dev/null | had)" -gt "$(printf '%s' "$nx" | had)" ]; then echo "kept for a rollback"; fi
 '''

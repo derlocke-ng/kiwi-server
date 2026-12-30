@@ -477,7 +477,11 @@ case "$1 ${2:-}" in
 "status --jsonpath")
     [ ! -e $S/no-answer ] || { echo "error: Unknown option --jsonpath" >&2; exit 1; }
     [ "$3" = '$.deployments[0]' ] || { echo "rpm-ostree $*: not stood in for" >&2; exit 9; }
-    printf '[\n  %s\n]\n' "$(next)" ;;
+    if [ -e $S/pending ]; then
+        printf '[\n  %s\n]\n' "$(next)" | sed 's/"booted" : true/"booted" : false/; s/"staged" : false/"staged" : true/'
+    else
+        printf '[\n  %s\n]\n' "$(next)"
+    fi ;;
 "status --jsonpath="*) echo "rpm-ostree $*: not stood in for" >&2; exit 9 ;;
 "initramfs-etc --untrack-all") rm -f $S/etc ;;
 "initramfs-etc --track") shift; for a; do [ "$a" = --track ] || echo "$a" >> $S/etc; done ;;
@@ -632,6 +636,37 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
             .replace('"booted" : true', '"booted" : false')
         util.write_text(m.path("state", "rollback"), rollback)
         return m
+
+    def test_coreos_records_only_the_booted_deployment(self):
+        for ssh in (False, True):
+            with self.subTest(ssh=ssh):
+                m, h = self.coreos_with_rollback(), self.host("coreos", ssh)
+                h.fleet.hosts = {"quince": h}
+                unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_GONE, {"abc": {"name": "pixel", "still": ["quince"]}})
+                util.write_text(m.path("state", "pending"), "")
+
+                def apply():
+                    if not ssh:
+                        return self.off(m, h)
+                    with mock.patch.object(unlock.remote, "run", lambda tgt, script, data: m.run(script, data)), \
+                            mock.patch.object(unlock.remote, "addresses", return_value=["192.0.2.7"]), \
+                            mock.patch.object(bootrelay, "boot_targets", return_value=[]), \
+                            mock.patch.object(bootrelay, "coreos_part", return_value=("", "")), \
+                            mock.patch.object(bootrelay, "named", side_effect=lambda h, lines, key: lines), \
+                            mock.patch.object(bootrelay, "took"), mock.patch.object(unlock, "authorized_lines", return_value=["restrict ssh-ed25519 AAAAnew"]):
+                        unlock._initramfs_ssh(h, "root@quince")
+
+                for _ in range(2):         # also the fast path on a second apply
+                    apply()
+                    self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"], ["abc"])
+                    self.assertTrue(unlock.takes_password(h))
+                    self.assertEqual(unlock.boot_keys_out(h.fleet), [])
+                os.remove(m.path("state", "pending"))
+                apply()
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"], [] if ssh else False)
+                self.assertEqual(unlock.takes_password(h), ssh)
+                self.assertEqual(unlock.boot_keys_out(h.fleet), [("pixel", "quince")])
+                self.assertEqual(unlock.boot_keys_out(h.fleet), [])
 
     def test_coreos_clevis_time_limits_come_back_beside_a_rollback(self):
         """The whole status was read, the rollback's arguments named kiwi-curl: the time limits were never carried in again

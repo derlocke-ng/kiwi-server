@@ -4,6 +4,7 @@ backup, `apply`, `status` — so one place knows how a host is addressed and how
 """
 import base64
 import contextlib
+import contextvars
 import gzip
 import hashlib
 import os
@@ -327,6 +328,18 @@ def installed_anew(host, login):
         f.write("".join("%s %s\n" % (a, k) for a in new for k in keys))
 
 
+# Only the probes of this one call count. Several machines can be asked at once.
+_failures = contextvars.ContextVar("ssh_failures", default=None)
+
+
+def _connection_error(address, port, reason):
+    if isinstance(reason, ConnectionRefusedError) or reason == "Connection refused":
+        return "%s refused the SSH connection on port %s." % (address, port)
+    if isinstance(reason, socket.timeout) or reason == "Connection timed out":
+        return "The SSH connection to %s on port %s timed out." % (address, port)
+    return "SSH could not reach %s on port %s." % (address, port)
+
+
 def _through_jump(address, port, timeout, greeting=False):
     """With KIWI_SSH_JUMP: is the port open as the jump host sees it (and does SSH greet there)? None
     without a jump host. Where every login goes through it, "answers from where we are" means from there:
@@ -340,10 +353,14 @@ def _through_jump(address, port, timeout, greeting=False):
     probe = "exec 3<>/dev/tcp/%s/%d" % (address, int(port)) + ("; head -c 4 <&3 | grep -q SSH-" if greeting else "")
     try:
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", jump,
-                            "timeout %d bash -c %s 2>/dev/null" % (int(timeout) + 1, shlex.quote(probe))],
+                            "LC_ALL=C timeout %d bash -c %s" % (int(timeout) + 1, shlex.quote(probe))],
                            capture_output=True, timeout=int(timeout) + 15)
     except (OSError, subprocess.TimeoutExpired):
         return False
+    failed = _failures.get()
+    if failed is not None and not greeting and r.returncode in (1, 124):
+        reason = "Connection timed out" if r.returncode == 124 else "Connection refused" if b"Connection refused" in r.stderr else ""
+        failed.setdefault(address, _connection_error(address, port, reason))
     return r.returncode == 0
 
 
@@ -404,7 +421,10 @@ def _answers(address, port=22, timeout=2):
     try:
         socket.create_connection((address, port), timeout=timeout).close()
         return True
-    except OSError:
+    except OSError as e:
+        failed = _failures.get()
+        if failed is not None and not isinstance(e, socket.gaierror):
+            failed.setdefault(address, _connection_error(address, port, e))
         return False
 
 
@@ -422,11 +442,15 @@ def speaks_ssh(address, port=22, timeout=4):
         return False
 
 
+def _lan_address(host):
+    net = host.cfg.get("network") or {}
+    return str(net["address"]).split("/", 1)[0] if not net.get("dhcp", True) and net.get("address") else ""
+
+
 def addresses(host):
     """Where this machine may answer, its name first. A standby: its own addresses only, never its
     master's name, public address or mesh address (own_name)."""
-    net = host.cfg.get("network") or {}
-    fixed = str(net["address"]).split("/", 1)[0] if not net.get("dhcp", True) and net.get("address") else ""
+    fixed = _lan_address(host)
     if getattr(host, "standby_of", None):
         own = [getattr(host, "standby_endpoint", ""), fixed]
         return [a for i, a in enumerate(own) if a and a not in own[:i]]
@@ -472,6 +496,25 @@ class Unreachable(KiwiError):
     """No answer, as distinct from a machine that refuses a login or a command."""
 
 
+def tried(host):
+    """The usual answer and, if none, the first failure away from the VPN name (the LAN address first)."""
+    failed = {}
+    token = _failures.set(failed)
+    try:
+        there = answering(host)
+    finally:
+        _failures.reset(token)
+    if there or not failed:
+        return there, ""
+    failed.pop(host.hostname, None)
+    return None, failed.get(_lan_address(host)) or next(iter(failed.values()), "")
+
+
+class _LastResort(str):
+    """Keep trying the name as before. If that fails too, say what the address answered."""
+    why = ""
+
+
 def reach(host, override=None):
     """user@address, for an address that answers from where we are now.
 
@@ -485,10 +528,16 @@ def reach(host, override=None):
         if setup_opts(override):
             return override        # the port that proved the key, even if another one is open
         return target(host, override) if remote_port_answers(override, ssh_port(host)) else override
-    there = answering(host)
-    if there is None and not os.environ.get("KIWI_SSH_JUMP", "").strip() and leads_nowhere(target(host).rsplit("@", 1)[-1].split(":")[0]):
-        raise Unreachable("%s does not answer, and its name leads nowhere from here: is it set up, and on?" % host.name)
-    return there or target(host)
+    there, why = tried(host)
+    if there:
+        return there
+    last = target(host)
+    if not os.environ.get("KIWI_SSH_JUMP", "").strip() and leads_nowhere(address_of(last)):
+        raise Unreachable(why or "%s does not answer, and its name leads nowhere from here: is it set up, and on?" % host.name)
+    if why:
+        last = _LastResort(last)
+        last.why = why
+    return last
 
 
 def answering(host):
@@ -631,7 +680,14 @@ def _fail_as(where, r):
         raise NamedError("host-key-changed", "%s: the machine's SSH host key is not the one on record (reinstalled?) — "
                          "when that is expected: ssh-keygen -R %s -f %s" % (where, host, KNOWN_HOSTS or "~/.ssh/known_hosts"))
     away = r.returncode == 255 and ("ssh: connect to host " in text or "ssh: Could not resolve hostname " in text)
-    e = (Unreachable if away else KiwiError)("%s: %s" % (where, lines[-1]))
+    if r.returncode == 255 and getattr(where, "why", "") and "open failed: connect failed:" in text:
+        away = True
+    why = getattr(where, "why", "") if away else ""
+    if not why and away and "ssh: Could not resolve hostname " in lines[-1]:
+        earlier = re.search(r"ssh: connect to host (\S+) port (\d+): (.+)", text)
+        if earlier:
+            why = _connection_error(*earlier.groups())
+    e = (Unreachable if away else KiwiError)(why or "%s: %s" % (where, lines[-1]))
     e.status = r.returncode         # (what the command there ended with)
     raise e
 
@@ -727,6 +783,8 @@ def run_into(tgt, script, out, chunk=1 << 20, popen=subprocess.Popen):
     rc = p.wait()
     told.join(10)
     if rc != 0:
+        if rc == 255 and getattr(tgt, "why", "") and said and not n:
+            _fail(tgt, subprocess.CompletedProcess(argv, rc, b"", said[0]))
         lines = (said[0] if said else b"").decode(errors="replace").strip().splitlines()
         raise KiwiError("%s: %s" % (tgt, lines[-1] if lines else "it ended with %d" % rc))
     return n

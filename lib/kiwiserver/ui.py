@@ -403,6 +403,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "table_state": "unknown" if locked else "bad" if phase == "invalid" and not new else said.get("state") or "unknown", "answered": bool(said), "new": new, "problems": problems,
             "notes": said.get("notes") or [], "details": said.get("details") or [], "facts": said.get("facts") or {}, "story": said.get("story") or "",
             "locked": bool(said.get("locked")), "output": said.get("output") or "", "pending": pending,
+            "join_waiting": bool(listed.get("join_waiting")),
             "at_boot": listed.get("at_boot") or "",           # its At boot (docs/design/unlock.md), for a machine that waits
             "opened": said.get("opened") if isinstance(said.get("opened"), dict) else None,       # (the control node's: opened_row)
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
@@ -1748,11 +1749,16 @@ def first_step(m, first=""):
     return group("", [row("Not installed", words, buttons=[act])], where="controller", key="first-step")
 
 
+JOIN_WAITING = "An account takeover is pending. Apply this machine with the secret store open."
+
+
 def machine_overview(m, first="", titles=None):
     name, f, parts = m["name"], m["facts"], []
     banner = machine_banner(m)
     if banner:
         parts.append(banner)
+    if m.get("join_waiting"):
+        parts.append({"kind": "note", "text": JOIN_WAITING, "links": []})
     if banner and banner["button"]["do"] in ("run:wake:%s" % name, "check:%s" % name) and power_on_rows(m):
         parts.append(group("", power_on_rows(m)))       # unreachable: why Power on cannot wake it, under its banner
     # the banner says it, with Unlock disk: not a second time under Problems (docs/design/look.md, one fact once)
@@ -4374,7 +4380,7 @@ def _stays_rows(q, leave=(), kept=None):
     kept = dict({r["host"]: r["kept"] for r in q["rows"] if r.get("kept")}, **(kept or {}))
     rows = [row(r["host"], DELETE_STATES["unsure" if r.get("unsure") else "stays"]) for r in q["rows"] if r["host"] in leave]
     rows += [disk_row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
-             for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"
+             for (a, b), d in zip(disk_rows(dict(r, server="", provider=[])), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"
              and not (r["host"] in kept and (d["what"] in ("missing", "twice", "copy", "unknown") or d["what"] == "other" and d["dev"] in [x["disk"] for x in kept[r["host"]]]))]
     return rows + [x for n, disks in kept.items() if n not in leave for x in kept_rows(disks, n)]
 
@@ -4412,10 +4418,16 @@ def delete_place(q):
             return DELETE_STATES["kept" if r.get("kept") else "done"]
         if r["why"]:
             return r["why"]
+        if r.get("answers") is False:
+            return "%s does not answer." % r["host"]
         n = sum(1 for d in r["disks"] if d["fate"] == "goes")
         return "Formatted at its hosting provider" if r["rented"] else "%s LUKS keys" % (
             "Its disk loses its" if n == 1 else "%d disks lose their" % n)
-    parts.append(group("Machines", [row(r["host"], line(r)) for r in q["rows"]]))
+    machines, folded = [], len(q["rows"]) > 10
+    for r in q["rows"]:
+        disks = kept_rows(r.get("kept") or []) + [disk_row(a, b) for a, b in disk_rows(r)]
+        machines.append(row(r["host"], line(r), expand=disks, open=not folded))
+    parts.append(group("Machines", machines))
     lost = {}
     for r in q["rows"]:
         for x in r["lost"]:
@@ -4426,7 +4438,9 @@ def delete_place(q):
     if q["outside"]:
         parts.append({"kind": "note", "text": DELETE_OUTSIDE, "links": []})
     # (with the ones that went before a cut)
-    stays = _stays_rows(q, kept=began.get("kept")) + copy_rows(dict(_left_of(q, "copy"), **(began.get("copies") or {}))) + iso_rows(
+    # Keep the disks inside their folds. Those of machines removed before a cut still need their own rows.
+    stays = _stays_rows({"rows": []} if folded else q, kept=began.get("kept"))
+    stays += copy_rows(dict(_left_of(q, "copy"), **(began.get("copies") or {}))) + iso_rows(
         dict(_left_of(q, "isos"), **(began.get("isos") or {})))
     if stays:
         parts.append(group("Not erased", stays))
@@ -5778,10 +5792,19 @@ SIGN_ON_INFO = "Nobody: the user stays with its own password, and that person's 
 
 def joined_words(got, host):
     """What `accounts join` answered (its JSON), in one line: a job of the control node, done, or noted until the next apply."""
+    if got.get("users") and not any(u["account"] for u in got["users"]):
+        return "The control node is saving your choice." if got.get("job") else "Nobody will take over."
     if got.get("job"):
         return "The control node hands over on %s now: Activity shows it" % host
     waits = [u["user"] for u in got.get("users") or [] if u["account"] and not u["done"]]
     return "%s: handed over with the next apply of %s" % (facts.listed(waits, 40), host) if waits else "Handed over on %s" % host
+
+
+def sign_on_pairs(v, join):
+    """Keep a choice of Nobody even after connection if it cancels a pending or suggested account."""
+    offered = {u["user"] for u in v.get("users", []) if (u.get("noted") or u.get("account")) not in (None, "", "-")}
+    return ["%s=%s" % (user, account) for user, account in sorted(join.items())
+            if account and (account != "-" or not v["connected"] or user in offered)]
 
 
 def sign_on_place(v):
@@ -5795,14 +5818,20 @@ def sign_on_place(v):
             asks = True
             rows.append(field(u["user"], "join:" + u["user"], "choice", u.get("noted") or u["account"] or "-", sub=beside(has)[0],
                               options=[("-", "Nobody")] + [(a, a) for a in v["accounts"]]))
+        elif u["how"] == "email":
+            email = u.get("email")
+            address = "%s uses %s." % (u["account"], email) if email else ""
+            rows.append(row(u["user"], has, value=address if len(address) <= 140 else email, lines=0))
         else:
-            rows.append(row(u["user"], beside("%s. %s" % (has, "Forgejo asks to link at the first login" if u["how"] == "asks" else "The account of this email joins it"))[0]
-                            or has, lines=0))
+            rows.append(row(u["user"], beside("%s. Forgejo asks to link at the first login" % has)[0] or has, lines=0))
     if v.get("more"):
         rows.append(row("%d more" % v["more"], "Not listed", info=info_of("One by its name: kiwi-server accounts NETWORK join %s@%s USER=ACCOUNT" % (v["app"], v["host"]))))
     admins = ([row(facts.listed(v["admins"], TEXT_LIMITS["title"]), "The network's admin%s" % ("" if len(v["admins"]) == 1 else "s"))] if v.get("admins") else []) + (
         [row(v["admin"], "%s's own admin" % app, pills=[(LOGIN_CHIPS["emergency"], "dim")])] if v.get("admin") else [])
-    parts = [group("Users there now", rows or [row("None", "Everybody there has an account", lines=0)], desc="Which account takes over?" if asks else "",
+    desc = "Which account takes over?" if asks else ""
+    if v["app"] == "immich":
+        desc = "Immich links an account only if it uses the same email address."
+    parts = [group("Users there now", rows or [row("None", "Everybody there has an account", lines=0)], desc=desc,
                    info=SIGN_ON_INFO if asks else ""), group("Admins", admins)]
     parts = [p for p in parts if p["rows"]]
     head = {"key": "account-sign-on", "back": BACK_TO_ACCOUNTS, "title": "Own users" if foot else "Enable single sign-on",

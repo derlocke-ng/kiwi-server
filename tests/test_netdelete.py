@@ -639,6 +639,50 @@ class TestDeleteNetwork(Base):
         self.assertEqual([x["what"] for x in netdelete.nowhere(h, q, {})], ["cloud"])
 
     # ---- Kiwi Server's window ----
+    def test_each_machine_shows_the_disks_it_already_named(self):
+        from kiwiserver import luks, uihtml
+        path = self.net()
+        self.down.add("fig")
+        luks.note_data(cli.config.Fleet.load(path).hosts["fig"], ["44444444-dddd"])
+        found = dict(FOUND, data=[{"dev": "/dev/sdb", "uuid": "2222", "at": "/mnt/files"}], copy=["/dev/sdc"])
+        with mock.patch.object(self, "disks", return_value=found), mock.patch.object(wipe, "ask", wraps=self.asked) as ask:
+            q = json.loads(self.cli(path, "--porcelain")[1])
+            for count in (10, 11):
+                rows = q["rows"] + [dict(q["rows"][1], host="tree%d" % i) for i in range(count - 3)]
+                parts = ui.delete_place(dict(q, rows=rows))["parts"]
+                machines = parts[0]["rows"]
+                self.assertEqual(parts[-1]["fields"][-1]["name"], "typed")
+                for machine, r in zip(machines, rows):
+                    self.assertEqual(machine["title"], r["host"])
+                    self.assertEqual(machine.get("expand"), [ui.disk_row(a, b) for a, b in ui.disk_rows(r)])
+                    self.assertEqual(machine.get("open"), count <= 10)
+                html = uihtml.group(parts[0], mock.Mock())
+                self.assertEqual(html.count('<details class="adw-exp" open>'), count if count <= 10 else 0)
+                self.assertIn("A copy of the data disk", html)
+                if count > 10:
+                    self.assertNotIn("/dev/sdc", str(parts[1:]))
+            self.assertEqual(ask.call_count, 3)
+            rc, out = self.cli(path, "--dry-run", "--leave", "fig")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("fig does not answer", out)
+            for title, sub in ui.disk_rows(q["rows"][1]):
+                self.assertIn("%s: %s" % (title, sub), out)
+            self.assertIn("/dev/sdc: A copy of the data disk", out)
+            silent = dict(q["rows"][0], rented=True, server="rented", why="")
+            preview = ui.delete_place(dict(q, rows=[silent]))["parts"][0]["rows"][0]
+            self.assertIn("fig does not answer", preview["sub"])
+            self.assertIn("fig: LUKS UUID 44444444-dddd", str(ui.delete_place(dict(q, rows=[silent]))))
+
+    def test_a_partial_erase_names_the_disks_it_left_before_the_next_try(self):
+        path = self.net()
+        fleet = cli.config.Fleet.load(path)
+        kept = [{"disk": "/mnt/files", "why": "still opens with its LUKS key"}]
+        wipe.note(fleet, fleet.hosts["fig"], wipe.PART, kept=kept)
+        self.down.add("fig")
+        q = json.loads(self.cli(path, "--porcelain")[1])
+        self.assertIn(ui.kept_rows(kept)[0], ui.delete_place(q)["parts"][0]["rows"][0]["expand"])
+        self.assertIn("not erased: data disk /mnt/files", self.cli(path, "--dry-run")[1])
+
     def test_its_window_says_what_goes_and_waits_for_every_answer(self):
         path = self.net()
         self.lost = {"plum": [{"what": "disk-mnt-films", "why": "/mnt/films: x"}]}

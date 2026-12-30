@@ -852,11 +852,12 @@ def persons_api(fleet_dir, key=None):
     return out
 
 
-def join_api(fleet_dir, host, app, pairs, key=None):
+def join_api(fleet_dir, host, app, pairs=None, key=None):
     """Which account takes over which user of an app's own ({user: account, "-" for nobody}), at the control node (POST /api/accounts/sign-on/HOST/APP), which keeps
-    it for the next apply or does it now: {"job": id or ""}."""
+    it for the next apply or does it now: {"job": id or ""}. Without pairs, read the question with those choices."""
     api, _key = api_for(fleet_dir, key)
-    status, out = api.call("POST", "/api/accounts/sign-on/%s/%s" % (urllib.parse.quote(host, safe=""), urllib.parse.quote(app, safe="")), {"join": pairs, "enable": False})
+    path = "/api/accounts/sign-on/%s/%s" % (urllib.parse.quote(host, safe=""), urllib.parse.quote(app, safe=""))
+    status, out = api.call("GET", path) if pairs is None else api.call("POST", path, {"join": pairs, "enable": False})
     if status in (404, 405) and "error" not in out:
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
     if status != 200:
@@ -2483,7 +2484,7 @@ def waiting_api(fleet_dir, key=None):
         raise KiwiError("the control node refused (%s)" % _said(status, out))
     said = out.get("waiting") or {k: out.get(k) or [] for k in ("changed", "newer_release")}    # (an older node: as listed)
     return dict({k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}, groups_wait=out.get("groups_wait"), restored=out.get("restored"),
-                release=out.get("release"))
+                release=out.get("release"), join_waiting={h["name"]: h["join_waiting"] for h in out.get("hosts") or [] if "join_waiting" in h})
 
 
 def restored_api(fleet_dir, key=None, publish=False, remove=()):

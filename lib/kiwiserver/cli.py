@@ -2494,7 +2494,7 @@ def vpn_open(ms, host, role, page=""):
 
 
 def cmd_list(args):
-    from . import clientagent as clientagentmod
+    from . import clientagent as clientagentmod, people, ui
     fleet, roles, ms = load(args)
     out_dir = out_dir_for(args, fleet)
     rows = []
@@ -2519,6 +2519,7 @@ def cmd_list(args):
     own_ip = {x["name"]: x["address"] for x in masters} if len(masters) > 1 else {}
     changing = mastersmod.changing(fleet)
     cards = wakemod.known(fleet)    # what each said of its network card: whether Power on can wake it (wake.able)
+    joining = people.joining(people.joins(fleet_state(fleet).get("people") or {}))
     for h in fleet.hosts.values():
         errs = h.validate(roles)
         if not errs:
@@ -2535,7 +2536,7 @@ def cmd_list(args):
         onion = (h.module_settings or {}).get("onion") or {}
         media = systems.get(h.target).media.describe(h)
         rows.append({"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role, "standby_of": h.standby_of or "",
-                     "builder": media["builder"], "kernel_build": media["kernel_build"],
+                     "builder": media["builder"], "kernel_build": media["kernel_build"], "join_waiting": h.name in joining,
                      # the second master in use: the first one's name, whose standby master it can become again (masters.stand_by)
                      "second_of": masters[0]["name"] if h.name in [m["name"] for m in masters[1:]] else "",
                      "going_back": h is fleet.going_back(),          # ... and it is on its way there (what it waits for: --standby --dry-run)
@@ -2663,6 +2664,8 @@ def cmd_list(args):
                 changed, newer, judged, asking = got["changed"], got["newer_release"], "control", got["asking"]
                 restored, release = got.get("restored"), got.get("release")
                 group_waits = got.get("groups_wait")
+                for row in rows:
+                    row["join_waiting"] = (got.get("join_waiting") or {}).get(row["name"], row["join_waiting"])
             except KiwiError as e:
                 util.warn("what waits, as the control node says: %s; as this computer judges it instead"
                           % str(e).splitlines()[-1][:160])
@@ -2709,6 +2712,8 @@ def cmd_list(args):
         have = [k for k in ("script", "stack", "config", "ignition", "iso") if s.get(k)]
         state = "INVALID" if r["phase"] == "invalid" else (", ".join(have) if have else "-")
         print(fmt % (r["name"], r["hostname"], r["target"], "standby" if r["standby_of"] else r["role"], r["address"] or "", state))
+        if r["join_waiting"]:
+            print("    " + ui.JOIN_WAITING)
         if r["standby_of"]:
             print("    %s's standby master: the same master on its own machine (docs/design/standby.md)" % r["standby_of"])
         for e in r["errors"]:
@@ -7230,6 +7235,8 @@ def cmd_apply(args):
         tgt = remote.reach(h, args.ssh)
         from . import connect as connectmod
         if not args.ssh and tgt == remote.target(h) and not connectmod.resolves(h.hostname, 5):
+            if getattr(tgt, "why", ""):
+                raise remote.Unreachable(tgt.why)
             # nothing of it on record and its name resolves on the VPN only: a machine met for the first time
             net = h.cfg.get("network") or {}
             addr = str(net["address"]).split("/")[0] if not net.get("dhcp", True) and net.get("address") else ""
@@ -9795,18 +9802,35 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
     """accounts users APP@MACHINE: the users the app has of its own, which single sign-on would leave beside the accounts' (JSON).
     accounts join APP@MACHINE USER=ACCOUNT …: the account takes that user over: now, or with the next apply of a machine whose app has no
     single sign-on yet. USER=- : nobody (any more). Without a pair: those that were to wait for that apply, which is over."""
-    from . import erase as erasemod, handover, people as peoplemod, titles
+    from . import controlsync, erase as erasemod, handover, people as peoplemod, titles
     m, app = _app_of(fleet, roles, ms, acc, rest[0] if rest else "")
     key, there = "%s@%s" % (app, m["name"]), erasemod.machine(acc, modmod.PREFIX[roles[acc.role].node_type], acc)
     kept = statemod.read(_state_dir(fleet)).get("people") or {}
     if what == "users":
         if len(rest) != 1:
             raise KiwiError("accounts users APP@MACHINE")
-        names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh)[1]        # (who has an account now)
+        if to_control_node(fleet.dir) and not args.ssh:
+            try:
+                got = controlsync.join_api(fleet.dir, m["name"], app)
+            except KiwiError:
+                pass        # the local look still works with an older or unavailable control node
+            else:
+                print(json.dumps(got))
+                return
+        emails = {}
+        names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh, emails=emails)[1]
         got = handover.users(m, app, names)
-        noted = {u: names.get(i, a) for k, u, a, i in peoplemod.joins(kept) if k == key}
-        print(json.dumps(dict(got, key=key, title=titles.title(app), accounts=sorted(names.values()),
-                              users=[dict(u, noted=noted.get(u["user"], "")) for u in got["users"]])))
+        if app == "immich":
+            by_email = {mail.lower(): name for name, mail in emails.items()}
+            for u in got["users"]:
+                u["account"] = by_email.get(u["user"].lower(), u["account"])
+                u["email"] = emails.get(u["account"], "")
+        noted = peoplemod.choices(kept, key, names)
+        for u in got["users"]:
+            u["noted"] = noted.get(u["user"], "")
+            if u["noted"] == "-":
+                u["account"] = ""
+        print(json.dumps(dict(got, key=key, title=titles.title(app), accounts=sorted(names.values()))))
         return
     names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh)[1]
     if len(rest) == 1:                      # (the account counts, whatever it is called by now)
@@ -9823,7 +9847,6 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
             if to and not pid:
                 raise util.NamedError("no-such-account", "there is no account called %s" % to)
         if to_control_node(fleet.dir) and not args.ssh:     # (its state is what the apply reads: a note of this computer alone was read by nobody)
-            from . import controlsync
             got = controlsync.join_api(fleet.dir, m["name"], app, {u: to or "-" for u, to, _pid in want})
             util.say("the control node does it now" if got.get("job") else "noted at the control node: with the next apply of %s" % m["name"])
             print(json.dumps({"app": key, "job": got.get("job") or "", "users": [{"user": u, "account": to, "done": False} for u, to, _pid in want]}))
@@ -9838,7 +9861,7 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
             util.error(str(e), "%s: " % user)
             failed.append(user)
             continue
-        change_state(fleet, lambda s, user=user, to=to, pid="" if done else pid: peoplemod.join(s.setdefault("people", {}), key, user, to, pid))
+        change_state(fleet, lambda s, user=user, to=to, pid="" if done else pid: peoplemod.join(s.setdefault("people", {}), key, user, to or "-", pid))
         if to and not done:
             util.say("%s on %s: %s takes over the user %s with the next apply" % (handover.APPS[app], m["name"], to, user))
         out.append({"user": user, "account": to, "done": done})
@@ -10281,12 +10304,16 @@ def cmd_status(args):
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
         # its agent's report of the last minutes is enough; without one a login, but only where it
         # answers: a machine that is off is said at once, no login waits for it (1 Dec 2026)
-        found = remote.reach(h, args.ssh) if args.ssh else (remote.target(h) if got else remote.answering(h))
+        why = ""
+        if args.ssh or got:
+            found = remote.reach(h, args.ssh) if args.ssh else remote.target(h)
+        else:
+            found, why = remote.tried(h)
         tgt = found or remote.target(h)
         try:
             said, came = got if got else (None, None)
             if said is None and not found:
-                raise KiwiError("%s does not answer (%s)" % (h.name, ", ".join(remote.addresses(h))))
+                raise KiwiError(why or "%s does not answer (%s)" % (h.name, ", ".join(remote.addresses(h))))
             if said is None:            # no report of its agent from the last minutes: log in and ask
                 said = remote.run(tgt, facts.SCRIPT, timeout=STATUS_TIMEOUT).decode(errors="replace")
             human, data = facts.split(said)
@@ -16035,8 +16062,12 @@ def cmd_unlock(args):
         failed, back = [], "when it is back" if os.environ.get("KIWI_CONTROL_JOB") else "with its next apply"
         for h in todo:
             try:
+                if not unlock.install_ssh(h):       # still running the deployment before Boot SSH was switched off
+                    continue
                 if unlock._initramfs_ssh(h, remote.reach(h), servers):     # (a kernel's boot system not made: said by its kernel)
                     failed.append(h.name)
+                elif h.boot_ssh_pending:
+                    util.say("%s needs to restart before Kiwi can confirm its Boot SSH keys." % h.name)
                 else:
                     util.say("%s: its boot system has the SSH keys of now" % h.name)
             except KiwiError as e:

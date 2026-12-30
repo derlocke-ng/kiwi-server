@@ -3947,7 +3947,7 @@ class AccountsDialog(OffboardPages, Area):
     def sign_on_go(self, rest, typed=None):
         app, _c, host = rest.partition(":")
         on = self.sign_on_seen.get("connected")
-        pairs = ["%s=%s" % (k[5:], v) for k, v in (typed or dict()).items() if k.startswith("join:") and not (on and v in ("", "-"))]
+        pairs = uimod.sign_on_pairs(self.sign_on_seen, {k[5:]: v for k, v in (typed or {}).items() if k.startswith("join:")})
         if on and not pairs:
             return self.win.toast("Choose an account first.")
         self.nav.pop()

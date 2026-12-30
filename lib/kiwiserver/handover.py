@@ -5,6 +5,10 @@ Whose a user in an app is goes by the account's id, the one rule of erase.py. In
 the user of an app that is called like the person at the devices and controllers. That is shown before anything is done, and "Not theirs"
 leaves such a user alone.
 
+The same for an app that gets single sign-on when people have users of its own there already (`join`): whoever logs in with an account
+gets a new, empty user, unless their account takes over the old one. Paperless ties the account to the old user, Nextcloud's things go
+to the account's user, Forgejo itself asks to link at the first login.
+
 What moves, each with the app's own means:
 - Nextcloud: the files (`occ files:transfer-ownership`: into a folder "Transferred from …", with their shares and public links), the
   calendars (moved, as `occ dav:move-calendar` does it), the address books (copied: Nextcloud moves none);
@@ -28,6 +32,7 @@ PARTS = GIVES + ("immich",)                     # ...and looks here whether they
 BY_HAND = {"immich": "no transfer in Immich", "vault": "Give their organisations a new owner"}
 APPS = {"cloud": "Nextcloud", "git": "Forgejo", "paperless": "Paperless", "immich": "Immich", "vault": "Vaultwarden"}
 USER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}")          # an app's user name, as far as one is taken from an app's answer
+PAIR = re.compile(r"(%s)=(%s|-)" % (USER.pattern, USER.pattern))      # USER=ACCOUNT: whose the app's own user is from now on
 KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,62}/[a-z][a-z0-9-]{0,40}")       # MACHINE/APP
 MOST = 5000                     # users of one app that are read at most
 
@@ -52,14 +57,27 @@ $has = function ($uid) use ($one, $P) {
     $full = fn($l) => array_values(array_filter($l, fn($x) => (int)$x["n"] > 0));
     return ["files" => (int)$files[0]["n"], "calendars" => $full($cals), "books" => $full($books)];
 };
+$signin = function () {                 // (the accounts as Nextcloud's sign-in knows them; null without single sign-on)
+    if (!class_exists(\OCA\UserOIDC\Db\ProviderMapper::class)) return null;
+    foreach (Server::get(\OCA\UserOIDC\Db\ProviderMapper::class)->getProviders() as $p) if ($p->getIdentifier() === "accounts") return $p;
+    return null;
+};
 if ($op === "look") {
     $users = []; $mine = array_values(array_filter(explode(" ", $a))); $had = [];
     $people->callForAllUsers(function ($u) use (&$users, &$had, $has, $mine) {
         $uid = $u->getUID(); $sso = $u->getBackendClassName() === "user_oidc";
         if (count($users) < 5000) $users[] = ["user" => $uid, "id" => $sso ? $uid : "", "name" => $u->getDisplayName(), "on" => $u->isEnabled()];
-        if (in_array($uid, $mine, true)) { $h = $has($uid); $had[$uid] = ["files" => $h["files"], "calendars" => count($h["calendars"]), "books" => count($h["books"])]; }
+        if (in_array($uid, $mine, true) || ($b === "own" && !$sso && count($had) < 200)) { $h = $has($uid); $had[$uid] = ["files" => $h["files"], "calendars" => count($h["calendars"]), "books" => count($h["books"])]; }
     });
-    echo "KIWI ", json_encode(["users" => $users, "has" => (object)$had]), "\n";
+    echo "KIWI ", json_encode(["users" => $users, "has" => (object)$had, "connected" => $signin() !== null]), "\n";
+    exit(0);
+}
+if ($op === "make") {                   // an account's user before its first login there, as the sign-in itself makes it
+    $p = $signin(); if ($p === null) { fwrite(STDERR, "Nextcloud has no single sign-on yet\n"); exit(1); }
+    $u = Server::get(\OCA\UserOIDC\Db\UserMapper::class)->getOrCreate($p->getId(), $a);
+    $user = $people->get($u->getUserId()); if ($user === null) { fwrite(STDERR, "Nextcloud did not make the account's user\n"); exit(1); }
+    if ($b !== "" && in_array($user->getDisplayName(), ["", $u->getUserId()], true)) $user->setDisplayName($b);
+    echo "KIWI ", json_encode(["user" => $u->getUserId()]), "\n";
     exit(0);
 }
 $from = $people->get($a); $to = $people->get($b);
@@ -143,7 +161,14 @@ if op == "look":
     shown = User.objects.exclude(username__in=("consumer", "AnonymousUser")).order_by("id")[:5000]
     users = [{"user": u.username, "id": ids.get(u.id, ""), "name": u.get_full_name() or u.username, "on": u.is_active} for u in shown]
     say({"admin": os.environ.get("PAPERLESS_ADMIN_USER") or "admin", "users": users, "has": {
-        u["user"]: {"documents": docs.filter(owner__username=u["user"]).count()} for u in users if u["id"] in mine or u["user"] in mine}})
+        u["user"]: {"documents": docs.filter(owner__username=u["user"]).count()} for u in users if u["id"] in mine or u["user"] in mine or b == "own" and not u["id"]},
+        "connected": '"accounts"' in os.environ.get("PAPERLESS_SOCIALACCOUNT_PROVIDERS", "")})
+elif op == "tie":
+    from allauth.socialaccount.models import SocialAccount
+    u = User.objects.get(username=a)
+    if not SocialAccount.objects.filter(provider="accounts", uid=b).exists():
+        SocialAccount.objects.create(user=u, provider="accounts", uid=b, extra_data={})
+    say({"user": SocialAccount.objects.get(provider="accounts", uid=b).user.username})
 elif op == "off":
     from rest_framework.authtoken.models import Token
     u = User.objects.get(username=a)
@@ -241,26 +266,27 @@ class Asker:
         return out
 
     # ---- what there is ----
-    def look(self, app, ids, name):
-        """{users: [{user, id, name, on}], admin, has: {user: what they have}}: every user of the app, and of the leaver's (by the account's
-        ids, else the user called `name`) what is theirs."""
+    def look(self, app, ids, name, own=False):
+        """{users: [{user, id, name, on}], admin, connected, has: {user: what they have}}: every user of the app, and of the leaver's (by the
+        account's ids, else the user called `name`) what is theirs; with `own` of each user of the app's own. `connected`: it has single sign-on."""
         mine = " ".join(list(ids) + ([name] if name else []))
         if app == "cloud":
-            return dict(self.json(_cloud("look", mine), app), admin="admin")
+            return dict(self.json(_cloud("look", mine, *["own"] * own), app), admin="admin")
         if app == "paperless":
-            return self.json(_paperless("look", mine), app)
+            return self.json(_paperless("look", mine, *["own"] * own), app)
         if app == "git":
             found = self.pages("admin/users")
             users = [{"user": str(u["login"]), "id": str(u.get("login_name") or "") if u.get("source_id") else "", "name": str(u.get("full_name") or u["login"]),
                       "on": not u.get("prohibit_login")} for u in found]
-            return {"users": users, "admin": self.admin, "has": {u["user"]: self.git_has(u["user"]) for u in users if u["id"] in ids or u["user"].lower() == name}}
+            return {"users": users, "admin": self.admin, "connected": any(u["id"] for u in users), "has": {
+                u["user"]: self.git_has(u["user"]) for u in users if u["id"] in ids or u["user"].lower() == name or own and not u["id"] and u["user"] != self.admin}}
         got = self.json('up "$p-immich-db" || { echo "Immich does not run" >&2; exit 1; }\n'
                         '$rt exec -i "$p-immich-db" psql -U immich -d immich -v ON_ERROR_STOP=1 -qAt <<\'SQL\'\n'
                         "select 'KIWI ' || json_build_object('rows', coalesce(json_agg(json_build_object('user', lower(u.email), 'id', u.\"oauthId\", 'name', u.name,\n"
                         "    'photos', (select count(*) from asset a where a.\"ownerId\" = u.id)) order by u.email), '[]'))::text from \"user\" u where u.\"deletedAt\" is null;\nSQL\n", app)
         rows = got.get("rows") or []
-        return {"users": [dict(r, on=True) for r in rows], "admin": "", "has": {
-            r["user"]: {"photos": r["photos"]} for r in rows if r["id"] in ids or name and r["user"].split("@")[0] == name}}
+        return {"users": [dict(r, on=True) for r in rows], "admin": "", "connected": any(r["id"] for r in rows), "has": {
+            r["user"]: {"photos": r["photos"]} for r in rows if r["id"] in ids or name and r["user"].split("@")[0] == name or own and not r["id"]}}
 
     def git_has(self, user):
         repos = self.pages("users/%s/repos" % user)
@@ -415,3 +441,47 @@ def hand_over(m, app, name, to, ids=(), to_ids=(), off=False, run=None, reach=No
         a.off(app, old["user"])
         say("%s on %s: %s has no login there any more" % (APPS[app], m["name"], name))
     return came
+
+
+def users(m, app, accounts, run=None, reach=None):
+    """The users of the app's own, for the question at Enable single sign-on: {connected, admin, users: [{user, name, has (words), how, account}]}.
+    `accounts`: {id: name}. `how`: "join" (Kiwi lets an account take it over), "asks" (the app asks at the first login), "email" (it joins
+    who has the same address), and `account` the one of the same name. The app's own admin is no one of them: it stays for emergencies."""
+    got = Asker(m, run, reach).look(app, (), "", own=True)
+    here, out = {u["id"]: u["user"] for u in got["users"] if u["id"]}, []
+    names = {n: i for i, n in accounts.items()}
+    for u in got["users"]:
+        if u["id"] or not u["on"] or u["user"] == got.get("admin") or u["user"] not in got["has"]:
+            continue
+        name = u["user"].split("@")[0].lower()
+        # (Forgejo links by itself, but not any more once the account has a user of its own there)
+        how = "email" if app == "immich" else "join" if app != "git" or names.get(name) in here else "asks"
+        out.append({"user": u["user"], "name": u["name"], "has": words(app, got["has"][u["user"]]), "how": how, "account": name if name in names else ""})
+    return {"connected": bool(got.get("connected")), "admin": got.get("admin") or "", "users": out}
+
+
+def join(m, app, old, account, pid, run=None, reach=None, say=util.say):
+    """`old`, a user of the app's own, is the account's (`pid`: its id) from now on. Paperless ties them where the account has no user there yet;
+    else everything goes to the account's user and the old one is off. False: the app has no single sign-on yet, so nothing was done."""
+    if app not in GIVES:
+        raise KiwiError("%s has no way to do that" % titles.title(app))
+    a = Asker(m, run, reach)
+    got = a.look(app, (pid,), "")
+    had = next((u for u in got["users"] if u["user"] == old and not u["id"]), None)
+    new = next((u for u in got["users"] if u["id"] == pid), None)
+    if had is None or old == got.get("admin"):
+        raise KiwiError("%s has no user %s of its own%s" % (APPS[app], old, " but its admin, which stays for emergencies" if had else ""))
+    if app != "git" and not got.get("connected"):
+        return False
+    if new is None and app == "git":
+        raise KiwiError("%s has no user in Forgejo yet: Forgejo asks to link %s at the first login" % (account, old))
+    if new is None and app == "paperless":
+        if a.json(_paperless("tie", old, pid), app)["user"] != old:
+            raise KiwiError("Paperless did not take the account")
+        say("%s on %s: the user %s is %s's account now" % (APPS[app], m["name"], old, account))
+        return True
+    to = new["user"] if new else a.json(_cloud("make", pid, had["name"] if had["name"] != old else account), app)["user"]
+    came = a.give(app, old, to)
+    a.off(app, old)
+    say("%s on %s: %s to %s. The user %s is off" % (APPS[app], m["name"], came or "nothing", account, old))
+    return True

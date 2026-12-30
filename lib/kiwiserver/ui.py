@@ -5754,6 +5754,37 @@ def only_admin(people, leaving=()):
     return names[0] if len(names) == 1 else ""
 
 
+SIGN_ON_USERS = ("cloud", "git", "paperless", "immich")
+SIGN_ON_INFO = "Nobody: the user stays with its own password, and that person's account starts empty."
+
+
+def sign_on_place(v):
+    """Enable single sign-on for an app that people use already (`v`: handover.users with the machine, and the network's admins): who has a
+    user of its own there, and which account takes it over; afterwards the same for the ones that are left (Own users)."""
+    rows, asks = [], False
+    app, foot = v["title"].partition(" (")[2].rstrip(")") or v["title"], v.get("connected")
+    for u in v["users"]:
+        has = u["has"] or "nothing yet"
+        if u["how"] == "join":
+            asks = True
+            rows.append(field(u["user"], "join:" + u["user"], "choice", u.get("noted") or u["account"] or "-", sub=beside(has)[0],
+                              options=[("-", "Nobody")] + [(a, a) for a in v["accounts"]]))
+        else:
+            rows.append(row(u["user"], beside("%s. %s" % (has, "Asks to link it at the first login" if u["how"] == "asks" else "The account with its email joins it"))[0]
+                            or has, lines=0))
+    admins = ([row(facts.listed(v["admins"], TEXT_LIMITS["title"]), "The network's admins")] if v.get("admins") else []) + (
+        [row(v["admin"], "%s's own admin" % app, pills=[(LOGIN_CHIPS["emergency"], "dim")])] if v.get("admin") else [])
+    parts = [group("Users there now", rows or [row("None", "Everybody there has an account", lines=0)], desc="Which account takes over?" if asks else "",
+                   info=SIGN_ON_INFO if asks else ""), group("Admins", admins)]
+    parts = [p for p in parts if p["rows"]]
+    head = {"title": "Own users" if foot else "Enable single sign-on", "subtitle": "%s · %s" % (v["title"], v["host"])}
+    if foot and not asks:
+        return dict(head, parts=parts)
+    return dict(head, parts=[sheet(parts, "sso-go:%s:%s" % (v["app"], v["host"]), "Hand over" if foot else "Enable single sign-on",
+                                   "" if foot else "Then apply %s." % v["host"], own=True, style="suggested",
+                                   ask=["Hand these users over?", "What is theirs goes to the account, and the user is disabled.", "Hand over"] if foot else None)])
+
+
 def take_words(x):
     """What of a person an app has, as its line in Who takes over? says it (`x`: handover.look)."""
     if x.get("error"):
@@ -6168,7 +6199,8 @@ def accounts(v, now=None):
         parts += public_accounts(pub, pwaiting, now)
     services = [(c, "sso", "") for c in v.get("connectable") or []] + [(c, "sso-public", "public accounts") for c in (pub or {}).get("connectable") or []]
     sso = [row(c["label"], " · ".join(x for x in (c["host"], whose) if x), pills=[("single sign-on on", "ok")] if c["connected"] else [],
-               gap=True, buttons=[] if c["connected"] else [button("Enable single sign-on", "%s:%s:%s" % (do, c["module"], c["host"]))])
+               gap=True, menu=[{"label": "Own users…", "line": "Users of this app with a password of its own", "do": "sso-users:%s:%s" % (c["module"], c["host"])}]
+               if c["connected"] and do == "sso" and c["module"] in SIGN_ON_USERS else [], buttons=[] if c["connected"] else [button("Enable single sign-on", "%s:%s:%s" % (do, c["module"], c["host"]))])
            for c, do, whose in services]
     on = sum(1 for c, _do, _whose in services if c["connected"])
     parts.append({"kind": "fold", "title": "Single sign-on: %d of %d services" % (on, len(sso)) if sso else "Single sign-on",

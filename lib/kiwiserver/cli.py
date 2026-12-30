@@ -7856,6 +7856,7 @@ def cmd_apply(args):
         applied = [n for n in heard if n not in away + alone]
         mastersmod.applied(fleet, applied)
         accounts_again(args, fleet, roles, ms, set(applied))
+        joins_now(args, fleet, roles, ms, set(applied))
     for server, new in sorted(backup_untold(fleet).items()):
         util.warn("%s does not take the backups of %s yet: %s"
                   % (server, ", ".join(new), util.do("Apply on its page", "kiwi-server apply %s %s" % (shown_path(fleet.path), server))))
@@ -8774,7 +8775,7 @@ def cmd_control(args):
                 if not is_:
                     raise KiwiError("--over APP=WHO: %s names nobody" % pair)
                 over[app.strip()] = {"nobody": "-"}.get(who.strip().lower(), who.strip())
-            got = controlsync.offboard_api(fleet_dir, name, {"rotate": chosen, "over": over}, key)
+            got = controlsync.offboard_api(fleet_dir, name, dict({"rotate": chosen}, **({"over": over} if over else {})), key)
             for s in [s for s in (got.get("record") or {}).get("steps") or [] if s["key"] in ((got.get("record") or {}).get("also") or [])]:
                 if not args.porcelain:      # (what the control node added to what was asked for, and why)
                     util.say("%s rotated too: %s" % (s["title"], s.get("why") or ""))
@@ -9190,12 +9191,12 @@ ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
 ACCOUNT_OPS = ("factors", "login", "create", "link", "list", "delete", "jabber", "desktop", "member", "members", "role",
                # (the SCIM API's, scim.py: accounts module 1.4.1)
                "update", "disable", "enable", "groups", "group")
-ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access", "handover")
+ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access", "handover", "users", "join")
 # what changes who may use the apps: they are told right after it (people.py)
 ACCOUNT_ACCESS = ("disable", "enable", "delete", "member", "group", "role", "update")
 # the ones that only read: with --dry-run they run as they are (erase: its own look), every other one only says what
 # it would do; a word that is none of them is refused as without --dry-run
-ACCOUNT_READS = ("factors", "login", "list", "invites", "requests", "groups", "members", "where")
+ACCOUNT_READS = ("factors", "login", "list", "invites", "requests", "groups", "members", "where", "users")
 # the services that can sign people in with the network's accounts, and where Forgejo & co. come back to
 CONNECTABLE = {"git": ("Forgejo", lambda s, h: s.get("git_hostname") or "git." + h.hostname, "/user/oauth2/accounts/callback"),
                "cloud": ("Nextcloud", lambda s, h: s.get("nc_hostname") or "cloud." + h.hostname, "/apps/user_oidc/code"),
@@ -9271,6 +9272,8 @@ def cmd_accounts(args):
         return
     if what in ("where", "erase") and not args.jabber:
         return accounts_erase(args, fleet, roles, h, what, rest)
+    if what in ("users", "join") and not args.jabber and not public:
+        return accounts_join(args, fleet, roles, ms, h, what, rest)
     if what == "access" and not args.jabber:
         print(json.dumps(accounts_access(args, fleet, roles, h, every=not args.later)))
         return
@@ -9376,7 +9379,7 @@ def cmd_accounts(args):
             words += [""] * (4 - len(words)) + ["--no-link"] + ["--disabled"] * args.disabled
         cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in words)
     else:
-        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access", "handover")))
+        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access", "handover", "users", "join")))
     got = {}
     if what == "role":
         got = accounts_role(h, args.ssh, rest)
@@ -9701,6 +9704,90 @@ def accounts_handover(args, fleet, roles, ms):
         return
     # (with accounts the app's own script ends their access, people.py; a user of the app's own is ended here)
     print(json.dumps({"name": name, "app": key, "to": to, "came": handover.hand_over(m, key.partition("/")[2], name, to, mine, new, off=not mine)}))
+
+
+def _app_of(fleet, roles, ms, acc, key):
+    """The machine (erase.machine) and the app that "MACHINE/APP" names; both are there."""
+    from . import erase as erasemod, handover
+    name, _s, app = (key or "").strip().partition("/")
+    h = fleet.hosts.get(name)
+    if not handover.KEY.fullmatch((key or "").strip()) or h is None or app not in handover.PARTS or app not in (h.modules or []):
+        raise KiwiError("no such app: %s. MACHINE/APP, one of %s" % (key, ", ".join(handover.PARTS)))
+    rolesmod.resolve_settings(roles[h.role], h, ms)
+    return erasemod.machine(h, modmod.PREFIX[roles[h.role].node_type], acc), app
+
+
+def accounts_join(args, fleet, roles, ms, acc, what, rest):
+    """accounts users MACHINE/APP: the users the app has of its own, which single sign-on would leave beside the accounts' (JSON).
+    accounts join MACHINE/APP USER=ACCOUNT …: the account takes that user over: now, or with the next apply of a machine whose app has no
+    single sign-on yet. USER=- : nobody (any more)."""
+    from . import erase as erasemod, handover, people as peoplemod, titles
+    m, app = _app_of(fleet, roles, ms, acc, rest[0] if rest else "")
+    key, there = "%s/%s" % (m["name"], app), erasemod.machine(acc, modmod.PREFIX[roles[acc.role].node_type], acc)
+    kept = statemod.read(_state_dir(fleet)).get("people") or {}
+    if what == "users":
+        if len(rest) != 1:
+            raise KiwiError("accounts users MACHINE/APP")
+        names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh)[1]        # (who has an account now)
+        got = handover.users(m, app, names)
+        noted = {u: a for k, u, a in peoplemod.joins(kept) if k == key}
+        print(json.dumps(dict(got, key=key, title=titles.title(app), accounts=sorted(names.values()),
+                              users=[dict(u, noted=noted.get(u["user"], "")) for u in got["users"]])))
+        return
+    pairs = [handover.PAIR.fullmatch(p.strip()) for p in rest[1:]]
+    if not pairs or not all(pairs):
+        raise KiwiError("accounts join MACHINE/APP USER=ACCOUNT …")
+    names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh)[1]
+    ids, failed, out = {n: i for i, n in names.items()}, [], []
+    for user, to in (p.groups() for p in pairs):
+        to = "" if to == "-" else to.lower()
+        if to and to not in ids:
+            raise util.NamedError("no-such-account", "there is no account called %s" % to)
+    for user, to in (p.groups() for p in pairs):
+        to = "" if to == "-" else to.lower()
+        try:
+            done = bool(to) and handover.join(m, app, user, to, ids[to])
+        except KiwiError as e:              # (one that does not work holds up no other)
+            util.error(str(e), "%s: " % user)
+            failed.append(user)
+            continue
+        change_state(fleet, lambda s, user=user, to=to, done=done: peoplemod.join(s.setdefault("people", {}), key, user, "" if done else to))
+        if to and not done:
+            util.say("%s on %s: %s takes over the user %s with the next apply" % (handover.APPS[app], m["name"], to, user))
+        out.append({"user": user, "account": to, "done": done})
+    print(json.dumps({"app": key, "users": out}))
+    if failed:
+        raise KiwiError("not taken over: %s" % ", ".join(failed))
+
+
+def joins_now(args, fleet, roles, ms, up):
+    """At the end of an apply: the users of these machines' apps that an account was to take over. One that fails is tried again with the
+    next apply, and is said; one whose account or user is gone is over."""
+    from . import erase as erasemod, handover, people as peoplemod
+    want = [x for x in peoplemod.joins(statemod.read(_state_dir(fleet)).get("people") or {}) if x[0].partition("/")[0] in up]
+    if not want:
+        return
+    hosts = [h for h in fleet.hosts.values() if h.role in roles and not h.validate(roles)]
+    acc = next((h for h in sorted(hosts, key=lambda h: h.name) if "accounts" in (h.modules or [])), None)
+    if acc is None:
+        return
+    try:
+        rolesmod.resolve_settings(roles[acc.role], acc, ms)
+        ids = {n: i for i, n in erasemod.ids(erasemod.machine(acc, modmod.PREFIX[roles[acc.role].node_type], acc), "nobody", remote.run, remote.reach)[1].items()}
+    except KiwiError as e:
+        util.warn("single sign-on: the users that an account takes over wait for the next apply: %s" % e)
+        return
+    for key, user, to in want:
+        try:
+            if to not in ids:
+                raise KiwiError("there is no account called %s any more" % to)
+            m, app = _app_of(fleet, roles, ms, acc, key)
+            if not handover.join(m, app, user, to, ids[to]):
+                continue                    # (its single sign-on is not there yet)
+        except KiwiError as e:
+            util.warn("%s: %s does not have the user %s yet: %s" % (key, to, user, e))
+            continue
+        change_state(fleet, lambda s: peoplemod.join(s.setdefault("people", {}), key, user))
 
 
 def accounts_export(args, fleet, roles, acc, rest):

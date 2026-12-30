@@ -17,7 +17,7 @@ What is kept (the network's state, "people"; no secret): `gone` {id: {name, day,
 {why, since}: the accounts did not answer the last look, `admins` [ids], `asked` {on|noadmin: [names]}: a person's word not worked out yet,
 `ended` {name: when}: the logins at the control page and the game page that began before then are over (Control), `play_ended` the
 same for the game page alone ("*": everybody's), `players` {id: name}: who was in its group at the last look, `apps` {"MACHINE/APP": {told: {sum: when}, state, why, open}}, `hold` {"MACHINE/APP": {id: name}}:
-who is not ended in that app yet, because what is theirs there is still handed over (offboard.py, handover.py). Written before any app is asked: a cut in between is made up for by
+who is not ended in that app yet, because what is theirs there is still handed over (offboard.py, handover.py), `join` {"MACHINE/APP": {user of the app's own: account that takes it over}} (joins). Written before any app is asked: a cut in between is made up for by
 the next look. Erasing data is a step of its own (erase.py); nothing here deletes any."""
 import hashlib
 import json
@@ -166,6 +166,22 @@ def hold_end(kept, key, pid):
     if pid in (kept.get("hold") or {}).get(key, {}):
         del kept["hold"][key][pid]
         kept["hold"] = {k: v for k, v in kept["hold"].items() if v}
+
+
+def joins(kept, machine=""):
+    """What Enable single sign-on was told of users that the apps have already: [("MACHINE/APP", their user, whose account)], done with
+    the next apply of the machine (handover.join)."""
+    return [(k, u, a) for k, pairs in sorted((kept.get("join") or {}).items()) for u, a in sorted(pairs.items()) if machine in ("", k.partition("/")[0])]
+
+
+def join(kept, key, user, account=""):
+    """`account` takes over the app's own `user` with that apply; without one nobody does (any more)."""
+    pairs = kept.setdefault("join", {}).setdefault(key, {})
+    if account:
+        pairs[user] = account
+    else:
+        pairs.pop(user, None)
+    kept["join"] = {k: v for k, v in kept["join"].items() if v}
 
 
 def _sum(kept, key=""):

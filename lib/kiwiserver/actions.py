@@ -192,6 +192,8 @@ ACTIONS = {
         "deny": ("<request>", "deny a sign-up request", "--jabber --public --dry-run --to --ssh"),
         "connect": ("<machine> [app]", "an app signs people in with the network's accounts (single sign-on)",
                     "--public --dry-run --to --ssh"),
+        "users": ("<machine/app>", "the users an app has of its own beside the accounts', as JSON", "--to --ssh"),
+        "join": ("<machine/app> <user=account>", "the account takes over that user of the app's own", "--dry-run --to --ssh"),
         "import": ("<file.csv>", "accounts from a CSV file: name, display name, groups", "--dry-run --to --ssh"),
         "access": ("", "end what disabled accounts can still do in the apps; what is left, as JSON",
                    "--public --dry-run --to --ssh"),

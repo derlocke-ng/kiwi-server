@@ -9629,6 +9629,81 @@ def make_app(control: Control):
             control.offboarding().begin(name, chosen, who, over)
         control.offboarding().soon()
 
+    def sign_on_view(host, app):
+        """The users an app has of its own beside the accounts' (handover.users), for the question at Enable single sign-on."""
+        if not HOST.match(host) or app not in uimod.SIGN_ON_USERS:
+            raise KiwiError("no such app: %s on %s" % (app[:40], host[:64]))
+        got = control.accounts("users", "%s/%s" % (host, app))
+        people = uimod.account_people(control.accounts_read("list") or [])
+        return dict(got, host=host, app=app, admins=[p["name"] for p in people if p.get("admin") and not p.get("off")])
+
+    def sign_on_do(host, app, join, who):
+        """`join` {the app's own user: whose account it is, "-" for nobody's}. An app without single sign-on gets it, and they are taken over
+        with the apply; else a job does it now, and its id is the answer."""
+        v = sign_on_view(host, app)
+        mine = {u["user"] for u in v["users"] if u["how"] == "join"}
+        if not all(k in mine and a in ["-"] + v["accounts"] for k, a in join.items()):
+            raise KiwiError("These users changed meanwhile. Nothing was changed: look again.")
+        pairs = ["%s=%s" % x for x in sorted(join.items())]
+        if v["connected"]:
+            pairs = [p for p in pairs if not p.endswith("=-")]
+            if not pairs:
+                raise KiwiError("Choose an account first.")
+            return control.start("handover", [host], user=who, module=app, at=",".join(pairs))
+        if pairs:
+            control.accounts("join", "%s/%s" % (host, app), *pairs, user=who)
+        accounts_act("connect", who, name=host, note=app)
+        return ""
+
+    @app.get("/accounts/sign-on/{host}/{app}")
+    def sign_on_get(request: Request, host: str, app: str):
+        """Enable single sign-on for an app people use already, and its own users that are left afterwards."""
+        if not user(request):
+            return login_page()
+        try:
+            v = sign_on_view(host, app)
+        except KiwiError as e:
+            return accounts_page(request, error=str(e))
+        return shared_place(request, "/accounts", uimod.sign_on_place(v))
+
+    @app.post("/accounts/sign-on/{host}/{app}")
+    @in_a_thread
+    async def sign_on_post(request: Request, host: str, app: str, csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        join = {k[5:]: str(v) for k, v in (await request.form()).items() if k.startswith("join:")}
+        try:
+            jid = await run_in_threadpool(sign_on_do, host, app, join, u)
+        except KiwiError as e:
+            return went(request, "/accounts", error=str(e))
+        return RedirectResponse("/jobs/%s" % jid, status_code=303) if jid else went(request, "/accounts", "Single sign-on is enabled. Now apply %s." % host)
+
+    @app.get("/api/accounts/sign-on/{host}/{app}")
+    def api_sign_on(request: Request, host: str, app: str):
+        """{connected, title, admin, admins, accounts, users: [{user, has, how, account, noted}]}: who has a user of the app's own (handover.users)."""
+        if not bearer(request) and not user(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            return sign_on_view(host, app)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+
+    @app.post("/api/accounts/sign-on/{host}/{app}")
+    async def api_sign_on_do(request: Request, host: str, app: str):
+        """{"join": {USER: account, or "-"}} -> {"job": id}, or {"job": ""} where single sign-on is enabled and an apply does the rest."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        body = await api_body(request)
+        join = (body or {}).get("join", {})
+        if body is None or not isinstance(join, dict) or not all(isinstance(x, str) for x in join.values()):
+            return JSONResponse({"error": 'a JSON object: {"join": {user: account}}'}, status_code=400)
+        try:
+            return {"job": await run_in_threadpool(sign_on_do, host, app, join, who)}
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+
     @app.get("/accounts/offboard/{name}")
     def offboard_get(request: Request, name: str):
         """A person who managed the network leaves: what ends and what is made new, or how far it is."""
@@ -9807,7 +9882,8 @@ def make_app(control: Control):
                 return {"title": "Account login on", "value": "", "text": "Admins log in with their account and second factor."}
             return {"title": "Single sign-on for %s on %s is enabled" % (label, name.strip()), "value": "",
                     "text": "Apply that machine now (Machines, %s, Apply): then its %s logs people in with these accounts." % (name.strip(), label),
-                    "note": "Nothing changes for people who already have a %s user of the same name: they are linked at their first login." % label}
+                    "note": "Who has a user in %s already: the account starts with a new one there, unless Own users… hands it over." % label
+                    if module in uimod.SIGN_ON_USERS else ""}
         raise KiwiError("not a thing to do here")
 
     last_asked = {}                         # {(who, account): when it was told that this account is the last admin}
@@ -9867,6 +9943,10 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
+        if what == "connect" and note.strip() in uimod.SIGN_ON_USERS:       # (people use it already: whose are they? It does not answer: no question)
+            with contextlib.suppress(KiwiError):
+                if sign_on_view(name.strip(), note.strip())["users"]:
+                    return RedirectResponse("/accounts/sign-on/%s/%s" % (name.strip(), note.strip()), status_code=303)
         try:
             shown, said = accounts_done(what, u, name, note, last=last == "1", hint=hint, uses=uses, days=days)
         except KiwiError as e:
@@ -11938,6 +12018,8 @@ def make_app(control: Control):
                                       **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud, Immich and Paperless from the next login there." % host}
                                          if rest.startswith("admins:on:") else {})),
                 "account-role": {"post": "/accounts/role", "fields": dict({"name": host, "note": rest.split(":")[0]}, **last)},
+                "sso-users": {"href": "/accounts/sign-on/%s/%s" % (host, rest.split(":")[0])},
+                "sso-go": {"post": "/accounts/sign-on/%s/%s" % (host, rest.split(":")[0])},
                 "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "sso-public": {"post": "/accounts/public-connect", "fields": {"name": host, "note": rest.split(":")[0]}},
                 "incident-make": {"get": "/compliance/incident.md"}}

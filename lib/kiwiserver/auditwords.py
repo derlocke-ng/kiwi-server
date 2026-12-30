@@ -272,6 +272,7 @@ WORDS = (
     (r"(.+): the person may not change its tunnel", "Tunnel choice off", "{0}: only an admin changes it"),
     (r"VPN configuration shown", "VPN configuration shown", ""), (r"password link shown", "Password link shown", "{name}"),
     (r"game server passwords shown", "Game passwords shown", "{host}"),
+    (r"accounts: join", "Users of an app set to accounts", "{name}"),
     (r"accounts: role", "Account role changed", "{name}"),
     # a person who managed the network leaves (offboard.py)
     (r"offboarding begun", "Offboarding begun", "{name}"), (r"offboarding finished", "Offboarding finished", "{name}"),

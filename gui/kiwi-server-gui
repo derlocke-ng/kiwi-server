@@ -3623,13 +3623,13 @@ class AccountsDialog(OffboardPages, Area):
             GLib.idle_add(lambda: self.build(got) and False)
         threading.Thread(target=work, daemon=True).start()
 
-    def act(self, args, done_text, show=None):
-        """One change, beside the window; then the list again. `show`: what of the answer to show (a code, a link)."""
+    def act(self, args, done_text, show=None, then=None):
+        """One change, beside the window; then the list again, or `then`. `show`: what of the answer to show (a code, a link)."""
         path = self.win.doc.path
 
         def work():
             rc, out, err = run_cli(self.win.cli, ["accounts", path] + list(args), timeout=600)     # (each app is told too)
-            GLib.idle_add(lambda: self.after(rc, out, err, done_text, show) and False)
+            GLib.idle_add(lambda: (then() if then and rc == 0 else self.after(rc, out, err, done_text, show)) and False)
         threading.Thread(target=work, daemon=True).start()
 
     def after(self, rc, out, err, done_text, show):
@@ -3673,7 +3673,7 @@ class AccountsDialog(OffboardPages, Area):
                                  "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
                                 for h in hosts for m, label in self.CONNECTABLE
                                 if uimod.SSO_MODULE.get(m, m) in (h.get("modules") or [])]}
-        place = uimod.accounts(view)
+        place, self.people_now = uimod.accounts(view), view["people"]
         # (docs/design/look.md: New account, an invite code and erasing someone are pages of their own, pushed with Back)
         self.handlers = {
             "signup-accept": lambda rest: self.answer("accept", rest), "signup-deny": lambda rest: self.answer("deny", rest),
@@ -3682,7 +3682,8 @@ class AccountsDialog(OffboardPages, Area):
             "account-delete": self.delete, "sso-public": lambda rest: self.single_sign_on(rest, ["--public"]),
             "account-disable": lambda rest: self.switch("disable", rest), "account-enable": lambda rest: self.switch("enable", rest),
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
-            "account-group": self.right, "account-role": self.role, "sso": self.single_sign_on, "accounts": self.sub,
+            "account-group": self.right, "account-role": self.role, "sso": self.sign_on_first, "accounts": self.sub,
+            "sso-users": self.sign_on_users, "sso-go": self.sign_on_go,
             "scim-make": lambda _r, *_t: self.scim("new"), "scim-drop": lambda _r, *_t: self.scim("withdraw"),
             **self.offboard_ways(),
             "account-import": lambda _r, typed: self.import_csv((typed or {}).get("csv", ""))}
@@ -3870,6 +3871,53 @@ class AccountsDialog(OffboardPages, Area):
         role, _c, name = rest.partition(":")
         self.act(["role", name, role], "%s %s" % (name, "has no role any more" if role == "none" else "is %s %s now" % (
             "a" if role == "viewer" else "an", role)))
+
+    def sign_on_first(self, rest):
+        """Enable single sign-on: with the question first whose the users are that the app has already (an app that does not answer: without)."""
+        if rest.partition(":")[0] not in uimod.SIGN_ON_USERS:
+            return self.single_sign_on(rest)
+        self.sign_on_users(rest, lambda got: got is None or not got["users"])
+
+    def sign_on_users(self, rest, enable=lambda got: False):
+        """The app's own users and which account takes each over (kiwiserver.ui.sign_on_place, as the control page's /accounts/sign-on/…)."""
+        app, _c, host = rest.partition(":")
+        path = self.win.doc.path
+        self.win.toast("Asking %s…" % host)
+
+        def work():
+            rc, out, err = run_cli(self.win.cli, ["accounts", path, "users", "%s/%s" % (host, app)], timeout=300)
+            try:
+                got = json.loads(out.strip().splitlines()[-1]) if rc == 0 else None
+            except (ValueError, IndexError):
+                got = None
+            GLib.idle_add(lambda: shown(got, (err.strip().replace("error: ", "").splitlines() or ["%s did not answer" % host])[-1]) and False)
+
+        def shown(got, said):
+            if enable(got):
+                return self.single_sign_on(rest)
+            if got is None:
+                return self.win.toast(said)
+            self.sign_on_seen = got
+            place = uimod.sign_on_place(dict(got, host=host, app=app, admins=[p["name"] for p in self.people_now if p["admin"] and not p["off"]]))
+            col = Column()
+            col.show(self.win.ui_draw(place["parts"], local=self.handlers))
+            tb = Adw.ToolbarView(content=col.widget)
+            tb.add_top_bar(Adw.HeaderBar(title_widget=Adw.WindowTitle(title=place["title"], subtitle=place["subtitle"])))
+            self.push(Adw.NavigationPage(child=tb, title=place["title"]))
+        threading.Thread(target=work, daemon=True).start()
+
+    def sign_on_go(self, rest, typed=None):
+        app, _c, host = rest.partition(":")
+        on = self.sign_on_seen.get("connected")
+        pairs = ["%s=%s" % (k[5:], v) for k, v in (typed or dict()).items() if k.startswith("join:") and not (on and v in ("", "-"))]
+        if on and not pairs:
+            return self.win.toast("Choose an account first.")
+        self.nav.pop()
+        if on:
+            self.win.toast("Handing over on %s…" % host)
+            return self.act(["join", "%s/%s" % (host, app)] + pairs, "Handed over on %s" % host)
+        then = lambda: self.single_sign_on(rest)                    # noqa: E731
+        self.act(["join", "%s/%s" % (host, app)] + pairs, "", then=then) if pairs else then()
 
     def single_sign_on(self, rest, extra=()):
         module, _c, host = rest.partition(":")

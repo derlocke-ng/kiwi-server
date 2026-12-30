@@ -7110,6 +7110,11 @@ class Control:
             if len(hosts) != 1 or not MODULE.match(module or ""):
                 raise KiwiError("which app, on which machine?")
             return list(self.kiwi) + ["old-data", self.fleet_path, hosts[0], module]
+        if action == "handover" and "=" in at:      # ...or at: USER=ACCOUNT,…: whose the app's own users are from now on (accounts join)
+            pairs = [p.strip() for p in at.split(",") if p.strip()]
+            if len(hosts) != 1 or not MODULE.match(module or "") or not pairs or not all(handover.PAIR.fullmatch(p) for p in pairs):
+                raise KiwiError("which user of which app on which machine, and whose is it?")
+            return list(self.kiwi) + ["accounts", self.fleet_path, "join", "%s/%s" % (hosts[0], module)] + pairs
         if action == "handover":            # module: the app; hosts: its machine; at: WHO>TO, TO "-" for nobody
             who, _gt, to = at.partition(">")
             if len(hosts) != 1 or not MODULE.match(module or "") or not PERSON.fullmatch(who) or not (to == "-" or handover.USER.fullmatch(to)):
@@ -7592,7 +7597,8 @@ class Control:
             if action in ("move", "move-gone", "switch", "switch-gone", "old-data"):
                 more = {"part": module.strip()}
             if action == "handover":
-                more = {"part": module.strip(), "name": at.partition(">")[0], "to": at.partition(">")[2]}
+                more = {"part": module.strip(), "name": at.partition(">")[0], "to": at.partition(">")[2]} if ">" in at else {
+                    "part": module.strip(), "name": ", ".join(p.partition("=")[2] for p in at.split(","))}
             if action == "self-update":     # from which release to which
                 more = {"part": "%s to %s" % (VERSION, at.strip())}
             if action in ("erase", "export"):   # the account's name and the parts chosen: nothing more of the person
@@ -9510,7 +9516,7 @@ class Control:
         if "--public" not in argv and words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["role"], ["delete"], ["disable"]):
             self._roles_looked = 0      # (the next tick looks: what a read under way just then kept is set right)
         if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member", "role",
-                                  "update", "disable", "enable", "group"):
+                                  "update", "disable", "enable", "group", "join"):
             self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "public " if "--public" in argv else "", words[0]),
                        name=" ".join(words[1:4] if words[0] in ("member", "role") else words[1:][:102] if words[0] == "group" else words[1:2]))
         try:

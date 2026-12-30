@@ -290,7 +290,7 @@ READS = {
     "device": lambda g, d: g[:1] in (["seen"], ["list"]),           # its last handshake; the devices' list
     "container": lambda g, d: g[-1:] == ["logs"],   # a container's log
     "ai": lambda g, d: g[:1] in (["key"], ["models"]) or (g[:1] == ["connect"] and "apply" not in d),
-    "accounts": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["requests"], ["where"]) or g[:1] == ["handover"] and len(g) == 2,
+    "accounts": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["requests"], ["where"], ["users"]) or g[:1] == ["handover"] and len(g) == 2,
     "control": lambda g, d: (g[:1] in (["diff"], ["requests"], ["activity"], ["orders"], ["events"], ["watch"], ["persons"])
                              or (g[:1] == ["invites"] and "withdraw" not in d)
                              or (g[:1] == ["controllers"] and not d & {"remove", "person", "admin_here"})

@@ -33,6 +33,7 @@ class Apps:
         self.repos = {("carla", "wiki"), ("carla", "tools"), ("ben", "tools")}
         self.orgs = {"office": ["carla"], "club": ["anna", "carla"]}
         self.tokens = {"carla": [7]}
+        self.connected = not own
         self.dead, self.sent, self.stuck = set(), [], 0
 
     def run(self, tgt, script, data=None, timeout=None):
@@ -47,7 +48,11 @@ class Apps:
     def at_cloud(self, op, a, b, script):
         if op == "look":
             return "KIWI " + json.dumps({"users": [{"user": k, "id": u["id"], "name": u["name"], "on": u["on"]} for k, u in self.cloud.items()],
-                                         "has": {k: {x: u[x] for x in ("files", "calendars", "books")} for k, u in self.cloud.items() if k in a.split()}})
+                                         "connected": self.connected,
+                                         "has": {k: {x: u[x] for x in ("files", "calendars", "books")} for k, u in self.cloud.items() if k in a.split() or b == "own" and not u["id"]}})
+        if op == "make":
+            self.cloud.setdefault(a, {"id": a, "name": b, "on": True, "files": 0, "calendars": 0, "books": 0})
+            return "KIWI " + json.dumps({"user": a})
         if op == "off":
             self.cloud[a]["on"] = False
             return "KIWI " + json.dumps({"on": False})
@@ -63,7 +68,11 @@ class Apps:
     def at_paperless(self, op, a, b, _script):
         if op == "look":
             return "KIWI " + json.dumps({"admin": "boss", "users": [{"user": k, "id": u["id"], "name": k.title(), "on": u["on"]} for k, u in self.papers.items()],
-                                         "has": {k: {"documents": u["documents"]} for k, u in self.papers.items() if k in a.split() or u["id"] in a.split()}})
+                                         "connected": self.connected,
+                                         "has": {k: {"documents": u["documents"]} for k, u in self.papers.items() if k in a.split() or u["id"] in a.split() or b == "own" and not u["id"]}})
+        if op == "tie":
+            self.papers[a]["id"] = b
+            return "KIWI " + json.dumps({"user": a})
         if op == "off":
             self.papers[a]["on"] = False
             return "KIWI " + json.dumps({"on": False})
@@ -207,6 +216,59 @@ class HandOver(unittest.TestCase):
         self.assertFalse([s for s in self.apps.sent if re.search(r"-u ['\"]?\S+:\S", s)])
 
 
+class JoinTest(HandOver):
+    """An app that people use already gets single sign-on: which account takes over whose user there."""
+
+    def setUp(self):
+        super().setUp()
+        self.apps = Apps(own=True)
+        self.apps.papers["boss"] = {"id": "", "on": True, "documents": 5}
+        self.names = {v: k for k, v in IDS.items()}
+        self.ask = {k: self.kw[k] for k in ("run", "reach")}
+
+    def join(self, app, old="carla", to="carla"):
+        return handover.join(self.m, app, old, to, IDS[to], **self.kw)
+
+    def test_who_is_there_and_what_the_app_can_do(self):
+        got = handover.users(self.m, "paperless", self.names, **self.ask)
+        self.assertEqual((got["connected"], got["admin"]), (False, "boss"))
+        self.assertEqual([(u["user"], u["has"], u["how"], u["account"]) for u in got["users"]],
+                         [("anna", "", "join", "anna"), ("ben", "", "join", "ben"), ("carla", "38 documents", "join", "carla")])
+        got = handover.users(self.m, "git", self.names, **self.ask)
+        self.assertEqual({(u["user"], u["how"]) for u in got["users"]}, {("anna", "asks"), ("ben", "asks"), ("carla", "asks")})
+        self.apps.git["c2"] = {"id": CARLA, "off": False}               # (she made a new one at Forgejo's question: it links no more)
+        self.assertEqual({u["user"]: u["how"] for u in handover.users(self.m, "git", self.names, **self.ask)["users"]}["carla"], "join")
+
+    def test_before_single_sign_on_nothing_is_done(self):
+        self.assertEqual([self.join("cloud"), self.join("paperless")], [False, False])
+        self.assertEqual((self.apps.cloud["carla"]["files"], self.apps.papers["carla"]["id"]), (212, ""))
+
+    def test_the_account_has_the_old_things_after_it(self):
+        self.apps.connected = True
+        self.assertTrue(self.join("paperless"))         # (the same user: nothing moves)
+        self.assertEqual((self.apps.papers["carla"]["id"], self.apps.papers["carla"]["documents"], self.apps.papers["carla"]["on"]), (CARLA, 38, True))
+        self.assertTrue(self.join("cloud"))
+        self.assertEqual((self.apps.cloud[CARLA]["files"], self.apps.cloud[CARLA]["calendars"], self.apps.cloud["carla"]["on"]), (212, 1, False))
+
+    def test_somebody_who_logged_in_before_has_both(self):
+        self.apps.connected = True
+        self.apps.papers["carla2"] = {"id": CARLA, "on": True, "documents": 2}
+        self.join("paperless")
+        self.assertEqual((self.apps.papers["carla2"]["documents"], self.apps.papers["carla"]["on"]), (40, False))
+
+    def test_what_is_refused(self):
+        self.apps.connected = True
+        for app, old, why in (("git", "carla", "asks to link carla"), ("paperless", "boss", "stays for emergencies"), ("paperless", "dora", "no user dora")):
+            with self.assertRaisesRegex(KiwiError, why):
+                self.join(app, old)
+        self.assertEqual(self.apps.papers["boss"]["on"], True)
+
+
+for _n in [n for n in dir(HandOver) if n.startswith("test_")]:
+    if _n not in vars(JoinTest):
+        setattr(JoinTest, _n, None)
+
+
 class HoldTest(unittest.TestCase):
     """An app where something is handed over ends the account no earlier (people.hold); the others at once."""
 
@@ -340,6 +402,49 @@ class StepsTest(Base):
         _code, v = self.call("annas-pixel", {"rotate": [], "over": {"fig/cloud": "", "fig/git": "ben"}})
         self.assertEqual([s["key"] for s in v["record"]["steps"] if s["key"].startswith("over")], ["over:fig/git"])
         self.assertIn(("user:fig/cloud", "User carla: 212 files"), [(h["key"], h["why"]) for h in v["record"]["hand"]])
+
+    def sign_on(self, connected=False, **users):
+        """The accounts' commands, as the page asks them for a Paperless that people use already."""
+        def run(*argv, user="admin"):
+            self.asked.append(argv)
+            if argv[0] == "users":
+                return {"key": argv[1], "title": "Documents (Paperless)", "connected": connected, "admin": "admin", "accounts": ["anna", "carla"],
+                        "users": [dict({"user": u, "name": u, "has": "38 documents", "how": "join", "account": "carla" if u == "carla" else "", "noted": ""}, **x) for u, x in users.items()]}
+            return {}
+        self.c.accounts = run
+
+    def test_enable_single_sign_on_asks_first_where_people_are(self):
+        csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/accounts/offboard/carla")[1]).group(1)
+        self.sign_on()                                                  # nobody has a user there: enabled at once
+        self.assertEqual(self.ask("/accounts/connect", {"name": "fig", "note": "paperless", "csrf": csrf})[0], 200)
+        self.assertEqual([a[0] for a in self.asked], ["users", "connect"])
+        self.sign_on(carla={}, office={})
+        self.asked.clear()
+        self.assertEqual(self.ask("/accounts/connect", {"name": "fig", "note": "paperless", "csrf": csrf}), (303, "/accounts/sign-on/fig/paperless"))
+        self.assertEqual([a[0] for a in self.asked], ["users"])
+        page = self.ask("/accounts/sign-on/fig/paperless")[1]
+        for words in ("Users there now", "Which account takes over?", "38 documents", "Then apply fig.", "Paperless&#x27;s own admin", "Emergency", 'name="join:office"'):
+            self.assertIn(words.replace("&#x27;", "'"), page.replace("&#x27;", "'").replace("&#39;", "'"))
+        self.asked.clear()
+        code, _to = self.ask("/accounts/sign-on/fig/paperless", {"join:carla": "carla", "join:office": "-", "csrf": csrf})
+        self.assertEqual((code, self.asked[1:]), (303, [("join", "fig/paperless", "carla=carla", "office=-"), ("connect", "fig", "paperless")]))
+        self.assertEqual(self.jobs, {})
+        self.asked.clear()
+        for join in ({"join:carla": "dora"}, {"join:admin": "carla"}):      # (an account that is none, a user that is not offered)
+            self.ask("/accounts/sign-on/fig/paperless", dict(join, csrf=csrf))
+        self.assertEqual({a[0] for a in self.asked}, {"users"})
+
+    def test_afterwards_a_job_hands_over(self):
+        self.sign_on(connected=True, carla={}, office={})
+        place = ui.sign_on_place(dict(self.c.accounts("users", "fig/paperless"), host="fig", app="paperless", admins=["anna"]))
+        self.assertEqual((place["title"], place["parts"][0]["buttons"][0]["label"]), ("Own users", "Hand over"))
+        csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/accounts/sign-on/fig/paperless")[1]).group(1)
+        code, to = self.ask("/accounts/sign-on/fig/paperless", {"join:carla": "carla", "join:office": "-", "csrf": csrf})
+        self.assertEqual((code, to, self.jobs["j1"]["action"], self.jobs["j1"]["at"], self.jobs["j1"]["module"]), (303, "/jobs/j1", "handover", "carla=carla", "paperless"))
+        self.assertNotIn("join", [a[0] for a in self.asked])
+        self.assertEqual(self.c.argv("handover", ["fig"], module="paperless", at="carla=carla,office=anna")[-4:], ["join", "fig/paperless", "carla=carla", "office=anna"])
+        with self.assertRaises(KiwiError):
+            self.c.argv("handover", ["fig"], module="paperless", at="carla=carla,--yes")
 
     def test_the_words_are_short(self):
         for rows in (self.look, [dict(x, user="a-rather-long-name-of-a-user-in-an-app", own="carla", has="123456 files, 12 calendars, 3 address books") for x in self.look]):

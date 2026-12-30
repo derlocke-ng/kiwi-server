@@ -2501,7 +2501,7 @@ def open_data(host, tgt, keep=lambda: None):
     the present one (`keep` writes the store to the disk here)."""
     pw = luks.current_key(host)
     if not pw:
-        raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
+        raise KiwiError("The LUKS password for %s is not on record (secrets/luks/%s.key)." % (host.name, host.name))
     before = [p for p in luks.earlier_keys(host) if p and p != pw]
     before += [p for p in luks.aside_keys(host) if p != pw and p not in before]
     from . import config
@@ -2515,14 +2515,15 @@ def open_data(host, tgt, keep=lambda: None):
             luks.keep_earlier(host, before[int(r[3]) - 1])
             keep()
     for at in opened:
-        util.say("%s: its data disk at %s is open%s" % (host.name, at, ": the next apply mounts it" if ["now", at, "open", "new"] in rows else ""))
+        pending = " and the next apply mounts it" if ["now", at, "open", "new"] in rows else ""
+        util.say("The data disk at %s is open on %s%s." % (at, host.name, pending))
     bad = ["%s %s" % (r[1], {"locked": "does not open with its LUKS password", "missing": "is not there",
                              "unmounted": "is open and does not mount"}.get(r[2], r[2]))
            for r in rows if r[:1] == ["now"] and len(r) > 2 and r[2] not in ("ok", "open")]
     if bad:
-        raise KiwiError("%s: its data disk at %s" % (host.name, "; at ".join(bad)))
+        raise KiwiError(" ".join("On %s, the data disk at %s." % (host.name, disk) for disk in bad))
     if not opened:
-        util.say("%s: none of its data disks is locked" % host.name)
+        util.say("On %s, none of its data disks is locked." % host.name)
     return len(opened)
 
 

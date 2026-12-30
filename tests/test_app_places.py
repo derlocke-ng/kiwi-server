@@ -11,7 +11,7 @@ import urllib.parse
 from unittest import mock
 
 import test_ui as t
-from kiwiserver import addone, areas, card, cli, controlsync, install, machtable, qr, rotate, ui, util
+from kiwiserver import addone, areas, card, cli, controlsync, facts, install, machtable, qr, rotate, ui, util
 
 
 APP = os.path.join(t.ROOT, "gui", "kiwi-server-gui")
@@ -107,6 +107,19 @@ class AppPlaces(unittest.TestCase):
         dlg.run()
         self.assertEqual(run.call_args.kwargs["input"], "recovery key\nlast password\n")
         self.assertEqual(run.call_count, 2)
+
+    def test_unlock_disk_from_a_running_machines_warning(self):
+        _, (p,), _ = facts.assess({"applied": True, "data_disks": facts.data_disks_of("/mnt/data locked tang")})
+        w = self.w
+        button = ui.problem_actions("fig", p)[0]
+        w.ui_action(button["do"], button["label"])()
+        args, message = ["unlock", w.doc.path, "fig", "--data"], "Kiwi is unlocking the data disks on fig."
+        self.assertEqual(w.spawn.call_args.args, (args, message))
+        self.env.update(dot=mock.Mock(), QUIETABLE=ui.QUIETABLE)
+        bind(w, self.env, "Window", "attention_group")
+        w.problem.return_value = p
+        w.attention_group([("fig", "warn", p["text"])], False)
+        self.assertEqual(w.action_button.call_args.args[:3], ("Unlock disk", args, message))
 
     def test_every_shared_action_and_path_has_a_handler(self):
         w = self.w

@@ -236,7 +236,7 @@ def _logged(e):
 # the settings' own options (form.py), the rest as the control node's planned restarts and the page's "Unlock it too" say it
 SET = {"at-boot": {"automatic": "Automatic", "planned": "Planned restarts", "on-demand": "On demand"},
        "unlock-pause": {"on": "Paused", "off": "Resumed"},
-       "unlock": {"planned": "Before a planned restart", "over": "After a planned restart", "no-emergency": "Without its emergency key"},
+       "unlock": {"data": "Data disks", "planned": "Before a planned restart", "over": "After a planned restart", "no-emergency": "Without its emergency key"},
        "reboot": {"no-unlock": "Disk not unlocked"}, "wake": {"no-unlock": "Disk not unlocked"}}
 
 

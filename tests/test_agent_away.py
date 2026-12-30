@@ -76,6 +76,8 @@ class TestTheDisk(Agent):
             self.w("bin/" + name, DISK % {"t": self.t, "python": sys.executable}, 0o755)
         self.w("bin/lsblk", "#!/bin/sh\necho '/dev/vda3 crypto_LUKS'\n", 0o755)
         self.w("bin/findmnt", "#!/bin/sh\nexit 1\n", 0o755)
+        os.remove(self.t + "/bin/rpm-ostree")
+        self.script = self.script.replace("/run/kiwi-away", self.t + "/run/kiwi-away")
         self.disk({"0": ["my-own", None], "1": ["key-home", HOME]})
         self.w("state/unlock.json", self.text(HOME))
         self.w("state/unlock.slot", "1\n")
@@ -106,9 +108,9 @@ class TestTheDisk(Agent):
 
     def facts(self):
         """What its report says of its disk."""
-        at = clientagent.SCRIPT and clientagent.FACTS.replace("/var/lib/kiwi-client", self.t + "/state")
+        at = clientagent.FACTS.replace("/var/lib/kiwi-client", self.t + "/state").replace("/run/kiwi-away", self.t + "/run/kiwi-away")
         lines = [x for x in at.splitlines() if "bound_to" in x or "away_" in x]
-        said = subprocess.run(["bash", "-c", "\n".join(lines).replace("%%", "%")], capture_output=True, text=True, check=True).stdout
+        said = subprocess.run(["bash", "-c", "\n".join(lines).replace("%%", "%")], capture_output=True, text=True, env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"])).stdout
         return clientagent.parse(said)
 
     def test_a_slot_of_its_own_after_the_one_for_home(self):
@@ -153,6 +155,24 @@ class TestTheDisk(Agent):
         self.profiled()
         self.assertEqual((self.disk(), self.read("state/away.json"), self.facts().get("away_to")), ({"0": "password", "1": "home"}, "", None))
         self.assertIn("no longer unlocks away from home", self.read("logged"))
+
+    def test_an_os_image_without_the_part_gets_no_slot(self):
+        """Clevis there asks for both slots in turn, the first time before there is a network: at home the public port opened the disk (lab)."""
+        self.w("bin/rpm-ostree", "#!/bin/sh\nexit 0\n", 0o755)
+        self.profiled(away=AWAY)
+        self.assertEqual((self.disk(), self.facts().get("away_boot"), self.read("bound")), ({"0": "password", "1": "home"}, "image", ""))
+        self.later()
+        self.run_agent()
+        self.assertEqual(self.read("logged").count("does not unlock it away from home"), 1)
+        os.makedirs(self.t + "/run/kiwi-away")                                              # (a newer image brings it: nobody chooses again)
+        self.later()
+        self.run_agent()
+        self.assertEqual((self.disk(), self.facts().get("away_boot")), ({"0": "password", "1": "home", "31": "away"}, "ready"))
+        os.rmdir(self.t + "/run/kiwi-away")                                                 # (and one without it again)
+        self.w("state/away.sum", "")
+        self.later()
+        self.run_agent()
+        self.assertEqual((self.disk(), self.facts().get("away_to")), ({"0": "password", "1": "home"}, None))
 
     def test_the_last_way_in_stays(self):
         self.profiled(away=AWAY)

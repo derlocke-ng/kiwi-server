@@ -123,7 +123,8 @@ fi
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
 [ ! -s /var/lib/kiwi-client/unlock.slot ] || [ ! -s /var/lib/kiwi-client/unlock.sum ] || echo "bound_to $(cut -c1-12 /var/lib/kiwi-client/unlock.sum)"
 [ ! -s /var/lib/kiwi-client/away.slot ] || [ ! -s /var/lib/kiwi-client/away.sum ] || echo "away_to $(cut -c1-12 /var/lib/kiwi-client/away.sum)"
-[ ! -s /var/lib/kiwi-client/boot.sum ] || echo "away_boot $([ -d /run/kiwi-away ] && echo ready || echo next)"     # this start had it, or the next one has
+# this start had Kiwi Agent's part of the boot system, or the next one has it, or its OS image brings a boot system without it
+[ -s /var/lib/kiwi-client/boot.sum ] || command -v rpm-ostree >/dev/null 2>&1 && echo "away_boot $(if [ -d /run/kiwi-away ]; then echo ready; elif [ -s /var/lib/kiwi-client/boot.sum ]; then echo next; else echo image; fi)"
 [ ! -s /var/lib/kiwi-client/away.full ] || echo "away_full $(cut -c1-12 /var/lib/kiwi-client/away.full)"
 # two masters, everything through the VPN: which one carries its Internet now (a: its first connection, b: its
 # second), and where that connection asks its master for names, which is the master itself (its first DNS server):
@@ -756,6 +757,16 @@ away() {        # POLICY or nothing: its disk bound to its key behind the master
         rm -f "$st"/away.*; return 0
     fi
     printf '%%s' "$cfg" > "$st/away.json"
+    if command -v rpm-ostree >/dev/null 2>&1 && [ ! -d /run/kiwi-away ]; then
+        # an OS image whose boot system is without the loop (awayboot.py): Clevis asks for both slots in turn there, the first time before there
+        # is a network: at home the public port opened the disk, or a silent master holds it up (lab, 30 Dec 2026). Looked at again, for a newer image
+        : > "$st/away.tried"
+        if [ -n "$dev" ] && [ -s "$st/away.slot" ]; then away_gone "$dev" || return 0; fi
+        rm -f "$st/away.slot" "$st/away.sum"
+        [ -e "$st/away.image" ] || say "its OS image's boot system does not unlock it away from home: the LUKS password does"
+        : > "$st/away.image"; return 0
+    fi
+    rm -f "$st/away.image"
     sum=$(sha256sum < "$st/away.json" | cut -d' ' -f1)
     [ -n "$dev" ] && [ -s "$st/unlock.slot" ] || return 0            # (the binding for home comes first)
     [ -s "$st/away.slot" ] && [ "$sum" = "$(cat "$st/away.sum" 2>/dev/null)" ] && return 0
@@ -3557,7 +3568,7 @@ def parse(text):
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
             out[k] = plain(v)[:200]
         # the sums of the Clevis policies its disk is bound to, for home and for away from home; and the one that found no room (agent 74)
-        elif k in ("bound_to", "away_to", "away_full") and re.fullmatch(r"[0-9a-f]{12}", v) or k == "away_boot" and v in ("ready", "next"):
+        elif k in ("bound_to", "away_to", "away_full") and re.fullmatch(r"[0-9a-f]{12}", v) or k == "away_boot" and v in ("ready", "next", "image"):
             out[k] = v
         elif k == "chassis" and v == "laptop":     # (agent 68)
             out[k] = v

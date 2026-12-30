@@ -16,7 +16,7 @@ import test_kiwiserver as t  # noqa: E402
 from test_api_forms import FormsBase  # noqa: E402
 from test_tang_keys import Sandbox  # noqa: E402
 from test_unlock_groups import HOUR, NOW, Network  # noqa: E402
-from kiwiserver import away, cli, config, control as controlmod, fleetstate, may, roles as rolesmod, rotate, tangkeys, timeline, ui, unlock, util  # noqa: E402
+from kiwiserver import away, cli, clientagent, config, control as controlmod, fleetstate, may, roles as rolesmod, rotate, tangkeys, timeline, ui, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PORT = str(away.port_of("infra-public"))
@@ -497,6 +497,15 @@ class TestTheRows(Base):
             self.assertEqual(ui.away_row({"name": "dev-1", "away": dict(a, **said)}).get("sub") or "", line)
             self.assertFalse(ui.away_row({"name": "dev-1", "away": dict(a, set="off", **said)}).get("sub"))
 
+    def test_an_os_image_says_why(self):
+        f = self.public()
+        a = dict(away.shown_now(away.shown(f, self.servers(f)), {})["dev-1"], why=away.IMAGE, acts="off")
+        r = ui.away_row({"name": "dev-1", "away": a})
+        self.assertEqual((r["sub"], r.get("choice")), ("Not with its OS image: LUKS password there", None))
+        self.assertLessEqual(len(away.IMAGE), 50)
+        self.assertEqual([away.on_image(x) for x in (None, {}, {"away_boot": "ready"}, {"away_boot": "next"}, {"away_boot": "image"})], [False] * 4 + [True])
+        self.assertEqual(clientagent.parse("away_boot image\naway_boot else").get("away_boot"), "image")
+
     def test_on_its_page_and_while_it_waits(self):
         f = self.public()
         _m, pcs = self.rows(f, said={"dev-1": {"waits": True, "waits_away": True}})
@@ -595,6 +604,14 @@ class TestOnTheControlNode(FormsBase):
                 self.assertIn(words, page)
             status, page = self.ask("/desktops/dev-1")
             self.assertEqual((status, "Waiting for unlock, away from home" in page, "/unlock/away" in page), (200, True, True))
+        self.report("clients/dev-1", "crypt 1\nclevis 1\nchassis laptop\naway_boot image\n")
+        row = next(c for c in self.c.clients() if c["name"] == "dev-1")
+        self.assertEqual((row["away"]["why"], row["away"]["acts"]), (away.IMAGE, "off"))
+        for at in ("on-demand", "8"):
+            with self.assertRaisesRegex(KiwiError, "dev-1: " + away.IMAGE):
+                self.c.argv("unlock-away", ["dev-1"], at=at)
+        self.assertEqual(self.c.argv("unlock-away", ["dev-1"], at="off")[-1], "off")
+        os.utime(os.path.join(self.c.reports_dir, "clients", "dev-1.txt"), (1000, 1000))
         self.report("papaya", "tang_asks=infra dev-1,\ntang_asks=infra-public dev-1,\n")        # at home it asks both
         row = next(c for c in self.c.clients() if c["name"] == "dev-1")
         self.assertEqual((row["waits"], row.get("waits_away")), (True, None))

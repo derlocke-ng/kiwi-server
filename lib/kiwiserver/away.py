@@ -21,6 +21,7 @@ TIMES = "unlock_away"                   # {NAME: {"until": seconds since 1970, "
 PORTS = "secrets/tang_ports.json"       # {MASTER: [the public ports it was told to have open]}
 FIRST = 7590                            # the port of a public part on its own machine; tangkeys.PEER_PORT is the next one
 SAID = "Away from home"
+IMAGE = "Not with its OS image: LUKS password there"
 
 
 def part(ring):
@@ -54,6 +55,13 @@ def port_of(name):
     """The masters' public port for this part: fixed by its name, as the laptops' disks keep the address."""
     from . import unlock
     return unlock.relay_port(name)
+
+
+def on_image(facts):
+    """Does this computer run an OS image whose boot system came without Kiwi Agent's part (awayboot.py)? Clevis asks for both slots in turn
+    there and has no network at its first question: at home the public port opened the disk, or a master that is silent holds it up. So its
+    disk gets no slot for away from home, and Away from home cannot be chosen."""
+    return (facts or {}).get("away_boot") == "image"
 
 
 # ---- a laptop's setting ------------------------------------------------------------------------

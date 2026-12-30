@@ -7426,6 +7426,10 @@ class Control:
         if action == "unlock-away":
             if not hosts or at not in ("off", "on-demand", "automatic") and not re.fullmatch(r"[1-9]|1\d|2[0-4]", at or ""):
                 raise KiwiError("unlock-away: laptops, and at is off, on-demand, automatic or 1 to 24 hours")
+            from . import away, clientagent
+            for r in clientagent.rows(self.reports_dir, list(hosts), now=self.clock()) if at != "off" else ():
+                if away.on_image(r.get("facts")):
+                    raise KiwiError("%s: %s" % (r["name"], away.IMAGE))
             return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + ["--away", at]
         if action == "unlock-pause":
             if at not in ("on", "off") or hosts:
@@ -13369,7 +13373,7 @@ class Control:
         nobody is let in who has a laptop that is off. Bound: they stop at once. One that is bound to a new key of its own (`rotate
         tang`): the key before goes. The names something was done for."""
         import types
-        from . import tangkeys
+        from . import away as awaymod, tangkeys
         if self.locked() or self.restored() is not None:
             return []
         now, did = self.clock() if now is None else now, []
@@ -13385,7 +13389,7 @@ class Control:
             if not want:
                 continue
             away = facts.get("away_to") or ""       # (its slot for away from home: a new key there, or its first one)
-            if have == want and (away == more or not more or facts.get("away_full") == more):
+            if have == want and (away == more or not more or facts.get("away_full") == more or awaymod.on_image(facts)):
                 lent = tried.pop(name, None)
                 argv = ["rotate", self.fleet_path, "tang", name, "--bound"] if name in new else \
                     ["unlock", self.fleet_path, name, "--lend", "--over"] if lent else None
@@ -14226,7 +14230,7 @@ class Control:
         fleet = config.Fleet.load(self.fleet_path)
         rows = clientagent.rows(self.reports_dir, clientagent.names(fleet), boxes=self._boxes(fleet), now=self.clock())
         if not self.locked():
-            from . import cli
+            from . import away, cli
             asks = {}
             waits, asked = clientagent.disk_waits(fleet, reports=rows), cli.tang_asked(self.reports_dir, asks)
             renewed, aways = clientagent.tang_waits(fleet, rows), self.aways() if rows else {}
@@ -14234,6 +14238,8 @@ class Control:
                 if row["name"] in aways:        # (bound: its disk has the binding for it; full: its LUKS header has no room for one)
                     row["away"] = dict(aways[row["name"]], bound="away_to" in row["facts"], full="away_full" in row["facts"],
                                        start=row["facts"].get("away_boot") == "next")        # (start: from its next start on)
+                    if away.on_image(row["facts"]) and not row["away"]["why"]:
+                        row["away"].update(why=away.IMAGE, acts="off")
                 if row["name"] in renewed:
                     row["tang_wait"] = renewed[row["name"]]
                 if row["name"] in waits:

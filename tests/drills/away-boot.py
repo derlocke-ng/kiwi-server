@@ -5,8 +5,9 @@ make. The other side is one VM: the LAN at home with its Tang server, a hotel's 
 of the Tang server behind it, with the real Tang image and the key script of kiwi-server.
 
     away-boot.py [--host lemlab] [--modules KIWI-MODULES] up            the networks, that VM, the images
-    away-boot.py [--host lemlab] build debian|fedora [base] [home] [away]   the laptop's disk: with the slot for home alone, as Clevis has it (base) and
-                                                                        with Kiwi Agent's part of the boot system (home), and with both slots (away)
+    away-boot.py [--host lemlab] build debian|fedora [base] [home] [away] [image]   the laptop's disk: with the slot for home alone, as Clevis has it (base) and
+                                                                        with Kiwi Agent's part of the boot system (home), and with both slots (away). image (Fedora):
+                                                                        both slots and the boot system of an image as Bluefin's
     away-boot.py [--host lemlab] run debian|fedora [CASE ...] [--runs 3]
     away-boot.py [--host lemlab] down                                   everything of lk461 gone, the images too
 
@@ -112,6 +113,10 @@ if [ "$1" = base ]; then
     else chroot /mnt/r dracut -f --no-hostonly --kver "$K" "/boot/initramfs-$K.img" > /root/image.log 2>&1 || { tail -n 20 /root/image.log; exit 1; }; echo 'hostonly="no"' > /mnt/r/etc/dracut.conf.d/lk461.conf; fi
 elif [ "$1" = home ]; then
     in_there 'away_boot on; cat /root/said; cat $st/boot.sum'
+elif [ "$1" = image ]; then     # (as phoenix-desktop makes its boot system: the same dracut lines, without ostree's module; both slots, nothing of Kiwi Agent in it)
+    printf 'add_dracutmodules+=" clevis clevis-pin-tang clevis-pin-sss "\nomit_dracutmodules+=" nfs cifs nvmf "\n' > /mnt/r/etc/dracut.conf.d/90-image.conf
+    in_there 'cp /root/pw $st/disk.key; away "$(cat /root/away.json)"; rm $st/disk.key; cat /root/said; cat $st/away.slot'
+    chroot /mnt/r dracut -f --no-hostonly --reproducible --kver "$K" "/boot/initramfs-$K.img" > /root/image.log 2>&1 || { tail -n 20 /root/image.log; exit 1; }
 else
     in_there 'cp /root/pw $st/disk.key; away "$(cat /root/away.json)"; rm $st/disk.key; away_boot on; cat /root/said; cat $st/away.slot $st/boot.sum'
 fi
@@ -147,12 +152,32 @@ CASES = {
     "home-no-master": ("away", "home", 0, 1, "dead", "auto", None, "at home, only the master does not answer"),
     "home-no-master-demand": ("away", "home", 0, 1, "dead", "home:12", None, "the same On demand: 12 s after the prompt Unlock disk"),
     "home-no-internet-demand": ("away", "home", 0, 1, "cut", "home:12", None, "the same On demand: 12 s after the prompt Unlock disk"),
-    # (Bluefin, Silverblue: their image's boot system, without Kiwi Agent's part, both slots and the kernel argument for the network. Fedora only)
-    "image-home": ("image", "home", 0, 1, 1, "auto", None, "an image's boot system at home"),
+    # Bluefin, Silverblue, phoenix-desktop: the image's own boot system, without Kiwi Agent's part, with the kernel argument for the network (part `image`)
+    "image-only-home": ("image-only", "home", 0, 1, 1, "auto", None, "an image system, the slot for home alone: the measure"),
+    "image-only-nonet": ("image-only", "off", 0, 1, 1, "auto", 0.5, "the same without a network, the password typed at once"),
+    "image-only-pw": ("image-only", "home", 0, 0, 1, "auto", 0.5, "the same at home, its Tang server off, the password typed at once"),
+    "image-only-docked-pw": ("image-only", "none", 0, 1, 1, "auto", 0.5, "the same with a cable that gives no address, the password typed at once"),
+    "image-home": ("image", "home", 0, 1, 1, "auto", None, "an image system with both slots at home"),
     "image-home-away-demand": ("image", "home", 0, 1, 1, "never", None, "the same, away On demand, and nobody presses anything"),
+    "image-home-away-off": ("image", "home", 0, 1, 1, "removed", None, "the same, away Off by now"),
     "image-home-no-internet": ("image", "home", 0, 1, "cut", "auto", None, "the same, the master and every name server away"),
     "image-home-no-master": ("image", "home", 0, 1, "dead", "auto", None, "the same, only the master does not answer"),
-    "image-cable": ("image", "hotel", 0, 1, 1, "auto", None, "the same away by cable"),
+    "image-home-demand": ("image", "home", 0, 1, 1, "home:8", None, "the same On demand at home"),
+    "image-home-phone": ("image", "home", 1, 1, 1, "auto", None, "the same with the phone in"),
+    "image-home-phone-away-demand": ("image", "home", 1, 1, 1, "never", None, "the same, away On demand, and nobody presses anything"),
+    "image-cable": ("image", "hotel", 0, 1, 1, "auto", None, "an image system away by cable"),
+    "image-cable-demand": ("image", "hotel", 0, 1, 1, "open:8", None, "the same On demand"),
+    "image-phone": ("image", "off", 1, 1, 1, "auto", None, "the same by the phone"),
+    "image-nonet": ("image", "off", 0, 1, 1, "auto", 0.5, "both slots, no network, the password typed at once"),
+    "image-docked-pw": ("image", "none", 0, 1, 1, "auto", 0.5, "both slots, a cable that gives no address, the password typed at once"),
+    # (an image that brings Kiwi Agent's part itself, and still has the kernel argument for the network)
+    "part-home": ("part", "home", 0, 1, 1, "auto", None, "an image system with the part at home"),
+    "part-home-phone-away-demand": ("part", "home", 1, 1, 1, "never", None, "the same with the phone in, away On demand, and nobody presses anything"),
+    "part-home-no-master": ("part", "home", 0, 1, "dead", "auto", None, "the same, the master does not answer"),
+    "part-cable": ("part", "hotel", 0, 1, 1, "auto", None, "the same away by cable"),
+    "part-phone": ("part", "off", 1, 1, 1, "auto", None, "the same away by the phone"),
+    "part-nonet": ("part", "off", 0, 1, 1, "auto", 0.5, "the same without a network, the password typed at once"),
+    "part-docked-pw": ("part", "none", 0, 1, 1, "auto", 0.5, "the same with a cable that gives no address, the password typed at once"),
     "home-phone": ("away", "home", 1, 1, 1, "auto", None, "at home with the phone in: the same"),
     "home-demand": ("away", "home", 0, 1, 1, "home:8", None, "On demand at home: 8 s after the prompt Unlock disk opens the home's key"),
     "home-demand-base": ("base", "home", 0, 1, 1, "home:8", None, "the same, the slot for home alone: the measure"),
@@ -178,7 +203,7 @@ def wrong(case, res):
             out.append("it opened without the password")
         elif at["up"] - at["typed"] > 15:
             out.append("%.1f s after the password" % (at["up"] - at["typed"]))
-    if disk not in ("away", "image") or cable in ("off", "none") and not phone:
+    if disk not in ("away", "image", "part") or cable in ("off", "none") and not phone:
         if asked["knocks"]:
             out.append("the public port was asked without a slot or a network")
     elif not cable.startswith("home") and not asked["knocks"] and typed != 0.5:
@@ -188,7 +213,7 @@ def wrong(case, res):
     if who.startswith("home:"):         # (Clevis's own loop tries every slot while nobody opens the home's: the public port is asked too)
         return out if asked["home"] else out + ["the Tang server at home was not asked"]
     if cable.startswith("home"):
-        if asked["public"] or asked["knocks"] or not asked["home"]:
+        if asked["public"] or asked["knocks"] or _home and not asked["home"]:
             out.append("the public port was asked at home")
     elif asked["home"]:
         out.append("the Tang server at home was reached from away: the drill's own fault")
@@ -309,8 +334,11 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
     def one(self, system, case, number, timeout=100):
         disk, cable, phone, home, public, who, typed, _what = CASES[case]
         boot, net = disk, ""
-        if disk == "image":
-            disk, boot, net = "away", "base", " rd.neednet=1 ip=dhcp"
+        if disk.startswith("image"):
+            disk, boot, net, timeout = "base" if disk == "image-only" else "image", "image", " rd.neednet=1 ip=dhcp", 330
+        elif disk == "part":
+            disk = boot = "away"
+            net, timeout = " rd.neednet=1 ip=dhcp", 330
         self.world("cable %s" % ("home" if cable in ("off", "home-usb") else cable))
         self.world("phone %s" % ("on" if phone and cable != "home-usb" else "off"))
         self.world("internet %s" % {"cut": "off", "dead": "nomaster"}.get(public, "on"))

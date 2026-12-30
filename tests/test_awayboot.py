@@ -278,7 +278,6 @@ class TestTheAgent(test_agent_away.TestTheDisk):
 
     def setUp(self):
         super().setUp()
-        os.remove(self.t + "/bin/rpm-ostree")
         self.script = self.script.replace("/usr/share/initramfs-tools", self.t + "/share-tools").replace("/usr/lib/dracut", self.t + "/dracut")
         self.w("bin/update-initramfs", '#!/bin/sh\necho "$*" >> %s/made\n[ ! -e %s/broken ] || { echo "no space" >&2; exit 1; }\n' % (self.t, self.t), 0o755)
 
@@ -357,7 +356,7 @@ class TestTheAgent(test_agent_away.TestTheDisk):
         self.profiled(away=test_agent_away.AWAY)
         self.run_agent()
         self.run_agent()
-        self.assertEqual((self.files(), self.read("made"), self.facts().get("away_boot")), ([], "", None))
+        self.assertEqual((self.files(), self.read("made"), self.facts().get("away_boot")), ([], "", "image"))
 
 
 if __name__ == "__main__":

@@ -313,7 +313,7 @@ away_files_gone() {
 away_boot() {   # on|off: the part of the boot system that brings the network for its Tang servers and asks away from home (awayboot.py), from the next start on
     local make
     [ "$1" = off ] || : > "$st/boot.tried"
-    # (an OS image of its own, as Bluefin's, keeps the boot system it came with: Clevis asks for both slots there, one after the other)
+    # (an OS image, as Bluefin's, keeps the boot system it came with, and its disk gets no slot for away from home: away())
     if command -v rpm-ostree >/dev/null 2>&1; then return 0
     elif [ -e /usr/share/initramfs-tools/hook-functions ] && command -v update-initramfs >/dev/null 2>&1; then make="update-initramfs -u -k all"
     elif [ -d /usr/lib/dracut/modules.d ] && command -v dracut >/dev/null 2>&1 && command -v nmcli >/dev/null 2>&1; then make="dracut -f --regenerate-all"

@@ -7111,8 +7111,8 @@ class Control:
                 raise KiwiError("which app, on which machine?")
             return list(self.kiwi) + ["old-data", self.fleet_path, hosts[0], module]
         if action == "handover" and "=" in at:      # ...or at: USER=ACCOUNT,…: whose the app's own users are from now on (accounts join)
-            pairs = [p.strip() for p in at.split(",") if p.strip()]
-            if len(hosts) != 1 or not MODULE.match(module or "") or not pairs or not all(handover.PAIR.fullmatch(p) for p in pairs):
+            pairs = [p.strip() for p in at.split(",") if p.strip()] if at != "=" else []       # ("=": those that waited for the apply)
+            if len(hosts) != 1 or not MODULE.match(module or "") or not (pairs or at == "=") or not all(handover.PAIR.fullmatch(p) for p in pairs):
                 raise KiwiError("which user of which app on which machine, and whose is it?")
             return list(self.kiwi) + ["accounts", self.fleet_path, "join", "%s@%s" % (module, hosts[0])] + pairs
         if action == "handover":            # module: the app; hosts: its machine; at: WHO>TO, TO "-" for nobody
@@ -7598,7 +7598,7 @@ class Control:
                 more = {"part": module.strip()}
             if action == "handover":
                 more = {"part": module.strip(), "name": at.partition(">")[0], "to": at.partition(">")[2]} if ">" in at else {
-                    "part": module.strip(), "name": ", ".join(p.partition("=")[2] for p in at.split(","))}
+                    "part": module.strip(), "name": ", ".join(self._joins_of(module.strip(), hosts[0]) if at == "=" else [p.partition("=")[2] for p in at.split(",")])}
             if action == "self-update":     # from which release to which
                 more = {"part": "%s to %s" % (VERSION, at.strip())}
             if action in ("erase", "export"):   # the account's name and the parts chosen: nothing more of the person
@@ -11789,6 +11789,24 @@ class Control:
         self._gen += 1
         with contextlib.suppress(OSError, ValueError):
             self.fleet_info(fresh=True)
+        try:
+            self._joins_start({s["name"] for s in steps if s["state"] == "ok"}, meta)
+        except (OSError, ValueError, KiwiError) as e:
+            util.warn("control: the users that an account takes over wait for the next apply: %s" % e)
+
+    def _joins_of(self, app="", host=""):
+        """The accounts that wait to take over a user of this app there; without an app all [(APP@MACHINE, user, account)]."""
+        from . import people
+        got = people.joins(fleetstate.read(self.fleet_dir).get("people") or {})
+        return [a for k, _u, a in got if k == "%s@%s" % (app, host)] if app else got
+
+    def _joins_start(self, applied, meta):
+        """The end of an apply that restarted this node, which cut the command that does it otherwise (cli.joins_now): what Enable single
+        sign-on was told of the users the apps of these machines have already, as a job for each app."""
+        for key in sorted({k for k, _u, _a in self._joins_of()}):
+            app, _at, host = key.partition("@")
+            if host in applied:
+                self.start("handover", [host], meta.get("user") or "admin", module=app, at="=")
 
     def say_cut_before(self):
         """After a takeover: the jobs that the control node before had begun and whose end its audit log does not have, said as

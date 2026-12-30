@@ -9722,7 +9722,7 @@ def _app_of(fleet, roles, ms, acc, key):
 def accounts_join(args, fleet, roles, ms, acc, what, rest):
     """accounts users APP@MACHINE: the users the app has of its own, which single sign-on would leave beside the accounts' (JSON).
     accounts join APP@MACHINE USER=ACCOUNT …: the account takes that user over: now, or with the next apply of a machine whose app has no
-    single sign-on yet. USER=- : nobody (any more)."""
+    single sign-on yet. USER=- : nobody (any more). Without a pair: those that were to wait for that apply, which is over."""
     from . import erase as erasemod, handover, people as peoplemod, titles
     m, app = _app_of(fleet, roles, ms, acc, rest[0] if rest else "")
     key, there = "%s@%s" % (app, m["name"]), erasemod.machine(acc, modmod.PREFIX[roles[acc.role].node_type], acc)
@@ -9736,8 +9736,11 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
         print(json.dumps(dict(got, key=key, title=titles.title(app), accounts=sorted(names.values()),
                               users=[dict(u, noted=noted.get(u["user"], "")) for u in got["users"]])))
         return
-    pairs = [handover.PAIR.fullmatch(p.strip()) for p in rest[1:]]
-    if not pairs or not all(pairs):
+    noted = ["%s=%s" % (u, a) for k, u, a in peoplemod.joins(kept) if k == key] if len(rest) == 1 else []
+    pairs = [handover.PAIR.fullmatch(p.strip()) for p in rest[1:] or noted]
+    if not pairs and rest:
+        util.say("%s on %s: nobody waits to be taken over" % (handover.APPS[app], m["name"]))
+    elif not all(pairs) or not pairs:
         raise KiwiError("accounts join APP@MACHINE USER=ACCOUNT …")
     names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh)[1]
     ids, failed, out = {n: i for i, n in names.items()}, [], []
@@ -9748,7 +9751,7 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
     for user, to in (p.groups() for p in pairs):
         to = "" if to == "-" else to.lower()
         try:
-            done = bool(to) and handover.join(m, app, user, to, ids[to])
+            done = bool(to) and handover.join(m, app, user, to, ids[to], wait=JOIN_WAIT if noted else 0)
         except KiwiError as e:              # (one that does not work holds up no other)
             util.error(str(e), "%s: " % user)
             failed.append(user)
@@ -9762,9 +9765,12 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
         raise KiwiError("not taken over: %s" % ", ".join(failed))
 
 
+JOIN_WAIT = 180         # seconds an app has after its apply until its single sign-on is there
+
+
 def joins_now(args, fleet, roles, ms, up):
     """At the end of an apply: the users of these machines' apps that an account was to take over. One that fails is tried again with the
-    next apply, and is said; one whose account or user is gone is over."""
+    next apply, and is said. (Where the apply restarts the control node, this command is cut: Control._joins_start.)"""
     from . import erase as erasemod, handover, people as peoplemod
     want = [x for x in peoplemod.joins(statemod.read(_state_dir(fleet)).get("people") or {}) if x[0].partition("@")[2] in up]
     if not want:
@@ -9780,12 +9786,13 @@ def joins_now(args, fleet, roles, ms, up):
     except KiwiError as e:
         util.warn("single sign-on: the users that an account takes over wait for the next apply: %s" % e)
         return
+    there = {"%s@%s" % (app, h.name) for h, app in peoplemod.apps(hosts)}      # (its single sign-on came with this apply, or an earlier one)
     for key, user, to in want:
         try:
             if to not in ids:
                 raise KiwiError("there is no account called %s any more" % to)
             m, app = _app_of(fleet, roles, ms, acc, key)
-            if not handover.join(m, app, user, to, ids[to]):
+            if not handover.join(m, app, user, to, ids[to], wait=JOIN_WAIT if key in there else 0):
                 continue                    # (its single sign-on is not there yet)
         except KiwiError as e:
             util.warn("%s: %s does not have the user %s yet: %s" % (key, to, user, e))

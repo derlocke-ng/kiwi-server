@@ -259,6 +259,20 @@ class JoinTest(HandOver):
         self.assertTrue(self.join("cloud"))
         self.assertEqual((self.apps.cloud[CARLA]["files"], self.apps.cloud[CARLA]["calendars"], self.apps.cloud["carla"]["on"]), (212, 1, False))
 
+    def test_right_after_an_apply_the_app_gets_its_time(self):
+        slept = []
+
+        def sleep(n):                                   # (it starts again, then it is there without its sign-in, then with it)
+            slept.append(n)
+            self.apps.dead.clear()
+            self.apps.connected = len(slept) > 2
+        self.apps.dead.add("paperless")
+        self.assertTrue(handover.join(self.m, "paperless", "carla", "carla", IDS["carla"], wait=60, sleep=sleep, **self.kw))
+        self.assertEqual((slept, self.apps.papers["carla"]["id"]), ([10, 10, 10], CARLA))
+        self.apps.connected = False
+        self.assertFalse(handover.join(self.m, "cloud", "carla", "carla", IDS["carla"], wait=20, sleep=lambda n: slept.append(n), **self.kw))
+        self.assertEqual(len(slept), 5)
+
     def test_somebody_who_logged_in_before_has_both(self):
         self.apps.connected = True
         self.apps.papers["carla2"] = {"id": CARLA, "on": True, "documents": 2}
@@ -351,6 +365,13 @@ class CommandTest(unittest.TestCase):
         self.assertEqual((self.apps.papers["carla"]["id"], self.apps.papers["ben"]["id"], people.joins(fleet_people(self.dir))), (CARLA, "", []))
         for word in ("carla", "carla=dora", "carla=anna carla"):
             self.kiwi("join", "paperless@fig", word, rc=1)
+        # an apply that restarted the control node cut that command: a job does the rest, by the same words without a pair
+        self.kiwi(then=lambda: cli.change_state(cli.load(argparse.Namespace(fleet=self.path, ssh=None))[0],
+                                                lambda s: people.join(s.setdefault("people", {}), "paperless@fig", "ben", "ben")) and 0)
+        self.assertEqual(self.kiwi("join", "paperless@fig")["users"], [{"user": "ben", "account": "ben", "done": True}])
+        self.assertEqual(self.apps.papers["ben"]["id"], IDS["ben"])
+        self.assertEqual(self.kiwi("join", "paperless@fig")["users"], [])
+        self.assertIn("nobody waits to be taken over", self.err)
         self.assertEqual(people.joins(fleet_people(self.dir)), [])
 
 

@@ -22,6 +22,7 @@ other on the machine, and it is done only when a look afterwards finds nothing l
 import json
 import re
 import shlex
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import erase, remote, titles, util
@@ -477,13 +478,24 @@ def users(m, app, accounts, run=None, reach=None):
     return {"connected": bool(got.get("connected")), "admin": got.get("admin") or "", "users": out}
 
 
-def join(m, app, old, account, pid, run=None, reach=None, say=util.say):
+def join(m, app, old, account, pid, run=None, reach=None, say=util.say, wait=0, sleep=time.sleep):
     """`old`, a user of the app's own, is the account's (`pid`: its id) from now on. Paperless ties them where the account has no user there yet;
-    else everything goes to the account's user and the old one is off. False: the app has no single sign-on yet, so nothing was done."""
+    else everything goes to the account's user and the old one is off. False: the app has no single sign-on yet, so nothing was done.
+    `wait`: so many seconds for it, right after the apply that brings it (the app sets it up a while after its start)."""
     if app not in GIVES:
         raise KiwiError("%s has no way to do that" % titles.title(app))
     a = Asker(m, run, reach)
-    got = a.look(app, (pid,), "")
+    while True:
+        try:
+            got = a.look(app, (pid,), "")
+        except KiwiError:                   # (it starts again just now)
+            if wait <= 0:
+                raise
+            got = {}
+        if got.get("connected") or got and app == "git" or wait <= 0:
+            break
+        wait -= 10
+        sleep(10)
     had = next((u for u in got["users"] if u["user"] == old and not u["id"]), None)
     new = next((u for u in got["users"] if u["id"] == pid), None)
     if had is None or old == got.get("admin"):

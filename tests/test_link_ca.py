@@ -607,6 +607,52 @@ class TestTheControlNodeHears(Base):
         self.assertEqual((cas["offered"], cas["other"], cas["pem"]), (True, False, new))
         self.assertRegex(cas["since"], r"^\d{4}-")
 
+    def test_one_that_changes_all_the_time_does_not_write_the_store_each_time(self):
+        """A linked network whose master says "ended" and is back, every minute (review of 2.448.0, 29 Dec 2026): a few writes an hour, and
+        what it said last counts in the end: its end is said once, everything else again every ten minutes."""
+        now = [1_800_000_000.0]
+        self.c.clock = lambda: now[0]
+        last = {True: self.body(ended=True), False: self.body(trusts="a")}
+
+        def ended():
+            return bool(federation.partners(self.tmp)["one"].get("ended"))
+        for minutes in (45, 46):                            # (its last word: the end, and that it is there again)
+            self.kept.clear()
+            for n in range(minutes):
+                self.c._links_heard("gate", last[n % 2 == 0])
+                self.c.links_tick()
+                now[0] += 60
+            self.assertLessEqual(self.kept.count("sealed"), self.c.LINKS_AN_HOUR + 1)
+            if minutes % 2:
+                self.assertTrue(ended())
+                now[0] += 3600
+        self.assertTrue(ended())                            # (not taken yet: too much within the hour)
+        for name in ("the loop goes on", "the control node started anew: its memory is empty"):
+            with self.subTest(name):
+                if "anew" in name:
+                    self.c._links_heard("gate", last[True])
+                    self.c.links_tick()
+                    self.assertTrue(ended())
+                    self.c._links_took, self.c._links_new = {}, set()
+                for _ in range(7):
+                    now[0] += 600
+                    self.c._links_heard("gate", last[False])
+                    self.c.links_tick()
+                self.assertFalse(ended())
+
+    def test_what_it_did_not_take_at_the_limit_comes_with_the_next_report(self):
+        """The same for its CA, and another linked network is not held back."""
+        now = [1_800_000_000.0]
+        self.c.clock = lambda: now[0]
+        self.c._links_took = {"one": [now[0]] * self.c.LINKS_AN_HOUR}
+        certs.begin_rotation(self.far, "ecdsa-p256", name_constraints=["home"])
+        new, cross = certs.first_cert(util.read_text(os.path.join(self.far, "kiwiCA.pem"))), util.read_text(os.path.join(self.far, "kiwiCA.cross.pem"))
+        for minutes, takes in ((0, []), (50, []), (10, ["one"])):
+            now[0] += minutes * 60
+            self.c._links_heard("gate", self.body(ca=new, cross=cross))
+            self.assertEqual(self.c.links_tick(), takes)
+        self.assertEqual(federation.partners(self.tmp)["one"]["ca"], new)
+
     def test_a_ca_nothing_proves_is_said_once_and_asks_for_the_link_file(self):
         from kiwiserver import ui
         other = os.path.join(self.tmp, "other")

@@ -676,6 +676,7 @@ class Control:
         self._ends_here = {}                  # job -> what it says of this node's own restart, which it ends with (ending())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
         self._links_new, self._links_refused = set(), {}      # linked networks heard since links_tick; what was not taken of each
+        self._links_took = {}       # {linked network: when what it said changed something here (_links_full)}
         self._links_said, self._links_other = {}, False       # what each one, and each machine's alias_cert, said last; something else since
         self._page_name = ("", 0)             # (the page's name as the network's file has it, since when) (old_address)
         self._host_keys_asked = {}            # machine -> the SSH host key its pieces were last made again for
@@ -8227,6 +8228,7 @@ class Control:
             self._links_new.discard(name)
             self._links_refused.pop(name, None)
             self._links_said.pop(("network", name), None)
+            self._links_took.pop(name, None)
         self.audit(user, "ended the link with another network", partners=[name])
         self._gen += 1
         info = self.fleet_info(fresh=True) or {}
@@ -14214,6 +14216,16 @@ class Control:
             self.publish()
         return changed
 
+    LINKS_AN_HOUR = 6       # changes taken of one linked network: each writes the secret store
+
+    def _links_full(self, partner, said):
+        """Did it change so much here within the hour that the next is not taken now? Nothing it said is lost: while the link is there the
+        master says it again every ten minutes (facts.py). Its end alone comes once (linkinfo.GOODBYE), and is always taken: there is only one
+        for each time it was linked again, which counts here."""
+        now = self.clock()
+        took = self._links_took[partner] = [t for t in self._links_took.get(partner, ()) if 0 <= now - t < 3600]
+        return len(took) >= self.LINKS_AN_HOUR and not (said or {}).get("ended")
+
     def _links_take(self):
         """What linked networks said since, taken: a rotated CA, the certificates it signed for this network's machines,
         its machines' requests (linkinfo.take). The networks something changed for."""
@@ -14231,13 +14243,18 @@ class Control:
             linkinfo.forget(fleet)
             broke = False
             for partner in new:
+                said = linkinfo.heard(self.links_dir, partner)
+                if self._links_full(partner, said):
+                    continue
                 try:
-                    done, bad = linkinfo.take(fleet, partner, linkinfo.heard(self.links_dir, partner), self.clock())
+                    done, bad = linkinfo.take(fleet, partner, said, self.clock())
                 except (KiwiError, OSError, ValueError) as e:       # (what it had taken of it by then is kept too)
                     util.warn("control: what the linked network %s said: %s" % (partner, e))
+                    self._links_took[partner].append(self.clock())
                     broke = True
                     continue
                 if done:
+                    self._links_took[partner].append(self.clock())
                     changed[partner] = done
                 if bad:
                     refused[partner] = bad

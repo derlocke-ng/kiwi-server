@@ -319,7 +319,7 @@ def images_left(host):
 def forget_images(host):
     """Before an apply's steps for its disk (images_left)."""
     host._boot_left = None
-    host.boot_ssh_pending = False
+    host.boot_ssh_failed, host.boot_ssh_next = False, ""
 
 
 def _boot_run(host, tgt, script, data=None):
@@ -1179,6 +1179,41 @@ def boot_ssh_anew(host):
         if got.get(host.name) is False:
             del got[host.name]
             _keep_json(host.fleet, CONTROLLER_KEYS_IN, got)
+        _next_start_is(host, "")
+
+
+# {machine: {"what", "at": the last apply that found it so}}: CoreOS and uCore put a changed boot system beside the one that runs, and a
+# power cut before it is written loses it: only a start shows that it is there. No failure: the apply is done, and its page says what waits.
+# After that start an apply has to finish some of it (NEXT_START_APPLY; cli.next_start_note); the control node's round finds the others
+NEXT_START = "secrets/unlock_next_start.json"
+NEXT_START_WORDS = {
+    "install": ("Boot SSH", "Starts with its next reboot", ""),
+    "keys": ("Boot SSH", "New SSH keys with its next reboot", ""),
+    "out": ("Boot SSH", "Goes with its next reboot", ""),
+    "replace": ("Old Tang binding", "Stays until its next reboot", "Boot SSH has to start once first. Then Apply binds its disk anew."),
+    "remove": ("Old Tang binding", "Stays until its next reboot", "Boot SSH has to start once first. Then Apply removes the binding.")}
+NEXT_START_APPLY = ("out", "replace", "remove")
+
+
+def _next_start_is(host, what):
+    got = _json_at(host.fleet, NEXT_START)
+    if what or host.name in got:
+        got.pop(host.name, None)
+        _keep_json(host.fleet, NEXT_START, dict(got, **({host.name: {"what": what, "at": int(time.time())}} if what else {})))
+
+
+def note_next_start(host, only_keys=False):
+    """After an apply's steps for its disk: what of them waits for its next start. `only_keys`: the SSH keys alone were written anew, and
+    what an apply left waiting still waits."""
+    with _recording(host.fleet):
+        had = next_start(host.fleet, host.name)[0] if only_keys else ""
+        _next_start_is(host, had if had in ("replace", "remove") else host.boot_ssh_next)
+
+
+def next_start(fleet, name):
+    """(what waits for the machine's next start: a key of NEXT_START_WORDS, since when), or ("", 0)."""
+    got = _json_at(fleet, NEXT_START).get(name)
+    return (got["what"], int(got.get("at") or 0)) if isinstance(got, dict) and got.get("what") in NEXT_START_WORDS else ("", 0)
 
 
 def _boot_key_of(host):
@@ -1281,7 +1316,12 @@ def _initramfs_ssh(host, tgt, servers=None, images=None):
         # before, and may still let a controller in that is gone)
         got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
         if "boot-pending" in out:
-            host.boot_ssh_pending = True
+            # (what is on record of the one that runs stays. Out of that one, and into the next: no False may take it out again)
+            had = got.get(host.name)
+            host.boot_ssh_next = "" if had == now else "keys" if isinstance(had, list) else "install"
+            if had is False:
+                del got[host.name]
+                _keep_json(host.fleet, CONTROLLER_KEYS_IN, got)
         elif install_ssh(host) and not left:
             if got.get(host.name) != now:
                 _keep_json(host.fleet, CONTROLLER_KEYS_IN, dict(got, **{host.name: now}))
@@ -1404,7 +1444,7 @@ def keep_boot_ssh(host, tgt, servers=None, images=None):
         _ssh_network(host, tgt)
         _initramfs_ssh(host, tgt, servers, images)
     except KiwiError as e:
-        host.boot_ssh_pending = True
+        host.boot_ssh_failed = True
         util.warn("%s: Boot SSH could not be brought up to date. Apply will try again. %s" % (host.name, str(e).splitlines()[-1][:160]))
         return
     util.say("%s: Boot SSH stays until Tang has unlocked the disk at a start" % host.name)
@@ -1422,17 +1462,18 @@ def boot_ssh_off(host, tgt, images=None, proven=False):
         out, left = boot.remove(host, tgt, images)
         went = b"removed" in out.splitlines()
     except KiwiError as e:
-        host.boot_ssh_pending = True
+        host.boot_ssh_failed = True
         util.warn("%s: its Boot SSH is off, but still in its boot system: %s. The next apply tries again" % (host.name, str(e).splitlines()[-1][:160]))
         return False
     if b"boot-pending" in out.splitlines():
-        host.boot_ssh_pending = True
+        if not _boot_ssh_out(host):
+            host.boot_ssh_next = "out"
         if went:
             util.say("%s will stop using Boot SSH when the new deployment starts." % host.name)
         return went
     bootrelay.no_boot_ssh(host)
     if left:
-        host.boot_ssh_pending = True
+        host.boot_ssh_failed = True
         return False          # a failed purge or an old boot image can still let those controllers in
     with _recording(host.fleet):
         got = _json_at(host.fleet, CONTROLLER_KEYS_IN)      # (no controller's key is in its boot system any more)
@@ -1445,6 +1486,10 @@ def boot_ssh_off(host, tgt, images=None, proven=False):
 
 class BootSSHFailed(KiwiError):
     """The boot system could not be updated."""
+
+
+class BootSSHWaits(KiwiError):
+    """Its boot system with Boot SSH is there from its next start on: what would replace the way in of now waits for that."""
 
 
 def select_relays(host, area):
@@ -1462,13 +1507,13 @@ def _binding_trees(host, servers, fresh=False):
 
 def _boot_ssh_first(host, tgt, servers, images=None):
     """Boot SSH in its boot system, before its binding changes. An older kernel's that was not made does not hold the binding up: only
-    a person at its screen starts that one."""
+    a person at its screen starts that one. (`boot_ssh_next` is "install" then where only its next boot system has it.)"""
     try:
         _ssh_network(host, tgt)
         if _initramfs_ssh(host, tgt, servers, images) and images_left(host)[1]:
             raise KiwiError("A boot image could not be updated.")
     except KiwiError as e:
-        host.boot_ssh_pending = True
+        host.boot_ssh_failed = True
         raise BootSSHFailed("The Tang binding stays. %s" % e) from e
 
 
@@ -1524,7 +1569,7 @@ def bind(host, tgt, servers, force=False):
         try:
             _initramfs_ssh(host, tgt, servers, said)
         except KiwiError as e:
-            host.boot_ssh_pending = True
+            host.boot_ssh_failed = True
             raise BootSSHFailed(str(e)) from e
     if host.cfg["unlock"].get("ssh") and hasattr(boot, "ssh_installed"):
         boot.ssh_installed(host)
@@ -2015,10 +2060,17 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
             except KiwiError as e:
                 util.warn("%s: %s" % (host.name, str(e).splitlines()[-1][:160]))
     keep = bool(old) and not force and any(_right(listing, t) for t in singles)
-    if tang_only(host) and _boot_ssh_out(host) and not _same_way(listing, (wanted_tree,) + tuple(singles)):
-        # no start has shown that its boot system reaches them there: Boot SSH is back until one has, as with a first binding
-        util.say("%s: Boot SSH is back until Tang has unlocked the disk at a start: the way to its Tang servers is a new one" % host.name)
-        _boot_ssh_first(host, tgt, servers)
+    tang = any(b[2] != ["tpm2"] for b in _bound(listing))
+    if install_ssh(host) and (tang or _boot_ssh_out(host)) and not _same_way(listing, (wanted_tree,) + tuple(singles)):
+        # no start has shown that its boot system reaches them there: until one has, Boot SSH is the way in. It has to be there before
+        # the old binding goes, and in the boot system that runs too: a power cut brings that one back
+        if tang_only(host):
+            if _boot_ssh_out(host):
+                util.say("%s: Boot SSH is back until Tang has unlocked the disk at a start: the way to its Tang servers is a new one" % host.name)
+            _boot_ssh_first(host, tgt, servers)
+        if tang and host.boot_ssh_next == "install":
+            host.boot_ssh_next = "replace"
+            raise BootSSHWaits("The old Tang binding stays until it has started with Boot SSH. Reboot it, then apply again.")
     lines = [key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if lend else "",
              "keep" if keep else json.dumps(singles[0], separators=(",", ":")) if singles else ""]
     failed = tangkeys.lend(host.fleet, servers, [host.name], 2) if lend else {}

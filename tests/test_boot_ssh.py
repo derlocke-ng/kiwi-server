@@ -203,14 +203,14 @@ class TestSafeApply(t.Base):
         self.install.assert_called()
         self.install.reset_mock()
         self.assertTrue(unlock.takes_password(h))
-        self.assertIs(h.boot_ssh_pending, pending)
+        self.assertIs(h.boot_ssh_failed, pending)
 
     def gone(self, h):
         self.remove.assert_called_once()
         self.install.assert_not_called()
         self.assertIs(self.record(h), False)
         self.assertFalse(unlock.takes_password(h))
-        self.assertFalse(h.boot_ssh_pending)
+        self.assertFalse(h.boot_ssh_failed)
 
     def test_staged_removal_keeps_unlock_and_prepares_tang(self):
         h = self.host()
@@ -283,7 +283,84 @@ class TestSafeApply(t.Base):
                 self.assertRaisesRegex(unlock.BootSSHFailed, "Tang binding stays"):
             unlock.bind(h, "t", {})
         self.assertEqual(self.proofs, [])
-        self.assertTrue(h.boot_ssh_pending)
+        self.assertTrue(h.boot_ssh_failed)
+
+    PENDING = (b"ssh-ed25519 AAAAboot\nboot-pending\n", [])         # CoreOS: staged beside the deployment that runs
+
+    def moved(self, record=False):
+        """Out or not known, and its Tang servers are at other addresses now."""
+        h = self.host()
+        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {} if record is None else {"client": record})
+        self.listing = self.listing.replace("http://one", "http://old")
+        self.proofs = []
+        for m in (self.install, self.remove, self.said):
+            m.reset_mock()
+        return h
+
+    def test_a_staged_boot_ssh_replaces_no_binding(self):
+        """CoreOS: the deployment with Boot SSH is staged, the one that runs has none, and a power cut loses the staged one. The old binding
+        stays until a start had it, whether Boot SSH was taken out before (the old False took the staged one out again) or never started."""
+        for record in (False, None):
+            h = self.moved(record)
+            self.install.return_value = self.PENDING
+            for _again in range(2):                         # (and the next apply without a restart changes nothing either)
+                with self.assertRaisesRegex(unlock.BootSSHWaits, "Reboot it") as waits:
+                    unlock.bind(h, "t", {})
+                self.assertEqual(self.proofs, [])           # (the old slot was not touched)
+                self.remove.assert_not_called()
+                with mock.patch.object(util, "warn"), mock.patch.object(cli, "data_disk_keys"):
+                    cli.tang_away(h, "t", {}, waits.exception)
+                self.remove.assert_not_called()
+                self.assertEqual((h.boot_ssh_failed, h.boot_ssh_next), (False, "replace"))
+                unlock.forget_images(h)
+            self.install.return_value = (b"ssh-ed25519 AAAAboot", [])       # it started with it
+            with mock.patch.object(unlock, "_listing", side_effect=[self.listing, self.listing.replace("http://old", "http://one").replace("1:", "2:")]):
+                self.assertTrue(unlock.bind(h, "t", {}))
+            self.stays(h)
+            self.assertIn("unbind -f -d /dev/vda3 -s 1", self.proofs[-1])
+            self.assertEqual(h.boot_ssh_next, "")
+            self.listing = self.listing.replace("http://old", "http://one")
+
+    def test_a_first_binding_does_not_wait_and_leaves_the_staged_boot_ssh(self):
+        """Nothing goes with it: Tang is one way more, and what was staged for it is not taken out by the False of before."""
+        h = self.moved()
+        self.install.return_value = self.PENDING
+        with mock.patch.object(unlock, "_listing", side_effect=["device /dev/vda3\n", self.listing.replace("http://old", "http://one")]):
+            self.assertTrue(unlock.bind(h, "t", {}))
+        self.remove.assert_not_called()
+        self.assertTrue(unlock.takes_password(h))
+        self.assertEqual((h.boot_ssh_failed, h.boot_ssh_next), (False, "install"))
+
+    def test_its_page_says_what_waits_for_the_next_start(self):
+        """The apply is done, and its page names what waits. After that start an apply has to finish it: it counts as changed, until then not."""
+        h = self.host()
+        cli.record_rendered(h.fleet, "client", "the role")
+        rendered = lambda: cli.fleet_state(h.fleet)["rendered"]["client"]       # noqa: E731
+        self.assertEqual(cli.next_start_note(h.fleet, h, 900, time.time()), [])
+        for what, title, after in (("replace", "Old Tang binding", "Apply finishes the change"), ("remove", "Old Tang binding", "Apply finishes the change"),
+                                   ("out", "Boot SSH", "Apply finishes the change"), ("install", "Boot SSH", ""), ("keys", "Boot SSH", "")):
+            cli.record_rendered(h.fleet, "client", "the role")
+            h.boot_ssh_next = what
+            unlock.note_next_start(h)
+            now = time.time() + 600
+            for uptime in (0, 900):                     # (not known yet, and the same start still)
+                note, = cli.next_start_note(h.fleet, h, uptime, now)
+                self.assertEqual((note.title, note.line), (title, unlock.NEXT_START_WORDS[what][1]))
+                self.assertIn("next reboot", note)
+                self.assertNotEqual(rendered(), "failed")
+            got = cli.next_start_note(h.fleet, h, 60, now)
+            self.assertEqual([n.line for n in got], [after] if after else [])
+            self.assertEqual(rendered() == "failed", bool(after))
+            unlock.note_next_start(h, only_keys=True)
+            self.assertEqual(unlock.next_start(h.fleet, "client")[0], what)
+        unlock.forget_images(h)
+        h.boot_ssh_next = "replace"
+        unlock.note_next_start(h)
+        unlock.forget_images(h)
+        unlock.note_next_start(h, only_keys=True)           # (the SSH keys alone were written: the binding still waits)
+        self.assertEqual(unlock.next_start(h.fleet, "client")[0], "replace")
+        unlock.note_next_start(h)
+        self.assertEqual(unlock.next_start(h.fleet, "client"), ("", 0))
 
     def test_the_way_over_one_master_alone_is_no_new_way(self):
         """No room for the second one: every apply tries again, and Boot SSH must not come and go with each."""
@@ -399,7 +476,7 @@ class TestSafeApply(t.Base):
         with mock.patch.object(unlock, "_rebind") as rebind, self.assertRaises(unlock.BootSSHFailed):
             unlock.bind(h, "t", {})
         rebind.assert_not_called()
-        self.assertTrue(h.boot_ssh_pending)
+        self.assertTrue(h.boot_ssh_failed)
 
     def test_an_older_kernel_does_not_hold_the_binding_up(self):
         """A control node with a full /boot, or a kernel whose modules are gone: its first Tang binding, and new Tang keys, waited for ever.
@@ -467,7 +544,7 @@ class TestSafeApply(t.Base):
         self.stays(h, pending=True)
         self.assertFalse(unlock.kit(h.fleet, "phone")["machines"][0]["ready"])
         self.install.side_effect = None
-        h.boot_ssh_pending = False
+        h.boot_ssh_failed = False
         unlock.bind(h, "t", {})
         self.stays(h)
         self.assertTrue(unlock.kit(h.fleet, "phone")["machines"][0]["ready"])
@@ -481,7 +558,7 @@ class TestSafeApply(t.Base):
             with mock.patch.object(util, "warn"):
                 unlock.bind(h, "t", {})
             self.remove.assert_called_once()
-            self.assertTrue(h.boot_ssh_pending)
+            self.assertTrue(h.boot_ssh_failed)
             self.assertTrue(unlock.takes_password(h))       # Unlock disk goes on using it
 
     def test_one_silent_server_of_several_does_not_hold_it_up(self):

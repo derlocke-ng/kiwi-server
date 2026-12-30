@@ -469,7 +469,8 @@ class Host:
         # Keep the disk check here, in the same order as the other settings. The choice needs the whole fleet.
         c["unlock"] = dict(c["unlock"])
         self.boot_ssh_disk = bool(systems.get(self.target).boot.SERVER) and self._disk_encrypted()
-        self.boot_ssh_pending = False       # (an apply: it stays in the boot system until Tang was seen to work, unlock.keep_boot_ssh)
+        # (an apply: its Boot SSH could not be put in or taken out; and what waits for its next start, unlock.next_start)
+        self.boot_ssh_failed, self.boot_ssh_next = False, ""
         for where, block in (("defaults.%s" % self.role, fleet.defaults.get(self.role)),
                              ("hosts.%s.%s" % (name, self.role), overrides.get(self.role))):
             if self.role and block is not None and not isinstance(block, dict):      # (`node: cloud`: a Python error)

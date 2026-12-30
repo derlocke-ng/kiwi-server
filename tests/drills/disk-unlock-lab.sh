@@ -632,7 +632,7 @@ try:
     unlock.bind(m, tgt('$MC'), servers)
 except util.KiwiError as e:
     cli.tang_away(m, tgt('$MC'), servers, e)
-print('done' if not m.boot_ssh_pending and not unlock.images_left(m)[0] else 'NOT DONE')" 2>&1 | sed 's/^/    /' | tee "$L/apply-$MC.txt"; tail -n 1 "$L/apply-$MC.txt" | grep -qx ' *done'; }
+print('done' if not m.boot_ssh_failed and not unlock.images_left(m)[0] else 'NOT DONE')" 2>&1 | sed 's/^/    /' | tee "$L/apply-$MC.txt"; tail -n 1 "$L/apply-$MC.txt" | grep -qx ' *done'; }
 rings_both() { setm "{'ssh': $1, 'rings': ['t1', 't2']}"; kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet; }     # either one opens it
 recorded() { kpy "
 got = unlock._json_at(fleet, unlock.CONTROLLER_KEYS_IN).get(P + '-$MC')

@@ -1259,11 +1259,17 @@ account's id:
 
 What a person shared in Nextcloud stops for colleagues the moment the account is disabled. Hand it over
 first: the person can do it in Nextcloud, under *Settings → Sharing*, *Transfer ownership*. For an account that is
-disabled already, this moves the files to another person on the Nextcloud machine:
+disabled already, these commands on the Nextcloud machine move the files and a calendar to another person. `USER` is an ID in
+Nextcloud, not the name of the account: the first command lists each ID with its person. `CALENDAR` is the calendar's name in
+its address: `php occ dav:list-calendars USER` lists them.
 
 ```bash
+sudo podman exec --user www-data nextcloud-aio-nextcloud php occ user:list
 sudo podman exec --user www-data nextcloud-aio-nextcloud php occ files:transfer-ownership USER OTHER-USER
+sudo podman exec --user www-data nextcloud-aio-nextcloud php occ dav:move-calendar CALENDAR USER OTHER-USER
 ```
+
+When the other person has a calendar of that name already, `--force` moves it under a new name.
 
 Whoever is taken out of the game page's group loses an open login there too, and keeps the one at
 the control page.

@@ -1,0 +1,29 @@
+{# The order fixes which partner owns each chain. A file from another policy must not work with this start.sh,
+   even if an apply stopped after writing just one of the two files. Only the name lookup can change live. #}
+{% set links = [] %}
+{% for name, p in federation.items() %}
+{% set _ = links.append([name, p.public_key, p.mesh | network, p['from'] or [], p.share or []]) %}
+{% endfor %}
+{% set policy = [hostname, domain, mesh_subnet, links] | tojson | sha256 %}
+{% set lookup = vpn_records | default(dns_records) | vpn_names(domain) %}
+{% set rules %}
+# shares {{ policy }}
+*filter
+{% for p in federation.values() %}
+:KIWI_SHARE_{{ loop.index }} - [0:0]
+{% endfor %}
+{% for p in federation.values() %}
+{% set partner = loop.index %}
+{% for e in (p.share or []) %}
+{% set host, _, port = (e | string).partition(':') %}
+{% set ip, machine = (host, false) if host is ipv4 else lookup(host, port) %}
+{% if not ip %}
+# share {{ e | replace('\n', ' ') | replace('\r', ' ') }}: no such name in this fleet, left out
+{% else %}
+-A KIWI_SHARE_{{ partner }} -d {{ ip }} {{ '-p tcp --dport ' ~ (port or '443') ~ ' ' if port or '.' in host or not machine }}-j ACCEPT
+{% endif %}
+{% endfor %}
+{% endfor %}
+COMMIT
+{% endset %}
+{{ rules }}# sum {{ rules | sha256 }}

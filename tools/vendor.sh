@@ -39,12 +39,12 @@ fetch() { # REPO TAG DEST — the release's tree
         if [[ -d $local_dir/.git ]] && git -C "$local_dir" cat-file -e "$tag^{commit}" 2>/dev/null; then
             git -C "$local_dir" archive --format=tar "$tag" | tar -x -C "$dest"
         else
-            curl -fsSL "https://github.com/derlocke-ng/$repo/archive/$tag.tar.gz" | tar -xz -C "$dest" --strip-components=1
+            curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 30 --retry 2 "https://github.com/derlocke-ng/$repo/archive/$tag.tar.gz" | tar -xz -C "$dest" --strip-components=1
         fi
     elif [[ -d $local_dir/.git ]] && git -C "$local_dir" rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
         git -C "$local_dir" archive --format=tar "$tag" | tar -x -C "$dest"
     else
-        curl -fsSL "https://github.com/derlocke-ng/$repo/archive/refs/tags/$tag.tar.gz" | tar -xz -C "$dest" --strip-components=1
+        curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 30 --retry 2 "https://github.com/derlocke-ng/$repo/archive/refs/tags/$tag.tar.gz" | tar -xz -C "$dest" --strip-components=1
     fi
 }
 fetch kiwi-modules "$modules_tag" "$work/modules"

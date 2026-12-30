@@ -62,7 +62,8 @@ class TestTheRow(us.Controls):
     def test_without_tang_servers_an_apply_takes_its_leash_away(self):
         """Finding 3: the apply of a machine without Tang servers never ran REMOVE_LEASH."""
         src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py"))
-        self.assertRegex(src, r"unlock\.unbind_rings\(h, tgt\).*\n.*remote\.run\(tgt, unlock\.REMOVE_LEASH\)")
+        # (before the binding goes: that may have to wait for the machine's next start, and its Tang servers may be gone by then)
+        self.assertRegex(src, r"(?s)def without_tang\(.*remote\.run\(tgt, unlock\.REMOVE_LEASH\).*unlock\.unbind_rings\(h, tgt\).*def renew_boot_ssh\(")
 
     def test_allowed_networks_as_typed_on_the_settings_tab_go_from_the_row(self):
         """Finding 4: 192.168.2.7 typed on the Settings tab was compared with 192.168.2.7/32 and stayed."""

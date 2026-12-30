@@ -469,6 +469,43 @@ class TestSafeApply(t.Base):
             cli.without_tang(h, "t", control=True)
             self.assertEqual(calls, ["installed", "unbind"])
 
+    def test_the_last_server_of_a_coreos_machine_stays_until_boot_ssh_has_started(self):
+        """Boot SSH was only staged, and the binding went: a power cut then, and nothing but its screen opened the disk."""
+        h = self.fleet({"hosts": {"client": {}}}).hosts["client"]
+        util.make_folder(os.path.dirname(unlock.luks.key_file(h)))
+        util.write_text(unlock.luks.key_file(h), "password", 0o600)
+        self.assertTrue(unlock.ssh_only(h))
+        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+        tangkeys.applied_now(h.fleet, "client", {"rings": ["one"], "threshold": 1})
+        ran, bound = [], [b"bound /dev/vda3\n"]
+
+        def run(tgt, script, data=None, **kw):
+            ran.append(script)
+            return b"unbound /dev/vda3 1\n" if script == unlock.UNBIND_SCRIPT else bound[0] if script == unlock.BOUND_SCRIPT else b""
+
+        def apply():
+            ran.clear()
+            unlock.forget_images(h)
+            cli.without_tang(h, "t")
+            with mock.patch.object(unlock, "data_rows", return_value=[("/data", "file")]):
+                unlock.data_disks.reset_mock()
+                cli.data_disk_keys(h, "t")
+            unlock.note_next_start(h)
+            return (unlock.UNBIND_SCRIPT in ran, "client" in tangkeys.applied(h.fleet), unlock.next_start(h.fleet, "client")[0],
+                    unlock.data_disks.call_args.kwargs, h.boot_ssh_failed)
+
+        with mock.patch.object(unlock.remote, "run", run):
+            self.install.return_value = self.PENDING
+            for _again in range(2):
+                self.assertEqual(apply(), (False, True, "remove", {"password_only": True}, False))
+                self.assertIn(unlock.REMOVE_LEASH, ran)         # (its Tang server may go now: no reboot because of that)
+            self.install.return_value = (b"ssh-ed25519 AAAAboot", [])
+            self.assertEqual(apply(), (True, False, "", {}, False))
+            # one that was never bound waits for nothing but its Boot SSH
+            unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {})
+            self.install.return_value, bound[0] = self.PENDING, b""
+            self.assertEqual(apply()[2:], ("install", {}, False))
+
     def test_a_new_control_node_gets_ssh_before_replacing_a_binding(self):
         h = self.fleet({"hosts": {"client": {"role": "node", "node": {"modules": ["control"]},
                                              "unlock": {"rings": ["one", "two"], "threshold": 2}}}}).hosts["client"]

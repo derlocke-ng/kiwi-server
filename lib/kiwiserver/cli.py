@@ -8097,9 +8097,13 @@ def new_machine(h, args, remembered):
 
 
 def without_tang(h, tgt, control=False):
-    """Both kinds of apply must put Boot SSH in before removing the last Tang binding."""
+    """Both kinds of apply must put Boot SSH in before removing the last Tang binding: into the boot system that runs, a power cut can
+    bring that one back."""
     disk = systems.get(h.target).disk
     disk.without_rings(h, tgt, control=control)
+    # (first: its Tang servers may go now, and that must not reboot a machine whose binding has to wait here)
+    if disk.can_unbind(h) and not control and b"removed" in remote.run(tgt, unlock.REMOVE_LEASH):
+        util.say("%s: the leash is off" % h.name)
     if unlock.ssh_only(h):
         try:
             unlock.boot_ssh(h, tgt)
@@ -8109,12 +8113,14 @@ def without_tang(h, tgt, control=False):
             h.boot_ssh_failed = True
             util.warn("%s: Boot SSH could not be installed. Any Tang binding stays. %s" % (h.name, str(e).splitlines()[-1][:160]))
             return
+        if h.boot_ssh_next == "install" and disk.can_unbind(h) and b"bound " in remote.run(tgt, unlock.BOUND_SCRIPT):
+            h.boot_ssh_next = "remove"
+            util.say("%s: The old Tang binding stays until it has started with Boot SSH. Reboot it, then apply again." % h.name)
+            return
     else:
         unlock.boot_ssh_off(h, tgt)
     if disk.can_unbind(h):
         unlock.unbind_rings(h, tgt)
-        if not control and b"removed" in remote.run(tgt, unlock.REMOVE_LEASH):
-            util.say("%s: the leash is off" % h.name)
 
 
 def renew_boot_ssh(h, tgt, servers):
@@ -14146,7 +14152,7 @@ def data_disk_keys(h, tgt, away=False):
     if unlock.wanted(h) and not away or not unlock.data_rows(h):
         return
     # If the last Tang binding had to stay on the system disk, keep the data disks' bindings too.
-    if not unlock.wanted(h) and getattr(h, "boot_ssh_failed", False):
+    if not unlock.wanted(h) and (getattr(h, "boot_ssh_failed", False) or getattr(h, "boot_ssh_next", "") == "remove"):
         away = True
     try:
         unlock.data_disks(h, tgt, **({"password_only": True} if away else {}))

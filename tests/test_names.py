@@ -555,6 +555,9 @@ class TestNames(unittest.TestCase):
         name, words = self.refused_login(502, b"<html><h1>502 Bad Gateway</h1></html>")
         self.assertEqual(name, "control-node-silent")
         self.assertIn("does not answer (502)", words)
+        for status, body in ((502, b"502"), (503, b"[]"), (500, b"null")):       # (JSON, and no object)
+            self.assertEqual(self.refused_login(status, body)[0], "control-node-silent")
+        self.assertEqual(self.refused_login(404, b'"no"')[0], "unknown-controller")
         self.assertEqual(self.refused_login(404, b'{"error": "unknown"}')[0], "unknown-controller")
 
     def test_not_joined(self):

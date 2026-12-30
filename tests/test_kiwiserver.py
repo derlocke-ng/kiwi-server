@@ -1550,7 +1550,7 @@ class TestAdopt(Base):
         nm, unit = files()
         self.assertEqual(nm[1], "[match]\ndriver=!rndis_host;!ipheth;")
         # (one "!" negates the whole list, measured with networkd 255 and 257: a second one would be part of a name)
-        self.assertIn("[Match]\nName=e*\nDriver=!rndis_host ipheth cdc_ether cdc_ncm", unit[0])
+        self.assertTrue(unit[0].endswith("[Match]\nName=e*\nDriver=!rndis_host ipheth"), unit[0])       # (cdc_ether, cdc_ncm: LAN cards too)
         nm, unit = files(interface="eth1")                      # the card a person named: whatever drives it
         self.assertIn("interface-name=eth1", nm[0])
         self.assertTrue(unit[0].endswith("[Match]\nName=eth1"), unit[0])

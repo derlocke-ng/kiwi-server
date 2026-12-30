@@ -70,13 +70,29 @@ class TestTheUnit(Unit, unittest.TestCase):
         self.assertEqual((rc, note["role"], note["exit"], "step" in note), (7, 7, 7, False))
         self.assertEqual(self.unit(role % 75)[1]["exit"], 1)
 
+    def test_images_nobody_knows_the_end_of(self):
+        """No file for what the update said of each image, or one that could not take it all: a photo app that went back is no "ok"."""
+        path = os.path.join(self.tmp, "unit-bin")
+        for name, text in (("mktemp", "exit 1\n"), ("tee", "cat; exit 1\n")):
+            with self.subTest(name):
+                write(os.path.join(path, name), "#!/bin/bash\n" + text)
+                os.chmod(os.path.join(path, name), 0o755)
+                rc, note = self.unit("true", images="echo images: photo=back")
+                os.remove(os.path.join(path, name))
+                self.assertIn("images: photo=back", self.out)
+                self.assertEqual((rc, note["exit"], note["update"]), (0, 0, "lost"))
+                lines, rc = ownapply.said("fig", note)
+                self.assertEqual((rc, lines[-1]), (75, ":: fig: update waits: How the update of its container images ended is not known."))
+        self.assertEqual(self.unit("true", images="echo images: photo=new")[1]["update"], "")
+        self.assertNotIn("update", self.unit("true")[1])            # (an apply alone)
+
     def test_a_role_that_failed_says_where_and_an_older_failure_is_not_taken(self):
         write(self.failed, "failed: x\nstep: old one\n")
         os.utime(self.failed, (1, 1))
         self.assertNotIn("step", self.unit("false")[1])
         rc, note = self.unit("printf 'failed: x\\nstep: starting the stack\\n' > %s; false" % self.failed)
         self.assertEqual((rc, note["step"]), (1, "starting the stack"))
-        lines, rc = ownapply.said("fig", True, note)
+        lines, rc = ownapply.said("fig", note)
         self.assertEqual((rc, lines), (1, ['error: fig: The role stopped at "starting the stack". Its log on the page of fig says more.',
                                            "error: failed: fig"]))
 
@@ -85,7 +101,7 @@ class TestTheUnit(Unit, unittest.TestCase):
         self.assertEqual((rc, note["exit"], note["images"]), (75, 75, ["images: photo=new vault=network"]))
         self.assertIn("pulling\nimages: photo=new vault=network\n", self.out)                   # (the job's log has it as before)
         self.assertEqual(self.unit("true", images="(exit 3)")[1]["exit"], 3)
-        self.assertEqual(ownapply.said("fig", True, ownapply.read(self.folder))[0][0],
+        self.assertEqual(ownapply.said("fig", ownapply.read(self.folder))[0][0],
                          "error: fig: Its container images were not updated. Update on its page tries again.")
 
     def test_without_a_job_or_a_folder_it_runs_as_before(self):
@@ -146,7 +162,7 @@ class TestTheJob(Unit, WebBase):
         self.assertEqual(self.job()["state"], "running")
         self.assertFalse(self.c.stop(JOB))                          # nothing of it runs here
         self.assertEqual(self.job()["state"], "running")
-        self.note("role 0\nexit 0\nimages: photo=new\n")
+        self.note("role 0\nexit 0\nupdate \nimages: photo=new\n")
         self.c._own_applied()
         got = self.job()
         self.assertEqual((got["state"], got["rc"], "goes_on" in got, got["ended"] is not None), ("ok", 0, False, True))
@@ -162,7 +178,7 @@ class TestTheJob(Unit, WebBase):
         # a second word of the same unit, or of another job, changes nothing
         self.note("role 1\nexit 1\n")
         self.c._own_applied()
-        self.assertEqual(self.job(), got)
+        self.assertEqual(self.job(), {k: v for k, v in got.items() if k != "unsaid"})
 
     def test_a_full_disk_at_its_end_is_tried_again(self):
         self.cut(end="role 0\nexit 0\n")
@@ -204,7 +220,7 @@ class TestTheJob(Unit, WebBase):
                         self.c._say_cut()
 
     def test_its_loop_ends_it_with_the_store_closed(self):
-        self.cut(end="role 0\nexit 0\n")
+        self.cut(end="role 0\nexit 0\nupdate \n")
 
         class Once:
             def __init__(self):
@@ -232,7 +248,7 @@ class TestTheJob(Unit, WebBase):
 
     def test_an_image_that_waits(self):
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
-        for end, book in (("role 0\nexit 75\nimages: photo=network\n", ["fig"]), ("role 0\nexit 0\nimages: photo=held\n", [])):
+        for end, book in (("role 0\nexit 75\nupdate \nimages: photo=network\n", ["fig"]), ("role 0\nexit 0\nupdate \nimages: photo=held\n", [])):
             with self.subTest(end):
                 self.cut(end=end)
                 self.c._own_applied()
@@ -250,6 +266,107 @@ class TestTheJob(Unit, WebBase):
                  "role 0\nexit 0\n")
         self.c._own_applied()
         self.assertEqual((self.job()["state"], self.states()), ("ok", {"fig": "ok"}))
+
+    def ended(self, *a, **k):
+        """(state, error or what it said, {machine: its state}, its lines in the audit log) of a job that a restart did not cut."""
+        self.cut(*a, **k)
+        self.c._own_applied()
+        self.c._say_cut()
+        got, said = self.job(), [e for e in reversed(self.c.audit_tail(9)) if e.get("job") == JOB and e.get("result")]
+        os.remove(os.path.join(self.c.dir, "audit.jsonl"))
+        return got["state"], got.get("error") or got.get("said") or "", self.states(), [(e["hosts"], e["result"]) for e in said]
+
+    def test_a_machine_that_was_left_out_ends_it_as_the_command_would(self):
+        """Unreachable, or the only master left: a failure (cli.cmd_apply); asleep or switched off: none; images that wait: unfinished."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        log = ":: one after the other, each asked before the next: olive, fig\n%s\n:: fig: sending the role script to x\n"
+        for line, state, words, olive in (
+                ("warning: olive is unreachable: skipped, nothing changed there (timed out)", "failed", "were unreachable and skipped: olive", "stopped"),
+                ("warning: olive is the only master left: skipped, nothing changed there (gate is off)", "failed",
+                 "left alone as the only master: olive", "stopped"),
+                (":: olive is asleep: skipped, nothing changed there (it gets its update when it is back)", "ok", "", "stopped"),
+                (":: olive is switched off: skipped, nothing changed there (it takes the update when it is back)", "ok",
+                 "Skipped, because switched off: olive. The next check that finds it on applies it.", "stopped"),
+                (":: olive: update waits: Its disk is full.", "stopped", "Update unfinished. Choose Retry to try again now.", "stopped"),
+                (":: olive: update complete", "ok", "", "ok")):
+            with self.subTest(line):
+                got = self.ended(log % line, end="role 0\nexit 0\nupdate \n")
+                self.assertEqual(got[:2], (state, words))
+                self.assertEqual(got[3], [(["olive", "fig"], "ok")] if olive == "ok" else [(["fig"], "ok"), (["olive"], olive)])
+        got = self.ended(log % ":: olive is unreachable: skipped, nothing changed there", end="role 7\nexit 7\nupdate \n")
+        self.assertEqual((got[0], got[1][:21]), ("failed", "fig: The role failed."))        # (a machine that failed comes first)
+
+    def test_an_ordinary_apply_of_several(self):
+        """"applied" is a machine's last line there. When this node's own fails, one it had not reached is not said to be done."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        olive, fig = ":: olive: sending the role script to x\n", ":: fig: sending the role script to x\n"
+        done = olive + ":: olive: applied\n" + fig
+        self.assertEqual(self.ended(done, "apply", end="role 0\nexit 0\n"), ("ok", "", {"olive": "ok", "fig": "ok"}, [(["olive", "fig"], "ok")]))
+        self.assertEqual(self.ended(done, "apply", end="role 7\nexit 7\n")[2:],
+                         ({"olive": "ok", "fig": "failed"}, [(["olive"], "ok"), (["fig"], "failed")]))
+        self.assertEqual(self.ended(olive + fig, "apply", end="role 7\nexit 7\n")[2:],
+                         ({"olive": "left", "fig": "failed"}, [(["olive"], "stopped"), (["fig"], "failed")]))
+
+    def test_an_apply_that_brought_a_missed_update(self):
+        """Whether images were fetched is the unit's word, not the job's action."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        log = ":: fig: applying itself and updating its container images\n"
+        got = self.ended(log, "apply", ("fig",), "role 0\nexit 0\nupdate \nimages: photo=held\n")
+        self.assertEqual((got[0], got[2]), ("stopped", {"fig": "waiting"}))
+        got = self.ended(log, "apply", ("fig",), "role 0\nexit 0\nupdate \nimages: photo=new\n")
+        self.assertEqual((got[0], got[2]), ("ok", {"fig": "ok"}))
+        self.assertEqual(self.c.waiting(), {})
+
+    def test_what_is_still_to_be_said_survives_another_restart(self):
+        """The store closed at its end, and this node restarted once more before anybody opened it."""
+        def again():
+            store = self.c.store
+            self.c = controlmod.Control(self.c.fleet_path, run_dir=self.c.run, kiwi_cmd=self.c.kiwi)
+            self.c.store, self.c.fleet_info = store, lambda fresh=False: {"hosts": [{"name": h} for h in ("olive", "fig")]}
+        for end, state in (("role 0\nexit 75\nupdate \nimages: photo=network\n", "stopped"), ("", "restarted")):
+            with self.subTest(state):
+                self.c.lock_store()
+                self.cut(end=end)
+                if state == "restarted":
+                    os.utime(os.path.join(self.c.dir, "own-apply"), (1, 1))
+                self.c._own_applied()
+                self.assertEqual(self.job()["state"], state)
+                again()
+                self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+                self.c._say_cut()
+                said = self.audited()
+                self.assertIn(("update", state), said)
+                if state == "stopped":
+                    self.assertEqual([h for h, e in self.c.waiting().items() if e["action"] == "update"], ["fig"])       # (the retry book)
+                again()
+                self.c._say_cut()
+                self.assertEqual(self.audited(), said)                  # (once)
+                os.remove(os.path.join(self.c.dir, "audit.jsonl"))
+
+    def test_its_end_counts_where_memory_was_too_full_to_take_it(self):
+        self.cut(end="role 7\nexit 7\nupdate \n")
+        put, live = util.write_text, os.path.join(self.c.jobs_dir, JOB + ".json")
+        self.assertEqual(self.c.job(JOB)["state"], "running")
+        write(live, json.dumps(self.job()))
+
+        def full(path, *a, **k):
+            if path == live:
+                raise OSError(28, "No space left on device")
+            return put(path, *a, **k)
+        with mock.patch.object(util, "write_text", full):
+            self.c._own_applied()
+        self.c = controlmod.Control(self.c.fleet_path, run_dir=self.c.run, kiwi_cmd=self.c.kiwi)        # (what it kept in memory is gone)
+        self.assertEqual(json.loads(util.read_text(live))["state"], "running")
+        self.assertEqual((self.c.job(JOB)["state"], self.c.jobs()[0]["state"]), ("failed", "failed"))
+
+    def test_two_hundred_newer_jobs_do_not_push_it_out(self):
+        self.cut()
+        for n in range(203):
+            self.c._keep({"id": "20261231-%06d-abcdef" % n, "action": "backup", "hosts": [], "state": "ok", "ended": 1})
+        self.assertEqual(len(os.listdir(os.path.dirname(self.kept))), 201)
+        self.note("role 0\nexit 0\nupdate \n")
+        self.c._own_applied()
+        self.assertEqual(self.job()["state"], "ok")
 
     def test_a_machine_it_had_not_reached_keeps_its_retry(self):
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))

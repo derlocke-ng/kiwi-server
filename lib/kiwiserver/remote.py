@@ -566,10 +566,14 @@ def packed(script):
     """`script` as a short one that unpacks it and runs it in the same shell: $0, its input, its `exit` and its exit status stay its own.
     What does not unpack whole runs not at all and says so. The unpacked text is never an argument of a new process (printf and eval are
     the shell's own), for the limit is the same there. The machine agent's script had grown past it, and an apply set no agent up any
-    more (a lab, 30 Dec 2026)."""
+    more (a lab, 30 Dec 2026). Byte for byte: $(…) takes the newlines at an end away, so a dot stands behind it, taken off again. The name
+    is unset before the first line, on that line: what the script starts does not inherit it."""
+    if "\0" in script:
+        raise KiwiError("a script with a NUL byte cannot run on a machine: a shell leaves it out")
     text = base64.b64encode(gzip.compress(script.encode("utf-8", "surrogateescape"), mtime=0)).decode()
-    return ('kiwi_script=$(printf %%s %s | base64 -d | gzip -dc) && [ -n "$kiwi_script" ] || { echo "the script did not arrive whole" >&2; exit 1; }\n'
-            'eval "$kiwi_script"' % text)
+    return ('kiwi_script=$(printf %%s %s | base64 -d | { gzip -dc && echo .; }) && [ "$kiwi_script" != . ] || '
+            '{ echo "the script did not arrive whole" >&2; exit 1; }\n'
+            'eval "unset kiwi_script;${kiwi_script%%.}"' % text)
 
 
 def as_root(script):

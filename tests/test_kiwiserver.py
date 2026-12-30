@@ -31157,6 +31157,41 @@ class TestFirstRunPage(StoreBase):
                 self.assertEqual([e["result"] for e in again.audit_tail(20) if e.get("job") == meta["id"]], [state])     # said once
                 self.assertEqual(bool(controlmod.Control.retry(got)), state != "ok")
 
+    def test_the_nodes_own_update_ends_as_its_unit_does(self):
+        """A review: a newer page says nothing of the role that goes on under it, and may still fail."""
+        from kiwiserver import ownapply, selfupdate
+        self.made()
+        me, kept = sorted(self.data()["hosts"])[0], os.path.join(self.c.dir, "jobs")
+        os.makedirs(kept, exist_ok=True)
+        major, minor, _patch = selfupdate.version(VERSION)
+        boot = util.read_text(ownapply.BOOT).strip()
+        for n, (end, state) in enumerate((("role 0\nexit 0\nupdate \n", "ok"), ("role 1\nexit 1\nupdate \n", "restarted"),
+                                          ("role 0\nexit 75\nupdate \n", "restarted"), (None, "restarted"))):
+            jid = "20261230-000001-aaaaa%d" % n
+            with self.subTest(end=end), mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": me}):
+                write(os.path.join(kept, jid + ".json"), json.dumps({
+                    "id": jid, "action": "self-update", "hosts": [me], "user": "anna", "state": "running", "started": time.time(), "ended": None,
+                    "rc": None, "restarts_control": True, "ask": {}}))
+                selfupdate.hand_over(self.c.dir, "anna", "%d.%d.0" % (major, minor - 1), VERSION, time.time(), self_job=jid)
+                note = os.path.join(self.c.dir, ownapply.NOTE)
+                write(note, "job %s\nboot %s\n" % (jid, boot))
+                again = controlmod.Control(self.c.fleet_path, run_dir=self.c.run, kiwi_cmd=self.c.kiwi)
+                again.store = self.c.store
+                for _ in range(2):
+                    again._own_updated()
+                    again._say_cut()
+                self.assertEqual(again.job(jid)["state"], "restarted")          # it still runs: nothing is said yet
+                self.assertEqual([e for e in again.audit_tail(20) if e.get("job") == jid], [])
+                if end:
+                    write(note, "job %s\nboot %s\n%s" % (jid, boot, end))
+                else:                                                           # killed: nobody touches its word any more
+                    os.utime(note, (time.time() - 2 * ownapply.SILENT,) * 2)
+                for _ in range(2):
+                    again._own_updated()
+                    again._say_cut()
+                self.assertEqual(again.job(jid)["state"], state)
+                self.assertEqual([e["result"] for e in again.audit_tail(20) if e.get("job") == jid], [state])
+
     def test_the_control_node_prunes_the_backup_servers_once_a_week(self):
         """The research of 13 Dec 2026 (D4): only a timer on a PC pruned, so the control node never did, and its own
         note told people to type a command. It prunes each backup server that is due, a week after its last prune."""

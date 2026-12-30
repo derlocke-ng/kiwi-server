@@ -207,15 +207,26 @@ class Runtime(unittest.TestCase):
         self.assertFalse(renew.can(h.fleet, h))
 
     def test_newest_image_falls_back_to_the_machines_last_answer(self):
-        h, slept = self.host("coreos-ram", coreos={"stream": "testing"}), []
+        h, now = self.host("coreos-ram", coreos={"stream": "testing"}), [0.0]
         renewal = targets.get(h.target).renewal
-        with mock.patch.object(cli.osimagemod, "latest", side_effect=["", "", "", "", "new"]) as latest, \
+
+        def sleep(s):
+            now[0] += s
+
+        def ask(stream, timeout=20):        # an answer from second 40 of the second try on; without one it waits its time out
+            now[0] += 0 if now[0] >= 1040 else timeout if slow else 0
+            return "new" if now[0] >= 1040 else ""
+        slow = False
+        with mock.patch.object(cli.osimagemod, "latest", side_effect=ask), \
                 mock.patch.object(cli.remote, "reach", return_value="ssh"), mock.patch.object(cli.remote, "run", return_value=b"daily\n") as run:
-            self.assertEqual(renewal.latest(h, sleep=slept.append), ("testing", "daily"))
-            self.assertEqual((latest.call_count, slept), (3, [15, 15]))
-            run.assert_called_once()
-            self.assertEqual(renewal.latest(h, sleep=slept.append), ("testing", "new"))        # back after 15 s
-            run.assert_called_once()
+            for slow in (False, True):
+                now[0], run.return_value = 0.0, b"daily\n"
+                self.assertEqual(renewal.latest(h, sleep=sleep, clock=lambda: now[0]), ("testing", "daily"))
+                self.assertTrue(59 <= now[0] <= 66, now[0])             # a minute, also when each question waits its time out
+            run.reset_mock()
+            now[0] = 1000.0
+            self.assertEqual(renewal.latest(h, sleep=sleep, clock=lambda: now[0]), ("testing", "new"))
+            run.assert_not_called()
 
     def test_a_daily_look_that_found_nothing_newer_names_the_image_that_runs(self):
         d = tempfile.mkdtemp()

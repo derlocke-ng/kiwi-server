@@ -1115,6 +1115,13 @@ class TestAMastersRestartFromAComputer(Base):
         self.assertEqual((rc, self.done), (1, []))                                  # nothing done on gate-b
         self.assertIn("gate-b is not restarted: gate is not back (its VPN server is not up), and gate-b carries the network alone. "
                       "Try again when gate is back", said)
+        # back, and its VPN server starts over and over: whoever only gate-b hears would be cut off (a review, 30 Dec 2026)
+        self.back = []
+        with mock.patch.object(careful, "heard_again", return_value=["pear"]):
+            rc, said = self.power("gate-b", "restart", "--yes", forward=False, KIWI_WAITED_FOR="gate")
+        self.assertEqual((rc, self.done), (1, []))
+        self.assertIn("gate is not back (its VPN server starts over and over, and pear has not reached it)", said)
+        self.back = ["its VPN server is not up"]
         rc, said = self.power("gate-b", "restart", "--yes", "--no-unlock", forward=False)
         self.assertEqual((rc, self.done), (0, [("gate-b", "restart")]))
         self.assertIn("gate is not well", said)

@@ -7649,13 +7649,16 @@ def cmd_apply(args):
                     raise
                 util.warn("%s. The VPN is down until it is back" % e)        # (a person named it: their word)
         @contextlib.contextmanager
-        def finish_the_others():
+        def finish_the_others(name, left):
             """This machine stops the apply, for whatever reason: the ones before it are done all the same (their keys, accounts, joins)."""
             try:
                 yield
             except KiwiError:
                 finish_applied(checked_hosts)
                 raise
+            except OSError as e:            # (a full disk here, in the middle of it)
+                finish_applied(checked_hosts)
+                raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (name, e.strerror or e, left)) from e
 
         def fell_back(h, left):
             """Only its container images wait: is it also back on the OS image before? The next master must not get the one that failed."""
@@ -7679,7 +7682,7 @@ def cmd_apply(args):
             mine = h.name in [m.name for m in in_use]
             reboot = getattr(args, "reboot", False)     # (a missed update that a plain apply brings restarts no machine: nobody asked for that)
 
-            with finish_the_others(), carefulmod.master_turn(h if mine else None, remote.run, remote.reach, alone_asked) as take:
+            with finish_the_others(h.name, left), carefulmod.master_turn(h if mine else None, remote.run, remote.reach, alone_asked) as take:
                 refusal = []
 
                 def check_back(before, since=None):
@@ -16067,7 +16070,9 @@ def cmd_power(args):
             except KiwiError as e:
                 bad = ["%s does not answer (%s)" % (name, str(e).splitlines()[-1][:80])]
             if not bad:                     # its machines too: some are on it again only minutes after its start
-                carefulmod.heard_again(other, ("", None), remote.run, remote.reach)
+                missing = carefulmod.heard_again(other, ("", None), remote.run, remote.reach)
+                if missing:                 # (nobody knows who was on it before: names come only while its VPN server starts over and over)
+                    bad = ["its VPN server starts over and over, and %s has not reached it" % ", ".join(missing)]
             if bad:
                 raise KiwiError("%s is not %s: %s is not back (%s), and %s carries the network alone. Try again when %s is back."
                                 % (host.name, "switched off" if args.action == "off" else "restarted", name, "; ".join(bad), host.name, name))

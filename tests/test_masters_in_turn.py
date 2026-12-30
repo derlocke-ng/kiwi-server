@@ -466,12 +466,18 @@ class TestUpdateTakesThemInTurn(Base):
         def fail_role(name):
             if name == "gate-b":
                 raise KiwiError("its role stopped")
-        for agent, back in ((fail_role, []), (None, ["its VPN server does not run"])):
+
+        def full_disk(name):
+            if name == "gate-b":
+                raise OSError(28, "No space left on device")
+        for agent, back, why in ((fail_role, [], "its role stopped"), (full_disk, [], "gate-b failed: No space left on device. Stopped here."),
+                                 (None, ["its VPN server does not run"], "its VPN server does not run")):
             self.agent, self.back, self.events = agent, {"gate-b": back}, []
             with self.subTest(back=back), mock.patch.object(cli, "own_keys_heard") as heard, mock.patch.object(cli, "accounts_again") as again, \
                     mock.patch.object(careful, "look", lambda *a, **k: ""):
                 rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
                 self.assertEqual(rc, 1, out + err)
+                self.assertIn(why, err)
                 self.assertIn("role gate-b", self.events)
                 heard.assert_called_once()
                 self.assertEqual((heard.call_args.args[-1], again.call_args.args[-1]), (["gate"], {"gate"}))

@@ -103,8 +103,8 @@ class TangServersAway(unittest.TestCase):
             self.assertIn("Clevis binding stays as it was", said[0])
 
     def test_one_that_was_never_bound_too(self):
-        self.assertEqual(self.run_it("debian", [])[0], ["key only", ("boot ssh", "t", {"home": 1})])
-        self.assertEqual(self.run_it("ucore", [])[0], ["standin", "boot network", ("boot ssh", "t", {"home": 1})])
+        self.assertEqual(self.run_it("debian", [])[0], [("boot ssh", "t", {"home": 1}), "key only"])
+        self.assertEqual(self.run_it("ucore", [])[0], ["boot network", ("boot ssh", "t", {"home": 1}), "standin"])
 
     def test_without_boot_ssh_nothing_is_put_there(self):
         # (and what an earlier apply put there goes: backlog 535, test_unlock_hardening)

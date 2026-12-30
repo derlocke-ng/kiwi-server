@@ -22,6 +22,7 @@ from . import providers, util
 
 # Only the keeper sets VPN group times and records zone and disk checks from signed reports.
 HERE_ONLY = ("unlock_groups", "zones_held", "luks_tried")
+NOT_RESTORED = HERE_ONLY + ("boot_ssh",)
 
 FILE = ".kiwi-state.json"
 OUTBOX = os.path.join("control", "state-out.json")     # changes made here, not taken by the control node yet
@@ -55,7 +56,7 @@ def read(fleet_dir, strict=False):
         raise util.KiwiError("Cannot read the network's state in %s. Put it back from a network backup." % path(fleet_dir))
     if isinstance(state, dict):
         # A look at the network still needs the other notes, in particular who takes whose backups.
-        for key in ("installed_media", "applied", "server_installs"):
+        for key in ("installed_media", "applied", "server_installs", "boot_ssh", "boot_left"):
             if key in state and not _readable({key: state[key]}):
                 del state[key]
         return state
@@ -64,19 +65,20 @@ def read(fleet_dir, strict=False):
 
 def restored(data):
     """A network backup's record (bytes), for the network made again from it: without the hours that a VPN group was Automatic for (Disk
-    unlock). Somebody may have stopped them since that backup."""
+    unlock). Somebody may have stopped them since that backup. And without what was seen of the machines' boot systems (unlock.BOOT_SSH):
+    a Boot SSH that has gone since would count as a way in."""
     try:
         state = json.loads(data)
     except ValueError:
         return data
-    if not isinstance(state, dict) or not [1 for k in HERE_ONLY if state.pop(k, None) is not None]:
+    if not isinstance(state, dict) or not [1 for k in NOT_RESTORED if state.pop(k, None) is not None]:
         return data
     return (json.dumps(state, indent=1, sort_keys=True) + "\n").encode()
 
 
 def _readable(state):
     # A broken map used to count as no installs. Even an apply of another machine could then erase the evidence.
-    return (isinstance(state, dict) and all(isinstance(state.get(k, {}), dict) for k in ("installed_media", "applied", "server_installs"))
+    return (isinstance(state, dict) and all(isinstance(state.get(k, {}), dict) for k in ("installed_media", "applied", "server_installs", "boot_ssh", "boot_left"))
             and all(isinstance(mid, str) and mid for mid in state.get("installed_media", {}).values())
             and all(isinstance(at, (int, float)) and not isinstance(at, bool) for at in state.get("applied", {}).values())
             and all(providers.valid_key(server) and isinstance(r, dict)
@@ -384,7 +386,7 @@ def hand_over(fleet_dir, theirs):
     for name, t in (mine.get("applied") or {}).items():
         if isinstance(t, (int, float)) and t > ((theirs.get("applied") or {}).get(name) or 0):
             steps.append(["set", ["applied", name], t])
-            for key in ("rendered", "rendered_system", "rendered_data", "backup_clients"):
+            for key in ("rendered", "rendered_system", "rendered_data", "backup_clients", "boot_ssh", "boot_left"):
                 if name in (mine.get(key) or {}):
                     steps.append(["set", [key, name], mine[key][name]])
     for name, mid in (mine.get("installed_media") or {}).items():

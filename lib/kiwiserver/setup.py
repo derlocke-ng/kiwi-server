@@ -219,6 +219,9 @@ def add_standby(path, address, name=""):
     # password while Set up said nothing of it (the simulated network, 25 Dec 2026, backlog 523)
     in_ram = systems.get((hosts[master] or {}).get("target") or (data.get("defaults") or {}).get("target")).IN_RAM
     opens = master_unlock(list(rings_at_home(data)))
+    # (off for every machine that says nothing: a rented server without a Tang server needs it, and its owner sees that it is on here)
+    if not opens and ((data.get("defaults") or {}).get("unlock") or {}).get("ssh") is False:
+        opens = {"ssh": True}
     have[name] = {"endpoint": ip} if in_ram else dict({"endpoint": ip, "disk": "auto"}, **({"unlock": opens} if opens else {}))
     text = fleettext.put(util.read_text(path), ["hosts", master, "standby"], have)
     if text is None:

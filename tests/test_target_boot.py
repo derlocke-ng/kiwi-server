@@ -173,7 +173,7 @@ class TargetBoot(unittest.TestCase):
                     mock.patch.object(util, "say") as say, mock.patch.object(util, "warn") as warn:
                 self.assertEqual(unlock.boot_ssh_off(h, "t"), name in OPENSSH)
                 remove.assert_called_once_with(h)
-                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["fig"] is not False, name in DROPBEAR)
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["fig"] != [], name in DROPBEAR)
                 if name in DROPBEAR:
                     self.assertIn("still in its boot systems", warn.call_args.args[0])
                 else:
@@ -502,7 +502,7 @@ class TargetBoot(unittest.TestCase):
                 self.assertFalse(unlock.boot_ssh_off(h, "t"))
             warn.assert_called_once_with("fig: its Boot SSH is off, but dropbear-initramfs was not purged (full): "
                                          "it is still in its boot systems. The next apply tries again")
-            self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["fig"] is not False, name in DROPBEAR)
+            self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["fig"] != [], name in DROPBEAR)
 
     def test_existing_boot_script_imports_still_reach_the_same_helpers(self):
         from kiwiserver import bootopen, bootrelay, selfunlock

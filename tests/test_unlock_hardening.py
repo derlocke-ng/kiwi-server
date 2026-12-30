@@ -567,7 +567,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                   "etc/initramfs-tools/scripts/init-bottom/kiwi-relay", "etc/initramfs-tools/conf.d/kiwi-relay",
                   bootrelay.POST_UPDATE_PATH[1:], "var/lib/kiwi-server/boot-ssh-off.due"):
             self.assertFalse(m.exists(*p.split("/")), p)
-        self.assertIs(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN).get("quince"), False)
+        self.assertEqual((unlock.boot_ssh_word(h.fleet, "quince")[0], unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN).get("quince")), ("gone", []))
         # the next apply: nothing there, nothing made
         built = open(m.path("state", "built")).read()
         self.assertEqual(self.off(m, h), (False, ["quince"]))
@@ -599,7 +599,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                     os.unlink(m.path("state", failure))
                 # With no Boot SSH to start with there is no "removed" line, and no reason to keep the note either.
                 self.assertEqual(self.off(m, h)[0], bool(failure))
-                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), {"lime": ["abc"], "quince": False})
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), {"lime": ["abc"], "quince": []})
 
     def test_coreos_and_ucore(self):
         m = BootSystem(self, COREOS_TOOLS)
@@ -664,7 +664,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                     self.assertEqual(unlock.boot_keys_out(h.fleet), [])
                 os.remove(m.path("state", "pending"))
                 apply()
-                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"], [] if ssh else False)
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"], [])
                 self.assertEqual(unlock.takes_password(h), ssh)
                 self.assertEqual(unlock.boot_keys_out(h.fleet), [("pixel", "quince")])
                 self.assertEqual(unlock.boot_keys_out(h.fleet), [])

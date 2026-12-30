@@ -13290,9 +13290,13 @@ class Control:
         now = self.clock() if now is None else now
         tried = self.__dict__.setdefault("_bind_tried", {})
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
-        for name, (urls, places, by_itself) in sorted(self._binds().items()):
+        for name, (urls, places, by_itself, since) in sorted(self._binds().items()):
             row = rows.get(name) or {}
             seen = row.get("facts") or {}
+            # (Boot SSH has to start once first: not asked before that start, and at once after it)
+            if since and not (seen.get("uptime") and now - seen["uptime"] > since):
+                tried.pop(name, None)
+                continue
             disk, have = seen.get("encryption"), seen.get("tang_urls")
             unbound = disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
@@ -13370,7 +13374,8 @@ class Control:
 
     def _binds(self):
         """{machine: ([the Tang URLs its disk is to be bound to], [where each answers: [(address, port)]], does its own agent
-        bind it again)} for the machines that open with Tang servers; kept while the fleet's files stay."""
+        bind it again, since when it waits for its next start or 0)} for the machines that open with Tang servers; kept while the
+        fleet's files stay."""
         from . import cli, config, luks, remote, roles as rolesmod, unlock
 
         def read():
@@ -13391,7 +13396,7 @@ class Control:
                 except KiwiError:           # (no way to one at boot: its settings say so)
                     continue
                 out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
-                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h))
+                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), unlock.next_start(fleet, h.name)[1])
             return out
         return self._read_once("binds", read)
 
@@ -13408,6 +13413,9 @@ class Control:
             out = {}
             for h in fleet.hosts.values():
                 if not unlock.opened_unasked(h):
+                    continue
+                # (its LUKS password and a forwarded Tang server both come over Boot SSH: a restart nobody watches needs one that is there)
+                if unlock.boot_ssh_word(fleet, h.name)[0] not in (unlock.THERE, "keys"):
                     continue
                 if unlock.ssh_only(h):
                     if unlock.takes_password(h) and unlock._password_on_record(h) and unlock._boot_key_of(h):
@@ -14797,10 +14805,20 @@ class Control:
                 ids[media] = {"media": media, "host": name, "made": made, "boot": boot, "at": int(now), "address": address or ""}
                 self.audit("control", "%s took its own report key: its install media's key is used up" % name, host=name)
                 self._media_keep(ids, settled)
+                self._boot_ssh_anew(host)
         own = self._agent_keys().get(name)
         if not own:
             return None, "not signed with its install media's key"
         return agent.key_line(mkey, name, int(now), own, boot, sign), None
+
+    def _boot_ssh_anew(self, host):
+        """Installed anew: what was seen of the boot system before says nothing of this one. Its first apply does it too."""
+        from . import unlock
+        try:
+            unlock.boot_ssh_anew(host)
+            self._sync_store()
+        except (KiwiError, OSError) as e:
+            util.warn("control: what was known of %s's Boot SSH could not be taken off the record: %s" % (host.name, e))
 
     def _reported_lately(self, name):
         """Did the machine report with its own key in the last MEDIA_RUNNING seconds, and not say it goes down since?"""

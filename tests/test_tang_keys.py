@@ -1384,8 +1384,11 @@ esac
                 mock.patch.object(tangkeys, "applied_now") as applied, mock.patch.object(util, "warn") as warn:
             changed = unlock.bind(h, "lime", {}, force=force)
         close.assert_called_once()
-        for script in (unlock.BOOT_NETWORK_COREOS, unlock.REMOVE_KEY_ONLY, unlock.INSTALL_RINGS_ANSWER, unlock.INSTALL_LEASH, unlock.RING_TIMEOUTS_COREOS):
+        for script in (unlock.BOOT_NETWORK_COREOS, unlock.REMOVE_KEY_ONLY, unlock.INSTALL_LEASH, unlock.RING_TIMEOUTS_COREOS):
             self.assertIn(script, ran)
+        # (its agent binds new keys only for exactly the way the disk is bound now: the one that stayed, or the one of the two that fits)
+        got, = [s for s in ran if s.endswith(unlock.INSTALL_RINGS_ANSWER)]
+        self.assertEqual(got.splitlines()[0], "KIWI_WAY=" + unlock.way_print(plain if changed or room is False and required > 1 else before))
         ssh.assert_called_once()
         disks.assert_called_once()
         applied.assert_called_once()

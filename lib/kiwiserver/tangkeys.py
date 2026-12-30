@@ -8,7 +8,8 @@ request, so whether it answers for one machine is whether that machine's key is 
     /db/machines/may                    whom it may always answer for, as the control node said last; its time: when it confirmed it.
                                         NAME@UNTIL: a PC whose VPN group is Automatic until then (@0: until switched off)
     /db/.THUMBPRINT.jwk                 -> /dev/shm/kiwi/NAME.jwk, in the container's memory: there, it answers
-    /dev/shm/kiwi/NAME.now.last         when its emergency key went out of the memory last; `began`: since when the memory knows that
+    /dev/shm/kiwi/NAME.now.last         when its emergency key was seen closed after it answered last, "open" until then; `began`: since
+                                        when the memory knows that
 
 Nothing answers from the disk: after a start the memory is empty, and `fill` puts the keys of `may` there once the control node
 has said what holds now, or when it does not answer (HOST_SCRIPT's timer). A group's time is counted there by the machine's uptime, from
@@ -59,9 +60,15 @@ into() {        # it answers for this key
     cp "machines/$1.jwk" "/dev/shm/kiwi/$1.new"; chown "$own" "/dev/shm/kiwi/$1.new"; mv -f "/dev/shm/kiwi/$1.new" "/dev/shm/kiwi/$1.jwk"
 }
 out() {
-    # (when an emergency key answered last is noted first: a start that it opened proves nothing for the others, `quiet`)
-    case $1 in *.now|*.now.old) if answers "$1"; then up 2>/dev/null > "/dev/shm/kiwi/${1%.old}.last" || rm -f /dev/shm/kiwi/began; fi ;; esac
+    # (an emergency key's end counts from when neither of its two was seen to answer any more: a start that it opened proves nothing
+    # for the others, `quiet`)
+    now_=; case $1 in *.now|*.now.old) now_=${1%.old}; if answers "$now_" || answers "$now_.old"; then :; else now_=; fi ;; esac
     rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min" "/dev/shm/kiwi/$1.lent" "/dev/shm/kiwi/$1.had"
+    if [ -n "$now_" ]; then closed "$now_"; fi
+}
+closed() {      # NAME.now: closed now, unless its other key answers still. Without the note nothing is known before the next minute
+    if answers "$1" || answers "$1.old"; then return 0; fi
+    up 2>/dev/null > "/dev/shm/kiwi/$1.last" || rm -f /dev/shm/kiwi/began
 }
 min_of() { local m; m=$(cat "/dev/shm/kiwi/$1.min" 2>/dev/null || true); case $m in ""|*[!0-9]*) m=0 ;; esac; echo "$m"; }     # the end of its minutes, 0: none
 make() {        # a key that has no advertisement yet was never given to anyone: made again
@@ -143,9 +150,12 @@ fill() {        # the keys of the list in the memory, and out every one that is 
 # An emergency key can also open a slot with a higher threshold. Report it on either side of the proof: that it answers, or for how many
 # seconds it surely has not (since this memory began, where nothing is noted: what was before a start of the container is not known)
 number() { local n; n=$(cat "$1" 2>/dev/null || true); case $n in ""|*[!0-9]*) n=0 ;; esac; echo "$n"; }
+# (an older timer that took it out of the memory noted nothing: the first look that finds it closed is when it ended)
+seen() { if [ "$(cat "/dev/shm/kiwi/$1.last" 2>/dev/null)" = open ]; then closed "$1"; fi; }
 emergency() {
     for name in "$@"; do
         if answers "$name.now" || answers "$name.now.old"; then echo "emergency $name"; continue; fi
+        seen "$name.now"
         s=$(number /dev/shm/kiwi/began) l=$(number "/dev/shm/kiwi/$name.now.last"); [ "$l" -le "$s" ] || s=$l
         echo "quiet $name $(( $(up) - s ))"
     done
@@ -181,6 +191,7 @@ fill)   # every minute: after a start the memory is empty. By its own list only 
         # confirmed within a day (a VPN group's times are not in it then: only the control node's word begins one)
     [ ! -e /dev/shm/kiwi/may ] || listed
     over; sweep
+    for f in /dev/shm/kiwi/*.now.last; do [ ! -e "$f" ] || { f=${f##*/}; seen "${f%.last}"; }; done
     if [ -e /dev/shm/kiwi/may ] || [ ! -e machines/may ]; then exit 0; fi
     up=$(cut -d. -f1 /proc/uptime); [ -e /dev/shm/kiwi/since ] || echo "$up" > /dev/shm/kiwi/since
     [ $((up - $(cat /dev/shm/kiwi/since))) -ge ALONE_S ] || { echo "silent: it waits for the newest list"; exit 0; }
@@ -210,8 +221,7 @@ open|open:*)   # MINUTES NAME... (NAME.now: its emergency key): it answers for t
                 [ -z "$theirs" ] || echo "$had" > "/dev/shm/kiwi/$x.had"
                 echo "${cmd#open}" > "$o.owner"
             fi
-            # (an emergency key's end is noted right now: a timer from before, which sweeps it out, would note nothing)
-            case $x in *.now|*.now.old) echo "$e" > "/dev/shm/kiwi/${x%.old}.last" ;; esac
+            case $x in *.now|*.now.old) echo open > "/dev/shm/kiwi/${x%.old}.last" ;; esac
             echo "$e" > "/dev/shm/kiwi/$x.min"; rm -f "/dev/shm/kiwi/$x.lent"; into "$x"; echo "open $x"
         done
     done ;;

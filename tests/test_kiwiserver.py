@@ -9830,12 +9830,13 @@ class TestJoinOverVpn(Base):
         f = self.site_fleet()
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
-        unlock._keep_json(fleet, unlock.CONTROLLER_KEYS_IN, {"nashi": False, "yuzu": False})
+        for name in ("nashi", "yuzu"):
+            unlock._boot_ssh_is(fleet.hosts[name], "gone")
         with mock.patch.object(util, "warn") as warned:
             r.render(fleet.hosts["nashi"])
         self.assertIn("not made yet", str(warned.call_args))               # render alone does not touch the master
-        # (its Boot SSH was taken out before: that says nothing of the system these media put there)
-        self.assertEqual(unlock._json_at(fleet, unlock.CONTROLLER_KEYS_IN), {"yuzu": False})
+        # (the system that runs goes on running: what is on record of its Boot SSH stays until the new one reports)
+        self.assertEqual([unlock.boot_ssh_word(fleet, name)[0] for name in ("nashi", "yuzu")], ["gone", "gone"])
         write(joinmod.path(fleet, fleet.hosts["nashi"]), joinmod.tunnel_config(self.WG, "10.9.0.0/16"))
         o, _produced = r.render(fleet.hosts["nashi"])
         files = os.path.join(o.dir, "nashi.kiwi-server")
@@ -10420,8 +10421,8 @@ ks_main() {
             "kiwano": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": []}},
             "plum": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": ["home"]}},
             "damson": {"role": "bare", "target": "ucore", "unlock": {"rings": ["home"]}}}})
-        unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {"plum": False})        # (an apply took Boot SSH out: Tang opens it)
-        unlock._keep_json(f, unlock.NEXT_START, {"damson": {"what": "replace", "at": 1}})      # (staged: a power cut loses it)
+        unlock._boot_ssh_is(f.hosts["plum"], "gone")            # (an apply took Boot SSH out: Tang opens it)
+        unlock._boot_ssh_is(f.hosts["damson"], "replace")       # (staged: a power cut loses it)
         with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
                 mock.patch.object(unlock, "waiting_place", lambda h, tunnels=True: None):
             rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
@@ -11929,32 +11930,33 @@ class TestUnlock(Base):
         self.assertTrue(unlock.tang_only(h))
         util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"papaya/infra": {"lychee": json.dumps({"payload": "x"})}}))
         c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: 10.0 ** 6, run_dir=os.path.join(self.tmp, "ram"))
-        row = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": ["http://192.168.2.99:7500"]}}
-        jobs, stays = [], os.path.join(os.path.dirname(cli.RING_TREE), "stays")
-        for out, waits, by_itself in ((None, "", True), (["a key"], "", True), (["a key"], "keys", True), (False, "", False),
-                                      (None, "install", False), (None, "replace", False)):
-            util.write_text(f.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps({} if out is None else {"lychee": out}))
-            util.write_text(f.resolve_path(unlock.NEXT_START), json.dumps({"lychee": {"what": waits, "at": 5}} if waits else {}))
+        row = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "uptime": 600, "tang_urls": ["http://192.168.2.99:7500"]}}
+        jobs = []
+        for word, at, by_itself, job in (("there", 5, True, 0), ("gone", 5, False, 1), ("try", 5, False, 1), ("off", 5, False, 1), ("", 0, False, 1),
+                                         # (it waits for its start: tried once it started, and not before)
+                                         ("install", 5, False, 1), ("replace", 5, False, 1), ("replace", 10 ** 6 - 60, False, 0), ("tpm", 5, False, 1)):
+            cli.change_state(f, lambda state, w=word, t=at: state.update(boot_ssh={"lychee": "%s %d" % (w, t)} if w else {}))
             c.__dict__.pop("_bind_tried", None)
             c._reads.clear()            # (what an ended job does)
-            with self.subTest(record=out, waits=waits), mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": self.tmp}), \
+            jobs.clear()
+            with self.subTest(word=word, at=at), mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": self.tmp}), \
                     mock.patch.object(controlmod.Control, "locked", lambda _self: False), \
                     mock.patch.object(c, "status", lambda: {"hosts": [row]}), mock.patch.object(c, "_tang_there", lambda p: True), \
                     mock.patch.object(c, "start", lambda action, hosts, user="": jobs.append((action, hosts)) or "job"):
                 files = cli.ring_tree_files(f, self.roles, self.ms, h)
-                self.assertIn(cli.RING_TREE, files)                             # (new keys at the same address are bound all the same)
-                self.assertEqual(stays not in files, by_itself)
-                self.assertEqual(c.bind_tick(), None if by_itself else "job")
-        self.assertEqual(jobs, [("nbde-bind", ["lychee"])] * 3)
+                # (new keys at the same address are bound all the same)
+                self.assertEqual(sorted(files), sorted([cli.RING_TREE if by_itself else cli.RING_KEYS, cli.RING_WAY]))
+                c.bind_tick()
+                self.assertEqual(jobs, [("nbde-bind", ["lychee"])] * job)
 
     def test_what_waits_for_a_restart_is_noted_by_the_binding_alone_too(self):
         """Control.bind_tick's job: Boot SSH is only in the next boot system, and the old binding stays. No failure, and it is on record at
         once: without that the agent, or an apply, would take Boot SSH for there."""
         f = self.unlock_fleet()
-        util.write_text(f.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps({"lychee": False}))
+        unlock._boot_ssh_is(f.hosts["lychee"], "gone")
 
         def bind(h, tgt, servers):
-            h.boot_ssh_next = "replace"
+            unlock._boot_ssh_next(h, "replace")
             raise unlock.BootSSHWaits("The old Tang binding stays.")
         with mock.patch.object(unlock, "bind", bind), mock.patch.object(remote, "reach", lambda h: "t"), mock.patch.object(util, "say") as say:
             cli.main(["unlock", f.path, "lychee", "--bind"])
@@ -33098,7 +33100,7 @@ class TestRecovery(Base):
                 mock.patch.object(unlock, "waiting_place", lambda h, **kw: None):
             rc, out, err = self.run_cli("unlock", f.path, "papaya")
             # without Boot SSH it may wait right now, and nobody can look: Tang opens it within seconds
-            unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {"papaya": False})
+            unlock._boot_ssh_is(f.hosts["papaya"], "gone")
             _rc, said, more = self.run_cli("unlock", f.path, "papaya")
         self.assertEqual(rc, 0, err)
         self.assertIn("papaya unlocks now if it waits, or at its next start, until", said + more)

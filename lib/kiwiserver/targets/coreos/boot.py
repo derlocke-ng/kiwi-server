@@ -58,10 +58,12 @@ keys=$(cat)
 # system is still made with it: nothing to do. The steps below ask rpm-ostree four times, five
 # seconds of every apply.
 mf=/etc/kiwi-server/unlock-boot.mark
+nx=$(next_deployment 2>/dev/null) || nx=
 if [ -n "${MARK:-}" ] && [ "$(cat $mf 2>/dev/null)" = "$MARK" ] && [ -f /etc/ssh/dracut_ssh_host_ed25519_key.pub ] \
-        && [ "$(cat /etc/dracut-sshd/authorized_keys 2>/dev/null)" = "$keys" ] \
-        && rpm-ostree initramfs 2>/dev/null | grep -q 'Initramfs regeneration: enabled'; then
-    deployment_state "$(next_deployment)"
+        && [ "$(cat /etc/dracut-sshd/authorized_keys 2>/dev/null)" = "$keys" ] && [ -s /etc/dracut-sshd/kiwi-sum ] \
+        && case $(field "$nx" initramfs-args) in *"kiwi-boot-$(cat /etc/dracut-sshd/kiwi-sum)"*) true ;; *) false ;; esac; then
+    deployment_state "$nx"
+    echo boot-asis
     cut -d' ' -f1,2 /etc/ssh/dracut_ssh_host_ed25519_key.pub
     # KIWI_RELAY_SAY
     exit 0
@@ -113,6 +115,13 @@ ExecStartPre=/bin/sh -c 'grep -q ^root: /etc/shadow || cat /etc/kiwi-shadow >> /
 UNIT
 } > $d/kiwi-sshd.conf.new
 if ! cmp -s $d/kiwi-sshd.conf.new $d/kiwi-sshd.conf; then mv $d/kiwi-sshd.conf.new $d/kiwi-sshd.conf; changed=1; else rm $d/kiwi-sshd.conf.new; fi
+# What goes in, as one word that the deployment itself names (its initramfs arguments): the files in /etc outlive a power cut that
+# loses the deployment made from them, so they say nothing of what the boot system that runs has
+sum=$(cat $d/authorized_keys $d/sshd_config $d/kiwi-shadow $d/kiwi-boot-unlock $d/kiwi-sshd.conf /etc/kiwi-curl/.curlrc \
+    /etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf $k.pub | sha256sum | cut -c1-16)
+[ -z "${relay:-}" ] || sum=$sum$(find /etc/kiwi-server/boot-relay $d/kiwi-relay.service -type f ! -name key | LC_ALL=C sort \
+    | while read -r f; do echo "$f"; cat "$f"; done | sha256sum | cut -c1-16)
+printf '%s\n' "$sum" > $d/kiwi-sum
 # rpm-ostree does one thing at a time, and the automatic update check may be at work (it is,
 # on a machine that was just installed): wait for it, ten minutes at most
 ostree() {
@@ -143,6 +152,7 @@ if [ -n "${relay:-}" ]; then
     more="$more --arg=--include --arg=$d/kiwi-relay.service --arg=/etc/systemd/system/kiwi-relay.service"
 fi
 now=$(rpm-ostree initramfs)
+case $now in *"kiwi-boot-$sum"*) ;; *) changed=1 ;; esac
 case $now in *kiwi-curl*) ;; *) changed=1 ;; esac
 case $now in *50-kiwi-watchdog*) ;; *) [ ! -f $w ] || changed=1 ;; esac
 case $now in *kiwi-relay*) [ -n "${relay:-}" ] || changed=1 ;; *) [ -z "${relay:-}" ] || changed=1 ;; esac
@@ -154,6 +164,7 @@ rpm-ostree initramfs | grep -q 'Initramfs regeneration: enabled' ||
     ostree initramfs --enable --arg=--include --arg=$d/kiwi-shadow --arg=/etc/kiwi-shadow \
         --arg=--include --arg=$d/kiwi-sshd.conf --arg=/etc/systemd/system/sshd.service.d/kiwi.conf \
         --arg=--include --arg=$d/kiwi-boot-unlock --arg=/usr/bin/kiwi-boot-unlock \
+        --arg=--include --arg=$d/kiwi-sum --arg=/etc/kiwi-boot-$sum \
         --arg=--install --arg="$inst" $more
 if [ -n "${MARK:-}" ]; then mkdir -p /etc/kiwi-server; printf %s "$MARK" > $mf; fi
 # KIWI_RELAY_SAY

@@ -359,7 +359,8 @@ class TestTheCommand(Net):
     def run_it(self, *names, waits=(), **why):
         wrote, out = [], io.StringIO()
 
-        def write(h, tgt, servers=None, images=None):
+        def write(h, tgt, servers=None, images=None, only_keys=False):
+            self.assertTrue(only_keys)
             if h.name in why:
                 raise why[h.name]
             wrote.append(h.name)
@@ -373,7 +374,7 @@ class TestTheCommand(Net):
         with mock.patch.object(unlock, "install_ssh", side_effect=lambda h: h.name != "lime"):
             with mock.patch.object(unlock, "_initramfs_ssh") as put, mock.patch.object(remote, "reach", return_value="t"), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
-                put.side_effect = lambda h, *a: setattr(h, "boot_ssh_next", "keys")
+                put.side_effect = lambda h, *a, **k: setattr(h, "boot_ssh_next", "keys")
                 cli.main(["unlock", self.f.path, "lime", "quince", "--boot-keys"])
             self.assertEqual([c.args[0].name for c in put.call_args_list], ["quince"])
             self.assertNotIn("has the SSH keys of now", out.getvalue())

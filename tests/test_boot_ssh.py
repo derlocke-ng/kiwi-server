@@ -1,4 +1,5 @@
 """When Boot SSH is needed, and when an apply may safely remove it."""
+import base64
 import json
 import os
 import subprocess
@@ -241,12 +242,75 @@ class TestSafeApply(t.Base):
         self.gone(h)
         self.proofs, self.passes = [], None
         self.said.reset_mock()
-        unlock.bind(h, "t", {})
+        self.remove.reset_mock()
+        unlock.bind(h, "t", {})             # (only looked at: a deployment of before, back after a rollback, has it again)
         with mock.patch.object(util, "warn"), mock.patch.object(cli, "data_disk_keys"):
             cli.tang_away(h, "t", {}, util.KiwiError("silent"))
         self.gone(h)
         self.assertEqual(self.proofs, [])
         self.assertNotIn("Boot SSH", str(self.said.call_args_list))
+
+    def test_a_new_way_to_tang_brings_it_back_first(self):
+        """Out, and its Tang servers move to other addresses, or more of them must answer: the running system reaches them, no start has
+        shown that its boot system does. It was bound to them without Boot SSH, and waited at its screen. New keys at the same place are no
+        new way."""
+        jwe = lambda url, key: json.dumps({"clevis": {"pin": "tang", "tang": {"url": url, "adv": {"keys": [  # noqa: E731
+            {"key_ops": ["deriveKey"], "crv": "P-521", "x": key, "y": key}]}}}})
+        code = lambda text: base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")  # noqa: E731
+        top = {"clevis": {"pin": "sss", "sss": {"t": 2, "jwe": [code(jwe(u, "old")) + ".x" for u in ("http://one", "http://two")]}}}
+        token = "token %s\n" % json.dumps({"type": "clevis", "keyslots": ["1"], "jwe": {"protected": code(json.dumps(top))}})
+        same = self.listing
+        for listing, back in ((same.replace("http://one", "http://old"), True), (same.replace('"t": 2', '"t": 1'), True),
+                              ("device /dev/vda3\n", True), (same + token, False)):
+            h = self.host()
+            unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+            order = []
+            self.install.side_effect = lambda *a: order.append("ssh") or (b"ssh-ed25519 AAAAboot", [])
+            self.remove.reset_mock()
+            with mock.patch.object(unlock, "_listing", side_effect=[listing, same.replace("1:", "2:")]), \
+                    mock.patch.object(tangkeys, "lend", side_effect=lambda *a: order.append("bind") or {}):
+                self.assertTrue(unlock.bind(h, "t", {}))
+            if back:
+                self.assertEqual(order[0], "ssh")
+                self.stays(h)
+            else:
+                self.gone(h)
+        h = self.host()
+        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+        self.proofs = []
+        self.install.side_effect = util.KiwiError("full")
+        with mock.patch.object(unlock, "_listing", return_value=same.replace("http://one", "http://old")), \
+                self.assertRaisesRegex(unlock.BootSSHFailed, "Tang binding stays"):
+            unlock.bind(h, "t", {})
+        self.assertEqual(self.proofs, [])
+        self.assertTrue(h.boot_ssh_pending)
+
+    def test_the_way_over_one_master_alone_is_no_new_way(self):
+        """No room for the second one: every apply tries again, and Boot SSH must not come and go with each."""
+        both = {"t": 1, "pins": {"tang": [{"url": "http://one"}, {"url": "http://two"}, {"url": "http://three"}]}}
+        h, e = self.host(), util.KiwiError("no room")
+        e.status = 4
+        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+        with mock.patch.object(unlock, "_binding_trees", return_value=(both, [self.tree])), mock.patch.object(util, "warn"), \
+                mock.patch.object(unlock.remote, "run", side_effect=lambda t, script, *a, **k: self.raises(e) if script == unlock.BIND_SCRIPT else b""):
+            unlock.bind(h, "t", {})
+        self.gone(h)
+
+    def raises(self, e):
+        raise e
+
+    def test_a_deployment_of_before_that_is_back_is_cleaned(self):
+        """CoreOS: rolled back, or its power was cut before the removal was written: the boot system of before is there, with the keys of a
+        controller that may have gone since."""
+        h = self.host()
+        unlock.bind(h, "t", {})
+        self.gone(h)
+        self.remove.reset_mock()
+        self.remove.return_value = (b"removed\n", [])
+        self.said.reset_mock()
+        unlock.bind(h, "t", {})
+        self.gone(h)
+        self.assertIn("Boot SSH is out of its boot system", str(self.said.call_args_list))
 
     def test_a_slot_that_does_not_open_now(self):
         for self.passes in (False, None):           # refused, and a Tang server that is silent
@@ -320,7 +384,7 @@ class TestSafeApply(t.Base):
             with mock.patch.object(unlock, "data_rows", return_value=[("/data", "file")]):
                 cli.data_disk_keys(h, "t")
                 unlock.data_disks.assert_called_once_with(h, "t", password_only=True)
-            install.side_effect = lambda *a: unlock.images_said(h, b"image kernel failed 0 - full")
+            install.side_effect = lambda *a: unlock.images_said(h, b"image 6.12 failed 0 - full\nimage-boots 6.12")[0]
             cli.without_tang(h, "t", control=True)
             unlock.forget_images(h)
             self.assertEqual(calls, [])
@@ -336,6 +400,22 @@ class TestSafeApply(t.Base):
             unlock.bind(h, "t", {})
         rebind.assert_not_called()
         self.assertTrue(h.boot_ssh_pending)
+
+    def test_an_older_kernel_does_not_hold_the_binding_up(self):
+        """A control node with a full /boot, or a kernel whose modules are gone: its first Tang binding, and new Tang keys, waited for ever.
+        The kernel it starts by default has Boot SSH; the older one is started by a person at its screen."""
+        h = self.fleet({"hosts": {"client": {"role": "node", "node": {"modules": ["control"]},
+                                             "unlock": {"rings": ["one", "two"], "threshold": 2}}}}).hosts["client"]
+        for boots, bound in (("6.12", True), ("6.1", False)):
+            said = ("image 6.1 failed 0 - modules\nimage 6.12 ok\nimage-boots %s" % boots).encode()
+            self.install.side_effect = lambda host, *a: (b"ssh-ed25519 AAAAboot", unlock.images_said(host, said, set())[0])  # noqa: B023
+            with mock.patch.object(unlock, "_rebind", return_value=True) as rebind, mock.patch.object(util, "warn"):
+                if bound:
+                    unlock.bind(h, "t", {})
+                else:
+                    self.assertRaises(unlock.BootSSHFailed, unlock.bind, h, "t", {})
+            self.assertEqual(rebind.called, bound)
+            self.assertEqual(unlock.images_left(h)[0], ["6.1"])         # (said, and the next apply tries again)
 
     def test_install_media_take_the_password_whatever_was_there_before(self):
         """One given in the settings is no one-time password: its first boot has to be opened and its new key accepted all the same."""

@@ -9802,9 +9802,12 @@ class TestJoinOverVpn(Base):
         f = self.site_fleet()
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
+        unlock._keep_json(fleet, unlock.CONTROLLER_KEYS_IN, {"nashi": False, "yuzu": False})
         with mock.patch.object(util, "warn") as warned:
             r.render(fleet.hosts["nashi"])
         self.assertIn("not made yet", str(warned.call_args))               # render alone does not touch the master
+        # (its Boot SSH was taken out before: that says nothing of the system these media put there)
+        self.assertEqual(unlock._json_at(fleet, unlock.CONTROLLER_KEYS_IN), {"yuzu": False})
         write(joinmod.path(fleet, fleet.hosts["nashi"]), joinmod.tunnel_config(self.WG, "10.9.0.0/16"))
         o, _produced = r.render(fleet.hosts["nashi"])
         files = os.path.join(o.dir, "nashi.kiwi-server")
@@ -10386,7 +10389,9 @@ ks_main() {
         its disk opens only at its screen, so it may wait there (as Power on says it). Not for one with Boot SSH: that is asked."""
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "fig": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": [], "ssh": False}},
-            "kiwano": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": []}}}})
+            "kiwano": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": []}},
+            "plum": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": ["home"]}}}})
+        unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {"plum": False})        # (an apply took Boot SSH out: Tang opens it)
         with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
                 mock.patch.object(unlock, "waiting_place", lambda h, tunnels=True: None):
             rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
@@ -10394,6 +10399,7 @@ ks_main() {
         self.assertEqual(len(got["fig"]), 1, got)
         self.assertRegex(got["fig"][0], r"^unreachable: fig does not answer \(.*\); it may wait for its LUKS password at its screen$")
         self.assertNotIn("LUKS password", " ".join(got["kiwano"]))
+        self.assertRegex(got["plum"][0], r"; it may wait for its Tang servers, or its LUKS password at its screen$")
 
     def test_asleep_in_its_window_is_no_problem_in_the_status(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
@@ -32954,7 +32960,11 @@ class TestRecovery(Base):
         with mock.patch.object(tangkeys, "let", lambda fleet, servers, names, minutes, person=True: {n: ["infra"] for n in names}), \
                 mock.patch.object(unlock, "waiting_place", lambda h, **kw: None):
             rc, out, err = self.run_cli("unlock", f.path, "papaya")
+            # without Boot SSH it may wait right now, and nobody can look: Tang opens it within seconds
+            unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {"papaya": False})
+            _rc, said, more = self.run_cli("unlock", f.path, "papaya")
         self.assertEqual(rc, 0, err)
+        self.assertIn("papaya unlocks now if it waits, or at its next start, until", said + more)
         self.assertIn("papaya unlocks at its next start, until", err + out)
         until = cli.fleet_state(config.Fleet.load(f.path))["unlock_windows"]["papaya"]
         self.assertTrue(before + 7 * 60 - 5 < until < time.time() + 7 * 60 + 5)

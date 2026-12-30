@@ -168,16 +168,28 @@ class TestJoinedCommands(NodeBase):
             self.assertIn("timed out", err)
             self.assertFalse(self.calls)
 
-    def test_options_the_page_cannot_take_are_not_dropped(self):
+    def test_options_the_page_cannot_take_are_done_here_as_ever(self):
+        """--to, --ssh, --anyway and the like have no word for the control node: such a command runs here, and is neither refused nor
+        sent without them (refused on a branch of 30 Dec 2026)."""
         self.accounts()
-        with mock.patch.object(cli.remote, "reach", side_effect=KiwiError("local")), mock.patch.object(cli, "cmd_apply"):
-            for words in (["accounts", self.path, "connect", "papaya", "cloud", "--to", "id1"],
-                          ["apply", self.path, "gate", "--at-once", "2"], ["masters", self.path, "gate", "--standby", "--anyway"]):
+        connect = ["accounts", self.path, "connect", "papaya", "cloud", "--to", "id1"]
+        standby = ["masters", self.path, "gate", "--standby", "--anyway", "--porcelain"]
+        with mock.patch.object(cli.remote, "reach", side_effect=KiwiError("local")), mock.patch.object(cli, "cmd_apply") as here:
+            for words in (connect, standby):
                 with self.subTest(words=words), mock.patch("kiwiserver.masters.stand_by", side_effect=KiwiError("local")):
                     rc, out, err = self.run_cli(*words)
-                    self.assertEqual(rc, 1)
-                    self.assertIn("control node", err)
-                    self.assertFalse(self.steps)
+                    self.assertEqual((rc, "local" in err, self.steps), (1, True, []), err)
+            self.run_cli("apply", self.path, "gate", "--at-once", "2")
+            here.assert_called_once()
+        with mock.patch.object(cli.remote, "reach", return_value="id1"), \
+                mock.patch.object(cli.remote, "run", return_value=b'{"client": "cloud-papaya", "issuer": "https://id.home", "secret": "s"}\n'), \
+                mock.patch("kiwiserver.masters.stand_by", return_value={"standby": True}):
+            for words in (connect, standby):
+                with self.subTest(done=words):
+                    self.steps.clear()
+                    rc, out, err = self.run_cli(*words)
+                    self.assertEqual((rc, self.steps), (0, ["push"]), err)      # (done, then the control node has it)
+        self.assertFalse(self.calls)
 
     def test_an_add_sends_its_boot_setting_with_the_new_machine_only(self):
         def pull(*args, **kw):
@@ -259,14 +271,6 @@ class TestJoinedCommands(NodeBase):
             self.assertTrue(cli.before_the_question(self.path, "papaya", "7"))
         self.assertIn(network["address"], util.read_text(self.path))
         self.assertEqual(self.steps, ["push"])
-
-    def test_remove_cannot_erase_here_before_the_control_node_agrees(self):
-        with mock.patch("kiwiserver.wipe.record", side_effect=KiwiError("local")):
-            rc, out, err = self.run_cli("remove", self.path, "papaya", "--master", "gate", "--yes")
-        self.assertEqual(rc, 1)
-        self.assertIn("control node", err)
-        self.assertIn("--master", err)
-        self.assertEqual(util.read_text(self.path), self.before)
 
     def test_a_locally_measured_mtu_reaches_the_node(self):
         with mock.patch.object(cli.remote, "reach"), mock.patch.object(cli.mtu, "search", return_value=(1280, [])):

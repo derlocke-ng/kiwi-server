@@ -426,7 +426,8 @@ class TestNames(unittest.TestCase):
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui"), encoding="utf-8") as f:
             app = f.read()
         self.assertIn("env=cli_env()", app.split("def run_cli(", 1)[1].split("\ndef ", 1)[0])
-        self.assertIn("env=cli_env()", app.split("    def spawn(", 1)[1].split("\n    def ", 1)[0])
+        self.assertIn("env=job_env(args)", app.split("    def spawn(", 1)[1].split("\n    def ", 1)[0])
+        self.assertIn("env = cli_env()", app.split("def job_env(", 1)[1].split("\ndef ", 1)[0])
         self.assertIn("if line.startswith(NAME_LINES):", app.split("    def spawn(", 1)[1].split("\n    def ", 1)[0])
 
     # ---- each name, made to happen -------------------------------------------------------------

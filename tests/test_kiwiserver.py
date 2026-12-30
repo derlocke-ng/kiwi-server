@@ -4284,10 +4284,17 @@ class TestModules(Base):
         # compose 2.21 `up -d --force-recreate --no-deps kmpihole kmtor` (both on network_mode
         # service:kmvpn-server) created them with the literal network mode, docker refused to
         # start them, and the v1 master's Pi-hole — the VPN clients' DNS — was down 10 minutes.
-        # Nothing the machine side runs (start, update, vpn-restart, apply) passes --no-deps …
+        # So the machine side passes --no-deps in two places only (kiwi-stack 0.14.0): a disk with room for one image at a time, and
+        # an app that must stay as it is. Both name every sharer of what they make anew, and a sharer made anew alone keeps the
+        # network of the one that runs: tried with Compose 2.26.1 and 5.8.1 (30 Dec 2026, with and without --force-recreate) …
+        lines = {}
         for rel in ("roles/common/kiwi-stack", "roles/common/lib.sh"):
             with open(os.path.join(ROOT, rel)) as fh:
-                self.assertNotIn("--no-deps", fh.read(), rel)
+                lines[rel] = [ln.strip() for ln in fh if "--no-deps" in ln]
+        self.assertEqual(lines["roles/common/lib.sh"], [])
+        self.assertEqual(lines["roles/common/kiwi-stack"], [
+            "options=(--no-deps --pull never)", '[[ -z ${KS_DOCKER_KEEP:-} ]] || rest=(--no-deps "${rest[@]}")'])
+        self.assertFalse([ln for rel in lines for ln in lines[rel] if "--force-recreate" in ln])
         # … nor what the renderer writes, and under podman the sharers follow the container whose
         # namespace they use: BindsTo= restarts them with it and stops them when it goes, WantedBy=
         # brings them back when it starts
@@ -23409,8 +23416,14 @@ class TestWeb(WebBase):
         (this computer's ways to the master) it is done here."""
         path = self.copy_with_a_control_node({"defaults": self.base_defaults(), "hosts": {"a": {}, "b": {}}}).path
         media, tmpfs = os.path.join(os.path.dirname(path), "output"), os.path.join(self.tmp, "pc-run", "output")
-        sent = []
-        with mock.patch.object(controlsync, "run_api", lambda d, n, action, hosts, key, **kw: sent.append((action, hosts)) or True), \
+        sent, pushed, answers = [], [], [None, KiwiError("The control node does not answer.")]
+
+        def push(d, n):
+            pushed.append("b" in yaml.safe_load(util.read_text(path))["hosts"])
+            if answers[0]:
+                raise answers[0]
+        with mock.patch.object(controlsync, "push_api", push), \
+                mock.patch.object(controlsync, "run_api", lambda d, n, action, hosts, key, **kw: sent.append((action, hosts)) or True), \
                 mock.patch.object(cli, "out_dir_for", lambda args, fleet: tmpfs):
             for d in (media, tmpfs):
                 os.makedirs(os.path.join(d, "b"))
@@ -23419,10 +23432,14 @@ class TestWeb(WebBase):
             self.assertEqual(sent, [("remove", ["b"])])
             self.assertEqual([os.path.exists(os.path.join(d, "b")) for d in (media, tmpfs)], [False, False])
             self.assertIn("b", yaml.safe_load(util.read_text(path))["hosts"])     # (the node's copy comes by the job's pull)
-            rc, out, err = self.run_cli("remove", path, "b", "--yes", "--ssh", "admin@192.0.2.1")
-            self.assertEqual(rc, 0, err)
-        self.assertEqual(len(sent), 1)
-        self.assertNotIn("b", yaml.safe_load(util.read_text(path))["hosts"])
+            before = util.read_text(path)
+            for answers[0] in list(answers):    # (the control node gets it after; one that is away undoes nothing here)
+                util.write_text(path, before)
+                rc, out, err = self.run_cli("remove", path, "b", "--yes", "--ssh", "admin@192.0.2.1")
+                self.assertEqual(rc, 0, err)
+                self.assertNotIn("b", yaml.safe_load(util.read_text(path))["hosts"])
+                self.assertEqual("does not answer" in err, bool(answers[0]), err)
+        self.assertEqual((len(sent), pushed), (1, [False, False]))
 
     def test_access_on_the_control_node_changes_what_changed(self):
         """Review of 13 Dec 2026: the control node turns a group's new state into `access` commands (access.change_argv)

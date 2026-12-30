@@ -2172,8 +2172,6 @@ def cmd_remove(args):
             forward_to_control(fleet, "remove-erase", [name], ",".join(lose + ["seen-" + seen]), name) if erase is not None else forward_to_control(fleet, "remove", [name], "")):
         files_here()
         return 0
-    if (args.master or args.ssh) and to_control_node(fleet.dir):
-        raise KiwiError("The control node cannot remove a machine with --master or --ssh. Leave those options out to remove it there.")
     # first, while it can still be reached: cut off after this, the same command goes on with the rest
     was = wipe.record(fleet_state(fleet), h)
     rest = wipe.run(fleet, ms, h, asked=seen) if erase is not None else []
@@ -2302,6 +2300,7 @@ def cmd_remove(args):
                   % (fleet.masters()[1].name, name))
     elif is_master(h):          # (they take its key, and the other master its link, until they have their new files)
         util.say("Now apply the other machines: until then they still take %s for a master" % name)
+    send_done(fleet.path)       # (--master or --ssh: this computer's own way to the master, so it was done here)
 
 
 def forget_machine(state, name, formatted=False):
@@ -9248,12 +9247,9 @@ def cmd_accounts(args):
         real = SSO_MODULE.get(module, module)
         if real not in target.modules:
             raise KiwiError("%s does not run %s" % (target.name, real))
-        if to_control_node(fleet.dir):
+        # (The Accounts form would substitute Git for a module it does not know. That, --to and --ssh are done here, as ever.)
+        if to_control_node(fleet.dir) and not (args.to or args.ssh) and module in CONNECTABLE:
             from . import controlsync
-            # The Accounts form would substitute Git for a module it does not know.
-            if args.to or args.ssh or module not in CONNECTABLE:
-                why = "with --to or --ssh" if args.to or args.ssh else "for the %s app" % module
-                raise KiwiError("The control node cannot set up account login %s. Set KIWI_NO_FORWARD=1 to connect it here and sync afterward." % why)
             body = {"op": "public-connect" if public else "connect", "name": target.name, "note": module}
             fname = os.path.basename(fleet.path)
             controlsync.push_api(fleet.dir, fname)
@@ -9296,6 +9292,7 @@ def cmd_accounts(args):
         util.write_text(path, json.dumps(answer) + "\n", 0o600)
         util.say("%s on %s logs people in with the %s accounts (single sign-on) after its next apply: kiwi-server apply %s %s"
                  % (label, target.name, "public" if public else "network's", args.fleet, target.name))
+        send_done(fleet.path)
         print(json.dumps({"client": answer["client"], "issuer": answer["issuer"], "host": target.name, "module": module}))
         return
     if what in ACCOUNT_PAGE_OPS:
@@ -14104,6 +14101,14 @@ def push_edit(path):
         util.note("The control node has the change.")
 
 
+def send_done(path):
+    """What was done from here, for the control node too. It is done: a node that does not take it now is a warning, no failure."""
+    try:
+        push_edit(path)
+    except KiwiError as e:
+        util.warn(str(e))
+
+
 def to_control_node(fleet_dir):
     """A change made here goes to the network's control node (its data as the truth, step 2): this copy belongs to
     one, this is not it, and KIWI_NO_FORWARD does not keep it here."""
@@ -17547,8 +17552,8 @@ options, where a command reads them (kiwi-server <command> --help says which):
 # 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
 # runs. tests/test_cli_common.py holds each row to what the command's handler reads.
 COMMON = {
-    "output_dir": "access adopt apply build bundle card check connect device enroll link list move mtu netboot next old-data onion openwrt power preview "
-                  "ram-watch remove render renumber script status switchover take-in update vps",
+    "output_dir": "access adopt apply build bundle card check connect device enroll link list move mtu nbde netboot next old-data onion openwrt power preview "
+                  "ram-watch remove render renumber rotate script status switchover take-in unlock update vps",
     "cache": "adopt apply build desktop netboot ram-watch render take-in update",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
                  "take-in toolchain update",

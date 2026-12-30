@@ -26,7 +26,7 @@ def guide():
 
 def code():
     """Every text the product shows: kiwi-server's modules, the app, the roles' and the apps' titles and pages."""
-    files = list((ROOT / "lib" / "kiwiserver").glob("*.py")) + [ROOT / "gui" / "kiwi-server-gui"] + \
+    files = list((ROOT / "lib" / "kiwiserver").rglob("*.py")) + [ROOT / "gui" / "kiwi-server-gui"] + \
         list(ROOT.glob("roles/*/role.yaml")) + list(ROOT.glob("modules/*/module.yaml")) + list(ROOT.glob("modules/*/*.j2"))
     return "\n".join(f.read_text() for f in files)
 

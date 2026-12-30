@@ -1657,15 +1657,14 @@ def cmd(args):
     if args.porcelain:
         util.QUIET = True           # (a line said on the way, a CA made, is no JSON)
     fleet, roles, ms = cli.load(args)
-    there = not dry and (back or places or args.in_use) and cli.to_control_node(fleet.dir)
+    known = back and (args.anyway or args.asked)        # (a look the control node's page does not have: done here, as ever)
+    there = not dry and (back or places or args.in_use) and not known and cli.to_control_node(fleet.dir)
 
     def send(**change):
         from . import controlsync
         body = dict(change, name=args.name)
         return controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.masters_api(fleet.dir, body))
 
-    if there and back and (args.anyway or args.asked):
-        raise KiwiError("The control node must check which devices still need this master. Run the command without --anyway or --asked.")
     if back:
         if dry:
             rep = looked(fleet, roles, ms, args.name)
@@ -1676,6 +1675,8 @@ def cmd(args):
                     raise KiwiError("nothing is changed")
             rep = send(standby=True) if there else stand_by(fleet, roles, ms, args.name, getattr(args, "anyway", False),
                                                               json.load(sys.stdin) if args.asked else None)
+            if known:
+                cli.send_done(fleet.path)
         if args.porcelain:
             print(json.dumps(rep, indent=1))
         else:

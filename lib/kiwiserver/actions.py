@@ -119,7 +119,7 @@ ACTIONS = {
         "settings": ("", "changed settings (JSON on stdin) to the control node, as its Settings saves them",
                      "--identity --porcelain"),
         "run": ("<job> [machine...]", "a job on the control node, as the control page's buttons start it",
-                "--part --action --identity"),
+                "--part --action --after --identity"),
         "activity": ("", "the audit log: jobs, and who did what", "--identity --porcelain"),
         "events": ("", "the control node's events as they come, a line each", "--identity"),
         "ack": ("<incident>", "acknowledge an incident the control node told", "--identity"),

@@ -10256,13 +10256,17 @@ def make_app(control: Control):
         """What Add a phone or computer offers (addone.py): {kinds, pc_ways, groups: [{name, says, admin, default}],
         default_group, vpn}. `says`: what the group may reach, in the Access rules page's words; `admin`: it opens the
         admin pages (only such a group may manage the network); `vpn`: the network has a VPN (a master). A way's `missing`:
-        what the network lacks for it, in words, or "" (a managed desktop needs the Accounts app)."""
-        if not bearer(request) and not user(request):
+        what the network lacks for it, in words, or "" (a managed desktop needs the Accounts app). `person`: the field that asks
+        whose it is, of a device and of a controller (`manage`), each a list: empty where nobody is asked (addone.person_field)."""
+        who = bearer(request) or user(request)
+        if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
-        info = control.fleet_info() or {}
+        info, persons = control.fleet_info() or {}, control.persons()
         return {"kinds": [{"kind": k, "title": t, "text": x} for k, t, x in addone.KINDS],
                 "pc_ways": [{"kind": k, "title": t, "text": x, "missing": addone.missing(k, info.get("hosts"))} for k, t, x in addone.PC_WAYS],
-                "groups": control.group_choices(), "default_group": info.get("default_group") or "", "vpn": control.has_vpn()}
+                "groups": control.group_choices(), "default_group": info.get("default_group") or "", "vpn": control.has_vpn(),
+                "person": {"device": addone.person_field(persons.choices()),
+                           "controller": addone.person_field(persons.choices(who, controller=True), controller=True)}}
 
     @app.post("/api/add")
     @in_a_thread

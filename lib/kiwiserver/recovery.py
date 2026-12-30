@@ -936,20 +936,22 @@ def ways_in(fleet, roles, hosts, state=None, checks=None):
     here = [h for h in hosts.values() if unlockmod._way(h) not in ("not encrypted", "in RAM")]
     kept = [h.name for h in here if luks.shown_key(h)]
     gone = [h.name for h in here if h.name not in kept]
-    if here:
-        out.append({"id": "luks", "title": "LUKS passwords", "line": "The disks of %s" % util.count(len(here), "machine"),
-                    "info": ("In each machine's ⋮: Show LUKS password." if kept else "")
-                    + ((" Not on record: %s." % names(gone)) if gone else "")})
     if kept and state is None:
         from . import fleetstate
         state = fleetstate.read(fleet.dir)
-    for name in kept:
-        check = luks.tried(hosts[name], state)
-        title = "LUKS password for %s" % name
-        line = luks.tried_line(name, check) if check else "The agent has not checked this password yet."
-        out.append({"id": "luks:" + name, "title": title, "line": line, "info": ""})
-        if check and check["rejected"] and checks is not None:
-            checks.append(_check("luks:" + name, False, (title, luks.REJECTED), line, luks.ADVICE))
+    looks = {name: luks.tried(hosts[name], state) for name in kept}
+    good = [c["checked"] for c in looks.values() if c and c["checked"] and not c["rejected"]]
+    if here:
+        out.append({"id": "luks", "title": "LUKS passwords", "line": "%s · %d tried since %s" % (util.count(len(here), "machine"), len(good), util.at(min(good), "%d %b %Y"))
+                    if good else "The disks of %s" % util.count(len(here), "machine"),
+                    "info": ("In each machine's ⋮: Show LUKS password." if kept else "")
+                    + ((" Not on record: %s." % names(gone)) if gone else "")})
+    for name, check in looks.items():       # (a row each only where a disk refused its password: a network has many machines)
+        if check and check["rejected"]:
+            title, line = "LUKS password for %s" % name, luks.tried_line(name, check)
+            out.append({"id": "luks:" + name, "title": title, "line": line, "info": ""})
+            if checks is not None:
+                checks.append(_check("luks:" + name, False, (title, luks.REJECTED), line, luks.ADVICE))
     out.append({"id": "logins", "title": "Logins", "line": "On each machine's Services tab",
                 "info": "The machines' admin user and the first admin of each app."})
     return out
@@ -1317,11 +1319,6 @@ def human(rep, width=96):
                 else:
                     lines.append("    %-28s %s" % (label, cmds[0]))
                     lines += ["    %-28s %s" % ("", c) for c in cmds[1:]]
-    disks = [w for w in rep.get("ways", []) if w["id"].startswith("luks:")]
-    if disks:
-        lines += ["", "Ways in"]
-        for w in disks:
-            lines.append(wrap(w["line"], "  " + w["title"] + "  ", "    "))
     return "\n".join(lines)
 
 

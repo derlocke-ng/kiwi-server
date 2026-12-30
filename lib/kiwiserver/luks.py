@@ -422,7 +422,7 @@ def shown_key(host):
 
 TRY_DAYS = 30       # a machine's LUKS password is tried this often, and after each change
 REJECTED = "The saved LUKS password did not unlock the disk."
-ADVICE = "Check that you have another way to unlock the disk before you restart this machine."
+ADVICE = "Do not restart it before you have another way to unlock its disk."
 
 
 def disk_tag(key, password):
@@ -435,12 +435,14 @@ def disk_tag(key, password):
 
 def tried(host, state):
     """The last check of the password still shown for this machine, without its tag."""
-    from . import machineagent
+    from . import machineagent, unlock
     records = state.get("luks_tried")
     last = records.get(host.name) if isinstance(records, dict) else None
     if not isinstance(last, dict) or last.get("result") not in ("yes", "no", "unknown") or not host.fleet.has_seed():
         return
     try:
+        if unlock._way(host) in ("not encrypted", "in RAM") or pending_key(host):
+            return
         password = shown_key(host)
         if password and last.get("tag") == disk_tag(machineagent.key(host.fleet, host), password):
             at, checked = last.get("at"), last.get("checked")

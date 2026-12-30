@@ -172,7 +172,10 @@ disk_check() {
     if [[ $tag =~ ^[0-9a-f]{64}$ ]]; then
         dev=$(own_disks)
         if [[ $dev == /dev/* && $dev != *$'\n'* && $sealed != - ]]; then
+            apply_lock || return    # (an apply may change the password right now: tried with the next report)
             ulimit -c 0
+            # it can take half the machine's memory for two seconds: where that is not there, this ends and no app does
+            echo 1000 > /proc/self/oom_score_adj
             printf '%s' "$sealed" | base64 -d |
                 openssl enc -d -aes-256-ctr -pbkdf2 -md sha256 -iter 10000 -pass "file:$d/key" |
                 timeout 60 cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null

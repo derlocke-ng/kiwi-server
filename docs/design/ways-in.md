@@ -31,8 +31,9 @@ disk. It asks again every day while the last try did not show that it opens. A d
 encrypted with that machine’s agent key. The agent pipes it straight into
 `cryptsetup open --test-passphrase` through standard input. The check changes nothing on the disk.
 
-*Ways in* shows when the disk last accepted or rejected that password. If the agent cannot identify a
-single system disk or cannot run the check, it says so and keeps the previous result. A rejection is a
+*Ways in* counts the disks that accepted theirs, with the date of the oldest try, and names each disk that rejected it. If the agent
+cannot identify a single system disk or cannot run the check, the previous result stays. A standby master is not asked: it has the
+same agent key as its master, and neither is told the other's password. A rejection is a
 warning on the machine and a gap in the Recovery plan. Check that you have another way to unlock the disk
 before you restart the machine. A new password has no result until the agent checks it.
 

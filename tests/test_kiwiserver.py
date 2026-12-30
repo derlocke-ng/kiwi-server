@@ -33660,14 +33660,18 @@ class TestRecovery(Base):
             body = ("kiwi-engine disk-tried %s %s %d\n" % (tag, result, now)).encode()
             self.assertEqual(c.answer("papaya", body), [])
             rep, checks = self.report(f)
-            line = next(w["line"] for w in rep["ways"] if w["id"] == "luks:papaya")
+            all_, own = (next((w["line"] for w in rep["ways"] if w["id"] == i), None) for i in ("luks", "luks:papaya"))
+            self.assertEqual(bool(own), warning)            # (a row of its own only for a disk that refused: a network has many machines)
+            line = own or all_
             self.assertIn(words, line)
             if warning and result == "unknown":
                 self.assertIn("rejected", line)
                 self.assertIn(util.at(now - 86400, "%d %b %Y"), line)
-            self.assertIn(util.at(now, "%d %b %Y"), line)
+            if warning or result == "yes":
+                self.assertIn(util.at(now, "%d %b %Y"), line)
             self.assertIn(line, str(ui.recovery(rep)))
-            self.assertIn(line, recovery.human(rep, width=500))
+            if warning:
+                self.assertIn(line, recovery.human(rep, width=500))
             self.assertEqual("luks:papaya" in checks, warning)
             with mock.patch.object(remote, "answering", return_value="root@papaya"), \
                     mock.patch.object(remote, "run", return_value=b"--- kiwi-facts ---\nluks=1\napplied=yes\n"):
@@ -33677,7 +33681,7 @@ class TestRecovery(Base):
             self.assertEqual([p["level"] for p in row["problems"] if p["key"] == "disk-password"], ["warn"] if warning else [])
             for secret in (password.strip(), clientagent.disk_sum(password)):
                 self.assertNotIn(secret, str([cli.fleet_state(f), rep, reply, out, err]))
-        check("unknown", False, "could not")
+        check("unknown", False, "The disks of ")
         now += 86400
         check("no", True, "rejected")
         # If it has since rebooted, the warning matters most while it waits for an unlock.
@@ -33695,7 +33699,7 @@ class TestRecovery(Base):
         now += 86400
         check("unknown", True, "could not")
         now += 86400
-        check("yes", False, "accepted")
+        check("yes", False, " · 1 tried since ")
         for days, due in ((0, False), (29, False), (30, True)):         # (a try costs the machine memory: once a month)
             with mock.patch.object(c, "clock", lambda: now + days * 86400):
                 self.assertEqual(c.answer("papaya", request)[0].startswith("disk-check %s " % tag), due, days)
@@ -33703,6 +33707,16 @@ class TestRecovery(Base):
         self.assertRegex(c.answer("papaya", request)[0], "^disk-check (?!%s)[0-9a-f]{64} [^-]" % tag)
         c.answer("papaya", ("kiwi-engine disk-tried %s no %d\n" % (tag, now + 1)).encode())
         self.assertEqual(cli.fleet_state(f)["luks_tried"]["papaya"]["result"], "yes")
+        # not sent and not judged: while a change of the password is unfinished, and where another machine has the same agent key
+        write(luks._path(f, "papaya", "next"), "the next password")
+        self.assertEqual(c.answer("papaya", request), ["disk-check - -"])
+        os.remove(luks._path(f, "papaya", "next"))
+        self.assertNotEqual(c.answer("papaya", request), ["disk-check - -"])
+        twin = config.Fleet.load(f.path)
+        twin.hosts["lychee"].hostname = twin.hosts["papaya"].hostname
+        with mock.patch.object(config.Fleet, "load", lambda *a, **kw: twin), \
+                mock.patch.object(c, "_agent_keys", lambda: {"papaya": machineagent.key(f, h)}):
+            self.assertEqual(c.answer("papaya", request), ["disk-check - -"])
         rep, checks = self.report(f)
         self.assertNotIn("luks:papaya", checks)
         self.assertNotIn("accepted", str(rep["ways"]))

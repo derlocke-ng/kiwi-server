@@ -14329,7 +14329,10 @@ class Control:
         key = self._agent_keys().get(name)
         if not host or not key or key != machineagent.key(fleet, host):
             return
-        password = luks.shown_key(host) if unlock._way(host) not in ("not encrypted", "in RAM") else ""
+        # A standby master has its master's host name, and with it the same agent key: neither is told the other's password. And while a
+        # change of the password is unfinished, the disk may have either of the two.
+        shared = sum(1 for h in fleet.hosts.values() if h.hostname == host.hostname) > 1
+        password = "" if shared or luks.pending_key(host) or unlock._way(host) in ("not encrypted", "in RAM") else luks.shown_key(host)
         if not password:
             return "disk-check - -" if asked else None
         tag = luks.disk_tag(key, password)

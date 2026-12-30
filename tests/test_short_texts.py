@@ -251,7 +251,7 @@ class DocsWordsTest(unittest.TestCase):
         from pathlib import Path
         root = Path(__file__).resolve().parents[1]
         notes = (root / "CHANGELOG.md").read_text().splitlines()
-        self.assertTrue(any(all(word in line for word in ("Boot SSH", "next apply", "Tang", "control node", "unlock.ssh: true", "defaults:"))
+        self.assertTrue(any(all(word in line for word in ("Boot SSH", "first apply", "Tang", "control node", "unlock.ssh: true", "defaults:"))
                             for line in notes))
         for page in ("security-reference.md", "design/unlock.md"):
             text = " ".join((root / "docs" / page).read_text().lower().split())

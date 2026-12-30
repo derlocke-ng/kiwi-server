@@ -1,4 +1,7 @@
 """Fedora CoreOS: Butane, converted to Ignition, in its own installer (install.py; uCore's too)."""
+from .. import _iso_actions as actions  # noqa: F401
+from . import media  # noqa: F401
+
 NAME = "coreos"
 ADD = ("home", "starter", "provider")
 ORDER = 10
@@ -11,7 +14,7 @@ COMPLIANCE = {
 BLOCK = "coreos"
 MEDIA = "ignition"
 INSTALLS = True
-NETBOOT = True
+NETBOOT = hasattr(media, "netboot")
 ADOPT = "starter"
 PASSPHRASE = PASSWORD_ON_MEDIA = False
 BOOT = "dracut"
@@ -111,3 +114,8 @@ def first_on_site(host):
     """Without a Tang server, send the disk password over SSH after a power cut."""
     if not (host.get("unlock") or {}).get("rings"):
         host["unlock"] = dict(host.get("unlock") or {}, ssh=True)
+
+
+def adopt_files(host, role_script, root_encrypted=False):
+    from . import adopt
+    return adopt.coreos_files(host, role_script, root_encrypted)

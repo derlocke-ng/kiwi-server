@@ -3,7 +3,9 @@ machine of the network (build.py). Once it runs it is a Debian: its window, its 
 import os
 import re
 
-from ..debian import COMPLIANCE as _DEBIAN_WORDS, ROOT_ERROR, SSH_FROM_ERROR, os_updates, window_files  # noqa: F401
+from ..debian import COMPLIANCE as _DEBIAN_WORDS, ROOT_ERROR, SSH_FROM_ERROR, adopt_files, os_updates, window_files  # noqa: F401
+
+from . import actions, media  # noqa: F401
 
 NAME = "armbian"
 ADD = ("home", "board")
@@ -14,7 +16,7 @@ COMPLIANCE = {lang: (LABEL, updates) for lang, (_, updates) in _DEBIAN_WORDS.ite
 BLOCK = "armbian"
 MEDIA = "board"
 INSTALLS = False
-NETBOOT = False
+NETBOOT = hasattr(media, "netboot")
 ADOPT = "ssh"
 PASSPHRASE = True
 PASSWORD_ON_MEDIA = False

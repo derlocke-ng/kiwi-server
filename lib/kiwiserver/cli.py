@@ -21,7 +21,6 @@ import subprocess
 import sys
 import time
 import urllib.parse
-import uuid
 
 from . import targets as systems
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
@@ -32,10 +31,10 @@ from . import baseline as baselinemod, front as frontmod, masters as mastersmod,
 from . import osimage as osimagemod, ownapply, reinstall as reinstallmod, renew as renewmod, selfunlock, leaving
 from .areas import NOT_REMOVED
 from .config import TARGETS
-from .targets.armbian import build as armbian_build, image as armbian_t
+from .targets.armbian import build as armbian_build, image as armbian_t  # noqa: F401 (old imports)
 from .targets.coreos import install as coreos_t
 from .targets.coreos_ram import live as ram_t
-from .targets.debian import install as debian_t
+from .targets.debian import install as debian_t  # noqa: F401
 from .util import KiwiError
 
 EXIT_INVALID = 2
@@ -64,7 +63,8 @@ def out_dir_for(args, fleet):
     return media_dir_for(args, fleet)
 
 
-RENDERED = (".role.sh", ".bu", ".ign", ".preseed.cfg", ".post-install.sh", ".kiwi-server", ".stack")
+MEDIA_FILES = {key: suffix for s in systems.every() for key, suffix in s.media.FILES.items()}
+RENDERED = (".role.sh", *MEDIA_FILES.values(), ".post-install.sh", ".stack")
 
 
 def retire_rendered(media, name):
@@ -212,11 +212,8 @@ CONTROL_IMAGE_MAJOR = "ghcr.io/derlocke-ng/kiwi-server-control:2"
 IMAGE_MIRROR = "ghcr.io/derlocke-ng/mirror"
 
 
-def built_image_end(host):
-    """A board's disk image as it is fetched: .img.xz when it is built encrypted on its builder (targets/armbian/build.py),
-    else .img (Armbian's own image with the first start written in)."""
-    a = host.cfg.get("armbian") or {}
-    return ".img.xz" if a.get("encrypt") and a.get("builder") else ".img"
+# Historical name for a board's image suffix, also called for other hosts.
+built_image_end = systems.for_add("board").media.suffix
 
 
 class Outputs:
@@ -227,27 +224,26 @@ class Outputs:
         self.media = os.path.join(media_dir or out_dir, host.name)
         n = host.name
         self.script = os.path.join(self.dir, n + ".role.sh")
-        self.bu = os.path.join(self.dir, n + ".bu")
-        self.ign = os.path.join(self.dir, n + ".ign")
-        self.preseed = os.path.join(self.dir, n + ".preseed.cfg")
-        self.files = os.path.join(self.dir, n + ".kiwi-server")
+        for key, suffix in MEDIA_FILES.items():
+            setattr(self, key, os.path.join(self.dir, n + suffix))
         self.stack = os.path.join(self.dir, n + ".stack")
         # the install media; on a board, the image to flash
-        self.iso = os.path.join(self.media, n + (built_image_end(host) if systems.get(host.target).MEDIA == "board" else ".iso"))
+        self.iso = os.path.join(self.media, n + systems.get(host.target).media.suffix(host))
         self.bare_mark = self.iso + ".bare"        # the ISO carries no role and no secrets of it
         self.readme = os.path.join(self.dir, "README.txt")
         self.work = os.path.join(self.media, ".work")
         self.host = host
 
     def status(self):
-        media = systems.get(self.host.target).MEDIA
+        media = systems.get(self.host.target).media
+        path = thin.find(self.iso)
         return {
             "script": os.path.isfile(self.script),
-            "config": os.path.isfile(self.script if media == "board" else self.preseed if media == "preseed" else self.bu),
-            "ignition": media != "preseed" and os.path.isfile(self.ign),
+            "config": os.path.isfile(getattr(self, media.CONFIG)),
+            "ignition": media.ignition(self),
             "stack": os.path.isfile(os.path.join(self.stack, "docker-compose.yml")),
-            "iso": bool(thin.find(self.iso)),
-            "iso_size": thin.size(thin.find(self.iso)) if thin.find(self.iso) else 0,
+            "iso": bool(path),
+            "iso_size": thin.size(path) if path else 0,
         }
 
 
@@ -263,8 +259,7 @@ def host_readme(host, o, bundle=None):
     L += ["",
           "%s.role.sh" % host.name,
           "    The first-boot script: runs once as root on the installed machine",
-          "    (kiwi-role.service). Also usable on an existing %s system:" % (
-              "Debian" if system.UPDATES == "apt" else "CoreOS/uCore"),
+          "    (kiwi-role.service). Also usable on an existing %s system:" % system.media.ROLE_ON,
           "        scp %s.role.sh MACHINE:  &&  ssh MACHINE sudo bash %s.role.sh" % (host.name, host.name),
           "    It contains this machine's secrets — keep it private.", ""]
     if bundle is not None:
@@ -275,51 +270,7 @@ def host_readme(host, o, bundle=None):
               if getattr(bundle, "quadlets", None) else "    runtime: docker compose.",
               "    Container addresses: %s" % ", ".join("%s=%s" % kv for kv in bundle.container_ips.items()),
               "    On the machine: sudo kiwi-stack start|stop|update|status|logs", ""]
-    if system.IN_RAM:
-        L += ["%s.bu / %s.ign" % (host.name, host.name),
-              "    Butane and Ignition of the live system. " + providers.ram_boot(ram_t.settings(host)["scratch_disk"]),
-              "    It carries the SSH host key and the administrator password hash. Find the password in Logins.", "",
-              "%s.iso" % host.name,
-              "    The whole system: boot from it every time (a hosting provider's CD-ROM, a USB stick).",
-              "    After every boot it waits; kiwi-server ram-watch (or apply) applies its role.",
-              "    A new OS image is the OS update: kiwi-server update makes it and starts the master from it.", ""]
-        return "\n".join(L)
-    if system.MEDIA == "board" and built_image_end(host) == ".img.xz":
-        L += ["%s.img.xz" % host.name,
-              "    The board's encrypted Armbian (%s), built on %s. Write it to the SD card with any image writer" % (
-                  host.cfg["armbian"].get("board"), host.cfg["armbian"].get("builder")),
-              "    (balenaEtcher, Raspberry Pi Imager, GNOME Disks) or:",
-              "        xzcat %s.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync" % host.name,
-              "    Its first start waits for its LUKS password: kiwi-server next sets it up (unlock, adopt, apply).", ""]
-        return "\n".join(L)
-    if system.MEDIA == "board":
-        L += ["%s.img" % host.name,
-              "    The board's Armbian (%s) with the first boot written in. Flash it to the SD card" % host.cfg["armbian"].get("board"),
-              "    or the eMMC and boot: it makes the local admin user with the network's SSH keys, then the role runs.",
-              "        kiwi-server stick %s.img /dev/sdX" % host.name, "",
-              "On the board:",
-              "    journalctl -u kiwi-adopt -u kiwi-role -f   follow the first boot", ""]
-        return "\n".join(L)
-    if system.MEDIA == "preseed":
-        L += ["%s.preseed.cfg + %s.kiwi-server/" % (host.name, host.name),
-              "    What the Debian installer reads. The preseed is written for the ISO:",
-              "    its late command copies the files from /cdrom/kiwi-server.", ""]
-    else:
-        L += ["%s.bu / %s.ign" % (host.name, host.name),
-              "    Butane and Ignition. The ISO embeds the Ignition for the installed system."]
-        if system.SWITCHES:
-            L += ["    First boot rebases to %s (unsigned, reboot," % host.cfg["ucore"]["image"],
-                  "    then signed, reboot); the role runs on the third boot."]
-        L.append("")
-    L += ["%s.iso" % host.name,
-          "    Boot it and walk away: it installs to %s WITHOUT ASKING, reboots, and" % disk,
-          "    the role runs on first boot. Write it with:",
-          "        kiwi-server stick %s.iso /dev/sdX" % host.name, "",
-          "On the machine:",
-          "    journalctl -u kiwi-role -f            follow the first boot",
-          "    cat /var/lib/kiwi-server/role.done    when it finished",
-          "From this controller:",
-          "    kiwi-server apply <network> %s    run the role again (the machine keeps no copy of it: its secrets)" % host.name, ""]
+    L += system.media.instructions(host, disk)
     return "\n".join(L)
 
 
@@ -898,8 +849,8 @@ class Renderer:
         own = static_lan(host)
         here = [c for c in self._caches if c[4] == site_of(host, written=True) and not (own and c[0] and c[0].ip not in own.network)] \
             if role.node_type != "master" else []
-        apt = next((c for c in here if c[3] and c[5]), None) if systems.get(host.target).MEDIA == "preseed" else None
-        host.install_cache = "http://%s:3142" % apt[5] if apt else None
+        install_cache = getattr(systems.get(host.target).media, "install_cache", None)
+        host.install_cache = install_cache(here) if install_cache else None
         if not role.stack:
             return
         rs = host.role_settings
@@ -1434,76 +1385,33 @@ class Renderer:
             else:
                 util.warn("%s: install.over_vpn, but its one-time VPN key is not made yet: kiwi-server build "
                           "makes it" % host.name)
-        system = systems.get(host.target)
-        if system.MEDIA == "preseed":
-            util.write_text(o.preseed, debian_t.preseed(host, VERSION), 0o600)
-            if os.path.isdir(o.files):
-                shutil.rmtree(o.files)
-            for rel, (text, mode) in debian_t.iso_files(host, script).items():
-                util.write_text(os.path.join(o.files, rel), text, mode)
-            os.chmod(o.files, 0o700)
-            produced += [o.preseed, o.files]
-            for stale in (o.bu, o.ign):
-                if os.path.exists(stale):
-                    os.unlink(stale)
-        elif system.MEDIA == "board":
-            for stale in (o.bu, o.ign, o.preseed, o.files):     # the image is made at build time from the script
-                if os.path.isdir(stale):
-                    shutil.rmtree(stale)
-                elif os.path.exists(stale):
-                    os.unlink(stale)
-        else:
-            host.unlock_standin, host.unlock_once = False, None
-            if systems.get(host.target).MEDIA == "ignition" and providers.reinstalls(host.provider()):
-                # no TPM there, and no Tang server at home that it reaches: the first apply makes the binding
-                host.unlock_pins = None
-                host.unlock_once = {"number": reinstallmod.make_number(host), "uuid": str(uuid.uuid4()),
-                                    "key": luks.install_key(host) if luks.opens_itself_once(host) else ""}
-            elif unlock.wanted(host):      # the thumbprints go into the Ignition: Ignition binds the disk
-                self.scan()             # a ring at another site: through the master's relay (unlock.via filled in)
-                # uCore restarts twice before its first apply (ucore_units), and only that apply brings the Boot SSH a Tang
-                # server is forwarded through: bound to it now, it waited at its first restart for good. Its TPM until then
-                alone = system.SWITCHES and unlock.forwarded(host)
-                try:
-                    if alone:
-                        raise KiwiError("a Tang server is forwarded to it only after its first apply")
-                    host.unlock_pins = unlock.pins(host, unlock.ring_servers(
-                        self.fleet, lambda x: rolesmod.resolve_settings(self.roles[x.role], x, self.ms)))
-                except KiwiError as e:
-                    # its rings do not answer yet (the machine serving them is installed later): the
-                    # machine's TPM opens the disk until the first apply binds them
-                    host.unlock_pins = None
-                    host.unlock_standin = system.MEDIA == "ignition"
-                    if not host.unlock_standin:
-                        raise
-                    util.warn("%s: %s: its TPM unlocks the disk until the first apply makes its Clevis binding to them"
-                              % (host.name, e if alone else "its Tang servers do not answer yet (%s)" % e))
-            elif host.cfg.get("encryption", True) and system.MEDIA == "ignition":
-                # encrypted as every machine is: no ring yet, so the TPM until the first apply leaves the
-                # key for its screen instead (docs/design/encryption.md)
-                host.unlock_standin = True
-            # coreos-ram: the live system's Ignition, without the role (watch or apply sends it after every boot)
-            util.write_text(o.bu, ram_t.render(host) if system.IN_RAM else coreos_t.render(host, script), 0o600)
-            produced.append(o.bu)
-            how, why = self.tc.how("butane")
-            if how:
-                coreos_t.to_ignition(self.tc, o.bu, o.ign)
-                os.chmod(o.ign, 0o600)
-                produced.append(o.ign)
+        media = systems.get(host.target).media
+        for key, (content, mode) in media.render(self, host, script, VERSION).items():
+            path = getattr(o, key)
+            if isinstance(content, dict):
+                if os.path.isdir(path):
+                    shutil.rmtree(path)
+                for rel, (text, file_mode) in content.items():
+                    util.write_text(os.path.join(path, rel), text, file_mode)
+                os.chmod(path, mode)
             else:
-                if self.tc.image_missing("butane"):
-                    util.tell("tools-missing")      # the app offers to build them
-                util.warn("%s: Ignition not generated — %s" % (host.name, why))
-            for stale in (o.preseed, o.files):
-                if os.path.isdir(stale):
-                    shutil.rmtree(stale)
-                elif os.path.exists(stale):
-                    os.unlink(stale)
+                util.write_text(path, content, mode)
+            produced.append(path)
+        if hasattr(media, "convert"):
+            produced.extend(media.convert(self.tc, host, o))
+        for key in MEDIA_FILES:
+            if key in media.FILES:
+                continue
+            stale = getattr(o, key)
+            if stale == o.files and os.path.isdir(stale):
+                shutil.rmtree(stale)
+            elif os.path.exists(stale):
+                os.unlink(stale)
         util.write_text(o.readme, host_readme(host, o, bundle))
         return o, produced
 
     def build(self, host, cache_dir):
-        if systems.get(host.target).MEDIA == "board":
+        if not systems.get(host.target).media.RECORDED:
             return Renderer._build(self, host, cache_dir)
         # A render into the same files between Ignition and the ISO would give the image another build's disks.
         with self._building(host):
@@ -1513,47 +1421,10 @@ class Renderer:
 
     def _build(self, host, cache_dir):
         o, produced = self.render(host)
-        # A render without Butane still makes the other files. Any Ignition left here describes an older build.
-        system = systems.get(host.target)
-        if system.MEDIA not in ("preseed", "board") and (o.ign not in produced or not os.path.isfile(o.ign)):
-            raise util.Worded("%s: no Ignition config — butane is needed (see kiwi-server doctor)" % host.name,
-                              "%s: no Ignition config: butane is missing here (Check tools, under Help)" % host.name)
-        if system.IN_RAM:
-            util.make_folder(o.media, 0o777)
-            ram_t.iso(self.tc, host, o.ign, o.iso, cache_dir)
-            util.write_text(o.bare_mark, "This ISO carries no role. It has the SSH host key and the administrator password hash.\n", 0o644)
-            return o
-        if system.MEDIA != "board" and not host.cfg.get("disk"):
-            raise KiwiError("%s: disk: is required to build an ISO (it is wiped on boot)" % host.name)
-        builder = system.MEDIA == "board" and host.cfg["armbian"].get("encrypt") and host.cfg["armbian"].get("builder")
-        util.make_folder(o.media, 0o777)
-        isomod.room_for(os.path.dirname(o.media), host.name, isomod.THIN_ROOM if thin.wanted() and system.MEDIA == "ignition" else isomod.MEDIA_ROOM)
-        if builder:
-            # The builder verifies the download before replacing the old image.
-            armbian_build.image(host, o.iso)
-        else:
-            thin.drop(o.iso)        # made anew, and maybe the other way than before (another operating system)
-        if system.MEDIA == "board":        # (a board's image of the other kind, encrypted or not, would be found first)
-            for end in (".img", ".img.xz"):
-                previous = os.path.join(o.media, host.name + end)
-                if builder and previous == o.iso:
-                    continue
-                thin.drop(previous)
-                if os.path.isfile(previous + ".sha256"):
-                    os.unlink(previous + ".sha256")
-            if not builder:        # the board's own image, the first boot written in
-                base = armbian_t.base_image(self.tc, host.cfg["armbian"], cache_dir)
-                armbian_t.image(self.tc, host, util.read_text(o.script), base, o.iso, o.work)
-        elif system.MEDIA == "preseed":
-            base = isomod.debian_base_iso(self.tc, host.cfg["debian"], cache_dir)
-            isomod.debian_iso(self.tc, host, o.preseed, o.files, o.iso, base, o.work)
-        else:
-            isomod.coreos_iso(self.tc, host, o.ign, o.iso, cache_dir)
-        if systems.get(host.target).MEDIA == "board":
-            util.write_text(o.iso + ".sha256", cardmod.file_sum(o.iso) + "\n", 0o600)
-        # what the ISO carries, kept beside it: the rendered role may be gone with the tmpfs
-        if "KS_STACK=0" in util.read_text(o.script):
-            util.write_text(o.bare_mark, "this ISO carries no role and none of its secrets\n", 0o644)
+        mark = systems.get(host.target).media.build(self.tc, host, o, cache_dir, produced)
+        # Keep what the ISO carries beside it: the rendered role may be gone with the tmpfs.
+        if mark or "KS_STACK=0" in util.read_text(o.script):
+            util.write_text(o.bare_mark, mark or "this ISO carries no role and none of its secrets\n", 0o644)
         elif os.path.isfile(o.bare_mark):
             os.remove(o.bare_mark)
         return o
@@ -2648,11 +2519,9 @@ def cmd_list(args):
         nxt = next_step(fleet, roles, h, errs, o)
         tls = h.cfg.get("tls") or {}
         onion = (h.module_settings or {}).get("onion") or {}
+        media = systems.get(h.target).media.describe(h)
         rows.append({"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role, "standby_of": h.standby_of or "",
-                     # a board: the machine that builds its encrypted image ("": Armbian's own image, not encrypted)
-                     "builder": str((h.cfg.get("armbian") or {}).get("builder") or "") if systems.get(h.target).MEDIA == "board"
-                     and (h.cfg.get("armbian") or {}).get("encrypt") else "",
-                     "kernel_build": systems.get(h.target).MEDIA == "board" and h.cfg["armbian"].get("kernel_build") is True,
+                     "builder": media["builder"], "kernel_build": media["kernel_build"],
                      # the second master in use: the first one's name, whose standby master it can become again (masters.stand_by)
                      "second_of": masters[0]["name"] if h.name in [m["name"] for m in masters[1:]] else "",
                      "going_back": h is fleet.going_back(),          # ... and it is on its way there (what it waits for: --standby --dry-run)
@@ -2669,14 +2538,12 @@ def cmd_list(args):
                      "unbacked": unbacked(h, ms),           # what it keeps while nobody turned its backups on
                      "phase": nxt[0], "next": nxt[1], "here": starter_host(fleet) == h.name, "provider": h.provider(),
                      "installed": installed_once(fleet, h),     # ...at its hoster, or that was begun: Set up comes first
-                     "scratch_disk": ram_t.settings(h)["scratch_disk"] if systems.get(h.target).IN_RAM else "",
-                     # (a board starts from its SD card: no install that ends, no disk to install on; F6 of backlog 539)
-                     "on_done": "" if systems.get(h.target).MEDIA == "board" else (h.cfg.get("install") or {}).get("on_done", "poweroff"),
+                     "scratch_disk": media["scratch_disk"], "on_done": media["on_done"],
                      "admin_user": h.admin["user"],
                      "applied": (fleet_state(fleet).get("applied") or {}).get(h.name),
                      "adopted": (fleet_state(fleet).get("adopted") or {}).get(h.name),      # taken over as it runs, and when
                      "lost": h.name in (fleet_state(fleet).get("lost") or {}),      # restored: another machine takes its place
-                     "modules": list(h.modules), "disk": None if systems.get(h.target).MEDIA == "board" else h.cfg.get("disk"),
+                     "modules": list(h.modules), "disk": media["disk"],
                      # An old certificate may still be there after an app was removed. An apply would never renew it.
                      "ca_dir": str(tls.get("ca_dir") or "secrets/ca"),
                      "host_tls": tls_needs_ca(h),
@@ -2939,7 +2806,8 @@ def cmd_next(args):
     # (A master in RAM boots its image every time. Only its optional scratch disk is erased.)
     installed = where and known
     only = bool(getattr(args, "set_up", False)) or (installed and not anew)
-    ram = providers.ram_boot(ram_t.settings(h)["scratch_disk"]) if systems.get(h.target).IN_RAM else ""
+    installer = systems.get(h.target).media
+    ram = installer.boot_words(installer.disks(h)["scratch"]) if hasattr(installer, "boot_words") else ""
     util.say("%s (%d of %d machines still to set up)" % (h.name, len(todo), len(fleet.hosts)))
     if where and phase in ("build", "install") and starter_host(fleet) != h.name:
         plan = plan or installmod.plan(h, folder)
@@ -3106,22 +2974,16 @@ def cmd_next(args):
             return
     if not anew and addr and (remote._answers(addr, 22) or remote._answers(addr, remote.ssh_port(h))):
         if go("%s answers at %s. Set it up now (a few minutes; it downloads what it runs)?" % (h.name, addr)):
-            board = systems.get(h.target).MEDIA == "board" and media
-            if board and not first:
-                # The installed board still has its SSH host key or its admin login. A failed login alone says little.
-                port = remote.ssh_port(h)
-                board = not remote.shows_key_from(addr, port, remote.KNOWN_HOSTS, names=unlock.boot_names(h, addr, port)) \
-                    and not remote.run_ok(remote.target(h, tgt))
-            if board:
-                # a board from the encrypted image built for it (targets/armbian/build.py): Armbian's own system with the
-                # network's SSH key for root and no admin user yet; adopt puts those on and applies (backlog 539)
-                run("adopt", path, h.name, "--as", "root@%s" % addr, "--new-host-key")
+            adopt_login = getattr(installer, "adopt_login", None)
+            login = adopt_login(h, addr, tgt, first) if adopt_login and media else ""
+            if login:
+                run("adopt", path, h.name, "--as", login, "--new-host-key")
             else:
                 # never set up from here: a key on record for its address is from an older install
                 run("apply", path, h.name, "--ssh", tgt, "--new-host-key")
             util.say("%s is set up. Run this again for the next machine" % h.name)
         return
-    if not where and systems.get(h.target).MEDIA != "board" and thin.find(o.iso) and not installmod.manual(h, o.iso):
+    if not where and installer.RECORDED and thin.find(o.iso) and not installmod.manual(h, o.iso):
         raise util.NamedError("not-answering-yet", "%s does not answer yet. %s" % (h.name, installmod.MAKE_AGAIN))
     if only:
         if ram and where:
@@ -3157,7 +3019,7 @@ def cmd_next(args):
             image = installmod.saved_media(path, h.name, o.iso)
             if not image or image != plan["image"] or plan["build"]:
                 return installmod.MAKE_AGAIN
-            done = providers.ram_boot(image["scratch"]) if systems.get(image["target"]).IN_RAM else after + "."
+            done = installmod.image_boot(image) or after + "."
             return "upload the file as an ISO at %s and start the server from it. %s %s" % (who.name, done, in_a_minute())
 
         if not plan["build"] and installmod.manual(h, o.iso):
@@ -3874,12 +3736,13 @@ def next_step(fleet, roles, host, errors, out):
                                       % (fname, host.name))
         return "build", util.do("Adopt it with its SSH key or password",
                                 "adopt it: kiwi-server adopt %s %s --as USER@%s" % (fname, host.name, at))
-    board = systems.get(host.target).MEDIA == "board"
-    if not out.status()["iso"] and installed_once(fleet, host):
+    system = systems.get(host.target)
+    ready = out.status()["iso"]
+    if not ready and installed_once(fleet, host):
         # its media are gone, or on another controller: "Install at …" as its one step would erase it
         return "install", util.do("Its installation at its provider was started: Set up", "its installation at its provider was started: "
                                   "kiwi-server next %s %s --set-up" % (fname, host.name))
-    if not out.status()["iso"]:
+    if not ready:
         if (host.cfg.get("vps") or {}).get("server") or host.role in roles and roles[host.role].node_type == "master":
             at = providers.installs(host.provider() or providers.DEFAULT)
             if at:
@@ -3888,14 +3751,10 @@ def next_step(fleet, roles, host, errors, out):
             if providers.takes_no_iso(host.provider()):
                 return "build", providers.iso_words(host.provider())
             return "build", util.do("Make install media, then start it from them", "kiwi-server build %s %s, then boot the ISO" % (fname, host.name))
-        return "build", util.do("Build its disk image, then write it to its SD card" if board else
-                                "Make install media, write them to a USB stick and start it from it",
-                                "kiwi-server build %s %s, write the %s and boot it" % (
-                                    fname, host.name, "disk image to its SD card" if board else "ISO to a USB stick"))
-    if not board and not installmod.manual(host, out.iso):
+        return "build", util.do(system.actions.BUILD_HINT, system.actions.BUILD_COMMAND % (fname, host.name))
+    if system.media.RECORDED and not installmod.manual(host, out.iso):
         return "install", installmod.MAKE_AGAIN
-    return "install", util.do("Write its disk image to its SD card and start it, then Set up" if board else
-                              "Start it from its install media, then Set up",
+    return "install", util.do(system.actions.INSTALL_HINT,
                               "install it from %s, then kiwi-server apply %s %s" % (shown_path(os.path.abspath(out.iso)), fname, host.name))
 
 
@@ -11375,9 +11234,11 @@ def _render_or_build(args, build):
     offline = getattr(args, "offline", False)
     if offline and args.bare:
         raise KiwiError("--bare and --self-contained exclude each other")
-    if offline and any(systems.get(h.target).IN_RAM for h in hosts):
-        raise util.Worded("a coreos-ram image never carries the role: build it without --self-contained, then kiwi-server apply",
-                          "a RAM image never carries the role: make its install media without the role in them, then Apply")
+    if offline:
+        for h in hosts:
+            media = systems.get(h.target).media
+            if hasattr(media, "check_offline"):
+                media.check_offline()
     if args.bare or (build and not offline):       # an ISO is bare unless it is asked for by name
         make_bare(fleet, hosts, util.say)
     check(fleet, roles, ms, hosts)
@@ -11420,12 +11281,8 @@ def _render_or_build(args, build):
         raise KiwiError("failed: %s" % ", ".join(failed))
     if offline:
         warn_offline(hosts, "ISO")
-    if build and any(systems.get(h.target).INSTALLS for h in hosts):
-        util.say("done — this install media wipes its machine's disk on boot; label it")
-    elif build and any(systems.get(h.target).MEDIA == "board" for h in hosts):
-        util.say("done — write the image to the board's SD card or eMMC with any image writer and start it")
-    elif build:
-        util.say("done — boot from it every time; kiwi-server ram-watch (or apply) applies the role after every boot")
+    if build:
+        util.say(systems.build_done(hosts))
     if not getattr(args, "no_backup", False):
         auto_backup(fleet)
 
@@ -15246,7 +15103,7 @@ def cmd_netboot(args):
         print(json.dumps(row))
         return
     if host.target not in netbootmod.KINDS:
-        raise KiwiError("%s: netboot installs CoreOS, uCore and Debian machines; %s is not one" % (host.name, host.target))
+        raise KiwiError(netbootmod.unsupported(host))
     mac = netbootmod.mac_of(fleet, host, args.mac)
     if args.out and args.cancel:
         raise KiwiError("--cancel goes to the netboot app, --out to a file: one of them")
@@ -15297,13 +15154,7 @@ def cmd_netboot(args):
     if not ca:
         raise KiwiError("%s: the network has no CA (tls.auto is off): the installer could not check the netboot node's "
                         "certificate, and its own file goes over HTTPS only" % host.name)
-    if systems.get(host.target).MEDIA == "preseed":
-        piece = netbootmod.debian_piece(tc, host, debian_t.preseed(host, VERSION, poweroff=False), o.files, cache, mac, https, ca)
-    else:
-        if o.ign not in produced or not os.path.isfile(o.ign):
-            raise util.Worded("%s: no Ignition config: butane is needed (see kiwi-server doctor)" % host.name,
-                              "%s: no Ignition config: butane is missing here (Check tools, under Help)" % host.name)
-        piece = netbootmod.coreos_piece(tc, host, o.ign, cache, mac, https, ca)
+    piece = netbootmod.piece(tc, host, o, produced, cache, mac, https, ca)
     data = netbootmod.tar(host, piece, args.hours, mac=mac, via=via.name)
     if args.out:
         util.write_bytes(args.out, data, 0o600)
@@ -16550,7 +16401,7 @@ def join_on_node(args):
 
 
 # what every kind of install media needs at least one of; without them, and without a container to run them in, none is made here
-MEDIA_TOOLS = ("butane", "coreos-installer", "xorriso")
+MEDIA_TOOLS = tuple(dict.fromkeys(t for s in systems.every() for t in s.media.TOOLS))
 
 
 def build_on_node(args):
@@ -16576,24 +16427,12 @@ def build_on_node(args):
     for h in hosts:
         path, size = controlsync.media_api(fleet.dir, os.path.basename(fleet.path), h.name, folder)
         util.say("%s: %s (%d MB)" % (h.name, path, size >> 20))
-    util.say("done — this install media wipes its machine's disk on boot; label it")
+    util.say(systems.build_done())
     return True
 
 
 def build_starter(args):
-    """The starter image (docs/design/starter.md): no fleet, no secret, the same for everybody."""
-    if args.fleet or args.hosts:
-        raise KiwiError("the starter stick has no network in it: kiwi-server build --starter [--output FILE]")
-    for flag in ("bare", "offline", "no_backup", "output_dir"):
-        if getattr(args, flag, None):
-            raise KiwiError("--%s is for a network's install media, not for the starter stick" % {"offline": "self-contained"}.get(flag, flag).replace("_", "-"))
-    if args.base and not os.path.isfile(args.base):
-        raise KiwiError("no such file: %s" % args.base)
-    out = os.path.abspath(args.output or "kiwi-starter.iso")
-    util.say("building the starter stick -> %s" % out)
-    startermod.build_iso(make_tc(args), out, cache_dir_for(args), stream=args.stream or "stable",
-                         base=args.base, debug_shell=args.debug_shell)
-    util.say("%s (%d MB): write it to a USB stick, start the machine from it" % (out, os.path.getsize(out) >> 20))
+    return startermod.build(args, make_tc, cache_dir_for)
 
 
 def cmd_toolchain(args):
@@ -16677,7 +16516,8 @@ def cmd_card(args):
     drives there and what becomes of each."""
     fleet, _roles, _ms = load(args, need_roles=False)
     board = fleet.select([args.board])[0]
-    if systems.get(board.target).MEDIA != "board":
+    media = systems.get(board.target).media
+    if not hasattr(media, "card_image"):
         raise util.Worded("%s is no board: its install media go onto a USB stick (kiwi-server stick)" % board.name,
                           "%s is no board: its install media go onto a USB stick (Write stick…)" % board.name)
     image = args.image_file or Outputs(out_dir_for(args, fleet), board, media_dir_for(args, fleet)).iso
@@ -16725,7 +16565,7 @@ def cmd_card(args):
         raise KiwiError("which drive? Its name as /dev/disk/by-id/… (or /dev/sdX in a terminal)")
     expected = args.sha256 or ""
     built = os.path.realpath(os.path.join(media_dir_for(args, fleet), board.name, board.name))
-    if not args.image_file or os.path.realpath(image) in (built + ".img", built + ".img.xz") or os.path.exists(image + ".sha256"):
+    if not args.image_file or os.path.realpath(image) in (built + end for end in media.ENDS) or os.path.exists(image + ".sha256"):
         digest = cardmod.build_sum(image)
         if expected and expected.lower() != digest:
             raise KiwiError("The image's SHA-256 is not the one its build took. Nothing was written")
@@ -17602,12 +17442,7 @@ def build_parser():
                                 "over SSH; --offline is its old name")
             s.add_argument("--on-node", action="store_true",
                            help="built on the control node and fetched here (the default where this computer lacks the media tools)")
-            s.add_argument("--starter", action="store_true",
-                           help="the starter stick instead: no fleet file, no secret; installs itself and shows the first-run setup")
-            s.add_argument("--output", metavar="FILE", help="--starter: where the ISO goes (default ./kiwi-starter.iso)")
-            s.add_argument("--stream", choices=("stable", "testing", "next"), help="--starter: the Fedora CoreOS stream (default stable)")
-            s.add_argument("--base", metavar="ISO", help="--starter: this Fedora CoreOS live ISO instead of the stream's latest")
-            s.add_argument("--debug-shell", action="store_true", help=argparse.SUPPRESS)   # drills: a root shell on ttyS1
+            startermod.add_options(s)
         s.add_argument("--no-backup", action="store_true", help="skip the network backup to backup.hosts afterwards")
     s = sub("script", cmd_script); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--self-contained", "--offline", dest="offline", action="store_true",

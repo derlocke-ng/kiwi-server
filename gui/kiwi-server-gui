@@ -2402,7 +2402,7 @@ class RebuildDialog(Adw.Dialog):
             host, st.get("modules") or [], role), self.follow))
         g = Adw.PreferencesGroup()
         self.address = None
-        self.ram = providersmod.ram_boot(st.get("scratch_disk")) if systems.get(st.get("target")).IN_RAM else ""
+        self.ram = systems.boot_words(st.get("target"), st.get("scratch_disk"))
         if "backup" in (st.get("modules") or []):
             row = long_row("First: back up its data", "If the machine still answers. Installed anew, it gets back what "
                                                     "its last backup holds; what changed since would be gone.")
@@ -10342,16 +10342,15 @@ class Window(Adw.ApplicationWindow):
     def board_image(self, h):
         """A board's disk image on this computer, when it is built: {path, file, size}, or None."""
         st = self.status.get(h) or {}
-        path = st.get("iso") or ""
-        if systems.get(st.get("target")).MEDIA != "board" or not (st.get("status") or {}).get("iso") or not os.path.isfile(path):
-            return None
-        return {"path": path, "file": os.path.basename(path), "size": os.path.getsize(path)}
+        find = getattr(systems.get(st.get("target")).media, "card_image", None)
+        return find(st) if find else None
 
     def board_image_groups(self, h):
         """Image ready (backlog 539), as the control page has it: the file, its size and SHA-256, Save… (a file chooser: then
         written with any image writer, here or on another computer), the three lines, Set up."""
         im, builder = self.board_image(h), (self.status.get(h) or {}).get("builder") or ""
-        g = Adw.PreferencesGroup(title=addflow.IMAGE_READY)
+        actions = systems.get(self.status[h]["target"]).actions
+        g = Adw.PreferencesGroup(title=actions.IMAGE_READY)
         top = Adw.ActionRow(use_markup=False, title=im["file"], subtitle="%d MB · it holds its secrets" % max(1, im["size"] >> 20))
         save = Gtk.Button(label="Save…", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
         save.connect("clicked", lambda *_: self.save_board_image(h))
@@ -10380,7 +10379,7 @@ class Window(Adw.ApplicationWindow):
         if not sums.get(key):
             threading.Thread(target=summed, daemon=True).start()
         then = Adw.PreferencesGroup(title="Then")
-        for line in addflow.board_steps(builder):
+        for line in actions.board_steps(builder):
             then.add(Adw.ActionRow(use_markup=False, title=line, title_lines=3))
         go = Adw.PreferencesGroup()
         row = Adw.ActionRow(use_markup=False, title="Board started", subtitle="Its first start waits for Set up")
@@ -10506,13 +10505,14 @@ class Window(Adw.ApplicationWindow):
         text, or a sentence of kiwiserver.ui with its links (a list)."""
         phase = self.phase_of(h)
         st0 = self.status.get(h) or {}
-        if systems.get(st0.get("target")).MEDIA == "board" and phase in ("build", "install"):
+        actions = systems.get(st0.get("target")).actions
+        if hasattr(actions, "board_steps") and phase in ("build", "install"):
             # a board (backlog 539): its image built, saved and written with any image writer; its first start unlocked by Set up
-            if phase == "build" or not self.board_image(h):
-                title, line, _info = addflow.board_build(st0.get("builder") or "", st0.get("kernel_build"))
-                return ("%s %s" % (title, line), addflow.BUILD_IMAGE, lambda: self.confirm_build(h))
-            im = self.board_image(h)
-            return ("%s: %s, %d MB. %s" % (addflow.IMAGE_READY, im["file"], im["size"] >> 20, " ".join(addflow.board_steps(st0.get("builder") or ""))),
+            im = self.board_image(h) if phase == "install" else None
+            if not im:
+                title, line, _info = actions.build_words(st0)
+                return ("%s %s" % (title, line), actions.BUILD, lambda: self.confirm_build(h))
+            return ("%s: %s, %d MB. %s" % (actions.IMAGE_READY, im["file"], im["size"] >> 20, " ".join(actions.board_steps(st0.get("builder") or ""))),
                     "Set up", lambda: self.confirm_apply(h))
         if machtable.not_set_up(st0):
             return " ".join(uimod.ADOPTED_WORDS), "Set up", lambda: self.confirm_apply(h)
@@ -10531,7 +10531,7 @@ class Window(Adw.ApplicationWindow):
         if phase in ("build", "install") and provider:
             # a hoster kiwi-server installs at by itself: `next` makes the media, installs the server and
             # starts it. (The guide spoke of a USB stick for every machine: the review of 1 Dec 2026.)
-            words = (providersmod.ram_boot(st.get("scratch_disk")) if systems.get(st.get("target")).IN_RAM else
+            words = (systems.boot_words(st.get("target"), st.get("scratch_disk")) or
                      "The Kiwi Server app installs it at %s for you: it makes the install media, installs the server from them "
                      "and starts it. Everything on that server is erased." % provider)
             return words, "Install at %s…" % provider, lambda: self.install_at(h, provider)
@@ -10541,16 +10541,17 @@ class Window(Adw.ApplicationWindow):
         if phase == "build":
             return ("Make its install media: one file. " + (there if there else
                 "Your hosting provider starts the server from it (uploaded as an ISO), and it installs itself." if master else
-                "From a USB stick with it, the machine installs itself."), "Make install media", lambda: self.confirm_build(h))
+                "From a USB stick with it, the machine installs itself."), actions.BUILD, lambda: self.confirm_build(h))
         if phase == "install":         # (the page's sentence, its After install a link: 514 step 3)
             media = self.media_file(h) or ""
             image = installmod.saved_media(self.doc.path, h, media)
-            if not image and (not media or media.endswith(".iso")):     # (a board's disk image has no such record)
+            if not image and (not media or installmod.has_record(media)):     # (a board's disk image has no such record)
                 return (installmod.MAKE_AGAIN, "Set up", lambda: self.confirm_apply(h))
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
             # (a machine: its install media go onto a USB stick first, Write stick… beside the button does it)
             words = [there + " "] if there else [] if master else ["Write its install media to a USB stick (Write stick…). "]
-            words += ([providersmod.ram_boot(image["scratch"])] if image and systems.get(image["target"]).IN_RAM else
+            boot = installmod.image_boot(image) if image else ""
+            words += ([boot] if boot else
                       uimod.install_done_words(h, on_done, "the install media" if master else "the USB stick"))
             return (words + [" When it is on again:"],
                     "Set up", lambda: self.confirm_apply(h))
@@ -10567,7 +10568,7 @@ class Window(Adw.ApplicationWindow):
         """Its install media on this computer (output/NAME/NAME.iso, .img of a board: its target's, never the file a
         target before left), or None."""
         target = self.doc.get(h, ("target",)) or self.doc.get("defaults", ("target",)) or systems.LOCAL_MEDIA_DEFAULT
-        f = os.path.join(self.doc.dir, "output", h, h + (".img" if systems.get(target).MEDIA == "board" else ".iso"))
+        f = os.path.join(self.doc.dir, "output", h, h + systems.get(target).media.LOCAL_SUFFIX)
         return f if os.path.isfile(f) else None
 
     def add_stick(self, row, h):
@@ -10583,7 +10584,7 @@ class Window(Adw.ApplicationWindow):
         hand; Install at … (asks, then erases it) where one is. None for any other."""
         st = self.status.get(h) or {}
         provider = providersmod.installs_name(st.get("provider") or "")
-        if self.phase_of(h) != "install" or not provider or systems.get(st.get("target")).MEDIA == "board":
+        if self.phase_of(h) != "install" or not provider or not systems.get(st.get("target")).media.RECORDED:
             return None
         label, act = (("Install at %s…" % provider, lambda: self.install_at(h, provider)) if st.get("installed") else
                       ("Set up", lambda: self.confirm_apply(h)))
@@ -10594,7 +10595,7 @@ class Window(Adw.ApplicationWindow):
     def stick_button(self, h):
         """The Write stick… button of a machine that waits for its install and has its media here, or None."""
         media = self.media_file(h) if self.phase_of(h) == "install" and self.group_of(h) != "Masters" else None
-        if not media or media.endswith(".iso") and not installmod.saved_media(self.doc.path, h, media):
+        if not media or installmod.has_record(media) and not installmod.saved_media(self.doc.path, h, media):
             return None
         b = Gtk.Button(label="Write stick…", valign=Gtk.Align.CENTER)
         b.connect("clicked", lambda *_: self.write_stick(h, media))
@@ -10602,7 +10603,7 @@ class Window(Adw.ApplicationWindow):
 
     def has_record(self, h, media):
         """A machine's .iso has its build's record beside it; a board's image and a desktop's .iso are read for their sum."""
-        return media.endswith(".iso") and h not in self.clients_of()
+        return installmod.has_record(media) and h not in self.clients_of()
 
     def write_stick(self, h, media):
         """The sticks are asked of the computer beside the window (lsblk, UDisks2), then the question."""
@@ -16354,36 +16355,15 @@ class Window(Adw.ApplicationWindow):
     def confirm_build(self, host):
         if not self.ensure_saved():
             return
-        if host and systems.get((self.status.get(host) or {}).get("target")).MEDIA == "board":
-            # a board: nothing is wiped by its image; it is built on its builder, or Armbian's own is fetched (backlog 539)
-            st = self.status.get(host) or {}
-            words = addflow.board_build(st.get("builder") or "", st.get("kernel_build"))     # (minutes, or why it may stop)
-            dlg = Adw.AlertDialog(heading="Build the disk image of %s?" % host, body=" ".join(words).strip())
-            dlg.add_response("cancel", "Cancel")
-            dlg.add_response("build", addflow.BUILD_IMAGE)
-            dlg.set_response_appearance("build", Adw.ResponseAppearance.SUGGESTED)
-            dlg.set_close_response("cancel")
-            dlg.connect("response", lambda _d, r: r == "build" and self.spawn(["build", self.doc.path, host],
-                                                                             "Building the disk image of %s…" % host))
-            dlg.present(self)
-            return
-        names = [host] if host else self.doc.hosts()
-        lines = []
-        for n in names:
-            disk = self.doc.get(n, ("disk",)) or self.doc.get("defaults", ("disk",))
-            lines.append("%s  →  %s" % (n, disk or "(no disk set — the build will refuse)"))
-        dlg = Adw.AlertDialog(
-            heading="Make install media%s?" % ("" if len(names) == 1 else " for %d machines" % len(names)),
-            body="Install media install WITHOUT ASKING and wipe the disk they are told to:\n\n%s\n\n"
-                 "Base images are downloaded once into the cache. The media carry the base "
-                 "system only; Apply brings the machine's role and its secrets afterwards." % "\n".join(lines))
+        st = (self.status.get(host) or {}) if host else {}
+        actions = systems.get(st.get("target")).actions
+        heading, body, label, destructive, progress = actions.confirmation(host, st, self.doc)
+        dlg = Adw.AlertDialog(heading=heading, body=body)
         dlg.add_response("cancel", "Cancel")
-        dlg.add_response("build", "Make media")
-        dlg.set_response_appearance("build", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.add_response("build", label)
+        dlg.set_response_appearance("build", Adw.ResponseAppearance.DESTRUCTIVE if destructive else Adw.ResponseAppearance.SUGGESTED)
         dlg.set_close_response("cancel")
-        dlg.connect("response", lambda _d, r: r == "build" and
-                    self.spawn(["build", self.doc.path] + ([host] if host else []),
-                               "Making install media for %s…" % (host or "every machine")))
+        dlg.connect("response", lambda _d, r: r == "build" and self.spawn(["build", self.doc.path] + ([host] if host else []), progress))
         dlg.present(self)
 
     def first_address(self, host):

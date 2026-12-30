@@ -1,6 +1,9 @@
 """uCore: installed as Fedora CoreOS (../coreos/install.py), it switches to its own image with two restarts."""
 from ..coreos import encrypted, first_on_site, noswap, one_time_password, window_files  # noqa: F401
 
+from .. import _iso_actions as actions  # noqa: F401
+from . import media  # noqa: F401
+
 NAME = "ucore"
 ADD = ("home", "choice", "default")
 ORDER = 20
@@ -13,7 +16,7 @@ COMPLIANCE = {
 BLOCK = "ucore"
 MEDIA = "ignition"
 INSTALLS = True
-NETBOOT = True
+NETBOOT = hasattr(media, "netboot")
 ADOPT = ""
 PASSPHRASE = PASSWORD_ON_MEDIA = False
 BOOT = "dracut"

@@ -21,6 +21,12 @@ EXTRA_BLOCK         another system's settings shown alongside this one
 ADVANCED, SHORT_SECTION  whether the group goes under Advanced and its shorter heading there
 ADD                 the ways to add a machine with this system
 MEDIA               its install media: "ignition" or "preseed" (an installer), "board" (a disk image for a card), "live" (the system)
+media               the folder's media.py. FILES maps output names to suffixes. render returns their contents
+                    and modes, convert optionally compiles them, and build uses this render's outputs.
+                    suffix names the download, TYPES gives its file types and ENDS includes stored variants.
+                    describe supplies the list fields and instructions supplies the lines for README.txt.
+                    RECORDED images need the install record of their own build. disks gives the extra devices.
+actions             the instructions and actions for those media in the command, page and apps
 INSTALLS            they install it on a disk of the machine, which they erase: they need `disk`
 NETBOOT             the netboot app can install it
 ADOPT               a machine that runs it is taken over: "ssh", "starter" (installed by the starter stick), or ""
@@ -43,6 +49,7 @@ Systems offered for home machines supply setup_fields(network, ring, ...), retur
 whether this machine can serve a second Tang ring. Choices supply ADD_LABEL and SETUP_LABEL.
 Optional validate_disk(host) and validate_image(host) check the corresponding settings, including
 inherited blocks where applicable. ROOT_ERROR, SSH_FROM_ERROR and PLAIN_RINGS_ERROR explain refusals.
+Systems with a PXE installer supply media.netboot. Those that can be adopted supply adopt_files.
 """
 import copy
 import functools
@@ -50,6 +57,7 @@ import importlib
 import pkgutil
 import types
 
+from . import _iso_actions, _media
 # Local files in the app have always used this fallback, independently of the fleet default.
 from .coreos import NAME as LOCAL_MEDIA_DEFAULT  # noqa: F401
 
@@ -63,7 +71,7 @@ AGENT_INSTALL_KEY = ROLE_DIR + "/agent-install.key"
 
 # a name none of them has (a setting not made yet, a typing error: validate says so): it can do nothing
 NONE = types.SimpleNamespace(
-    SECTION="", EXTRA_BLOCK="", ADVANCED=False, SHORT_SECTION="", fields=lambda: [],
+    media=_media, actions=_iso_actions, SECTION="", EXTRA_BLOCK="", ADVANCED=False, SHORT_SECTION="", fields=lambda: [],
     COMPLIANCE={}, ADD=(), BLOCK_ORDER=0, DEFAULTS={}, EXTEND=(), MAPPING=False,
     NAME="", ORDER=0, LABEL="", ABOUT="", BLOCK="", MEDIA="", INSTALLS=False, NETBOOT=False, ADOPT="", PASSPHRASE=False,
     PASSWORD_ON_MEDIA=False, BOOT="", BOOT_SSH_PORT=22, UPDATES="", ROLLBACK=False, FIREWALL="", RUNTIME="", IN_RAM=False,
@@ -85,6 +93,22 @@ def every():
 def get(name):
     """The operating system of that name (`target` in the settings): its folder here, or NONE."""
     return _found().get(str(name or ""), NONE)
+
+
+def actions_for_file(filename):
+    """The job describes the file it actually made, even if the machine's settings have changed."""
+    return next((s.actions for s in every() if filename.endswith(s.media.ENDS)), _iso_actions)
+
+
+def build_done(hosts=()):
+    """Warn about disk erasure first, then cards, then live images. A remote fetch always gives the disk warning."""
+    return min((get(h.target).media.DONE for h in hosts), default=_media.DONE)[1]
+
+
+def boot_words(target, scratch):
+    """What repeated boots of this image do, if the image itself is the running system."""
+    words = getattr(get(target).media, "boot_words", None)
+    return words(scratch) if words else ""
 
 
 def for_add(way):

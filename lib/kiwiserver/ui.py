@@ -508,6 +508,13 @@ def install_done_words(name, on_done, start):
             ": take the %s out and power it on again." % out]
 
 
+def media_start(m):
+    """Step two on the page and in the setup API, including its link to After install."""
+    if m["ram_boot"]:
+        return [m["ram_boot"]]
+    return install_done_words(m["name"], m["on_done"], "them" if m["role"] == "master" else "the USB stick")
+
+
 def no_role_words(name):
     """A machine with no role yet: where it gets one."""
     return ["Set it in its settings, under ", said_link("Role", settings_at(name, "role")), "."]
@@ -1719,11 +1726,11 @@ def first_step(m, first=""):
     for and the button that leads there. No warning: nothing is wrong with it. `first`: a master that is not installed
     either, which gives it its WireGuard config."""
     name, phase = m["name"], m["phase"]
-    board = systems.get(m.get("target")).MEDIA == "board"        # (a board: its disk image, written to its SD card; backlog 539)
-    media = button("Disk image" if board else "Install media", "machine:media:%s" % name, "suggested")
-    words, act = {"build": ("Waits for its %s" % ("disk image" if board else "install media"), media),
-                  "install": ("Next: write its image to its SD card" if board else "Next: boot its install media", media)}.get(
-        phase, ("Waits for its settings", button("Settings", "/hosts/%s/settings" % name, "suggested")))
+    actions = systems.get(m.get("target")).actions
+    if phase in actions.FIRST:
+        words, act = actions.FIRST[phase], button(actions.LABEL, "machine:media:%s" % name, "suggested")
+    else:
+        words, act = "Waits for its settings", button("Settings", "/hosts/%s/settings" % name, "suggested")
     if m.get("adopts") or m.get("adopted"):         # (its button is under Next step, right below)
         return group("", [row("Not set up" if m.get("adopted") else "Not adopted",
                               "Adopted, its apps are missing" if m.get("adopted") else "It runs Debian already")], where="controller", key="first-step")
@@ -3365,29 +3372,15 @@ def submenu(key):
     return name, line, dict(entries)
 
 
-def board_image_parts(name, media, builder="", job="", kernel_build=False):
-    """A board's disk image (backlog 539): Being built, or Image ready with its file, size and SHA-256, Download, and the three
-    lines of what follows; Build image (again). `builder`: the machine that builds it encrypted ("": Armbian's own)."""
-    state = media.get("state") or "none"
-    _title, line, info = addflow.board_build(builder, kernel_build)
-    if state == "building":
-        return [group("", [row("Being built", ("On %s" if kernel_build else "On %s, some minutes") % builder if builder else "Some minutes",
-                               go="/jobs/%s" % job if job else None)])]
-    build = row(addflow.BUILD_IMAGE, ("Encrypted, on %s" % builder) if builder else "Armbian's own, not encrypted",
-                info=info_of(line, info) if builder else "",
-                buttons=[button("Build again" if state == "ready" else "Build", "run:build:%s" % name,
-                                ask=["Build the disk image of %s?" % name, " ".join((line, info)).strip(), addflow.BUILD_IMAGE])])
-    if state != "ready":
-        return [group("", [build])]
-    sha = media.get("sha256") or ""
-    ready = [row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
-                 "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
-                 icon=["dialog-warning-symbolic", "warn", "Build it again"] if media.get("outdated") else None,
-                 buttons=[button("Download", "media-file:%s" % name, "suggested"), button(WRITE_CARD, "/hosts/%s/card" % name),
-                          button("Remove", "media-drop:%s" % name, "flat")])]
-    if sha:
-        ready.append(row("SHA-256", sha, copy=True, lines=0, buttons=[button("Copy", "copy:" + sha, icon="edit-copy-symbolic")]))
-    return [group(addflow.IMAGE_READY, ready), group("Then", [row(x, lines=0) for x in addflow.board_steps(builder)]), group("", [build])]
+board_image_parts = systems.for_add("board").actions.board_image_parts
+
+
+def media_ready_row(name, media, again, buttons):
+    """The file, the warning about old keys and the actions available before removal."""
+    return row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
+               "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
+               icon=["dialog-warning-symbolic", "warn", again] if media.get("outdated") else None,
+               buttons=buttons + [button("Remove", "media-drop:%s" % name, "flat")])
 
 
 # Write card… beside a board's Download (backlog 542): its SD card written in this computer (Kiwi Server) or in a machine of the
@@ -3474,37 +3467,11 @@ def media_place(name, media, *, provider="", disk="", target="", job="", builder
     that makes them now; `builder`: a board's (board_image_parts). Kiwi Server makes them on the computer and opens their
     folder instead."""
     title, _line, words = submenu("media")
-    if systems.get(target).MEDIA == "board":
-        return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
-                "parts": board_image_parts(name, media, builder, job, kernel_build) + [
-                    {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
-    make = words["build"].rstrip("…")
-    state = media.get("state") or "none"
-    rows = []
-    if state == "building":
-        rows.append(row("Being made", "A few minutes", go="/jobs/%s" % job if job else None))      # (to its job, as the audit log)
-    elif state == "none" and media.get("outdated"):
-        from . import install
-        rows.append(row("Make install media again", install.MAKE_AGAIN, buttons=[button("Remove", "media-drop:%s" % name, "flat")]))
-    elif state == "ready":
-        rows.append(row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
-                        "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
-                        icon=["dialog-warning-symbolic", "warn", "Make it again"] if media.get("outdated") else None,
-                        buttons=[button("Fetch", "media-file:%s" % name, "suggested"), button("Remove", "media-drop:%s" % name, "flat")]))
-    if state != "building":
-        wipes = systems.get(target).MEDIA not in ("board", "live")
-        if wipes and not disk:
-            rows.append(row(make, "No disk in its settings: set one first", off=True))
-        else:
-            ask = ["Make install media for %s?" % name,
-                   ("They install without asking and wipe %s. " % disk if wipes else "") +
-                   "They carry the base system only: Apply brings its role afterwards.", "Make media"]
-            rows.append(row(make, "%s is wiped when it starts from them" % disk if wipes else
-                            "A disk image for its board" if systems.get(target).MEDIA == "board" else "It starts from them every time",
-                            buttons=[button("Make again" if state == "ready" else "Make", "run:build:%s" % name, ask=ask)]))
+    system = systems.get(target)
+    parts = system.actions.parts(name, media, system=system, provider=provider, disk=disk, job=job, builder=builder,
+                                 kernel_build=kernel_build, words=words)
     return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
-            "parts": [group("", rows, desc=providers.iso_words(provider)),
-                      {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
+            "parts": parts + [{"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
 
 
 INSPECT_VIEWS = ("status", "stack", "script")       # the page's order: how it is now, then what it is made of

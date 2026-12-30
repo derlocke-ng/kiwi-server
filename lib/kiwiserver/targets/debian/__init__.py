@@ -1,4 +1,7 @@
 """Debian stable: its installer reads a preseed (install.py) and encrypts the disk with the LUKS password it is given."""
+from .. import _iso_actions as actions  # noqa: F401
+from . import media  # noqa: F401
+
 NAME = "debian"
 ADD = ("home", "choice", "takeover", "master")
 ORDER = 30
@@ -11,7 +14,7 @@ COMPLIANCE = {
 BLOCK = "debian"
 MEDIA = "preseed"
 INSTALLS = True
-NETBOOT = True
+NETBOOT = hasattr(media, "netboot")
 ADOPT = "ssh"
 PASSPHRASE = True
 PASSWORD_ON_MEDIA = True
@@ -147,3 +150,8 @@ def add_fields(picker, name, router):
             _f("gateway", "Default gateway", default=router if router and router != "?" else "", placeholder="192.168.1.1",
                help="The router of the LAN it is in now, filled in with your network's."),
             _f("plain", "Accept unencrypted disk", "check", default=False, info=PLAIN_DISK), at_boot_field()]
+
+
+def adopt_files(host, lock_root=False):
+    from . import adopt
+    return adopt.bundle_files(host, lock_root)

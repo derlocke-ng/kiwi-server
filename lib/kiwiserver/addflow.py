@@ -119,34 +119,13 @@ GO = {"stick": "Adopt", "debian": "Adopt", "master": "Add master", "router": "Ad
 NEXT = {"media": "Next, on its page: its install media.", "board": "Next, on its page: its disk image, built and downloaded.",
         "bare": "Next, on its page: its install media. Its role later.", "master": "Next, on its page: its install."}
 
-# a board's steps after Add (backlog 539, the owner on 26 Dec 2026: "just build the image so that we can write it ... downloadable
-# through the app ... I want that we can write it manually too"): its image is built on the network, downloaded on the page,
-# in Kiwi Server or in Kiwi, written with any image writer or by Write card… (backlog 542); never written to a card unasked
-IMAGE_READY = "Image ready"
-BUILD_IMAGE = "Build image"
-BOARD_STEPS = ("Write it to its SD card: Write card…, or any image writer (balenaEtcher, Raspberry Pi Imager, GNOME Disks).",
-               "Put the card into the board, then its network cable and power.",
-               "Its first start waits for its LUKS password: Set up gives it, then sets the board up.")
-BOARD_STEP_PLAIN = "It sets itself up at its first start. Then Set up."
-
-
-def board_build(builder, kernel_build=False):
-    """(title, line, info) of a board's step before its image: built encrypted on `builder`, or Armbian's own made here."""
-    if builder:
-        # minutes only where Armbian's cache has the kernel; else the build stops and says so, or with Build kernel (armbian.kernel_build)
-        # the builder compiles it for hours (26-27 Dec 2026: the page said "Some minutes", the builder began a kernel unasked)
-        title = "Next: its encrypted disk image, built on %s." % builder
-        if kernel_build:
-            return title, "Minutes, or hours if Armbian has no kernel ready.", "Without a kernel from Armbian the builder builds it. The download follows here."
-        return title, "Some minutes if Armbian has the kernel ready.", "If not, the job stops and says why. The download follows here."
-    return "Next: its disk image, Armbian's own, not encrypted.", "A file of about 1 GB, made here.", ""
-
-
-def board_steps(builder):
-    """The three lines after Image ready, numbered: encrypted (`builder`) or Armbian's own."""
-    lines = list(BOARD_STEPS[:2]) + [BOARD_STEPS[2] if builder else BOARD_STEP_PLAIN]
-    return ["%d. %s" % (i + 1, x) for i, x in enumerate(lines)]
-
+# Original names used by callers of the Add flow.
+IMAGE_READY = _BOARD.actions.IMAGE_READY
+BUILD_IMAGE = _BOARD.actions.BUILD
+BOARD_STEPS = _BOARD.actions.BOARD_STEPS
+BOARD_STEP_PLAIN = _BOARD.actions.BOARD_STEP_PLAIN
+board_build = _BOARD.actions.board_build
+board_steps = _BOARD.actions.board_steps
 
 # where the page's form for each way posts
 ROUTES = {"stick": "/machines/take-in", "media": "/machines/add", "debian": "/machines/adopt", "bare": "/machines/bare",

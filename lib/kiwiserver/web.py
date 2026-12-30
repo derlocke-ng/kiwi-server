@@ -557,7 +557,7 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 <div class="sheet">{{ links(navitems[3:], "nav") }}{% if not open_frame %}<form method="post" action="/logout">{{ tok }}<button>Log out</button></form>{% endif %}</div></details>{% endif %}</nav></div>
 {% else %}{{ self.hb() }}<main>{{ self.main() }}</main>{% endif %}{% if live or (nav and not open_frame and tok) %}""" + LIVE + uihtml.BAR_JS + """{% endif %}""" + MENUS_JS + APP_JS + uihtml.ROW_JS + """{% if adw %}""" + uihtml.ALERT + """{% endif %}""" + pagelock.IN_BODY + """</body></html>"""
 
-STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
+STEP = """{% macro step(m, tok) %}{% set actions = system(m.target).actions %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
 {% if m.phase == "build" and m.media_wrong %}<p>{{ without_media(m) }}</p>{% endif %}
 {% if m.moving %}{% set mv = moving_words(m) %}<p{% if mv[2] %} class="bad"{% endif %}><strong>{{ mv[0] }}</strong></p><p>{{ mv[1] }}</p>
@@ -588,12 +588,9 @@ and installs it there by itself. <strong>{{ m.ram_boot or "Everything on that se
 <button class="primary">Install at {{ m.installs_at }}</button></form>
 {% elif m.phase in ("build", "install") and not m.here and no_iso(m.provider) %}<p>{{ iso_words(m.provider) }}</p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
-{% elif m.phase == "build" and system(m.target).MEDIA == "board" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
+{% elif m.phase == "build" %}{% set bb = actions.build_words(m) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
-<button class="primary">{{ board_words.build }}</button></form>
-{% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes. {{ iso_words(m.provider) }}</span></p>
-<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
-<button class="primary">Make install media</button></form>
+<button class="primary">{{ actions.BUILD }}</button></form>
 {% elif m.phase == "install" and m.here and m.lost and unpublished() %}<p><strong>This machine can take the place of {{ m.name }}.</strong></p><p>{{ look_first }}</p>
 {% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = m.control_url %}
 <p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(page_reach(), to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
@@ -609,29 +606,26 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>{% endif %}
 <div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ (lost_home_ask if no_vpn() else lost_ask) % (m.name, m.control_url) }}{% else %}{{ (home_ask if no_vpn() else vpn_ask) % (m.name, m.control_url) }}{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set up</button></form></div>
-{% elif m.phase == "install" %}{% if m.media and system(m.target).MEDIA == "board" %}{% set im = media_info(m.name) %}<p><strong>{{ board_words.ready }}</strong></p>
-<p>{{ im.file }} <span class="muted">{{ (m.media / 1048576) | round | int }} MB</span><br><span class="muted">SHA-256</span> <code style="word-break:break-all">{{ im.sha256 or "" }}</code></p>
-<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/media" download>Download</a>
-<a class="btn" href="/hosts/{{ m.name }}/card">Write card…</a>
-<form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove image</button></form></div>
-{% for line in board_steps(m.builder) %}<p>{{ line }}</p>{% endfor %}
-{% elif m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB){% if iso_words(m.provider) %}. {{ iso_words(m.provider) }}
-{% elif m.role == "master" %} and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
-{% else %} and write them to a USB stick.{% endif %}
-<span class="muted">Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it
-from your computer afterwards.</span></p>
-<div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch install media</a>
-<form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove install media</button></form></div>
-<p><strong>2.</strong> {{ m.ram_boot or sentence(uimod.install_done_words(m.name, m.on_done, "them" if m.role == "master" else "the USB stick")) }}</p>
+{% elif m.phase == "install" %}{% set mb = (m.media / 1048576) | round | int %}{% if m.media and actions.board_steps is defined %}{% set im = media_info(m.name) %}<p><strong>{{ actions.IMAGE_READY }}</strong></p>
+<p>{{ im.file }} <span class="muted">{{ mb }} MB</span><br><span class="muted">SHA-256</span> <code style="word-break:break-all">{{ im.sha256 or "" }}</code></p>
+<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/media" download>{{ actions.FETCH }}</a>
+<a class="btn" href="/hosts/{{ m.name }}/card">{{ uimod.WRITE_CARD }}</a>
+<form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>{{ actions.REMOVE }}</button></form></div>
+{% for line in actions.board_steps(m.builder) %}<p>{{ line }}</p>{% endfor %}
+{% elif m.media %}<p><strong>1.</strong> {{ actions.fetch_words(m, mb) }}
+<span class="muted">{{ actions.WRITERS }}</span></p>
+<div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">{{ actions.FETCH }}</a>
+<form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>{{ actions.REMOVE }}</button></form></div>
+<p><strong>2.</strong> {{ sentence(uimod.media_start(m)) }}</p>
 <p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>{{ without_media(m) }} When the machine is installed and on:</p>{% endif %}
 <div class="actions">{% if m.media and m.over_vpn and m.luks_kept %}<a class="btn" href="/hosts/{{ m.name }}">Show LUKS password</a> {% endif %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
 <input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
 router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }}" name="at" required>{% endif %}
 <button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set up</button></form>
-{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ board_words.build if system(m.target).MEDIA == "board" else "Make install media" }}</button></form>{% endif %}
+{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ actions.BUILD }}</button></form>{% endif %}
 {#- a rented server whose installation failed, or is wanted again: Retry and Set up never install it -#}
-{% if m.installs_at and system(m.target).MEDIA != "board" %}{% set ask, confirmed = install_ask(m.name) %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
+{% if m.installs_at and actions.board_steps is not defined %}{% set ask, confirmed = install_ask(m.name) %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ ask | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="confirmed" value="{{ confirmed }}"><input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button>Install at {{ m.installs_at }}</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
@@ -4110,7 +4104,7 @@ def make_app(control: Control):
                         "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "installs_at": providersmod.installs_name(h.get("provider") or ""), "address": h.get("address") or "",
                         "target": h.get("target") or "",       # (a board's steps are its own: an image for its SD card)
-                        "ram_boot": providersmod.ram_boot(image.get("scratch", h.get("scratch_disk"))) if systems.get(image.get("target")).IN_RAM else "",
+                        "ram_boot": systems.boot_words(image.get("target"), image.get("scratch", h.get("scratch_disk"))),
                         "installed": bool(h.get("installed")),
                         "builder": h.get("builder") or "",
                         "kernel_build": bool(h.get("kernel_build")),
@@ -4134,7 +4128,7 @@ def make_app(control: Control):
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("answered") or 0,       # its last answer
                         "media": 0 if media["outdated"] else media["size"],
                         "media_old": media["outdated"], "media_wrong": media["outdated"] and media["state"] == "none",
-                        "on_done": "" if systems.get(h.get("target")).MEDIA == "board" else h.get("on_done") or "poweroff",     # (a board: none)
+                        "on_done": (h.get("on_done") or "poweroff") if systems.get(h.get("target")).media.RECORDED else "",     # (a board: none)
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [], "details": (s or {}).get("details") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or "",
@@ -6432,7 +6426,7 @@ def make_app(control: Control):
     def is_machine(name):
         return any(h.get("name") == name for h in (control.fleet_info() or {}).get("hosts") or [])
 
-    MEDIA_TYPES = {"iso": "application/x-iso9660-image", "img": "application/octet-stream", "img.xz": "application/x-xz"}
+    MEDIA_TYPES = {kind: mime for s in systems.every() for kind, mime in s.media.TYPES.items()}
 
     async def media_get(request, name, desktop):
         """GET (and HEAD) …/media: the file, or with ?info=1 what it is. The file: a controller only, `Range` for a
@@ -8314,10 +8308,8 @@ def make_app(control: Control):
             line, woken = uimod.power_on_several((j.get("summary") or {}).get("steps") or [], j["state"] == "ok")
             say[j["state"]] = line
         if j["action"] in ("build", "desk-build"):
-            say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
             made = control.media(j["hosts"][0]) if j["action"] == "build" and len(j["hosts"]) == 1 else None
-            if made and thin.name_of(made[0]).endswith((".img", ".img.xz")):     # a board's disk image (backlog 539)
-                say["ok"] = "Done. Go back: its page has Image ready, with Download and what follows."
+            say["ok"] = systems.actions_for_file(thin.name_of(made[0]) if made else "").BUILT
         if j["action"] == "card" and len(j["hosts"]) == 2:
             say["ok"] = "Done. Written and read back: take the SD card out of %s and put it into %s." % (j["hosts"][1], j["hosts"][0])
             say["failed"] = "Not written, or only in part: the lines below say which. Look at the card again, or write it here."
@@ -9130,8 +9122,7 @@ def make_app(control: Control):
         except (OSError, KiwiError) as e:
             return "Cannot check the install of %s. %s" % (name, e), ""
 
-    env.globals.update(replacement=installmod.REPLACEMENT, board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
-                       board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
+    env.globals.update(replacement=installmod.REPLACEMENT, media_info=lambda n: control.media_state(n))
     env.globals.update(adopt_href=adopt_href, adopted_words=uimod.ADOPTED_WORDS, not_adopted_words=uimod.NOT_ADOPTED_WORDS, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=install_ask, without_media=without_media, moving_words=moving_words,
                        media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, iso_words=providersmod.iso_words, no_iso=providersmod.takes_no_iso, no_vpn=alone, lost_home_ask=LOST_HOME_ASK, moves_home=MOVES_HOME, home_ask=HOME_ASK, vpn_ask=VPN_ASK, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
@@ -9143,6 +9134,7 @@ def make_app(control: Control):
         (/api/act's), or a file to download (file_act). None: a machine with no card.
         `media`: its install media as GET /api/machines/{name}/media?info=1 gives them (the SHA-256 once it was
         taken: a build takes it); `busy`: control.building(), when asked for many cards."""
+        actions = systems.get(m.get("target")).actions
         name, ph, p = m["name"], m["phase"], m["installs_at"]
 
         def job(action, **more):
@@ -9189,15 +9181,11 @@ def make_app(control: Control):
             acts = install
         elif ph in ("build", "install") and not m["here"] and providersmod.takes_no_iso(m["provider"]):
             title, text, acts = providersmod.iso_words(m["provider"]), "", [settings]
-        elif ph == "build" and systems.get(m.get("target")).MEDIA == "board":
-            title, text, info = addflow.board_build(m.get("builder"), m.get("kernel_build"))
+        elif ph == "build":
+            title, text, info = actions.build_words(m)
             if info:
                 more["info"] = info
-            acts = [{"label": addflow.BUILD_IMAGE, "job": job("build")}]
-        elif ph == "build":
-            title, text = "Next: its install media, a file of about 1 GB.", " ".join(
-                x for x in ("Making it takes a few minutes.", providersmod.iso_words(m["provider"])) if x)
-            acts = [{"label": "Make install media", "job": job("build")}]
+            acts = [{"label": actions.BUILD, "job": job("build")}]
         elif ph == "install" and m["here"] and m.get("lost") and control.restored() is not None:
             title, text, acts = "This machine can take the place of %s." % name, LOOK_FIRST, []
         elif ph == "install" and m["here"]:
@@ -9221,45 +9209,41 @@ def make_app(control: Control):
                 title = "First put the phone or PC you hold on the VPN."
                 text = reach_words(reach, to)
                 acts = [acts[1], dict(acts[0], label="Set up anyway", confirm=REACH_ASK % to)]
-        elif ph == "install" and m["media"] and systems.get(m.get("target")).MEDIA == "board":
+        elif ph == "install" and m["media"] and hasattr(actions, "board_steps"):
             # Image ready (backlog 539): the file, its size and SHA-256, Download (Kiwi fetches media.url with its token), then
             # the three lines; never written to a card by the network unasked
             more["media_mb"] = int(round(m["media"] / 1048576))
             im = control.media_state(name)
-            title = addflow.IMAGE_READY
+            title = actions.IMAGE_READY
             text = "\n".join(["%s, %d MB, SHA-256 %s" % (im.get("file") or name, more["media_mb"], im.get("sha256") or "")]
-                              + addflow.board_steps(m.get("builder")))
+                              + actions.board_steps(m.get("builder")))
             acts = [dict(file_act("/api/machines/%s/media" % name, im.get("file") or name, im.get("size"), im.get("sha256"),
-                                  page="/hosts/%s/media" % name), label="Download", do="media-file:%s" % name),
+                                  page="/hosts/%s/media" % name), label=actions.FETCH, do="media-file:%s" % name),
                     # (Write card…: the card in this computer or in a machine of the network, its own place; backlog 542)
                     {"label": uimod.WRITE_CARD, "href": "/hosts/%s/card" % name},
                     # (removes it: the act media-drop:NAME of its Install media, POSTed with the token as /api/act gives it)
-                    {"label": "Remove image", "do": "media-drop:%s" % name, "post": "/hosts/%s/media/drop" % name,
+                    {"label": actions.REMOVE, "do": "media-drop:%s" % name, "post": "/hosts/%s/media/drop" % name,
                      "fields": {"back": "media"}}, setup]
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
-            master = m["role"] == "master"
-            done = [m["ram_boot"]] if m["ram_boot"] else uimod.install_done_words(name, m["on_done"], "them" if master else "the USB stick")
+            done = uimod.media_start(m)
             more["links"] = uimod.said_links(done)
-            there = providersmod.iso_words(m["provider"])
-            title = "1. Fetch its install media (%d MB). %s" % (mb, there) if there else "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
-                                                              "site: write them to a USB stick)." if master
-                                                              else "and write them to a USB stick.")
+            title = "1. " + actions.fetch_words(m, mb)
             text = "\n".join([
-                "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from your "
-                "computer afterwards.",
+                actions.WRITERS,
                 "2. " + uimod.said_plain(done),
                 (OVER_VPN_KEY if m.get("luks_kept") else OVER_VPN) if m.get("over_vpn") else "3. When it is on again:"])
             # Remove install media: no route of the API drops them, so the machine's page, where the card has the button
-            acts = [{"label": "Fetch install media", "href": "/hosts/%s/media" % name},
-                    {"label": "Remove install media", "href": "/hosts/%s" % name}] + (
+            acts = [{"label": actions.FETCH, "href": "/hosts/%s/media" % name},
+                    {"label": actions.REMOVE, "href": "/hosts/%s" % name}] + (
                 [{"label": "Show LUKS password", "href": "/hosts/%s" % name}] if m.get("over_vpn") and m.get("luks_kept") else []) + [setup] + install
         elif ph == "install":
             title = without_media(m)
             text = "When the machine is installed and on:"
-            acts = [setup, {"label": addflow.BUILD_IMAGE if systems.get(m.get("target")).MEDIA == "board" else "Make install media",
+            acts = [setup, {"label": actions.BUILD,
                             "job": job("build")}]     # /hosts/NAME/media/make: a build
-            acts += install if systems.get(m.get("target")).MEDIA != "board" else []
+            if not hasattr(actions, "board_steps"):
+                acts += install
         else:
             return None                             # set up, or a machine the fleet file no longer names
         if ph == "build" and m.get("media_wrong"):
@@ -10444,7 +10428,7 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         row = next((h for h in (control.fleet_info() or {}).get("hosts") or [] if h.get("name") == name), None)
-        if not HOST.fullmatch(name) or row is None or systems.get(row.get("target")).MEDIA != "board":
+        if not HOST.fullmatch(name) or row is None or not hasattr(systems.get(row.get("target")).media, "card_image"):
             return RedirectResponse("/machines", status_code=303)
         image, machines = control.card_drives(name)
         if image is None:

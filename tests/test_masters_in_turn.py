@@ -242,6 +242,8 @@ class TestUpdateTakesThemInTurn(Base):
             self.events.append(("update " if script == cli.UPDATE_IMAGES else "role ") + name)
             if self.role_answer and script != cli.UPDATE_IMAGES:
                 k["images"].append(self.role_answer)
+            if k.get("unit"):
+                self.unit = k["unit"], script
             if script == cli.UPDATE_IMAGES or k.get("unit"):
                 if self.answer:
                     k["images"].append(self.answer)
@@ -827,6 +829,28 @@ class TestUpdateTakesThemInTurn(Base):
             self.assertEqual(rc, 0, out + err)
             self.assertIn("gate: update complete", out)
             self.assertEqual(cli.fleet_state(self.f)["apply_waiting"], {})
+
+    def test_only_a_job_follows_its_own_plain_apply(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"lime": {}}})
+        for job, end in (("", 0), ("job-1", 7), ("job-2", 0)):
+            self.unit = None
+            self.images = end               # exit status of the self-apply unit
+            with self.subTest(job=job), mock.patch.dict(os.environ, KIWI_CONTROL_HOST="lime", KIWI_JOB_ID=job):
+                rc, out, err = self.run_cli("apply", f.path, "lime")
+                self.assertEqual(rc, 1 if end else 0, out + err)
+                self.assertEqual("detached" in out, not job)
+                if not job:
+                    self.assertIsNone(self.unit)
+                    continue
+                unit, script = self.unit
+                self.assertEqual(unit, "kiwi-self-apply")
+                self.assertIn(job, script)
+                self.assertNotIn("systemd-run", script)
+                self.assertNotIn(cli.UPDATE_IMAGES, script)
+                self.assertNotIn("update complete", out)
+                self.assertEqual("lime: applied" in out, end == 0)
+                step = jobsummary.summarize(["lime"], (out + err).splitlines(), "failed" if end else "ok")["steps"][0]
+                self.assertEqual(step["state"], "failed" if end else "ok")
 
     def test_an_existing_self_apply_cannot_answer_for_an_update(self):
         self.prints = b"kiwi-self-apply: running"

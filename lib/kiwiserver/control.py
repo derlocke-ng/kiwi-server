@@ -1744,7 +1744,9 @@ class Control:
                 sent = self._whose_read(os.path.join(tree, self.WHOSE))
             except FileNotFoundError:
                 sent = None
-            if not sent or sent.get("mode") != "accounts" or device not in self._open_devices(sent) or self._lost_device([device], sent):
+            if sent is None:
+                raise KiwiError("The controller records cannot be read.")
+            if sent.get("mode") != "accounts" or device not in self._open_devices(sent) or self._lost_device([device], sent):
                 raise self.NotThisDevice("This device cannot open the store.")
 
         if was_locked:
@@ -4211,30 +4213,27 @@ class Control:
                         self._undo_open()
                         raise
             if not opened and storemod.public_of(identity) != self._control_key():
-                raise KiwiError("wrong password")
+                raise storemod.WrongKey("wrong password")
         except storeopen.Damaged:
             raise
+        except storemod.WrongKey:
+            self._failed(address)
+            self.audit(who, "login failed", address=address)
+            return None
         except OSError as e:
             util.warn("The control node could not open the network data during login (%s)." % e)
             self._login_why.set("The network data could not be opened. Check the disk and try again.")
             return None
-        except KiwiError as e:
+        except (KiwiError, ValueError) as e:
+            util.warn("login: the secret store did not open: %s" % e)
             if isinstance(e, storemod.BrokenArchive):
                 self._login_why.set("The encrypted network data is damaged. Check the copy that was sent.")
-                return None
-            if isinstance(e, util.LockBusy) or util.named(e, "store-in-use"):       # (says nothing about the password: no wrong try)
-                util.warn("login: %s" % e)
+            elif isinstance(e, util.LockBusy) or util.named(e, "store-in-use"):
                 self._login_why.set("The secret store is busy. Try again in a minute.")
-                return None
-            if util.named(e, "age-failed"):         # (nor does this)
+            elif util.named(e, "age-failed"):
                 self._login_why.set(str(e))
-                return None
-            if getattr(e, "of_the_store", False):
-                util.warn("login: the secret store did not open: %s" % e)
+            else:
                 self._login_why.set(self.NOT_THE_KEY)
-                return None
-            self._failed(address)
-            self.audit(who, "login failed", address=address)
             return None
         # (its key is what a waiting push needs, and no account's login brings it: taken also when it gives no session below)
         brought = not self._key()
@@ -4366,16 +4365,16 @@ class Control:
         with self.lock.anyway():
             if len(self._tries(address, self.clock())) >= 5:
                 return None
-            self.store.recover_move()
             try:
-                if self._may_open(who):
-                    return storeopen.blob(storeopen.read(self.fleet_dir), who)
+                self.store.recover_move()
+                if not self._may_open(who):
+                    raise KiwiError("This device cannot open the store.")
+                return storeopen.blob(storeopen.read(self.fleet_dir), who)
             except storeopen.Damaged:
                 raise
-            except KiwiError:
-                pass
-            self._failed(address)
-            return None
+            except (KiwiError, OSError, ValueError) as e:
+                util.warn("%s: the store opening key could not be sent: %s" % (who, e))
+                return None
 
     _last_open = None
 
@@ -4391,7 +4390,7 @@ class Control:
                 got = storeopen.read(self.fleet_dir)
                 storeopen.blob(got, who)
                 if not isinstance(key, str) or not storeopen.KEY.fullmatch(key):
-                    raise KiwiError("The opening key is invalid.")
+                    raise storemod.WrongKey("The opening key is invalid.")
                 proof = gen, hashlib.sha256(key.encode()).digest()
                 if not self.locked() and self._last_open:
                     opened, current, previous = self._last_open
@@ -4403,12 +4402,12 @@ class Control:
                 self._open(identity, device=who)
             except storeopen.Damaged:
                 raise
-            except KiwiError as e:
-                if getattr(e, "of_the_store", False):
-                    util.warn("%s: the secret store did not open: %s" % (who, e))
-                    return False
+            except storemod.WrongKey:
                 self._failed(address)
                 self.audit(who, "login failed", address=address)
+                return False
+            except (KiwiError, OSError, ValueError) as e:
+                util.warn("%s: the secret store did not open: %s" % (who, e))
                 return False
             self._last_open = None if self._renew_due else (time.monotonic(), storeopen.read(self.fleet_dir)["gen"], proof)
             self._note_open(who, address)
@@ -4507,20 +4506,22 @@ class Control:
                 if login and self.network_mode() != "accounts":
                     return False
                 if not self.store.is_recovery(key):
-                    raise KiwiError("not the recovery key")
+                    raise storemod.WrongKey("not the recovery key")
                 if self.locked():
                     self._open(key)
                     self._note_open("recovery", address)
             except storeopen.Damaged:
                 raise
-            except KiwiError as e:
-                if util.error_name(e) == "not-complete":        # (says nothing about the key, nor does an error of the store's own)
-                    raise
-                if getattr(e, "of_the_store", False):
-                    util.warn("recovery: the secret store did not open: %s" % e)
-                    raise self.StoreStuck("The secret store did not open. It is not the key: the control node's log says why.") from e
+            except storemod.WrongKey:
                 self._failed(address)
                 self.audit("recovery", "recovery failed", address=address)
+                return False
+            except (KiwiError, OSError, ValueError) as e:
+                if util.error_name(e) == "not-complete":
+                    raise
+                util.warn("recovery: the secret store did not open: %s" % e)
+                if login or getattr(e, "of_the_store", False):
+                    raise self.StoreStuck("The secret store did not open. It is not the key: the control node's log says why.") from e
                 return False
             accounts = self.network_mode() == "accounts"
             pending = self.emergency_logins.begin("recovery-key", address, key_only=True) if login and accounts else None
@@ -4692,8 +4693,9 @@ class Control:
             right = storemod.public_of(self._password_key(password)) == self._control_key()
         except storeopen.Damaged:
             raise
-        except KiwiError:
-            right = False
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("The control node could not check the password (%s)." % e)
+            return None
         if not right:
             self._failed(address)
             self.audit(user, "login failed", address=address)
@@ -11237,7 +11239,7 @@ class Control:
         d = os.path.join(self.dir, "jobs")
         cut = self._cut = []        # (said in the audit log once the node can write it: _say_cut)
         own = ownapply.read(self.dir)
-        for f in (sorted(os.listdir(d))[-20:] if os.path.isdir(d) else []):
+        for f in (sorted(f for f in os.listdir(d) if f.endswith(".json")) if os.path.isdir(d) else []):
             p = os.path.join(d, f)
             with contextlib.suppress(OSError, ValueError):
                 meta = json.loads(util.read_text(p))

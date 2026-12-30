@@ -490,6 +490,69 @@ class Accounts(tk.StoreBase):
             self.node(self.tmp)
             self.assertIn("disk full", str(warn.call_args_list))
 
+    def test_unreadable_opening_files_do_not_block_recovery(self):
+        c = self.c
+        c.switch_to_accounts()
+        request = self.request_key(c)
+        c.lock_store()
+        for path, why in ((c.open_file, "opening file"), (c._persons_file(), "controller records")):
+            data = util.read_bytes(path)
+            util.write_text(path, "{", 0o600)
+            with self.subTest(path=path), mock.patch.object(util, "warn") as warn:
+                for _ in range(5):
+                    self.assertIsNone(c.open_blob("pixel"))
+                    self.assertFalse(c.open_with_key("pixel", **request))
+                self.assertTrue(c.locked())
+                self.assertFalse(c.failures["?"])
+                self.assertIn(why, str(warn.call_args_list))
+            util.write_bytes(path, data, 0o600)
+        self.assertTrue(c.open_with_recovery(self.recovery))
+
+    def test_an_unreadable_controller_record_inside_the_store_is_logged(self):
+        c = self.c
+        c.switch_to_accounts()
+        request = self.request_key(c)
+        util.write_text(c._whose_file(), "{", 0o600)
+        c.lock_store()
+        with mock.patch.object(util, "warn") as warn:
+            self.assertFalse(c.open_with_key("pixel", **request))
+        self.assertTrue(c.locked())
+        self.assertFalse(c.failures["?"])
+        self.assertIn("controller records", str(warn.call_args_list))
+
+    def test_a_failed_key_check_does_not_block_recovery(self):
+        c = self.c
+        c.switch_to_accounts()
+        request = self.request_key(c)
+        c.lock_store()
+        with mock.patch.object(store, "public_of", side_effect=util.KiwiError("age-keygen failed")), mock.patch.object(util, "warn") as warn:
+            for _ in range(5):
+                self.assertFalse(c.open_with_key("pixel", **request))
+            self.assertIn("age-keygen failed", str(warn.call_args_list))
+            self.assertNotIn(request["key"], str(warn.call_args_list))
+            warn.reset_mock()
+            for _ in range(5):
+                self.assertFalse(c.open_with_recovery(self.recovery))
+            self.assertTrue(c.locked())
+            self.assertFalse(c.failures["?"])
+            self.assertIn("age-keygen failed", str(warn.call_args_list))
+            self.assertNotIn(self.recovery, str(warn.call_args_list))
+        self.assertTrue(c.open_with_recovery(self.recovery))
+
+    def test_only_a_password_mismatch_counts_at_login_and_page_unlock(self):
+        c = self.c
+        self.assertTrue(c.lock_page(self.login))
+        with mock.patch.object(store, "public_of", side_effect=util.KiwiError("age-keygen failed")), mock.patch.object(util, "warn") as warn:
+            for _ in range(5):
+                self.assertIsNone(c.login(OLD))
+                self.assertEqual(c.login_why, c.NOT_THE_KEY)
+                self.assertIsNone(c.unlock_page(self.login, OLD))
+            self.assertFalse(c.failures["?"])
+            self.assertIn("age-keygen failed", str(warn.call_args_list))
+        self.assertIsNone(c.login(NEW))
+        self.assertEqual(len(c.failures["?"]), 1)
+        self.assertTrue(c.unlock_page(self.login, OLD))
+
     def test_open_refused(self):
         c = self.c
         c.switch_to_accounts()
@@ -499,7 +562,7 @@ class Accounts(tk.StoreBase):
             with mock.patch.object(c, "_open", side_effect=error("not this one")):
                 self.assertFalse(c.open_with_key("pixel", **request))
                 self.assertFalse(c.open_with_recovery(self.recovery))
-        self.assertEqual(len(c.failures["?"]), 4)
+        self.assertEqual(len(c.failures["?"]), 2)      # only WrongKey
         self.assertTrue(c.open_with_recovery(self.recovery))
 
     def test_old_key_in_memory(self):
@@ -843,8 +906,10 @@ class Accounts(tk.StoreBase):
             self.assertFalse(c.open_with_key("pixel", **request))
         with mock.patch.object(c, "barred", return_value=(set(), {"mira"})):
             self.assertFalse(c.open_with_key("pixel", **request))
+        self.assertFalse(c.failures["?"])               # neither refusal checked a key
         self.assertFalse(c.open_with_key("pixel", "1" * 32, request["key"]))
-        self.assertFalse(c.open_with_key("pixel", request["gen"], "1" * 64))
+        for _ in range(3):
+            self.assertFalse(c.open_with_key("pixel", request["gen"], "1" * 64))
         self.assertFalse(c.open_with_key("pixel", request["gen"], None))
         self.assertFalse(c.open_with_key("pixel", **request))
         self.assertEqual(len(c.failures["?"]), 5)

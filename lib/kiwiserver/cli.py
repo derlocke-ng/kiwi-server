@@ -7368,11 +7368,12 @@ def cmd_apply(args):
                 at_home = addressmod.wanted(h)
                 address = at_home if at_home and at_home[1] else None
                 own_role = applyask.shell(given.pop(h.name, applyask.none())) + run_role()
-                if update:
+                job = ownapply.job()
+                if update or job:
                     # An earlier apply may have no update at all. Follow only the unit we start, by its own log and exit.
                     out = remote.run(tgt, "if systemctl is-active -q kiwi-self-apply.service; then echo 'kiwi-self-apply: running'; else systemctl reset-failed kiwi-self-apply 2>/dev/null || true; fi").decode()
                 else:
-                    out = remote.run(tgt, self_apply(update, role=own_role, address=address, job=ownapply.job())).decode(errors="replace")
+                    out = remote.run(tgt, self_apply(update, role=own_role, address=address)).decode(errors="replace")
                 if "kiwi-self-apply: running" in out:
                     if update:
                         skipped.append(h.name)
@@ -7381,14 +7382,20 @@ def cmd_apply(args):
                     util.say("%s: it is applying itself already: nothing started a second time%s"
                              % (h.name, util.do("", "; on the machine: journalctl -u kiwi-self-apply -f")))
                     return
-                if update:
+                if update or job:
                     lines = []
-                    util.say("%s: applying itself and updating its container images" % h.name)
-                    rc, tgt = remote.run_apart(tgt, self_apply(True, role=own_role, address=address, follow=True, job=ownapply.job()), prefix=prefix,
+                    if update:
+                        util.say("%s: applying itself and updating its container images" % h.name)
+                    rc, tgt = remote.run_apart(tgt, self_apply(update, role=own_role, address=address, follow=True, job=job), prefix=prefix,
                                                again=lambda: remote.reach(h), images=lines, unit="kiwi-self-apply")
-                    image_result(h.name, rc, lines, after_boot)
-                    if rc not in (0, 75):
-                        raise KiwiError("its own apply or update failed")
+                    if update:
+                        image_result(h.name, rc, lines, after_boot)
+                        if rc not in (0, 75):
+                            raise KiwiError("its own apply or update failed")
+                    elif rc:
+                        raise KiwiError("The role failed. Its log on the page of %s says why." % h.name)
+                    else:
+                        util.say("%s: applied" % h.name)
                 else:
                     util.say("%s: applying itself, detached (this page may drop for a moment)%s"
                              % (h.name, util.do("", "; on the machine: journalctl -u kiwi-self-apply -f")))
@@ -7631,7 +7638,7 @@ def cmd_apply(args):
             if h.name in failed:
                 raise KiwiError("%s failed: stopped here. Not touched: %s" % (h.name, left))
             if h.name == os.environ.get("KIWI_CONTROL_HOST"):
-                # This page cannot follow its own reboot. An ordinary apply still runs detached.
+                # This page cannot follow its own reboot.
                 util.say("%s: it has no service to ask now. If it needs a reboot, it waits for its maintenance window." % h.name)
                 continue
             bad = carefulmod.answers(h, remote.reach(h), asked)

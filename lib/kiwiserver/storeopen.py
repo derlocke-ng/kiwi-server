@@ -122,11 +122,13 @@ def unseal(got, gen, key, public):
     if gen == got["gen"] and isinstance(key, str) and KEY.fullmatch(key):
         try:
             identity = store.unwrap(got["box"], key)
+        except KiwiError as e:
+            if not util.named(e, "key-password-wrong"):
+                raise
+        else:
             if store.is_identity(identity) and store.public_of(identity) == public:
                 return identity
-        except (ValueError, KiwiError):
-            pass
-    raise KiwiError("The key did not open the store.")
+    raise store.WrongKey("The key did not open the store.")
 
 
 def unwrap(reply, identity, network):

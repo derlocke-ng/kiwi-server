@@ -16206,10 +16206,12 @@ def cmd_firmware(args):
 
 
 def boot_systems(fleet, names=()):
-    """The machines whose boot system holds SSH keys: set up, encrypted, unlocked over SSH too."""
+    """The machines whose boot system holds SSH keys: set up, encrypted, unlocked over SSH too. Not one whose Boot SSH an apply took out, also
+    when new install media of it lie ready (unlock.takes_password): writing the keys would put it in again."""
     new = not_installed(fleet)
     return [h for h in (fleet.select(names) if names else fleet.hosts.values())
-            if h.name not in new and unlock.takes_password(h) and unlock._way(h) != "not encrypted"]
+            if h.name not in new and unlock.takes_password(h) and unlock._way(h) != "not encrypted"
+            and not (unlock.tang_only(h) and unlock._boot_ssh_out(h))]
 
 
 def self_unlock(args, fleet):

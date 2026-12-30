@@ -1398,7 +1398,7 @@ def _initramfs_ssh(host, tgt, servers=None, images=None, only_keys=False):
     keys = ("\n".join(authorized_lines(host, servers, mine)) + "\n").encode()
     had = boot_ssh_word(host.fleet, host.name)[0]
     host.boot_ssh_next = ""
-    if had not in NEXT_START_WORDS or had == "out":
+    if had not in OLD_WAY_STAYS:        # (those say "not sure" already, and what an apply has to finish)
         _boot_ssh_is(host, "try")
     raw, left = boot.install_ssh(host, tgt, script, keys, images)
     out = raw.decode(errors="replace").splitlines()

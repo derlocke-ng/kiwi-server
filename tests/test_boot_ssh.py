@@ -393,15 +393,28 @@ class TestSafeApply(t.Base):
             self.assertEqual(self.word(h), "there")
             self.assertTrue(unlock.agent_may_move(h))
 
+    def test_media_made_for_a_machine_that_runs_change_nothing_there(self):
+        """New install media: a machine installed from them takes the password. The one that runs keeps its Boot SSH out, and its word."""
+        h = self.host()
+        unlock._boot_ssh_is(h, "gone")
+        self.assertFalse(unlock.takes_password(h))
+        with mock.patch.object(unlock.luks, "on_media", return_value=("once", "")), mock.patch.object(cli, "not_installed", return_value=set()), \
+                mock.patch.object(unlock, "_way", return_value="by itself"):
+            self.assertTrue(unlock.takes_password(h))
+            self.assertEqual(cli.boot_systems(h.fleet), [])             # (no job writes the SSH keys there: that put it in again)
+            unlock._boot_ssh_is(h, "there")
+            self.assertEqual(cli.boot_systems(h.fleet), [h])
+        self.assertEqual(self.word(h), "there")
+
     def test_only_what_the_running_boot_system_confirmed_counts_as_there(self):
         """One safe reading: every step writes "not sure" before it begins, so one that fails or is cut off leaves that behind. The record of
         2.452.0 said nothing then, and nothing counted as "Boot SSH is there": the agent moved the disk and the old binding went (Codex)."""
         class Cut(BaseException):
             pass
         ok = (b"ssh-ed25519 AAAAboot", [])
-        for before in ("there", "gone", ""):
+        for before in ("there", "gone", "", "keys", "install"):
             for word, answer in (("there", ok), ("try", util.KiwiError("full")), ("try", Cut()), ("try", (b"", [])),
-                                 ("keys" if before == "there" else "install", self.PENDING)):
+                                 ("keys" if before in ("there", "keys") else "install", self.PENDING)):
                 h = self.host(ssh=True)
                 unlock._boot_ssh_is(h, before)
                 seen = []

@@ -28,7 +28,7 @@ chooses it, and then every place that shows the machine says so.
 **Which Tang servers, chosen by first-run setup and `add`:**
 
 - The control node serves the Tang server `home` (the `tang` module goes on it). Every other
-  machine at home binds `home`, with `ssh: true` for SSH in the initramfs.
+  machine at home binds `home`. Its Boot SSH is on by itself until Tang has unlocked it at a start ([Disk unlock](unlock.md)).
 - The control node cannot unlock itself. It binds, as far as they exist:
   - `house` on a second machine at home (added when there is one);
   - `away` on the master, which answers only to the home's own address (the master's Tang port

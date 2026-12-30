@@ -9633,7 +9633,7 @@ def make_app(control: Control):
         """The users an app has of its own beside the accounts' (handover.users), for the question at Enable single sign-on."""
         if not HOST.match(host) or app not in uimod.SIGN_ON_USERS:
             raise KiwiError("no such app: %s on %s" % (app[:40], host[:64]))
-        got = control.accounts("users", "%s/%s" % (host, app))
+        got = control.accounts("users", "%s@%s" % (app, host))
         people = uimod.account_people(control.accounts_read("list") or [])
         return dict(got, host=host, app=app, admins=[p["name"] for p in people if p.get("admin") and not p.get("off")])
 
@@ -9651,7 +9651,7 @@ def make_app(control: Control):
                 raise KiwiError("Choose an account first.")
             return control.start("handover", [host], user=who, module=app, at=",".join(pairs))
         if pairs:
-            control.accounts("join", "%s/%s" % (host, app), *pairs, user=who)
+            control.accounts("join", "%s@%s" % (app, host), *pairs, user=who)
         accounts_act("connect", who, name=host, note=app)
         return ""
 
@@ -9755,7 +9755,7 @@ def make_app(control: Control):
 
     @app.post("/api/accounts/offboard/{name}")
     async def api_offboard(request: Request, name: str):
-        """{} -> what offboarding this person does, or how far it is (Offboarding.view); {"rotate": [keys], "over": {"MACHINE/APP": who takes over}} begins it;
+        """{} -> what offboarding this person does, or how far it is (Offboarding.view); {"rotate": [keys], "over": {"APP@MACHINE": who takes over}} begins it;
         {"key", "what": "retry"|"skip"|"done"} is a person's word on one line. The answer is the view after it."""
         who = bearer(request)
         if not who:

@@ -34,8 +34,8 @@ the list of admins as *Emergency* and keeps its password.
 For an app that has single sign-on already, open the ⋮ of its row under *Single sign-on* and choose **Own users…**. The same with commands:
 
 ```bash
-kiwi-server accounts ~/kiwi/fleet.yaml users papaya/paperless
-kiwi-server accounts ~/kiwi/fleet.yaml join papaya/paperless bert=bert office=anna
+kiwi-server accounts ~/kiwi/fleet.yaml users paperless@papaya
+kiwi-server accounts ~/kiwi/fleet.yaml join paperless@papaya bert=bert office=anna
 ```
 
 ## Bring people in

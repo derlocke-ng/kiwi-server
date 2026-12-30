@@ -556,8 +556,8 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
 - **Who did it**: the removals and jobs carry the person who began it (`Control.done_for`), also from the control
   node's loop. The page's own users (`admin`, `account:…`) have no person, and no controller is called `admin`.
 - **Who takes over** (backlog 742, `handover.py`). The view asks the apps what is theirs (`take`: a row for each app, `take_error`), kept two
-  minutes; an app that does not answer is a row that says so. A choice is a step `over:MACHINE/APP` with `to`, a job
-  `handover` before the rotations: `kiwi-server accounts FLEET handover NAME MACHINE/APP WHO`. That command gives, looks at
+  minutes; an app that does not answer is a row that says so. A choice is a step `over:APP@MACHINE` with `to`, a job
+  `handover` before the rotations: `kiwi-server accounts FLEET handover NAME APP@MACHINE WHO`. That command gives, looks at
   both users afterwards and fails when something is left, so the job's `ok` says it. It can be started again anywhere. Nextcloud's
   own transfer runs as a unit of the machine (`kiwi-hand-over-cloud`): neither a cut connection nor a restarting control node stops
   it between the files and their shares, and whoever comes again waits for it.
@@ -565,7 +565,7 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
   back: `people.hold` in the network's state, set before the account is disabled, so also an apply from a computer does not end
   them there. It goes when the step is `ok` or `skipped`. A failed one keeps them on and the row says so.
   Without accounts the job itself disables the app's user, after its look.
-- API: `POST /api/accounts/offboard/NAME` with `{}` (what it would do, or how far it is), `{"rotate": [keys], "over": {"MACHINE/APP": who, or "-"}}`
+- API: `POST /api/accounts/offboard/NAME` with `{}` (what it would do, or how far it is), `{"rotate": [keys], "over": {"APP@MACHINE": who, or "-"}}`
   (begin) or `{"key", "what": "retry"|"skip"|"done"}`; `GET /api/accounts/offboard` lists the open ones.
 - **An app's own users at Enable single sign-on** (`handover.users`, `handover.join`). Who logs in with an account gets a new, empty
   user in Nextcloud, Immich and Paperless. The question's answer is kept in the network's state (`people.join`), because the app

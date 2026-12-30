@@ -33,7 +33,7 @@ BY_HAND = {"immich": "no transfer in Immich", "vault": "Give their organisations
 APPS = {"cloud": "Nextcloud", "git": "Forgejo", "paperless": "Paperless", "immich": "Immich", "vault": "Vaultwarden"}
 USER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}")          # an app's user name, as far as one is taken from an app's answer
 PAIR = re.compile(r"(%s)=(%s|-)" % (USER.pattern, USER.pattern))      # USER=ACCOUNT: whose the app's own user is from now on
-KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,62}/[a-z][a-z0-9-]{0,40}")       # MACHINE/APP
+KEY = re.compile(r"([a-z][a-z0-9-]{0,40})@([a-z0-9][a-z0-9-]{0,62})")     # APP@MACHINE, as in `accounts erase --only`
 MOST = 5000                     # users of one app that are read at most
 
 # In Nextcloud's container as www-data: `look` says every user and what the ones named (LEAVER ids, then a name) have; `calendars FROM TO`
@@ -394,14 +394,14 @@ def whose(got, ids, name, admin=""):
 
 
 def look(machines, name, ids=(), names=None, run=None, reach=None):
-    """What `name` has in each app: [{key "MACHINE/APP", app, title, user, has (words), own, people [(value, label)], error}], only the apps where
+    """What `name` has in each app: [{key "APP@MACHINE", machine, app, title, user, has (words), own, people [(value, label)], error}], only the apps where
     they have a user, or that did not answer. `ids`: their account's, () without accounts; `names`: {account id: name} of who may take over,
     None: every other user of the app. `own`: a user of the app's own that has their name beside the account's."""
     todo = [(m, app) for m in machines for app in PARTS if app in (m["host"].modules or [])]
 
     def one(x):
         m, app = x
-        out = {"key": "%s/%s" % (m["name"], app), "app": app, "title": titles.title(app), "user": "", "has": "", "own": "", "people": [], "error": ""}
+        out = {"key": "%s@%s" % (app, m["name"]), "machine": m["name"], "app": app, "title": titles.title(app), "user": "", "has": "", "own": "", "people": [], "error": ""}
         try:
             got = Asker(m, run, reach).look(app, ids, name)
         except (KiwiError, OSError, ValueError, KeyError, TypeError) as e:

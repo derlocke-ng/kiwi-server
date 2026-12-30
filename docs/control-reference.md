@@ -1389,7 +1389,7 @@ beginning, each step and the end, and names the person who began it for every st
 Nobody offboards themselves, and nobody changes a line of their own offboarding.
 
 `kiwi-server control offboard <fleet> NAME` lists the same; `--yes` starts it, with
-`--only ssh,luks` for some of the rotations and `--over papaya/cloud=anna,papaya/git=nobody` for who takes over.
+`--only ssh,luks` for some of the rotations and `--over cloud@papaya=anna,git@papaya=nobody` for who takes over.
 
 ### Who takes over?
 
@@ -1420,7 +1420,7 @@ For one app alone, without offboarding anybody:
 
 ```bash
 kiwi-server accounts ~/kiwi/fleet.yaml handover carla                       # what is theirs, and who could take over
-kiwi-server accounts ~/kiwi/fleet.yaml handover carla papaya/cloud anna     # done
+kiwi-server accounts ~/kiwi/fleet.yaml handover carla cloud@papaya anna     # done
 ```
 
 ### What stays open

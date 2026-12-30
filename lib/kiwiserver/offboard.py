@@ -323,7 +323,7 @@ class Offboarding:
                                 [d for d in devices if d not in seen["devices"] and d not in have and d not in desktops and d not in said
                                  and not d.endswith("-join")],
                                 self._offsite() if all_data else (), self.c.network_mode() == "password", own, api,
-                                [x for x in users if "%s/%s" % x[:2] not in asked])}
+                                [x for x in users if "%s@%s" % (x[1], x[0]) not in asked])}
 
     def _take(self, name):
         """(what is theirs in the apps and who could take it over, the apps that did not answer among them; "" or why nobody could be
@@ -337,14 +337,14 @@ class Offboarding:
         except (KiwiError, OSError) as e:
             return [], (str(e).splitlines() or ["the apps did not answer"])[0][:200]
         leaves = self.barred()[1]           # (nobody who is leaving takes over)
-        return [dict(x, at=at.get(tuple(x["key"].split("/")), ""), people=[list(p) for p in x["people"] if p[0] not in leaves]) for x in rows], ""
+        return [dict(x, at=at.get((x["machine"], x["app"]), ""), people=[list(p) for p in x["people"] if p[0] not in leaves]) for x in rows], ""
 
     def _own_there(self, take, alone):
         """By hand, of what the apps said: what an app cannot hand over, and a second user of their name with a password of its own."""
         out = []
         for x in take:
             app = handover.APPS[x["app"]]
-            line = {"title": x["title"], "do": "https://" + x["at"] if x["at"] else "logins:%s" % x["key"].split("/")[0], "open": "Open %s" % app if x["at"] else "Open"}
+            line = {"title": x["title"], "do": "https://" + x["at"] if x["at"] else "logins:" + x["machine"], "open": "Open %s" % app if x["at"] else "Open"}
             if x["user"] and x["app"] not in handover.GIVES:
                 out.append(dict(line, key="give:" + x["key"], group="take", why=short("%s: %s" % (x["has"], handover.BY_HAND[x["app"]]), handover.BY_HAND[x["app"]])))
             if x["own"]:
@@ -353,7 +353,7 @@ class Offboarding:
             at = self._addresses()
             for (h, m), site in sorted(at.items()):
                 if m == "vault" and self._signs_in(h, m):
-                    out.append({"key": "give:%s/%s" % (h, m), "group": "take", "title": titles.title(m), "why": handover.BY_HAND[m], "do": "https://" + site, "open": "Open Vaultwarden"})
+                    out.append({"key": "give:%s@%s" % (m, h), "group": "take", "title": titles.title(m), "why": handover.BY_HAND[m], "do": "https://" + site, "open": "Open Vaultwarden"})
         return out
 
     def _signs_in(self, host, app):
@@ -514,7 +514,7 @@ class Offboarding:
 
     # ---- doing it -------------------------------------------------------------------------
     def _gives(self, v, over):
-        """The hand-overs as steps, from `over`: {"MACHINE/APP": who takes over, "-" for nobody}. Nobody: with accounts nothing is to be
+        """The hand-overs as steps, from `over`: {"APP@MACHINE": who takes over, "-" for nobody}. Nobody: with accounts nothing is to be
         done (the account's end is the end in the app too); without them their user there is off all the same. An app that is not named keeps
         its line By hand in a network without accounts."""
         rows, out, left = {x["key"]: x for x in v.get("take") or [] if x["app"] in handover.GIVES}, [], []
@@ -528,9 +528,9 @@ class Offboarding:
             if to in ("", "-") and (v["account"] or not to):
                 if not v["account"] and x["user"]:
                     left.append({"key": "user:" + key, "group": "users", "title": x["title"], "why": short("User %s: %s" % (x["user"], x["has"] or "nothing yet"), "User " + x["user"]),
-                                 "do": "https://" + x["at"] if x["at"] else "logins:%s" % key.split("/")[0], "open": "Open %s" % handover.APPS[x["app"]] if x["at"] else "Open"})
+                                 "do": "https://" + x["at"] if x["at"] else "logins:" + x["machine"], "open": "Open %s" % handover.APPS[x["app"]] if x["at"] else "Open"})
                 continue
-            out.append({"key": "over:" + key, "title": x["title"], "state": "waiting", "to": to, "hosts": [key.split("/")[0]],
+            out.append({"key": "over:" + key, "title": x["title"], "state": "waiting", "to": to, "hosts": [x["machine"]],
                         "why": short("To %s: %s" % (to, x["has"] or "nothing yet"), "To " + to) if to != "-" else short("Disables the user " + x["user"], "Disables their user")})
         return out, left
 
@@ -688,7 +688,7 @@ class Offboarding:
         pid = rec.get("id")
         if not pid:
             return
-        want = {s["key"][5:] for s in rec["steps"] if s["key"].startswith("over:") and s["state"] not in SETTLED}
+        want = {"%s/%s" % (s["hosts"][0], s["key"][5:].partition("@")[0]) for s in rec["steps"] if s["key"].startswith("over:") and s["state"] not in SETTLED}
         kept = (fleetstate.read(self.c.fleet_dir).get("people") or {}).get("hold") or {}
         have = {k for k, ids in kept.items() if pid in ids}
         if want == have:
@@ -881,7 +881,7 @@ class Offboarding:
                 under, older, new = self._since(rec, s["key"]) if kind not in PLAIN else (False, False, False)
                 again, hosts = "", s.get("hosts") or [] if goes in ("hosts", "app") else []
                 if kind == "over":
-                    what, again = what.partition("/")[2], "%s>%s" % (rec["name"], s["to"])
+                    what, again = what.partition("@")[0], "%s>%s" % (rec["name"], s["to"])
                 if new and kind == "seed":      # (the seed is new; what kept its value is tried again, without another seed)
                     left, away = self._stuck(), self._unreported()
                     if left is None or away is None:

@@ -9666,12 +9666,12 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
 
 def accounts_handover(args, fleet, roles, ms):
     """accounts handover NAME: what they own in Nextcloud, Forgejo, Paperless and Immich, and who could take it over (JSON).
-    accounts handover NAME MACHINE/APP PERSON: done there (handover.py). A network without the accounts app goes by the names of the apps'
+    accounts handover NAME APP@MACHINE PERSON: done there (handover.py). A network without the accounts app goes by the names of the apps'
     own users, and theirs is off then; PERSON - only does that."""
     from . import erase as erasemod, handover, people as peoplemod
     rest = [a.strip() for a in args.arg or []]
     if len(rest) not in (1, 3) or not rest[0]:
-        raise KiwiError("accounts handover NAME, or accounts handover NAME MACHINE/APP PERSON")
+        raise KiwiError("accounts handover NAME, or accounts handover NAME APP@MACHINE PERSON")
     name = rest[0].lower()
     hosts = [h for h in fleet.hosts.values() if h.role in roles and not h.validate(roles) and not h.standby_of]
     for h in hosts:
@@ -9690,9 +9690,10 @@ def accounts_handover(args, fleet, roles, ms):
         print(json.dumps({"name": name, "apps": handover.look(machines, name, mine, names)}))
         return
     key, to = rest[1], "" if rest[2] == "-" else rest[2]
-    m = next((m for m in machines if m["name"] == key.partition("/")[0]), None)
-    if not handover.KEY.fullmatch(key) or m is None or key.partition("/")[2] not in (m["host"].modules or []):
-        raise KiwiError("no such app: %s (MACHINE/APP, as accounts handover NAME lists them)" % key)
+    app, _at, machine = key.partition("@")
+    m = next((m for m in machines if m["name"] == machine), None)
+    if not handover.KEY.fullmatch(key) or m is None or app not in (m["host"].modules or []):
+        raise KiwiError("no such app: %s (APP@MACHINE, as accounts handover NAME lists them)" % key)
     new = []
     if to and there:
         to = to.lower()
@@ -9703,32 +9704,32 @@ def accounts_handover(args, fleet, roles, ms):
         util.say("%s of %s would go to %s. Nothing done" % (key, name, to or "nobody"))
         return
     # (with accounts the app's own script ends their access, people.py; a user of the app's own is ended here)
-    print(json.dumps({"name": name, "app": key, "to": to, "came": handover.hand_over(m, key.partition("/")[2], name, to, mine, new, off=not mine)}))
+    print(json.dumps({"name": name, "app": key, "to": to, "came": handover.hand_over(m, app, name, to, mine, new, off=not mine)}))
 
 
 def _app_of(fleet, roles, ms, acc, key):
-    """The machine (erase.machine) and the app that "MACHINE/APP" names; both are there."""
+    """The machine (erase.machine) and the app that "APP@MACHINE" names; both are there."""
     from . import erase as erasemod, handover
-    name, _s, app = (key or "").strip().partition("/")
+    app, _at, name = (key or "").strip().partition("@")
     h = fleet.hosts.get(name)
     if h is not None and h.role in roles:
         rolesmod.resolve_settings(roles[h.role], h, ms)
     if not handover.KEY.fullmatch((key or "").strip()) or h is None or app not in handover.PARTS or app not in (h.modules or []):
-        raise KiwiError("no such app: %s. MACHINE/APP, one of %s" % (key, ", ".join(handover.PARTS)))
+        raise KiwiError("no such app: %s. APP@MACHINE, one of %s" % (key, ", ".join(handover.PARTS)))
     return erasemod.machine(h, modmod.PREFIX[roles[h.role].node_type], acc), app
 
 
 def accounts_join(args, fleet, roles, ms, acc, what, rest):
-    """accounts users MACHINE/APP: the users the app has of its own, which single sign-on would leave beside the accounts' (JSON).
-    accounts join MACHINE/APP USER=ACCOUNT …: the account takes that user over: now, or with the next apply of a machine whose app has no
+    """accounts users APP@MACHINE: the users the app has of its own, which single sign-on would leave beside the accounts' (JSON).
+    accounts join APP@MACHINE USER=ACCOUNT …: the account takes that user over: now, or with the next apply of a machine whose app has no
     single sign-on yet. USER=- : nobody (any more)."""
     from . import erase as erasemod, handover, people as peoplemod, titles
     m, app = _app_of(fleet, roles, ms, acc, rest[0] if rest else "")
-    key, there = "%s/%s" % (m["name"], app), erasemod.machine(acc, modmod.PREFIX[roles[acc.role].node_type], acc)
+    key, there = "%s@%s" % (app, m["name"]), erasemod.machine(acc, modmod.PREFIX[roles[acc.role].node_type], acc)
     kept = statemod.read(_state_dir(fleet)).get("people") or {}
     if what == "users":
         if len(rest) != 1:
-            raise KiwiError("accounts users MACHINE/APP")
+            raise KiwiError("accounts users APP@MACHINE")
         names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh)[1]        # (who has an account now)
         got = handover.users(m, app, names)
         noted = {u: a for k, u, a in peoplemod.joins(kept) if k == key}
@@ -9737,7 +9738,7 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
         return
     pairs = [handover.PAIR.fullmatch(p.strip()) for p in rest[1:]]
     if not pairs or not all(pairs):
-        raise KiwiError("accounts join MACHINE/APP USER=ACCOUNT …")
+        raise KiwiError("accounts join APP@MACHINE USER=ACCOUNT …")
     names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh)[1]
     ids, failed, out = {n: i for i, n in names.items()}, [], []
     for user, to in (p.groups() for p in pairs):
@@ -9765,7 +9766,7 @@ def joins_now(args, fleet, roles, ms, up):
     """At the end of an apply: the users of these machines' apps that an account was to take over. One that fails is tried again with the
     next apply, and is said; one whose account or user is gone is over."""
     from . import erase as erasemod, handover, people as peoplemod
-    want = [x for x in peoplemod.joins(statemod.read(_state_dir(fleet)).get("people") or {}) if x[0].partition("/")[0] in up]
+    want = [x for x in peoplemod.joins(statemod.read(_state_dir(fleet)).get("people") or {}) if x[0].partition("@")[2] in up]
     if not want:
         return
     hosts = sorted((h for h in fleet.hosts.values() if h.role in roles and not h.validate(roles)), key=lambda h: h.name)
@@ -18064,7 +18065,7 @@ def build_parser():
     s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed); former, run setup: do not ask")
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")
     s.add_argument("--only", metavar="KEYS", help="offboard: rotate only these, as listed (ssh,seed,luks …); empty: none")
-    s.add_argument("--over", metavar="APP=WHO,…", help="offboard: who takes over in an app, as listed (papaya/cloud=carla); nobody: it stays there")
+    s.add_argument("--over", metavar="APP=WHO,…", help="offboard: who takes over in an app, as listed (cloud@papaya=carla); nobody: it stays there")
     s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line")
     s.add_argument("--person", metavar="WHO", help="controllers: NAME=WHO, whose it is: an account, shared or nobody; add, invite, device: "
                                                    "WHO the device or new controller belongs to")

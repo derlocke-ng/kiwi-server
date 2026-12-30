@@ -1676,8 +1676,8 @@ class OffboardTest(WebBase):
             cli.main(["control", "offboard", self.c.fleet_path, "carla", "--yes", "--only", "ssh,seed"])
             self.assertEqual(asked[1:], [("carla", {}), ("carla", {"rotate": ["ssh", "seed"]})])
             asked.clear()
-            cli.main(["control", "offboard", self.c.fleet_path, "carla", "--yes", "--only", "", "--over", "fig/cloud=anna, fig/git=nobody"])
-        self.assertEqual(asked[-1], ("carla", {"rotate": [], "over": {"fig/cloud": "anna", "fig/git": "-"}}))
+            cli.main(["control", "offboard", self.c.fleet_path, "carla", "--yes", "--only", "", "--over", "cloud@fig=anna, git@fig=nobody"])
+        self.assertEqual(asked[-1], ("carla", {"rotate": [], "over": {"cloud@fig": "anna", "git@fig": "-"}}))
 
 
 if __name__ == "__main__":

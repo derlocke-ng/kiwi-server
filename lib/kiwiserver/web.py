@@ -8687,8 +8687,8 @@ def make_app(control: Control):
             command, link, code = control.client_invite(name, user=who if isinstance(who, str) else "api", hours=hours or None, both=True)
             return {"command": command, "link": link, "code": code}
         except KiwiError as e:
-            if control.locked():
-                return store_closed(request)
+            if await run_in_threadpool(control.locked):
+                return await run_in_threadpool(store_closed, request)
             return JSONResponse({"error": str(e)}, status_code=400)
 
     def desktop_reply(h, what, body, sign=None):
@@ -8806,7 +8806,7 @@ def make_app(control: Control):
             o = await run_in_threadpool(control.order, str(body.get("host") or ""), str(body.get("what") or ""), str(body.get("target") or ""), user=who)
         except KiwiError as e:
             if await run_in_threadpool(control.locked):
-                return store_closed(request)
+                return await run_in_threadpool(store_closed, request)
             return JSONResponse({"error": str(e)}, status_code=400)
         return o
 
@@ -10284,8 +10284,8 @@ def make_app(control: Control):
             if "split" in body:
                 await run_in_threadpool(control.set_device_split, name, body["split"], who)
         except KiwiError as e:
-            if control.locked():
-                return store_closed(request)
+            if await run_in_threadpool(control.locked):
+                return await run_in_threadpool(store_closed, request)
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
         return JSONResponse(dict(control.device_info(name) or {"name": name}, may_split=control.may_split(who, name)),
                             headers={"Cache-Control": "no-store"})

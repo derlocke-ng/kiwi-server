@@ -100,7 +100,7 @@ class Tools:
         elif argv[0] == "debugfs" and "-R" in argv:
             out = "Type: directory" if argv[2] in ("stat /etc", "stat /etc/systemd", "stat /etc/systemd/system", "stat /var", "stat /var/lib") else ""
         for a in given:
-            if os.path.isfile(a):
+            if os.path.isfile(a) and self.clean(a) != a:       # (one of the test's own: the names inside an ISO are no files of this computer)
                 self.said += ["    < " + self.clean(a)] + ["    | " + ln for ln in self.clean(util.read_text(a)).splitlines()]
         for a in argv[1:]:
             if str(a).endswith("/out.iso") or (argv[0] in ("coreos-installer", "xorriso") and str(a).endswith(".iso") and "/out/" in str(a)):

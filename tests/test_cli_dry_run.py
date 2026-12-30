@@ -205,7 +205,7 @@ class TestNothingIsChanged(Base):
         body = src[src.index("def cmd_accounts(args):"):src.index("def import_rows(")]
         first_act = min(body.index(w) for w in ("accounts_erase(", "accounts_export(", "remote.run("))
         self.assertLess(guard - src.index("def cmd_accounts(args):"), first_act)       # before anything is asked of a machine
-        self.assertEqual(set(cli.ACCOUNT_READS), {"factors", "login", "list", "invites", "requests", "groups", "members", "where"})
+        self.assertEqual(set(cli.ACCOUNT_READS), {"factors", "login", "list", "invites", "requests", "groups", "members", "where", "users"})
 
 
 class TestVpsDryRun(Base):

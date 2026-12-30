@@ -61,6 +61,10 @@ from kiwiserver import fleettext, onion as onionmod  # noqa: E402
 from kiwiserver import qr, starter  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 import vpn_start  # noqa: E402
+from test_run_apart import AS_SYSTEMD  # noqa: E402
+
+# systemd-run --collect --unit=NAME COMMAND: the unit here and now, its command as systemd reads it ($$, ${NAME})
+UNIT_HERE = 'mapfile -d "" -t cmd < <(' + AS_SYSTEMD + '"${@:3}")\nexec "${cmd[@]}"\n'
 from vpn_start import as_commands  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+0000000000000000000 test@kiwi"
@@ -1962,7 +1966,7 @@ class TestAdopt(Base):
         self.addCleanup(shutil.rmtree, work, True)
         os.makedirs(os.path.join(work, "bin"))
         for name, text in (("systemctl", 'echo "systemctl $*" >> %s/did\n[ "$1" = is-active ] && exit 3\nexit 0\n' % work),
-                           ("systemd-run", 'shift 2\nexec "$@"\n')):     # the unit: its command, here and now
+                           ("systemd-run", UNIT_HERE)):     # the unit: its command, here and now
             path = os.path.join(work, "bin", name)
             write(path, "#!/bin/bash\n" + text)
             os.chmod(path, 0o755)
@@ -1995,7 +1999,7 @@ class TestAdopt(Base):
         control node's own machine before its update, and the job said ok: no new release ever reached it."""
         work = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, work, True)
-        for name, text in (("systemctl", '[ "$1" = is-active ] && exit 3\nexit 0\n'), ("systemd-run", 'shift 2\nexec "$@"\n')):
+        for name, text in (("systemctl", '[ "$1" = is-active ] && exit 3\nexit 0\n'), ("systemd-run", UNIT_HERE)):
             write(os.path.join(work, name), "#!/bin/bash\n" + text)
             os.chmod(os.path.join(work, name), 0o755)
         env = dict(os.environ, PATH=work + os.pathsep + os.environ["PATH"])

@@ -29,7 +29,7 @@ from . import facts, fleettext, form as formmod, logins as loginsmod, onion as o
 from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, machtable, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import applyask, careful as carefulmod, install as installmod, jobsummary, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
-from . import osimage as osimagemod, reinstall as reinstallmod, renew as renewmod, selfunlock, leaving
+from . import osimage as osimagemod, ownapply, reinstall as reinstallmod, renew as renewmod, selfunlock, leaving
 from .areas import NOT_REMOVED
 from .config import TARGETS
 from .targets.armbian import build as armbian_build, image as armbian_t
@@ -6580,7 +6580,8 @@ own_note() {
 }
 own_note"""
 OWN_LOOK = "{ [ ! -x %s ] || %s now; }" % (OWN_GUARD_PATH, OWN_GUARD_PATH)
-UPDATE_OWN_GUARDED = "own_note\n%s\nimages=$?\n%s" % (UPDATE_IMAGES, OWN_LOOK)
+# (own_images: where the answer for each image is kept for the job, ownapply.py)
+UPDATE_OWN_GUARDED = "own_note\n{ %s\n} | tee \"${own_images:-/dev/null}\"\nimages=${PIPESTATUS[0]}\n%s" % (UPDATE_IMAGES, OWN_LOOK)
 
 
 def fleet_identities(fleet):
@@ -6882,10 +6883,11 @@ SELF_APPLY = ("if systemctl is-active -q kiwi-self-apply.service 2>/dev/null; th
               "systemctl reset-failed kiwi-self-apply 2>/dev/null; systemd-run --collect --unit=kiwi-self-apply bash -c %s")
 
 
-def self_apply(update=False, role=None, address=None, follow=False):
+def self_apply(update=False, role=None, address=None, follow=False, job=""):
     """What the control node's own machine runs to apply itself (SELF_APPLY). At its end, however it
     ended, its agent reports at once, as after any other apply (machineagent.after_apply): the page
-    showed the report from before it, restarts that no longer waited among it (9 Dec 2026, the lab)."""
+    showed the report from before it, restarts that no longer waited among it (9 Dec 2026, the lab).
+    `job`: the control node's job it is for, which reads how it ended when it restarted the page (ownapply.py)."""
     body = "{ " + (role or run_role()) + "; }; role=$?; [ $role = 0 ] || role=${rc:-$role}"
     body += "; images=0; if [ $role = %d ]; then echo 'Applied. Some apps still wait. The machine tries again.' >&2; role=0; fi" % NOT_UP
     if update:      # (what the page runs, noted before the role, which brings a newer release itself; looked at after
@@ -6898,8 +6900,12 @@ def self_apply(update=False, role=None, address=None, follow=False):
         body += "; [ $role != 0 ] || ip -o -4 addr show scope global | grep -qF ' %s/' || /usr/local/bin/kiwi-stack address %s || true" % (
             ip.split("/")[0], " ".join(shlex.quote(x) for x in [ip, gateway] + dns))
     # Only the update's 75 means that the machine will try again. A role that could not get the lock failed.
-    body += "; systemctl start --no-block %s.service 2>/dev/null; [ $role != 75 ] || exit 1; [ $role = 0 ] || exit $role; exit $images" % agentmod.UNIT
-    return body if follow else SELF_APPLY % shlex.quote(body)
+    body += "; systemctl start --no-block %s.service 2>/dev/null; end=$role; [ $role != 75 ] || end=1; [ $role != 0 ] || end=$images" % agentmod.UNIT
+    if job:
+        body = unitshmod.PRELUDE + ownapply.begins(job) + body + "\n" + ownapply.ends()
+    body += "\nexit $end"
+    # (as in remote.run_apart: systemd fills in ${NAME} of a unit's command, with nothing where it knows none. $$ is its word for a $)
+    return body if follow else SELF_APPLY % shlex.quote(body.replace("$", "$$"))
 
 
 def own_keys_again(args, fleet, hosts, roles, ms):
@@ -7367,7 +7373,7 @@ def cmd_apply(args):
                     # An earlier apply may have no update at all. Follow only the unit we start, by its own log and exit.
                     out = remote.run(tgt, "if systemctl is-active -q kiwi-self-apply.service; then echo 'kiwi-self-apply: running'; else systemctl reset-failed kiwi-self-apply 2>/dev/null || true; fi").decode()
                 else:
-                    out = remote.run(tgt, self_apply(update, role=own_role, address=address)).decode(errors="replace")
+                    out = remote.run(tgt, self_apply(update, role=own_role, address=address, job=ownapply.job())).decode(errors="replace")
                 if "kiwi-self-apply: running" in out:
                     if update:
                         skipped.append(h.name)
@@ -7379,7 +7385,7 @@ def cmd_apply(args):
                 if update:
                     lines = []
                     util.say("%s: applying itself and updating its container images" % h.name)
-                    rc, tgt = remote.run_apart(tgt, self_apply(True, role=own_role, address=address, follow=True), prefix=prefix,
+                    rc, tgt = remote.run_apart(tgt, self_apply(True, role=own_role, address=address, follow=True, job=ownapply.job()), prefix=prefix,
                                                again=lambda: remote.reach(h), images=lines, unit="kiwi-self-apply")
                     image_result(h.name, rc, lines, after_boot)
                     if rc not in (0, 75):

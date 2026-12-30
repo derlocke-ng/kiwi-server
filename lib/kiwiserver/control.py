@@ -38,7 +38,7 @@ import yaml
 
 from . import targets as systems
 from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
-from . import applyask, shape as shapemod, updateskip
+from . import applyask, ownapply, shape as shapemod, updateskip
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -7758,7 +7758,7 @@ class Control:
             log = os.path.join(self.jobs_dir, meta["id"] + ".log")
             from . import jobsummary
             self._kept_logs[meta["id"]] = {"at": 0, "kept": jobsummary.Kept(self.LOG_KEPT), "lock": threading.Lock()}
-            env = self._env()
+            env = dict(self._env(), **{ownapply.JOB: meta["id"]})
             # a log that cannot be written (the RAM disk full, the research of 13 Dec 2026): the job ends as failed and
             # says so, never "running" for ever with its thread gone
             try:
@@ -7920,29 +7920,7 @@ class Control:
                 with contextlib.suppress(OSError, ValueError, KiwiError):
                     self.role_note(erased)
         said = kept.get("summary") or {}
-        why = {k: v for k, v in (("error", said.get("stopped")), ("left", said.get("left"))) if v}
-        if meta["action"] in CHANGES:           # how it ended, in the log that outlives a restart (a machine's History)
-            failed = self._failed_hosts(meta) if len(meta["hosts"]) > 1 and meta["state"] == "failed" else None
-            if meta["action"] == "update" and meta["state"] in ("failed", "stopped") and said.get("steps"):
-                # History is per machine. One can be done, another still waiting and a third have failed.
-                for s in said["steps"]:
-                    result = "stopped" if s["state"] in ("waiting", "left", "skipped") else s["state"]
-                    self.audit(meta["user"], "update", hosts=[s["name"]], job=meta["id"], result=result,
-                               person=meta.get("person"), error=s.get("error") or "")
-            elif failed:                          # several at once: each machine's own result
-                for res, names in (("ok", [h for h in meta["hosts"] if h not in failed]),
-                                   ("failed", [h for h in meta["hosts"] if h in failed])):
-                    if names:
-                        self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res, person=meta.get("person"))
-            else:
-                self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"], person=meta.get("person"),
-                           **(why if meta["state"] == "failed" else {}),
-                           **(self._erase_said(meta) if meta["action"] == "erase" else {}),
-                           **(self._export_said(meta) if meta["action"] == "export" else {}),
-                           **({"kept": meta["kept"]} if meta.get("kept") else {}),
-                           **({"left": meta["left"]} if meta.get("left") else {}),
-                           **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}),
-                           **({"part": meta["module"]} if meta["action"] == "old-data" and meta.get("module") else {}))
+        self._say_ended(meta, said)
         try:
             self.fleet_info(fresh=True)         # an apply changes what the next step is
         except (OSError, ValueError):
@@ -8005,6 +7983,32 @@ class Control:
         from . import export as exportmod
         pw = exportmod.password()
         return {"job": self.start("export", user=user, at=name, module=",".join(parts), secret=pw), "password": pw}
+
+    def _say_ended(self, meta, said):
+        """How a job ended, in the log that outlives a restart (a machine's History). `said`: its summary, {} for none."""
+        why = {k: v for k, v in (("error", said.get("stopped")), ("left", said.get("left"))) if v}
+        if meta["action"] in CHANGES:
+            failed = self._failed_hosts(meta) if len(meta["hosts"]) > 1 and meta["state"] == "failed" else None
+            if meta["action"] == "update" and meta["state"] in ("failed", "stopped") and said.get("steps"):
+                # History is per machine. One can be done, another still waiting and a third have failed.
+                for s in said["steps"]:
+                    result = "stopped" if s["state"] in ("waiting", "left", "skipped") else s["state"]
+                    self.audit(meta["user"], "update", hosts=[s["name"]], job=meta["id"], result=result,
+                               person=meta.get("person"), error=s.get("error") or "")
+            elif failed:                          # several at once: each machine's own result
+                for res, names in (("ok", [h for h in meta["hosts"] if h not in failed]),
+                                   ("failed", [h for h in meta["hosts"] if h in failed])):
+                    if names:
+                        self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res, person=meta.get("person"))
+            else:
+                self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"], person=meta.get("person"),
+                           **(why if meta["state"] == "failed" else {}),
+                           **(self._erase_said(meta) if meta["action"] == "erase" else {}),
+                           **(self._export_said(meta) if meta["action"] == "export" else {}),
+                           **({"kept": meta["kept"]} if meta.get("kept") else {}),
+                           **({"left": meta["left"]} if meta.get("left") else {}),
+                           **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}),
+                           **({"part": meta["module"]} if meta["action"] == "old-data" and meta.get("module") else {}))
 
     def _failed_hosts(self, meta):
         """The machines a job of several names as failed (`failed: a, b`, its last words), or None. Of a restart: those that
@@ -11167,6 +11171,7 @@ class Control:
         """At start: a job kept as running ended with this node's restart (its own apply, an update): it says so."""
         d = os.path.join(self.dir, "jobs")
         cut = self._cut = []        # (said in the audit log once the node can write it: _say_cut)
+        own = ownapply.read(self.dir)
         for f in (sorted(os.listdir(d))[-20:] if os.path.isdir(d) else []):
             p = os.path.join(d, f)
             with contextlib.suppress(OSError, ValueError):
@@ -11176,16 +11181,80 @@ class Control:
                         and meta.get("hosts") == [os.environ.get("KIWI_CONTROL_HOST")] and time.time() - float(meta.get("ended") or 0) < 7200:
                     util.write_text(p, json.dumps(dict(meta, back=time.time())), 0o600)
                 if meta.get("state") in ("waiting", "running"):
-                    meta.update(state="restarted", ended=time.time())
+                    # its own machine goes on applying itself, or is through: the job ends with that (_own_applied)
+                    goes_on = own.get("job") == meta["id"] and meta.get("action") in self.OWN_APPLIES and ("exit" in own or ownapply.runs(own))
+                    if goes_on:
+                        meta.update(state="running", goes_on=True)
+                        self._own_job = meta["id"]
+                    else:
+                        meta.update(state="restarted", ended=time.time())
                     # how far it came, while its log is still in RAM (a restart of the container, not of the machine):
                     # the summary kept before was the one from its start (research, 13 Dec 2026)
                     with contextlib.suppress(OSError, ValueError, KeyError):
                         if self._summed(meta) and os.path.isfile(self._log_path(meta["id"])):
                             meta["summary"] = self.summary(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
+                    if goes_on:
+                        continue
                     if meta.get("action") == "admin-login":
                         util.write_text(os.path.join(self.jobs_dir, f), json.dumps(meta), 0o600)
                     cut.append(meta)
+
+    OWN_APPLIES = ("apply", "update", "setup")      # (not self-update: the network's update follows its restart, handed_tick)
+    _own_job = None         # a job that goes on over this node's restart: its own machine applies itself (ownapply.py)
+
+    def _own_applied(self):
+        """The job that this node's restart did not cut, because its own machine went on applying itself: it ends as that did, by what
+        the unit left in this node's folder. With the store closed too: its line in the audit log comes once it is open (_say_cut).
+        A unit that ended without a word (a power cut, killed): the job was cut by the restart, as any other."""
+        if not self._own_job:
+            return
+        note, p = ownapply.read(self.dir), os.path.join(self.dir, "jobs", self._own_job + ".json")
+        mine = note.get("job") == self._own_job
+        if mine and "exit" not in note and ownapply.runs(note):
+            return
+        jid, self._own_job = self._own_job, None
+        meta = json.loads(util.read_text(p))
+        if meta["id"] != jid or meta.get("ended"):
+            return
+        meta.pop("goes_on", None)
+        meta["ended"] = self.clock()
+        if mine and "exit" in note:
+            self._own_ended(meta, note)
+        else:
+            meta["state"] = "restarted"
+        util.write_text(p, json.dumps(meta), 0o600)
+        self._write(meta)
+        self._cut.append(meta)
+
+    def _own_ended(self, meta, note):
+        """How a job ends whose last machine is this node's own (`note`: ownapply.read). A machine it had not reached: cut, as before."""
+        from . import jobsummary
+        me, update = os.environ.get("KIWI_CONTROL_HOST") or "", meta["action"] == "update"
+        lines, rc = ownapply.said(me, update, note)
+        log = self._log_path(meta["id"])
+        if os.path.isfile(log):             # (what follows reads it: _note_applied, History, a person)
+            with contextlib.suppress(OSError):
+                with open(log, "a") as fh:
+                    fh.write("".join(x + "\n" for x in lines))
+        mine = jobsummary.summarize([me], lines, "ok" if rc == 0 else "stopped" if rc == 75 else "failed", update=update)["steps"][0]
+        said = meta.get("summary") or {"stopped": "", "left": []}
+        steps = [s for s in said.get("steps") or [] if s["name"] != me]
+        cut = [s for s in steps if s["state"] in ("waiting", "running", "left")]
+        failed = [s for s in [mine] + steps if s["state"] == "failed"]
+        if failed:
+            for s in cut:
+                s.update(state="left", step="")
+            meta.update(state="failed", rc=1, error=failed[0]["error"] if len(meta["hosts"]) == 1 or not failed[0]["error"] else
+                        "%s: %s" % (failed[0]["name"], failed[0]["error"]))
+            said.update(stopped=meta["error"], left=[s["name"] for s in cut])
+        elif cut:
+            meta["state"] = "restarted"
+        elif rc == 75:
+            meta.update(state="stopped", rc=75, said="Update unfinished. Choose Retry to try again now.")
+        else:
+            meta.update(state="ok", rc=0)
+        meta["summary"] = dict(said, steps=[mine if s["name"] == me else s for s in said.get("steps") or [mine]])
 
     def _say_guard(self):
         """What the guard of this node's own update did while no page answered (kiwi-own-guard on its machine: the image
@@ -11200,12 +11269,27 @@ class Control:
         it had not reached. Without it a cut update read as done (research, 13 Dec 2026)."""
         cut, self._cut = getattr(self, "_cut", []), []
         for meta in cut:
+            if meta["state"] != "restarted":            # (it went on over the restart: _own_applied)
+                self._say_own(meta)
+                continue
             if meta.get("action") not in CHANGES:
                 continue
             left = [s["name"] for s in (meta.get("summary") or {}).get("steps") or [] if s.get("state") in ("waiting", "left", "running")]
             with contextlib.suppress(OSError, ValueError):
                 self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],
                            result="restarted", **({"left": left} if left else {}))
+
+    def _say_own(self, meta):
+        """What _run_job does when a job ends, for one that ended while it was this node's own machine that worked (_own_ended)."""
+        with self._ending, contextlib.suppress(OSError, ValueError):
+            if meta["action"] in ("apply", "update"):
+                self._note_applied(meta)
+            if meta["action"] == "update" and (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
+                selfupdate.done(self.dir)
+        self._say_ended(meta, meta["summary"])
+        self._gen += 1
+        with contextlib.suppress(OSError, ValueError):
+            self.fleet_info(fresh=True)
 
     def say_cut_before(self):
         """After a takeover: the jobs that the control node before had begun and whose end its audit log does not have, said as
@@ -11337,6 +11421,8 @@ class Control:
         What it changed until then stays; its machines say it at their next look. True when it was running."""
         proc = self._procs.get(jid)
         meta = self.job(jid) or {}
+        if meta.get("goes_on"):             # (a unit of its own on this node's machine: nothing of it runs here)
+            return False
         if proc is None and meta.get("state") in ("waiting", "running"):
             # not begun: it never will (Kiwi offers Stop while a job waits too); _run sees it before it starts anything,
             # and right after (a Stop in the instant between "running" and its process: CI, 13 Dec 2026)
@@ -15953,6 +16039,10 @@ class Control:
                 self.netboot_sweep()        # an installer past its time goes, also while the store is closed
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                 util.warn("control: the installers that wait: %s" % e)
+            try:
+                self._own_applied()         # its own machine's apply that outlived this node's restart: also while the store is closed
+            except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                util.warn("control: how its own machine's apply ended: %s" % e)
             try:                            # (first: until it is done nothing else can be changed)
                 self.finish_change()
                 self._say_owed()

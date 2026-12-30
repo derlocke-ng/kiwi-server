@@ -35,6 +35,10 @@ them without a word.
 `waiting` → `running` → `ok`, `failed`, `stopped` or `restarted`. The names stay: Kiwi and Kiwi Server read them.
 A waiting job gets three fields: `priority`, `position` (how many jobs are before it) and `waits` (why, in words).
 
+An apply or an update of the control node's own machine restarts the control node, and goes on there as a unit of its own. The job stays
+`running` over that restart, with `goes_on`, and ends as the unit did: the unit leaves how it ended in the control node's folder
+(`ownapply.py`). Any other job that a restart cuts ends as `restarted`.
+
 ## Order
 
 | Priority | Who | Examples |

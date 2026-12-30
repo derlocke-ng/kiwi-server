@@ -1419,7 +1419,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 <label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off" required>
 <button class="primary">Adopt again</button></form>{% endif %}
 {% if archive %}<a class="btn primary" href="{{ archive.href }}">Download zip</a> <span class="muted">One download only.</span>{% endif %}
-{% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
+{% if job.state == "running" and not job.goes_on %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
 {% if job.state == "waiting" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? It has not begun: nothing changes.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- each machine: how it went, why one failed, who is left (jobsummary.py); the full log behind it -#}
@@ -8200,7 +8200,7 @@ def make_app(control: Control):
         if j["action"] == "update" and j.get("network_update") is False:
             title = "Updating %s" % what
         say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
-               "running": "Working… this can take a few minutes.",
+               "running": "The control node restarted. Its own apply still runs." if j.get("goes_on") else "Working… this can take a few minutes.",
                "ok": "Done.", "failed": uimod.job_failed(j),
                "restarted": "The control node restarted during this job: its own update. It is back.",
                "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
@@ -8322,7 +8322,8 @@ def make_app(control: Control):
             return login_page()
         need_job_of(request, jid)
         if not control.stop(jid, user=u):
-            return went(request, "/jobs/" + jid, error="Nothing was stopped: this job had ended.")
+            return went(request, "/jobs/" + jid, error="Nothing was stopped: the control node's own apply still runs."
+                        if (control.job(jid) or {}).get("goes_on") else "Nothing was stopped: this job had ended.")
         return went(request, "/jobs/" + jid, "This job stops now: what it changed until now stays.")
 
     @app.post("/jobs/{jid}/again")
@@ -13386,6 +13387,7 @@ def make_app(control: Control):
 
     # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
     JOB_FIELDS = ("id", "action", "hosts", "user", "person", "state", "started", "ended", "rc", "module", "summary", "error", "restarts_control", "back", "unlocked",
+                  "goes_on",        # (this node restarted under it, and its own machine still applies itself: it cannot be stopped)
                   # its place in the queue (docs/design/jobs.md): who it yields to, and while it waits how many are before it
                   "priority", "asked", "position", "waits")
 

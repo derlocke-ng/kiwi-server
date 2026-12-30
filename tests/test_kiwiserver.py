@@ -31132,6 +31132,31 @@ class TestFirstRunPage(StoreBase):
                                    "result": "restarted"}])[0]
         self.assertEqual(own["state"], "ok")                                    # its own restart at its last step: done
 
+    def test_the_nodes_own_update_is_done_once_it_runs_the_newer_release(self):
+        """kiwi2, 30 Dec 2026: each update left "restarted" with this machine "applying" and a Retry beside the finished one."""
+        from kiwiserver import selfupdate
+        self.made()
+        me, kept = sorted(self.data()["hosts"])[0], os.path.join(self.c.dir, "jobs")
+        os.makedirs(kept, exist_ok=True)
+        meta = {"id": "20261230-000000-aaaaaa", "action": "self-update", "hosts": [me], "user": "anna", "state": "running",
+                "started": time.time(), "ended": None, "rc": None, "restarts_control": True, "ask": {}}
+        major, minor, patch = selfupdate.version(VERSION)
+        older = "%d.%d.0" % (major, minor - 1)
+        for n, (before, job, state) in enumerate(((older, None, "ok"), (VERSION, None, "restarted"), (older, "another", "restarted"))):
+            meta["id"] = "20261230-000000-aaaaa%d" % n
+            with self.subTest(before=before, job=job), mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": me}):
+                write(os.path.join(kept, meta["id"] + ".json"), json.dumps(meta))
+                write(os.path.join(self.c.jobs_dir, meta["id"] + ".log"), ":: %s: sending the role script to x\n" % me)
+                selfupdate.hand_over(self.c.dir, "anna", before, VERSION, time.time(), self_job=job or meta["id"])
+                again = controlmod.Control(self.c.fleet_path, run_dir=self.c.run, kiwi_cmd=self.c.kiwi)
+                again.store = self.c.store
+                got = again.job(meta["id"])
+                self.assertEqual((got["state"], [s["state"] for s in got["summary"]["steps"]]), (state, ["ok" if state == "ok" else "running"]))
+                again._say_cut()
+                again._say_cut()
+                self.assertEqual([e["result"] for e in again.audit_tail(20) if e.get("job") == meta["id"]], [state])     # said once
+                self.assertEqual(bool(controlmod.Control.retry(got)), state != "ok")
+
     def test_the_control_node_prunes_the_backup_servers_once_a_week(self):
         """The research of 13 Dec 2026 (D4): only a timer on a PC pruned, so the control node never did, and its own
         note told people to type a command. It prunes each backup server that is due, a week after its last prune."""

@@ -11,6 +11,41 @@
 - **Generated passwords** for LUKS, account exports and Jabber now have four groups of five characters separated by dots. Existing passwords stay the same.
 - Kiwi turns off **Boot SSH** on servers that can start with Tang alone: with the first apply after a start that Tang unlocked. The control node keeps Boot SSH. Your own settings still apply. To keep Boot SSH on, use the switch in **Disk unlock** or set `unlock.ssh: true` under `defaults:`.
 
+## 2.452.0 — logins of one's own in every app, jobs that wait in a queue, what somebody leaves behind goes to somebody else
+
+- **Logins is a page of its own** (a machine's page, *Logins…*). It says whose each login is, shows one password at a time, and Activity names the login that was shown. It is for admins only.
+- **When somebody leaves**, *Offboard…* asks per app who takes over. Their access in every app ends first: user off, sessions, app passwords, tokens and SSH keys. Then Nextcloud's files, calendars and address books, Forgejo's repositories and Paperless' documents go to the person you chose. *Handed over* is said only after a look at what that person has now. Nothing is deleted. It works without the accounts app too.
+- **Whose a device or a controller is** is asked at *Add…* and stands under ⋮ *Person…*. *Offboard…* goes by it.
+- **Single sign-on for an app that people use already:** *Enable single sign-on* asks which account takes over which of its users, so nobody starts with an empty one.
+- **Paperless:** the network's admins are admins there with their own accounts. Whoever was made a superuser inside Paperless and is no admin of the network is a normal user after the next login through the accounts.
+- **Jobs wait in a queue.** A job for a busy machine waits instead of being refused, and one job can follow another. Waiting jobs outlive a restart of the control node. Activity and Kiwi Server show them, each with *Stop*.
+- **The saved LUKS password is tried** once a month and after each change, without opening anything. A disk it does not open is a warning. *Ways in* on the Recovery plan counts them.
+- **Old LUKS passwords leave a desktop's disk** when the network has set a new one and another way in is proven.
+- **Two Tang servers fit on every newly installed disk:** its LUKS header is larger. On an older disk the room is checked before a binding, and the old binding goes only after the new one has opened the disk.
+- **Boards:** *Set up* finds a board at its new address by its own key. A board has one address before and after its disk opens, a missing SD card is named, and an image takes the newest Armbian commit whose kernel is ready.
+- **A machine that was set up anew is reached by its name again.** Its new SSH host key counts once it is proven, and the key of the install before goes.
+- **An encrypted board without a Tang server** no longer restarts by itself for updates, where it would wait for its password.
+- **Linked networks:** a change of what they may reach no longer restarts the VPN. Connections that stay allowed go on.
+- **Offsite copy after a rebuild** of the backup server goes on by itself when a clean-up had run before its first copy.
+- **The control node's own apply** ends as it ended, also when it restarted the control node on the way. A check that could not be made counts as no wrong password.
+- **Commands on a controller** that change the network go to the control node, or say that the change stays on that computer. An `apply` with an option the control node's job has no word for runs there as before, and the result is sent afterwards.
+- **Offboard** says what no key rotation ends, names a controller without a person once, and ends a key's step by itself when a missing machine reports later.
+- **A question an apply stops with** is kept whole and asked once. The old copy of an app's data goes only right after a last look at the containers.
+- A new device reaches both masters at once, and one that leaves is taken from both at once. A stalled SSH connection no longer delays it.
+- An apply from another controller leaves the network's names on the name servers as the control node wrote them. A machine without Python 3 no longer offers to write SD cards.
+- Volume folders left by a change of the container runtime show their size without slowing down the machine's reports.
+- A secret store whose making was cut off names the way out. It no longer asks for a key nobody saw.
+- When an account is erased, Git deletes it as the owner of Forgejo's data, whatever user its container starts as.
+- **An app that is removed takes its sign-in client along.** The accounts app forgets it, but only with the app's own secret, so a client that somebody else uses stays. When the accounts do not answer, the control node tries again by itself.
+- XMPP sign-up refuses the names of its admins.
+- Kiwi can offer its own screen for a credential reset. Without it the page says where, as before.
+- Docs: web requests are in the system journal, and in files only on machines strangers can reach. A disabled person's Nextcloud files and calendar can be handed over.
+- **Docker** holds restarts for the update window, updates on a nearly full disk and goes on without the registry, as Podman does.
+- Operating systems: install media, boot login, disks, firewall, updates and recovery are in each system's own folder. Nothing changes for a network.
+- Require 2FA: an account that has only a password adds a second factor at its next login on the control page and sees nothing else until then. The setting names these accounts before you save it. When the accounts do not answer, nobody is locked out.
+- Credential reset: when the control node's answer is lost, the device asks again for half a minute and says to keep the new recovery key and password. Before, it could say that nothing had changed.
+- Stack: kiwi-modules 0.251.0, kiwi-stack 0.14.0.
+
 ## 2.451.0 — admins log in as themselves everywhere, disk unlock for a VPN group, long lists
 
 - **Admins with accounts log in as themselves everywhere**, also in Kiwi Server and on the phone. Then there is no network password any more: the recovery key is the one emergency key. A network with one admin and one password works as before. *Use accounts for admins* under Controllers makes the change, once each admin has logged in.

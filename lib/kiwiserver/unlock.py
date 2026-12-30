@@ -818,6 +818,14 @@ def _right(listing, wanted_tree):
     return not keys or all(keys.get(s) == _sig(wanted_tree, keys=True) for s in slots)
 
 
+def _same_way(listing, trees):
+    """Is the disk bound to the Tang servers, addresses and threshold of one of `trees`, whatever their keys are now?"""
+    def way(sig):
+        return sig and (sig[0], tuple(sorted(u for u, _keys in sig[1])), tuple(sorted(way(x) for x in sig[2])))
+    wanted = [_sig(t) for t in trees]
+    return any(got in wanted for got in [way(k) for k in _bound_keys(listing).values() if k] + _bound_sigs(listing))
+
+
 def _bound_sigs(listing):
     """The shape of each binding on the disk (_sig), in the order of _bound."""
     out = []
@@ -1416,6 +1424,18 @@ def _binding_trees(host, servers, fresh=False):
     return tree_of(*keys), (tree_of(*keys, route=0), tree_of(*keys, route=-1))
 
 
+def _boot_ssh_first(host, tgt, servers, images=None):
+    """Boot SSH in its boot system, before its binding changes. An older kernel's that was not made does not hold the binding up: only
+    a person at its screen starts that one."""
+    try:
+        _ssh_network(host, tgt)
+        if _initramfs_ssh(host, tgt, servers, images) and images_left(host)[1]:
+            raise KiwiError("A boot image could not be updated.")
+    except KiwiError as e:
+        host.boot_ssh_pending = True
+        raise BootSSHFailed("The Tang binding stays. %s" % e) from e
+
+
 def bind(host, tgt, servers, force=False):
     """Bind the disk to the host's rings; what is already right stays as it is. `force`: bound
     again even so, to the rings' keys as they are now (a ring's keys were rotated)."""
@@ -1437,13 +1457,7 @@ def bind(host, tgt, servers, force=False):
     # When a machine comes to need Boot SSH, put it in before replacing any existing binding.
     first = getattr(host, "boot_ssh_reason", "") in ("control-node", "tunnel", "circle")
     if first:
-        try:
-            _ssh_network(host, tgt)
-            if _initramfs_ssh(host, tgt, servers, said):
-                raise KiwiError("A boot image could not be updated.")
-        except KiwiError as e:
-            host.boot_ssh_pending = True
-            raise BootSSHFailed("The Tang binding stays. %s" % e) from e
+        _boot_ssh_first(host, tgt, servers, said)
     # (asked only while there is a Boot SSH to take out, and before a new binding: that one has opened no start yet)
     alone = tang_only(host)
     proof = [] if alone and not _boot_ssh_out(host) and b"tang" in remote.run(tgt, OPENED_BY_TANG).split() else None
@@ -1497,9 +1511,10 @@ def bind(host, tgt, servers, force=False):
         from . import tangkeys
         tangkeys.applied_now(host.fleet, host.name, tangkeys.binding(host.cfg["unlock"]))
     if alone:
-        if proof and not there and not images_left(host)[0]:
+        # (out before: looked at again, as with the switch off. A deployment of before that is back has it, with the keys of then)
+        if _boot_ssh_out(host) or proof and not there and not images_left(host)[0]:
             boot_ssh_off(host, tgt, said, proven=True)
-        elif not _boot_ssh_out(host):
+        else:
             keep_boot_ssh(host, tgt, servers, said)
         if _boot_ssh_out(host) and hasattr(boot, "timeouts"):
             boot.timeouts(host, tgt)
@@ -1963,6 +1978,10 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
             except KiwiError as e:
                 util.warn("%s: %s" % (host.name, str(e).splitlines()[-1][:160]))
     keep = bool(old) and not force and any(_right(listing, t) for t in singles)
+    if tang_only(host) and _boot_ssh_out(host) and not _same_way(listing, (wanted_tree,) + tuple(singles)):
+        # no start has shown that its boot system reaches them there: Boot SSH is back until one has, as with a first binding
+        util.say("%s: Boot SSH is back until Tang has unlocked the disk at a start: the way to its Tang servers is a new one" % host.name)
+        _boot_ssh_first(host, tgt, servers)
     lines = [key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if lend else "",
              "keep" if keep else json.dumps(singles[0], separators=(",", ":")) if singles else ""]
     failed = tangkeys.lend(host.fleet, servers, [host.name], 2) if lend else {}

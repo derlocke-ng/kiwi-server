@@ -47,12 +47,16 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   does not stop this as long as enough others answer. Where more than one has to answer, an open emergency key does.
   Until then each apply keeps Boot SSH up to date, with the controllers' keys of now, and counts as done. A start
   with Self-unlock on, or a new binding, waits for the next start. When a machine comes to need Boot SSH, Apply
-  installs it before removing the old Tang binding. Switching Boot SSH off yourself needs no Tang check.
+  installs it before removing the old Tang binding. So it does for a machine whose Boot SSH is out already when its Tang
+  servers get another address, route or threshold: no start has shown that its boot system reaches them there. New Tang
+  keys at the same address bring nothing back. A machine without Boot SSH that does not answer is shown as unreachable
+  with "it may wait for its Tang servers, or its LUKS password at its screen". Switching Boot SSH off yourself needs no Tang check.
   `secrets/unlock_controllers.installed.json` has the controllers' keys in each boot system, and `false` for a
   machine whose Boot SSH was taken out. A machine that is not in it counts as having it. New install media and the
   first apply of a new machine take the `false` away.
   `unlock.boot_ssh_off` removes the SSH server, its login keys, its host key and the tunnel key from the boot system.
-  On CoreOS and uCore this takes effect at the next boot. The previous deployment keeps it until the next OS update.
+  On CoreOS and uCore this takes effect at the next boot. The previous deployment keeps it until the next OS update. Every
+  apply looks again, so a deployment of before that is back (a rollback, a power cut before the change was written) is cleaned.
   On Debian and Armbian every kernel's boot system is made as set, on or off, not only the newest one's: each image carries
   a mark of what went into it, and an apply makes again the ones without the mark of now (`unlock.BOOT_IMAGES`). An image is
   right only when update-initramfs said so and lsinitramfs read it whole; on an Armbian board its uInitrd is that image too,

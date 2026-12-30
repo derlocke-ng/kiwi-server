@@ -10386,7 +10386,9 @@ ks_main() {
         its disk opens only at its screen, so it may wait there (as Power on says it). Not for one with Boot SSH: that is asked."""
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "fig": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": [], "ssh": False}},
-            "kiwano": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": []}}}})
+            "kiwano": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": []}},
+            "plum": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": ["home"]}}}})
+        unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {"plum": False})        # (an apply took Boot SSH out: Tang opens it)
         with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
                 mock.patch.object(unlock, "waiting_place", lambda h, tunnels=True: None):
             rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
@@ -10394,6 +10396,7 @@ ks_main() {
         self.assertEqual(len(got["fig"]), 1, got)
         self.assertRegex(got["fig"][0], r"^unreachable: fig does not answer \(.*\); it may wait for its LUKS password at its screen$")
         self.assertNotIn("LUKS password", " ".join(got["kiwano"]))
+        self.assertRegex(got["plum"][0], r"; it may wait for its Tang servers, or its LUKS password at its screen$")
 
     def test_asleep_in_its_window_is_no_problem_in_the_status(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {

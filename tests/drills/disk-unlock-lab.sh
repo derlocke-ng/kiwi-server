@@ -19,7 +19,7 @@
 # VMHOST (default lemlab, ~/kiwi-dev/LEM-LAB.md: ssh `lemlab` is root in the VM host's container) needs virsh, qemu-img and
 # xorriso, and Debian's cloud image in /mnt/nvme_2tb/share/virt/kiwi-lab/debian-13.qcow2 (lab-vm.sh downloads it); another
 # VM host (VMHOST=sh3: virsh as its user) is asked for room itself before each new VM (room: ROOM_GB, ROOM_LOAD). PREFIX
-# (default u458) names the VMs, the network (PREFIX-net, 10.85.0.0/24, NAT) and the folder on the VM host. The network's folder
+# (default u458) names the VMs, the network (PREFIX-net, SUBNET.0/24, default 10.85.0, NAT) and the folder on the VM host. CPUS: a VM's (2). The network's folder
 # is in RAM here (KIWI_LAB_DIR, default $XDG_RUNTIME_DIR/PREFIX-lab), keys as plain files, nothing in this computer's keyring.
 # The LUKS password and the console password are test values (LAB_PASSWORD).
 set -u
@@ -29,7 +29,8 @@ D=/mnt/nvme_2tb/share/virt/$P-lab
 NET=$P-net
 L=${KIWI_LAB_DIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$P-lab}
 PW=${LAB_PASSWORD:-kiwilab1}             # a test value: short, the same on every keyboard layout
-T1=10.85.0.10 T2=10.85.0.11 M=10.85.0.20
+N=${SUBNET:-10.85.0} CPUS=${CPUS:-2}
+T1=$N.10 T2=$N.11 M=$N.20
 top=$(cd "$(dirname "$0")/../.." && pwd)
 V="virsh -c qemu:///system"
 fails=0
@@ -86,14 +87,14 @@ vmhost_up() {
     if ! host "$V net-info $NET" >/dev/null 2>&1; then
         host "cat > $D/net.xml <<'XML'
 <network><name>$NET</name><forward mode='nat'/><bridge name='virbr-$P' stp='on' delay='0'/>
-<ip address='10.85.0.1' netmask='255.255.255.0'/></network>
+<ip address='$N.1' netmask='255.255.255.0'/></network>
 XML
 $V net-define $D/net.xml >/dev/null && $V net-start $NET >/dev/null" || { say "FAIL the network $NET"; return 1; }
     fi
 }
 room() {        # GB: room for a VM of that memory on VMHOST: lemonaide's lab by its limits (lemroom.sh); another VM host by
     # ROOM_GB of memory available (default 10) and a load under ROOM_LOAD (default 16), waited for up to 30 minutes
-    [ "$VMHOST" = lemlab ] && { ~/kiwi-dev/tools/lemroom.sh 2 "$1" >/dev/null; return; }
+    [ "$VMHOST" = lemlab ] && { ~/kiwi-dev/tools/lemroom.sh "$CPUS" "$1" >/dev/null; return; }
     local i r
     for i in $(seq 60); do
         r=$(host "awk '/^MemAvailable/ { print int(\$2 / 1048576) }' /proc/meminfo; cut -d' ' -f1 /proc/loadavg" | tr '\n' ' ')
@@ -129,11 +130,11 @@ ethernets:
   lab0:
     match: {name: \"e*\"}
     addresses: [$addr/24]
-    routes: [{to: default, via: 10.85.0.1}]
-    nameservers: {addresses: [10.85.0.1]}
+    routes: [{to: default, via: $N.1}]
+    nameservers: {addresses: [$N.1]}
 NC
         xorriso -as mkisofs -quiet -output ../seed-$name.iso -volid cidata -joliet -rock user-data meta-data network-config
-        cd .. && virt-install --connect qemu:///system --name $P-$name --memory $mem --vcpus 2 --cpu host-passthrough --boot uefi --import \
+        cd .. && virt-install --connect qemu:///system --name $P-$name --memory $mem --vcpus $CPUS --cpu host-passthrough --boot uefi --import \
             --disk path=$D/$name.qcow2,bus=virtio ${extra:+--disk path=$D/$name-luks.qcow2,bus=virtio} --disk path=$D/seed-$name.iso,device=cdrom \
             --osinfo linux2022 --graphics none --noautoconsole --network network=$NET,model=virtio \
             --serial unix,path=$D/$name.serial,mode=bind >/dev/null
@@ -163,7 +164,7 @@ hosts:
   $P-tang:
     role: node
     target: debian
-    network: {address: $T1/24, gateway: 10.85.0.1, dhcp: false}
+    network: {address: $T1/24, gateway: $N.1, dhcp: false}
     node:
       modules: [tang]
       tang:
@@ -171,7 +172,7 @@ hosts:
   $P-tang2:
     role: node
     target: debian
-    network: {address: $T2/24, gateway: 10.85.0.1, dhcp: false}
+    network: {address: $T2/24, gateway: $N.1, dhcp: false}
     node:
       modules: [tang]
       tang:
@@ -179,7 +180,7 @@ hosts:
   $P-m:
     role: node
     target: debian
-    network: {address: $M/24, gateway: 10.85.0.1, dhcp: false}
+    network: {address: $M/24, gateway: $N.1, dhcp: false}
     unlock:
       rings: [t1]
       minutes: 1

@@ -7912,7 +7912,7 @@ def without_tang(h, tgt, control=False):
     if unlock.ssh_only(h):
         try:
             unlock.boot_ssh(h, tgt)
-            if unlock.images_left(h)[0]:
+            if unlock.images_left(h)[1]:        # (an older kernel's: only a person at its screen starts it)
                 raise KiwiError("A boot image could not be updated.")
         except KiwiError as e:
             h.boot_ssh_pending = True
@@ -10126,9 +10126,9 @@ def cmd_status(args):
                 e = "%s: kiwi-server unlock %s %s --addresses" % (shown, args.fleet, h.name)
             if at or not (new or let):
                 key = "locked" if at else "boot-key" if stranger else "unreachable"
-            if key == "unreachable" and unlock._way(h) == "by a person" and not unlock.takes_password(h):
-                # (its disk opens only at its screen: a start nobody saw ends there, as wake.cause says it)
-                shown = "%s; it may wait for its LUKS password at its screen" % shown
+            if key == "unreachable" and unlock._way(h) in ("by a person", "by itself") and not unlock.takes_password(h):
+                # (no Boot SSH to look at: a start nobody saw ends there, as wake.cause says it)
+                shown = "%s; it may wait for its %sLUKS password at its screen" % (shown, "Tang servers, or its " if unlock.wanted(h) else "")
             problems = [facts.problem("bad", ("%s" if at or stranger or new or let else "unreachable: %s") % shown, key)]
             if at and any(x["copied"] for x in new):
                 problems.insert(0, facts.problem("bad", "its key is used at another address at the same time: its disk may have been copied",

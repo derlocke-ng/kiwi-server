@@ -5,7 +5,7 @@ make. The other side is one VM: the LAN at home with its Tang server, a hotel's 
 of the Tang server behind it, with the real Tang image and the key script of kiwi-server.
 
     away-boot.py [--host lemlab] [--modules KIWI-MODULES] up            the networks, that VM, the images
-    away-boot.py [--host lemlab] build debian|fedora                    the laptop's disk: with the slot for home alone (base) and with both (away)
+    away-boot.py [--host lemlab] build debian|fedora [base] [away]      the laptop's disk: with the slot for home alone (base) and with both (away)
     away-boot.py [--host lemlab] run debian|fedora [CASE ...] [--runs 3]
     away-boot.py [--host lemlab] down                                   everything of lk461 gone, the images too
 
@@ -54,6 +54,9 @@ case "$1 $2" in
 "home off"|"public off") podman stop -t 1 "tang-$1" >/dev/null ;;
 "t "*) n=$2; shift 2; podman exec -i "tang-$n" sh -s -- "$@" < /root/keys.sh ;;
 "knocks "*) nft list table inet knocks | sed -n 's/.*counter packets \([0-9]*\).*/\1/p' ;;
+"keep "*|"back "*) d=$(podman volume inspect -f '{{.Mountpoint}}' tang-public)      # (a laptop removed: its key is gone for good, and the next case needs it)
+    if [ "$1" = keep ]; then rm -rf /root/kept; cp -a "$d" /root/kept
+    elif [ -d /root/kept ]; then podman stop -t 1 tang-public >/dev/null; find "$d" -mindepth 1 -delete; cp -a /root/kept/. "$d/"; rm -rf /root/kept; podman start tang-public >/dev/null; sleep 2; fi ;;
 "asked "*) podman logs "tang-$2" 2>&1 | grep -c 'POST /rec/' ;;
 esac
 exit 0
@@ -70,7 +73,7 @@ podman load -q < /root/tang.tar; rm /root/tang.tar
 i=$(podman images -q | head -n 1); podman rm -f tang-home tang-public >/dev/null 2>&1 || true
 podman run -d --name tang-home -p 192.168.50.30:7500:7500 -v tang-home:/db "$i" >/dev/null
 podman run -d --name tang-public -p 203.0.113.1:%d:7500 -v tang-public:/db -v /root/public.sh:/public.sh:ro --entrypoint /bin/sh "$i" /public.sh >/dev/null
-sleep 3; for n in home public; do bash /root/world t $n keys quince | cut -d' ' -f4- > /root/$n.adv; done; wc -c /root/*.adv
+sleep 3
 ''' % PORT
 
 # In the build VM: its own system copied onto the laptop's LUKS disk, then Kiwi Agent's functions in there
@@ -91,7 +94,7 @@ if [ "$1" = base ]; then
     for d in boot home var; do ! mountpoint -q /$d || rsync -aHAXx --exclude=/cache/ /$d/ /mnt/r/$d/; done       # (subvolumes of their own on Fedora)
     u=$(cryptsetup luksUUID $L); echo "lap UUID=$u none luks,discard" > /mnt/r/etc/crypttab; mkdir -p /mnt/r/var/cache; echo "/dev/mapper/lap / ext4 defaults 0 1" > /mnt/r/etc/fstab
     touch /mnt/r/etc/cloud/cloud-init.disabled; [ ! -e /mnt/r/etc/selinux/config ] || sed -i 's/^SELINUX=.*/SELINUX=permissive/' /mnt/r/etc/selinux/config
-    printf '[Unit]\nAfter=multi-user.target\n[Service]\nType=oneshot\nExecStart=/bin/sh -c "{ cat /run/kiwi-away/*.log; echo LK461-UP; } > /dev/ttyS0 2>&1"\n[Install]\nWantedBy=multi-user.target\n' \
+    printf '[Unit]\nAfter=multi-user.target\n[Service]\nType=oneshot\nExecStart=/bin/sh -c "{ cat /run/kiwi-away/*.log; journalctl -b -o cat --no-pager -u kiwi-away.service; echo LK461-UP; } > /dev/ttyS0 2>&1"\n[Install]\nWantedBy=multi-user.target\n' \
         > /mnt/r/etc/systemd/system/lk461-up.service
     ln -sf ../lk461-up.service /mnt/r/etc/systemd/system/multi-user.target.wants/lk461-up.service
     rm -f /mnt/r/etc/systemd/system/*.wants/*wait-online*
@@ -250,12 +253,15 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         return ("st=/var/lib/kiwi-client; mkdir -p $st; err=/root/err; NETKEY=\nsay() { echo \"said: $*\" >> /root/said; }; disksay() { say \"$@\"; }\n" + c.RETIRE + k.luks.TANG_ROOM
                 + cut("luks() {", 'if [ "${1:-}" = prove-disk ]') + cut("unlocked() {", "toml_list() {"))
 
-    def build(self, system):
-        self.sh("for v in lap bld-debian bld-fedora; do virsh -q -c qemu:///system destroy lk461-$v 2>/dev/null; done; cd %s; rm -f %s-*.qcow2; qemu-img create -q -f qcow2 %s-base.qcow2 5G" % (D, system, system))
-        adv = {n: self.vm("net", "cat /root/%s.adv" % n).strip() for n in ("home", "public")}
+    def build(self, system, parts):
+        self.sh("for v in lap bld-debian bld-fedora; do virsh -q -c qemu:///system destroy lk461-$v 2>/dev/null; done; cd %s; rm -f %s-away.qcow2" % (D, system))
+        if "base" in parts:
+            self.sh("cd %s; rm -f %s-base.qcow2; qemu-img create -q -f qcow2 %s-base.qcow2 5G" % (D, system, system))
+        self.world("back now")
+        adv = {n: self.world("t %s keys quince" % n).strip().split(" ", 3)[3] for n in ("home", "public")}
         policy = {"home": '{"t":1,"pins":{"tang":[{"url":"http://192.168.50.30:7500","adv":%s}]}}' % adv["home"],
                   "away": '{"t":1,"pins":{"tang":[{"url":"http://vpn.example.org:%d","adv":%s}]}}' % (PORT, adv["public"])}
-        for what in ("base", "away"):
+        for what in parts:
             if what == "away":
                 self.sh("cd %s; qemu-img create -q -f qcow2 -b %s-base.qcow2 -F qcow2 %s-away.qcow2" % (D, system, system))
             self.start("bld-" + system, IMAGES[system], "52:54:00:46:1c:0%d" % (3 if system == "debian" else 4),
@@ -276,12 +282,14 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         self.world("phone %s" % ("on" if phone else "off"))
         self.world("home %s" % ("on" if home else "off"))
         self.world("public on")
+        self.world("back now")              # (after a run that was cut off)
         n = int(time.time())
         self.world("t home close quince", check=False)
         self.world("t home may %d 1 %s" % (n, "" if who.startswith("home:") else "quince"))
         self.world("t public close quince", check=False)
         self.world("t public may %d 1 %s" % (n, "quince" if who == "auto" else ""))
         if who == "removed":
+            self.world("keep now")
             self.world("t public gone quince")
         if not public:
             self.world("public off")
@@ -330,6 +338,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         with open("%s/%s-%s-%d.log" % (LOGS, system, case, number), "w") as f:
             f.write(log)
         self.world("public on")
+        self.world("back now")
         asked = dict({n: int(self.world("asked " + n) or 0) - before[n] for n in before}, knocks=int(self.world("knocks")) - knocks)
         at = {k: round(v - at.get("go", 0), 1) for k, v in at.items() if k != "go"}
         res = dict(system=system, case=case, run=number, at=at, asked=asked, by=re.findall(r"kiwi-away (\w+), (\d+) s: \S+ unlocked by slot (\d+)", log))
@@ -359,7 +368,7 @@ if __name__ == "__main__":
     if a.what in ("up", "down"):
         getattr(lab, a.what)()
     elif a.what == "build":
-        lab.build(a.system)
+        lab.build(a.system, a.cases or ["base", "away"])
     else:
         bad = [r for c in a.cases or list(CASES) for r in (lab.one(a.system, c, i) for i in range(1, a.runs + 1)) if r["wrong"]]
         print("%d wrong" % len(bad))

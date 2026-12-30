@@ -9711,9 +9711,10 @@ def _app_of(fleet, roles, ms, acc, key):
     from . import erase as erasemod, handover
     name, _s, app = (key or "").strip().partition("/")
     h = fleet.hosts.get(name)
+    if h is not None and h.role in roles:
+        rolesmod.resolve_settings(roles[h.role], h, ms)
     if not handover.KEY.fullmatch((key or "").strip()) or h is None or app not in handover.PARTS or app not in (h.modules or []):
         raise KiwiError("no such app: %s. MACHINE/APP, one of %s" % (key, ", ".join(handover.PARTS)))
-    rolesmod.resolve_settings(roles[h.role], h, ms)
     return erasemod.machine(h, modmod.PREFIX[roles[h.role].node_type], acc), app
 
 
@@ -9767,12 +9768,13 @@ def joins_now(args, fleet, roles, ms, up):
     want = [x for x in peoplemod.joins(statemod.read(_state_dir(fleet)).get("people") or {}) if x[0].partition("/")[0] in up]
     if not want:
         return
-    hosts = [h for h in fleet.hosts.values() if h.role in roles and not h.validate(roles)]
-    acc = next((h for h in sorted(hosts, key=lambda h: h.name) if "accounts" in (h.modules or [])), None)
+    hosts = sorted((h for h in fleet.hosts.values() if h.role in roles and not h.validate(roles)), key=lambda h: h.name)
+    for h in hosts:
+        rolesmod.resolve_settings(roles[h.role], h, ms)
+    acc = next((h for h in hosts if "accounts" in (h.modules or [])), None)
     if acc is None:
         return
     try:
-        rolesmod.resolve_settings(roles[acc.role], acc, ms)
         ids = {n: i for i, n in erasemod.ids(erasemod.machine(acc, modmod.PREFIX[roles[acc.role].node_type], acc), "nobody", remote.run, remote.reach)[1].items()}
     except KiwiError as e:
         util.warn("single sign-on: the users that an account takes over wait for the next apply: %s" % e)

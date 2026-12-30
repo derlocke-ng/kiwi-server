@@ -1,20 +1,27 @@
 """Who takes over (backlog 742): what somebody who leaves owns in Nextcloud, Forgejo and Paperless goes to somebody else there before their
 access ends (lib/kiwiserver/handover.py), as steps of an offboarding (offboard.py)."""
+import argparse
+import contextlib
+import io
 import json
 import os
 import re
 import shlex
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
+
+import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_offboard import OffboardTest as Base, flat, person  # noqa: E402
 from test_people import ANNA, BEN, CARLA, NOW, Network, answer, fleet_people, host, person as account  # noqa: E402
-from kiwiserver import cli, fleetstate, handover, offboard, people, ui, util  # noqa: E402
+from kiwi_test import own_network  # noqa: E402
+from kiwiserver import cli, fleetstate, handover, offboard, people, remote, ui  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 IDS = {"anna": ANNA, "ben": BEN, "carla": CARLA}
@@ -269,11 +276,86 @@ for _n in [n for n in dir(HandOver) if n.startswith("test_")]:
         setattr(JoinTest, _n, None)
 
 
+class CommandTest(unittest.TestCase):
+    """`kiwi-server accounts` handover, users and join, and the end of an apply, in a network with and one without the accounts app."""
+
+    def network(self, *modules):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        own_network(self)
+        self.path, self.dir = os.path.join(t.name, "fleet.yaml"), t.name
+        with open(self.path, "w") as f:
+            yaml.safe_dump({"defaults": {"admin": {"user": "core", "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ made@up"]}, "domain": "home"},
+                            "hosts": {"fig": {"role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"},
+                                              "node": {"modules": ["reverse-proxy", *modules], "vpn": False}}}}, f)
+
+    def run_(self, tgt, script, data=None, timeout=None, **_kw):
+        if "KIWI-EARLIER" in script:
+            return ("KIWI-LIST %s\nKIWI-EARLIER %s\n" % (json.dumps([{"name": [n], "uuid": [i]} for n, i in IDS.items()]), '{"earlier": []}')).encode()
+        return self.apps.run(tgt, script, data, timeout)
+
+    def kiwi(self, *words, rc=0, then=None):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(remote, "run", self.run_), mock.patch.object(remote, "reach", lambda h, o=None: h.name), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(then() if then else cli.main(["accounts", self.path, *words]), rc, err.getvalue())
+        self.err = err.getvalue()
+        return next((json.loads(x) for x in reversed(out.getvalue().splitlines()) if x.startswith("{")), None)
+
+    def test_without_accounts(self):
+        self.apps = Apps(own=True)
+        self.network("cloud", "git", "paperless")
+        got = self.kiwi("handover", "carla")
+        self.assertEqual([(x["key"], x["user"], x["has"]) for x in got["apps"]], [
+            ("fig/cloud", "carla", "212 files, 1 calendar"), ("fig/git", "carla", "2 repositories, 1 organisation"), ("fig/paperless", "carla", "38 documents")])
+        got = self.kiwi("handover", "carla", "fig/cloud", "ben")
+        self.assertEqual((got["came"], self.apps.cloud["ben"]["files"], self.apps.cloud["carla"]["on"]), ("212 files, 1 calendar", 212, False))
+        self.kiwi("handover", "carla", "fig/paperless", "-")
+        self.assertEqual((self.apps.papers["carla"]["on"], self.apps.papers["carla"]["documents"]), (False, 38))
+        self.kiwi("handover", "carla", "fig/immich", "ben", rc=1)
+        self.kiwi("handover", "carla", "fig/git", "ben", "--dry-run")
+        self.assertIn(("carla", "wiki"), self.apps.repos)
+
+    def test_with_accounts_the_user_stays_on(self):
+        self.apps = Apps()
+        self.network("accounts", "cloud", "git", "paperless")
+        self.assertEqual([p[0] for p in self.kiwi("handover", "carla")["apps"][0]["people"]], ["anna", "ben"])
+        self.kiwi("handover", "carla", "fig/git", "ben")
+        self.assertEqual((("ben", "wiki") in self.apps.repos, self.apps.git["carla"]["off"]), (True, False))       # (people.py ends the account there)
+        self.kiwi("handover", "carla", "fig/git", "dora", rc=1)
+        self.assertIn("no account called dora", self.err)
+
+    def test_users_that_accounts_take_over_with_the_next_apply(self):
+        self.apps = Apps(own=True)
+        self.network("accounts", "cloud", "git", "paperless")
+        self.assertEqual([u["account"] for u in self.kiwi("users", "fig/paperless")["users"]], ["anna", "ben", "carla"])
+        got = self.kiwi("join", "fig/paperless", "carla=carla", "ben=-")
+        self.assertEqual(got["users"], [{"user": "carla", "account": "carla", "done": False}, {"user": "ben", "account": "", "done": False}])
+        self.assertEqual(people.joins(fleet_people(self.dir)), [("fig/paperless", "carla", "carla")])
+        self.assertEqual({u["user"]: u["noted"] for u in self.kiwi("users", "fig/paperless")["users"]}["carla"], "carla")
+
+        def applied():
+            args = argparse.Namespace(fleet=self.path, ssh=None)
+            cli.joins_now(args, *cli.load(args), {"fig"})
+            return 0
+        self.kiwi(then=applied)                 # (applied, but its single sign-on is not there yet: it goes on waiting)
+        self.assertEqual((self.apps.papers["carla"]["id"], len(people.joins(fleet_people(self.dir)))), ("", 1))
+        self.apps.connected = True
+        self.apps.dead.add("paperless")
+        self.kiwi(then=applied)
+        self.assertIn("carla does not have the user carla yet", self.err)
+        self.apps.dead.clear()
+        self.kiwi(then=applied)
+        self.assertEqual((self.apps.papers["carla"]["id"], self.apps.papers["ben"]["id"], people.joins(fleet_people(self.dir))), (CARLA, "", []))
+        for word in ("carla", "carla=dora", "carla=anna carla"):
+            self.kiwi("join", "fig/paperless", word, rc=1)
+        self.assertEqual(people.joins(fleet_people(self.dir)), [])
+
+
 class HoldTest(unittest.TestCase):
     """An app where something is handed over ends the account no earlier (people.hold); the others at once."""
 
     def test_only_that_app_waits(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             n = Network(tmp, [host("fig", "cloud", "git")])
             for app in ("cloud", "git"):

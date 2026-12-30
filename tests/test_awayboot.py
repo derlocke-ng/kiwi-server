@@ -32,7 +32,7 @@ class TestTheLoop(unittest.TestCase):
         self.w("bin/clevis-luks-common-functions", 'clevis_luks_unlock_device_by_slot() {\n    echo "$2" >> %s/asked\n    [ ! -e "%s/hangs.$2" ] || sleep 20\n'
                '    [ -e "%s/opens.$2" ] && echo the-key\n}\n' % (self.t, self.t, self.t))
         self.w("bin/curl", '#!/bin/bash\necho "${@: -1}" >> %s/probed\n[ -e %s/home ]\n' % (self.t, self.t))
-        self.w("bin/ip", '#!/bin/bash\necho "$*" >> %s/ip\ncase "$*" in "-4 route show default") cat %s/route 2>/dev/null ;; esac\nexit 0\n' % (self.t, self.t))
+        self.w("bin/ip", '#!/bin/bash\necho "$*" >> %s/ip\ncase "$*" in "-4 route show default") cat %s/route 2>/dev/null ;; *"addr show dev"*) cat %s/address."$6" 2>/dev/null ;; *"addr show"*) cat %s/address.* 2>/dev/null ;; esac\nexit 0\n' % ((self.t,) * 4))
         self.w("bin/udhcpc", '#!/bin/bash\necho "$*" >> %s/dhcp\n[ -e %s/lease ] && echo default > %s/route\n' % (self.t, self.t, self.t))
         for name in ("mount", "nmcli", "systemctl", "pidof"):
             self.w("bin/" + name, '#!/bin/bash\necho "%s $*" >> %s/said\n%s\n' % (name, self.t, "exit 1" if name in ("pidof", "nmcli") else ""))
@@ -40,10 +40,11 @@ class TestTheLoop(unittest.TestCase):
         text = awayboot.LOOP
         for a, b in (("/run/systemd/ask-password", "/ask"), ("/run/kiwi-away", "/run/kiwi-away"), ("/run/NetworkManager", "/run/NetworkManager"),
                      ("/run/net-", "/run/net-"), ("/sys/class/net", "/net"), ("/usr/lib/systemd/systemd-reply-password", "/reply"), ("/etc/resolv.conf", "/resolv"),
-                     (awayboot.DIR, "/files")):
+                     ("/etc/initrd-release", "/initrd-release"), (awayboot.DIR, "/files")):
             self.assertIn(a, text)
             text = text.replace(a, self.t + b)
-        self.w("loop", text)
+        self.assertIn('echo "${t%%.*}"', text)
+        self.w("loop", text.replace('echo "${t%%.*}"', 'echo "$((${t%%.*} * ${FAST:-1}))"'))
         os.makedirs(self.t + "/files")
         for n, x in (("lan", awayboot.LAN), ("phone", awayboot.PHONE)):
             self.w("files/%s.nmconnection" % n, x)
@@ -72,9 +73,9 @@ class TestTheLoop(unittest.TestCase):
         self.w("net/%s/carrier" % name, "%d\n" % carrier)
         self.w("net/%s/ifindex" % name, "%d\n" % index)
 
-    def run_loop(self, how, until=None, seconds=4.0):
-        """The loop for so long, or until this file is there."""
-        p = subprocess.Popen(["bash", self.t + "/loop", how], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]), stdout=subprocess.PIPE,
+    def run_loop(self, how, until=None, seconds=4.0, fast=1):
+        """The loop for so long, or until this file is there. fast: its clock runs so many times faster."""
+        p = subprocess.Popen(["bash", self.t + "/loop", how], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], FAST=str(fast)), stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, start_new_session=True)
         end = time.monotonic() + (seconds if until is None else 25)
         while time.monotonic() < end and not (until and self.read(until)):
@@ -112,7 +113,7 @@ class TestTheLoop(unittest.TestCase):
     def test_without_a_network_it_asks_for_no_address(self):
         self.ask()
         self.card("enp1s0", 0)
-        self.run_loop("lan")
+        self.run_loop("lan", fast=10)
         self.assertEqual((self.read("run/kiwi-away/state"), self.read("dhcp"), self.read("asked")), ("none\n", "", ""))
 
     def test_one_that_leads_nowhere_holds_up_no_other(self):
@@ -155,6 +156,85 @@ class TestTheLoop(unittest.TestCase):
             self.w(f, "")
         self.run_loop("phone", until="replied")
         self.assertEqual(set(self.read("asked").split()), {"1"})
+
+    def test_fedora_at_home_the_first_slot_and_never_the_second(self):
+        """Clevis's own loop asked at home before there was a network, failed at once, and the second slot opened (2 of 3 starts, lab, 30 Dec)."""
+        self.ask()
+        self.card("enp1s0", 1)
+        for f in ("opens.1", "opens.31"):
+            self.w(f, "")
+        self.w("route", "default via 10.77.5.143\n")                    # (a phone's; the LAN card has a cable in and no address yet)
+        self.run_loop("nm", seconds=3)
+        self.assertEqual((self.read("asked"), self.read("replied")), ("", ""))
+        self.w("address.enp1s0", "2: enp1s0 inet 192.168.2.77/24\n")
+        self.w("home", "")
+        self.run_loop("nm", until="replied")
+        self.assertEqual(set(self.read("asked").split()), {"1"})
+
+    def test_fedora_away_a_lan_that_gives_no_address_holds_it_up_for_seconds_only(self):
+        self.ask()
+        self.card("enp1s0", 1)
+        self.w("route", "default via 10.77.5.143\n")
+        self.w("opens.31", "")
+        self.run_loop("nm", seconds=3)
+        self.assertEqual(self.read("asked"), "")
+        self.run_loop("nm", until="replied", fast=10)
+        self.assertEqual(set(self.read("asked").split()), {"31"})
+
+    def test_a_card_without_a_link_yet_holds_the_phone_up_for_six_seconds(self):
+        """A network card takes seconds for its link: a phone that is there first is not the way out at home."""
+        self.ask()
+        self.card("enp1s0", 0)
+        self.w("route", "default via 10.77.5.143\n")
+        self.run_loop("nm", seconds=3)
+        self.assertEqual(self.read("asked"), "")
+        self.run_loop("nm", until="asked", fast=10)
+        self.assertEqual(set(self.read("asked").split()), {"31"})
+        os.remove(self.t + "/route")
+        self.run_loop("lan", seconds=3)
+        self.assertEqual(self.read("run/kiwi-away/state"), "cable\n")
+        self.run_loop("lan", seconds=3, fast=10)
+        self.assertEqual(self.read("run/kiwi-away/state"), "none\n")
+
+    def test_a_wireless_card_is_waited_for_by_nobody(self):
+        self.ask()
+        self.card("wlp2s0", 0)
+        os.makedirs(self.t + "/net/wlp2s0/phy80211")
+        self.w("route", "default via 10.77.5.143\n")
+        self.run_loop("nm", until="asked", seconds=3)
+        self.assertEqual(set(self.read("asked").split()), {"31"})
+
+    def test_at_home_a_master_that_does_not_answer_holds_nothing_up(self):
+        """Debian: Clevis's own loop asks both slots in turn and can stand still at the second. This one tries the first meanwhile, after Clevis's turn."""
+        self.ask()
+        for f in ("home", "opens.1", "hangs.31"):
+            self.w(f, "")
+        self.w("route", "default via 192.168.2.1\n")
+        self.run_loop("lan", seconds=4)
+        self.assertEqual(self.read("asked"), "")
+        self.run_loop("lan", until="replied", fast=10)
+        self.assertEqual(set(self.read("asked").split()), {"1"})
+
+    def test_clevis_waits_for_the_first_address_in_the_boot_system_alone(self):
+        def waits():
+            p = subprocess.Popen(["bash", self.t + "/loop", "wait"], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]))
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+            time.sleep(1.5)
+            return p
+        self.assertEqual(waits().poll(), 0)                             # (a disk asked for later, in the running system)
+        self.w("initrd-release", "")
+        p = waits()
+        self.assertIsNone(p.poll())
+        self.card("enp1s0", 1)
+        self.w("address.usb0", "3: usb0 inet 10.77.5.12/24\n")         # (a phone was first: the LAN is still waited for)
+        time.sleep(1.5)
+        self.assertIsNone(p.poll())
+        self.w("address.enp1s0", "2: enp1s0 inet 192.168.2.77/24\n")
+        self.assertEqual(p.wait(5), 0)
+        self.assertFalse(os.path.isdir(self.t + "/run/kiwi-away"))      # (that folder says that this start had the loop)
+        self.assertIn("ExecStartPre=-%s/loop wait\n" % awayboot.DIR, awayboot.WAIT)
+        self.assertIn(awayboot.WAITS, awayboot.DRACUT)
 
     def test_networkmanager_is_started_once(self):
         self.ask()

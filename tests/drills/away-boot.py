@@ -31,7 +31,7 @@ NETS = {"lk461-nat": "<forward mode='nat'/><bridge name='lk461n' stp='off' delay
 IMAGES = {"debian": D + "/img/debian-13-generic-amd64.qcow2", "fedora": os.path.dirname(D) + "/kiwi-lab/fedora-45.qcow2"}
 
 WORLD = r'''#!/bin/bash
-# world knocks: the connections to the public port so far. world cable home|hotel|off, world phone on|off, world home|public on|off, world t home|public ARGS (the key script), world asked home|public
+# world knocks: the connections to the public port so far. world internet on|off. world cable home|hotel|none|off (none: a cable in, and no DHCP), world phone on|off, world home|public on|off, world t home|public ARGS (the key script), world asked home|public
 C=$(ip -br link | awk '$3 == "52:54:00:46:1c:01" {print $1}'); U=$(ip -br link | awk '$3 == "52:54:00:46:1c:02" {print $1}')
 serve() { # NAME CARD ADDRESS
     pkill -f "[d]nsmasq.*$1.pid"; sleep .2
@@ -46,6 +46,8 @@ nft add rule inet away pre iifname "$U" ip daddr 192.168.50.0/24 counter drop
 nft list table inet knocks >/dev/null 2>&1 || { nft 'table inet knocks { chain pre { type filter hook prerouting priority -310; }; }'
     nft add rule inet knocks pre iifname "{ $C, $U }" ip daddr 203.0.113.1 'tcp flags & (syn | ack) == syn' counter; }
 case "$1 $2" in
+"internet "*) nft 'table inet outside; flush table inet outside; table inet outside { chain pre { type filter hook prerouting priority -300; }; }'
+    [ "$2" = on ] || { nft add rule inet outside pre iifname "{ $C, $U }" ip daddr 203.0.113.1 counter drop; nft add rule inet outside pre iifname "{ $C, $U }" meta l4proto "{ tcp, udp }" th dport 53 counter drop; } ;;
 "cable "*) pkill -f "[d]nsmasq.*cable.pid"; ip addr flush dev "$C"; ip route del blackhole 192.168.50.0/24 2>/dev/null; ip link set "$C" up
     case $2 in home) ip addr add 192.168.50.1/24 dev "$C"; ip addr add 192.168.50.30/24 dev "$C"; serve cable "$C" 192.168.50.1 ;;
     hotel) ip addr add 10.20.30.1/24 dev "$C"; ip route add blackhole 192.168.50.0/24; serve cable "$C" 10.20.30.1 ;; esac ;;
@@ -95,7 +97,7 @@ if [ "$1" = base ]; then
     for d in boot home var; do ! mountpoint -q /$d || rsync -aHAXx --exclude=/cache/ /$d/ /mnt/r/$d/; done       # (subvolumes of their own on Fedora)
     u=$(cryptsetup luksUUID $L); echo "lap UUID=$u none luks,discard" > /mnt/r/etc/crypttab; mkdir -p /mnt/r/var/cache; echo "/dev/mapper/lap / ext4 defaults 0 1" > /mnt/r/etc/fstab
     touch /mnt/r/etc/cloud/cloud-init.disabled; [ ! -e /mnt/r/etc/selinux/config ] || sed -i 's/^SELINUX=.*/SELINUX=permissive/' /mnt/r/etc/selinux/config
-    printf '[Unit]\nAfter=multi-user.target\n[Service]\nType=oneshot\nExecStart=/bin/sh -c "{ cat /run/kiwi-away/*.log; journalctl -b -o cat --no-pager -u kiwi-away.service; echo LK461-UP; } > /dev/ttyS0 2>&1"\n[Install]\nWantedBy=multi-user.target\n' \
+    printf '[Unit]\nAfter=multi-user.target\n[Service]\nType=oneshot\nExecStart=/bin/sh -c "{ cat /run/kiwi-away/*.log; journalctl -b -o short-monotonic --no-pager -u kiwi-away.service -u clevis-luks-askpass.service; echo LK461-UP; } > /dev/ttyS0 2>&1"\n[Install]\nWantedBy=multi-user.target\n' \
         > /mnt/r/etc/systemd/system/lk461-up.service
     ln -sf ../lk461-up.service /mnt/r/etc/systemd/system/multi-user.target.wants/lk461-up.service
     rm -f /mnt/r/etc/systemd/system/*.wants/*wait-online*
@@ -133,6 +135,15 @@ CASES = {
     "home-only-demand": ("home", "home", 0, 1, 1, "home:8", None, "the same PC On demand: 8 s after the prompt Unlock disk"),
     "home-only-nonet": ("home", "off", 0, 1, 1, "auto", 0.5, "the same PC without a network"),
     "home-usb": ("away", "home-usb", 1, 1, 1, "auto", None, "a laptop at home with that adapter: the public port is not asked"),
+    "home-away-demand": ("away", "home", 0, 1, 1, "never", None, "at home Automatic, away On demand, and nobody presses anything"),
+    "home-phone-away-demand": ("away", "home", 1, 1, 1, "never", None, "the same with the phone in"),
+    "home-away-off": ("away", "home", 0, 1, 1, "removed", None, "at home Automatic, away Off by now: its key there is gone, its slot not yet"),
+    "home-no-internet": ("away", "home", 0, 1, "cut", "auto", None, "at home, the master and every name server away"),
+    "docked-phone": ("away", "none", 1, 1, 1, "auto", None, "a cable in that gives no address (a dock, a NAS), away by the phone"),
+    "docked-pw": ("away", "none", 0, 1, 1, "auto", 0.5, "that cable alone, the password typed at once"),
+    "docked-phone-pw": ("away", "none", 1, 1, 1, "auto", 0.5, "that cable and the phone, the password typed at once"),
+    "docked-base-pw": ("base", "none", 0, 1, 1, "auto", 0.5, "that cable alone, the slot for home alone: the measure"),
+    "home-no-internet-demand": ("away", "home", 0, 1, "cut", "home:12", None, "the same On demand: 12 s after the prompt Unlock disk"),
     "home-phone": ("away", "home", 1, 1, 1, "auto", None, "at home with the phone in: the same"),
     "home-demand": ("away", "home", 0, 1, 1, "home:8", None, "On demand at home: 8 s after the prompt Unlock disk opens the home's key"),
     "home-demand-base": ("base", "home", 0, 1, 1, "home:8", None, "the same, the slot for home alone: the measure"),
@@ -158,10 +169,10 @@ def wrong(case, res):
             out.append("it opened without the password")
         elif at["up"] - at["typed"] > 15:
             out.append("%.1f s after the password" % (at["up"] - at["typed"]))
-    if disk != "away" or cable == "off" and not phone:
+    if disk != "away" or cable in ("off", "none") and not phone:
         if asked["knocks"]:
             out.append("the public port was asked without a slot or a network")
-    elif not cable.startswith("home") and not asked["knocks"]:
+    elif not cable.startswith("home") and not asked["knocks"] and typed != 0.5:
         out.append("the public port was never asked: the case shows nothing")
     if who[:5] in ("open:", "home:") and at["up"] < at.get("allowed", 999):
         out.append("it opened before Unlock disk")
@@ -290,6 +301,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         disk, cable, phone, home, public, who, typed, _what = CASES[case]
         self.world("cable %s" % ("home" if cable in ("off", "home-usb") else cable))
         self.world("phone %s" % ("on" if phone and cable != "home-usb" else "off"))
+        self.world("internet %s" % ("off" if public == "cut" else "on"))
         self.world("home %s" % ("on" if home else "off"))
         self.world("public on")
         self.world("back now")              # (after a run that was cut off)
@@ -380,6 +392,7 @@ if __name__ == "__main__":
     elif a.what == "build":
         lab.build(a.system, a.cases or ["base", "home", "away"])
     else:
+        lab.vm("net", "cat > /root/world", WORLD.encode())
         bad = [r for c in a.cases or list(CASES) for r in (lab.one(a.system, c, i) for i in range(1, a.runs + 1)) if r["wrong"]]
         print("%d wrong" % len(bad))
         sys.exit(1 if bad else 0)

@@ -144,7 +144,7 @@ class TestLowMemory(unittest.TestCase):
             for n, ln in enumerate(lines):
                 if "clevis luks pass" not in ln or ln.lstrip().startswith("#") or re.search(r"(^|[^0-9])>/dev/null", ln.split("clevis luks pass", 1)[1].split("|")[0]):
                     continue                    # (only whether it opens: the key is thrown away)
-                self.assertTrue(any("tail -n 1" in x for x in lines[n:n + 2]),
+                self.assertTrue(any("tail -n 1" in x or "##*$'\\n'" in x for x in lines[n:n + 2]),
                                 "%s:%d keeps cryptsetup's warning in the key: %s" % (name, n + 1, ln.strip()))
 
 

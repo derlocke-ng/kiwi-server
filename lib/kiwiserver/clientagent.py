@@ -2286,8 +2286,9 @@ disksay() {     # WORDS: said once, not with every report while it is tried agai
     [ "$(cat "$st/disk.said" 2>/dev/null)" = "$1" ] && return 0
     printf '%%s\n' "$1" > "$st/disk.said"; say "$1"
 }
-newkey() {      # Add and prove the replacement. Its predecessor stays in the network's store until retirement.
-    local dev=$1 new
+newkey() {      # Add and prove the replacement. Its predecessor stays in the network's store until retirement, and in
+    # $st/disk.old: a network restored from an older backup does not have it
+    local dev=$1 new was
     new=$(mktemp /run/kiwi-disk.XXXXXX) || return 1
     printf '%%s' "$2" > "$new"
     if cryptsetup open --test-passphrase --key-file "$new" "$dev" >/dev/null 2>&1; then :     # it has it (cut off after adding it)
@@ -2297,6 +2298,8 @@ newkey() {      # Add and prove the replacement. Its predecessor stays in the ne
             || ! cryptsetup open --test-passphrase --key-file "$new" "$dev" >/dev/null 2>&1; then
         rm -f "$new"; disksay "its disk did not take its new LUKS password: $(tail -n 1 "$err" | cut -c1-120)"; return 1
     fi
+    ( umask 077; for was in $(cat "$st/disk.old" "$st/disk.key" 2>/dev/null); do [ "$was" = "$2" ] || echo "$was"; done | sort -u > "$st/disk.old.new" ) \
+        && put "$st/disk.old" || { rm -f "$new"; return 1; }
     rm -f "$st/disk.sum"            # (cut off here: the next run works it out from the password it finds)
     ( umask 077; cat "$new" > "$st/disk.key.new" ) && put "$st/disk.key" || { rm -f "$new"; return 1; }
     disksum "$new" > "$st/disk.sum"; rm -f "$new" "$st/disk.said"
@@ -2317,8 +2320,15 @@ retire_disk() ( # ID, agent command. Only the HTTP headers go to a file.
     [[ $reply =~ ^[0-9a-f]{64}\ (own|[0-9a-f]{16})(\ [a-z2-9]{16})+$ ]] || exit 1
     reply=${reply#* }
     current=${reply%%%% *}
-    old=${reply#* }
+    old="${reply#* } $(cat "$st/disk.old" 2>/dev/null)"
     retire_slots "$2"
+)
+retire_own() (  # agent command. The network took the new password and knows no earlier one: what is left is noted here alone.
+    set +ax
+    export -n old
+    current=$(disksum "$st/disk.key")
+    old=$(cat "$st/disk.old")
+    retire_slots "$1"
 )
 disk_network() {        # [PROFILE]: its disk bound to the rings with its LUKS password, which the network keeps
     local key dev pw="$st/disk.key" boot
@@ -3079,6 +3089,10 @@ if [ "$out" = 200 ]; then
         fi
     else
         [ ! -s "$st/disk.result" ] || rm -f "$st/disk.result" "$st/disk.said"
+        if [ -s "$st/disk.old" ] && [ -s "$st/disk.key" ] && grep -qx "disk $(disksum "$st/disk.key")" "$body"; then
+            result=$( (if flock -n 6; then retire_own "${1:-}"; else echo busy; fi) 6>/run/kiwi-client-disk.lock ) || result=disk
+            if [ "$result" = done ]; then rm -f "$st/disk.old" "$st/disk.said"; else disksay "$(disk_words "$result")"; fi
+        fi
         [ "${1:-}" != prove-disk ] || echo "The network has not asked to remove an old disk password."
     fi
     want=$(sed -n 's/^profile //p' "$resp" | head -n 1)

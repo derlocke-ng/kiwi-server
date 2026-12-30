@@ -409,6 +409,7 @@ class TestDesktop(StoreBase):
         self.assertNotIn("enrol", [r for r in self.c.clients() if r["name"] == NAME][0])
         self.opens()
         self.settled("after")
+        self.assertEqual(self.desk.read("state/disk.old"), "")          # (the network never had it: the desktop's own note was enough)
 
     def test_a_desktop_removed_counts_no_more_nor_does_its_code(self):
         self.minute()

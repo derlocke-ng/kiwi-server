@@ -6856,6 +6856,19 @@ def apply_step(argv):
         _applying_here.reset(token)
 
 
+def apply_stays_here(args):
+    """The option of an apply that a job on the control node has no word for: such a one runs here as it always did, and loses nothing."""
+    for option in ("at_once", "reboot", "careful", "no_run", "new_host_key", "update", "network_update", "check_masters"):
+        if getattr(args, option, None) not in (None, False):
+            return "--" + option.replace("_", "-")
+    if args.ssh:
+        with contextlib.suppress(ValueError):
+            ipaddress.ip_address(args.ssh.partition("@")[2])
+            return ""
+        return "--ssh with this address"
+    return ""
+
+
 def cmd_apply_or_preview(args):
     """`apply`, or with --dry-run the preview of the same machines (--changed too): nothing is sent to a machine. The
     command's own: what applies as a step of something else (adopt, a RAM master's watch, update) calls cmd_apply."""
@@ -6865,12 +6878,10 @@ def cmd_apply_or_preview(args):
         folder, name = os.path.split(os.path.abspath(args.fleet))
         if _applying_here.get() or not to_control_node(folder):
             return cmd_apply(args)
-        # A job must never lose a limit or a decision about a backup.
-        for option in ("at_once", "reboot", "careful", "no_run", "new_host_key", "update", "network_update", "check_masters"):
-            value = getattr(args, option, None)
-            if value is not None and value is not False:
-                raise KiwiError("The control node cannot run apply with --%s. Set KIWI_NO_FORWARD=1 to run it here and sync afterward."
-                                % option.replace("_", "-"))
+        own = apply_stays_here(args)
+        if own:
+            util.note("This computer applies it itself, because the control node's job does not take %s." % own)
+            return cmd_apply(args)
         answers = applyask.spec(applyask.of_options(args.without_backup, args.data_from))
         if changed or args.ssh:
             from . import controlsync
@@ -6895,12 +6906,9 @@ def cmd_apply_or_preview(args):
     at = ""
     if args.ssh:
         login, _, at = args.ssh.partition("@")
-        try:
-            ipaddress.ip_address(at)
-        except ValueError:
-            raise KiwiError("The control node needs an IP address with --ssh. Use the machine's admin login and IP address.")
-        if len(hosts) != 1 or login != hosts[0].admin["user"]:
-            raise KiwiError("The control node can use --ssh only with the admin login of one machine.")
+        if len(hosts) != 1 or login != hosts[0].admin["user"]:      # (as adopt's first login: only this command can use it)
+            util.note("This computer applies it itself, because the control node logs in as the machine's admin only.")
+            return cmd_apply(args)
     return forward_to_control(fleet, "apply", [h.name for h in hosts], answers, at=at)
 
 

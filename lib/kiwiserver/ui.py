@@ -65,7 +65,7 @@ import urllib.parse
 from collections import Counter
 
 from . import targets as systems
-from .form import ADVANCED_SECTIONS, SECTION_LABELS
+from .form import ADVANCED_SECTIONS, BOOT_SSH_HELP, SECTION_LABELS
 from . import addflow, addone, applyask, areas, bootopen, card, careful, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util, volumeleft
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
@@ -3777,8 +3777,8 @@ def ways_to_unlock(machines, m, waiting=(), pending=False):
             sub = "It waits now: Unlock disk sends its LUKS password"
         if m.get("internet") and name not in waiting and on:
             sub = "%s sends it over the Internet" % m["refill"]
-        r = row(unlock.SSH, sub, lines=0, **({"info": "Only to its Boot SSH host key on record. Tang servers would keep the "
-                                                      "LUKS password off the Internet."} if m.get("internet") else {}))
+        r = row(unlock.SSH, sub, lines=0, info="Only to its Boot SSH host key on record. Tang servers would keep the LUKS password off the Internet."
+                if m.get("internet") else BOOT_SSH_HELP)
         if boot_ssh_can(m):
             r.update(boot_ssh_controls(m, bool(who), n))
         out.append(r)

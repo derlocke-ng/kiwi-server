@@ -29,6 +29,9 @@ ADVANCED_SECTIONS = ("admin", *(s.BLOCK for s in _EDITORS if s.ADVANCED), "post_
 SECTION_LABELS = {"admin": "Local admin user", **{s.BLOCK: s.SHORT_SECTION for s in _EDITORS if s.SHORT_SECTION},
                   "post_script": "Post script"}
 
+# (its switch in Disk unlock says the same; the rule: config.boot_ssh_reasons)
+BOOT_SSH_HELP = "Unlock disk sends its LUKS password over SSH at boot. Off by default only where Tang on its LAN unlocks every start."
+
 BASE_GROUPS = [
     ("Machine", [
         dict(path=("hostname",), type="string", label="Host name", scope="host",
@@ -149,7 +152,7 @@ BASE_GROUPS = [
         dict(path=("unlock", "minutes"), type="int", label="Unlock disk (min)", default=5,
              help="How long its Tang servers answer for it after Unlock disk, also when pressed before a restart."),
         dict(path=("unlock", "ssh"), type="bool", label="Boot SSH", default=None,
-             help="Turn this on to let Unlock disk send the LUKS password over SSH at boot."),
+             help=BOOT_SSH_HELP),
         dict(path=("unlock", "ssh_from"), type="list", label="Allowed networks", default=[],
              help="Boot SSH only from these addresses or networks, space separated. CoreOS only: Debian's has no such limit"),
         dict(path=("unlock", "leash"), type="int", label="Reboot on Tang loss (min)", default=0,

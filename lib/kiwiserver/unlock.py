@@ -1540,17 +1540,53 @@ def _proven(host, failed):
     return not emergency(host) or not {str(r) for r, _m in failed} & {str(r) for r in host.cfg["unlock"]["rings"]}
 
 
+def _ways_of(host, servers):
+    """The trees that its settings name, with one way to each Tang server or two, without their keys: known also while none of them answers.
+    () where the way to one cannot be told."""
+    u, main = host.cfg["unlock"], []
+    for ring in u["rings"]:
+        if ring not in (servers or {}) and not (u.get("via") or {}).get(ring):
+            return ()
+        try:
+            main.append(tang_pin(host, ring, *(servers or {}).get(ring, (None, 0)), {}))
+        except KiwiError:
+            return ()
+    now = main if emergency(host) else None
+    return tuple(tree_of(main, int(u["threshold"]), now, route=route) for route in (None, 0, -1))
+
+
+def another_way(host, tgt, servers):
+    """Does its disk open otherwise than its settings say: with other Tang servers, at other addresses, with another number of them, or with
+    none of them? By its disk; by the record of its last binding where the disk or the settings' way cannot be told."""
+    from . import tangkeys
+    trees = _ways_of(host, servers)
+    try:
+        listing = _listing(host, tgt, luks.current_key(host))
+    except KiwiError:
+        listing = None
+    if trees and listing is not None:
+        return not _bound(listing) or bool(_other_ways(listing, trees))
+    return tangkeys.applied(host.fleet).get(host.name) != tangkeys.binding(host.cfg["unlock"])
+
+
 def keep_boot_ssh(host, tgt, servers=None, images=None):
     """Tang is to do, and has not been seen to: Boot SSH is kept up to date meanwhile, as with the switch on (the controllers' keys of now,
-    every kernel). That is no unfinished apply: a restart that Tang opened may be weeks away, and the apply after it takes Boot SSH out."""
-    if _boot_ssh_out(host):
+    every kernel). That is no unfinished apply: a restart that Tang opened may be weeks away, and the apply after it takes Boot SSH out.
+    Out already, it stays out, unless its disk still opens otherwise than its settings say: the Tang servers it is bound to may go now."""
+    back = _boot_ssh_out(host)
+    if back and not another_way(host, tgt, servers):
         return
     try:
         _ssh_network(host, tgt)
         _initramfs_ssh(host, tgt, servers, images)
+        if back and images_left(host)[1]:
+            raise KiwiError("A boot image could not be updated.")
     except KiwiError as e:
         host.boot_ssh_failed = True
         util.warn("%s: Boot SSH could not be brought up to date. Apply will try again. %s" % (host.name, str(e).splitlines()[-1][:160]))
+        return
+    if back:
+        util.say(BOOT_SSH_BACK % host.name)
         return
     util.say("%s: Boot SSH stays until Tang has unlocked the disk at a start%s"
              % (host.name, " without its emergency key" if emergency(host) else ""))
@@ -1592,6 +1628,9 @@ def boot_ssh_off(host, tgt, images=None, proven=False):
     if went:
         util.say("%s: Boot SSH is out of its boot system%s" % (host.name, boot.removal_note(out)))
     return went
+
+
+BOOT_SSH_BACK = "%s: Boot SSH is back until Tang has unlocked the disk at a start: the way to its Tang servers is a new one"
 
 
 class BootSSHFailed(KiwiError):
@@ -1639,6 +1678,7 @@ def _boot_ssh_first(host, tgt, servers, images=None):
 def bind(host, tgt, servers, force=False):
     """Bind the disk to the host's rings; what is already right stays as it is. `force`: bound
     again even so, to the rings' keys as they are now (a ring's keys were rotated)."""
+    from . import rings as ringsmod
     system = systems.for_boot_disk(host.target)
     boot = system.boot
     if hasattr(system.disk, "console_key"):
@@ -1663,10 +1703,12 @@ def bind(host, tgt, servers, force=False):
             if getattr(host, "boot_ssh_reason", "") != "set":
                 raise
             failed = e          # (a first binding is one way more, and new keys are no new way: made all the same, and this said at the end)
-    # (asked only while there is a Boot SSH to take out, or one half out, and before a new binding: that one has opened no start yet)
+    # (asked only while there is a Boot SSH to take out, or one half out, and before a new binding: that one has opened no start yet. Not
+    # while a person has to open it: automatic unlock is paused, or its Tang servers are switched off)
     alone = tang_only(host)
     now, proof, start = time.monotonic(), None, None
-    if alone and boot_ssh_word(host.fleet, host.name)[0] in (THERE, "off", "out"):
+    if alone and boot_ssh_word(host.fleet, host.name)[0] in (THERE, "off", "out") \
+            and not waits_for_a_person(host) and not ringsmod.held_off(host):
         word = remote.run(tgt, OPENED_BY_TANG).split()
         if word[:1] == [b"tang"] and word[1:] and word[1].isdigit():
             proof, start = [], now - int(word[1]) if emergency(host) else None
@@ -2197,7 +2239,7 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
         # an old way goes, a Tang binding or its TPM's, and in the boot system that runs too: a power cut brings that one back
         if not ssh:
             if _boot_ssh_out(host):
-                util.say("%s: Boot SSH is back until Tang has unlocked the disk at a start: the way to its Tang servers is a new one" % host.name)
+                util.say(BOOT_SSH_BACK % host.name)
             try:
                 _boot_ssh_first(host, tgt, servers)
             except BootSSHFailed as e:

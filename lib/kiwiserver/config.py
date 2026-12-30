@@ -835,39 +835,37 @@ def serves_rings(host):
     return [str(r) for r in (rings if isinstance(rings, dict) and rings else {"infra": "7500"})]
 
 
-def _opens_after(h, ring, holders, masters):
-    """The machines that must be up before this Tang server can answer `h` at its boot; None: never without Boot SSH. The way is the one
-    unlock.url and unlock.relays give it: the LAN, a Tang server on a master, else the first master's port forward."""
+def _opens_after(h, ring, holders, gates):
+    """The machines that must be up before this Tang server can answer `h` at its boot; None: not surely, without Boot SSH. Only its own
+    LAN is a full way, and no master (`gates`: their addresses): its gate, in front of the Tang servers behind it and of its own, lets in
+    the addresses that WireGuard's peers have now, and forgets them with its container. A machine at its boot has no WireGuard to show
+    its own."""
     from . import unlock
     via, server = str(h.cfg["unlock"]["via"].get(ring) or ""), holders.get(ring)
-    if via.startswith("http://127.0.0.1:"):
+    if server is h or server is not None and server.role == "master":
         return None
-    need = {server.name} if server else set()       # (none of this network's: it is up, or the disk was never bound to it)
-    if via:
-        try:
-            there = (urllib.parse.urlsplit(via).hostname or "").lower()
-        except ValueError:
-            there = ""
-        need |= {m.name for m, public in masters if public == there}
-    elif server and masters and "vpn-server" not in configured_modules(server) and not unlock.one_lan(h, server):
-        need.add(masters[0][0].name)
-    return None if h.name in need else need
+    if not via:
+        return {server.name} if server is not None and unlock.one_lan(h, server) else None
+    lan = unlock._lan(h)
+    try:
+        there = ipaddress.ip_address(urllib.parse.urlsplit(via).hostname or "")
+    except ValueError:                  # (a name, or nothing an address can be read from)
+        return None
+    return ({server.name} if server else set()) if lan is not None and there in lan.network and str(there) not in gates else None
 
 
 def boot_ssh_reasons(fleet):
-    """Which machines need Boot SSH. Grow the set that can open first until no more can join it."""
-    from . import unlock
+    """Which machines need Boot SSH: all but those that Tang opens at every start by itself. Grow the set that can open first until no more
+    can join it."""
+    from . import tangkeys, unlock
     hosts = fleet.hosts.values()
-    holders, masters = {}, []
-    default = (fleet.defaults.get("master") or {}).get("mesh_subnet") if isinstance(fleet.defaults.get("master"), dict) else None
+    holders, gates = {}, set()
     for h in hosts:
         for r in serves_rings(h):
             holders.setdefault(r, h)
-        vpn = h.role_settings_raw.get("vpn-server")
-        if h.role == "master" and not h.standby_of and isinstance(vpn, dict) and vpn.get("wg_host"):
-            masters.append((h, str(vpn["wg_host"]).lower()))
-    # (the first one is the one that forwards: Fleet.masters' order. A form's fleet is no Fleet)
-    masters.sort(key=lambda m: ((m[0].role_settings_raw.get("mesh_subnet") or default) != default, m[0].name))
+        if h.role == "master":
+            vpn, lan = h.role_settings_raw.get("vpn-server"), unlock._lan(h)
+            gates |= {str(vpn.get("wg_host") if isinstance(vpn, dict) else ""), str(lan.ip) if lan else ""}
     reasons, opened, waiting = {}, set(), {}
     for h in hosts:
         u = h.cfg["unlock"]
@@ -875,12 +873,14 @@ def boot_ssh_reasons(fleet):
         # (malformed settings are left to validate(), in the usual order)
         rings = u["rings"] if isinstance(u.get("rings"), list) and all(isinstance(r, str) for r in u["rings"]) else []
         sound = bool(rings) and isinstance(u.get("threshold"), int) and isinstance(u.get("via"), dict)
-        ways = [_opens_after(h, r, holders, masters) for r in rings] if sound else []
+        ways = [_opens_after(h, r, holders, gates) for r in rings] if sound else []
         if not reason and h.boot_ssh_disk:
             if "control" in configured_modules(h):
                 reason = "control-node"
             elif not u.get("rings"):
                 reason = "no-tang"
+            elif tangkeys.mode(u) != tangkeys.MODES[0]:
+                reason = "person"           # (Planned restarts, On demand: with a dead control node only its LUKS password opens it)
             elif sound and (unlock._forwarded_rings(h) or len([w for w in ways if w is not None]) < u["threshold"]):
                 reason = "tunnel"           # (a spare way that somebody wrote down needs it as much as the only one)
         reasons[h.name] = reason

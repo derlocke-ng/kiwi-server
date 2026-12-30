@@ -11971,7 +11971,7 @@ def make_app(control: Control):
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
                  "picture": lambda p: slot_group(p, '<div class="card pic" id="map"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}
-        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved(),
+        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), viewer_own=viewer_own(request), unsaved=control.unsaved(),
                                 mode=control.network_mode(), emergency_logins=emergency_seen(request), joining=joining(request)))
         place = lists(request, "/", place)
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
@@ -12087,8 +12087,7 @@ def make_app(control: Control):
         net["mode"] = control.network_mode()
         if me:
             net["viewer"] = me
-            # what this Kiwi has a screen of its own for: words, separated by commas
-            net["viewer_own"] = [w.strip() for w in request.headers.get("x-kiwi-own", "")[:500].split(",")]
+            net["viewer_own"] = viewer_own(request)
             for c in net["controllers"]:
                 c["me"] = c["name"] == me
         net["spare"], net["reset"], net["joining"] = control.spare_state(), reset_state(request), joining(request)
@@ -12774,6 +12773,10 @@ def make_app(control: Control):
             return went(request, "/", error=e)
         return went(request, "/", {"mine": "The emergency login is confirmed.", "not-mine": "Denied, the other admins are told.",
                                    "dismiss": "The emergency login is dismissed."}[what])
+
+    def viewer_own(request):
+        """What the Kiwi that asks has a screen of its own for: words, separated by commas (X-Kiwi-Own). A browser: none."""
+        return [w.strip() for w in request.headers.get("x-kiwi-own", "")[:500].split(",")] if bearer(request) else []
 
     def reset_state(request):
         """The credential reset as who asks sees it (CredentialReset.state); None: nobody is logged in."""

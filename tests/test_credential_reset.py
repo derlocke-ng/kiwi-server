@@ -852,6 +852,14 @@ class TestCredentialReset(WebBase):
         rows = ui.reset_rows({"reset": {"state": "none", "can": ["ask"]}, "side": "page"})
         self.assertEqual((rows[0].get("buttons") or [], rows[0]["sub"]), ([], "Both lost: ask in Kiwi Server"))
         self.assertEqual(len(ui.reset_rows({"reset": {"state": "none", "can": ["ask"]}})[0]["buttons"]), 1)
+        # a Kiwi with a screen of its own for it (X-Kiwi-Own: reset) is led there, and sent nowhere else
+        row = ui.reset_part(mine, "page", ["recover", "reset"])["rows"][0]
+        self.assertEqual([b["do"] for b in row["buttons"]], ["/credential-reset", "reset-stop:phone:5"])
+        self.assertNotIn("Kiwi Server", row["sub"])
+        own = {"reset": {"state": "none", "can": ["ask"]}, "side": "page", "viewer_own": ["reset"]}
+        self.assertEqual([(b["do"], b["ask"]) for b in ui.reset_rows(own)[0]["buttons"]], [("/credential-reset", None)])
+        own["reset"]["can"] = []                    # (somebody who may not ask is offered nothing)
+        self.assertFalse(ui.reset_rows(own)[0].get("buttons"))
 
     def test_words(self):
         r = {"state": "waiting", "by": "laptop", "person": "anna", "at": 5, "left": 3 * HOUR, "can": ["confirm", "stop"]}

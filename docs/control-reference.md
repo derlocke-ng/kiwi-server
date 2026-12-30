@@ -482,7 +482,7 @@ minutes the control node takes no more for ten minutes.
 ### The password and the recovery key are both lost
 
 A controller that is an admin can ask for a credential reset: *Controllers*, *This controller*, *Credential reset*, **Ask…** in
-Kiwi Server. In a terminal, on that controller:
+Kiwi Server; *More*, *Controllers*, *Credential reset*, **Ask…** in Kiwi on a phone. In a terminal, on that controller:
 
 ```bash
 kiwi-server control credential-reset ~/kiwi/fleet.yaml ask       # every controller and admin is told

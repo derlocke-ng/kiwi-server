@@ -75,7 +75,8 @@ Open `https://control-spare.<domain>` on the VPN, enter the network password (th
 The machines keep running and keep backing up. Only changes have to wait.
 
 If you lost both the network password and the recovery key, an admin controller can request new ones in
-Kiwi Server under **Controllers → This controller → Credential reset → Ask…**.
+Kiwi Server under **Controllers → This controller → Credential reset → Ask…**, or on a phone in Kiwi under
+**More → Controllers → Credential reset → Ask…**.
 [The reset](control-reference.md#the-password-and-the-recovery-key-are-both-lost) takes 24 hours unless another admin controller confirms it sooner.
 
 1. Start a new machine from the [starter stick](getting-started.md#without-a-linux-computer-the-starter-stick) and choose **Restore network…**

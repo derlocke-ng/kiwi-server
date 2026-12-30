@@ -38,6 +38,8 @@ kiwi-server accounts ~/kiwi/fleet.yaml users paperless@papaya
 kiwi-server accounts ~/kiwi/fleet.yaml join paperless@papaya bert=bert office=anna
 ```
 
+On a controller, `join` leaves it to the control node: a job there does it at once, or the next apply does. *Activity* shows it.
+
 ## Bring people in
 
 | | |

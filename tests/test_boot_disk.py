@@ -80,12 +80,15 @@ class BootDisk(server.Base):
         with mock.patch.object(unlock, "_over", return_value=""):
             self.assertTrue(unlock.type_key(self.h, runner=mock.Mock(return_value=reply), ways=self.ways))
 
-    def test_a_device_reply_does_not_wait_for_another_timeout(self):
+    def test_a_disk_that_is_there_may_just_have_been_opened(self):
         util.write_text(self.tmp + "/dev/mmcblk0p2", "")
         reply = self.boot("root /dev/mmcblk0p2 none luks\n")
         self.assertIn(b"kiwi-unlock-device present", reply.stdout)
-        with mock.patch.object(unlock, "_over", side_effect=AssertionError("waited for the boot system again")):
+        with mock.patch.object(unlock, "_over", return_value="its boot system still answers") as over:
             self.assertIn("No password was tried.", self.failure(reply))
+            over.assert_called_once()
+        with mock.patch.object(unlock, "_over", return_value=""):       # (its Tang server or the console was quicker)
+            self.assertTrue(unlock.type_key(self.h, runner=mock.Mock(return_value=reply), ways=self.ways))
 
     def test_a_known_non_sd_disk_with_a_uuid(self):
         self.h.cfg["disk"] = "/dev/nvme0n1"

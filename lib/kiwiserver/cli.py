@@ -3058,6 +3058,8 @@ def cmd_next(args):
                     run("adopt", path, h.name, "--as", login, *new)
                 else:
                     run("apply", path, h.name, "--ssh", tgt, *new)
+                if started:
+                    remote.installed_anew(h, tgt)
             if started and remote.KNOWN_HOSTS:
                 # A login with the proven key is a first contact too. What is on record already stays (a lease another machine had).
                 for name in dict.fromkeys([addr] if h.standby_of else [h.hostname, addr]):

@@ -48,6 +48,7 @@ class TestFolders(unittest.TestCase):
 
     def shell(self, script, data=None):
         for old, new in ((DOCKER, self.roots[0]), (PODMAN, self.roots[1]), (machineagent.APPLY_LOCK, self.lock),
+                         ("/run/kiwi-server/volume-left", self.root / "run/sizes"),
                          ("/etc/kiwi-server/volumes-copied", self.book), ("/etc/kiwi-server/stack.env", self.root / "stack.env")):
             script = script.replace(old, str(new))
         return subprocess.run(["sh", "-c", script], input=data, capture_output=True, check=True, timeout=10).stdout
@@ -137,6 +138,16 @@ class TestFolders(unittest.TestCase):
         self.assertIn(b"kiwi-stop", self.shell(script.replace("/proc/self/mountinfo", str(self.root / "mounted")),
                                                volumeleft.record(self.reported()["volume_left"]).encode()))
         self.assertTrue(all(d.exists() for d in self.folders + [new]))
+
+    def test_a_folder_that_takes_long_to_measure_is_listed_and_goes(self):
+        for name, text in (("du", 'case "$*" in *docker*) sleep 1.5 ;; esac\nexec /usr/bin/du "$@"'),
+                           ("systemd-run", 'while [ "$1" != /bin/sh ]; do shift; done\nexec "$@"')):
+            (self.root / name).write_text("#!/bin/sh\n" + text + "\n")
+            (self.root / name).chmod(0o755)
+        self.assertEqual([x["path"] for x in self.reported()["volume_left"]], [str(self.folders[1])])
+        self.assertEqual([x["path"] for x in self.reported()["volume_left"]], [str(f) for f in self.folders])
+        self.remove(self.seen())
+        self.assertFalse(any(d.exists() for d in self.folders))
 
     def test_choosing_an_empty_source_also_identifies_the_old_folder(self):
         from test_apply_answers import function

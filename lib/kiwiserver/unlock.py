@@ -2288,10 +2288,9 @@ _NO_PROMPT = "The boot system did not ask for the disk password. No password was
 
 
 def _device_reply(host, output):
-    """Only the boot system can tell whether the encrypted device exists."""
+    """Only the boot system can tell whether the encrypted device exists. One that is there says nothing here: the disk may have
+    been opened another way in that very moment (the caller asks _over)."""
     for line in (output or b"").splitlines():
-        if line == (_DEVICE + " present").encode():
-            raise NoPrompt(_NO_PROMPT)
         if line == (_DEVICE + " missing unknown").encode():
             # A UUID does not identify the medium. Armbian images go on SD cards by default.
             disk = host.cfg.get("disk") or "auto"

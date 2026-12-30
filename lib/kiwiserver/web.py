@@ -10386,9 +10386,10 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         show = show if request.method == "POST" else ""
-        net = page_net()[0]
+        net = page_net(request=request)[0]
         if not any(m["name"] == name for m in net["machines"]):
             return RedirectResponse("/machines", status_code=303)
+        net["mode"] = control.network_mode()        # (whose the control page's own login is: logins.control_page)
         shown, error, api = None, "", wants_json(request)
         if show and not api:
             request.state.secret_shown = True

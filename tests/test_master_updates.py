@@ -255,7 +255,7 @@ class TestTwoTangServersAtHome(Base):
 
     def test_the_first_machine_on_site_takes_its_password_over_the_network(self):
         """Backlog 133: nothing unlocks it yet, so its boot system takes its LUKS password over SSH. A second machine's Tang
-        server unlocks it then, and Boot SSH stays. Not on a disk that is not encrypted, nor without an address of its own."""
+        server unlocks it then, and Boot SSH goes once that did it at a start (backlog 770: written into its file, it stayed for good). Not on a disk that is not encrypted, nor without an address of its own."""
         def network():
             path = self.fleet().path
             raw = yaml.safe_load(util.read_text(path))
@@ -265,8 +265,9 @@ class TestTwoTangServersAtHome(Base):
             return path
         path = network()
         first = setupmod.add_home_machine(path, "minimal", "192.168.2.30", "papaya", gateway="192.168.2.1")
-        self.assertEqual(self.hosts()[first]["unlock"], {"ssh": True})
+        self.assertNotIn("unlock", self.hosts()[first])
         self.assertTrue(unlock.takes_password(config.Fleet.load(path).hosts[first]))
+        self.assertEqual(config.Fleet.load(path).hosts[first].boot_ssh_reason, "no-tang")
         plain = setupmod.add_home_machine(network(), "minimal", "192.168.2.30", "quince", as_is=True, gateway="192.168.2.1", accept_plain=True)
         self.assertNotIn("unlock", self.hosts()[plain])
         moving = setupmod.add_home_machine(network(), "minimal", "", "fig")

@@ -415,7 +415,7 @@ class TargetBoot(unittest.TestCase):
                 h = setup.make(dict(answers, master_where=provider), self.dir)[0]["hosts"]["fig"]
             install.assert_called_once_with(h)
             self.assertEqual(h["target"], name)
-            self.assertEqual(h["unlock"], {"ssh": True})
+            self.assertNotIn("unlock", h)               # (Boot SSH is on by itself without a Tang server: config.boot_ssh_reasons)
             self.assertEqual(h.get("debian"), {"encrypt": True} if name == "debian" else None)
 
     def test_adding_a_master_to_existing_text_preserves_the_provider_exception_and_comments(self):
@@ -427,8 +427,7 @@ class TargetBoot(unittest.TestCase):
                 text = util.read_text(self.path)
                 self.assertTrue(text.startswith(original))
                 self.assertEqual("    debian: { encrypt: true }\n" in text, system.NAME == "debian")
-                ssh = system.NAME == "debian" or provider == "aws" and system.NAME != "coreos-ram"
-                self.assertEqual("    unlock: { ssh: true }\n" in text, ssh)
+                self.assertNotIn("unlock", text)
 
     def test_explicit_boot_helpers_keep_their_fallback_without_offering_ram_an_unlock(self):
         # The old low-level helpers also accepted a sketch of a machine with no boot system selected.

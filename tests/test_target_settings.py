@@ -206,11 +206,9 @@ class TargetSettings(unittest.TestCase):
         with mock.patch.object(targets, "LOCAL_MEDIA_DEFAULT", "armbian"), mock.patch.object(os.path, "isfile", return_value=True):
             self.assertTrue(media(types.SimpleNamespace(doc=doc), "fig").endswith("fig.img"))
 
-    def test_first_node_with_no_ring_asks_its_system_about_boot_ssh(self):
+    def test_first_node_with_no_ring_has_boot_ssh_by_itself(self):
         from kiwiserver import setup
         from test_kiwiserver import TestSetup
         answers = dict(TestSetup.ANSWERS, nodes=[{"name": "lime", "address": "192.168.2.30/16"}])
-        with mock.patch.object(targets.get("ucore"), "first_on_site") as first:
-            setup.make(answers, os.path.dirname(self.path))
-            first.assert_called_once()
-            self.assertEqual(first.call_args.args[0]["target"], "ucore")
+        lime = setup.make(answers, os.path.dirname(self.path))[0]["hosts"]["lime"]
+        self.assertEqual((lime["target"], "unlock" in lime), ("ucore", False))

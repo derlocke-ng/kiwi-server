@@ -172,8 +172,10 @@ def choice_error(names):
     return "the operating system is " + listed(names, "or")
 
 
-def unlock_line(ring):
-    return "    unlock: { rings: [%s] }" % ring if ring else "    unlock: { ssh: true }"
+def unlock_lines(ring):
+    """Its Tang server, where there is one. Never `ssh`: Boot SSH is on by itself while there is none (config.boot_ssh_reasons), and
+    written down it would be a person's choice, which stays when a Tang server comes (backlog 770)."""
+    return ["    unlock: { rings: [%s] }" % ring] if ring else []
 
 
 def editor_fields(block, defaults, **fields):

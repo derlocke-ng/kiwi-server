@@ -8,10 +8,12 @@ import time
 from types import SimpleNamespace
 from unittest import mock
 
+import yaml
+
 import test_kiwiserver as t
 import test_tang_keys
 import test_unlock_set
-from kiwiserver import cli, config, controlsync, tangkeys, targets, ui, unlock, util, windows
+from kiwiserver import cli, config, controlsync, setup, tangkeys, targets, ui, unlock, util, windows
 from kiwiserver.targets.debian import install as debian
 
 
@@ -841,6 +843,29 @@ class TestSwitch(test_unlock_set.Controls):
             lines, _ = targets.get(name).setup_fields([], "home", board="odroidm1", builder="builder", accept_plain=False,
                                                       as_is=False, inherited_disk=False, arch="amd64")
             self.assertIn("    unlock: { rings: [home] }", lines)
+
+    def test_a_machine_added_without_a_tang_server_gives_boot_ssh_up_when_one_comes(self):
+        """Add wrote unlock.ssh: true into its file, as if a person had chosen it: Boot SSH stayed for good (backlog 770)."""
+        def add(path, name, system, **more):
+            return setup.add_home_machine(path, "minimal", "192.168.2.%d" % (30 + len(name)), name, system, "192.168.2.1", **more)
+        path = os.path.join(self.tmp, "added.yaml")
+        for system, more in (("debian", {}), ("ucore", {}), ("coreos", {}), ("armbian", {"board": "odroidm1", "builder": "fig"})):
+            util.write_text(path, yaml.safe_dump({"defaults": self.base_defaults(), "hosts": {
+                "gate": {"role": "master", "target": "debian", "debian": {"encrypt": True}, "unlock": {"ssh": True}, "master": {"vpn-server": {"wg_host": "203.0.113.7"}}},
+                "fig": {"role": "node", "node": {"modules": ["mesh"]}}}}))
+            add(path, "quince", system, **more)
+            setup.add_host(path, "gate-two", "master", target="debian")
+            data = yaml.safe_load(util.read_text(path))
+            fleet = config.Fleet.load(path)
+            with self.subTest(system=system):
+                for name in ("quince", "gate-two"):
+                    self.assertNotIn("ssh", data["hosts"][name].get("unlock") or {})
+                    self.assertEqual((fleet.hosts[name].cfg["unlock"]["ssh"], fleet.hosts[name].boot_ssh_reason), (True, "no-tang"), name)
+                data["hosts"]["fig"]["node"] = {"modules": ["mesh", "tang"], "tang": {"rings": {"home": 7500}}}
+                data["hosts"]["quince"]["unlock"] = {"rings": ["home"]}         # (rings.plan writes it so)
+                now = config.Fleet(path, data).hosts
+                self.assertTrue(unlock.tang_only(now["quince"]))
+                self.assertEqual((now["gate"].boot_ssh_reason, now["gate"].cfg["unlock"]["ssh"]), ("set", True))        # (a person's stays)
 
     def test_settings_in_the_app_and_on_the_page_show_the_same_choice(self):
         # Exercise the app's Settings rows without a display, as in TestForm.

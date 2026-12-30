@@ -850,12 +850,12 @@ class TestStarter(Base):
         # that first one opens with the key for its screen: a master holds no key to the home unless its
         # owner asks for that (the owner, 19 Nov and 2 Dec 2026; the first run gave every master the ring away)
         # it takes that password over the network at boot (Boot SSH): alone at home, after a power cut Kiwi sends it
-        self.assertEqual(mango["unlock"], {"ssh": True})
+        self.assertNotIn("unlock", mango)           # (on by itself: written down it would stay when a Tang server comes, backlog 770)
         masters = [h for h in data["hosts"].values() if h["role"] == "master"]
         self.assertTrue(all("tang" not in m["master"] and "tang" not in m["master"]["modules"] for m in masters))
         self.assertTrue(all(m["debian"] == {"encrypt": True} for m in masters))
         # opened by the Tang server at home, brought to it at boot (16 Dec 2026)
-        self.assertTrue(all(m["unlock"] == {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}} for m in masters))
+        self.assertTrue(all(m["unlock"] == {"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}} for m in masters))
         asked, _made = setupmod.make(dict(answers, master_ring=True), self.tmp)
         self.assertEqual(asked["hosts"]["mango"]["unlock"], {"rings": ["away"]})       # the master's ring opens it, from home only
         self.assertTrue(all(m["master"]["tang"] == {"rings": {"away": "7501"}} and "tang" in m["master"]["modules"]
@@ -5100,7 +5100,7 @@ class TestSetup(Base):
     def test_add_writes_what_add_a_machine_asks_for(self):
         """The app's Add a machine runs these: a node at home with its parts, a board, a standby."""
         path = os.path.join(self.tmp, "fleet.yaml")
-        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
+        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n    debian: { encrypt: true }\n"
                     "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n")
         rc, _o, err = self.run_cli("add", path, "node", "plum", "--home", "--preset", "cloud", "--modules", "git,backup",
                                    "--address", "192.168.1.31/16", "--gateway", "192.168.1.1")
@@ -5127,14 +5127,15 @@ class TestSetup(Base):
         self.assertEqual(hosts["lab"]["network"]["address"], "10.79.0.20/24")
         self.assertEqual((hosts["fig"]["target"], hosts["fig"]["armbian"]), ("armbian", {"board": "odroidm1", "encrypt": True,
                                                                                           "builder": "plum"}))
-        self.assertEqual(hosts["fig"]["unlock"], {"ssh": True})         # its first start: its LUKS password over Boot SSH
+        self.assertNotIn("unlock", hosts["fig"])
+        self.assertIs(config.Fleet.load(path).hosts["fig"].cfg["unlock"]["ssh"], True)       # its first start: its LUKS password over Boot SSH
         self.assertEqual(hosts["fig"]["network"], {"dhcp": False, "address": "192.168.1.33/16", "gateway": "192.168.1.1",
                                                    "dns": ["192.168.1.20"]})
         self.assertNotIn("disk", hosts["fig"])                                    # an image on its card, nothing erased
         self.assertNotIn("unlock", hosts["sloe"])                                 # (Armbian's own: nothing to bind)
         # its own disk and Boot SSH, as a master's block (the simulated network, 25 Dec 2026: none, so no install media; then
         # media without Boot SSH, which waited at its console for the LUKS password). No Tang server at home here: SSH alone
-        self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8", "disk": "auto", "unlock": {"ssh": True}}})
+        self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8", "disk": "auto"}})
         g = config.Fleet.load(path).hosts["gate-b"]
         self.assertEqual((g.standby_of, g.cfg.get("disk"), g.cfg["unlock"].get("ssh")), ("gate", "auto", True))
         from kiwiserver import unlock
@@ -5142,13 +5143,14 @@ class TestSetup(Base):
         rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.9")
         self.assertIn("already a machine called gate-b", err)
         # with Tang servers at home: they open it too, as the master's block has them (setup.master_unlock)
-        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
+        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n    debian: { encrypt: true }\n"
                     "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n"
                     "  m1:\n    role: node\n    network: { dhcp: false, address: 192.168.1.6/24, gateway: 192.168.1.1 }\n"
                     "    node: { preset: minimal, modules: [mesh, tang], tang: { rings: { home: \"7500\" } } }\n")
         self.assertIn(self.run_cli("add", path, "standby", "gate-c", "--address", "203.0.113.9")[0], (0, None))
         self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"]["gate"]["standby"]["gate-c"]["unlock"],
-                         {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}})
+                         {"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}})
+        self.assertEqual(config.Fleet.load(path).hosts["gate-c"].boot_ssh_reason, "tunnel")
 
     def test_a_take_over_gets_its_place_on_the_vpn_before_the_check(self):
         """Add a machine, It runs Debian already (the lab, 2 Dec 2026): adopt's check of the fleet
@@ -5212,13 +5214,15 @@ class TestSetup(Base):
                               {"name": "quince", "preset": "minimal", "address": "192.168.1.31", "target": "debian"}], {"rings": ["home"]}),
                 ("away", {"master_ring": True}, [{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}],
                  {"rings": ["away"]}),
-                ("first", {}, [{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}], {"ssh": True}),
+                ("first", {}, [{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}], None),
                 ("router", {}, [{"name": "mango", "preset": "cloud", "address": "192.168.1.30"},
-                                {"name": "quince", "preset": "minimal", "target": "debian"}], {"ssh": True})):
+                                {"name": "quince", "preset": "minimal", "target": "debian"}], None)):
             rc, err, path = made(dict(base, nodes=nodes, **more), "debian-" + name)
             self.assertEqual(rc, 0, err)
             quince = yaml.safe_load(util.read_text(path))["hosts"]["quince"]
-            self.assertEqual((quince["debian"], quince["unlock"]), ({"encrypt": True}, unlock), name)
+            self.assertEqual((quince["debian"], quince.get("unlock")), ({"encrypt": True}, unlock), name)
+            # (home: the two unlock each other, so both have it)
+            self.assertEqual(config.Fleet.load(path).hosts["quince"].boot_ssh_reason, {"home": "circle", "away": ""}.get(name, "no-tang"))
             self.assertEqual(errors(path), [], name)
         added = setupmod.add_home_machine(path, "minimal", "192.168.1.32", "fig", "debian")        # the page's Add a machine
         fig = yaml.safe_load(util.read_text(path))["hosts"][added]
@@ -5227,7 +5231,7 @@ class TestSetup(Base):
         self.assertEqual((fig["debian"], fig["unlock"]), ({"encrypt": True}, {"rings": third}))
         added = setupmod.add_home_machine(path, "minimal", "", "kiwi", "debian")                    # and one on the router's address
         kiwi = yaml.safe_load(util.read_text(path))["hosts"][added]
-        self.assertEqual((kiwi["debian"], kiwi["unlock"]), ({"encrypt": True}, {"ssh": True}))
+        self.assertEqual((kiwi["debian"], kiwi.get("unlock")), ({"encrypt": True}, None))
         self.assertEqual(errors(path), [])
         plain = setupmod.add_home_machine(path, "minimal", "192.168.1.33", "lime")                  # any other system: as before
         self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"][plain]["unlock"], {"rings": ["home", "house"]})
@@ -5557,7 +5561,7 @@ class TestSetup(Base):
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.7")
         # encrypted, as every machine: its first key given over SSH in its initramfs, then the Tang server at home opens it
         self.assertEqual((hosts["trifle"]["debian"], hosts["trifle"]["unlock"]),
-                         ({"encrypt": True}, {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}))
+                         ({"encrypt": True}, {"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}))
         for n in ("mango", "quince"):
             self.assertIs(hosts[n]["node"]["vpn"], True)
             self.assertNotIn("vpn-client", hosts[n]["node"])           # the mesh app; its config at the usual place

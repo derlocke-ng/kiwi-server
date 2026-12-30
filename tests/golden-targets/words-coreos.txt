@@ -28,7 +28,6 @@ a new machine:
         node:
           preset: cloud
         network: { dhcp: false, address: 192.0.2.20/24, gateway: 192.0.2.1 }
-        unlock: { ssh: true }
 a new machine, as it runs:
     defaults:
       domain: home
@@ -47,4 +46,3 @@ a new machine, as it runs:
         node:
           preset: cloud
         network: { dhcp: false, address: 192.0.2.20/24, gateway: 192.0.2.1 }
-        unlock: { ssh: true }

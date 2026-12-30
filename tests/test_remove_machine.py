@@ -406,7 +406,7 @@ class TestCutOffAtTheFleetFile(RemoveBase):
         self.assertEqual([p for p in files if os.path.exists(p)], [])
 
     def test_a_desktop(self):
-        kept = clientagent.disk_kept(self.load(), "desk")
+        password = clientagent.disk_password(self.load(), "desk")
         self.cut(True, "desktop", "remove", self.path, "desk")
         self.assertNotIn(".again/desktop/desk", self.load().pins())
         self.assertEqual(self.cli("list", self.path)[0], 0)
@@ -415,7 +415,7 @@ class TestCutOffAtTheFleetFile(RemoveBase):
         self.assertNotIn(".signing-key/desktop/desk", pins)
         # the LUKS password its disk has is set aside, not one of the next desktop's
         aside = {k.split("/", 2)[2]: v for k, v in pins.items() if k.startswith("removed/")}
-        self.assertEqual(aside, {k: clientagent._disk_text(v) for k, v in kept.items()})
+        self.assertEqual(aside, {"desk/client-disk/luks": password})
         self.assertNotIn(".again/desktop/anna-pc", pins)
 
     def test_cut_off_before_it_changes_nothing_of_the_machine(self):

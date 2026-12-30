@@ -10198,7 +10198,7 @@ def make_app(control: Control):
 
     @app.get("/api/controllers")
     def api_controllers(request: Request):
-        """{controllers: [{name, words, me, removable}], rotation}: as the Computers page lists them, for the app's "A
+        """{controllers: [{name, words, me, removable}], rotation, unlock_keys_left}: as the Computers page lists them, for the app's "A
         computer was lost or stolen". `me`: the computer asking. `rotation`: the page's replacement of the keys and the
         secrets (machines still waiting, when each was last done, the unlock rings): names and dates only. A controller whose person is no
         admin gets {controllers, own: true}: that person's devices, nothing else (may.OWN)."""
@@ -10213,7 +10213,7 @@ def make_app(control: Control):
             links_shown(request, admins)
         except (KiwiError, OSError) as e:
             admins = {"state": "down", "why": str(e)[:80]}
-        return {"controllers": controller_rows(who), "admins": admins,
+        return {"controllers": controller_rows(who), "admins": admins, "unlock_keys_left": control.unlock_keys_left(),
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
                              "machine_pending": list(rot.get("machine_pending") or []), "machine_last": rot.get("machine_last"),

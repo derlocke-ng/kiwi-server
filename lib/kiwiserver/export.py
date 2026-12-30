@@ -10,9 +10,9 @@ nothing to the machine's disk. Here, in memory, the answers become one zip encry
 The zip encrypts what is in its files, not their names, so the names carry nothing of the person
 and nothing of the network: the part's name, a number, and file names the code fixes (never an
 app's own file names). Whose data it is and which machine each folder came from is said in the
-README, which is encrypted. The password is five groups of four
-characters that are on the same keys on German and US keyboards, made with `secrets`, given once
-to whoever asked for the file and kept nowhere.
+README, which is encrypted. The password has four groups of five characters separated by dots.
+All use the same keys on German and US keyboards. The person who asked for the file gets the
+password once. It is kept nowhere.
 
 The export takes the account (Kanidm) with its groups, the sign-up request and the control
 node's audit lines that name them. From Nextcloud it takes the user's details, each calendar and
@@ -23,7 +23,6 @@ import contextlib
 import json
 import os
 import re
-import secrets
 import shlex
 import shutil
 import time
@@ -31,11 +30,8 @@ import time
 from . import VERSION, emergencylogin, erase as erasemod, remote, util
 from .util import KiwiError
 
-# lowercase letters and digits on the same key on German and US keyboards, none taken for
-# another: no y and z (swapped there), no 0/o, no 1/l/i
-ALPHABET = "abcdefghjkmnpqrstuvwx23456789"
-GROUPS, GROUP = 5, 4
-PASSWORD = re.compile(r"^[%s]{%d}(-[%s]{%d}){%d}\Z" % (ALPHABET, GROUP, ALPHABET, GROUP, GROUPS - 1))
+# Earlier exports used five groups of four with dashes.
+PASSWORD = re.compile(r"^(?:%s|([%s]{4}-){4}[%s]{4})\Z" % (util.TYPED_PASSWORD, util.PASSWORD_ALPHABET, util.PASSWORD_ALPHABET))
 
 ASKED = ("accounts", "signup")          # asked on the machine with the accounts app
 AUDIT = "audit"                         # the control node's own log, read where it is
@@ -85,8 +81,7 @@ WHAT = {"xmpp": "for each of their XMPP addresses (account-1, ...): the address 
 
 
 def password():
-    """A new password for one file: five groups of four characters (like 7kq2-...)."""
-    return "-".join("".join(secrets.choice(ALPHABET) for _ in range(GROUP)) for _ in range(GROUPS))
+    return util.typed_password()
 
 
 def label(part):

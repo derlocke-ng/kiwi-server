@@ -1002,15 +1002,32 @@ def boot_keys_out(fleet):
     return sorted(set(out))
 
 
+def _removed_keys(fleet, machines, gone):
+    """Each removed controller's key and the machines whose boot systems still have it, including those already named."""
+    has, now = _json_at(fleet, CONTROLLER_KEYS_IN), controller_keys(fleet)
+    for p, e in gone.items():
+        if e.get("name") not in now:
+            yield e, [m for m in machines if p in (has.get(m) or [])]
+
+
+def unlock_keys_left(fleet, machines):
+    """The list for GET /api/controllers. Reading it leaves the notices for the audit log alone."""
+    left = {}
+    for e, there in _removed_keys(fleet, machines, _json_at(fleet, CONTROLLER_KEYS_GONE)):
+        if there and e.get("name"):
+            left.setdefault(e["name"], set()).update(there)
+    return [{"controller": name, "machines": sorted(left[name])} for name in sorted(left)]
+
+
 def boot_keys_named(fleet, machines, who=None):
     """Which of `machines` still have a key that went (`who`: that controller's or device's), noted: the audit log names them, and says it
     when the key is out (boot_keys_out). [(whose, machine)] of those not noted before. A controller that only has another key now is none."""
     with _recording(fleet):
-        has, gone, now, new = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), controller_keys(fleet), []
-        for p, e in gone.items():
+        gone, new = _json_at(fleet, CONTROLLER_KEYS_GONE), []
+        for e, machines_left in _removed_keys(fleet, machines, gone):
             noted = e.get("still") or []
-            there = [m for m in machines if p in (has.get(m) or []) and m not in noted]
-            if there and e.get("name") not in now and (who is None or who in (e.get("name"), e.get("device"))):
+            there = [m for m in machines_left if m not in noted]
+            if there and (who is None or who in (e.get("name"), e.get("device"))):
                 e["still"] = sorted(noted + there)
                 new += [(e.get("name") or "", m) for m in there]
         if new:

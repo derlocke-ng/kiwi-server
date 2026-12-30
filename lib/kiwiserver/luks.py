@@ -12,7 +12,6 @@ line. Design: docs/design/control-plane.md, Secrets.
 import hashlib
 import os
 import re
-import secrets
 import sys
 import time
 
@@ -20,12 +19,6 @@ from . import targets as systems
 from .targets.coreos import disk as _coreos_disk
 from . import atrest, remote, util
 from .util import KiwiError
-
-# Typed at a console whose keymap nobody can vouch for: no y or z (swapped on a
-# German keyboard read as US), no l/1 or o/0, no punctuation.
-ALPHABET = "abcdefghijkmnpqrstuvwx23456789"
-ONCE_LENGTH = 14
-KEY_LENGTH = 16
 
 # Keep the payload at 16 MiB after the two metadata copies and the keyslots.
 # Only for luksFormat. Reencryption rotates the volume key on an existing, live filesystem.
@@ -271,11 +264,11 @@ def _read(path):
         raise KiwiError("%s cannot be read (%s)" % (path, e.strerror or e))
 
 
-def _make(path, length, chosen=""):
+def _make(path, chosen=""):
     """A LUKS password into its file: the one a person chose, else a generated one."""
     util.there(path)                    # a file that is there and empty: the disk may have the password it held
     util.make_folder(os.path.dirname(path))
-    key = chosen or "".join(secrets.choice(ALPHABET) for _ in range(length))
+    key = chosen or util.typed_password()
     util.write_bytes(path, key.encode(), 0o600)
     return key
 
@@ -349,7 +342,7 @@ def install_key(host):
             if previous != key:
                 keep_earlier(host, previous)        # someone may have used the previous installer already
                 _forget_install_boot(host)
-                _make(path, 0, key)
+                _make(path, key)
             return key
         return _one_time(host)
 
@@ -365,7 +358,7 @@ def _one_time(host):
     key = _read(path)
     if not key:
         _forget_install_boot(host)
-        key = _make(path, ONCE_LENGTH)
+        key = _make(path)
         # stderr: `script` and --porcelain keep stdout for their payload
         print((":: made %s — %s's disk opens with this LUKS password; the first apply replaces it" if opens_itself_once(host) else
                ":: made %s — %s's disk asks for this LUKS password at its first boot; the first apply replaces it")
@@ -522,7 +515,7 @@ def note_data(host, uuids, gone=()):
 
 def make_key(host):
     """The LUKS password on record, made: the one a person chose for it (choose), else a generated one."""
-    return _make(key_file(host), KEY_LENGTH, chosen(host))
+    return _make(key_file(host), chosen(host))
 
 
 OWN_LENGTH = 12         # of a password a person chose, at least: as the network password (control.MIN_PASSWORD)
@@ -578,7 +571,7 @@ def choose(host, password):
     if why:
         raise util.NamedError("luks-password", why)
     if password and not has(host, password):
-        _make(own_file(host), 0, password)
+        _make(own_file(host), password)
     elif os.path.isfile(own_file(host)):
         os.remove(own_file(host))
 
@@ -595,7 +588,7 @@ def _set_in_the_settings(host, new):
     if why:
         util.warn("%s: %s.passphrase is not used, its disk keeps a generated LUKS password: %s" % (host.name, systems.get(host.target).BLOCK, why))
         return
-    _make(own_file(host), 0, typed)
+    _make(own_file(host), typed)
 
 
 def _chosen_is_on(host):
@@ -690,7 +683,7 @@ def _swap(host, tgt, keep):
             return then()           # asked before: these disks are not the ones this key is for
     current, pending = current_key(host), _read(next_path)
     # (a chosen one that the disk in the machine may have already cannot tell that disk from the one of the install: it goes in after)
-    new = pending or _make(next_path, KEY_LENGTH, "" if chosen(host) == current else chosen(host))
+    new = pending or _make(next_path, "" if chosen(host) == current else chosen(host))
     keep()
 
     def unused():       # no disk took the one made just now. One from a run cut off on another SD card may be that card's only password
@@ -817,7 +810,7 @@ def _renew(host, tgt, keep, anew):
         _chosen_is_on(host)
         keep()
     else:
-        put(key, new or _make(renew_path, KEY_LENGTH, own), bool(new))
+        put(key, new or _make(renew_path, own), bool(new))
     left = []
     if data:
         got = unlock.data_disks(host, tgt, password_only=True)

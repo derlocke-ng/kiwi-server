@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_api_node_writes  # noqa: E402
 import test_app_changes  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
 from kiwiserver import auditwords, bootrelay, cli, config, control, controlsync, remote, timeline, unlock, util  # noqa: E402
@@ -62,6 +63,46 @@ class Node(Net):
 
     def said(self):
         return [e["what"] for e in reversed(self.c.audit_tail(30))]
+
+
+class TestControllersApi(test_api_node_writes.NodeApi):
+    def setUp(self):
+        super().setUp()
+        self.f = config.Fleet.load(self.c.fleet_path)
+        self.names = sorted(self.f.hosts)
+        self.enterContext(mock.patch.object(cli, "boot_systems", lambda fleet: [fleet.hosts[n] for n in reversed(self.names)]))
+
+    def test_removed_controllers_and_the_machines_that_still_have_their_keys(self):
+        f = self.f
+        unlock.set_controller_key(f, "tablet", KEYS[0])
+        unlock.set_controller_key(f, "pixel", KEYS[1])
+        has = {n: [unlock.key_print(KEYS[0])] for n in self.names}
+        has[self.names[0]].append(unlock.key_print(KEYS[1]))
+        unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, has)
+        unlock.set_controller_key(f, "tablet", None)
+        unlock.set_controller_key(f, "pixel", None, device="annas-phone")
+        status, got = self.call("GET", "/api/controllers")
+        self.assertEqual(status, 200)
+        self.assertEqual(got["unlock_keys_left"], [{"controller": "pixel", "machines": self.names[:1]},
+                                                   {"controller": "tablet", "machines": self.names}])
+        # Reading the list leaves the notices for Activity. Naming a machine there does not clear it here.
+        self.assertEqual(unlock.boot_keys_named(f, self.names), [("pixel", self.names[0])] + [("tablet", n) for n in self.names])
+        self.assertEqual(self.call("GET", "/api/controllers")[1]["unlock_keys_left"], got["unlock_keys_left"])
+
+    def test_the_last_key_is_out_before_the_next_look(self):
+        f, machine = self.f, self.names[0]
+        unlock.set_controller_key(f, "pixel", KEYS[0])
+        unlock.set_controller_key(f, "tablet", KEYS[1])
+        unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {machine: [unlock.key_print(k) for k in KEYS]})
+        unlock.set_controller_key(f, "pixel", None)
+        self.assertEqual(unlock.boot_keys_named(f, self.names), [("pixel", machine)])
+        unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {machine: [unlock.key_print(KEYS[1])]})
+        # The tablet only replaced its key. It is still a controller.
+        unlock.set_controller_key(f, "tablet", KEYS[1][:-4] + "AAAA")
+        status, got = self.call("GET", "/api/controllers")
+        self.assertEqual(status, 200)
+        self.assertEqual(got["unlock_keys_left"], [])
+        self.assertEqual(unlock.boot_keys_out(f), [("pixel", machine)])
 
 
 class TestAsSoonAsItAnswers(Node):

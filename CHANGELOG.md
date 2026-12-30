@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Generated passwords** for LUKS, account exports and Jabber now have four groups of five characters separated by dots. Existing passwords stay the same.
+
 ## 2.451.0 — admins log in as themselves everywhere, disk unlock for a VPN group, long lists
 
 - **Admins with accounts log in as themselves everywhere**, also in Kiwi Server and on the phone. Then there is no network password any more: the recovery key is the one emergency key. A network with one admin and one password works as before. *Use accounts for admins* under Controllers makes the change, once each admin has logged in.

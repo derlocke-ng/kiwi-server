@@ -158,6 +158,13 @@ machine is left ([controllers.md](controllers.md)); its **Retry** is this comman
 
 Its agent reports every minute, signed with its own key, which has nothing to do with the seed.
 
+In `secrets/pins.json`, `.luks/dots/NAME` records the first step whose password has dots.
+Adding a desktop sets it to zero. For an existing desktop, **New LUKS password** or a new seed
+records the next step there once. Earlier steps keep their original derivation, as do all steps
+when the pin is absent. Rebuilding install media leaves the step and the format alone.
+The new derivation ends in `dots0`, `dots1` and so on. The key of a kept pin therefore tells
+the network how to write the password exactly as typed when it sets the password aside.
+
 1. The report says, by its sum, which public key it checks the answers with: the one from before.
    The control node sees that the seed is new and makes a new pair. It keeps the one from before,
    notes every enrolled desktop with it, and signs the answer with it.

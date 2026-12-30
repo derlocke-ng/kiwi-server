@@ -21,7 +21,7 @@ from kiwiserver import backup, cli, logins, luks, remote, ui, uihtml, unlock, ut
 from kiwiserver.targets.debian import install as debian  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
-OWN = "correct horse 7 battery!"
+OWN = "correct.horse 7 battery!"
 
 
 class Disk:
@@ -146,7 +146,7 @@ class TestOwnLuks(Base):
             self.assertEqual((disk.key, luks.current_key(h), self.left(h)), (OWN, OWN, ["fig.key"]))
             luks.renew(h, "core@fig")                               # nothing typed: generated
         self.assertEqual((disk.key, self.left(h)), (luks.current_key(h), ["fig.key"]))
-        self.assertRegex(disk.key, "^[%s]{%d}$" % (luks.ALPHABET, luks.KEY_LENGTH))
+        self.assertRegex(disk.key, r"^%s\Z" % util.TYPED_PASSWORD)
 
     def test_the_first_apply_gives_it_and_the_install_media_never_hold_it(self):
         h = self.machine(once="one-time-14ch")

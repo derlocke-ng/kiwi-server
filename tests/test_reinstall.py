@@ -201,18 +201,20 @@ class TestInstall(Case):
 class TestMedia(Case):
     def test_a_one_time_password_and_no_tpm(self):
         h = self.host()
-        h.unlock_once = {"number": NUM, "uuid": "11111111-2222-4333-8444-555555555555", "key": "once"}
+        once = luks.install_key(h)
+        self.assertRegex(once, r"^%s\Z" % util.TYPED_PASSWORD)
+        h.unlock_once = {"number": NUM, "uuid": "11111111-2222-4333-8444-555555555555", "key": once}
         bu = coreos.build_butane(h, "true\n")
         self.assertNotIn("boot_device", bu)
         (disk,) = bu["storage"]["luks"]
-        self.assertEqual((disk["name"], disk["uuid"], disk["key_file"], disk["wipe_volume"]), ("root", h.unlock_once["uuid"], {"inline": "once"}, True))
+        self.assertEqual((disk["name"], disk["uuid"], disk["key_file"], disk["wipe_volume"]), ("root", h.unlock_once["uuid"], {"inline": once}, True))
         self.assertTrue(bu["storage"]["disks"][0]["partitions"][0]["resize"])       # growfs: "unknown LUKS device" (the lab, 29 Dec 2026)
         self.assertIn(reinstall.UNIT, [u["name"] for u in bu["systemd"]["units"]])
         with mock.patch.object(coreos, "to_ignition"):
             argv, _mid = iso.customize_args(None, h, self.d + "/q.ign", self.d)
         self.assertEqual(argv[argv.index("--dest-karg-append") + 1], "rd.luks.key=11111111-2222-4333-8444-555555555555=/kiwi-install.key:LABEL=boot")
         post = util.read_text(argv[argv.index("--post-install") + 1])
-        self.assertLess(post.index("key=once\n"), post.index("systemctl poweroff"))
+        self.assertLess(post.index("key=%s\n" % once), post.index("systemctl poweroff"))
         self.assertEqual(subprocess.run(["bash", "-n"], input=post, text=True).returncode, 0)
         self.assertNotIn("tpm_version_major", util.read_text(argv[argv.index("--pre-install") + 1]))
 
@@ -299,8 +301,8 @@ class TestCleanUp(Case):
         os.makedirs(self.d + "/boot")
         part = dict(udevadm="exit 0", lsblk="echo '/dev/sda3 ext4 boot'", sync="exit 0", umount='rm -f "$1"/kiwi-install.key; exit 0',
                     mount='[ "$1" = -o ] && shift 2; echo mounted >> %s/log; [ -f %s/kept ] && cp %s/kept "$2/kiwi-install.key"; exit 0' % ((self.d,) * 3))
-        script = iso.once_script("it's $one", "auto")
-        util.write_text(self.d + "/kept", "it's $one")
+        script = iso.once_script("it's $one.with.dots", "auto")
+        util.write_text(self.d + "/kept", "it's $one.with.dots")
         r = self.shell(script, **part)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         for change in ({"lsblk": "exit 0"}, {"lsblk": "echo '/dev/sda3 ext4 boot'; echo '/dev/sdb3 ext4 boot'"}, {"mount": "exit 1"}):

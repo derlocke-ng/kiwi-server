@@ -114,6 +114,10 @@ its ⋮ menu, **New LUKS password…**. It goes on running.
 A machine's LUKS password can be one of your own, 12 characters or more: type it there. Leave the fields empty and one is generated. For a
 machine that is not installed yet the entry is **LUKS password…**, and its first apply puts yours on the disk.
 
+New LUKS passwords that the network generates, including one-time passwords, look like
+`h7kqd.m3xwp.4rtnc.bv9ue`. Type all four groups of five, including the dots.
+The same keys work on German and US keyboards. An update leaves existing passwords alone.
+
 ## If you run it for a company
 
 [For companies](companies.md) says what the GDPR, NIS2, DIN SPEC 27076 and others ask for, what your network already covers, and which papers it

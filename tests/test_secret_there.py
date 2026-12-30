@@ -139,6 +139,8 @@ class TestRotationCutOff(Base):
             self.assertTrue(os.path.isfile(os.path.join(self.tmp, "secrets/seed")), "no seed after a cut at %d" % n)
             rotate.seed_begin(fleet, ms)
             self.assertEqual(clientagent.disk_step(fleet, "desk"), 1, "cut at %d" % n)      # one step, however often it began
+            self.assertEqual(fleet.pins()[".luks/dots/desk"], "1")
+            self.assertRegex(clientagent.disk_password(fleet, "desk"), r"^%s\Z" % util.TYPED_PASSWORD)
             self.assertEqual(self.read("secrets/seed.old"), b"o" * 32, "cut at %d" % n)
             self.assertNotEqual(self.read("secrets/seed"), b"o" * 32)
         self.assertGreater(n, 3)

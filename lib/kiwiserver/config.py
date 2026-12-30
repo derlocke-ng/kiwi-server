@@ -1413,7 +1413,10 @@ class Fleet:
                 del pins[k]
             for k in (".signing-key/%s/%s" % (kind, name), ".enrol/%s/%s" % (kind, name), ".had-disk/%s/%s" % (kind, name)):
                 pins.pop(k, None)
-            clientagent.disk_aside(pins, [k for k in pins if kind == "desktop" and k.startswith("%s/client-disk/" % name)])
+            if kind == "desktop":
+                pins.pop(clientagent.DISK_STEP % name, None)
+                pins.pop(clientagent.DISK_DOTS % name, None)
+                clientagent.disk_aside(pins, [k for k in pins if k.startswith("%s/client-disk/" % name)])
         self.change_pins(free)
 
     def names(self):

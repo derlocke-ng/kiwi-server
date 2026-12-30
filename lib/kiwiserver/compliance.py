@@ -512,11 +512,16 @@ def gather(fleet, roles, ms, now=None, hosts=None):
 
     # the logs that hold addresses or names of people
     logs = []
+    strangers = {h.name for h in masters} if any(m["public"] for m in machines) else set()      # what is public goes through them
     for kind_, mod in (("journal", ""), ("pihole", "dns"), ("nginx", "reverse-proxy"), ("fail2ban", "fail2ban"),
                        ("nextcloud", "cloud"), ("xmpp", "xmpp")):
         by_days = {}
         for m in machines:
             if mod and mod not in m["parts"]:
+                continue
+            # nginx has files of its own only where strangers reach it (the module's web_logs). Everywhere else, and there
+            # too, each request goes to the journal (found on kiwi2, 30 Dec 2026: four weeks of them, the document said two days)
+            if kind_ == "nginx" and not (m["public"] or m["name"] in strangers):
                 continue
             h = hosts.get(m["name"])
             if not mod:
@@ -528,7 +533,8 @@ def gather(fleet, roles, ms, now=None, hosts=None):
             else:
                 days = _set(h, mod).get("history_days" if mod == "xmpp" else "logs_days")
             by_days.setdefault(days, []).append(m["name"])
-        logs.extend({"kind": kind_, "machines": on, "days": days} for days, on in by_days.items())
+        logs.extend({"kind": kind_, "machines": on, "days": days, "web": any("reverse-proxy" in by_name[n]["parts"] for n in on)}
+                    for days, on in by_days.items())
     if control:
         logs.append({"kind": "audit", "machines": [control["machine"]], "days": audit_days})
 

@@ -15300,7 +15300,7 @@ class TestStore(StoreBase):
             if path == st.recipients:
                 write(st.file, "another init's store")
             return opened(path, *a, **kw)
-        with mock.patch.object(store.os, "open", side_effect=meanwhile), self.assertRaises(FileExistsError):
+        with mock.patch.object(store.os, "open", side_effect=meanwhile), self.assertRaisesRegex(KiwiError, "is left of an earlier try"):
             st.init()
         self.assertEqual([util.read_text(p) for p in (st.file, st.recipients)], ["another init's store", "# another init's\n"])
         self.assertEqual([util.read_text(os.path.join(st.link, n)) for n in (store.COPY_KEY, store.COPY_KEY_FOR)], ["of before"] * 2)

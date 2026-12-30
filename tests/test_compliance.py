@@ -349,6 +349,24 @@ class TestReview(Base):
                 self.assertNotIn(x, joined, (store, signed))
             compliance.write(f, "de")
 
+    def test_the_log_table_says_where_web_requests_are_kept(self):
+        """nginx keeps log files of its own only where strangers reach it. Every other machine's requests go to its journal, which
+        had four weeks of them where the document said "today and yesterday" (kiwi2, 30 Dec 2026)."""
+        for lang, journal, row in (("en", "every request to the web pages", "nginx's access log"),
+                                   ("de", "jede Anfrage an die Webseiten", "Das Zugriffsprotokoll von nginx")):
+            data = copy.deepcopy(FLEET)
+            for host in data["hosts"].values():
+                for role in ("master", "node"):
+                    (host.get(role) or {}).pop("reverse-proxy", None)
+            tom = self.make(lang, data)[compliance.FILES[lang]["tom"]]
+            self.assertIn(journal, next(x for x in tom.splitlines() if "(journald)" in x))
+            self.assertNotIn(row, tom)
+            data["hosts"]["papaya"]["node"]["reverse-proxy"] = {"public": True}
+            data["hosts"]["papaya"]["node"].setdefault("nostr-relay", {})["relay_domain"] = "relay.example.org"
+            line = next(x for x in self.make(lang, data)[compliance.FILES[lang]["tom"]].splitlines() if row in x)
+            self.assertIn("papaya", line)
+            self.assertIn("sorbet", line)       # the master hands it on
+
     def test_the_record_and_log_table_use_each_machines_days(self):
         data = self.fleet_with(defaults__privacy={"dns_days": 8, "logs_days": 11, "audit_days": 78},
                                hosts__papaya__privacy={"logs_days": 12}, hosts__papaya__node__cloud__company=True)

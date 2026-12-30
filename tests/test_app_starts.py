@@ -21,6 +21,7 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, os.path.join(ROOT, "tests"))        # (GitHub's job "app" and tools/app-gate.sh load this file alone, as tests.test_app_starts)
 PROBE = ("import gi, sys\ngi.require_version('Gtk', '4.0')\ngi.require_version('Adw', '1')\n"
          "from gi.repository import Adw\nsys.exit(0 if (Adw.MAJOR_VERSION, Adw.MINOR_VERSION) >= (1, 6) else 3)\n")
 

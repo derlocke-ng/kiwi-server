@@ -394,7 +394,7 @@ away_free() {   # DEV: that slot
 away_gone() {   # DEV: its slot off the disk. Fails while it is still there: the disk has no other way in, or did not take the change
     local slot; slot=$(cat "$st/away.slot" 2>/dev/null)
     if [ -n "$slot" ] && [ "$slot" != "$(cat "$st/unlock.slot" 2>/dev/null)" ] && slots "$1" | grep -qx "$slot"; then
-        can_unbind "$1" "$slot" && clevis luks unbind -d "$1" -s "$slot" -f >/dev/null 2>&1 || return 1
+        can_unbind "$1" "$slot" && clevis luks unbind -d "$1" -s "$slot" -f </dev/null >/dev/null 2>&1 || return 1
     fi
     rm -f "$st/away.slot" "$st/away.sum"
 }
@@ -585,7 +585,7 @@ if [ "${1:-}" = leave ]; then
     nft delete table ip kiwi_client_near 2>/dev/null; nft delete table ip kiwi_client_way 2>/dev/null; ip route flush proto 76 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
     [ -z "$dev" ] || away_gone "$dev" || echo "The disk keeps its binding for away from home. It has no other way in."
-    if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot"; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"
+    if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot"; then clevis luks unbind -d "$dev" -s "$slot" -f </dev/null >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"
     elif [ -n "$slot" ] && [ -n "$dev" ]; then echo "The disk still unlocks through the network's Tang servers. It has no other way in."; fi
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
     if [ -n "$con" ] && [ -f "$st/vpn.sum" ] && nmcli connection delete "$con" >/dev/null 2>&1; then echo "its VPN connection $con is gone"; fi
@@ -697,7 +697,7 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     local cfg=$1 dev slot key new sum before proof
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
     if [ -z "$cfg" ]; then
-        if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot" && clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1; then
+        if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot" && clevis luks unbind -d "$dev" -s "$slot" -f </dev/null >/dev/null 2>&1; then
             say "its disk no longer unlocks by the network's Tang servers: the profile has none"
         elif [ -n "$slot" ] && [ -n "$dev" ] && ! can_unbind "$dev" "$slot"; then      # (its number stays: unbound once there is another way in)
             disksay "its disk keeps its binding to the network's Tang servers: it has no other way in"; return 0
@@ -728,11 +728,11 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
         if [ -z "$new" ] ||
            ! proof=$(tang_password "$dev" "$new") ||
            ! printf '%%s' "$proof" | disk_test "$new"; then
-            [ -z "$new" ] || clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1
+            [ -z "$new" ] || clevis luks unbind -d "$dev" -s "$new" -f </dev/null >/dev/null 2>&1
             say "The new binding did not open the disk from here. The old binding stays."
             return 0
         fi
-        clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1
+        clevis luks unbind -d "$dev" -s "$slot" -f </dev/null >/dev/null 2>&1
         echo "$new" > "$st/unlock.slot"; echo "$sum" > "$st/unlock.sum"
         rm -f "$st/away.full"           # (there may be room now for the one for away from home)
         say "its disk unlocks by the network's Tang servers as they are now (slot $new)"
@@ -770,7 +770,7 @@ away() {        # POLICY or nothing: its disk bound to its key behind the master
     key=
     slot=$(cat "$st/away.slot" 2>/dev/null)
     if [ -n "$slot" ] && ! away_gone "$dev"; then       # (the one before stays: then not a second one beside it)
-        clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1; say "its disk keeps the binding for away from home that it has"; return 0
+        clevis luks unbind -d "$dev" -s "$new" -f </dev/null >/dev/null 2>&1; say "its disk keeps the binding for away from home that it has"; return 0
     fi
     echo "$new" > "$st/away.slot"; echo "$sum" > "$st/away.sum"
     say "its disk unlocks away from home too, by its key at the network's Tang server (slot $new)"

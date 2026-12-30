@@ -13,7 +13,8 @@
 - **After a master restarts, its devices are back at once.** With Podman some took up to two minutes (measured in a lab: 127 to 133 seconds before, 0 to 6 now). On a master with Docker the link to the other master comes back after a restart too.
 - **Add smartphone / Add PC**: *Controller* picks a group that opens the admin services and offers only those. Whom a device is for is asked only when there is somebody to choose.
 - **Two masters:** an update ends its wait for missing devices also when a master's VPN server starts over and over, and finishes the machines before one that failed. A machine whose maintenance window was skipped no longer counts as updated.
-- **Update network:** the control node's own update shows as done once it runs the newer release.
+- **Update network:** the control node's own update shows as done once it is through, and Overview keeps showing how the machines are instead of "pending". An update that a full disk stops says so.
+- **Two masters:** a queued restart of the second master is refused while the first one's VPN server starts over and over.
 - **The installer** looks four times faster whether a disk is empty.
 - **Backup:** a removed app's old database dumps go after 90 days, once a finished backup lists every one of them.
 - Stack: kiwi-modules 0.252.0.

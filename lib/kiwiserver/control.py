@@ -4035,6 +4035,15 @@ class Control:
                 if (got.get("job") or got.get("self_job")) == meta["id"]:
                     selfupdate.done(self.dir)
 
+    FIRST_LOOK, _looks_since = 300, None    # seconds the network's update waits for this node's first look after its start
+
+    def _looked_once(self):
+        """Does this node know how its machines are? What it knew is gone with its restart, and no look goes beside the network's
+        update: every machine read "pending" until that ended (14 minutes, 30 Dec 2026). So the first look comes before it."""
+        if self._looks_since is None:
+            self._looks_since = time.monotonic()
+        return self.status() is not None and not self.looking or time.monotonic() - self._looks_since > self.FIRST_LOOK
+
     def handed_tick(self, now=None):
         """The network's update its self-update handed over (selfupdate.py): started once this node runs the newer
         release, or FALLBACK seconds after a self-update that brought no restart. The job's id, or None."""
@@ -16971,7 +16980,8 @@ class Control:
                 self._say_cut()                 # what this node's restart cut, said once
                 self._say_guard()               # what its own update's guard did on the machine, said once
                 try:                            # the network's update a self-update handed over
-                    self.handed_tick()
+                    if self._looked_once():
+                        self.handed_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the network's update after this node's own: %s" % e)
                 try:                            # the network backup it makes itself, once a day

@@ -480,7 +480,7 @@ def _app_warnings(host, role, ms, raw):
     onions = proxy.get("onion") or {}
     if onions:
         renderer, spec = modmod.Renderer(ms), stack_spec(host, role)
-        _, sites = renderer.nginx_blocks(spec, host.modules, renderer.base_context(spec, host.modules))
+        sites = renderer.nginx_blocks(spec, host.modules, renderer.base_context(spec, host.modules))
         for site in sites:
             name = site["server_name"]
             if name in onions and (site["admin"] or not site["onion"]):
@@ -534,7 +534,7 @@ def _admin_pages(host, role, ms):
     onion = proxy.get("onion") or {}
     if pages and (proxy.get("public") or onion):
         renderer, spec = modmod.Renderer(ms), stack_spec(host, role)
-        _, servers = renderer.nginx_blocks(spec, list(pages), renderer.base_context(spec, host.modules))
+        servers = renderer.nginx_blocks(spec, list(pages), renderer.base_context(spec, host.modules))
         for s in servers:
             name = s["server_name"] if s["public"] else onion.get(s["server_name"])
             if name:

@@ -71,7 +71,7 @@ WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable"
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
          "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
-QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
+QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "data-disk", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
              "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link", "one-admin-device")
 
 

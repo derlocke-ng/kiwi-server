@@ -1075,6 +1075,27 @@ class TestTheInstallMedia(unittest.TestCase):
         self.assertIn('!index(data, " " $1 " ")', iso.AUTO_DISK_SCRIPT)
 
 
+class TestAppMountCheck(test_kiwiserver.Base):
+    def test_the_generated_start_checks_wait_for_the_apps_data_disk(self):
+        at, service = "/mnt/data", "nextcloud-aio-nextcloud"
+        folder = at + "/nextcloud"
+        stack = os.path.join(HERE, "..", "roles", "common", "kiwi-stack")
+        env = dict(os.environ, KS_FSTAB=os.path.join(self.tmp, "fstab"), KS_MOUNTINFO=os.path.join(self.tmp, "mountinfo"))
+        write(env["KS_FSTAB"], "/dev/mapper/kiwi-data-mnt-data /mnt/data xfs nofail 0 2\n")
+        for runtime in ("podman", "docker"):
+            node = self.node_cloud(runtime=runtime, cloud={"admin_password": "a", "nextcloud_datadir": folder})
+            host = {"role": "node-cloud", "node-cloud": node, "mounts": ["/dev/disk/by-id/ata-A /mnt/data xfs"]}
+            _, bundle = self.full_script(self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": host}}), "fig")
+            check = bundle.compose["services"][service].get("x-kiwi-check")
+            self.assertEqual(check, "/usr/local/bin/kiwi-stack mounted " + folder)
+            if runtime == "podman":
+                self.assertIn("ExecStartPre=" + check, bundle.quadlets[service + ".container"].splitlines())
+            for mounted in (False, True):
+                write(env["KS_MOUNTINFO"], "36 35 253:3 / /mnt/data rw - xfs /dev/dm-3 rw\n" if mounted else "")
+                r = subprocess.run(["bash", stack, *check.split()[1:]], env=env, capture_output=True, text=True, timeout=20)
+                self.assertEqual(r.returncode, 0 if mounted else 1, (runtime, r.stderr))
+
+
 class TestTheAppsOfADisk(OnTheMachine):
     """An app whose folder is on a data disk that is not there does not start, and starts when the disk comes: kiwi-stack's."""
 

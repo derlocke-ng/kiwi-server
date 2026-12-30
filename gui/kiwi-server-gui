@@ -297,7 +297,7 @@ def pill(text, kind, tip=None):
 # the document
 # ---------------------------------------------------------------------------
 # the warnings a machine may leave out (kiwi-server's facts.QUIETABLE, its setting `quiet`)
-QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
+QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "data-disk", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
              "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link", "one-admin-device")
 
 
@@ -10863,7 +10863,11 @@ class Window(Adw.ApplicationWindow):
                     msg = "%s: %s…" % (host, a["label"])
                     ask = (("Apply to %s now?" % host, "Apps that changed restart for a moment.", "Apply")
                            if a["run"] == "apply" else None)
-                    row.add_suffix(self.action_button(a["label"], [a["run"], self.doc.path, host], msg, ask))
+                    args = [a["run"], self.doc.path, host]
+                    if a["run"] == "unlock" and a.get("at") == "data":
+                        args.append("--data")
+                        msg = "Kiwi is unlocking the data disks on %s." % host
+                    row.add_suffix(self.action_button(a["label"], args, msg, ask))
                 elif a.get("app"):
                     b = Gtk.Button(label=a["label"], valign=Gtk.Align.CENTER, css_classes=["flat"])
                     # ("win.": without it a window looks for a widget's action of that name, finds none and
@@ -13019,6 +13023,7 @@ class Window(Adw.ApplicationWindow):
             m = self.ui_machine(host)       # (the machine the `do` names, wherever one is: never the one on show, backlog 578)
             return self.machine_ways(m).get(key) if key in [e[0] for e in uimod.machine_menu(m)] else None
         table = {
+            "unlock-data": lambda: self.spawn(["unlock", path, host, "--data"], "Kiwi is unlocking the data disks on %s." % host),
             "check": self.refresh, "preview": lambda: (self.select_scope(host), self.preview_host()),
             "remove-left": lambda: self.spawn(["remove-left", path, host, "--confirmed", rest.partition(":")[0]],
                                               "Removing old app folders from %s…" % host),

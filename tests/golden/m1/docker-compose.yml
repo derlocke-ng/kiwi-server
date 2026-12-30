@@ -2,7 +2,7 @@
 # Generated; edit the fleet file and render again instead of this file.
 services:
   kn-vpn-client:
-    image: docker.io/qmcgaw/gluetun:v3
+    image: docker.io/qmcgaw/gluetun:v3.41.4
     container_name: kn-vpn-client
     cap_add:
     - NET_ADMIN

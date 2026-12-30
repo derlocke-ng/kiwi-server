@@ -628,6 +628,7 @@ class Control:
         self.accounts_turn = threading.RLock()  # accounts_alone
         self._boots_path = os.path.join(self.dir, "boots.json")
         self._boots, self._boot_seen, self._sent = {}, {}, {}  # boot id, receipt time and signed report time
+        self._data_locked, self._data_tried = {}, {}    # machine -> boot, from its latest report and its last automatic attempt
         self._sent_body = {}                     # the sums of the reports of its last second: the same one again is a repeat
         self._planned, self._goodbye, self._report_locks = {}, {}, {}
         self._boots_saved = 0                    # when boots.json was written last
@@ -640,6 +641,8 @@ class Control:
                     if not (HOST.fullmatch(n) and isinstance(boot, str) and boot and type(at) in (int, float) and 0 <= at <= self.clock()):
                         continue
                     self._boots[n], self._boot_seen[n] = boot, at
+                    if kept.get("data_tried", {}).get(n) == boot:
+                        self._data_tried[n] = boot
                     reason = kept.get("goodbye", {}).get(n)
                     if isinstance(reason, str) and reason:
                         self._goodbye[n] = reason
@@ -7212,6 +7215,10 @@ class Control:
         if action == "unlock":              # Unlock disk: machines that wait at boot now, or that restart within the minutes
             if not hosts:
                 raise KiwiError("which machine?")
+            if at == "data":
+                if len(hosts) != 1:
+                    raise KiwiError("Choose one machine to unlock its data disks.")
+                return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--data"]
             if at not in (None, "", "planned", "over", "no-emergency"):
                 raise KiwiError("unlock: at is planned (this node's own, before a planned restart), over (after it) or nothing")
             return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + (
@@ -7432,7 +7439,7 @@ class Control:
 
     def _start_job(self, meta, argv, secret, at, module, save_try=None):
         action, hosts, user, jid = meta["action"], meta["hosts"], meta["user"], meta["id"]
-        if action in CHANGES:
+        if action in CHANGES and not (action == "unlock" and at == "data" and user == "control"):  # one line with the result
             more = {k: v for k, v in (("part", module.strip()), ("from", at.strip())) if v and action == "restore"}
             if action == "apply" and module.strip():        # what a person answered to the apply before
                 more = {"part": applyask.said(applyask.parse(module.strip()))}
@@ -7805,6 +7812,8 @@ class Control:
             # update checks again at each machine (cmd_apply).
             if not refuse and meta["user"] == "control":
                 ask = meta.get("ask") or {}
+                if meta["action"] == "unlock" and ask.get("at") == "data" and not self._data_allowed(meta["hosts"][0], reserved=True):
+                    refuse = "The control node can no longer unlock the data disks automatically."
                 if meta["action"] == "self-update" and set(meta["hosts"]) & self.skips.current(self.clock()).keys():
                     refuse = "The control node skips this window."
                     self._release_started, left_out = "", True      # its next window starts it anew
@@ -7892,7 +7901,7 @@ class Control:
                         rc, meta["error"] = rc or 1, str(e)
                     elif not free:              # (that one changed nothing here: an unlocked machine is unlocked)
                         rc, meta["error"] = rc or 1, "what it changed is not saved: %s" % (str(e).splitlines() or ["?"])[0][:300]
-                if meta["action"] == "unlock" and rc == 0:
+                if meta["action"] == "unlock" and (meta.get("ask") or {}).get("at") != "data" and rc == 0:
                     with contextlib.suppress(OSError, ValueError):
                         for h in meta["hosts"]:
                             self._unlocked(h, self.clock(), meta.get("person") or meta["user"])
@@ -8070,6 +8079,7 @@ class Control:
                         self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res, person=meta.get("person"))
             else:
                 self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"], person=meta.get("person"),
+                           **({"at": "data"} if meta["action"] == "unlock" and (meta.get("ask") or {}).get("at") == "data" else {}),
                            **(why if meta["state"] == "failed" else {}),
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
                            **(self._export_said(meta) if meta["action"] == "export" else {}),
@@ -11180,7 +11190,8 @@ class Control:
                     os.remove(path)
             if not desktops:
                 with self._down_lock:
-                    for kept in (self._restart_news, self._planned, self._boot_seen, self._sent, self._sent_body, self._goodbye, self._boots):
+                    for kept in (self._restart_news, self._planned, self._boot_seen, self._sent, self._sent_body, self._goodbye,
+                                 self._boots, self._data_locked, self._data_tried):
                         kept.pop(n, None)
                     self._keep_boots()
                 for kept in (self._reported_at, self._reported_to, self._host_keys_asked, self._noted,
@@ -12652,6 +12663,40 @@ class Control:
         except KiwiError as e:          # (its timer on the Tang server's machine ends them)
             util.warn("control: the planned minutes of %s end by their timer: %s" % (name, e))
 
+    def _data_allowed(self, name, reserved=False):
+        from . import config, fleetstate, tangkeys, unlock
+        if self.locked() or self.restored() is not None or name in self._down or name in self._goodbye:
+            return False
+        boot = self._data_locked.get(name)
+        if not boot or (reserved and self._data_tried.get(name) != boot) or self.clock() - self._boot_seen.get(name, 0) > self.SILENT:
+            return False
+        if name in (fleetstate.read(self.fleet_dir, strict=True).get("off") or {}):
+            return False
+        fleet = config.Fleet.load(self.fleet_path)
+        return not tangkeys.paused(fleet) and name in fleet.hosts and bool(unlock.data_rows(fleet.hosts[name]))
+
+    def data_tick(self):
+        """A password boot can leave the data disks locked. Give each start one unlock --data job, even here.
+        Reserve the attempt under the boot lock, then let the ordinary unlock worker do the SSH and the audit."""
+        started = []
+        for name, boot in self._data_locked.copy().items():
+            if self._data_tried.get(name) == boot or not self._data_allowed(name):
+                continue
+            with self._down_lock:
+                if self._data_locked.get(name) != boot or self._data_tried.get(name) == boot:
+                    continue
+                self._data_tried[name] = boot
+                self._keep_boots()
+            try:
+                started.append(self.start("unlock", [name], user="control", at="data"))
+            except KiwiError as e:
+                with self._down_lock:
+                    if self._data_tried.get(name) == boot:
+                        del self._data_tried[name]
+                        self._keep_boots()
+                util.warn("control: opening the data disks of %s: %s" % (name, e))
+        return started
+
     BIND_AGAIN = 1800       # a disk whose binding did not work (its machine restarted just then) is tried again after this
     #                         long, then after twice as long each time, up to a day
 
@@ -14101,7 +14146,7 @@ class Control:
         """With _down_lock held. A full disk must not stop the reports. The next one tries again."""
         try:
             kept = {"control": os.environ.get("KIWI_CONTROL_HOST", ""), "boots": self._boots, "reported": self._boot_seen,
-                    "planned": self._planned, "goodbye": self._goodbye, "sent": self._sent}
+                    "planned": self._planned, "goodbye": self._goodbye, "sent": self._sent, "data_tried": self._data_tried}
             self._put(self._boots_path, json.dumps(kept, sort_keys=True) + "\n")
             self._boots_saved = self.clock()
         except OSError as e:
@@ -14113,7 +14158,14 @@ class Control:
 
     def _reported_boot(self, name, sent, now, boot, body, reason=""):
         """A goodbye belongs to the current boot. A job covers only starts inside its interval."""
+        from . import facts
+        disks = re.search(rb"^datadisks=(.*)$", facts.directives(body), re.M) if boot and not reason and b"datadisks=" in body else None
+        locked = disks and any(d["state"] == "locked" and d["way"] != "plain" for d in facts.data_disks_of(disks[1].decode(errors="replace")))
         with self._down_lock:
+            if locked:
+                self._data_locked[name] = boot
+            else:
+                self._data_locked.pop(name, None)
             before = self._boots.get(name)
             self._sent[name] = sent
             if not boot:
@@ -16208,6 +16260,10 @@ class Control:
                     self.image_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the OS image of a master in RAM: %s" % e)
+                try:
+                    self.data_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: opening data disks: %s" % e)
                 try:                            # a new master's disk, once the Tang server at home runs
                     self.bind_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

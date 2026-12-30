@@ -11,17 +11,16 @@
 #
 # Only people at home or on the VPN wake a sleeping server (the owner, 18 Dec 2026): what the
 # master hands on from the Internet keeps a running server awake but does not wake one, or the
-# Internet's scanners woke a public server on a well-known port again and again. Counted apart
-# in $WAKE: on a node everything but what comes from the masters' own addresses, on a master
-# only what comes from the VPN. Anyone else gets it going at the game page.
+# Internet's scanners woke a public server on a well-known port again and again.
+# The $WAKE chain skips packets from the masters' own addresses. Anyone else can wake
+# the server from the game page.
 set -u
 RUNTIME={{ runtime }}
 DIR=${KS_SLEEPING:-/run/kiwi-stack/sleeping}
 CHAIN=KN-GAMES-SLEEP
 STEP=${KIWI_SLEEP_STEP:-5}
 MINUTE=${KIWI_SLEEP_MINUTE:-60}     # (seconds: the tests make it shorter)
-MASTERS=({{ (master_ips | join(' ')) if node_type != 'master' else '' }})   # what a master hands on comes from its own VPN address
-VPN={{ mesh_subnet if node_type == 'master' else '' }}           # on a master: only the VPN wakes a server
+MASTERS=({{ master_ips | join(' ') }})   # A master forwards Internet traffic from its own VPN address.
 WAKE=KN-GAMES-WAKE
 # container, minutes, its ports
 SERVERS=(
@@ -39,13 +38,8 @@ rules() {
         "$t" -t mangle -N "$CHAIN" 2>/dev/null || "$t" -t mangle -F "$CHAIN"
         "$t" -t mangle -N "$WAKE" 2>/dev/null || "$t" -t mangle -F "$WAKE"
         "$t" -t mangle -C PREROUTING -j "$CHAIN" 2>/dev/null || "$t" -t mangle -I PREROUTING -j "$CHAIN"
-        # who may wake a server: the masters' own addresses (the Internet, handed on) may not; on a
-        # master only the VPN may (IPv6 has neither: the VPN is IPv4, so nothing there wakes one on a master)
         if [[ $t == iptables ]]; then
             for m in "${MASTERS[@]}"; do "$t" -t mangle -A "$WAKE" -s "$m" -j RETURN; done
-            [[ -n $VPN ]] && "$t" -t mangle -A "$WAKE" ! -s "$VPN" -j RETURN
-        elif [[ -n $VPN ]]; then
-            "$t" -t mangle -A "$WAKE" -j RETURN
         fi
         for line in "${SERVERS[@]}"; do
             read -r name _min ports <<<"$line"

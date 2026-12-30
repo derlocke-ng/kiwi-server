@@ -2496,6 +2496,7 @@ onsubmit="return confirm('Apply to {{ m.name }} now? Apps that changed restart f
 onsubmit="return confirm('{{ a.label }} now? It goes on with the replica there; when {{ m.name }} is back it gives the app up.')"{% elif a.run == "firmware" and m.firmware %}
 onsubmit="return confirm({{ m.firmware.ask|tojson|forceescape }})"{% endif %}>{{ tok }}
 <input type="hidden" name="action" value="{{ a.run }}"><input type="hidden" name="host" value="{{ m.name }}">
+{% if a.at %}<input type="hidden" name="at" value="{{ a.at }}">{% endif %}
 {% if a.part %}<input type="hidden" name="module" value="{{ a.part }}">{% endif %}{% if a.run == "firmware" %}<input type="hidden" name="at" value="{{ m.firmware.only }}">{% endif %}
 <button{% if loop.first %} class="primary"{% endif %}>{{ a.label }}</button></form>
 {% elif a.page and a.page.startswith("/") and not a.page.startswith("//") %}<a class="btn" href="{{ a.page }}">{{ a.label }}</a>{% endif %}{% endfor %}
@@ -11615,6 +11616,8 @@ def make_app(control: Control):
                 return {"post": "/run", "fields": fields, "confirm": ask}
             if verb == "run":
                 return run(rest.split(":")[0])
+            if verb == "unlock-data":
+                return run("unlock", at="data")
             if verb == "backup-get":
                 return {"post": "/api/machines/%s/backups/download" % rest, "fields": {}}
             if verb in ("backup-open", "backup-files", "backup-ls"):     # (openbackup.py: what is asked goes in the form, never in an address)

@@ -4,7 +4,7 @@ module:
   name: vpn-client
   title: VPN client (gluetun)
   summary: "Connects the machine to your VPN"
-  version: 1.2.3
+  version: 1.2.4
   description: "gluetun — the tunnel every node hangs off: to the master (custom WireGuard config) or to a commercial VPN (the master's exit)"
   category: core
 
@@ -230,5 +230,5 @@ settings:
     default: {}
   - key: image
     group: Advanced
-    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one."
-    default: docker.io/qmcgaw/gluetun:v3
+    help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default is pinned and moves with each kiwi-modules release: Update network brings it."
+    default: docker.io/qmcgaw/gluetun:v3.41.4

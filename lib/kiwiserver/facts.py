@@ -1343,6 +1343,7 @@ ACTIONS = {
     "image-failed": [{"label": "Update…", "do": "machine:update:{host}"}],     # (image-waits too, where Update can: renew.told)
     "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
+    "data-disk": [dict(_UNLOCK, at="data", do="unlock-data:{host}")],
     "boot-key": [_BREAKS],
     "new-address": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
     "new-addresses": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
@@ -1380,6 +1381,7 @@ def actions(key):
 REBOOT_WAITS = 14 * 86400      # an update that has waited this long for a reboot is a warning, not a note
 
 QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk is not encrypted",
+             "data-disk": "A data disk is locked or missing",
              "swap-plain": "Swap in the clear",
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
@@ -1463,6 +1465,7 @@ WORDS = {
     "standby-waits": ("{who} waits", "Standby and control node silent"),
     "disk-plain": ("Disk not encrypted", "Readable by whoever has it"),
     "data-disk-plain": ("Data disk unencrypted", "Readable by whoever takes it"),
+    "data-disk": ("Data disk locked", ""),
     "swap-plain": ("Swap not encrypted", "Memory can land on the disk in the clear"),
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
     "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
@@ -1968,6 +1971,10 @@ def assess(f, quiet=(), now=None):
     rb = str(f.get("rings_bind") or "")
     if rb.startswith("waits "):     # its pieces name other Tang servers, and it could not bind its disk to them itself
         problems.append(warn(rb[6:].strip(), "rings-bind"))
+    for disk in f.get("data_disks") or []:
+        if disk["state"] in ("locked", "missing"):
+            text = "The data disk at %s is %s." % (disk["at"], disk["state"])
+            problems.append(warn(text, "data-disk", text, title="Data disk %s" % disk["state"]))
     if f.get("plain_data_disks"):
         n = f["plain_data_disks"]
         problems.append(warn("%s not encrypted: whoever takes %s can read everything on %s"

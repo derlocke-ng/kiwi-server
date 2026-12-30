@@ -629,14 +629,95 @@ step_automatic() {
     ! tang_asks | grep -q "$P-m,"; check $? "t1's machine does not report it as one that asked in vain (its emergency key is out: not counted)"
 }
 
+# A disposable image file inside the guest. Only the new file gets a LUKS header. A loop device presents
+# it as a data disk, including at the next boot. The read-only test image holds one file called proof.
+data_up() {
+    local uuid
+    uuid=$(printf '%s' "$PW" | on $M 'set -eu
+        test ! -e /etc/kiwi-server/disks/table
+        test ! -e /etc/systemd/system/kiwi-data-disks.service
+        test ! -e /usr/local/sbin/kiwi-data-disks
+        test ! -e /dev/mapper/kiwi-data-mnt-data
+        umask 077; mkdir /var/lib/kiwi-lab-data /mnt/data
+        cd /var/lib/kiwi-lab-data; truncate -s 64M volume.img
+        test -f volume.img
+        cryptsetup luksFormat -q --type luks2 --pbkdf argon2id --pbkdf-memory 262144 --key-file=- volume.img
+        dev=$(losetup --find --show volume.img)
+        udevadm settle
+        uuid=$(cryptsetup luksUUID "$dev")
+        mkdir -p /etc/kiwi-server/disks
+        echo "kiwi-data-mnt-data $uuid /mnt/data tang" > /etc/kiwi-server/disks/table
+        echo "$uuid"') || return 1
+    [[ $uuid =~ ^[0-9a-f-]{36}$ ]] && mounts_m "['UUID=$uuid /mnt/data']" && [ "$(data_disks)" = bound ] || return 1
+    on $M "clevis luks unlock -d /dev/disk/by-uuid/$uuid -n kiwi-data-mnt-data" || return 1
+    (set -o pipefail; host "cd $D && echo kiwi-data > proof && xorriso -as mkisofs -quiet -o - -r -J proof" |
+        on $M 'set -e
+            dev=$(losetup -j /var/lib/kiwi-lab-data/volume.img | cut -d: -f1)
+            test -b "$dev" && cryptsetup status kiwi-data-mnt-data | grep -qw "$dev" || exit 1
+            cat > /dev/mapper/kiwi-data-mnt-data
+            echo "/dev/mapper/kiwi-data-mnt-data /mnt/data iso9660 ro,nofail,x-systemd.device-timeout=5s 0 0 # kiwi-lab" >> /etc/fstab
+            mount /mnt/data; grep -qx kiwi-data /mnt/data/proof') || return 1
+    kpy "remote.run(tgt('m'), 'set -e\nsbin=/usr/local/sbin\n' + '\n'.join(rolesmod._opener_lines()) + '''
+mkdir /etc/systemd/system/kiwi-data-disks.service.d
+printf '%s\n' '[Service]' 'ExecStartPre=/usr/sbin/losetup --find --nooverlap /var/lib/kiwi-lab-data/volume.img' > /etc/systemd/system/kiwi-data-disks.service.d/lab.conf
+systemctl daemon-reload
+systemctl enable -q kiwi-data-disks.service
+sync
+''')"
+}
+data_down() {
+    on $M 'set -e; systemctl disable --now kiwi-data-disks.service
+        if mountpoint -q /mnt/data; then umount /mnt/data; fi
+        if [ -e /dev/mapper/kiwi-data-mnt-data ]; then cryptsetup close kiwi-data-mnt-data; fi
+        image=/var/lib/kiwi-lab-data/volume.img
+        losetup -j "$image" | cut -d: -f1 | xargs -r losetup -d
+        sed -i "/ # kiwi-lab$/d" /etc/fstab
+        rm -f /etc/systemd/system/kiwi-data-disks.service.d/lab.conf /etc/systemd/system/kiwi-data-disks.service
+        rm -f /usr/local/sbin/kiwi-data-disks /run/kiwi-server/data-disks /etc/kiwi-server/disks/table "$image"
+        rmdir /etc/systemd/system/kiwi-data-disks.service.d /var/lib/kiwi-lab-data /mnt/data
+        systemctl daemon-reload' && mounts_m None
+}
+
 step_on_demand() {
     say "== On demand: it waits, and the Tang host reports that it asked in vain"
+    kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet
+    unlocked
+    data_up || { check 1 "The lab could not prepare the encrypted data disk."; return 1; }
     kiwi unlock "$L/fleet.yaml" --at-boot on-demand $P-m --quiet
     ! always; check $? "t1 no longer answers for it after a restart; nothing on its disk changed"
     unlocked; cut m
     local w; w=$(waits 75); check $? "a power cut: it waits at boot ($w, 75 s)"
     asked 404; check $? "t1's log: its boot system asked for its own key, which is out of the memory"
     tang_asks > "$L/asks.txt"; grep -q "t1 $P-m," "$L/asks.txt"; check $? "t1's machine reports $P-m as one that asked in vain ($(cat "$L/asks.txt"))"
+    kiwi unlock "$L/fleet.yaml" $P-m --manual && opens 120 && ! now_open
+    check $? "The LUKS password started $P-m while t1 stayed closed."
+    on $M 'for i in $(seq 90); do
+        grep -qx "/mnt/data locked tang" /run/kiwi-server/data-disks 2>/dev/null && exit 0
+        sleep 1
+    done; exit 1'
+    check $? "The data disk service found the disk locked."
+    kpy "
+import time
+from kiwiserver import control, facts
+c = control.Control(fleet.path, kiwi_cmd=['$top/bin/kiwi-server'], run_dir='$L/run')
+c.locked = c.store.locked     # This lab keeps its secrets in plain files.
+target = tgt('m')
+boot = remote.run(target, 'cat /proc/sys/kernel/random/boot_id').decode().strip()
+body = remote.run(target, facts.SCRIPT)
+assert facts.parse(body.decode(errors='replace'))['data_disks'] == [dict(at='/mnt/data', state='locked', way='tang')]
+now = int(time.time())
+c._reported_boot(h('m').name, now, now, boot, body)
+job, = c.data_tick()
+for _ in range(120):
+    result = c.job(job)
+    if result['state'] not in ('running', 'waiting'): break
+    time.sleep(1)
+assert result['state'] == 'ok', c._log_lines(result)
+assert not c.data_tick()"
+    check $? "The control node saw the locked data disk and opened it once."
+    on $M 'findmnt -rn -S /dev/mapper/kiwi-data-mnt-data -M /mnt/data && grep -qx kiwi-data /mnt/data/proof' && ! now_open
+    check $? "The file on the mounted data disk is readable while t1 is still closed."
+    data_down; check $? "The lab detached the data disk."
 }
 
 step_unlock_disk() {

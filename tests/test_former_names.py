@@ -103,9 +103,25 @@ class TestServed(Net):
         self.apply(f)
         self.assertEqual(names.settle(f), [])
         self.assertEqual(names.cut_off(f, NEW), ("", [], []))
-        self.note(f, controller_at={"lime": NEW})
+        self.note(f, controller_at={"lime": NEW, "anna-phone": NEW})
         self.assertEqual(names.settle(f), [OLD])
         self.assertEqual(names.former(f, NEW), [])
+
+    def test_a_phone_nobody_noted_counts(self):
+        """The owner's phone, 30 December 2026: away since before the notes began, and the page's name had changed. The name it
+        knew was dropped, and it was locked out on the VPN and at home alike."""
+        f = self.with_desks(OLD)
+        self.apply(f)
+        write(os.path.join(f.dir, "secrets.recipients"),
+              "# recovery (x)\nage1r\n# control (x)\nage1c\n# lime (x)\nage1a\n# pixel (x)\nage1b\n")
+        self.note(f, desktop_at={"desk": NEW, "desk2": NEW}, controller_at={"lime": NEW, "control": NEW})
+        f = self.with_desks(NEW)
+        self.assertEqual(names.logs_in_at(f, fleetstate.read(f.dir), OLD), ["pixel"])       # (a key on paper is no device)
+        self.apply(f)
+        self.assertEqual(fleetstate.read(f.dir)["control_names"], [OLD])
+        self.assertEqual(names.settle(f), [])                                   # however often the network is applied
+        self.note(f, controller_at={"lime": NEW, "pixel": NEW})                 # it is back, and took the new one
+        self.assertEqual(names.settle(f), [OLD])
 
     def test_an_enrolled_desktop_nobody_noted_counts(self):
         f = self.with_desks(OLD)

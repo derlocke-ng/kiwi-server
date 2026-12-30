@@ -18,6 +18,7 @@ KS_STEP=starting
 ks_say()  { KS_STEP=$*; printf ':: %s\n' "$*"; }
 ks_warn() { printf 'warning: %s\n' "$*" >&2; }
 ks_die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+ks_asks() { printf 'kiwi-asks: %s\n' "$*" >&2; }        # a question that ends the apply, for a program (docs/reference.md). The sentence for a person follows
 # an apply that did all it had to and finds something not up at its end: an exit of its own, so that who asked for an
 # update too goes on with it (a newer image may be what that container needs)
 KS_NOT_UP=76
@@ -2994,16 +2995,18 @@ ks_wg_put() { # REL MODE   — a tunnel's config: its own key filled in; the one
     ks_put "$new" "$dest" "$2" root:root
 }
 
+ks_preflight_clean() { rm -rf "${KS_PREFLIGHT_DIR:-/run}"/kiwi-preflight.* 2>/dev/null || true; }
 ks_stack_preflight() {
     ks_wg_preflight
-    [[ -n ${KS_STACK_CHECKS[*]:-} && -z ${KS_NO_PREFLIGHT:-} ]] || return 0
     local entry svc
-    rm -rf "${KS_PREFLIGHT_DIR:-/run}"/kiwi-preflight.* 2>/dev/null || true      # of a run that was cut off
+    ks_preflight_clean      # of a run that was killed
+    [[ -n ${KS_STACK_CHECKS[*]:-} && -z ${KS_NO_PREFLIGHT:-} ]] || return 0
     for entry in "${KS_STACK_CHECKS[@]}"; do
         svc=${entry%%|*}
         [[ $entry == *"|"* && $svc =~ ^[A-Za-z0-9_.-]+$ ]] || continue
-        if ! ks_preflight_one "$svc" "${entry#*|}"; then
-            printf '%s\n' "$KS_PREFLIGHT_SAID" >&2
+        # (a shell of its own: however it ends, its copy of the files goes, certificates among them)
+        if ! ( trap ks_preflight_clean EXIT
+               ks_preflight_one "$svc" "${entry#*|}" || { printf '%s\n' "$KS_PREFLIGHT_SAID" >&2; exit 1; } ); then
             ks_die "$svc would not start with its new settings (its own words above). The stack was not touched:" \
                    "every service runs as before. Correct the setting and apply again"
         fi
@@ -3118,6 +3121,7 @@ ks_stack_backup_first() { # [RUNTIME DIR]: what the stack moves away from (nothi
         # shellcheck disable=SC2086
         if [[ -n ${1:-} ]] || ! ks_stack_keep_app "$app" ${of[$app]}; then
             rm -rf "$KS_KEEP_TMP"
+            ks_asks without-backup "$app"
             ks_die "the backup before the new version of $app failed (its own words above), and this apply cannot leave $app as it is:" \
                    "the container runtime, the stack's folder or its network change with it, or an earlier apply broke off half way." \
                    "The stack was not touched: every service runs as before. Repair the backup and apply again, or without one, this once: KIWI_NO_BACKUP_FOR=$app"
@@ -3571,6 +3575,13 @@ ks_volume_facts() { # FOLDER: "FOLDER, SIZE, last written TIME"
     last=$({ find "$1/" -printf '%Ts\n' 2>/dev/null || true; } | sort -n | tail -n 1)
     printf '%s, %s, last written %s' "$1" "$(ks_volume_size "$1")" "$(date -u -d "@${last:-0}" '+%F %H:%M UTC')"
 }
+ks_volume_numbers() { # FOLDER BYTES@TIME: that with what is in the folder added, and the later time. BYTES is ? when it cannot be counted
+    local n last
+    n=$(ks_volume_bytes "$1") || n='?'
+    last=$({ find "$1/" -printf '%Ts\n' 2>/dev/null || true; } | sort -n | tail -n 1); last=${last:-0}
+    if [[ $n == '?' || $2 == '?'* ]]; then n='?'; else n=$(( n + ${2%@*} )); fi
+    printf '%s@%s' "$n" "$(( last > ${2#*@} ? last : ${2#*@} ))"
+}
 ks_volume_sum() { # FOLDER: one sum over every name in it, with kind, mode, owner, time, size or target, and over what is in every file. 1: something could not be read
     local names files
     names=$(cd -- "$1/" && find . \( -type f -printf '%P\t%y\t%m\t%U:%G\t%Ts\t%s\0' -o -printf '%P\t%y\t%m\t%U:%G\t%Ts\t%l\0' \) | LC_ALL=C sort -z | sha256sum) || return 1
@@ -3591,7 +3602,7 @@ ks_volumes_plan() { # what is copied and how, before anything is stopped. What i
     local old=$KS_CHANGE next=$KS_STACK_RUNTIME dir here there all svc key name to app how src dst size said root oldm nextm olds nexts kind n
     local names=() pairs=() froms=() tos=() ask='' from=" ${KIWI_DATA_FROM:-} " same="The stack was not touched: every service runs as before"
     local first="Apply once without the change of the runtime, then again with it"
-    local -A to_of=() from_of=() key_of=() app_of=() stays=()
+    local -A to_of=() from_of=() key_of=() app_of=() stays=() has=()
     KS_COPIES=()
     dir=$(ks_env_read STACK_DIR) all="$(ks_env_read STACK_SERVICES) $(ks_env_read STACK_READY)"
     # shellcheck disable=SC2086
@@ -3679,10 +3690,14 @@ ks_volumes_plan() { # what is copied and how, before anything is stopped. What i
             if [[ $src == - ]]; then ks_warn "$app has no volume $name in ${old^}, which it runs on now, and ${next^} has data for it: $(ks_volume_facts "$dst")"
             else ks_warn "$app has data in both runtimes. ${old^}, which it runs on now: $(ks_volume_facts "$src"). ${next^}: $(ks_volume_facts "$dst")"; fi
             [[ " $ask " == *" $app "* ]] || ask+="${ask:+ }$app"
+            # an app's volumes together, for ks_asks
+            [[ $src == - ]] || has[$old $app]=$(ks_volume_numbers "$src" "${has[$old $app]:-0@0}")
+            has[$next $app]=$(ks_volume_numbers "$dst" "${has[$next $app]:-0@0}")
             continue
         fi
         [[ $how == keep && $src == - ]] || KS_COPIES+=("$app"$'\t'"$how"$'\t'"$src"$'\t'"$dst"$'\t'"$to"$'\t'"${key_of[$name]}"$'\t'"$size")
     done
+    for app in $ask; do ks_asks data-from "$app" "$old" "docker=${has[docker $app]:--}" "podman=${has[podman $app]:--}"; done
     [[ -z $ask ]] || ks_die "${ask// /, }: ${next^} has data too (above), and kiwi-stack does not guess which is right. $same." \
         "Say it with this apply, for each app: KIWI_DATA_FROM=\"${ask// /:$old }:$old\", or :$next. What the other runtime has is kept"
     ks_copies_drop || ks_die "copies of an earlier change are in the way (above). $same"

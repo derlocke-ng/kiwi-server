@@ -36,6 +36,9 @@ def take_out(fleet, key, what, text):
         if not by_page():
             finish(fleet.path)
             st.sync()
+    if not by_page():           # (after the lock: it asks the accounts; the control node does it once its files are saved)
+        from . import oauth
+        oauth.settle(config.Fleet.load(fleet.path))
 
 
 def end_link(fleet, name, sync=None):
@@ -91,7 +94,7 @@ def _anew(text, at, value):
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1000)
 
 
-def finish(path, tell=util.warn):
+def finish(path):
     """What `take_out` noted and did not do yet, for the fleet file as it is now. One still in it: cut off before that file was
     written, so it is a machine as before. Each step may be done twice. The caller syncs the store."""
     from . import clientagent, linkinfo
@@ -110,7 +113,7 @@ def finish(path, tell=util.warn):
             if name in (fleet.hosts if kind == "machine" else clientagent.names(fleet)):
                 continue
             if kind == "machine":
-                _machine(fleet, name, what, tell)
+                _machine(fleet, name, what)
             else:
                 fleet.name_is_free("desktop", name, what["kept"])
         if later:
@@ -123,8 +126,8 @@ def _read(path):
     return json.loads(util.read_text(path)) if util.there(path) else {}
 
 
-def _machine(fleet, name, what, tell):
-    from . import cli, masters, oauth, rotate
+def _machine(fleet, name, what):
+    from . import cli, masters, rotate
     host = what["hostname"]
     if what["aside"]:
         fleet.change_pins(lambda pins: rotate.aside(pins, what["aside"]))
@@ -150,6 +153,5 @@ def _machine(fleet, name, what, tell):
     # of that name counted as set up)
     try:
         cli.change_state(fleet, lambda state: cli.forget_machine(state, name, what["formatted"], what.get("oauth", ())))
-        oauth.settle(fleet, tell)
     except OSError as e:
         util.warn("what the network remembers of %s could not be cleared (%s): status may still name it" % (name, e))

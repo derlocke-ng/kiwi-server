@@ -2175,7 +2175,7 @@ class Control:
             self._note_files()
         if leaving.waits(self.fleet_dir):       # (only now is a removed machine out of the file on the disk: what its name has goes)
             try:
-                leaving.finish(self.fleet_path, tell=self._oauth_notice)
+                leaving.finish(self.fleet_path)
             except util.LockBusy:
                 pass                            # (that removal is about to write the file)
             except (KiwiError, OSError) as e:   # (tried again at the next save and each round of the loop: save_again)
@@ -4874,20 +4874,26 @@ class Control:
     def _oauth_notice(self, _message):
         self.audit_later("control", "accounts: sign-in removal waiting")
 
-    _oauth_at = 0
+    _oauth_at = _oauth_back_at = 0
 
     def oauth_tick(self):
-        """A removal an agent confirmed, or one the accounts could not confirm before a restart."""
-        if self.locked() or self.clock() < self._oauth_at or not oauth.pending(fleetstate.read(self.fleet_dir)):
+        """A removal an agent confirmed, or one the accounts could not confirm before a restart. And an app that is back without its
+        sign-in, since the accounts were away when its bundle was made: the bundles are made again."""
+        state = fleetstate.read(self.fleet_dir)
+        if self.locked() or not state.get(oauth.LEFT) or self.clock() < (self._oauth_at if oauth.pending(state) else self._oauth_back_at):
             return
         if not self.lock.acquire(blocking=False):
             return
         try:
             if not self._pushed():
-                self._oauth_at = self.clock() + 300
-                oauth.settle(config.Fleet.load(self.fleet_path), self._oauth_notice)
+                self._oauth_at, self._oauth_back_at = self.clock() + 300, self.clock() + 3600
+                fleet = config.Fleet.load(self.fleet_path)
+                oauth.settle(fleet, self._oauth_notice, self._sync_store)
                 if oauth.pending(fleetstate.read(self.fleet_dir)):
                     self._oauth_at = self.clock() + 3600        # (the accounts are away: a job would wait for this look too)
+                if oauth.returned(fleet):
+                    self._pieces_stamp = None
+                    self.publish()
         finally:
             self.lock.release()
 
@@ -8183,7 +8189,7 @@ class Control:
                     if self.store.is_open():
                         self._save()            # (a push over SSH while it ran wins: the next look takes it)
                         if oauth.pending(fleetstate.read(self.fleet_dir), retry=False):
-                            oauth.settle(config.Fleet.load(self.fleet_path), self._oauth_notice)
+                            oauth.settle(config.Fleet.load(self.fleet_path), self._oauth_notice, self._sync_store)
                 except (KiwiError, OSError) as e:
                     util.warn("control: what the job %s changed was not saved: %s" % (meta["id"], e))
                     if isinstance(e, util.LockBusy) and not e.short:
@@ -15160,7 +15166,9 @@ class Control:
             if own is not None and own.name == name:
                 url = machineagent.url(fleet, self._modules()) or ""
         except (KiwiError, OSError, ValueError):
-            pass                    # (it cannot be read just now: the next apply notes it)
+            if sums.get("oauth_left"):      # (it cannot be read just now: which sign-ins it no longer uses is looked at with its next report)
+                ready = False
+                stamp = stamp[:-1] + (False,)
 
         def note(state):
             erasing = (state.get("erase") or {}).get(name)

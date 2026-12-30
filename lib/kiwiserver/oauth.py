@@ -126,8 +126,10 @@ def used(fleet, hosts, ms, public, skip=None):
             if outside != public:
                 continue
             if not _control(h.name, app) and cli.SSO_MODULE.get(app, app) not in h.modules:
-                # The settings can be ahead of the machine. Keep its file in the count until it confirms.
-                if not skip or key(h.name, app, public) in ended:
+                # The settings can be ahead of the machine. Keep its file in the count until it confirms. (A file beside `back` came
+                # after that one was removed: a move brought it, and the machine may run with it.)
+                was = ended.get(key(h.name, app, public))
+                if not skip or was is not None and not _back(was):
                     continue
             path = cli.accounts_file(fleet, h.name, app, public)
             if path != skip:
@@ -161,7 +163,7 @@ def _provider(hosts, public, issuer, previous=""):
     return found[0]
 
 
-def _remove(fleet, hosts, ms, name, app, public):
+def _remove(fleet, hosts, ms, name, app, public, sync=None):
     from . import cli
     path = cli.accounts_file(fleet, name, app, public)
     provider = None
@@ -191,7 +193,7 @@ def _remove(fleet, hosts, ms, name, app, public):
             return "kept"       # a move or a restore has since put a different sign-in there
         os.remove(path)
     # A restart must not bring the file back after the note is cleared.
-    store.Store.for_fleet(fleet.path).sync()
+    (sync or store.Store.for_fleet(fleet.path).sync)()
     return "back/" + (provider.name if provider else "") if name in hosts else None
 
 
@@ -199,8 +201,9 @@ def pending(state, retry=True):
     return any(s == "new" or s == [] or retry and s == "waiting" for s in (state.get(LEFT) or {}).values())
 
 
-def settle(fleet, tell=util.warn):
-    """Retry only recorded departures. No error or reply from a remote command reaches the log."""
+def settle(fleet, tell=util.warn, sync=None):
+    """Retry only recorded departures. No error or reply from a remote command reaches the log. `sync`: how the control node writes
+    its store. Never while a push is kept out: this asks another machine."""
     from . import cli
     if not pending(fleetstate.read(fleet.dir)):
         return
@@ -210,7 +213,7 @@ def settle(fleet, tell=util.warn):
         cli.ssh_configure(fleet)
         ms = cli.modset(fleet)
         hosts = recovery._resolved(fleet, roles.discover(), ms)
-        told = False
+        told, away = False, set()       # (accounts that did not answer are not asked once more for each client)
         for k, was in todo.items():
             if was not in ("new", "waiting", []) or not KEY.fullmatch(k):
                 continue
@@ -220,9 +223,11 @@ def settle(fleet, tell=util.warn):
                     _mark(fleet, k, None)   # back with the original client, which was never revoked
                 continue        # added again: reconnect before rendering it
             try:
-                status = _remove(fleet, hosts, ms, name, app, bool(extra)) if len(hosts) == len(fleet.hosts) else "waiting"
+                ask = len(hosts) == len(fleet.hosts) and bool(extra) not in away
+                status = _remove(fleet, hosts, ms, name, app, bool(extra), sync) if ask else "waiting"
             except (util.KiwiError, OSError, ValueError):
                 status = "waiting"
+                away.add(bool(extra))
             if status != was:
                 _mark(fleet, k, status)
                 if status == "kept":
@@ -256,23 +261,36 @@ def before_connect(fleet, ms, target, app, public):
     _mark(fleet, k, status)
 
 
-def reconnect(fleet, ms, target):
-    """An app removed and added again needs a working login in the very first stack it gets."""
+def _returned(fleet, ms, target):
+    """(app, public, how its last one ended, what is saved) of each app that is back on `target` and has no sign-in of its own yet."""
     from . import cli
     todo = fleetstate.read(fleet.dir).get(LEFT) or {}
-    if not todo:
-        return
-    for app, public in connections(ms):
+    for app, public in connections(ms) if todo else ():
         real = cli.SSO_MODULE.get(app, app)
         status = todo.get(key(target.name, app, public))
         if not status or isinstance(status, list) or status == "kept" or real not in target.modules:
             continue
         if (target.module_settings.get(real) or {}).get(people.KINDS[public][2]):
             continue
-        path = cli.accounts_file(fleet, target.name, app, public)
-        saved = _read(path)
+        saved = _read(cli.accounts_file(fleet, target.name, app, public))
         if saved and (_back(status) or saved.get("client") != app + "-" + target.name):
             continue    # a sign-in arrived with a move
+        yield app, public, status, saved
+
+
+def returned(fleet):
+    """Is there an app that got its bundle without a sign-in, since the accounts were away then?"""
+    if not any(_back(s) or s in ("new", "waiting", []) for s in (fleetstate.read(fleet.dir).get(LEFT) or {}).values()):
+        return False
+    from . import cli
+    ms = cli.modset(fleet)
+    return any(True for h in recovery._resolved(fleet, roles.discover(), ms).values() for _ in _returned(fleet, ms, h))
+
+
+def reconnect(fleet, ms, target):
+    """An app removed and added again needs a working login in the very first stack it gets."""
+    from . import cli
+    for app, public, status, saved in list(_returned(fleet, ms, target)):
         hosts = recovery._resolved(config.Fleet.load(fleet.path), roles.discover(), ms)
         try:
             provider = _provider(hosts, public, saved.get("issuer") or "", status.partition("/")[2])
@@ -288,10 +306,10 @@ def restored(fleet, host, parts, tgt):
     from . import cli
     for app in sorted({"cloud", "immich"}.intersection(parts)):
         if any(os.path.isfile(cli.accounts_file(fleet, host.name, app, public)) for public in (False, True)):
-            try:
-                remote.run(tgt, "systemctl restart kn-%s-accounts.service" % app)
+            try:        # (its data is back: a sign-in that takes longer, or accounts that are away, make no restore or move fail)
+                remote.run(tgt, "timeout 120 systemctl restart kn-%s-accounts.service" % app)
             except util.KiwiError:
-                raise util.KiwiError("Kiwi restored %s on %s. Apply its settings again to set up sign-in." % (app, host.name)) from None
+                util.warn("Kiwi restored %s on %s. Apply its settings again to set up sign-in." % (app, host.name))
 
 
 def report(fleet, ms, provider, public, ssh):

@@ -167,6 +167,98 @@ class TestClients(Clients, tk.Base):
             self.cmd("backups", "lime", "git", "--restore")
         self.assertEqual(len(self.calls), 4)
 
+    def test_accounts_that_are_away_fail_no_restore(self):
+        """The data is back: only the sign-in's own service could not end."""
+        import yaml
+        self.network(["cloud", "backup"], ["backup"])
+        data = config.Fleet.load(self.f.path).raw
+        for n in ("lime", "pear"):
+            data["hosts"][n]["node"]["backup"] = {"server": "https://backup.id1.kiwi"}
+        tk.write(self.f.path, yaml.safe_dump(data))
+        self.seed("cloud")
+
+        def run(tgt, command, *args, **kw):
+            if "kn-cloud-accounts.service" in command:
+                self.assertTrue(command.startswith("timeout "))
+                raise util.KiwiError("exit 124")
+            return self.run_remote(tgt, command, *args, **kw)
+        with mock.patch.object(remote, "run_stream", return_value=0), mock.patch.object(remote, "run", run):
+            self.assertIn("Kiwi restored cloud on lime. Apply its settings again", self.cmd("backups", "lime", "cloud", "--restore"))
+
+    def test_accounts_that_are_away_are_asked_once(self):
+        for app in ("git", "cloud", "immich"):
+            self.seed(app)
+        down = self.idp[False].path / "down"
+        down.touch()
+        self.cmd("apply", "lime")
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(set(cli.fleet_state(self.f)["oauth_left"].values()), {"waiting"})
+        down.unlink()
+        self.cmd("apply", "id1")
+        self.assertEqual([p.name for p in Path(self.saved()).parent.glob("lime-*.json")], [])
+
+    def test_a_move_there_after_an_earlier_one_was_removed(self):
+        """pear had a Git of its own once. Now lime's runs there, with lime's sign-in, and leaves the settings before pear applies."""
+        from kiwiserver import oauth
+        self.seed()
+        self.seed(host="pear", client="git-lime")
+        cli.change_state(self.f, lambda state: state.update({oauth.LEFT: {"pear/git": "back/id1"}}))
+        self.cmd("apply", "lime")
+        self.assertEqual(self.calls, [])
+        self.assertTrue((self.idp[False].path / "git-lime").exists())
+        self.cmd("apply", "pear")
+        self.assertFalse((self.idp[False].path / "git-lime").exists())
+
+    def test_the_bundle_made_during_an_outage_is_made_again(self):
+        from kiwiserver import control
+        self.seed()
+        self.cmd("apply", "lime")               # (its client is deleted)
+        self.network(["git"])
+        folder = os.path.join(self.tmp, "pieces")
+        with mock.patch.object(remote, "run", side_effect=util.KiwiError("no answer")):
+            self.assertIn("The accounts did not answer", self.cmd("pieces", "lime", "--out", folder))
+        c = control.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"))
+        c._pieces_stamp = "made"
+        with mock.patch.object(c, "locked", return_value=False), mock.patch.object(c, "publish") as publish:
+            c.oauth_tick()
+            self.assertEqual((publish.call_count, c._pieces_stamp), (1, None))
+            c.oauth_tick()
+            self.assertEqual(publish.call_count, 1)         # (once an hour)
+            self.cmd("pieces", "lime", "--out", folder)
+            self.assertTrue(self.saved().exists())
+            c._oauth_back_at = 0
+            c.oauth_tick()
+            self.assertEqual(publish.call_count, 1)
+
+    def test_a_report_while_the_network_cannot_be_read_is_looked_at_again(self):
+        from kiwiserver import control, pieces
+        self.seed()
+        folder = os.path.join(self.tmp, "pieces")
+        self.cmd("pieces", "lime", "--out", folder)
+        sums = pieces.read_sums(folder, "lime")
+        c = control.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"))
+        current = dict(agent=pieces.WHOLE_AGENT, runs=(sums["plain"], sums["secret"]))
+        with mock.patch.object(control.Control, "pieces_dir", folder):
+            with mock.patch.object(config.Fleet, "load", side_effect=util.KiwiError("half written")):
+                c._note_runs("lime", current)
+            self.assertFalse(cli.fleet_state(self.f).get("oauth_left"))
+            c._note_runs("lime", current)
+        self.assertEqual(cli.fleet_state(self.f)["oauth_left"], {"lime/git": "new"})
+
+    def test_a_move_that_is_undone_leaves_no_sign_in_behind(self):
+        from kiwiserver import partmove
+        self.network(["git"])
+        self.seed()
+        lime, pear = self.f.hosts["lime"], self.f.hosts["pear"]
+        partmove.carry_kept(self.f, "git", lime, pear, [partmove.SIGN_IN])
+        self.assertTrue(self.saved(host="pear").exists())
+        partmove.put_back(self.f, "git", lime, pear, {})
+        self.assertFalse(self.saved(host="pear").exists())
+        self.assertTrue(self.saved().exists())
+        self.seed(host="pear")                  # (its own one stays)
+        partmove.put_back(self.f, "git", lime, pear, {})
+        self.assertTrue(self.saved(host="pear").exists())
+
     def test_reconnect_after_an_outage(self):
         self.seed()
         down = self.idp[False].path / "down"
@@ -416,8 +508,11 @@ class TestClients(Clients, tk.Base):
         self.assertEqual(self.calls, [])
         c = control.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"))
         c.save_fleet()
-        self.assertFalse(self.saved().exists())
         self.assertFalse(leaving.waits(self.f.dir))
+        self.assertEqual(self.calls, [])            # (a save keeps pushes and the page waiting: it asks no other machine)
+        with mock.patch.object(c, "locked", return_value=False):
+            c.oauth_tick()
+        self.assertFalse(self.saved().exists())
 
     def test_no_changes_can_retry_an_interrupted_removal(self):
         self.seed()

@@ -77,6 +77,20 @@ class TestOauthScript(unittest.TestCase):
                 if secret == "before":
                     self.assertEqual(json.loads(result.stdout), dict(client=client.name, deleted=False, kept=True))
 
+    def test_the_secret_is_read_as_connect_reads_it(self):
+        """Blank lines around it are no other secret, and Kanidm's own words with a good end are no answer: asked again later."""
+        with tempfile.TemporaryDirectory() as tmp:
+            k = Kanidm(Path(tmp), True)
+            client = Path(tmp) / "git-lime"
+            for text, rc, kept in (("connection refused: https://id\n", 4, None), ("\n\n", 4, None), ("No secret configured\n", 0, True),
+                                   ("someoneelse\n", 0, True), ("\n  ours \n\n", 0, None)):
+                client.write_text(text)
+                r = subprocess.run(["sh", str(k.script), "oauth-delete", "git-lime"], input="ours\n", text=True, capture_output=True,
+                                   env=dict(os.environ, KIWI_CHECK_CLIENT="1"))
+                self.assertEqual(r.returncode, rc, text + r.stderr)
+                self.assertEqual(json.loads(r.stdout).get("kept") if r.stdout else None, kept, text)
+                self.assertEqual(client.exists(), rc != 0 or bool(kept), text)
+
     def test_a_client_that_is_there_is_taken_with_its_secret(self):
         with tempfile.TemporaryDirectory() as tmp:
             k = Kanidm(Path(tmp), True)

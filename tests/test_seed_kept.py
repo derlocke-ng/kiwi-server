@@ -373,7 +373,7 @@ class TestSeedKept(Seeds):
         of = lambda n, k: {self.now().derive_secret(n + ".kiwi", "immich", k), *self.now().older_secrets(n + ".kiwi", "immich", k)}     # noqa: E731
         for k in keys:
             self.assertLessEqual(set(had[k]), of("plum", k), k)
-        partmove.put_back(self.now(), "immich", g.hosts["plum"], before)        # undone: plum has nothing of fig's then
+        partmove.put_back(self.now(), "immich", g.hosts["fig"], g.hosts["plum"], before)        # undone: plum has nothing of fig's then
         self.assertEqual({k: v for k, v in self.now().pins().items() if not k.startswith(".moved/")}, was)
         for k in keys:
             self.assertEqual(set(self.now().older_secrets("plum.kiwi", "immich", k)) & set(had[k]), set(), k)
@@ -471,7 +471,7 @@ class TestSeedKept(Seeds):
         _n, before = partmove.pin_secrets(g, "immich", g.hosts["fig"], g.hosts["plum"], keys)
         self.assertEqual(self.now().pins()["plum.kiwi/immich/db_password"], self.password())
         self.assertIn(own, [v for k, v in self.now().pins().items() if k.startswith("removed/")])
-        partmove.put_back(self.now(), "immich", g.hosts["plum"], before)
+        partmove.put_back(self.now(), "immich", g.hosts["fig"], g.hosts["plum"], before)
         now = self.now().pins()
         self.assertEqual({k: v for k, v in now.items() if not k.startswith(("removed/", ".moved/"))}, was)
         self.assertEqual(rotate.left_behind(self.now(), self.ms), ["plum immich (switched off)"])     # (its own, as before)

@@ -321,9 +321,13 @@ def pin_secrets(fleet, part, src, dst, keys):
     return len(keys), was
 
 
-def put_back(fleet, part, dst, was):
+def put_back(fleet, part, src, dst, was):
     """The move was undone: `dst` has the secrets it had before. Ones it had not stay noted as a moved app's (config.MOVED):
-    what is left there of the copy opens with them."""
+    what is left there of the copy opens with them. The copy of `src`'s sign-in under its name goes (carry_kept)."""
+    for part_ in (part, part + "-public"):
+        there, copy = (fleet.resolve_path(ACCOUNTS % (h.name, part_)) for h in (src, dst))
+        if os.path.isfile(there) and os.path.isfile(copy) and util.read_text(there) == util.read_text(copy):
+            os.remove(copy)
     came, was = [k for k, v in was.items() if v is None], {k: v for k, v in was.items() if v is not None}
 
     def back(pins):

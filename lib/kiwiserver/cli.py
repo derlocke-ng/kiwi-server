@@ -1451,6 +1451,7 @@ def load(args, need_roles=True):
         with contextlib.suppress(util.LockBusy):        # (that removal goes on right now)
             leaving.finish(args.fleet)
             st.sync()
+            oauth.settle(config.Fleet.load(args.fleet))
     fleet = config.Fleet.load(args.fleet)
     ssh_configure(fleet)
     if st.exists() and st.is_open():
@@ -7216,7 +7217,7 @@ def cmd_apply(args):
     def oauth_applied(h):
         if not moving:
             ended = oauth.left(fleet, ms, h.name, h.modules)
-            if ended or oauth.watches(remembered, h.name):
+            if ended or oauth.watches(fleet_state(fleet), h.name):
                 change_state(fleet, lambda state: oauth.applied(state, h.name, ended))
 
     def one(h, prefix, after_boot=False):
@@ -14360,7 +14361,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
             util.say("%s: %s kept for %s too" % (part, partmove.kept_words(p["kept"]), dst_name))
     except (KiwiError, OSError) as e:
         if was is not None:
-            partmove.put_back(fleet, part, dst, was)
+            partmove.put_back(fleet, part, src, dst, was)
         for c in services:
             try:
                 remote.run(s_tgt, service_script(c, "start"))
@@ -14410,7 +14411,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
         util.warn("%s. Putting everything back as it was" % why)
         util.write_text(fleet.path, before, 0o600)
         back = again(["apply", fleet.path, dst_name])       # the part leaves the new machine again
-        partmove.put_back(fleet, part, dst, was)
+        partmove.put_back(fleet, part, src, dst, was)
         if ready and ready != dst_name:
             change_state(fleet, lambda state: partstandby.told(state, ready))
             if again(["apply", fleet.path, ready]):         # (it keeps the app ready again)
@@ -15082,7 +15083,7 @@ def _switch(args, held):
             if not going:
                 with contextlib.suppress(KiwiError, OSError):
                     if was is not None:
-                        partmove.put_back(fleet, part, dst, was)
+                        partmove.put_back(fleet, part, src, dst, was)
                 if gone:
                     with contextlib.suppress(KiwiError, OSError):
                         if b"kiwi-left" not in remote.run(d_tgt, partstandby.unseal_script(part, run)):

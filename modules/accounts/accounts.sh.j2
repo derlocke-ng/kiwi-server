@@ -97,9 +97,12 @@ fi
 # kiwi-server sends the secret it saved on stdin, never in the command.
 same_client() {
     IFS= read -r expected && [ -n "$expected" ] || exit 4
-    actual=$(k system oauth2 show-basic-secret "$1" 2>/dev/null) || exit 4
-    [ -n "$actual" ] || exit 4
-    [ "$actual" = "$expected" ] && [ "$actual" != "No secret configured" ]
+    # (read as `oauth` reads it. Anything but letters and digits is no secret of Kanidm's: its own words when it fails, with a good end)
+    actual=$(k system oauth2 show-basic-secret "$1" 2>/dev/null | grep -v '^\s*$' | tail -1) || exit 4
+    [ "$actual" != "No secret configured" ] || return 1
+    actual=$(printf '%s' "$actual" | tr -d ' \n')
+    case $actual in ''|*[!A-Za-z0-9_-]*) exit 4 ;; esac
+    [ "$actual" = "$expected" ]
 }
 # No policy or group changes on this call. Kanidm can refuse a command and still exit successfully.
 if [ "${1:-}" = oauth-delete ]; then

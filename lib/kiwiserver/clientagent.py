@@ -74,7 +74,8 @@ LIMIT = 64 * 1024
 # 68: says that it is a laptop (Disk unlock names a VPN group's PCs and laptops, backlog 460); leave waits for a run under way, and switches
 #     a kill switch off that the network had switched on (on its own word alone)
 # 69: a connection that wg_next turned to a key the network has forgotten since is made anew from its profile
-VERSION = 69        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 70: the name of its VPN connection is written in one step: a power cut left an empty file, and Auto-connect did nothing from then on
+VERSION = 70        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -1004,6 +1005,7 @@ forget() {      # the masters are the other end of its VPN again: when its watch
 # shell's own, and what they find goes into a variable, not through a subshell
 clock() { printf -v NOW '%%(%%s)T' -1; }                               # NOW: the time in seconds
 line() { local l_=; [ ! -e "$2" ] || IFS= read -r l_ 2>/dev/null < "$2"; printf -v "$1" %%s "$l_"; }       # VAR FILE: its first line
+one_step() { [ "$(cat "$1" 2>/dev/null)" = "$2" ] || { printf '%%s\n' "$2" > "$1.new" && put "$1"; }; }     # FILE WORD: the same, never left empty by a cut
 note() { local n_; line n_ "$1"; [ "$n_" = "$2" ] || echo "$2" > "$1"; }                                       # FILE WORD: written only when it is another
 declare -A MN=() MA=() MH=() MC=()
 masters_read() { # the masters of its profile, each by its letter: MN its name, MC its connection, MA its address there (a second master's is in its
@@ -1861,9 +1863,12 @@ look() {        # [quick]: one look: the mode, the masters' connections with it,
     # nothing else is asked then, so that a laptop's watch costs next to nothing between two changes. One at a time with the
     # profile's apply, which changes the same connections (the lock, review of 18 Dec 2026)
     LOOKED=
-    [ -s "$st/masters" ] && [ -s "$st/vpn.name" ] && command -v nmcli >/dev/null 2>&1 || return 0
+    [ -s "$st/masters" ] && { [ -s "$st/vpn.name" ] || [ -s "$st/vpn.sum" ]; } && command -v nmcli >/dev/null 2>&1 || return 0
     [ -d "$wst" ] || mkdir -m 0700 "$wst" 2>/dev/null
     exec 7>"$wst/lock"; flock -n 7 || return 0
+    # (its connection was made and the name is empty: a power cut in an agent before 70)
+    [ -s "$st/vpn.name" ] || one_step "$st/vpn.name" "$(sed -n 's/^connection //p' "$st/vpn.profile" 2>/dev/null | head -n 1)"
+    [ -s "$st/vpn.name" ] || { exec 7>&-; return 0; }
     looked "${1:-}"
     exec 7>&-                               # (closed is given back: nothing it started goes on)
 }
@@ -2258,7 +2263,7 @@ vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connectio
     killswitch
     [ -n "$vpn" ] || return 0
     command -v nmcli >/dev/null 2>&1 || { say "no NetworkManager here: the profile's VPN is not set up"; return 1; }
-    mode=$(sed -n 's/^vpn_mode //p' "$p"); search=$(sed -n 's/^search //p' "$p"); echo "$mode" > "$st/vpn.mode"
+    mode=$(sed -n 's/^vpn_mode //p' "$p"); search=$(sed -n 's/^search //p' "$p"); one_step "$st/vpn.mode" "$mode"
     # (the mode and the connection its person protects in own, asked once; which were up before)
     unset ACTIVE FILES; ks_now; first=$(mode_of); own=; [ "$first" != own ] || own=$(printf '%%s\n' "$STAT" | ks_key vpn)
     on=yes; case $first in own|off) on=no ;; esac
@@ -2302,7 +2307,7 @@ vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connectio
         # another first connection (its group's exit changed, the order of its masters with it): the Internet goes
         # through it, not through the one that was the second while the first did not answer (agent 18)
         [ "$sum" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] && [ "$(cat "$st/exit" 2>/dev/null)" = b ] && rm -f "$st/exit"
-        echo "$sum" > "$st/vpn.sum"; echo "$con" > "$st/vpn.name"
+        one_step "$st/vpn.name" "$con"; echo "$sum" > "$st/vpn.sum"
         say "its VPN connection $con is made"; made=1
     fi
     # (`again`: only the one that was made anew is set and brought up; the other is as the looks keep it)

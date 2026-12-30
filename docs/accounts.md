@@ -10,8 +10,33 @@ password. No email is needed.
    Apply the machine for Nextcloud, Forgejo, Paperless, Vaultwarden, Immich or **Game page (play)**.
    **Control page** needs no apply.
 
+If people use Nextcloud, Forgejo, Paperless or Immich already, the page first asks
+[which account takes over which user](#people-who-use-an-app-already).
+
 People then find a button for the network's accounts on the login page of each service. In Vaultwarden they still choose a master password,
 which unlocks their passwords and never leaves their device.
+
+### People who use an app already
+
+A person who logs in with an account gets a new, empty user, also when the app has a user of the same name. So **Enable single
+sign-on** lists the users who are there now, with what they have, and asks **Which account takes over?**
+
+| App | What happens to the user you give to an account |
+|---|---|
+| Paperless | The account logs in to that user. Its documents stay where they are |
+| Nextcloud | Files, calendars and address books go to the account's user, and the old user is disabled |
+| Forgejo | Asks to link the user at the person's first login. The person needs the user's password once |
+| Immich | Links the user whose email address is the account's, `name@id.<machine>.<domain>` |
+
+It is done with the next apply of the machine. **Nobody** leaves a user as it is, with its own password. The app's own admin is in
+the list of admins as *Emergency* and keeps its password.
+
+For an app that has single sign-on already, open the ⋮ of its row under *Single sign-on* and choose **Own users…**. The same with commands:
+
+```bash
+kiwi-server accounts ~/kiwi/fleet.yaml users papaya/paperless
+kiwi-server accounts ~/kiwi/fleet.yaml join papaya/paperless bert=bert office=anna
+```
 
 ## Bring people in
 
@@ -115,7 +140,8 @@ as soon as each app receives the change. The other apps have an admin login that
 ## When someone leaves
 
 - To revoke access to the network and rotate keys, open the person's ⋮ and choose [**Offboard…**](control-reference.md#offboard-a-person).
-  Somebody without an account has it too: under **Person…** of their device or controller.
+  Somebody without an account has it too: under **Person…** of their device or controller. It also asks
+  [who takes over](control-reference.md#who-takes-over) their files, repositories and documents.
 - **Disable…** ends the login and what is open in the apps: sessions, API keys, SSH keys. **Enable** undoes it.
   [What ends in each app](control-reference.md#disable-an-account).
 - **Delete…** removes the account, and ends the same. Their files, photos and documents stay in the services.

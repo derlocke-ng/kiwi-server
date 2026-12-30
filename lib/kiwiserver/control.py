@@ -8322,6 +8322,8 @@ class Control:
             if erased:      # (outside the job's lock: the invites it made end under the join lock, which comes before it)
                 with contextlib.suppress(OSError, ValueError, KiwiError):
                     self.role_note(erased)
+        if meta["action"] == "handover" and meta.get("step"):       # (the next one now, and the app ends them: not with the next minute's look)
+            self.offboarding().soon(0)
         said = kept.get("summary") or {}
         self._say_ended(meta, said)
         try:

@@ -104,7 +104,9 @@ foreach ($has($a)["calendars"] as $c) {
         $cal->updateCalendar((int)$c["id"], $patch); $patch->commit();
     }
     $now = $cal->getCalendarByUri($P . $b, $uri);
-    if ($now === null || (int)$now["id"] !== (int)$c["id"]) $left[] = $c["uri"];
+    if ($now === null || (int)$now["id"] !== (int)$c["id"]) { $left[] = $c["uri"]; continue; }
+    // (it was shared with who owns it now: they would see it twice)
+    $db->executeStatement("DELETE FROM *PREFIX*dav_shares WHERE resourceid = ? AND type = 'calendar' AND principaluri = ?", [(int)$c["id"], $P . $b]);
 }
 foreach ($has($a)["books"] as $k) {
     $uri = "kiwi-" . $mark . "-" . $k["uri"];

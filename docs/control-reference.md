@@ -1332,7 +1332,9 @@ same without the account's lines. *Users in the apps* lists the apps where they 
    also says when the person is the last admin while the network password is for
    emergencies only: then no login at the control page is left. The person's files stay:
    see [Erase a person everywhere](#erase-a-person-everywhere).
-2. **Rotate** renews what they could know, as jobs of the control node, one after the
+2. **Who takes over?** gives what they own in the apps to somebody else, before their access there ends:
+   see [below](#who-takes-over).
+3. **Rotate** renews what they could know, as jobs of the control node, one after the
    other. A restart of the control node does not stop them. What is switched on beforehand:
    - They had a controller, worked at a shared one, or downloaded a network backup:
      everything. That is the SSH keys, the service secrets, the Tang keys, the LUKS
@@ -1370,7 +1372,7 @@ same without the account's lines. *Users in the apps* lists the apps where they 
    *Rotate keys* lists them too, under **Old secrets**. A machine that was skipped still has all of
    its secrets from before: the step is *under way* until each machine has reported with its new
    key. After an hour it fails with the names, and **Retry** applies those machines.
-3. **By hand** lists what the control node cannot change: SSH keys added to the settings,
+4. **By hand** lists what the control node cannot change: SSH keys added to the settings,
    the network password, the apps' own admin logins, VPN devices the person added (with
    **Remove…**), the VPN devices without a person, one of which may be theirs, their desktops, the machines' own WireGuard
    keys and the login of an offsite copy for who held the network's data, desktops they added, install media and a rescue password they fetched, a login that was shown
@@ -1387,7 +1389,41 @@ beginning, each step and the end, and names the person who began it for every st
 Nobody offboards themselves, and nobody changes a line of their own offboarding.
 
 `kiwi-server control offboard <fleet> NAME` lists the same; `--yes` starts it, with
-`--only ssh,luks` for some of the rotations.
+`--only ssh,luks` for some of the rotations and `--over papaya/cloud=anna,papaya/git=nobody` for who takes over.
+
+### Who takes over?
+
+The control node asks Nextcloud, Forgejo, Paperless and Immich what the person has there. Choose somebody for each app. Only people who
+have logged in to that app before can be chosen.
+
+| App | What goes over | What stays |
+|---|---|---|
+| Nextcloud | All files, in a folder *Transferred from …*, with their shares and public links; calendars with their shares; address books as a copy | App settings, chats, what others shared with the person |
+| Forgejo | All repositories. Their old address leads to the new one, and a repository whose name is taken gets the person's name after its own. An organisation that would have no owner left gets the new one | Issues and comments keep their author |
+| Paperless | Documents with their share links, tags, correspondents, types and storage paths | Saved views, mail accounts. A tag of a name the new owner has too |
+| Immich, Vaultwarden | Nothing: these apps have no such way | A line under *Who takes over?* leads there |
+
+1. The hand-overs are the first jobs, before any rotation.
+2. After each one the control node looks at both people in the app: nothing may be left at the one, and it has to be at the other.
+3. Only then the app disables the person's user and ends its sessions, API keys and SSH keys. All other apps do it at once, and so does the account.
+
+If a hand-over fails, its row says why. The person can still use this app then, until **Retry** works or you choose **Skip**. Nothing is
+deleted: **Retry** goes on with what is left. A restart of the control node does the same by itself.
+
+*Nobody* leaves everything with the disabled user. Colleagues then lose what that person shared with them. You can hand it over later:
+choose **Offboard…** again.
+
+In a network without accounts the page goes by the name: the app's user who is called like the person. *Not theirs* leaves that user alone.
+With every other choice the user is disabled at the end. The app's own admin, which the admins share, is never taken for a person.
+
+For one app alone, without offboarding anybody:
+
+```bash
+kiwi-server accounts ~/kiwi/fleet.yaml handover carla                       # what is theirs, and who could take over
+kiwi-server accounts ~/kiwi/fleet.yaml handover carla papaya/cloud anna     # done
+```
+
+### What stays open
 
 An app may keep somebody logged in until its own session ends. Remove their sessions in
 the app if it has to be at once.

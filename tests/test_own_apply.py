@@ -276,6 +276,40 @@ class TestTheJob(Unit, WebBase):
         self.assertTrue(self.c.locked())
         self.assertEqual(self.job()["state"], "ok")
 
+    def test_its_loop_looks_at_the_machines_before_the_networks_update(self):
+        """What this node knew is gone with the restart of its own update, and no look goes beside the network's update: Overview
+        read "pending" for every machine until that ended (14 minutes, 30 Dec 2026)."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        path, done = os.path.join(self.c.run, "status.json"), []
+
+        class Rounds:
+            left = 3
+
+            def is_set(self):
+                return self.left == 0
+
+            def wait(self, _s):
+                self.left -= 1
+
+        def look(only=None):
+            if self.answers and not only:
+                done.append("look")
+                util.write_text(path, json.dumps({"time": self.c.clock(), "hosts": [{"host": "fig", "ok": True, "state": "ok"}]}))
+        for answers, limit, want in ((True, 300, ["look", "update", "update"]), (False, 300, []), (False, -1, ["update"] * 3)):
+            with self.subTest(answers=answers, limit=limit), mock.patch.object(self.c, "refresh_status", look), \
+                    mock.patch.object(self.c, "FIRST_LOOK", limit), mock.patch.object(self.c, "handed_tick", lambda: done.append("update")):
+                self.answers, self.c._looks_since, self.c.looking = answers, None, False
+                if os.path.exists(path):
+                    os.remove(path)
+                done.clear()
+                self.c.loop(Rounds())
+                self.assertEqual(done, want)
+        util.write_text(path, json.dumps({"time": 1, "hosts": []}))
+        self.c._looks_since, self.c.looking = None, True            # a look that a login started writes machine by machine: not yet
+        self.assertFalse(self.c._looked_once())
+        self.c.looking = False
+        self.assertTrue(self.c._looked_once())
+
     def test_it_failed(self):
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         self.cut(end="role 1\nexit 1\nstep starting the stack\n")

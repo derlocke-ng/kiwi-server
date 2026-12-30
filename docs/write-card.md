@@ -37,8 +37,8 @@ unmounted before the write.
   serial number and partitions again. If they have changed, it stops.
   It keeps the drive open until it has read the image back.
 - In a machine of the network these checks run there, with the drive open.
-  The machine needs python3, and Linux 5.15 or newer, which tells one card in
-  a reader from the next.
+  The machine needs python3, which Fedora CoreOS does not have, and Linux 5.15
+  or newer, which tells one card in a reader from the next.
 - The image's SHA-256 is compared with the one its build took, kept beside
   the image. If the SHA-256 file is missing, build the image again.
 - Kiwi writes a plain `.img` directly and unpacks an `.img.xz` as it writes.

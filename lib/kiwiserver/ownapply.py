@@ -73,17 +73,18 @@ def keep(folder, jid, steps):
     util.write_text(os.path.join(folder, STEPS), json.dumps({"job": jid, "steps": steps}), 0o600)
 
 
-def took(folder, jid):
-    """The steps kept for this job, once: [] without any, or for another job (those stay)."""
+def took(folder, jid, remove=True):
+    """The steps kept for this job. Leave them in place while the page writes them into the network's state."""
     path = os.path.join(folder, STEPS)
     try:
         got = json.loads(util.read_text(path))
         if got["job"] != jid:
             return []
         steps = list(got["steps"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
         return []
-    os.remove(path)
+    if remove:
+        os.remove(path)
     return steps
 
 

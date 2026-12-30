@@ -2756,15 +2756,17 @@ class Control:
         """The age key a password makes with the salt: of the store's kind, so that age takes it."""
         if self.network_mode() != "password":
             raise KiwiError("This network has no password.")
-        salt = salt or self._salt_for(password)
-        return storemod.password_identity(password.strip(), salt, pq=self.store.pq())
+        if salt:                     # Setting the first password needs no control key yet.
+            return storemod.password_identity(password.strip(), salt, pq=self.store.pq())
+        control = self._password_control()
+        return storemod.password_identity(password.strip(), self._salt_for(password, control), pq=storemod.is_pq(control))
 
-    def _salt_for(self, password):
+    def _salt_for(self, password, control):
         """The salt of the password whose key opens the store. A change of the password cut off after the store took its key
         left that salt in salt.next (set_password): it is the one from then on. Nothing is changed here: a password that is
         just being changed has a salt.next too, and without it the new password opens nothing."""
         new, salt = self._salts()
-        return new if new and self._makes(password, new) == self._control_key() else salt
+        return new if new and self._makes(password, new, control) else salt
 
     def _salts(self):
         """(salt.next or "", the salt). In this order: a change that ends in between has put the newer one in place."""
@@ -2774,8 +2776,8 @@ class Control:
             new = ""
         return new, util.read_text(self.salt_file).strip()
 
-    def _makes(self, password, salt):
-        return storemod.login_public(storemod.password_identity(password.strip(), salt, pq=self.store.pq()))
+    def _makes(self, password, salt, control):
+        return storemod.login_public(storemod.password_identity(password.strip(), salt, pq=storemod.is_pq(control))) == control
 
     def _tidy_salt(self, password):
         """A salt.next that a cut left behind: put in place, or away. Under the gate, as every change of the password is."""
@@ -2783,9 +2785,9 @@ class Control:
         control = self._control_key()
         if not new or not control:
             return
-        if self._makes(password, new) == control:
+        if self._makes(password, new, control):
             util.settle(self.salt_file + ".next", self.salt_file)
-        elif self._makes(password, salt) == control:
+        elif self._makes(password, salt, control):
             os.remove(self.salt_file + ".next")     # (cut before the store took it: the old one counts)
 
     def _note_copy_login(self, password=None):
@@ -2817,7 +2819,7 @@ class Control:
             identity = self._password_key(old)
             # The password may have changed while we waited. The right key can open a waiting push, so give it
             # to the gate before it reads that push.
-            if self.locked() or storemod.public_of(identity) != self._control_key():
+            if self.locked() or storemod.public_of(identity) != self._password_control():
                 raise KiwiError("the current password is not right")
             self._identity = identity
             self._change_begins()
@@ -3053,7 +3055,7 @@ class Control:
         if len(self._tries(address, self.clock())) >= 5:
             raise KiwiError("five wrong passwords in ten minutes: wait a while")
         identity = self._password_key(password)
-        if storemod.public_of(identity) != self._control_key():
+        if storemod.public_of(identity) != self._password_control():
             self._failed(address)
             if what == "recovery":
                 self.audit(user, "a new recovery key refused: the password is not right", address=address)
@@ -4206,6 +4208,12 @@ class Control:
     def _control_key(self):
         return next((key for name, key in self.store.ways() if name == "control"), None)
 
+    def _password_control(self):
+        control = self._control_key()
+        if not storemod.is_public(control):
+            raise KiwiError("The store has no usable control key.")
+        return control
+
     @property
     def login_why(self):
         return self._login_why.get()
@@ -4257,12 +4265,8 @@ class Control:
                 if not self._open_for_login(identity, public, who, address):
                     return None
                 opened = True
-            else:
-                control = self._control_key()
-                if not control:
-                    raise KiwiError("The store has no control key.")
-                if public != control:
-                    raise storemod.WrongKey("wrong password")
+            elif public != self._password_control():
+                raise storemod.WrongKey("wrong password")
         if controller and not opened:
             # An already open store needs only the check and the note for backups. No page session or emergency login.
             if self.locked():
@@ -4751,7 +4755,7 @@ class Control:
         if len(self._tries(address, self.clock())) >= 5:
             return None
         try:
-            right = storemod.public_of(self._password_key(password)) == self._control_key()
+            right = storemod.public_of(self._password_key(password)) == self._password_control()
         except storeopen.Damaged:
             raise
         except (KiwiError, OSError, ValueError) as e:
@@ -11618,6 +11622,8 @@ class Control:
         me = os.environ.get("KIWI_CONTROL_HOST") or ""
         lines, rc = ownapply.said(me, note)
         mine = jobsummary.summarize([me], lines, "ok" if rc == 0 else "stopped" if rc == 75 else "failed", update="update" in note)["steps"][0]
+        if rc == 0 and "update" in note:
+            mine["updated"] = True         # The job's log in RAM may be gone by the time the store opens.
         said = meta.get("summary") or {"stopped": "", "left": []}
         steps = [s for s in said.get("steps") or [] if s["name"] != me]
         waits = [s["name"] for s in steps if s["state"] == "waiting" and s.get("said")]         # ("Update unfinished": its images wait)
@@ -11664,31 +11670,43 @@ class Control:
         it had not reached. Without it a cut update read as done (research, 13 Dec 2026)."""
         cut, self._cut = getattr(self, "_cut", []), []
         for meta in cut:
-            left = [s["name"] for s in (meta.get("summary") or {}).get("steps") or [] if s.get("state") in ("waiting", "left", "running")]
-            with contextlib.suppress(OSError, ValueError):
-                if meta["state"] != "restarted":            # (it went on over the restart: _own_applied)
+            if meta.get("action") in self.OWN_APPLIES:
+                try:
                     self._say_own(meta)
-                elif meta.get("action") in CHANGES:
+                except (OSError, ValueError, KiwiError):
+                    self._cut.append(meta)        # Leave it unsaid until its notes are in.
+                    continue
+            with contextlib.suppress(OSError, ValueError):
+                if meta["state"] == "restarted" and meta.get("action") in CHANGES:
+                    left = [s["name"] for s in (meta.get("summary") or {}).get("steps") or [] if s.get("state") in ("waiting", "left", "running")]
                     self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],
                                result="restarted", **({"left": left} if left else {}))
                 p = os.path.join(self.dir, "jobs", meta["id"] + ".json")        # (said: not once more after the next restart)
                 util.write_text(p, json.dumps({k: v for k, v in json.loads(util.read_text(p)).items() if k != "unsaid"}), 0o600)
 
     def _say_own(self, meta):
-        """What _run_job does when a job ends, for one that ended while it was this node's own machine that worked (_own_ended)."""
-        with contextlib.suppress(OSError, ValueError, KiwiError):       # (what its command would have noted, had the restart not ended it)
-            kept, me = ownapply.took(self.dir, meta["id"]), os.environ.get("KIWI_CONTROL_HOST") or ""
-            went = next((s["state"] for s in meta["summary"]["steps"] if s["name"] == me), "")
-            if went == "waiting":       # (its role is in; its images still wait)
+        """The unit can finish even when the restart cut another machine of the same job."""
+        jid, steps = meta["id"], (meta.get("summary") or {}).get("steps") or []
+        me = os.environ.get("KIWI_CONTROL_HOST")
+        mine = next((s for s in steps if s["name"] == me), {})
+        waiting = mine.get("state") == "waiting" and mine.get("said")
+        if mine.get("state") == "ok" or waiting:
+            kept = ownapply.took(self.dir, jid, remove=False)
+            if waiting:                 # Its role is in. Its images still wait.
                 kept = [s for s in kept if s[1][:1] != ["apply_waiting"]]
-            if kept and went in ("ok", "waiting"):
+            if kept:
                 fleetstate.receive(self.fleet_dir, kept)
-        with self._ending, contextlib.suppress(OSError, ValueError):
-            if meta["action"] in ("apply", "update"):
-                self._note_applied(meta)
-            if meta["action"] == "update" and (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
-                selfupdate.done(self.dir)
-        steps = meta["summary"]["steps"]
+        ownapply.took(self.dir, jid)
+        with self._ending:
+            if mine.get("updated"):
+                self.forget_waiting(me)
+            if meta["state"] == "restarted":
+                return                  # _say_cut records the interrupted job once.
+            with contextlib.suppress(OSError, ValueError):
+                if meta["action"] in ("apply", "update"):
+                    self._note_applied(meta)
+                if meta["action"] == "update" and (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
+                    selfupdate.done(self.dir)
         if len(steps) < 2:
             self._say_ended(meta, meta["summary"])
         else:                   # (each machine as it ended: the command that would have named the failed ones was cut)
@@ -12191,11 +12209,12 @@ class Control:
             said = fh.read()
         detached = set(re.findall(r"^:: (\S+): (?:applying itself, detached\b|it is applying itself already\b)", said, re.M))
         waiting = set(re.findall(r"^:: (\S+): update waits: ", said, re.M))
+        updated = set(re.findall(r"^:: (\S+): update complete\s*$", said, re.M))
         if meta["action"] in ("update", "self-update"):
-            done = set(re.findall(r"^:: (\S+): update complete\s*$", said, re.M))
+            done = updated
             waiting = (waiting | detached) - done
         else:
-            done = set(re.findall(r"^:: (\S+): applied\s*$", said, re.M)) | detached
+            done = set(re.findall(r"^:: (\S+): applied\s*$", said, re.M)) | detached | updated
         # A machine still off or left alone to carry the network had no try of its own.
         off = set(re.findall(r"^:: (\S+) is switched off: skipped", said, re.M))
         left = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
@@ -12221,7 +12240,7 @@ class Control:
             wanted = [h for h in wanted if h in away or h in waiting]
         for h in list(data):
             # An update brings the settings too. A plain apply, even one that went through, leaves the images to update.
-            if h not in names or h in done and (meta["action"] == "update" or data[h].get("action") != "update"):
+            if h not in names or h in done and (data[h].get("action") != "update" or h in updated and meta["action"] != "self-update"):
                 del data[h]
             elif h in done and data[h].pop("own_update", None):     # a person's settings are on it: what is left is this node's own
                 data[h]["user"] = "control"

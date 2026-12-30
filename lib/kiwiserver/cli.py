@@ -7205,6 +7205,7 @@ def cmd_apply(args):
                                  h.admin["user"], addr or "<address>"),
                               "%s: its name %s resolves on the VPN only, and no other address of it is on record here: give "
                               "it one with Apply over IP address" % (h.name, h.hostname))
+        kept = None
         try:
             system = systems.get(h.target)
             if not args.no_run and hasattr(system, "wait_for_install"):
@@ -7386,7 +7387,8 @@ def cmd_apply(args):
 
                 def noted(waits=False):
                     left = unlock.images_left(h)[0]
-                    record_applied(fleet, h.name, update_left=waits)
+                    update_left = h.name in missed and (not update or bool(left) or h.name in os_held)
+                    record_applied(fleet, h.name, update_left=waits or update_left)
                     record_backup_clients(fleet, h)
                     record_rendered(fleet, h.name, script, whole=not left)
                     record_control_url(fleet, ms, h.name)
@@ -7398,7 +7400,8 @@ def cmd_apply(args):
                         util.say("%s: applying itself and updating its container images" % h.name)
                     if job:         # (the role may restart the page, and this command with it: the page notes it then)
                         with book:
-                            ownapply.keep(own_dir, job, statemod.planned(_state_dir(fleet), lambda: noted(h.name in missed)))
+                            ownapply.keep(own_dir, job, statemod.planned(_state_dir(fleet), noted))
+                            kept = own_dir, job
                     rc, tgt = remote.run_apart(tgt, self_apply(update, role=own_role, address=address, follow=True, job=job), prefix=prefix,
                                                again=lambda: remote.reach(h, args.ssh), images=lines, unit="kiwi-self-apply")
                     if update:
@@ -7417,8 +7420,8 @@ def cmd_apply(args):
                 # "changes not applied yet" after every switch)
                 with book:
                     left = noted(h.name in missed or h.name in waiting)
-                    if job:
-                        ownapply.took(own_dir, job)
+                    if kept:
+                        ownapply.took(*kept)
                     if left:
                         images[h.name] = left
                 if update and not left and h.name not in waiting:
@@ -7514,6 +7517,8 @@ def cmd_apply(args):
                 util.say("%s: applied" % h.name)
         except KiwiError as e:
             with book:
+                if kept:
+                    ownapply.took(*kept)
                 failed.append(h.name)
             util.error(e, h.name + ": ")
 

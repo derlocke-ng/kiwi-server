@@ -851,6 +851,32 @@ class TestUpdateTakesThemInTurn(Base):
                 self.assertEqual("lime: applied" in out, end == 0)
                 step = jobsummary.summarize(["lime"], (out + err).splitlines(), "failed" if end else "ok")["steps"][0]
                 self.assertEqual(step["state"], "failed" if end else "ok")
+                self.assertFalse(os.path.exists(os.path.join(f.dir, "control", cli.ownapply.STEPS)))
+
+    def test_an_error_following_the_unit_discards_its_notes(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"lime": {}}})
+        path = os.path.join(f.dir, "control", cli.ownapply.STEPS)
+        self.agent = mock.Mock(side_effect=KiwiError("The connection was lost."))
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST="lime", KIWI_JOB_ID="job-1"):
+            rc, out, err = self.run_cli("apply", f.path, "--update", "lime")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("The connection was lost.", err)
+        self.assertFalse(os.path.exists(path))
+
+    def test_the_notes_of_a_missed_update_survive_the_end_of_the_command(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"lime": {}}})
+        self.agent = mock.Mock(side_effect=SystemExit(9))      # The unit restarted the page.
+        for args, left, waits in (([], [], False), ([], ["kernel"], True), (["--ssh", "core@lime"], [], True), (["--update", "--reboot"], [], True)):
+            self.prints = b"held\n" if "--reboot" in args else b""
+            with self.subTest(args=args, left=left), mock.patch.dict(os.environ, KIWI_CONTROL_HOST="lime", KIWI_JOB_ID="job-1"), \
+                    mock.patch.object(unlock, "images_left", return_value=(left, False)):
+                cli.change_state(f, lambda s: s.update(apply_waiting={"lime": "update"}))
+                rc, out, err = self.run_cli("apply", f.path, "lime", *args)
+                self.assertEqual(rc, 9, out + err)
+                steps = cli.ownapply.took(os.path.join(f.dir, "control"), "job-1")
+                state = cli.statemod.receive(f.dir, steps)
+                self.assertIn("lime", state["applied"])
+                self.assertEqual(state.get("apply_waiting", {}), {"lime": "update"} if waits else {})
 
     def test_an_existing_self_apply_cannot_answer_for_an_update(self):
         self.prints = b"kiwi-self-apply: running"
@@ -1051,6 +1077,12 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
         self.assertIsNone(c._apply_who_is_back({"sh3": {"state": "ok"}}))
         seen = next(i for i in timeline.merge(log=c.audit_tail(10)) if i["job"] == jid)
         self.assertEqual(seen["what"], "Update unfinished")
+
+    def test_only_the_machine_that_caught_up_leaves_the_book(self):
+        c = self.control("print(':: sh3: update complete')\nprint(':: gate: applied')")
+        c._write_waiting({h: {"action": "update"} for h in ("sh3", "gate")})
+        c.start("apply", ["gate", "sh3"], wait=True)
+        self.assertEqual(list(c.waiting()), ["gate"])
 
     def test_only_a_confirmed_update_leaves_the_book(self):
         for line in ("applying itself, detached", "it is applying itself already"):

@@ -297,7 +297,7 @@ def planned(fleet_dir, notes):
     _PLANNED.state = copy.deepcopy(before)
     try:
         notes()
-        return diff(before, _PLANNED.state)
+        return _timed(diff(before, _PLANNED.state), int(time.time()))
     finally:
         _PLANNED.state = None
 

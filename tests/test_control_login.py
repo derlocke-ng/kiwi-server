@@ -691,6 +691,53 @@ class LoginTest(WebBase):
             self.assertFalse(c.failures.get("?"))
         self.assertTrue(c.login(self.PW))
 
+    def test_a_closed_store_needs_the_key_kind_before_trying_a_password(self):
+        c = self.c
+        c.lock_store()
+        for ways in (OSError("unreadable"), []):
+            for login, args in ((c.login, (self.PW,)), (c.open_store, (self.PW, "phone"))):
+                with self.subTest(ways=ways, login=login.__name__), mock.patch.object(c.store, "ways", side_effect=[ways]), \
+                        mock.patch.object(c, "_open", side_effect=store.WrongKey("no identity matched")) as opened:
+                    self.assertFalse(login(*args))
+                    self.assertFalse(c.failures.get("?"))
+                    self.assertEqual(c.login_why, c.NOT_CHECKED)
+                    opened.assert_not_called()
+        self.assertTrue(c.login(self.PW))
+
+    def test_a_missing_control_key_cannot_say_the_password_is_wrong(self):
+        c = self.c
+        self.assertTrue(c.lock_page(self.token))
+        self.enterContext(mock.patch.object(c, "_password_key", return_value=c._password_key(self.PW)))
+        with mock.patch.object(c, "_control_key", return_value="age1"):
+            self.assertIsNone(c.login(self.PW))
+            self.assertFalse(c.failures.get("?"))
+            self.assertEqual(c.login_why, c.NOT_CHECKED)
+        with mock.patch.object(c, "_control_key", return_value=None):
+            self.assertIsNone(c.unlock_page(self.token, self.PW))
+            self.assertFalse(c.failures.get("?"))
+            self.assertEqual(c.login_why, c.NOT_CHECKED)
+        self.assertTrue(c.unlock_page(self.token, self.PW))
+
+    def test_password_checks_for_key_changes_need_the_control_key(self):
+        c = self.c
+        self.enterContext(mock.patch.object(c, "_password_key", return_value=c._password_key(self.PW)))
+        for what in ("recovery", "move", "password"):
+            with self.subTest(what=what), mock.patch.object(c, "_control_key", return_value=None):
+                with self.assertRaisesRegex(util.KiwiError, "control key"):
+                    if what == "password":
+                        c.change_password(self.PW, "another long password")
+                    else:
+                        c._password_look(what, self.PW, "admin", what, None)
+                self.assertFalse(c.failures.get(what))
+
+    def test_a_cut_password_change_needs_the_key_kind_for_the_new_salt_too(self):
+        c = self.c
+        util.write_text(c.salt_file + ".next", "00" * 16)
+        with mock.patch.object(c.store, "ways", side_effect=OSError()), mock.patch.object(store, "password_identity", wraps=store.password_identity) as derive:
+            self.assertIsNone(c.login(self.PW))
+            self.assertEqual(c.login_why, c.NOT_CHECKED)
+            derive.assert_not_called()
+
     def test_password_change_cannot_split_the_login_check(self):
         from concurrent.futures import ThreadPoolExecutor
         c, derived, changing, finished = self.c, threading.Event(), threading.Event(), threading.Event()

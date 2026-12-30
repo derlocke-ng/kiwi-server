@@ -245,8 +245,8 @@ class LanUnlockTest(Base):
         self.assertEqual(sorted(r._relays), ["home"])
         self.assertEqual(f.hosts["lime"].cfg["unlock"]["via"]["home"], "http://vpn.example.org:%d" % unlock.relay_port("home"))
 
-    def binding(self, second=True, both=False, via=None, target="debian", forwards=None, single="", broken="", endpoint="198.51.100.8"):
-        from kiwiserver import modules, tangkeys
+    def network(self, second=True, both=False, via=None, target="debian", forwards=None, single="", endpoint="198.51.100.8"):
+        from kiwiserver import modules
         hosts = self.hosts("office")
         hosts["lime"]["target"] = target
         if target == "debian":
@@ -268,8 +268,14 @@ class LanUnlockTest(Base):
                 for suffix in ("", "@gate2"):
                     util.write_text(os.path.join(self.tmp, "secrets", name + ".home" + suffix + ".conf"), "[Interface]\nAddress = 10.8.0.%d/32\n" % i)
         f = self.fleet(hosts)
-        h, roles, ms = f.hosts["lime"], rolesmod.discover(), modules.discover()
+        roles, ms = rolesmod.discover(), modules.discover()
         self.assertEqual(f.errors + f.validate(roles), [])
+        return f, roles, ms
+
+    def binding(self, broken="", **options):
+        from kiwiserver import tangkeys
+        f, roles, ms = self.network(**options)
+        h = f.hosts["lime"]
         r = cli.Renderer(f, roles, os.path.join(self.tmp, "out"), None, ms)
         prepare = r.prepare
 
@@ -289,6 +295,29 @@ class LanUnlockTest(Base):
             tree = unlock.tree(h, servers)
             self.assertEqual(json.loads(cli.ring_tree_files(f, roles, ms, h)[cli.RING_TREE][0]), tree)
         return h, tree
+
+    def test_rotation_and_direct_binding_use_the_same_relays_as_apply(self):
+        from kiwiserver import rotate
+
+        def ring(fleet, name, servers, rebind, *args):
+            rebind(fleet.hosts["lime"])
+            return []
+
+        for both in (False, True):
+            for cmd, args in (("rotate", ["ring", "home"]), ("rotate", ["tang", "lime"]), ("unlock", ["lime", "--bind"])):
+                f, roles, ms = self.network(both=both)
+                with self.subTest(args=args, both=both), mock.patch.object(cli, "load", return_value=(f, roles, ms)), \
+                        mock.patch.object(cli, "share", return_value=False), mock.patch.object(cli, "spread", return_value=False), \
+                        mock.patch.object(rotate, "ring", ring), mock.patch.object(rotate, "machine_tang", lambda f, h, s, bind: bind(h)), \
+                        mock.patch.object(cli.remote, "reach"), mock.patch.object(unlock, "bind") as bind:
+                    cli.main([cmd, f.path] + args)
+                    bind.assert_called_once()
+                    h = bind.call_args.args[0]
+                    routes = getattr(h, "extra_relays" if both else "relay_urls", {})
+                    for name in h.cfg["unlock"]["rings"]:
+                        port = unlock.relay_port(name)
+                        self.assertEqual(routes.get(name), ["http://198.51.100.8:%d" % port])
+                        self.assertEqual(h.cfg["unlock"]["via"][name], "http://vpn.example.org:%d" % port)
 
     def test_either_master_reaches_the_same_key(self):
         port = unlock.relay_port("home")

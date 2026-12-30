@@ -17,6 +17,7 @@ import shlex
 import shutil
 import signal
 import contextlib
+import contextvars
 import subprocess
 import sys
 import time
@@ -1875,6 +1876,15 @@ def add_on_node(args):
     else:
         body = dict(common, kind="home", way="media", preset=args.preset or "minimal", target=args.target or "", **apps)
     body = {k: v for k, v in body.items() if v != ""}
+    return add_machine_there(args, body, take_over)
+
+
+def add_machine_there(args, body, take_over):
+    from . import controlsync
+    d, fname = os.path.split(os.path.abspath(args.fleet))
+    value = getattr(args, "at_boot", None)
+    if value and body["way"] != "standby":
+        body["at_boot"] = value
     made = controlsync.machine_add_api(d, body)
     name = made.get("name") or made.get("machine") or body.get("name") or "it"
     jid = made.get("job")
@@ -1892,12 +1902,16 @@ def add_on_node(args):
     util.say("%s is added on the control node%s" % (name, "; its page shows the next step" if made.get("next") or jid is None
                                                     else ", and its job %s runs there" % jid))
     controlsync.pull_after(d, fname)
+    if value and body["way"] == "standby":       # the standby form has no At boot field
+        forward_to_control(config.Fleet.load(args.fleet), "at-boot", [name], "", at=value)
     return True
 
 
 def cmd_add(args):
     """A new host in the fleet file, with At boot when it was given (--at-boot)."""
-    return with_at_boot(args, _cmd_add)
+    added = with_at_boot(args, _cmd_add)
+    if not added and (args.role == "bare" or args.role == "node" and not (args.home or args.take_over)):
+        push_edit(args.fleet)
 
 
 def with_at_boot(args, add):
@@ -1909,6 +1923,8 @@ def with_at_boot(args, add):
         return add(args)
     before = set((yaml.safe_load(util.read_text(args.fleet)) or {}).get("hosts") or {})
     got = add(args)
+    if got is True:              # the control node set it for the machine it added
+        return True
     after = set((yaml.safe_load(util.read_text(args.fleet)) or {}).get("hosts") or {})
     new = sorted(after - before)
     if new:
@@ -1926,7 +1942,7 @@ def _cmd_add(args):
     if args.role == "master":
         args.address = (args.address or "").strip()
     if add_on_node(args):
-        return
+        return True
     data = yaml.safe_load(util.read_text(args.fleet)) or {}
     taken = set(data.get("hosts") or {})
     off = setupmod.alone(data)
@@ -2155,6 +2171,8 @@ def cmd_remove(args):
             forward_to_control(fleet, "remove-erase", [name], ",".join(lose + ["seen-" + seen]), name) if erase is not None else forward_to_control(fleet, "remove", [name], "")):
         files_here()
         return 0
+    if (args.master or args.ssh) and to_control_node(fleet.dir):
+        raise KiwiError("The control node cannot remove a machine with --master or --ssh. Leave those options out to remove it there.")
     # first, while it can still be reached: cut off after this, the same command goes on with the rest
     was = wipe.record(fleet_state(fleet), h)
     rest = wipe.run(fleet, ms, h, asked=seen) if erase is not None else []
@@ -2842,7 +2860,7 @@ def cmd_next(args):
         return not input("%s [Enter to go on, n to stop]: " % what).strip().lower().startswith("n")
 
     def run(*argv):
-        rc = main(list(argv))
+        rc = (apply_step if argv[0] == "apply" else main)(list(argv))
         if rc:
             raise SystemExit(rc)
 
@@ -3102,6 +3120,7 @@ def before_the_question(path, name, sid):
     data["hosts"][name]["network"] = block
     text = fleettext.put(util.read_text(path), ["hosts", name, "network"], block)
     util.write_text(path, text if text is not None else yaml.safe_dump(data, sort_keys=False, default_flow_style=False), 0o600)
+    push_edit(path)
     util.say("%s: %s has no DHCP, so its settings have its address %s and the gateway %s now" % (name, client.name, net["address"], net["gateway"]))
     return True
 
@@ -5486,6 +5505,7 @@ def cmd_mtu(args):
             raise KiwiError("%s is not laid out so that one line can change: set it by hand" % fleet.path)
         return
     util.write_text(fleet.path, new, 0o600)
+    push_edit(fleet.path)
     util.say("  wrote wg_mtu: %d for %s and %s; next: %s"
              % (largest, host.name, master.name, util.do("Apply both", "kiwi-server apply %s %s %s"
                                                        % (typed_path(fleet.path), master.name, host.name))))
@@ -5537,6 +5557,7 @@ def admin_password_into_store(path, st):
         util.say("%s: the password is in the secret store (%s), the fleet file keeps its hash" % (
             where or "every machine", os.path.join("secrets", os.path.basename(dest))))
     util.write_text(path, "\n".join(lines), 0o600)
+    push_edit(path)
     util.say("next: kiwi-server apply %s --changed (the same password, a new hash on the machines); "
              "kiwi-server logins shows it" % os.path.basename(path))
 
@@ -6823,21 +6844,64 @@ def own_keys_heard(args, fleet, names):
     machinekey.heard(fleet, names, keep=lambda: st.exists() and st.sync())
 
 
+_applying_here = contextvars.ContextVar("applying_here", default=False)
+
+
+def apply_step(argv):
+    """Keep an apply within the local operation that started it, even when replacing a lost control node."""
+    token = _applying_here.set(True)
+    try:
+        return main(argv)
+    finally:
+        _applying_here.reset(token)
+
+
 def cmd_apply_or_preview(args):
     """`apply`, or with --dry-run the preview of the same machines (--changed too): nothing is sent to a machine. The
     command's own: what applies as a step of something else (adopt, a RAM master's watch, update) calls cmd_apply."""
-    if not getattr(args, "dry_run", False):
-        return cmd_apply(args)
-    if getattr(args, "changed", False):
+    dry = getattr(args, "dry_run", False)
+    changed = getattr(args, "changed", False)
+    if not dry:
+        folder, name = os.path.split(os.path.abspath(args.fleet))
+        if _applying_here.get() or not to_control_node(folder):
+            return cmd_apply(args)
+        # A job must never lose a limit or a decision about a backup.
+        for option in ("at_once", "reboot", "careful", "no_run", "new_host_key", "update", "network_update", "check_masters"):
+            value = getattr(args, option, None)
+            if value is not None and value is not False:
+                raise KiwiError("The control node cannot run apply with --%s. Set KIWI_NO_FORWARD=1 to run it here and sync afterward."
+                                % option.replace("_", "-"))
+        answers = applyask.spec(applyask.of_options(args.without_backup, args.data_from))
+        if changed or args.ssh:
+            from . import controlsync
+            # Reconcile before choosing changed machines or checking the login the node will use.
+            controlsync.push_api(folder, name)
+    if changed:
         fleet, roles, ms = load(args)
         found = changed_since_apply(fleet, roles, Renderer(fleet, roles, out_dir_for(args, fleet), None, ms))
         if not found and not args.hosts:
             util.say("every machine has what its settings say")
             return
         args.hosts = sorted(set(args.hosts or []) | set(found))
-    if not args.hosts:
-        raise KiwiError("which machine? kiwi-server apply <network> <machine...>")
-    return cmd_plan(args)
+    if dry:
+        if not args.hosts:
+            raise KiwiError("which machine? kiwi-server apply <network> <machine...>")
+        return cmd_plan(args)
+    if not changed:
+        fleet, _, _ = load(args, need_roles=False)
+    hosts = fleet.select(args.hosts)
+    if not hosts:
+        raise KiwiError("Choose a machine to apply.")
+    at = ""
+    if args.ssh:
+        login, _, at = args.ssh.partition("@")
+        try:
+            ipaddress.ip_address(at)
+        except ValueError:
+            raise KiwiError("The control node needs an IP address with --ssh. Use the machine's admin login and IP address.")
+        if len(hosts) != 1 or login != hosts[0].admin["user"]:
+            raise KiwiError("The control node can use --ssh only with the admin login of one machine.")
+    return forward_to_control(fleet, "apply", [h.name for h in hosts], answers, at=at)
 
 
 def refuse_older_page(h, tgt):
@@ -7862,6 +7926,19 @@ def _cmd_take_in(args):
     modules = [m for m in (args.modules or "").split(",") if m] if getattr(args, "modules", None) is not None else None
     setupmod.add_home_machine(fleet_path, args.preset, (args.address or "").strip(), args.name or "", target=systems.for_add("starter").NAME,
                               gateway=args.gateway or "", dry=True, modules=modules)
+    if to_control_node(fleet.dir):
+        from . import controlsync
+        if modules == []:
+            raise KiwiError("The control node needs at least one app to take in this machine. Nothing was changed.")
+        body = dict(kind="home", way="stick", address=args.address, code=args.code, preset=args.preset)
+        if args.name:
+            body["name"] = args.name
+        if args.gateway:
+            body["gateway"] = args.gateway
+        if modules:
+            body["modules"] = modules
+        controlsync.push_api(fleet.dir, os.path.basename(fleet.path))
+        return add_machine_there(args, body, True)
     address, name = controlmod.starter_handshake(fleet_path, fleet_dir, args.address, args.code, args.preset, args.name or "", domain)
     name = setupmod.add_home_machine(fleet_path, args.preset, address, name, target=systems.for_add("starter").NAME, gateway=args.gateway or "",
                                      modules=modules)
@@ -9103,6 +9180,25 @@ def cmd_accounts(args):
         real = SSO_MODULE.get(module, module)
         if real not in target.modules:
             raise KiwiError("%s does not run %s" % (target.name, real))
+        if to_control_node(fleet.dir):
+            from . import controlsync
+            # The Accounts form would substitute Git for a module it does not know.
+            if args.to or args.ssh or module not in CONNECTABLE:
+                why = "with --to or --ssh" if args.to or args.ssh else "for the %s app" % module
+                raise KiwiError("The control node cannot set up account login %s. Set KIWI_NO_FORWARD=1 to connect it here and sync afterward." % why)
+            body = {"op": "public-connect" if public else "connect", "name": target.name, "note": module}
+            fname = os.path.basename(fleet.path)
+            controlsync.push_api(fleet.dir, fname)
+            got = controlsync.accounts_connect_api(fleet.dir, body)
+            util.say((got.get("shown") or {}).get("text") or "The control node connected the app.")
+            # Keep the command's JSON and never print the client secret.
+            result = {"host": target.name, "module": module}
+            if controlsync.pull_after(fleet.dir, fname):
+                with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                    saved = json.loads(util.read_text(accounts_file(fleet, target.name, module, public)))
+                    result.update(client=saved["client"], issuer=saved["issuer"])
+            print(json.dumps(result))
+            return
         if module in CONNECTABLE:
             label, site, callbacks = CONNECTABLE[module]
             name = site(target.module_settings.get(real) or {}, target)
@@ -10326,11 +10422,16 @@ def cmd_enroll(args):
     """Add a machine or device to the VPN. --porcelain: at the end a line of JSON,
     {name, ready: {master: whether its running VPN server has the key now}} (else it has it within ten seconds, or, not
     reached, with its next update): the control node answers a phone's join with it."""
-    if not getattr(args, "porcelain", False) or getattr(args, "ready", None) is not None:
-        return enroll_one(args)
-    args.porcelain, args.ready = False, {}
+    show = getattr(args, "porcelain", False) and getattr(args, "ready", None) is None
+    if show:
+        args.porcelain, args.ready = False, {}
+    # An explicit group or a removal can change member_of. Send it with the keys, after all masters.
+    joined = to_control_node(os.path.dirname(os.path.abspath(args.fleet)))
+    before = util.read_bytes(args.fleet) if joined else None
     enroll_one(args)
-    if not args.remove:
+    if joined and util.read_bytes(args.fleet) != before:
+        push_edit(args.fleet)
+    if show and not args.remove:
         print(json.dumps({"name": args.name, "ready": args.ready}))
 
 
@@ -11916,6 +12017,7 @@ def cmd_rotate(args):
             if n not in fleet.hosts:
                 raise KiwiError("no such machine: %s" % n)
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+        Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
 
         names = [name]
         if name == "all":           # every ring the machines name, one after the other
@@ -11943,6 +12045,7 @@ def cmd_rotate(args):
             raise util.Worded("which machine? kiwi-server rotate %s tang <machine>" % args.fleet, "which machine?")
         hosts = fleet.select(args.hosts)
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+        Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
         left = []
         for h in hosts:
             try:
@@ -12094,7 +12197,7 @@ def cmd_rotate(args):
             return
         ssh_configure(fleet)
         st = store.Store.for_fleet(fleet.path)
-        left = machinekey.rotate(fleet, lambda name: main(["apply", args.fleet, name]), args.hosts, args.waive or (),
+        left = machinekey.rotate(fleet, lambda name: apply_step(["apply", args.fleet, name]), args.hosts, args.waive or (),
                                  args.why or "", keep=shared_too(args.fleet, lambda: st.exists() and st.sync()))
         if spread(args.fleet):
             util.say("the other controllers and the control node have the result")
@@ -12116,7 +12219,7 @@ def cmd_rotate(args):
         keep = shared_too(args.fleet, keep)
 
         def apply(name):
-            return main(["apply", args.fleet, name])
+            return apply_step(["apply", args.fleet, name])
         def before(name):
             h = fleet.hosts[name]
             if args.again:      # the control node knows which machine this is at, or nothing is changed there
@@ -13874,6 +13977,21 @@ def control_hosts(fleet):
     return {h.name for h in fleet.hosts.values() if "control" in (h.modules or [])}
 
 
+def push_edit(path):
+    """A local edit the node's forms cannot make. A failed push leaves the edit here for the next sync."""
+    from . import controlsync
+    folder, name = os.path.split(os.path.abspath(path))
+    if to_control_node(folder):
+        try:
+            controlsync.push_api(folder, name)
+        except (KiwiError, OSError) as e:
+            util.warn("The change is saved here. Sync with the control node before applying it.")
+            if isinstance(e, OSError):
+                raise KiwiError("Could not send the change to the control node. %s" % e) from e
+            raise
+        util.note("The control node has the change.")
+
+
 def to_control_node(fleet_dir):
     """A change made here goes to the network's control node (its data as the truth, step 2): this copy belongs to
     one, this is not it, and KIWI_NO_FORWARD does not keep it here."""
@@ -14836,7 +14954,7 @@ def _run_there(args, fleet, p, src_name, dst_name, d_tgt, ready, began, gone, ou
 
     def again(argv):
         try:
-            return main(argv) or 0
+            return apply_step(argv) or 0
         except SystemExit as e:
             return e.code if isinstance(e.code, int) else 1
     # kept ready there (its containers made, its images there): it starts now, and the apply below
@@ -15511,6 +15629,8 @@ def cmd_unlock(args):
         return
     if getattr(args, "tang", False):    # the Tang servers at home for the machines that wait for their LUKS password (rings.plan)
         from . import rings as ringsmod
+        if forward_to_control(fleet, "nbde-tang", [], ""):
+            return
         got = ringsmod.plan(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
         if not got["unlock"]:
             util.say("every machine that can is unlocked by a Tang server already")
@@ -15529,11 +15649,13 @@ def cmd_unlock(args):
     if getattr(args, "hours_for", None) or getattr(args, "stop", False):
         raise KiwiError("--for and --stop go with --group: which VPN group?")
     if getattr(args, "pause", None) or getattr(args, "at_boot", None):     # the settings of when (docs/design/unlock.md)
-        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         names = [args.host] + list(getattr(args, "more", None) or []) if args.host else []
+        if args.pause and names:
+            raise KiwiError("--pause is the whole network's: name no machine")
+        if forward_to_control(fleet, "unlock-pause" if args.pause else "at-boot", names, "", at=args.pause or args.at_boot):
+            return
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         if args.pause:
-            if names:
-                raise KiwiError("--pause is the whole network's: name no machine")
             set_pause(fleet, servers, args.pause == "on")
         else:
             set_at_boot(fleet, servers, names, args.at_boot)
@@ -15565,6 +15687,7 @@ def cmd_unlock(args):
     servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
     if getattr(args, "bind", False):    # its disk bound to its Tang servers now, nothing else applied (Control.bind_tick)
         h = fleet.select(names[:1])[0]
+        Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
         unlock.bind(h, remote.reach(h), servers)
         return
     if getattr(args, "over", False):    # a planned restart is over (the control node saw the new boot): its minutes end now
@@ -15994,6 +16117,8 @@ def cmd_ring(args):
     disk; on, it answers as their At boot says. At once and without an apply (the owner, 20 Dec 2026)."""
     from . import rings as ringsmod
     fleet, roles, ms = load(args)
+    if forward_to_control(fleet, "ring-" + args.state, [], args.ring):
+        return
     servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
     if args.ring not in servers or isinstance(servers[args.ring][0], unlock.OperatorRing):
         raise KiwiError("no machine of this network serves the Tang server %s (the `tang` app's Tang servers)" % args.ring)

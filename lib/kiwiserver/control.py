@@ -628,7 +628,7 @@ class Control:
         self._retrying = set()                # machines whose waiting apply this node started and that has not ended
         self._book = threading.Lock()         # for _retrying
         self._password_lock = threading.Lock()        # password.json: a login writes it, and the switch on Controllers
-        self._mode_lock = threading.Lock()            # a switch excludes password checks that need not wait for a job
+        self._mode_lock = threading.RLock()            # password changes and switches exclude password checks during jobs
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self.accounts_turn = threading.RLock()  # accounts_alone
         self._boots_path = os.path.join(self.dir, "boots.json")
@@ -1924,7 +1924,7 @@ class Control:
     def _current(self, identity):
         if identity:
             with contextlib.suppress(KiwiError):
-                if storemod.public_of(identity) == self._control_key():
+                if storemod.login_public(identity) == self._control_key():
                     return identity
         return None
 
@@ -2669,7 +2669,7 @@ class Control:
 
     @contextlib.contextmanager
     def _password_check(self):
-        """A switch takes both locks in this order. A running job only holds the gate."""
+        """A switch or password change takes both locks in this order. A running job only holds the gate."""
         if self.lock.acquire(blocking=False):
             try:
                 yield
@@ -2718,7 +2718,7 @@ class Control:
     def set_password(self, password):
         """On the operator's computer, the store open: the password becomes one more way to
         open it. `control push` takes the result to the node."""
-        with self.lock.anyway():
+        with self.lock.anyway(), self._mode_lock:
             self._set_password(password)
 
     def _set_password(self, password):
@@ -2771,7 +2771,7 @@ class Control:
         return new, util.read_text(self.salt_file).strip()
 
     def _makes(self, password, salt):
-        return storemod.public_of(storemod.password_identity(password.strip(), salt, pq=self.store.pq()))
+        return storemod.login_public(storemod.password_identity(password.strip(), salt, pq=self.store.pq()))
 
     def _tidy_salt(self, password):
         """A salt.next that a cut left behind: put in place, or away. Under the gate, as every change of the password is."""
@@ -2809,7 +2809,7 @@ class Control:
         end, all of them: who changed it on the `page` gets a new one (again_token)."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        with self.lock.anyway():
+        with self.lock.anyway(), self._mode_lock:
             identity = self._password_key(old)
             # The password may have changed while we waited. The right key can open a waiting push, so give it
             # to the gate before it reads that push.
@@ -2889,7 +2889,7 @@ class Control:
             with self._password_check():
                 if not checked():
                     return None
-        with self.lock.anyway():
+        with self.lock.anyway(), self._mode_lock:
             self.store.recover_move()
             if not checked():
                 return None
@@ -4212,55 +4212,52 @@ class Control:
         recent = self._tries(address, now)
         if len(recent) >= 5:
             return None
-        # A login to an open store need not wait for a job. Only the locked path may open or repair it.
-        opening = self.locked() or self.store.swap_begun() or os.path.isfile(os.path.join(self.fleet_dir, storemod.JOURNAL))
-        opened = False
         try:
-            with self.lock.anyway() if opening else contextlib.nullcontext():
-                if opening:
-                    self.store.recover_move()
-                if not self.ready() or self.network_mode() != "password":
-                    return None
-                identity = self._password_key(password)
-                if opening and self.locked():       # another login may have opened it while this one waited
-                    self._open(identity)
-                    opened = True
-                    try:
-                        if not self._current(identity):
-                            # A password change stopped after listing its new key. Keep the one that actually opened the store.
-                            self.store.replace("control", storemod.public_of(identity))
-                            self._for_the_keys_now()
-                        self.audit(who, "opened the secret store", address=address)
-                    except (KiwiError, OSError):
-                        self._undo_open()
-                        raise
-            if not opened and storemod.public_of(identity) != self._control_key():
-                raise storemod.WrongKey("wrong password")
+            with storemod.login_keys():
+                return self._password_login(password, address, who, look, controller, now)
         except storeopen.Damaged:
             raise
         except storemod.WrongKey:
             self._failed(address)
             self.audit(who, "login failed", address=address)
             return None
-        except OSError as e:
-            util.warn("The control node could not open the network data during login (%s)." % e)
-            self._login_why.set("The network data could not be opened. Check the disk and try again.")
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("The control node could not check the password (%s)." % e)
+            self._login_why.set(self.NOT_CHECKED)
             return None
-        except (KiwiError, ValueError) as e:
-            util.warn("login: the secret store did not open: %s" % e)
-            if isinstance(e, storemod.BrokenArchive):
-                self._login_why.set("The encrypted network data is damaged. Check the copy that was sent.")
-            elif isinstance(e, util.LockBusy) or util.named(e, "store-in-use"):
-                self._login_why.set("The secret store is busy. Try again in a minute.")
-            elif util.named(e, "age-failed"):
-                self._login_why.set(str(e))
+
+    def _password_login(self, password, address, who, look, controller, now):
+        # A login to an open store need not wait for a job. Only the locked path may open or repair it.
+        opening = self.locked() or self.store.swap_begun() or os.path.isfile(os.path.join(self.fleet_dir, storemod.JOURNAL))
+        opened = False
+        with self.lock.anyway() if opening else self._password_check():
+            if opening:
+                self.store.recover_move()
+            if not self.ready() or self.network_mode() != "password":
+                return None
+            identity = self._password_key(password)
+            public = storemod.login_public(identity)
+            if opening and self.locked():       # another login may have opened it while this one waited
+                if not self._open_for_login(identity, public, who, address):
+                    return None
+                opened = True
             else:
-                self._login_why.set(self.NOT_THE_KEY)
-            return None
+                control = self._control_key()
+                if not control:
+                    raise KiwiError("The store has no control key.")
+                if public != control:
+                    raise storemod.WrongKey("wrong password")
+        if controller and not opened:
+            # An already open store needs only the check and the note for backups. No page session or emergency login.
+            if self.locked():
+                self._login_why.set("The secret store was closed meanwhile. Log in again.")
+                return None
+            self._login_copy(password, identity)
+            return None, False, False
         # (its key is what a waiting push needs, and no account's login brings it: taken also when it gives no session below)
         brought = not self._key()
         with self._key_lock:
-            current = storemod.public_of(identity) == self._control_key()
+            current = public == self._control_key()
             if current:
                 self._identity = identity
         if not current:                     # (the password was changed while this login was looked at, or went)
@@ -4270,7 +4267,7 @@ class Control:
             return None
         if os.path.isfile(self.salt_file + ".next") and self.lock.acquire(blocking=False):
             try:
-                if self._current(identity):
+                if public == self._control_key():
                     self._tidy_salt(password)
             except OSError as e:
                 util.warn("The control node will try to finish saving the password salt at the next login (%s)." % e)
@@ -4296,7 +4293,7 @@ class Control:
         mode = self.password_emergency() if opened else why not in ("daily", "")
         emergency = not controller and who == "admin" and mode
         token = self.emergency_logins.begin(why, address) if emergency else self._token("admin", int(now))
-        if storemod.public_of(identity) != self._control_key():     # (looked at after the token: a change ends the tokens before it)
+        if public != self._control_key():     # (looked at after the token: a change ends the tokens before it)
             self._login_why.set("The network password was just changed. Log in with the new one.")
             return None
         self._login_copy(password, identity)
@@ -4309,6 +4306,37 @@ class Control:
             self._look_after_login()            # (a thread of its own, but "looking" counts before the page that follows is drawn)
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
         return token, opened, mode
+
+    def _open_for_login(self, identity, public, who, address):
+        try:
+            self._open(identity)
+        except (storeopen.Damaged, storemod.WrongKey):
+            raise
+        except OSError as e:
+            util.warn("The control node could not open the network data during login (%s)." % e)
+            self._login_why.set("The network data could not be opened. Check the disk and try again.")
+        except (KiwiError, ValueError) as e:
+            util.warn("login: the secret store did not open: %s" % e)
+            if isinstance(e, storemod.BrokenArchive):
+                self._login_why.set("The encrypted network data is damaged. Check the copy that was sent.")
+            elif isinstance(e, util.LockBusy) or util.named(e, "store-in-use"):
+                self._login_why.set("The secret store is busy. Try again in a minute.")
+            elif util.named(e, "age-failed"):
+                self._login_why.set(str(e))
+            else:
+                self._login_why.set(self.NOT_THE_KEY)
+        else:
+            try:
+                if public != self._control_key():
+                    # A password change stopped after listing its new key. Keep the one that actually opened the store.
+                    self.store.replace("control", public)
+                    self._for_the_keys_now()
+                self.audit(who, "opened the secret store", address=address)
+            except (KiwiError, OSError, ValueError):
+                self._undo_open()
+                raise
+            return True
+        return False
 
     def password_why(self):
         """Why the network password logs in at this moment, with the store open: daily, accounts-down, no-admin; "" when it does not:
@@ -4570,13 +4598,8 @@ class Control:
         return self.open_store_as(*args) + (self.login_why,)
 
     def _open_store(self, password, who, address):
-        if not self.locked():
-            if self.network_mode() != "password":
-                return False, False
-            if password:           # already open, but the right password is worth a note (copylogin.py)
-                with contextlib.suppress(KiwiError, OSError):
-                    self._login_copy(password, self._password_key(password))
-            return True, False
+        if not self.locked() and self.network_mode() != "password":
+            return False, False
         result = self._login(password, address, who, look=True, controller=True)
         if not result:
             return False, False

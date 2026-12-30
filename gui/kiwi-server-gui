@@ -191,6 +191,14 @@ def cli_env():
     return dict(os.environ, **{NAMES_ASKED: "1"})
 
 
+def job_env(args):
+    env = cli_env()
+    # The window can explicitly choose this computer, including a first setup over its own SSH connection.
+    if args[:1] == ["apply"] and ("--ssh" in args or not gui_conf().get("apply_on_node", True)):
+        env["KIWI_NO_FORWARD"] = "1"
+    return env
+
+
 def start_agent(cli):
     """The resident kiwi-server, for as long as the app runs (an older one without `agent` just ends)."""
     if not cli or not agent_socket() or agent_ask({"argv": ["version"]}, 2):
@@ -16717,7 +16725,7 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(self.append_log, "\n$ %s\n" % " ".join(shlex.quote(c) for c in shown))
             rc, lines, names, sign_in, sign_in_named = 1, [], [], False, False
             try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=cli_env(),
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=job_env(args),
                                         stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL, start_new_session=True)
                 if secret is not None:          # a password given once (Add a machine): on its stdin, kept nowhere
                     try:

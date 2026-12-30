@@ -635,6 +635,89 @@ class LoginTest(WebBase):
             with self.subTest(check.__name__):
                 self.assertIn("sign", check("a" * 64, "a", "1", *args, now=1))
 
+    def test_login_derives_the_public_key_once_and_keeps_checking_the_store(self):
+        for closed in (False, True):
+            with self.subTest(closed=closed):
+                if closed:
+                    self.c.lock_store()
+                identity = self.c._password_key(self.PW)
+                with mock.patch.object(store, "public_of", wraps=store.public_of) as public:
+                    self.assertTrue(self.c.login(self.PW))
+                self.assertEqual(sum(call.args == (identity,) for call in public.call_args_list), 1)
+
+    def test_failed_password_checks_are_not_wrong_tries(self):
+        c = self.c
+        for error in (OSError("private path"), util.KiwiError("private path")):
+            for at in ("public", "first", "after-key", "after-token"):
+                with self.subTest(at=at, error=error), contextlib.ExitStack() as stack:
+                    def fail():
+                        stack.enter_context(mock.patch.object(c, "_control_key", side_effect=error))
+
+                    if at == "public":
+                        stack.enter_context(mock.patch.object(store, "public_of", side_effect=error))
+                    elif at == "first":
+                        fail()
+                    else:
+                        name = "_key" if at == "after-key" else "_token"
+                        real = getattr(c, name)
+
+                        def then_fail(*args, **kw):
+                            result = real(*args, **kw)
+                            fail()
+                            return result
+                        stack.enter_context(mock.patch.object(c, name, then_fail))
+                    self.assertIsNone(c.login(self.PW, "10.0.0.9"))
+                    self.assertEqual(c.login_why, c.NOT_CHECKED)
+                    self.assertFalse(c.failures.get("10.0.0.9"))
+        self.assertTrue(c.login(self.PW, "10.0.0.9"))
+
+    def test_login_cannot_check_a_missing_recipient_or_read_it_after_opening(self):
+        c = self.c
+        with mock.patch.object(c, "_control_key", return_value=None):
+            self.assertIsNone(c.login(self.PW))
+            self.assertEqual(c.login_why, c.NOT_CHECKED)
+            self.assertFalse(c.failures.get("?"))
+        c.lock_store()
+        real = c._open
+
+        with contextlib.ExitStack() as stack:
+            def opened(*args, **kw):
+                real(*args, **kw)
+                stack.enter_context(mock.patch.object(c, "_control_key", side_effect=OSError("private path")))
+            stack.enter_context(mock.patch.object(c, "_open", opened))
+            self.assertIsNone(c.login(self.PW))
+            self.assertEqual(c.login_why, c.NOT_CHECKED)
+            self.assertTrue(c.locked())
+            self.assertFalse(c.failures.get("?"))
+        self.assertTrue(c.login(self.PW))
+
+    def test_password_change_cannot_split_the_login_check(self):
+        from concurrent.futures import ThreadPoolExecutor
+        c, derived, changing, finished = self.c, threading.Event(), threading.Event(), threading.Event()
+        real, new = c._password_key, "a different network password"
+
+        def slow(*args, **kw):
+            identity = real(*args, **kw)
+            if not derived.is_set():
+                derived.set()
+                self.assertTrue(changing.wait(5))
+                finished.wait(1)
+            return identity
+
+        def change():
+            changing.set()
+            c.change_password(self.PW, new)
+            finished.set()
+
+        with mock.patch.object(c, "_password_key", slow), ThreadPoolExecutor(2) as pool:
+            login = pool.submit(c.login, self.PW, "10.0.0.9")
+            self.assertTrue(derived.wait(5))
+            pool.submit(change).result(timeout=10)
+            token = login.result(timeout=10)
+        self.assertFalse(token and c.session(token))
+        self.assertFalse(c.failures.get("10.0.0.9"))
+        self.assertTrue(c.login(new, "10.0.0.9"))
+
     def test_a_login_beside_a_password_change_leaves_its_salt(self):
         """28 Dec 2026: the login took salt.next for a left-over and removed it: no password opened the store any more."""
         steady, beside = type(self.c.answers).steady, []
@@ -934,6 +1017,36 @@ class LoginTest(WebBase):
                     self.assertEqual(self.send(path, {"password": self.PW}, **{"X-Real-IP": "192.168.2.42"})[:2],
                                      (403, {"error": "from this network, a controller's token only"}))
         self.assertFalse(self.c.failures.get("127.0.0.1"))
+
+    def test_open_store_checks_the_password_and_shares_the_pages_limit(self):
+        c, address = self.c, "127.0.0.1"
+        now = c.clock()
+        self.assertIsNone(c.login("wrong", address))
+        error = {"error": "Wrong password. After five tries, wait ten minutes."}
+        for path in ("/api/store/open", "/api/v1/store/open") * 2:
+            with self.subTest(path=path):
+                self.assertEqual(self.send(path, {"password": "wrong"}, "phone")[:2], (403, error))
+        self.assertEqual(len(c.failures[address]), 5)
+        self.assertIsNone(c.login(self.PW, address))
+        self.assertEqual(self.send("/api/store/open", {"password": self.PW}, "phone")[:2], (403, error))
+        self.assertFalse(c.locked())
+        with mock.patch.object(c, "clock", return_value=now + 610):
+            self.assertEqual(self.send("/api/store/open", {"password": self.PW}, "phone")[:2], (200, {"open": True}))
+        self.assertFalse(c.failures[address])
+
+    def test_an_open_store_check_neither_logs_in_nor_counts_a_tool_failure(self):
+        c = self.c
+        c.look.reset_mock()
+        with mock.patch.object(c, "_token") as token, mock.patch.object(c, "_note_copy_login") as note:
+            with mock.patch.object(store, "public_of", side_effect=util.KiwiError("private path")):
+                self.assertEqual(self.send("/api/store/open", {"password": self.PW}, "phone")[:2],
+                                 (409, {"error": c.NOT_CHECKED}))
+            self.assertFalse(c.failures.get("127.0.0.1"))
+            note.assert_not_called()
+            self.assertEqual(self.send("/api/store/open", {"password": self.PW}, "phone")[:2], (200, {"open": True}))
+            note.assert_called_once_with(self.PW)
+            token.assert_not_called()
+            c.look.assert_not_called()
 
     def test_store_open_looks_once(self):
         self.c.lock_store()

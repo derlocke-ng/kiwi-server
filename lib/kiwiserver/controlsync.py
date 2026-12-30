@@ -1025,6 +1025,22 @@ def desktop_remove_api(fleet_dir, name, key=None):
     return out
 
 
+def accounts_connect_api(fleet_dir, body, key=None):
+    api, _key = api_for(fleet_dir, key, timeout=180)
+    status, out = api.call("POST", "/api/accounts", body)
+    if status != 200 or out.get("done") != body["op"]:
+        raise KiwiError(out.get("error") or "The control node could not connect the app.")
+    return out
+
+
+def masters_api(fleet_dir, body, key=None):
+    api, _key = api_for(fleet_dir, key, timeout=600)
+    status, out = api.call("POST", "/api/masters", body)
+    if status != 200:
+        raise KiwiError(out.get("error") or "The control node could not change the masters.")
+    return out
+
+
 def machine_add_api(fleet_dir, body, key=None):
     """A machine added on the control node as its page's Add machine does (POST /api/machines/add: {kind, way, its
     form's fields}): {kind, name, machine, job, next}. The node's data changes, not a copy (authority.md §1b, step 2)."""

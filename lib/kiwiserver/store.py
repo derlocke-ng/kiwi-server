@@ -11,6 +11,7 @@ Design: docs/design/control-plane.md, Secrets.
 """
 import base64
 import contextlib
+import contextvars
 import errno
 import getpass
 import glob
@@ -414,6 +415,29 @@ def public_of(identity):
         raise KiwiError("The key could not be checked: age-keygen ended with %d: %s"
                         % (r.returncode, (r.stderr.strip().splitlines() or ["no message"])[0][:160]))
     return r.stdout.strip()
+
+
+_login_keys = contextvars.ContextVar("login_keys", default=None)
+
+
+@contextlib.contextmanager
+def login_keys():
+    """Share age-keygen's answer only within one login, including unlock. Never cache the list of recipients."""
+    token = _login_keys.set({})
+    try:
+        yield
+    finally:
+        _login_keys.reset(token)
+
+
+def login_public(identity):
+    keys = _login_keys.get()
+    if keys is None:
+        return public_of(identity)
+    mark = hashlib.sha256(identity.encode()).digest()
+    if mark not in keys:
+        keys[mark] = public_of(identity)
+    return keys[mark]
 
 
 def encrypt_bytes(recipients_file, data, what=""):
@@ -2409,7 +2433,7 @@ class Store:
                 shutil.rmtree(home, ignore_errors=True)
             raise
         pairs.opened(identity, had)             # (they lie behind the link)
-        if public_of(identity) in [k for _n, k in self.ways()]:     # (another one, an old password say: whoever opened it decides)
+        if login_public(identity) in [k for _n, k in self.ways()]:     # (another one, an old password say: whoever opened it decides)
             try:
                 with self.alone():
                     self._finish()

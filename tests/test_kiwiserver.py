@@ -21648,7 +21648,7 @@ class TestWeb(WebBase):
             self.assertFalse(self.c.locked())
             self.assertIs(call("/api/status")[1]["locked"], False)
             self.assertIs(call("/api/home")[1]["locked"], False)
-            self.assertEqual(call("/api/store/open", {"password": "anything"}), (200, {"open": True}))   # (open already)
+            self.assertEqual(call("/api/store/open", {"password": "anything"})[0], 403)   # (open already)
             # nobody can say whose the controllers are (the store closed, its copy gone): no role, and the way on is said
             self.assertEqual((call("/api/me")[1]["role"], "why" in call("/api/me")[1]), ("admin", False))
             self.c.lock_store()
@@ -29273,7 +29273,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(mine()["key"], public)                                 # and the machines need nothing new
         # who manages it with Kiwi never logs in to the page: the password Kiwi opens the store with is noted too
         os.unlink(os.path.join(folder, "secrets", copylogin.FILE))
-        self.assertTrue(c2.open_store("not the password", "phone"))             # (open already)
+        self.assertFalse(c2.open_store("not the password", "phone"))             # (open already)
         self.assertEqual(mine(), {})
         self.assertTrue(c2.open_store(self.PW, "phone"))
         self.assertEqual(mine()["key"], public)

@@ -5421,12 +5421,14 @@ def make_app(control: Control):
             return RedirectResponse("/setup", status_code=303)
         return login_view(request, out=out == "1")
 
+    WRONG_PASSWORD = "Wrong password. After five tries, wait ten minutes."
+
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
         token = control.login(password, address(request), look=True)    # needs the password itself: nothing to forge
         if not token:
             time.sleep(1)
-            return login_view(request, control.login_why or "Wrong password. After five tries, wait ten minutes.", typed=True)
+            return login_view(request, control.login_why or WRONG_PASSWORD, typed=True)
         if token.startswith(emergencylogin.PENDING):
             return who_view(token)
         r = RedirectResponse("/", status_code=303)
@@ -5533,7 +5535,7 @@ def make_app(control: Control):
             if not control.page_login(tok)[1]:          # (ended meanwhile)
                 return JSONResponse({"error": "log in"}, status_code=401) if wants_json(request) else login_page()
             why = control.login_why
-            error = why or "Wrong password. After five tries, wait ten minutes."
+            error = why or WRONG_PASSWORD
             return JSONResponse({"error": error}, status_code=503 if why else 403) if wants_json(request) else locked_page(request, own_place(back), error)
         r = JSONResponse({"left": math.floor(control.page_state(new)[1])}) if wants_json(request) else RedirectResponse(own_place(back), status_code=303)
         logged_in(r, new, request.url.scheme == "https")
@@ -9040,8 +9042,7 @@ def make_app(control: Control):
         if not done and why:
             return JSONResponse({"error": why}, status_code=409)
         if not done:
-            return JSONResponse({"error": "the password did not open it (or too many tries: wait ten minutes)"},
-                                status_code=403)
+            return JSONResponse({"error": WRONG_PASSWORD}, status_code=403)
         return dict({"open": True}, **emergency_said(row))
 
     def restored_now():

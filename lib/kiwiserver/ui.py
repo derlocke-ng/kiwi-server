@@ -5740,11 +5740,12 @@ def offboard_place(v):
     access.append(row("Apps", "Sessions, API keys and SSH keys end. Files stay", info=LOSES))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
-    if not v["controllers"]:
+    from . import offboard
+    whose = bool(v.get("unset")) and any(s["why"] == offboard.UNKNOWN for s in v["steps"])
+    if not v["controllers"] and not whose:
         access.append(row("No controllers", OFFBOARD_NONE, lines=0, go="/controllers"))
     # (a controller nobody was asked about may be theirs: it stays, unless a person says whose it is first)
-    from . import offboard
-    if v.get("unset") and any(s["why"] == offboard.UNKNOWN for s in v["steps"]):
+    if whose:
         access.append(row("Whose controllers?", "First say whose these are: one may be theirs", dot="warn", go="/controllers"))
     access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
     access += [row(c["name"], offboard_named(c), lines=0, go="/controllers") for c in v.get("named") or []]

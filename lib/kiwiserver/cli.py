@@ -2729,7 +2729,7 @@ def _running_keys(h):
     """Only keys recorded for the machine itself. A lease, including the one given with --at, can belong to anyone."""
     names = {n for a in remote.addresses(h) for n in (a, "[%s]:22" % a, "[%s]:%d" % (a, remote.ssh_port(h)))}
     keys = []
-    if h.target == "armbian" and luks.one_time_key(h):
+    if systems.get(h.target).MEDIA == "board" and luks.one_time_key(h):
         with contextlib.suppress(OSError):
             keys.append(util.read_text(luks._path(h.fleet, h.name, "host")).strip())
     path = h.fleet.resolve_path("secrets/known_hosts")

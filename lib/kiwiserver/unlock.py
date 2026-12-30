@@ -2295,7 +2295,7 @@ def _device_reply(host, output):
         if line == (_DEVICE + " missing unknown").encode():
             # A UUID does not identify the medium. Armbian images go on SD cards by default.
             disk = host.cfg.get("disk") or "auto"
-            card = disk.startswith("/dev/mmcblk") or (disk == "auto" and host.target == "armbian")
+            card = disk.startswith("/dev/mmcblk") or (disk == "auto" and systems.get(host.target).MEDIA == "board")
         elif line == (_DEVICE + " missing mmc").encode():
             card = True
         elif line == (_DEVICE + " missing disk").encode():

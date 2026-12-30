@@ -50,7 +50,10 @@ class TargetBoot(unittest.TestCase):
 
     def test_dropbear_only_accepts_its_own_options(self):
         lock = "no-agent-forwarding,no-X11-forwarding,no-pty,"
-        command = 'command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" '
+        from kiwiserver.targets.debian import boot
+        command = 'command="%s" ' % boot.COMMAND
+        self.assertTrue(boot.COMMAND.startswith("case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900; exit;; esac"))
+        self.assertNotIn('"', boot.COMMAND)         # (dropbear's option is one double-quoted string)
         for name in DROPBEAR:
             h = self.forwarded(name)
             self.assertEqual(unlock.authorized_lines(h, controllers={"pixel": KEY}),

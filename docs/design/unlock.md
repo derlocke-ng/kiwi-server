@@ -327,8 +327,9 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
   and Unlock disk opens it anyway.
 - Kiwi Agent binds the disk and keeps the binding right (`clientagent.unlock_tree`). It takes no part in when the PC may unlock:
   that is the Tang servers' folder.
-- Away from home a laptop reaches no Tang server and asks for its LUKS password. No way out of its boot system to the masters: its
-  boot partition is not encrypted, and it is the machine that is stolen most easily (decided 25 December 2026).
+- Away from home a laptop reaches no Tang server and asks for its LUKS password. Tang is the standard for a PC too; Boot SSH is
+  to be a switch for each PC, off by default (decided 30 December 2026, not built yet: a PC has no Boot SSH today). The switch
+  says what it means for a stolen laptop: its boot partition is not encrypted.
 - Proven in VMs first (19 November 2026): a Debian desktop (GNOME) and Fedora Silverblue
   (`tests/drills/desktop-clevis-vm.sh`, `desktop-silverblue-vm.sh`).
 - No TPM, except for one restart when an admin turns it on: [Self-unlock](self-unlock.md).

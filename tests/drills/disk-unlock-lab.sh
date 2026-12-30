@@ -642,7 +642,7 @@ images_ssh() {  # how many of its kernels' boot systems have the SSH server, of 
         echo "$n of $all, dropbear-initramfs: $(dpkg-query -W -f="\${db:Status-Status}" dropbear-initramfs 2>/dev/null || echo none)"'; }
 there() { local r i; r=$(recorded) i=$(images_ssh); echo "$i; on record: $r"; [[ $i != "0 of"* && $i == *": installed" && $r != out* && $r == *True ]]; }
 gone() { local r i; r=$(recorded) i=$(images_ssh); echo "$i; on record: $r"; [[ $i == "0 of"* && $i != *": installed" && $r == "out False" ]]; }
-by_tang() { [ "$(kpy "print(remote.run(tgt('$MC'), unlock.OPENED_BY_TANG).decode().strip() or 'no')")" = tang ]; }
+by_tang() { [ "$(kpy "print(remote.run(tgt('$MC'), unlock.OPENED_BY_TANG).decode().split()[:1] or 'no')")" = "['tang']" ]; }
 watch_cut() {   # its power cut; whether an SSH server answered at port 2222 before its system came: "SSH at boot" or "no SSH at boot"
     cut m
     host "s=; for i in \$(seq 600); do timeout 1 bash -c 'exec 3<>/dev/tcp/$M/2222; head -c 4 <&3' 2>/dev/null | grep -q SSH && s=1

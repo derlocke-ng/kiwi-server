@@ -73,11 +73,13 @@ exit 0
 
 # Did a Tang server open its disk at this start, by the binding it still has? The running system proves less: it may reach over the VPN or a
 # later LAN what its boot system never can (ChatGPT's look, 30 Dec 2026). Clevis's word as bootopen.py has it. Not when its TPM did or could
-# have (Self-unlock), and not after a new binding: "tang", or nothing.
+# have (Self-unlock), and not after a new binding: "tang" and the seconds since it started, or nothing. Clevis does not say which part of the
+# binding it was: with an emergency key the Tang servers say whether that one could answer since then (_proven).
 OPENED_BY_TANG = r'''
 [ ! -e /run/kiwi-server/bound-anew ] && [ ! -s SELF_STARTED ] || exit 0
-if [ -s OPENED ]; then grep -qxE '[0-9]+([.][0-9]+)?' OPENED && echo tang
-elif journalctl -b -q --no-pager -o cat _RUNTIME_SCOPE=initrd _UID=0 _SYSTEMD_UNIT=clevis-luks-askpass.service 2>/dev/null | grep -q '^Unlocked /dev/'; then echo tang; fi
+t="tang $(cut -d. -f1 /proc/uptime)"
+if [ -s OPENED ]; then grep -qxE '[0-9]+([.][0-9]+)?' OPENED && echo "$t"
+elif journalctl -b -q --no-pager -o cat _RUNTIME_SCOPE=initrd _UID=0 _SYSTEMD_UNIT=clevis-luks-askpass.service 2>/dev/null | grep -q '^Unlocked /dev/'; then echo "$t"; fi
 exit 0
 '''.replace("SELF_STARTED", selfunlock.STARTED).replace("OPENED", bootopen.OPENED)
 
@@ -1424,15 +1426,10 @@ def leash_script(host, wanted_tree):
 
 
 def _proven(host, failed):
-    """May what opened its disk just now count as its Tang servers? `failed`: {(Tang server, its machine): why it could not be asked}.
-    Where one of them is enough, whichever answered will do. With an emergency key that key may have opened it: none was open, and
-    as many Tang servers as it needs were there."""
-    if not emergency(host):
-        return True
-    from . import tangkeys
-    u = host.cfg["unlock"]
-    mine = {str(r): why for (r, _m), why in failed.items() if str(r) in [str(x) for x in u["rings"]]}
-    return tangkeys.EMERGENCY_OPEN not in mine.values() and len(u["rings"]) - len(mine) >= int(u.get("threshold") or 1)
+    """May what opened its disk, at its start and just now, count as its Tang servers? `failed`: {(Tang server, its machine): why it could
+    not be asked, or could not say that no emergency key answered since that start (tangkeys.lend)}. Where one of them is enough,
+    whichever answered will do. With an emergency key, any one of them may have opened it with that alone: each has to say it did not."""
+    return not emergency(host) or not {str(r) for r, _m in failed} & {str(r) for r in host.cfg["unlock"]["rings"]}
 
 
 def keep_boot_ssh(host, tgt, servers=None, images=None):
@@ -1447,7 +1444,8 @@ def keep_boot_ssh(host, tgt, servers=None, images=None):
         host.boot_ssh_failed = True
         util.warn("%s: Boot SSH could not be brought up to date. Apply will try again. %s" % (host.name, str(e).splitlines()[-1][:160]))
         return
-    util.say("%s: Boot SSH stays until Tang has unlocked the disk at a start" % host.name)
+    util.say("%s: Boot SSH stays until Tang has unlocked the disk at a start%s"
+             % (host.name, " without its emergency key" if emergency(host) else ""))
 
 
 def boot_ssh_off(host, tgt, images=None, proven=False):
@@ -1546,8 +1544,12 @@ def bind(host, tgt, servers, force=False):
             failed = e          # (a first binding is one way more, and new keys are no new way: made all the same, and this said at the end)
     # (asked only while there is a Boot SSH to take out, and before a new binding: that one has opened no start yet)
     alone = tang_only(host)
-    proof = [] if alone and not _boot_ssh_out(host) and b"tang" in remote.run(tgt, OPENED_BY_TANG).split() else None
-    changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers, singles=singles, proof=proof, failed=failed)
+    now, proof, start = time.monotonic(), None, None
+    if alone and not _boot_ssh_out(host):
+        word = remote.run(tgt, OPENED_BY_TANG).split()
+        if word[:1] == [b"tang"] and word[1:] and word[1].isdigit():
+            proof, start = [], now - int(word[1]) if emergency(host) else None
+    changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers, singles=singles, proof=proof, failed=failed, start=start)
     if not ssh and hasattr(boot, "after_bind"):
         boot.after_bind(host, tgt)
     # (CoreOS too: one that stood alone first opened with its password only, and never rebooted for updates again once it
@@ -2040,9 +2042,9 @@ def _listing(host, tgt, key):
     return listing
 
 
-def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), proof=None, failed=None):
+def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), proof=None, failed=None, start=None):
     """Return whether the binding changed. If asked, report only a matching slot opened here on this call. `failed`: why its Boot SSH is
-    not in its boot system."""
+    not in its boot system. `start`: when it started, where an emergency key may have opened it (tangkeys.lend)."""
     listing = _listing(host, tgt, key)
     if not listing.startswith("device "):
         raise KiwiError("%s: no disk on the machine opens with the LUKS password on record" % host.name)
@@ -2081,7 +2083,7 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
             raise BootSSHWaits("The old Tang binding stays until it has started with Boot SSH. Reboot it, then apply again.")
     lines = [key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if lend else "",
              "keep" if keep else json.dumps(singles[0], separators=(",", ":")) if singles else ""]
-    unasked = tangkeys.lend(host.fleet, servers, [host.name], 2) if lend else {}
+    unasked = tangkeys.lend(host.fleet, servers, [host.name], 2, **({} if start is None else {"start": start})) if lend else {}
     stays = verify
     try:
         if not verify:

@@ -15,6 +15,9 @@ from kiwiserver import cli, config, controlsync, tangkeys, targets, ui, unlock, 
 from kiwiserver.targets.debian import install as debian
 
 
+LEND, UNLEND = tangkeys.lend, tangkeys.unlend
+
+
 def server(ring, *needs, **settings):
     return {"role": "node", "node": {"modules": ["tang"], "tang": {"rings": {ring: 7500}}},
             "unlock": dict(rings=list(needs), **settings)}
@@ -174,11 +177,11 @@ class TestSafeApply(t.Base):
         self.install = self.enterContext(mock.patch.object(boot, "install_ssh", return_value=(b"ssh-ed25519 AAAAboot", [])))
         self.said = self.enterContext(mock.patch.object(util, "say"))
         self.enterContext(mock.patch.object(unlock.remote, "run", self.run_remote))
-        self.opened, self.passes, self.proofs = True, True, []
+        self.opened, self.passes, self.proofs, self.up = True, True, [], 900        # (`up`: seconds since the machine started)
 
     def run_remote(self, tgt, script, data=None, **kw):
         if script == unlock.OPENED_BY_TANG:
-            return b"tang\n" if self.opened else b""
+            return b"tang %d\n" % self.up if self.opened else b""
         if script in (unlock.BIND_SCRIPT, unlock.VERIFY_SCRIPT):
             got, log = test_tang_keys.TestTheNewBindingFirst.run_bind(self, self.passes, data=data, script=script)
             self.proofs.append(log)
@@ -659,6 +662,68 @@ class TestSafeApply(t.Base):
             unlock.bind(h, "t", {})
         self.stays(h)
 
+    def test_a_start_the_emergency_key_opened_is_no_proof_once_its_minutes_are_over(self):
+        """Two of two needed. At the start only one answered, and a person opened the emergency key there. An hour later its minutes are over
+        and both answer: Clevis had opened the disk, so Boot SSH went, and no start had ever reached both. The Tang servers know how long
+        their emergency keys have been out; one that cannot say it for the whole time since that start leaves Boot SSH where it is."""
+        hosts = {"fig": server("one"), "plum": server("two"), "client": {"unlock": {"rings": ["one", "two"], "threshold": 2}}}
+        servers, boxes, away = {}, {}, set()
+        clock = os.path.join(self.tmp, "uptime")
+
+        def at(seconds):
+            util.write_text(clock, "%d.50 1.00\n" % seconds)
+
+        def ask(server, ring, cmd, names, *minutes):
+            if ring in away:
+                raise util.KiwiError("away")
+            return boxes[ring].t(cmd, *map(str, minutes), *names).stdout
+
+        def apply(gone, up):
+            h = self.fleet({"hosts": hosts}).hosts["client"]
+            unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {})
+            servers.update(one=(h.fleet.hosts["fig"], 7500), two=(h.fleet.hosts["plum"], 7500))
+            self.up = up
+            self.remove.reset_mock()
+            self.install.reset_mock()
+            unlock.bind(h, "t", servers)
+            (self.gone if gone else self.stays)(h)
+
+        at(100)
+        for ring in ("one", "two"):
+            boxes[ring] = test_tang_keys.Sandbox(self)
+            boxes[ring].env["KT_UPTIME"] = clock
+            boxes[ring].t("keys", "client", "client.now")
+        with mock.patch.object(tangkeys, "lend", LEND), mock.patch.object(tangkeys, "unlend", UNLEND), mock.patch.object(tangkeys, "ask", ask):
+            at(1000)                                    # it starts, and a person opens the emergency key of one of them
+            boxes["one"].t("open", "15", "client", "client.now")
+            at(1950)
+            boxes["one"].t("fill")
+            at(4600)
+            self.assertFalse(boxes["one"].answers("client.now"))
+            apply(False, 3600)
+            apply(True, 1800)                           # another start since: nobody opened it for that
+            away.add("two")
+            apply(False, 1800)                          # one that cannot be asked cannot say it
+            away.clear()
+            for minutes_end, proven in (("close", True), ("", False)):      # "": by a timer of an older release, which notes nothing
+                at(6000)
+                boxes["two"].t("open", "15", "client.now")
+                at(6060)
+                if minutes_end:
+                    boxes["two"].t("close", "client")
+                else:
+                    os.remove(os.path.join(boxes["two"].ram(), "client.now.jwk"))
+                at(6500)
+                apply(proven, 400)
+            at(20)                                      # the Tang servers' machine started since: what was before is not known
+            for ring in boxes:
+                for name in os.listdir(boxes[ring].ram()):
+                    os.remove(os.path.join(boxes[ring].ram(), name))
+                boxes[ring].t("fill")
+            at(620)
+            apply(False, 1800)
+            apply(True, 300)
+
     def test_unlock_all_takes_a_machine_only_its_tang_servers_know_of(self):
         h = self.host()
         unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
@@ -700,7 +765,9 @@ class TestSafeApply(t.Base):
                     os.remove(run + "/kiwi-opened")
                 util.write_text(d + "/journal", journal)
                 return subprocess.run(["bash", "-c", script], env={"PATH": tools + ":" + os.environ["PATH"], "JOURNAL": d + "/journal"},
-                                      capture_output=True, check=True).stdout.decode().split() == ["tang"]
+                                      capture_output=True, check=True).stdout.decode()
+            started = "tang %s" % util.read_text("/proc/uptime").split(".")[0]
+            self.assertAlmostEqual(int(says("kept\n12.34\n").split()[1]), int(started.split()[1]), delta=5)      # (since when it runs)
             self.assertTrue(says("kept\n12.34\n"))
             self.assertFalse(says("kept\n"))                       # typed at its screen or sent over SSH
             self.assertFalse(says("kept\n", journal="Unlocked /dev/vda3 successfully\n"))

@@ -209,7 +209,7 @@ class TestAProofNeverEndsWhatAPersonGave(unittest.TestCase):
 
     def test_rebind_proves_by_lending(self):
         src = util.read_text(os.path.join(ur.ROOT, "lib", "kiwiserver", "unlock.py"))
-        self.assertEqual(src.count("tangkeys.lend(host.fleet, servers, [host.name], 2)"), 2)       # _rebind and data_disks
+        self.assertEqual(src.count("tangkeys.lend(host.fleet, servers, [host.name], 2"), 2)       # _rebind and data_disks
         self.assertNotIn("person=False)", src)
 
 

@@ -1,0 +1,292 @@
+"""Kiwi Agent (74): a laptop's disk has a LUKS slot of its own for away from home, beside the one for home (docs/design/unlock.md, "Away from
+home"). A disk of its own here: its slots with their keys, and a clevis that asks its Tang servers."""
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import desktop_keys
+import test_clients
+from kiwiserver import away, clientagent, control, luks
+from test_unlock_away import PORT, Base as Network
+
+Agent = type("Agent", (unittest.TestCase,), {k: v for k, v in vars(test_clients.TestClientProfileAndOrders).items() if not k.startswith("test_")})
+HOME = {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.30:7500", "adv": {"payload": "home"}}]}}
+HOME_2 = {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.30:7500", "adv": {"payload": "home-new"}}]}}
+AWAY = {"t": 1, "pins": {"tang": [{"url": "http://vpn.example.org:%s" % PORT, "adv": {"payload": "away"}}]}}
+AWAY_2 = {"t": 1, "pins": {"tang": [{"url": "http://vpn.example.org:%s" % PORT, "adv": {"payload": "away-new"}}]}}
+
+DISK = r'''#!%(python)s
+import json, os, sys
+at, a = "%(t)s", sys.argv[1:]
+there = lambda n: os.path.exists(os.path.join(at, n))
+disk = json.load(open(at + "/slots"))
+size = int(open(at + "/size").read()) if there("size") else 3
+opt = lambda k: a[a.index(k) + 1] if k in a else None
+def keep(): json.dump(disk, open(at + "/slots", "w"))
+if a[0] == "encrypt":
+    print("j" * size)
+elif a[0] == "luks" and a[1] == "list":
+    for n in sorted(disk, key=int):
+        if disk[n][1]: print("%%s: sss '%%s'" %% (n, json.dumps(disk[n][1])))
+elif a[0] == "luks" and a[1] == "pass":
+    key, cfg = disk[opt("-s")]
+    open(at + "/asked", "a").write(cfg["pins"]["tang"][0]["url"] + "\n")
+    if there("silent") or "vpn.example.org" in json.dumps(cfg): sys.exit(1)      # (nobody opened the one for away from home)
+    print(key)
+elif a[0] == "luks" and a[1] == "bind":
+    if there("refuses") or sys.stdin.read() not in [k for k, _c in disk.values()]: sys.exit("no key available")
+    n = opt("-s") or str(next(i for i in range(32) if str(i) not in disk))
+    if n in disk: sys.exit("slot in use")
+    disk[n] = ["key-%%s-%%d" %% (n, len(open(at + "/bound").readlines()) if there("bound") else 0), json.loads(a[-1])]
+    open(at + "/bound", "a").write(n + "\n"); keep()
+elif a[0] == "luks" and a[1] == "unbind":
+    if there("keeps"): sys.exit(1)
+    del disk[opt("-s")]; keep()
+elif a[0] == "luksDump":
+    if "--dump-json-metadata" in a:
+        body = json.dumps({"keyslots": {}, "tokens": {}})
+        print(body + "x" * (600 + sum(size + 448 for k, c in disk.values() if c) - len(body)))
+    else:
+        print("Version: 2\nMetadata area: 16384 [bytes]\nKeyslots:\n" + "".join("  %%s: luks2\n\tKey: 512 bits\n" %% n for n in sorted(disk, key=int)) + "Tokens:\nDigests:")
+elif a[0] == "luksUUID":
+    print("abcd-1234")
+elif a[0] == "open":
+    f = opt("--key-file")
+    key = open(f).read() if f and f != "-" else sys.stdin.read()
+    n = opt("--key-slot")
+    sys.exit(0 if key in ([disk[n][0]] if n in disk else [] if n else [k for k, _c in disk.values()]) else 2)
+else:
+    sys.exit(1)
+'''
+
+
+class TestTheDisk(Agent):
+    def setUp(self):
+        super().setUp()
+        for name in ("clevis", "cryptsetup"):
+            self.w("bin/" + name, DISK % {"t": self.t, "python": sys.executable}, 0o755)
+        self.w("bin/lsblk", "#!/bin/sh\necho '/dev/vda3 crypto_LUKS'\n", 0o755)
+        self.w("bin/findmnt", "#!/bin/sh\nexit 1\n", 0o755)
+        self.disk({"0": ["my-own", None], "1": ["key-home", HOME]})
+        self.w("state/unlock.json", self.text(HOME))
+        self.w("state/unlock.slot", "1\n")
+        self.w("state/unlock.sum", hashlib.sha256(self.text(HOME).encode()).hexdigest() + "\n")
+
+    def text(self, policy):
+        return json.dumps(policy, sort_keys=True, separators=(",", ":"))
+
+    def disk(self, slots=None):
+        if slots is not None:
+            self.w("slots", json.dumps(slots))
+        return {n: (json.loads(json.dumps(c))["pins"]["tang"][0]["adv"]["payload"] if c else "password") for n, (_k, c) in json.loads(self.read("slots")).items()}
+
+    def profiled(self, home=HOME, away=None, key="", rc=0):
+        body = self.profile.decode()
+        for word, p in (("unlock", home), ("unlock_away", away)):
+            if p:
+                body += "%s %s\n" % (word, base64.b64encode(self.text(p).encode()).decode())
+        body = (body + ("disk_password %s\n" % key if key else "")).encode()
+        self.w("profile", body.decode())
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
+        self.run_agent(rc=rc)
+
+    def later(self, name="away.tried"):
+        old = time.time() - 600
+        os.utime(os.path.join(self.t, "state", name), (old, old))
+
+    def facts(self):
+        """What its report says of its disk."""
+        at = clientagent.SCRIPT and clientagent.FACTS.replace("/var/lib/kiwi-client", self.t + "/state")
+        lines = [x for x in at.splitlines() if "bound_to" in x or "away_" in x]
+        said = subprocess.run(["bash", "-c", "\n".join(lines).replace("%%", "%")], capture_output=True, text=True, check=True).stdout
+        return clientagent.parse(said)
+
+    def test_a_slot_of_its_own_after_the_one_for_home(self):
+        self.profiled(away=AWAY)
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})        # (Clevis tries the slots in their order)
+        self.assertEqual((self.read("state/away.slot"), self.read("state/unlock.slot")), ("31\n", "1\n"))
+        self.assertNotIn("vpn.example.org", self.read("asked"))                             # (it could not answer, and is not asked)
+        got = self.facts()
+        self.assertEqual((got["away_to"], got["bound_to"]), tuple(hashlib.sha256(self.text(p).encode()).hexdigest()[:12] for p in (AWAY, HOME)))
+        for f in ("logged", "nm", "run/sent.0"):
+            self.assertNotIn("key-home", self.read(f))
+        self.run_agent()                                                                    # nothing more to do
+        self.assertEqual(self.read("bound").split(), ["31"])
+
+    def test_the_networks_luks_password_needs_no_tang_server(self):
+        self.w("silent", "")
+        self.disk({"0": ["the-networks", None], "1": ["key-home", HOME]})
+        self.w("state/disk.key", "the-networks")
+        self.profiled(away=AWAY, key="the-networks")
+        self.assertEqual((self.disk()["31"], self.read("asked")), ("away", ""))
+
+    def test_it_waits_for_its_tang_servers_and_tries_every_five_minutes(self):
+        self.w("silent", "")
+        self.profiled(away=AWAY)
+        self.assertIn("its Tang servers do not answer now", self.read("logged"))
+        os.remove(self.t + "/silent")
+        self.run_agent()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home"})
+        self.later()
+        self.run_agent()
+        self.assertEqual(self.disk()["31"], "away")
+
+    def test_a_new_key_there_and_at_home(self):
+        self.profiled(away=AWAY)
+        self.profiled(home=HOME_2, away=AWAY_2)
+        self.assertEqual(self.disk(), {"0": "password", "2": "home-new", "30": "away-new"})
+        self.profiled(home=HOME, away=AWAY)
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})        # home's before it every time
+
+    def test_off_takes_it_off_the_disk_and_leaves_home(self):
+        self.profiled(away=AWAY)
+        self.profiled()
+        self.assertEqual((self.disk(), self.read("state/away.json"), self.facts().get("away_to")), ({"0": "password", "1": "home"}, "", None))
+        self.assertIn("no longer unlocks away from home", self.read("logged"))
+
+    def test_the_last_way_in_stays(self):
+        self.profiled(away=AWAY)
+        slots = json.loads(self.read("slots"))
+        self.disk({"31": slots["31"]})                                                      # (a person took the others off)
+        self.w("state/unlock.slot", "")
+        self.profiled(home=None)
+        self.assertEqual(self.disk(), {"31": "away"})
+
+    def test_a_person_took_it_off(self):
+        self.profiled(away=AWAY)
+        slots = json.loads(self.read("slots"))
+        del slots["31"]
+        self.disk(slots)
+        self.profiled()
+        self.assertEqual((self.disk(), self.read("state/away.slot")), ({"0": "password", "1": "home"}, ""))
+
+    def test_without_a_binding_for_home_it_waits(self):
+        self.disk({"0": ["my-own", None]})
+        for f in ("unlock.slot", "unlock.sum"):
+            os.remove(os.path.join(self.t, "state", f))
+        self.profiled(away=AWAY)
+        self.assertEqual(self.disk(), {"0": "password"})
+
+    def test_home_comes_first_when_the_header_is_full(self):
+        """Each binding takes 4,448 of the header's 12,288 bytes: two have room, never three."""
+        self.w("size", "4000")
+        self.profiled(away=AWAY)
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
+        self.profiled(home=HOME_2, away=AWAY)
+        self.assertEqual(self.disk()["2"], "home-new")
+        self.assertEqual(self.read("state/unlock.slot"), "2\n")
+        self.assertEqual(sorted(self.disk().values()), ["away", "home-new", "password"])     # (bound again once home's old one was gone)
+        self.profiled(home=HOME_2, away=AWAY_2)
+        self.assertEqual(sorted(self.disk().values()), ["away-new", "home-new", "password"])
+
+    def test_no_room_is_said_and_not_tried_again(self):
+        self.w("size", "6000")
+        self.profiled(away=AWAY)
+        self.assertEqual(self.disk(), {"0": "password", "1": "home"})
+        self.assertIn(luks.TANG_ROOM and "The new binding does not fit the LUKS header. It does not unlock away from home.", self.read("logged"))
+        self.assertEqual(self.facts().get("away_full"), hashlib.sha256(self.text(AWAY).encode()).hexdigest()[:12])
+        before = self.read("asked")
+        self.later()
+        self.run_agent()
+        self.assertEqual(self.read("asked"), before)
+        self.w("size", "3")
+        self.profiled(home=HOME_2, away=AWAY)                                               # another binding for home: there may be room now
+        self.assertIn("away", self.disk().values())
+        self.assertIsNone(self.facts().get("away_full"))
+
+    def test_a_change_that_fails_leaves_the_one_that_opens(self):
+        self.profiled(away=AWAY)
+        self.w("refuses", "")
+        self.profiled(away=AWAY_2)
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
+        os.remove(self.t + "/refuses")
+        self.w("keeps", "")
+        self.later()
+        self.run_agent()
+        self.assertEqual(self.disk()["31"], "away")
+        self.assertEqual(self.read("state/away.slot"), "31\n")
+
+    def test_leaving_the_network(self):
+        self.profiled(away=AWAY)
+        self.w("bin/id", '#!/bin/bash\n[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n', 0o755)
+        self.w("bin/systemctl", "#!/bin/sh\nexit 0\n", 0o755)
+        for name in ("nft", "ip", "update-ca-trust"):
+            self.w("bin/" + name, "#!/bin/sh\nexit 0\n", 0o755)
+        self.run_agent("leave")
+        self.assertEqual(self.disk(), {"0": "password"})
+
+    def test_the_kernel_argument_of_a_debian_pc_bound_before(self):
+        """Left on it, a laptop away from home waited more than five minutes for DHCP after its typed LUKS password (lab, 29 Dec 2026)."""
+        os.makedirs(self.t + "/grub.d")
+        cfg = 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX ip=::::::dhcp"\n'
+        self.w("grub.d/kiwi-clevis.cfg", cfg)
+        self.w("bin/update-grub", "#!/bin/sh\necho no >&2; exit 1\n", 0o755)
+        self.answer("")
+        self.run_agent()
+        self.assertEqual(self.read("grub.d/kiwi-clevis.cfg"), cfg)                          # its boot has it still: said, tried again a day later
+        self.w("bin/update-grub", "#!/bin/sh\nls %s/grub.d > %s/grub\n" % (self.t, self.t), 0o755)
+        self.run_agent()
+        self.assertFalse(os.path.exists(self.t + "/grub"))
+        old = time.time() - 90000
+        os.utime(self.t + "/state/grub.tried", (old, old))
+        self.run_agent()
+        self.assertEqual((self.read("grub"), os.listdir(self.t + "/grub.d"), self.read("state/kiwi-clevis.cfg")), ("", [], ""))
+
+
+class TestThePolicy(Network):
+    def policy(self, f, name):
+        asked = []
+
+        def adv(server, ring, key):
+            asked.append((server.name, ring, key))
+            return json.dumps({"payload": key + "@" + ring})
+        return away.policy(f, self.servers(f), name, f.raw["clients"][name], adv), asked
+
+    def test_its_own_key_through_the_master(self):
+        got, asked = self.policy(self.public(), "dev-1")
+        self.assertEqual(got, {"t": 1, "pins": {"tang": [{"url": "http://vpn.example.org:%s" % PORT, "adv": {"payload": "dev-1@infra-public"}}]}})
+        self.assertEqual(asked, [("papaya", "infra-public", "dev-1")])
+
+    def test_none(self):
+        self.assertEqual([self.policy(self.public(), n) for n in ("dev-book", "alone", "desk-1")], [(None, [])] * 3)
+        self.assertEqual(self.policy(self.public(on=False), "dev-1"), (None, []))
+
+    def test_any_one_of_two_masters(self):
+        f = self.public()
+        with mock.patch.object(away, "ways", lambda fleet, server: [(None, "a.example.org"), (None, "2001:db8::7")]):
+            got, _asked = self.policy(f, "dev-1")
+        self.assertEqual((got["t"], [p["url"] for p in got["pins"]["tang"]]), (1, ["http://a.example.org:%s" % PORT, "http://[2001:db8::7]:%s" % PORT]))
+
+    def test_in_its_profile(self):
+        f = self.public()
+        lines = clientagent.profile(f, "dev-1", unlock=HOME, away=AWAY).decode().splitlines()
+        self.assertEqual([json.loads(base64.b64decode(x.split(" ")[1])) for x in lines if x.startswith("unlock")], [HOME, AWAY])
+        self.assertFalse([x for x in clientagent.profile(f, "dev-1", away=AWAY).decode().splitlines() if x.startswith("unlock")])
+
+    def test_the_control_node_keeps_the_last_answer_but_takes_none_for_none(self):
+        c, f = mock.Mock(run=self.tmp, fleet_path="x", fleet_dir=self.tmp, kiwi=["kiwi-server"]), self.public()
+        said = []
+
+        def run(argv, **_k):
+            self.assertEqual(argv[1:], ["client", "policy", "x", "dev-1", "--away"])
+            rc, out = said.pop(0)
+            return mock.Mock(returncode=rc, stdout=out, stderr="")
+        ask = lambda: control.Control._client_unlock(c, f, "dev-1", away=True)       # noqa: E731
+        with mock.patch.object(control.subprocess, "run", run):
+            said += [(0, json.dumps(AWAY)), (1, ""), (0, "{}")]
+            self.assertEqual([ask(), ask(), ask()], [AWAY, AWAY, None])
+            self.assertIsNone(control.Control._client_unlock(c, f, "dev-book", away=True))
+
+
+if __name__ == "__main__":
+    unittest.main()

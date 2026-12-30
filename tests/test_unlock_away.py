@@ -440,6 +440,15 @@ class TestTheRows(Base):
         f = self.public(defaults={"unlock": {"paused": True}})
         self.assertEqual([x["sub"] for x in self.tang(f)["expand"] if x["title"] == "dev-2"], ["Paused: waits for Unlock disk"])
 
+    def test_until_its_disk_has_the_binding(self):
+        f = self.public()
+        s = self.servers(f)
+        a = away.shown_now(away.shown(f, s), {})["dev-1"]
+        for said, line in (({"bound": False, "full": False}, "From its next contact with the network"), ({"bound": True, "full": False}, ""),
+                           ({"bound": False, "full": True}, "LUKS header full: LUKS password away from home")):
+            self.assertEqual(ui.away_row({"name": "dev-1", "away": dict(a, **said)}).get("sub") or "", line)
+            self.assertFalse(ui.away_row({"name": "dev-1", "away": dict(a, set="off", **said)}).get("sub"))
+
     def test_on_its_page_and_while_it_waits(self):
         f = self.public()
         _m, pcs = self.rows(f, said={"dev-1": {"waits": True, "waits_away": True}})

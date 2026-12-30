@@ -162,6 +162,18 @@ def ways(fleet, server):
     return out
 
 
+def policy(fleet, servers, name, block, adv):
+    """The Clevis policy of a laptop's second LUKS slot (Kiwi Agent, `unlock_away`), or None: its key at the public part, through each master, any
+    one of which is enough. The masters by name, as a machine at another site has them: a new address changes nothing on the disk. `adv` as
+    clientagent.unlock_tree has it."""
+    p = part_for(servers, block) if setting(block) != "off" and not cannot(servers, block) else None
+    there = ways(fleet, parts(servers)[p][0]) if p else []
+    if not there:
+        return None
+    key = json.loads(adv(parts(servers)[p][0], p, name))
+    return {"t": 1, "pins": {"tang": [{"url": "http://%s:%d" % (util.bracketed(address), port_of(p)), "adv": key} for _m, address in there]}}
+
+
 def switch_cannot(fleet, servers, ring):
     """Why this Tang server cannot be publicly available, or ""."""
     from . import unlock

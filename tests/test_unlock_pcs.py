@@ -304,6 +304,30 @@ class TestOnTheControlNode(FormsBase):
             row["facts"], row["seen"] = {"unlock": "bound"}, 20000      # an agent from before says nothing: left alone
             self.assertEqual((self.c.pc_bind_tick(now=20010), ran), ([], []))
 
+    def test_its_slot_for_away_from_home_is_bound_the_same_way(self):
+        """Its first one, and a new key there: `rotate tang` is over once both slots are on the new keys, or its header has no room for that one."""
+        import base64
+        import hashlib
+        import subprocess
+        self.log_in()
+        f, ran = self.network(), []
+        home, new, old = (hashlib.sha256(x).hexdigest()[:12] for x in (b'{"t":1}', b'{"t":1,"new":1}', b'{"t":1,"old":1}'))
+        lines = [b"unlock " + base64.b64encode(b'{"t":1}'), b"unlock_away " + base64.b64encode(b'{"t":1,"new":1}')]
+        run = lambda argv, **k: ran.append(argv[len(self.c.kiwi) + 2:]) or subprocess.CompletedProcess(argv, 0, "", "")     # noqa: E731
+        lend, over, bound = ["dev-1", "--lend"], ["dev-1", "--lend", "--over"], ["tang", "dev-1", "--bound"]
+        for facts, renewed, want in (({}, False, [lend, over]), ({"away_to": old}, True, [lend, bound]), ({"away_to": old, "away_full": new}, True, [bound])):
+            row = {"name": "dev-1", "state": "on", "seen": 990, "facts": dict(facts, bound_to=home)}
+            tangkeys.note_renewed(f, "dev-1", renewed)
+            del ran[:]
+            self.c.__dict__.pop("_pc_bind_tried", None)
+            with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (b"\n".join(lines) + b"\n", "x")), \
+                    mock.patch("kiwiserver.control.subprocess.run", run), mock.patch.object(self.c, "_sync_store", lambda: None):
+                self.c.pc_bind_tick(now=1000)
+                row["facts"]["away_to"] = new
+                if len(want) > 1:
+                    self.c.pc_bind_tick(now=1010)
+            self.assertEqual(ran, want, facts)
+
     def test_what_a_new_key_waits_for(self):
         f = self.network()
         tangkeys.note_renewed(f, "dev-1")

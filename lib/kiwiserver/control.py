@@ -13341,17 +13341,20 @@ class Control:
         here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
         new = tangkeys.renewed(here)
         for row in self.clients():
-            name, have = row["name"], (row.get("facts") or {}).get("bound_to")
+            name, facts = row["name"], row.get("facts") or {}
+            have = facts.get("bound_to")
             if row["state"] != "on" or not have or not 0 <= now - (row.get("seen") or 0) <= self.PC_BIND_FRESH:
                 continue
-            want = self._pc_policy(name)
+            want, more = self._pc_policy(name), self._pc_policy(name, "unlock_away")
             if not want:
                 continue
-            if have == want:
+            away = facts.get("away_to") or ""       # (its slot for away from home: a new key there, or its first one)
+            if have == want and (away == more or not more or facts.get("away_full") == more):
                 lent = tried.pop(name, None)
                 argv = ["rotate", self.fleet_path, "tang", name, "--bound"] if name in new else \
                     ["unlock", self.fleet_path, name, "--lend", "--over"] if lent else None
             else:
+                want += more
                 was, at, times = tried.get(name) or (want, -1e12, 0)
                 if was != want:
                     at, times = -1e12, 0
@@ -13368,11 +13371,12 @@ class Control:
             self._sync_store()
         return did
 
-    def _pc_policy(self, name):
-        """The sum of the Clevis policy in a PC's profile, as its agent names the one its disk is bound to (`bound_to`); "" for none."""
+    def _pc_policy(self, name, line="unlock"):
+        """The sum of the Clevis policy in a PC's profile, as its agent names the one its disk is bound to (`bound_to`); "" for none.
+        `line` "unlock_away": the one for away from home (`away_to`)."""
         import base64
-        line = next((x for x in self._client_profile(name)[0].decode().splitlines() if x.startswith("unlock ")), "")
-        return hashlib.sha256(base64.b64decode(line[7:])).hexdigest()[:12] if line else ""
+        got = next((x.split(" ", 1)[1] for x in self._client_profile(name)[0].decode().splitlines() if x.startswith(line + " ")), "")
+        return hashlib.sha256(base64.b64decode(got)).hexdigest()[:12] if got else ""
 
     def applied_tick(self):
         """A machine whose own agent bound its disk to the Tang servers its settings name (its report: the Tang URLs its disk
@@ -13793,7 +13797,7 @@ class Control:
             linked = [fedmod.seen(x)[1] for x in fedmod.partners(fleet.dir).values() if fedmod.seen(x)[1] and fedmod.seen(x)[1] != domain]
             block = clientagent.names(fleet).get(name) or {}
             managed = clientagent.managed_of(block, self._accounts_url(fleet)) if block.get("kind") == "managed" else None
-            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, agent,
+            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, agent, away=self._client_unlock(fleet, name, away=True),
                                        page=(machineagent.url(fleet, self._modules()), machineagent.addresses(fleet)))
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
         # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
@@ -13802,20 +13806,24 @@ class Control:
         got = self._read_once("client-profile:" + name, make, also=(agent,))
         return got["body"].encode(), got["sum"]
 
-    def _client_unlock(self, fleet, name):
+    def _client_unlock(self, fleet, name, away=False):
         """The clevis policy of a client's disk, or None: from `kiwi-server client policy` (it asks the
         rings' machines over SSH). Its last good answer is kept: a switch ring that is stopped
-        (auto-unlock off) answers nothing, and the policy stays what it was."""
-        from . import clientagent
-        if not ((clientagent.names(fleet).get(name) or {}).get("unlock") or {}).get("rings"):
+        (auto-unlock off) answers nothing, and the policy stays what it was. `away`: the one for away from home (away.policy); its
+        answer that there is none counts."""
+        from . import away as awaymod, clientagent
+        block = clientagent.names(fleet).get(name) or {}
+        if not (block.get("unlock") or {}).get("rings") or away and awaymod.setting(block) == "off":
             return None
-        keep = os.path.join(self.run, "client-unlock", name + ".json")
-        r = subprocess.run(list(self.kiwi) + ["client", "policy", self.fleet_path, name], capture_output=True, text=True,
+        keep = os.path.join(self.run, "client-unlock", name + (".away.json" if away else ".json"))
+        r = subprocess.run(list(self.kiwi) + ["client", "policy", self.fleet_path, name] + (["--away"] if away else []), capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=120, env=self._app_env())
         try:
             got = json.loads(r.stdout) if r.returncode == 0 else None
         except ValueError:
             got = None
+        if away and got == {}:
+            return None
         try:
             kept = json.loads(util.read_text(keep))
         except (OSError, ValueError):
@@ -14187,8 +14195,8 @@ class Control:
             waits, asked = clientagent.disk_waits(fleet, reports=rows), cli.tang_asked(self.reports_dir, asks)
             renewed, aways = clientagent.tang_waits(fleet, rows), self.aways() if rows else {}
             for row in rows:
-                if row["name"] in aways:
-                    row["away"] = aways[row["name"]]
+                if row["name"] in aways:        # (bound: its disk has the binding for it; full: its LUKS header has no room for one)
+                    row["away"] = dict(aways[row["name"]], bound="away_to" in row["facts"], full="away_full" in row["facts"])
                 if row["name"] in renewed:
                     row["tang_wait"] = renewed[row["name"]]
                 if row["name"] in waits:

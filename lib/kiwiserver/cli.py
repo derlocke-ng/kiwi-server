@@ -11538,7 +11538,9 @@ def cmd_client(args):
             if h.role in roles:
                 rolesmod.resolve_settings(roles[h.role], h, ms)
         servers = unlock.ring_servers(fleet, resolve)
-        print(json.dumps(clientagent.unlock_tree(args.name, have[args.name], servers, _pc_adv(fleet)) or {}))
+        got = awaymod.policy(fleet, servers, args.name, have[args.name], _pc_adv(fleet)) if args.away else \
+            clientagent.unlock_tree(args.name, have[args.name], servers, _pc_adv(fleet))
+        print(json.dumps(got or {}))
         return
     if args.action == "list":
         if not controlsync.remote_of(fleet.dir):
@@ -18475,6 +18477,7 @@ def build_parser():
                         "rings=home,away, apps=org.mozilla.firefox,… (a managed desktop's, from Flathub), and how it is installed: system, keymap, timezone, lang, disk, disk_key=network|own, "
                         "network=dhcp or ADDRESS/PREFIX,GATEWAY[,DNS…], wifi=NAME (its password on stdin), admin_key; "
                         "an empty value puts it back to its default")
+    s.add_argument("--away", action="store_true", help=argparse.SUPPRESS)       # policy: the one for away from home
     s.add_argument("--here", action="store_true", help="install: on this computer (sudo asks for its password)")
     s.add_argument("--vpn", action="store_true", help="add: on the VPN too; its profile sets the VPN connection up")
     s.add_argument("--tunnel", choices=["full", "split"],

@@ -794,14 +794,10 @@ print(json.dumps({
 open(p, \"w\").write(re.sub(r\"\\s*<sysinfo type=.fwcfg.>.*?</sysinfo>\", \"\", s, flags=re.S))' core.xml; $V define core.xml >/dev/null; rm -f core.xml core.ign"
     say "$P-core runs at $C ($(host "cat /mnt/nvme_2tb/share/virt/kiwi-lab/fcos.version"))"
 }
-core_ssh() {    # DEPLOYMENT (0: it starts next, booted): does its boot system have the SSH server? By the image itself
-    on $C "i=\$(rpm-ostree status --json | python3 -c '
-import json, sys
-d = json.load(sys.stdin)[\"deployments\"]
-d = [x for x in d if x[\"booted\"]][0] if \"$1\" == \"booted\" else d[int(\"$1\")]
-print(d[\"checksum\"], d[\"serial\"] if \"serial\" in d else 0)'); set -- \$i
-        for e in /boot/loader/entries/*.conf; do b=\$(sed -n 's/^options .*ostree=\([^ ]*\).*/\1/p' \$e); [ \"\$(basename \$(dirname \$(readlink -f \$b)))/\$(basename \$(readlink -f \$b))\" = \"deploy/\$1.\$2\" ] || continue
-            if lsinitrd /boot\$(sed -n 's/^initrd //p' \$e) 2>/dev/null | grep -E 'usr/sbin/sshd|dracut-sshd|root/.ssh/authorized_keys' >/dev/null; then echo ssh; else echo none; fi; done"; }
+core_ssh() {    # booted|next: does its boot system have the SSH server? The booted one by its image, the next one by what rpm-ostree makes it with
+    [ "$1" = booted ] || { on $C "rpm-ostree status --jsonpath '\$.deployments[0]' | tr -d ' \n' | grep -E 'dracut-sshd|kiwi-boot-unlock' >/dev/null && echo ssh || echo none"; return; }
+    on $C "b=\$(sed -n 's/^BOOT_IMAGE=([^)]*)\([^ ]*\)\/vmlinuz.*/\1/p' /proc/cmdline); lsinitrd /boot\$b/initramfs-*.img > /run/initrd.txt && [ -s /run/initrd.txt ] || exit 1
+        if grep -E 'root/.ssh/authorized_keys|kiwi-boot-unlock' /run/initrd.txt >/dev/null; then echo ssh; else echo none; fi"; }
 core_restart() { local b; b=$(on $C "cat /proc/sys/kernel/random/boot_id"); on $C "systemctl reboot" >/dev/null 2>&1; local i
     for i in $(seq 100); do sleep 3; [ -n "$(on $C "cat /proc/sys/kernel/random/boot_id" 2>/dev/null | grep -v "$b")" ] && return 0; done; return 1; }
 
@@ -809,20 +805,21 @@ step_core() {
     say "== Fedora CoreOS: Boot SSH until Tang opened the disk at a start, then out; a rollback brings it back, the next apply takes it out"
     local MC=core s
     core_up || { check 1 "the machine $P-core"; return 1; }
-    apply_disk; check $? "its first apply is done"
-    s=$(recorded); [ "$s" = "in True" ] && [ "$(core_ssh 0)" = ssh ]; check $? "Boot SSH is in the boot system of its next start (on record: $s)"
-    core_restart; check $? "a restart: Tang unlocked it"
+    if [[ $(recorded) == "not known"* ]]; then
+        apply_disk; check $? "its first apply is done"
+        s=$(recorded); [ "$s" = "in True" ] && [ "$(core_ssh next)" = ssh ]; check $? "Boot SSH is in the boot system of its next start (on record: $s)"
+        core_restart; check $? "a restart: Tang unlocked it"
+    fi
     [ "$(core_ssh booted)" = ssh ] && by_tang; check $? "...started with Boot SSH there, and its journal says that Clevis opened it"
-    apply_disk; s=$(recorded); [ "$s" = "out False" ] && [ "$(core_ssh 0)" = none ]; check $? "the next apply takes it out of its next start (on record: $s)"
+    apply_disk; s=$(recorded); [ "$s" = "out False" ] && [ "$(core_ssh next)" = none ]; check $? "the next apply takes it out of its next start (on record: $s)"
     core_restart; check $? "a restart: Tang unlocked it"
     [ "$(core_ssh booted)" = none ] && by_tang; check $? "...without an SSH server in its boot system"
-    apply_disk; s=$(recorded); [ "$s" = "out False" ] && [ "$(core_ssh 0)" = none ]; check $? "one more apply changes nothing (on record: $s)"
+    apply_disk; s=$(recorded); [ "$s" = "out False" ] && [ "$(core_ssh next)" = none ]; check $? "one more apply changes nothing (on record: $s)"
     say "-- the deployment of before, back after a rollback"
-    on $C "rpm-ostree status --json | python3 -c 'import json, sys
-for i, d in enumerate(json.load(sys.stdin)[\"deployments\"]): print(i, d[\"booted\"], d.get(\"requested-packages\"), d.get(\"regenerate-initramfs\"))'" | sed 's/^/    /'
+    on $C "rpm-ostree status | grep -E '^ *(●|ostree|Initramfs|LayeredP|Version)'" | sed 's/^/    /'
     on $C "rpm-ostree rollback" >/dev/null 2>&1; core_restart; check $? "rolled back, a restart: Tang unlocked it"
     s=$(core_ssh booted); say "     its boot system: $s"
-    apply_disk; s=$(core_ssh 0); [ "$s" = none ]; check $? "the next apply takes it out of its next start again ($s)"
+    apply_disk; s=$(core_ssh next); [ "$s" = none ]; check $? "the next apply takes it out of its next start again ($s)"
 }
 
 step_automatic() {

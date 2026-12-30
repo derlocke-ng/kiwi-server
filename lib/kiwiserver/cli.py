@@ -16229,7 +16229,9 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
         forward = unlock._forwarded_rings(h) and (ring or ssh or not unlock.tang_only(h))
         if place is None and address is None and not forward:
             if by or ssh:
-                util.say("%s unlocks at its next start, until %s" % (name, util.at(until)))
+                # (without Boot SSH it may wait right now: its boot system asks its Tang servers every few seconds)
+                util.say(("%s unlocks at its next start, until %s" if ssh else "%s unlocks now if it waits, or at its next start, until %s")
+                         % (name, util.at(until)))
             else:
                 failed.append(name)
                 util.warn("%s: none of its Tang servers could be told, and it has no Boot SSH: its LUKS password at its screen" % name)

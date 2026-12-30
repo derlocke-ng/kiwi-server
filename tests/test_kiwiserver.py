@@ -32960,7 +32960,11 @@ class TestRecovery(Base):
         with mock.patch.object(tangkeys, "let", lambda fleet, servers, names, minutes, person=True: {n: ["infra"] for n in names}), \
                 mock.patch.object(unlock, "waiting_place", lambda h, **kw: None):
             rc, out, err = self.run_cli("unlock", f.path, "papaya")
+            # without Boot SSH it may wait right now, and nobody can look: Tang opens it within seconds
+            unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {"papaya": False})
+            _rc, said, more = self.run_cli("unlock", f.path, "papaya")
         self.assertEqual(rc, 0, err)
+        self.assertIn("papaya unlocks now if it waits, or at its next start, until", said + more)
         self.assertIn("papaya unlocks at its next start, until", err + out)
         until = cli.fleet_state(config.Fleet.load(f.path))["unlock_windows"]["papaya"]
         self.assertTrue(before + 7 * 60 - 5 < until < time.time() + 7 * 60 + 5)

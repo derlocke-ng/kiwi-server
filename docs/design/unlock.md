@@ -44,13 +44,24 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   disk at a start, with the binding that is still there. The boot system says so (`bootopen.py`); a check on the
   running system alone would not do, as that one may reach over the VPN what the boot system cannot. The apply then
   also uses Clevis to get the key from Tang and tests it against that same LUKS slot. One Tang server that is off
-  does not stop this as long as enough others answer. Where more than one has to answer, an open emergency key does.
+  does not stop this as long as enough others answer. Where more than one has to answer, the emergency key may have
+  opened that start, and Clevis does not say which part of the binding it was. So each of its Tang servers says for how
+  long its emergency key has surely not answered (`quiet` in `tangkeys.SCRIPT`); all of them have to cover the time since
+  that start. One that cannot be asked, or that started since, cannot say it, and Boot SSH stays.
   Until then each apply keeps Boot SSH up to date, with the controllers' keys of now, and counts as done. A start
-  with Self-unlock on, or a new binding, waits for the next start. When a machine comes to need Boot SSH, Apply
-  installs it before removing the old Tang binding. So it does for a machine whose Boot SSH is out already when its Tang
-  servers get another address, route or threshold: no start has shown that its boot system reaches them there. New Tang
-  keys at the same address bring nothing back. A machine without Boot SSH that does not answer is shown as unreachable
-  with "it may wait for its Tang servers, or its LUKS password at its screen". Switching Boot SSH off yourself needs no Tang check.
+  with Self-unlock on, or a new binding, waits for the next start.
+  As long as the new way into a disk has opened no start, the old way stays, Boot SSH or the old Tang binding. When a
+  machine comes to need Boot SSH, whether you switched it on or not, Apply installs it before the old Tang binding goes. So
+  it does for a machine whose Boot SSH is out already when its Tang servers get another address, route or threshold: no start
+  has shown that its boot system reaches them there. If the installation fails, the old binding stays, the apply fails and the
+  next one tries again. New Tang keys at the same address bring nothing back. On CoreOS and uCore the installation is only
+  staged: the deployment that runs has no Boot SSH, and a power cut can lose the staged one. There the old binding, or the last
+  one of a machine that has no Tang server any more, stays until a start had Boot SSH. The apply is done all the same;
+  `secrets/unlock_next_start.json` has what waits and since when, the machine's page and `kiwi-server status` say it, and
+  after that start the machine counts as changed until an apply has finished it.
+  A machine without Boot SSH that does not answer is shown as unreachable with "it may wait for its Tang servers, or its
+  LUKS password at its screen". Switching Boot SSH off yourself needs no Tang check. Add and the first questions never write
+  `unlock.ssh`: it is a person's word alone.
   `secrets/unlock_controllers.installed.json` has the controllers' keys in each boot system, and `false` for a
   machine whose Boot SSH was taken out. A machine that is not in it counts as having it. New install media and the
   first apply of a new machine take the `false` away.

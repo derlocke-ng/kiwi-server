@@ -141,6 +141,26 @@ class TestClosedStore(FormsBase):
             with e:
                 return e.code, json.loads(e.read())
 
+    def test_a_device_that_cannot_be_read_now_was_not_removed(self):
+        """A phone takes a 404 there for its removal, and its VPN page said so until the store opened."""
+        def ask(method, path, body=None):
+            req = urllib.request.Request(self.url + path, method=method, headers=dict(APP, **{"Content-Type": "application/json"}),
+                                         data=None if body is None else json.dumps(body).encode())
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read())
+        self.assertEqual(ask("GET", "/api/devices/nobody")[0], 404)
+        self.close()
+        self.began_before()
+        for method, path, body in (("GET", "/api/devices/phone", None), ("GET", "/api/devices/phone/seen", None), ("PUT", "/api/devices/phone", {"split": True}),
+                                   ("DELETE", "/api/devices/phone", None), ("GET", "/api/clients", None), ("POST", "/api/client/invite", {"name": "laptop"}),
+                                   ("POST", "/api/orders", {"host": "lime", "what": "restart", "target": "cloud"})):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(ask(method, path, body), (403, CLOSED))
+
     def test_a_controller_is_not_told_that_it_was_removed(self):
         """Whose a controller is that opens no store stands in the store: closed, right after a start, the control node cannot say that it
         does not know it (spare lab, 25 Dec 2026). With the record's copy it can."""

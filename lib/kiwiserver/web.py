@@ -8687,6 +8687,8 @@ def make_app(control: Control):
             command, link, code = control.client_invite(name, user=who if isinstance(who, str) else "api", hours=hours or None, both=True)
             return {"command": command, "link": link, "code": code}
         except KiwiError as e:
+            if control.locked():
+                return store_closed(request)
             return JSONResponse({"error": str(e)}, status_code=400)
 
     def desktop_reply(h, what, body, sign=None):
@@ -8760,6 +8762,8 @@ def make_app(control: Control):
         try:
             return {"clients": desktop_rows()}
         except KiwiError as e:
+            if control.locked():
+                return store_closed(request)
             return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.delete("/api/desktops/{name}")
@@ -8801,6 +8805,8 @@ def make_app(control: Control):
         try:
             o = await run_in_threadpool(control.order, str(body.get("host") or ""), str(body.get("what") or ""), str(body.get("target") or ""), user=who)
         except KiwiError as e:
+            if await run_in_threadpool(control.locked):
+                return store_closed(request)
             return JSONResponse({"error": str(e)}, status_code=400)
         return o
 
@@ -10216,6 +10222,8 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         got = control.device_seen(name.strip().lower())
         if got is None:
+            if control.locked():
+                return store_closed(request)
             return JSONResponse({"error": "there is no device called %s, or its master does not answer" % name}, status_code=404)
         return JSONResponse(got, headers={"Cache-Control": "no-store"})
 
@@ -10229,6 +10237,8 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         got = control.device_info(name.strip().lower())
         if got is None:
+            if control.locked():        # (it cannot be read now. A 404 tells a phone that it was removed)
+                return store_closed(request)
             return JSONResponse({"error": "there is no device called %s" % name}, status_code=404)
         try:                            # (Kiwi carries this device: a master's switch waits until it was told the new key)
             control.note_phone(got["name"], got.get("vpn_next"))
@@ -10274,6 +10284,8 @@ def make_app(control: Control):
             if "split" in body:
                 await run_in_threadpool(control.set_device_split, name, body["split"], who)
         except KiwiError as e:
+            if control.locked():
+                return store_closed(request)
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
         return JSONResponse(dict(control.device_info(name) or {"name": name}, may_split=control.may_split(who, name)),
                             headers={"Cache-Control": "no-store"})
@@ -10291,6 +10303,8 @@ def make_app(control: Control):
                 return {"removed": name.strip().lower()}
             warned = control.remove_device(name.strip().lower(), who)
         except KiwiError as e:
+            if control.locked():
+                return store_closed(request)
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
         return dict({"removed": name.strip().lower()}, **({"warning": warned} if warned else {}))
 

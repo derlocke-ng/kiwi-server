@@ -170,6 +170,8 @@ class HandOver(unittest.TestCase):
         self.assertEqual({k: x["user"] for k, x in self.look(ids=()).items()}, {"cloud": "carla", "git": "carla", "paperless": "carla"})
         self.assertEqual(self.look("boss", ids=()), {})                 # (Forgejo's admin, which all admins share)
         self.assertEqual(self.look("dora", ids=()), {})
+        self.apps.papers["carla"]["id"] = CARLA                         # (an account had this one, before the network lost its accounts)
+        self.assertEqual(self.look(ids=())["paperless"]["user"], "carla")
         # with accounts one of that name beside the account's is another user, and only said
         self.apps.git["carla"]["id"] = ""
         got = self.look()

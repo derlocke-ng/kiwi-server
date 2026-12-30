@@ -81,9 +81,9 @@ if ($op === "look") {
 }
 if ($op === "make") {                   // an account's user before its first login there, as the sign-in itself makes it
     $p = $signin(); if ($p === null) { fwrite(STDERR, "Nextcloud has no single sign-on yet\n"); exit(1); }
-    $u = Server::get(\OCA\UserOIDC\Db\UserMapper::class)->getOrCreate($p->getId(), $a);
+    $all = Server::get(\OCA\UserOIDC\Db\UserMapper::class); $u = $all->getOrCreate($p->getId(), $a);
+    if ($b !== "" && in_array((string)$u->getDisplayName(), ["", $u->getUserId()], true)) { $u->setDisplayName($b); $all->update($u); }     // (Nextcloud's own way sets none for them)
     $user = $people->get($u->getUserId()); if ($user === null) { fwrite(STDERR, "Nextcloud did not make the account's user\n"); exit(1); }
-    if ($b !== "" && in_array($user->getDisplayName(), ["", $u->getUserId()], true)) $user->setDisplayName($b);
     echo "KIWI ", json_encode(["user" => $u->getUserId()]), "\n";
     exit(0);
 }
@@ -402,9 +402,10 @@ def words(app, had):
 
 def whose(got, ids, name, admin=""):
     """(the leaver's user, one of the app's own that only has the name) in an app's answer (Asker.look). With `ids` the first is the account's;
-    without (a network without accounts) the user of that name is theirs. The app's own admin, which the admins share, is nobody's."""
+    without (a network without accounts) the user of that name is theirs, also one that an account had. The app's own admin, which the admins
+    share, is nobody's."""
     mine = next((u for u in got["users"] if ids and u["id"] in ids), None)
-    same = next((u for u in got["users"] if not u["id"] and u["user"].split("@")[0].lower() == name and u["user"] != (got.get("admin") or admin)
+    same = next((u for u in got["users"] if not (ids and u["id"]) and u["user"].split("@")[0].lower() == name and u["user"] != (got.get("admin") or admin)
                  and (u["on"] or not ids)), None)
     return (mine, same) if ids else (same, None)
 

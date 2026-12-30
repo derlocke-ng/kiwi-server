@@ -765,7 +765,7 @@ def setting(r, ctx):
         off = "" if f.get("post") else '<input type="hidden" name="%s" value="%s">' % (esc(name), esc(f.get("off", "no")))
         return ('<label class="adw-row adw-set"%s><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">%s'
                 '%s<input class="adw-sw" type="checkbox" role="switch" name="%s" value="yes"%s%s></span></label>' % (
-                    mark, esc(r["title"]), error, tail, off, esc(name), " checked" if f["value"] else "", tie))
+                    mark, esc(r["title"]), error, tail, off, esc(name), " disabled" if f.get("shut") else " checked" if f["value"] else "", tie))
     if f["kind"] == "multi":            # (a switch each, in sight, the row open: Kiwi Server's AdwExpanderRow of switches)
         said = " ".join(f["value"]) or f["hint"] or "none"
         inner = "".join('<label class="adw-row adw-set"><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">'
@@ -833,11 +833,13 @@ def apps(p, ctx):
 PRESET_JS = """<script>(function(){var f=document.currentScript.closest('form'),p=f.elements.preset;if(!p)return;p.addEventListener('change',function(){
 var on=(p.selectedOptions[0].dataset.apps||'').split(' ');f.querySelectorAll('input[data-module]').forEach(function(x){x.checked=on.indexOf(x.value)>=0});
 f.querySelectorAll('details.adw-exp').forEach(function(d){if(d.querySelector('input[data-module]'))d.open=!!d.querySelector('input[data-module]:checked')})})})()</script>"""
-# a new device's form: Controller goes with a group that opens the admin services until it was set by hand ("auto"), and
-# only for a phone that is one the admin says whether its person may change the tunnel
-CONTROLLER_JS = """<script>(function(){var f=document.currentScript.closest('form'),e=f.elements,g=e.group,m=e.manage,t=e.tunnel_choice,by=false;if(!m)return;
-function show(){if(t)t.closest('.adw-row').hidden=!m.checked}m.addEventListener('change',function(){by=true;show()});
-if(g)g.addEventListener('change',function(){if(!by){m.checked=g.selectedOptions[0].dataset.admin==='1';show()}});show()})()</script>"""
+# a new device's form: Controller switched on picks a group that opens the admin services and offers only such (addone.controller_groups),
+# off brings the group from before back; only for a phone that is one the admin says whether its person may change the tunnel
+CONTROLLER_JS = """<script>(function(){var f=document.currentScript.closest('form'),e=f.elements,g=e.group,m=e.manage,t=e.tunnel_choice,was=null;if(!m)return;
+var o=g?[].slice.call(g.options):[],ok=o.filter(function(x){return x.dataset.admin==='1'});
+function show(){if(t)t.closest('.adw-row').hidden=!m.checked;if(ok.length)o.forEach(function(x){x.hidden=x.disabled=m.checked&&ok.indexOf(x)<0})}
+m.addEventListener('change',function(){if(m.checked&&ok.length){was=g.value;if(ok.indexOf(g.selectedOptions[0])<0)g.value=ok[0].value}
+show();if(!m.checked&&was!==null){g.value=was;was=null}});show()})()</script>"""
 
 
 # (at a phone's width the sections are a list of their own: one opens its page, whose back button, or the browser's,

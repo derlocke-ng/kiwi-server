@@ -71,16 +71,28 @@ class StepsTest(unittest.TestCase):
     def test_a_device_is_asked_only_what_its_way_needs(self):
         groups = [{"name": "admins", "says": "everything", "admin": True}, {"name": "family", "says": "every app", "admin": False}]
         names = lambda *a, **kw: list(fields_of(ui.add_device_place(*a, groups=groups, pick="family", **kw)))  # noqa: E731
-        self.assertEqual(names("phone"), ["name", "group", "manage", "traffic", "tunnel_choice"])
-        self.assertEqual(names("pc", "vpn"), ["name", "group", "manage", "traffic"])
-        self.assertEqual(names("pc", "desktop"), ["name", "vpn", "group", "manage", "traffic"])
+        self.assertEqual(names("phone"), ["name", "manage", "group", "traffic", "tunnel_choice"])
+        self.assertEqual(names("pc", "vpn"), ["name", "manage", "group", "traffic"])
+        self.assertEqual(names("pc", "desktop"), ["name", "manage", "vpn", "group", "traffic"])
         self.assertEqual(names("pc", "managed"), ["name", "vpn", "group", "traffic"])
         # without a master there is no VPN to put a desktop on (backlog 728): nothing of it is asked, and no way that is only a VPN offered
         alone = lambda way: list(fields_of(ui.add_device_place("pc", way, alone=True)))        # noqa: E731
         self.assertEqual((alone("desktop"), alone("managed")), (["name", "manage"], ["name"]))
         self.assertEqual([r["go"] for r in ui.add_device_place("pc", alone=True)["parts"][0]["rows"]], ["/add?kind=pc&way=desktop", "/add?kind=pc&way=managed"])
         self.assertNotIn("VPN", str(ui.add_device_place(alone=True)) + str(ui.add_device_place("pc", alone=True)))
+        # the title names the thing, and Controller picks the group (the owner, 30 Dec 2026, on Kiwi's form)
+        self.assertEqual([ui.add_device_place(*a, groups=groups)["title"] for a in ((), ("phone",), ("pc",), ("pc", "vpn"))],
+                         ["Add device", "Add smartphone", "Add PC", "Add PC"])
+        self.assertEqual((addone.controller_groups(groups, True), addone.controller_groups(groups, False)), (["admins"], ["admins", "family", "none"]))
+        self.assertEqual([ui.add_device_place(*a, groups=groups)["parts"][0]["controller"] for a in (("phone",), ("pc", "vpn"), ("pc", "desktop"), ("pc", "managed"))],
+                         ["auto", "auto", "auto", ""])
+        shut = fields_of(ui.add_device_place("phone", groups=groups[1:], pick="family"))["manage"]
+        self.assertEqual((shut["sub"], shut["field"]["shut"]), ("No group opens the admin services.", True))
+        unknown = [dict(groups[1], admin=None)]             # (the rules could not be read: it can be switched on, and is refused with the reason)
+        self.assertNotIn("shut", fields_of(ui.add_device_place("phone", groups=unknown))["manage"]["field"])
+        self.assertEqual(addone.controller_groups(unknown, True), ["family", "none"])
         phone = fields_of(ui.add_device_place("phone", groups=groups, pick="admins"))
+        self.assertEqual(phone["manage"]["sub"], "This device may manage your network.")
         self.assertTrue(phone["manage"]["field"]["value"])               # (its group opens the admin services)
         self.assertEqual(phone["traffic"]["field"]["value"], "everything")
         # (who may change it: the admin's to say, off; both sides show it while Controller is on)

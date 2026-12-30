@@ -5565,7 +5565,7 @@ def add_rows(f, value=None):
     value = f.get("default") if value is None else value
     r = field(f["label"], f["name"], kind, value if kind == "switch" else "" if value is None else str(value),
               sub=f.get("sub") or "", hint=f.get("placeholder") or "", info=f.get("info") or f.get("help") or "")
-    r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions") if f.get(k)})
+    r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions", "shut") if f.get(k)})
     if kind == "choice":
         r["field"]["options"] = [dict(o) for o in f.get("choices") or []]
     return r
@@ -5616,22 +5616,25 @@ def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", a
     lacks for it (addone.missing), `alone`: it has no master yet, `people`: whose it may be (addone.person_field)."""
     title = next((t for k, t, _x in addone.KINDS if k == kind), "")
     place = {"key": "add-device", "title": "Add device", "sub": title, "back": {"to": "/devices", "label": "Devices"}}
-    if not title:
+    if title:           # (the title names the thing)
+        place.update(title=addone.TITLES[kind], sub="")
+    else:
         return dict(place, parts=[group(addone.ASK["kind"], add_choice(addone.KINDS_ALONE if alone else addone.KINDS, "/add?kind=")),
                                   {"kind": "note", "text": "A server, a board or a router:", "links": [("Add machine", "/machines/add")]},
                                   {"kind": "note", "text": "A PC in your network already:" if alone else "A PC on your VPN already:", "links": [("Add controller", "/controllers")]}])
     if kind == "pc" and not way:
         return dict(place, back={"to": "/add", "label": addone.ASK["kind"]}, parts=[
             group(addone.ASK["way"], add_choice([w for w in addone.PC_WAYS if w[0] != "vpn" or not alone], "/add?kind=pc&way="))])
-    what, title = way or kind, next((t for k, t, _x in addone.PC_WAYS if k == way), title)
-    parts = [group(title, [add_rows(f) for f in addone.fields(what, groups, pick, name, alone, people)])]
+    what, title = way or kind, next((t for k, t, _x in addone.PC_WAYS if k == way), "")
+    asked = addone.fields(what, groups, pick, name, alone, people)
+    parts = [group(title, [add_rows(f) for f in asked])]
     if missing:
         lacks, _dot, then = missing.partition(". ")
         parts.insert(0, group("", [row(lacks, then.rstrip("."), icon=["dialog-warning-symbolic", "warn", ""], go="/machines")]))
     after = "No master yet: it joins on your Wi-Fi." if alone and kind == "phone" else addone.NEXT.get(what, "")
     form = sheet(parts, "add-device:" + what, addone.GO.get(what, "Add device"), after)
     return dict(place, sub=title, back={"to": "/add?kind=pc", "label": addone.ASK["way"]} if way else {"to": "/add", "label": addone.ASK["kind"]},
-                parts=[dict(form, controller="auto" if kind == "phone" else "")])
+                parts=[dict(form, controller="auto" if any(f["name"] == "manage" for f in asked) else "")])
 
 
 def account_new_place(kind=""):
@@ -6475,7 +6478,7 @@ def persons_things(name, things, account=False):
 
 def device_person_place(name, now, people, things=None):
     """Whose a device or a desktop is, a page of its own (its ⋮): an account, or a name typed here; empty for nobody."""
-    fields = addone.person_field(people or {"accounts": False, "names": []})
+    fields = addone.person_field(people or {"accounts": False, "names": []}, there=True)
     if people and people["accounts"] and now and now not in [c["value"] for c in fields[0]["choices"]]:
         fields[0]["choices"].append({"value": now, "label": now})
     return {"key": "device-person", "title": name, "sub": "Person", "back": {"to": "/devices", "label": "Devices"},

@@ -6687,7 +6687,7 @@ class DeviceDialog(Area):
         # the form that is open (show_form), its rows by field; the groups a new device may go into
         self.form, self.form_kind, self.touched = None, "", False
         self.name = self.group = self.manage = self.traffic = self.tunnel_choice = None
-        self.groups, self.choices, self.whose = None, [], None
+        self.groups, self.choices, self.whose, self.offers = None, [], None, []
         self.set_groups()       # (made also while the listing is not there yet: filled when it comes)
         # people's computers (kiwi-server client): the page's "Computers that report"
         self.people = Adw.PreferencesGroup(
@@ -6816,33 +6816,43 @@ class DeviceDialog(Area):
         self.go.connect("clicked", lambda *_: add())
         self.name.connect("changed", lambda *_: self.go.set_sensitive(bool(self.clean()) and self.go.get_label() != "Adding…"))
         self.name.connect("entry-activated", lambda *_: add())
+        self.usual = ""
         if self.group is not None:
-            self.group.connect("notify::selected", lambda *_: self.group_picked())
+            self.form.fields["group"] = self.picked_group       # (the list changes with Controller)
+            self.fill_groups(self.win.fleet_info.get("default_group") or "")
         if self.manage is not None:
             self.manage.connect("notify::active", lambda *_: self.manage_changed())
         if "vpn" in rows:
             rows["vpn"].connect("notify::active", lambda sw, _p: [w.set_sensitive(sw.get_active()) for w in (self.group, self.traffic) if w is not None])
         self.traffic_shown()
-        return self.step_page(place["sub"], self.form.groups + [self.note, self.go])
+        return self.step_page(place["sub"] or place["title"], self.form.groups + [self.note, self.go])
 
     def picked_group(self):
-        return self.groups[self.group.get_selected()] if self.groups and self.group is not None and self.group.get_selected() < len(self.groups) else ""
+        """The group that is chosen ("none": No group), "" where none is asked."""
+        return self.offers[self.group.get_selected()] if self.group is not None and self.group.get_selected() < len(self.offers) else ""
 
-    def group_picked(self):
-        """Another group: may manage the network follows it (on for a group with the admin pages), until it was set by hand."""
-        if not self.touched and self.form_kind == "phone":
-            self.set_manage(addone.opens_admin(self.choices, self.picked_group()))
+    def fill_groups(self, pick):
+        """Group's list: a controller's has only the groups that open the admin services (addone.controller_groups)."""
+        self.offers = addone.controller_groups(self.choices, self.manage is not None and self.manage.get_active())
+        says = {c["name"]: c["says"] for c in self.choices}
+        self.group.set_model(Gtk.StringList.new([
+            "No group: Reaches nothing until it is in one" if n == "none" else "%s: %s" % (n, says[n]) if says.get(n) else n for n in self.offers]))
+        self.group.set_selected(self.offers.index(pick) if pick in self.offers else 0)
 
     def set_manage(self, on):
-        """May manage the network set by the form itself (the group's default), not by a person."""
+        """Controller set by the form itself (a phone whose usual group opens the admin services), not by a person."""
         self._setting = True
         self.manage.set_active(on)
         self._setting = False
-        self.traffic_shown()
 
     def manage_changed(self):
+        """Controller on: a group that opens the admin services is picked and only such are offered; off: the group from before."""
         if not getattr(self, "_setting", False):
             self.touched = True
+        if self.group is not None:
+            now, on = self.picked_group(), self.manage.get_active()
+            self.usual, back = (now, now) if on else ("", self.usual or now)
+            self.fill_groups(back)
         self.traffic_shown()
 
     def traffic_shown(self):
@@ -6877,6 +6887,7 @@ class DeviceDialog(Area):
                     now = self.picked_group()
                     self.choices = addone.groups(rows, groups, pick or "")
                     self.show_groups(now)
+                    self.rules_came(now == pick)
                 return False
             GLib.idle_add(done)
         threading.Thread(target=work, daemon=True).start()
@@ -6899,10 +6910,19 @@ class DeviceDialog(Area):
         if self.group is None:          # (its form was opened before the groups were known: made again, with them)
             self.nav.replace(list(self.nav.get_navigation_stack())[:-1] + [self.form_page(self.form_kind, self.name.get_text())])
             return
-        self.group.set_model(Gtk.StringList.new(["%s: %s" % (c["name"], c["says"]) if c["says"] else c["name"]
-                                                 for c in self.choices]))
-        if pick in self.groups:
-            self.group.set_selected(self.groups.index(pick))
+        self.fill_groups(pick)
+
+    def rules_came(self, usual):
+        """What each group reaches is known now: whether Controller can be switched on, and is on by itself for a phone in the usual group."""
+        if self.form is None or self.manage is None:
+            return
+        says, may = addone.manage_says(self.choices)
+        self.manage.set_subtitle(says)
+        if not may:
+            self.set_manage(False)
+        elif usual and not self.touched and self.form_kind == "phone":
+            self.set_manage(addone.opens_admin(self.choices, self.picked_group()))
+        self.manage.set_sensitive(may)
 
     def fill(self):
         """The devices this network has, each with its code again and a way off the VPN."""

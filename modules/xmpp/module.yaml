@@ -4,7 +4,7 @@ module:
   name: xmpp
   title: XMPP (ejabberd)
   summary: "Your own messenger, with groups and calls"
-  version: 2.2.1
+  version: 2.3.0
   description: "An XMPP (Jabber) server for your people: chats, group rooms, files, message history across devices. One service with up to three endpoints: the VPN (jabber.<hostname>), the Internet (a public domain) and Tor (an onion service). Or two separate servers, an internal and a public, that do not talk to each other. By default, people use an invite code or ask for an account at /join. With registration: true, anyone can sign up there or in an XMPP app after a CAPTCHA. It runs on a node or on the master; a node's public name comes in through the master"
   category: productivity
   node_types: [master, node]
@@ -273,7 +273,7 @@ settings:
   - key: admins
     type: list
     label: More admins
-    help: "Use only names of existing accounts you trust. Whoever registers a name on this list becomes an admin."
+    help: "Each logs in at /admin with their own address: the name before the @ of an account that exists. Nobody can register a name on this list."
     default: []
   - key: admin_user
     label: Admin

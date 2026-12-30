@@ -561,6 +561,21 @@ class TestJabberSignup(unittest.TestCase):
         with self.assertRaisesRegex(KiwiError, "taken"):
             self.s.join(self.s.invite(), "anna", page="xmpp.example.org", password="another long one")
 
+    def test_a_name_on_the_list_of_admins_is_nobodys_to_register(self):
+        """Backlog 742: whoever has an address that xmpp.admins names is an admin of the server."""
+        self.s.ejabberd["xmpp.example.org"]["admins"], self.s.ways["captcha"] = ["bert"], True
+        code = self.s.invite(uses=1)
+        with self.assertRaisesRegex(KiwiError, "kept for an admin"):
+            self.s.join(code, "bert", page="xmpp.example.org", password="a long password")
+        pid, text = self.s.picture_test()
+        with self.assertRaisesRegex(KiwiError, "kept for an admin"):
+            self.s.open_join(pid, text, "bert", "a long password", page="xmpp.example.org")
+        self.assertEqual(self.e.calls, [])
+        self.s.join(code, "bert", page="jabber.medlar.home", password="a long password")       # (the other server; the code was not used up)
+        self.s.ask("bert", "Bert, the second admin", "203.0.113.9", page="xmpp.example.org")    # an admin decides about it
+        self.s.answer(self.s.requests()[0]["hint"], True)
+        self.assertIn(("bert", "xmpp.example.org"), self.e.users)
+
     def test_an_accepted_request_shows_its_made_password_once(self):
         code = self.s.ask("carl", "Carl, a neighbour, for chatting", "203.0.113.9", page="jabber.medlar.home")
         self.s.answer(self.s.requests()[0]["hint"], True)

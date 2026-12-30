@@ -4,7 +4,7 @@ module:
   name: vault
   title: Passwords (Vaultwarden)
   summary: "Passwords on all your devices"
-  version: 1.4.1
+  version: 1.5.0
   description: "Vaultwarden — the Bitwarden-compatible password manager, behind the reverse proxy"
   category: security
   node_types: [node]
@@ -47,6 +47,7 @@ urls:
 
 logins:
   - label: Passwords (Vaultwarden)
+    sso: accounts_client
     note: "Everyone makes their own account here. The network keeps no password for it."
   - label: Vaultwarden admin page
     path: /admin
@@ -56,6 +57,7 @@ logins:
   - label: Vaultwarden admin page
     path: /admin
     when: admin_token_hashed
+    kind: shared
     note: "The network keeps only a hash of this page's token. Type the password the hash was made from."
 
 # how this part is named on the network: the setting that holds its name, and its own word.

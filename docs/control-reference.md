@@ -382,15 +382,25 @@ about 1 GB each. Two of those fit at a time with the control node's default memo
 
 ### Logins
 
-The *Services* tab of a machine's page has a card *Logins* with one row for each service: its
-name as a link to it, and its user name. *Show password* fetches the password
-and *Copy* copies it. The password is not in the page before you ask for
-it. The audit log then records that the logins of that machine were shown. It
-does not record the passwords.
+**Logins…** on the *Services* tab of a machine's page, or in a service's ⋮ menu under **Services**,
+opens the logins of that machine: a row for each service with its user name, then the machine's
+console and LUKS password. *Show password* shows one password, with *Copy* and *Hide*. No password is in the
+page before you ask for it. The audit log records which login of which service was shown, to whom and
+from which address. It does not record the password. The logins are for admins: other roles do not see
+**Logins…**.
 
-In **Services**, open the service's ⋮ menu and choose **Logins…**. What the list
-holds and where the passwords come from:
-[Log in to a service](machines-reference.md#log-in-to-a-service).
+Where people have [accounts](accounts.md), each row says whose the login is:
+
+| Chip | Whose it is |
+|---|---|
+| Yours | Each person's own account. It ends with the account |
+| Shared | The admins'. *Offboard…* rotates it when it was shown to the person who leaves |
+| Program | A script's or a device's. At File transfer (SFTP), the setting *Used by* names it |
+| Emergency | The admins', for when an account does not work. A row with single sign-on opens to it |
+
+*Changed in the app* means that somebody set another password in the app itself. The last rotation of the
+service secrets found that. The password kept here works again once you set it in the app.
+Where the passwords come from: [Log in to a service](machines-reference.md#log-in-to-a-service).
 
 ### A warning on purpose
 
@@ -810,7 +820,7 @@ and its next proved login clears any earlier capabilities.
 | `GET /api/machine-table?q=TEXT` | the Machines table as the page shows it, filtered by `q` as the page's filter is (`state:down`, `site:NAME`, `part:NAME`, `role:node`, some letters of a name): `all`, `shown`, `filtered`, `q`, `counts` (each with `key`, `words`, `level`, `n`), `sites`, and `groups`. A group has `site`, `masters`, `level`, `fine`, `counts`, `machines` (each with `name`, `st`, `role`, `kind`, `standby_of`, `site`, `moved`) and `desktops` (each with `name`, `state`, `site`). Beside them, what the page's rows show: a machine's `tags` (its second line: gateway node, backup server, control node, moved here …) and `backup` (`text`, `level`), a desktop's `kind`, `words` (its state as the page says it) and `level`; `add` is `true`: the page offers *Add machine* (the action `add:machine`) |
 | `POST /api/check` | the header bar's *Check now*: every machine checked in the background, as the page's; `{checking}` (`false` while the secret store is closed). Then read `/api/status` or `/api/home` again |
 | `GET /api/home` | Overview as the page shows it, in its words: `banner` (`text`, `level`, `to`: the machines it counts, or `null`), `waiting` (the machines that wait for unlock, as the page's group of that name: each with `machine`, `text` and its `buttons`), `waiting_all` (`label`, `do`: Unlock all, for several; else `null`), `tiles` (each with `value`, `words`, `level` ok/warn/bad/plain, `to` and `tip`; `to` is a page path, filters included, or `null`), `masters` and `carries` (two masters in use), `down` (each with `title`, `text`, `machine`, `url`), `problems` (each with `machine`, `level`, `key`, `text`, `hint`, `target`, `actions` as `/api/status` has them, and the page's `buttons`), `limits` (what the network has more of than the kill switch on its desktops takes, each with `title`, `text`, `hint`), `facts` (the Network card: `label`, `value`, `to`: where it is set, or `null`), `shortcuts` (`to`, `title`, `text`; `to` is a page path or an action such as `add:device`). A button's `ask` is `null` or the page's question before it runs, `[question, detail, button label]` and `map`, the network map at phone width (`w`, `h`, `boxes`, `lines`, `zones`; each box with `to`), or `null`. The restored banner, the setup steps and incidents are in `/api/machines`, `/api/steps` and `/api/status` With `lists=1` the map has a box per site where there are more than 30 machines (kind `site`), and with `map=SITE` that site's machines too |
-| `GET /api/services` | Services as the page shows them: `tiles`, `groups` (each with `machine`, `kind`, `hostname`, `logins` and `services`), `foot` (`text`, `links` with `label`, `to`) and `empty` while there is none. A service has `title`, `address`, `url`, `since`, `up` (`null` while the control node does not watch it yet), `asked`, `uptime`, `ms`, `public`, `tor`, `onion` (`text`, `address`, `answers`), `bars` (its 90 days, each with `day`, `pct`, `ms` and `level`: none, up, dip, part, down) and `menu` (`label`, `line`, `to`, as its ⋮) |
+| `GET /api/services` | Services as the page shows them: `tiles`, `groups` (each with `machine`, `kind`, `hostname`, `logins`, true only for admins, and `services`), `foot` (`text`, `links` with `label`, `to`) and `empty` while there is none. A service has `title`, `address`, `url`, `since`, `up` (`null` while the control node does not watch it yet), `asked`, `uptime`, `ms`, `public`, `tor`, `onion` (`text`, `address`, `answers`), `bars` (its 90 days, each with `day`, `pct`, `ms` and `level`: none, up, dip, part, down) and `menu` (`label`, `line`, `to`, as its ⋮) |
 | `GET /api/steps` | Overview's *Setup steps*: `steps`, one per card, in Overview's order. Each has `machine`, `role`, `standby_of`, `phase` (invalid, bare, enroll, build, install), `here`, `title` and `text` (the card's sentences, one line per paragraph) and `actions`. An action has a `label` and either a `job`, which `POST /api/jobs` takes as it is, or an `href`, a page of the control page to open (*Remove install media* opens the machine's page, where its button is). `confirm` is the page's question before the job; `needs: ["at"]` with `ask` asks for the machine's address right now, which goes into the job as `at`. `provider` names a rented server's hoster, `media_mb` is the size of the install media, `moves_to` is where the page goes when the machine it runs on is set up. `reach` comes with it, `{ok, waiting}`: whether a device that may open the page there has connected to the VPN, and those that may and have not yet. While `ok` is false the card puts that first. `media` is the machine's install media as `GET /api/machines/{name}/media?info=1` gives them, with `url` for Kiwi to fetch them with its token (`sha256` is `null` until the build that made them has taken it). `?machine=NAME`: that machine's card; on a machine that is set up, the steps of its first install again (`rebuild: true`), as *This machine is lost or was replaced* on its page has them |
 | `GET /api/machines/add` | what *Add machine* offers, as its page asks it: `steps` (the words of its three steps), `kinds` (each with `kind`, `title`, `text` and `ways`; a way has `way`, `title`, `text`, `form` and the `fields` of its form), `apps` (the picker's categories, each app by its module name), `presets`, `boards`, `targets`, `providers` (`login_kept`: the network keeps a login at that hosting provider, `untested`: nobody has tried it with an account yet), `sites`, `groups`, `default_group`, `default_gateway` and `master`. A field has `name`, `label`, `type`, `help`, `required` and `default`, and `choices`, `placeholder`, `info`, `suggestions` or `advanced` where the page's form has them. Its `type` is text, password, choice, check (true or false), apps (a list of module names), sign-in or server (the login at a hosting provider and the server picked from its list) |
 | `POST /api/machines/add` | `{kind, way, field: value…}` does what the page's form of that way does, with the same checks and the same functions, and the audit log names the controller. A machine gives `{kind: machine, name, machine, job, next}`: `job` is the job that adopts it (starter stick, Debian), `next` its card as `GET /api/steps` gives it. A desktop gives `{kind: desktop, name, join_code}` (the enrolment code), a router `{kind: device, name, job}`. A field left out takes its default. 400 gives `{error, wrong: {field: why}}`; 409: the name is taken, or the network has a master already, or none yet |
@@ -918,7 +928,8 @@ and its next proved login clears any earlier capabilities.
 | `POST /api/charge/again` | the other control node is off: automatic jobs start on this one. `{again: true}`, or `false` when they run already |
 | `POST /api/spare` | `{machine}`: the spare control node from now on, `""` for none. Gives the state and `job`, the apply it takes |
 | `GET /api/hosts/{name}/erase` | what a person reads before *Remove and erase*: `disks` with the `fate` of each (`goes`, `stays`, `readable`), `lost` (what no other place has now), `others` (who counts on the machine), and `can`, why it cannot be erased, or `""`. The machines are asked first, which can take a minute. Changes nothing |
-| `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the audit log says which controller was shown them |
+| `GET /api/machines/{name}/logins` | for admins: a machine's logins without their passwords: `{host, accounts, logins: [{key, label, module, address, user, note, has_password, kind, sso, who, changed}]}`. `kind`: `own`, `shared`, `program`, `emergency` or empty (not a login); `accounts`: people have accounts here |
+| `GET /api/machines/{name}/logins/{key}` | for admins: one login with its password, `{host, login: {key, module, label, user, password}, shown_once}`, never cached. The audit log says which login was shown, and to whom |
 | `GET /api/hosts/{name}/snapshots` | a machine's backups, as *Restore…* shows them: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup servers that did not answer. It asks the backup servers, so it takes a moment. An app is restored to one of these times by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
 | `POST /api/machines/{name}/backups/open` | what the backup servers keep of a machine, which is not asked: JSON `{}`, or `{source, app, cursor}` for less. `{backups: [{source, app, time, kind, id, roots}], apps, missed, next, place}`, newest first, 200 at a time (`next` goes back as `cursor`). Needs `secrets` (admins). Every request is in the audit log before anything is read; 507 where that cannot be written |
 | `POST /api/machines/{name}/backups/ls` | a folder of a backup, for apps whose files open (Nextcloud): `{app}` for the newest one, or `{source, app, id, root, path: ["anna", "files"], sort, cursor}`. `{backup, entries: [{name, type, size, mtime, month, opens, download}], count, months, years, next, place}`. Errors as `{error}`: 400, 403 a folder that holds keys or settings, 404, 409 pruned at the moment, 413 more than 100,000 entries, 423 closed store, 429 busy, 502 to 504 the backup server |
@@ -1235,17 +1246,31 @@ In Accounts, at the person: ⋮, **Disable…**; **Enable** undoes it. `kiwi-ser
 disable NAME` does the same. Delete, SCIM and an offboarding end the access in the same way. No
 step here deletes data.
 
-An app keeps sessions, API tokens and SSH keys of its own. Kiwi ends them in each app, by the
+An app keeps sessions, API keys and SSH keys of its own. Kiwi ends them in each app, by the
 account's id:
 
 | App | What ends | After Enable |
 |---|---|---|
 | Nextcloud | Sessions, app passwords, public links. What they shared stops for colleagues too | Files and shares are back; sync clients sign in again |
-| Forgejo | Login, sessions, API tokens, Git over HTTPS and SSH | The login, SSH keys and open sessions work again; API tokens are made anew |
+| Forgejo | Login, sessions, API keys, Git over HTTPS and SSH | The login, SSH keys and open sessions work again; API keys are made anew |
 | Immich | Sessions, API keys, public links | They sign in again; their links open as they were |
-| Paperless | Sessions, the API token, share links | They sign in again; their links open as they were |
+| Paperless | Sessions, the API key, share links | They sign in again; their links open as they were |
 | Vaultwarden | Every login and device. Needs a plain `vault.admin_token` | They sign in again |
 | Control page, game page | Open logins | They sign in again |
+
+What a person shared in Nextcloud stops for colleagues the moment the account is disabled. Hand it over
+first: the person can do it in Nextcloud, under *Settings → Sharing*, *Transfer ownership*. For an account that is
+disabled already, these commands on the Nextcloud machine move the files and a calendar to another person. `USER` is an ID in
+Nextcloud, not the name of the account: the first command lists each ID with its person. `CALENDAR` is the calendar's name in
+its address: `php occ dav:list-calendars USER` lists them.
+
+```bash
+sudo podman exec --user www-data nextcloud-aio-nextcloud php occ user:list
+sudo podman exec --user www-data nextcloud-aio-nextcloud php occ files:transfer-ownership USER OTHER-USER
+sudo podman exec --user www-data nextcloud-aio-nextcloud php occ dav:move-calendar CALENDAR USER OTHER-USER
+```
+
+When the other person has a calendar of that name already, `--force` moves it under a new name.
 
 Whoever is taken out of the game page's group loses an open login there too, and keeps the one at
 the control page.
@@ -1263,7 +1288,7 @@ Accounts shows what is left under **App access**:
 - *check*: the account is active again, but nobody enabled it. A restored older copy of the
   accounts app looks like that. The apps stay closed until somebody presses **Enable**.
 
-Whoever is taken out of `admins` loses the admin rights in Nextcloud, Forgejo and Immich at once,
+Whoever is taken out of `admins` loses the admin rights in Nextcloud, Forgejo, Immich and Paperless at once,
 in open sessions too. When the accounts app does not answer, or has no accounts, nobody's access
 is changed. The control node looks at the accounts every hour, for accounts disabled or taken out
 of `admins` in Kanidm itself. An account deleted in Kanidm itself is only missing there: the apps
@@ -1302,7 +1327,10 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
      everything. That is the SSH keys, the service secrets, the Tang keys, the LUKS
      passwords, the CA certificate and the masters' WireGuard keys.
    - They had only a login at the control page: what the audit log says was shown to them,
-     such as the LUKS password of one machine.
+     such as the LUKS password of one machine. For the login of a service it is *Service secrets*.
+
+   *Not known yet* means that a controller has no person: say whose it is first, then this page
+   knows what they held.
 
    A rotation counts when it is finished and the control node had not seen it in any
    form when the offboarding began. One that was under way then is finished first, and
@@ -1336,7 +1364,11 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    **Remove…**), the other VPN devices, one of which may be theirs, the machines' own WireGuard
    keys and the login of an offsite copy for who held the network's data, desktops they added, install media and a rescue password they fetched, a login that was shown
    to them, the hosting provider's API token, and shared controllers, which keep their
-   data. **Done** ticks one off.
+   data. **Done** ticks one off. No rotation changes these either:
+   - API keys that somebody made in Forgejo, Immich or Paperless while logged in as the app's shared admin.
+     They keep working. Log in as that admin and delete the ones nobody knows.
+   - An admin password that somebody set in the app itself. A rotation that finds one adds a line for it.
+   - Users that were made in an app itself, apart from the accounts.
 
 While it is under way, Accounts has a row for it with how much is done. A rotation that
 failed, or whose job you stopped, has **Retry** and **Job**. The audit log records the

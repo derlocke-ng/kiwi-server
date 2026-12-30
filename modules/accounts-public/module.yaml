@@ -4,7 +4,7 @@ module:
   name: accounts-public
   title: Public accounts (Kanidm)
   summary: "Accounts for people from the Internet, apart from your own"
-  version: 1.0.5
+  version: 1.0.6
   description: "Accounts for strangers who sign up from the Internet: a second Kanidm with its own people, passwords, invite codes and sign-up page, apart from the network's own accounts. It signs people in to Forgejo and Nextcloud as a second provider and gives nobody rights. It needs a public name"
   category: security
   node_types: [master, node]
@@ -75,7 +75,7 @@ urls:
 
 logins:
   - label: Public accounts (Kanidm)
-    note: "People from the Internet log in here with the account they signed up for. Requests and invite codes are under Accounts on the control page or in Kiwi Server."
+    note: "People from the Internet log in here with the account they signed up for. Requests and invite codes are under Accounts."
 
 nginx:
   server_name: "{{ id_host }}"

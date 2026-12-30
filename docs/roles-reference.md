@@ -338,10 +338,10 @@ For strangers who should sign up from the Internet, add the app `accounts-public
 - **The network's admins**: *Admin* at an account on the control page (Kiwi Server:
   the *Admin* switch under Accounts; a terminal: `kiwi-server accounts <fleet>
   member admins NAME on`). This grants full control of the network and `sudo` on managed desktops.
-  From the person's next login, Forgejo and Nextcloud make
-  them an admin and Immich too. Revoking the right removes it in all three apps,
-  including open sessions, as soon as the apps receive the change. Paperless and Vaultwarden
-  keep their own admins. Kanidm's own `admin` and `idm_admin` are not for logging in:
+  From the person's next login, Forgejo, Nextcloud, Immich and Paperless make
+  them an admin. Revoking the right removes it in all four apps,
+  including open sessions, as soon as the apps receive the change. Vaultwarden
+  keeps its own admin page. Kanidm's own `admin` and `idm_admin` are not for logging in:
   kiwi-server takes control of them afresh for each change and keeps no password of theirs.
 - **Over Tor**, a service that uses network accounts still redirects the browser to the accounts page on the VPN.
 - **On the control page, Accounts** shows the sign-up requests to accept or deny, makes

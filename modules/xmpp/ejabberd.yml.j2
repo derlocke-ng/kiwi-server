@@ -124,9 +124,11 @@ access_rules:
   c2s:
     deny: blocked
     allow: all
+  # (the name of an admin is nobody's to register: whoever has it is an admin)
   register:
 {% if registration %}
-    allow: all
+    - deny: admin
+    - allow: all
 {% else %}
     deny: all
 {% endif %}

@@ -219,9 +219,8 @@ The same five tabs appear on the control page.
   installed, and its *Runbook* (what happens to its apps when it is
   Unreachable).
 - **Services**: every service to open with a click, onion addresses (for
-  services reachable only over Tor), and *Logins…* with the web address, the
-  user name and the password of each service (a password shows as dots until
-  you reveal it; see [Log in to a service](machines-reference.md#log-in-to-a-service));
+  services reachable only over Tor), and *Logins…* with each service's user name, whose login it is and
+  *Show password* (see [Log in to a service](machines-reference.md#log-in-to-a-service));
   under them the containers with *Restart*, *Stop* and their log.
 - **Settings** groups the machine's own settings under *This machine*, including LAN, Disk unlock and, on boards, Armbian.
   *Apps* lists *Add or remove*, then one entry for each app

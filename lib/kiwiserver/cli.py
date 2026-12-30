@@ -3982,10 +3982,32 @@ def cmd_ssh(args):
         raise KiwiError("ssh is not installed")
 
 
+def login_shown(fleet, host, login):
+    """Notes that a login's password was shown here: at the control node, whose audit log then names this controller and
+    its person; in this copy's own log where there is none, or it does not answer."""
+    from . import auditchain, controlsync
+    if os.environ.get("KIWI_CONTROL_JOB"):          # (the control page writes who asked there)
+        return
+    try:
+        controlsync.login_shown(fleet.dir, host, login["key"])
+        return
+    except (KiwiError, OSError):
+        pass
+    directory = os.path.join(fleet.dir, "control")
+    with util.dir_lock(directory):
+        auditchain.append(os.path.join(directory, "audit.jsonl"), {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": getpass.getuser(), "what": loginsmod.said(login),
+            "hosts": [host]}, auditchain.key_from_seed(fleet.dir))
+
+
 def cmd_logins(args):
     """What a person types to get into each service: the address, the user name and the
-    password, from the fleet on this computer. The passwords are this command's output."""
+    password, from the fleet on this computer. The passwords are this command's output.
+    --only KEY: that one login of a machine, and the audit log says which was shown."""
     fleet, roles, ms = load(args)
+    only = getattr(args, "only", None)
+    if only and len(args.hosts) != 1:
+        raise KiwiError("--only shows one login of one machine: name that machine")
     rows, shown = [], []
     for h in fleet.select(args.hosts):
         errs = h.validate(roles) or settings_errors(roles, ms, h)
@@ -3997,7 +4019,10 @@ def cmd_logins(args):
             util.warn("left out: %s" % errs[0])
         else:
             row["logins"] = loginsmod.for_host(h, roles[h.role], ms)
-            if systems.get(h.target).IN_RAM and any(x["module"] == "console" for x in row["logins"]):
+            if only:
+                row["logins"] = [loginsmod.one(row["logins"], only)]
+                login_shown(fleet, h.name, row["logins"][0])
+            elif systems.get(h.target).IN_RAM and any(x["module"] == "console" for x in row["logins"]):
                 shown.append(h.name)
         rows.append(row)
     if shown and not os.environ.get("KIWI_CONTROL_JOB"):     # the control page records who asked there
@@ -8051,8 +8076,9 @@ def offboard_lines(got):
     out = ["%-28s %-10s %s" % ("account", "ends", "disabled" + (", no admin any more" if got.get("admin") else ""))]
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "ends", "removed") for c in got.get("controllers") or []]
     out += ["%-28s %-10s %s" % ("device:" + d, "ends", "removed") for d in got.get("devices") or []]
-    if not got.get("controllers"):
-        out.append("%-28s %-10s %s" % ("controllers", "none", uimod.OFFBOARD_NONE))
+    whose = uimod.offboard_whose(got)
+    if whose or not got.get("controllers"):
+        out.append("%-28s %-10s %s" % (("controllers", "unknown", uimod.OFFBOARD_WHOSE) if whose else ("controllers", "none", uimod.OFFBOARD_NONE)))
     out += ["%-28s %-10s %s" % ("controller:" + c, "stays", "without a person") for c in got.get("unset") or []]
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "stays", uimod.offboard_named(c)) for c in got.get("named") or []]
     if got.get("mode") == "accounts" and got.get("warning"):
@@ -17675,6 +17701,7 @@ def build_parser():
                    help="a rented server installed at its hoster before: install it again, which erases it (Rebuild… → Install at …)")
     s = sub("show", cmd_show); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s = sub("logins", cmd_logins); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
+    s.add_argument("--only", metavar="KEY", help="this one login of the machine (its key: --porcelain has it); the audit log says that it was shown")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet", metavar="network")
     s.add_argument("--write", action="store_true", help="into ~/.ssh/config.d/ instead of printing it")
     s = sub("ssh", cmd_ssh); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")

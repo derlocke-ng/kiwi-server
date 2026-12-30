@@ -178,7 +178,8 @@ class AppPlaces(unittest.TestCase):
         own.update({"activity": local("ActivityDialog", "fill"), "access": local("AccessDialog", "build"),
                     "federation": local("FederationDialog", "build"), "rotate": local("RotateDialog", "show"),
                     "card": cards, "delete-network": local("Window", "delete_network_dialog"),
-                    "remove": local("Window", "remove_host_dialog"), "controller-person": local("Window", "controller_person")})
+                    "remove": local("Window", "remove_host_dialog"), "controller-person": local("Window", "controller_person"),
+                    "logins": local("LoginsDialog", "draw")})
         # The two Add sheets and Settings have their own rows outside ui_draw.
         forms = types.SimpleNamespace()
         bind(forms, self.env, "Form", "test_message")

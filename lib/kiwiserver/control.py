@@ -15803,8 +15803,7 @@ class Control:
 
     # ---- logins: what a person types to get into a service ------------------------------
     def logins(self, host):
-        """The logins of one machine's services with their passwords (`logins --porcelain`):
-        [{module, label, address, user, has_password, password, note}]. Asked anew every time
+        """The logins of one machine's services with their passwords (`logins --porcelain`, logins.for_host's rows). Asked anew every time
         and handed on: nothing of it is kept here, in memory or on a disk. KiwiError says why not;
         only what the command wrote as its error is in it, never what it printed."""
         if self.locked():
@@ -15820,6 +15819,13 @@ class Control:
             return next(h["logins"] for h in json.loads(r.stdout)["hosts"] if h["name"] == host)
         except (ValueError, KeyError, TypeError, StopIteration):
             raise util.failed(r.stderr, "no answer")
+
+    def login_password(self, user, host, key, **more):
+        """One login of a machine with its password, by its key; the audit log says who was shown it, and which."""
+        from . import logins as loginsmod
+        found = loginsmod.one(self.logins(host), key)
+        self.audit(user, loginsmod.said(found), hosts=[host], **more)
+        return found
 
     # ---- devices: phones and laptops on the VPN ---------------------------------------
     def devices(self):

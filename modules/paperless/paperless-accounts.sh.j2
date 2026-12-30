@@ -3,7 +3,7 @@
 # connect <host> paperless). A person's first sign-in makes their Paperless user, in the group
 # "accounts": it may use documents, tags, saved views, notes and mail rules (each person sees their
 # own documents and the ones shared with them), not the workflows, which act on every document, and
-# not the system's settings. A document without an owner would be everyone's to change and delete:
+# not the system's settings. The network's admins are superusers (docker-compose.yml: the sync of kiwi_roles). A document without an owner would be everyone's to change and delete:
 # the admin owns the ones from the consume folder and from mail (a workflow), and any left without.
 # kn-paperless-accounts.service makes or updates all this after every start of the stack.
 set -euo pipefail

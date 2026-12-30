@@ -4,7 +4,7 @@ module:
   name: git
   title: Git (Forgejo)
   summary: "A home for your code, like GitHub"
-  version: 1.3.2
+  version: 1.4.0
   description: "Forgejo, git hosting with a web page, behind the reverse proxy at git.<hostname>; git over SSH on a port of its own"
   category: productivity
   node_types: [node]
@@ -61,6 +61,7 @@ logins:
   - label: Git (Forgejo)
     user: "{{ admin_user }}"
     password: admin_password
+    sso: accounts_client        # while the network's accounts sign people in here, this one is for emergencies
     note: "The admin of Forgejo. Every start of the container sets this password again, so a password changed inside Forgejo goes back to this one."
 
 # how this part is named on the network: the setting that holds its name, and its own word.

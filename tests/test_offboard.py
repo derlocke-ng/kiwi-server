@@ -60,6 +60,31 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(next(s for s in steps if s["key"] == "luks")["hosts"], ["fig", "olive"])
         self.assertTrue(all(offboard.JOBS[s["key"].partition(":")[0]] for s in steps))
 
+    def test_a_login_shown_to_them_is_made_new(self):
+        """Backlog 742: the audit log names the login; the seed gives a shared one anew, the console's stays to be typed anew."""
+        log = [{"time": "2026-12-2%dT09:00:00+0100" % i, "user": "account:carla", "what": what, "hosts": ["fig"]} for i, what in enumerate((
+            "login shown: Files (Nextcloud), admin", "login shown: Console password, core"))]
+        seen = offboard.knew("carla", [], log[::-1])
+        self.assertEqual((seen["logins"], seen["console"], seen["luks"]), ({"fig": "2026-12-20"}, {"fig": "2026-12-21"}, {}))
+        steps = {s["key"]: s for s in offboard.rotations(False, seen, ROT, ["fig"])}
+        self.assertEqual([k for k, s in steps.items() if s["on"]], ["seed"])
+        self.assertEqual(steps["seed"]["why"], "Logins shown to them: fig. Some apps restart")
+        hand = {h["key"]: h for h in offboard.by_hand(False, seen, False, [], False, False, own=[("fig", "paperless")], api=[("fig", "git")], users=["Portainer"])}
+        self.assertEqual(sorted(hand), ["api:fig/git", "console:fig", "logins:fig", "own:fig/paperless", "users"])
+        self.assertEqual((hand["users"]["why"], hand["api:fig/git"]["title"]), ("Is one theirs? Portainer", "API keys: Forgejo"))
+        many = offboard.by_hand(False, offboard.knew("carla", [], []), False, [], False, False, own=[("fig", "paperless")], api=[("fig", "git")],
+                                users=sorted(offboard.OWN_USERS.values()))
+        self.assertEqual([h["key"] for h in many], ["users"])                      # (no admin login was shown to them)
+        for h in list(hand.values()) + many + list(steps.values()):
+            self.assertLessEqual(len(h["title"]), ui.TEXT_LIMITS["title"], h)
+            self.assertLessEqual(len(h["why"]), ui.TEXT_LIMITS["sub"], h)
+            self.assertLessEqual(len(h.get("info") or ""), ui.TEXT_LIMITS["info"], h)
+
+    def test_nothing_is_called_unseen_while_a_controller_has_no_person(self):
+        steps = offboard.rotations(False, offboard.knew("carla", [], []), ROT, ["fig"], unset=True)
+        self.assertEqual({s["why"] for s in steps}, {"Not known yet"})
+        self.assertEqual([s["on"] for s in steps], [False] * len(steps))
+
     def test_what_else_the_log_says_they_saw(self):
         """The review of 22 Dec 2026 (5): a device they added, install media, a rescue password, the hosting provider's
         sign-in and the network's data fetched were no reason for anything."""
@@ -271,6 +296,24 @@ class OffboardTest(WebBase):
         self.c.start, self.c.job = self.start, self.jobs.get
         self.c.rotation = lambda: ROT
         self.c.set_unlock_key = lambda *a, **k: None
+
+    def test_an_admin_password_set_in_the_app_goes_on_by_hand_after_the_rotation(self):
+        """Backlog 742: the rotation leaves such a password, and the step said done; only the job's log named it."""
+        from kiwiserver import config
+        fleet = config.Fleet.load(self.c.fleet_path)
+        h = sorted(fleet.hosts.values(), key=lambda h: h.name)[0]
+        rec = {"name": "carla", "steps": [{"key": "ssh", "state": "ok"}, {"key": "seed", "state": "running"}], "hand": []}
+        o = offboard.Offboarding(self.c)
+        fleet.change_pins(lambda p: p.update({rotate.THEIRS + "%s/paperless/admin_password" % h.hostname: "1"}))
+        o._found(rec)
+        self.assertEqual(rec["hand"], [])                       # (its rotation is not over)
+        rec["steps"][1]["state"] = "ok"
+        o._found(rec)
+        self.assertEqual([(x["key"], x["title"], x["done"]) for x in rec["hand"]], [("own:%s/paperless" % h.name, "Admin login: paperless", False)])
+        rec["hand"][0]["done"] = True
+        o._found(rec)                                           # (looked once: what a person ticked off stays so)
+        self.assertEqual([x["done"] for x in rec["hand"]], [True])
+        self.assertEqual(o._apps()[0], [(h.name, "paperless")])
 
     def accounts(self, *argv, user="admin"):
         if argv[0] in self.dead:
@@ -1518,8 +1561,12 @@ class OffboardTest(WebBase):
         self.c.set_person("carlas-pc", "-", "annas-pixel")
         v = offboard.Offboarding(self.c).view("carla")
         lines = "\n".join(cli.offboard_lines(v))
-        row = next(r for p in ui.offboard_place(v)["parts"] for r in p.get("rows") or [] if r["title"] == "No controllers")
+        row = next(r for p in ui.offboard_place(v)["parts"] for r in p.get("rows") or [] if r["title"] == "Whose controllers?")
         self.assertIn(row["sub"], lines)
+        self.assertNotIn(ui.OFFBOARD_NONE, lines + json.dumps(ui.offboard_place(v), ensure_ascii=False))
+        v = dict(v, unset=[])                               # (every controller's person is known, and none is theirs)
+        self.assertIn(ui.OFFBOARD_NONE, "\n".join(cli.offboard_lines(v)))
+        self.assertIn(ui.OFFBOARD_NONE, json.dumps(ui.offboard_place(v), ensure_ascii=False))
         self.assertIn("carlas-pc", lines)                   # (and the one without a person, as the page lists it)
 
     def test_10_the_command_explains_a_waiting_disk(self):

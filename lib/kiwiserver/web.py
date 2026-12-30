@@ -1057,7 +1057,7 @@ open to the Internet or to Tor says so.</p>
 {% for t in everything %}<tr><td><b>{{ t.label }}</b><br><a class="sm" href="https://{{ t.site }}" target="_blank" rel="noopener">{{ t.site }}</a>
 <br><span class="sm">{% if t.module %}<a href="/hosts/{{ t.machine }}/settings#s-mod-{{ t.module }}" title="What the network sets for the app: web addresses, registration, sizes, switches">Settings</a>{% endif %}
 {% if t.admin %} · <a href="https://{{ t.site }}{{ t.admin }}" target="_blank" rel="noopener" title="{{ t.label }}'s own admin page: users, rooms, repositories">Admin page</a>{% endif %}
-{% if t.login %} · <a href="/hosts/{{ t.machine }}?tab=services#logins">login</a>{% endif %}</span></td>
+{% if t.login %} · <a href="/hosts/{{ t.machine }}/logins">login</a>{% endif %}</span></td>
 <td class="wide"><a href="/hosts/{{ t.machine }}">{{ t.machine }}</a></td>
 <td>{% if t.down %}<span class="badge bad">Down</span>{% elif t.asked %}<span class="badge ok">Up</span>{% else %}<span class="badge">Pending</span>{% endif %}
 {% if t.since and t.asked %}<br><span class="sm">for {{ age(now - t.since) }}</span>{% endif %}</td>
@@ -1269,7 +1269,7 @@ control node remembers that address.</span></p>
 {% if tiles %}<h2>Services</h2><div class="tiles">{% for t in tiles %}<a class="tile" href="https://{{ t.site }}" target="_blank" rel="noopener">
 <b>{{ t.label }}</b><span>{{ t.site }}</span></a>{% endfor %}</div>{% else %}<p class="muted">No services of its own: its apps are {{ (m.modules|parts) or "none" }}.</p>{% endif %}
 
-{% include "logins.html" %}
+{% if logins %}<h2 id="logins">Logins</h2><p><a class="btn" href="/hosts/{{ m.name }}/logins">Logins…</a></p>{% endif %}
 {% if m.facts.services %}<h2 id="containers">Containers</h2>
 <p class="muted small">As the last status check saw them. Restart one that hangs; <em>Log</em> shows its last lines. A stopped one stays
 stopped until you start it or the machine reboots.</p>
@@ -2145,16 +2145,16 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <form class="card row" method="post" action="/accounts/create" style="justify-content:flex-start;align-items:flex-end">{{ tok }}
 <div><label for="acc-name">New account</label><input id="acc-name" name="name" pattern="[a-z][a-z0-9_-]{1,31}" placeholder="lowercase letters and digits" required></div>
 <button>Create account</button></form>
-{% if people %}<div class="scroll"><table class="tbl"><thead><tr><th>Name</th><th class="wide">Shown as</th><th class="wide">XMPP</th>{% if play_group %}<th>Game page</th>{% endif %}<th title="May log in to the network's managed desktops with this account">Desktop login</th><th title="An admin of Forgejo, Nextcloud and Immich, from the next login there; sudo on the managed desktops">Admin</th><th></th></tr></thead><tbody>
+{% if people %}<div class="scroll"><table class="tbl"><thead><tr><th>Name</th><th class="wide">Shown as</th><th class="wide">XMPP</th>{% if play_group %}<th>Game page</th>{% endif %}<th title="May log in to the network's managed desktops with this account">Desktop login</th><th title="An admin of Forgejo, Nextcloud, Immich and Paperless, from the next login there; sudo on the managed desktops">Admin</th><th></th></tr></thead><tbody>
 {% for p in people %}<tr><td><b>{{ p.name }}</b></td><td class="wide">{{ p.display }}</td><td class="wide">{{ "yes" if p.jabber else "–" }}</td>
 {% if play_group %}<td><form class="inline" method="post" action="/accounts/games">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}">
 <input type="hidden" name="note" value="{{ 'off' if p.games else 'on' }}"><button title="Members of {{ play_group }} start and stop the game servers at the game page">{{ "In · Revoke" if p.games else "Grant" }}</button></form></td>{% endif %}
 <td><form class="inline" method="post" action="/accounts/computers">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}">
 <input type="hidden" name="note" value="{{ 'off' if p.computers else 'on' }}"><button title="Logs in to the network's managed desktops with this account and its password">{{ "Desktop login · Revoke" if p.computers else "Grant" }}</button></form></td>
-<td><form class="inline" method="post" action="/accounts/admins"{% if not p.admin %} onsubmit="return confirm('Make {{ p.name }} an admin of Forgejo, Nextcloud and Immich? It takes effect at the next login there.')"{% elif remove_admin.get(p.name) %}
+<td><form class="inline" method="post" action="/accounts/admins"{% if not p.admin %} onsubmit="return confirm('Make {{ p.name }} an admin of Forgejo, Nextcloud, Immich and Paperless? It takes effect at the next login there.')"{% elif remove_admin.get(p.name) %}
 onsubmit="return confirm({{ ('Remove ' ~ p.name ~ ' from admins?' ~ remove_admin[p.name]) | tojson | forceescape }})"{% endif %}>{{ tok }}
 <input type="hidden" name="name" value="{{ p.name }}"><input type="hidden" name="note" value="{{ 'off' if p.admin else 'on' }}">
-<button title="An admin of Forgejo, Nextcloud and Immich, from the next login there">{{ "Admin · Revoke" if p.admin else "Make admin" }}</button></form></td>
+<button title="An admin of Forgejo, Nextcloud, Immich and Paperless, from the next login there">{{ "Admin · Revoke" if p.admin else "Make admin" }}</button></form></td>
 <td style="white-space:nowrap"><form class="inline" method="post" action="/accounts/link">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Reset link</button></form>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="export"><input type="hidden" name="at" value="{{ p.name }}"><button>Download their data</button></form>
 <form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere. Their public links close, and what they shared in Nextcloud stops for colleagues too.' + {{ remove_admin.get(p.name, '') | tojson | forceescape }})">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
@@ -2399,64 +2399,6 @@ setTimeout(look,3000)})()</script>{% endif %}
 {% if not made.invite %}<div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add{{ "?kind=phone" if made.kind == "phone" else "" }}">Add another</a></div>{% endif %}</div>
 {% if made.invite %}{{ invite_card(made.name, made.invite) }}<div class="actions"><a class="btn primary" href="/devices">Done</a><a class="btn" href="/add">Add another</a></div>{% endif %}{% endif %}
 {% endblock %}"""
-
-# a machine's page: what a person types to get into each of its services. The rows come from
-# `list --porcelain`, which has no passwords; one is fetched from /api/hosts/<name>/logins
-# when it is asked for, and is in the page only from then on
-TEMPLATES["logins.html"] = """{% if logins %}<h2 id="logins" style="scroll-margin-top:64px">Logins</h2>
-<div class="card"><p class="muted">Logins of its services{{ info("A password is fetched when you ask for it; the audit log notes it.") }}</p>
-{% for l in logins %}{% set web = l.address.startswith("https://") or l.address.startswith("http://") %}
-<div class="login" data-key="{{ l.module }}|{{ l.label }}|{{ l.address }}"
-{%- if not loop.first %} style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px"{% endif %}>
-<div class="row"><strong>{% if web %}<a href="{{ l.address }}" target="_blank" rel="noopener">{{ l.label }}</a>{% else %}{{ l.label }}{% endif %}</strong>
-{% if l.has_password %}<span><button type="button" class="showpw">Show password</button>
-<button type="button" class="copypw" style="display:none">Copy</button></span>{% endif %}</div>
-{% if l.user or l.has_password or (l.address and not web) %}<dl>
-{% if l.address and not web %}<dt>Address</dt><dd>{{ l.address }}</dd>{% endif %}
-{% if l.user %}<dt>User name</dt><dd>{{ l.user }}</dd>{% endif %}
-{% if l.has_password %}<dt>Password</dt><dd><code class="pw" style="word-break:break-all">••••••••</code></dd>{% endif %}</dl>{% endif %}
-{% if l.note %}<p class="muted small">{{ l.note }}</p>{% endif %}</div>{% endfor %}
-<p class="bad" id="pwerr" style="display:none"></p></div>
-<script>
-(function () {
-  var got = null, err = document.getElementById("pwerr"), dots = "••••••••";
-  function all() {
-    if (got) return Promise.resolve(got);
-    return fetch("/api/hosts/" + encodeURIComponent({{ m.name | tojson }}) + "/logins", {cache: "no-store"})
-      .then(function (r) {
-        if (r.status == 401) throw new Error("You are logged out. Load the page again and log in.");
-        return r.json().then(function (d) {
-          if (!r.ok) throw new Error(d.error || "The password could not be fetched.");
-          got = {};
-          d.logins.forEach(function (l) { got[l.module + "|" + l.label + "|" + l.address] = l.password; });
-          return got; });
-      }, function () { throw new Error("Control page not answering. Retry."); });
-  }
-  document.querySelectorAll(".login").forEach(function (row) {
-    var show = row.querySelector(".showpw"), copy = row.querySelector(".copypw"), pw = row.querySelector(".pw");
-    if (!show) return;
-    show.addEventListener("click", function () {
-      err.style.display = "none";
-      if (show.dataset.on) { pw.textContent = dots; show.textContent = "Show password"; delete show.dataset.on; copy.style.display = "none"; return; }
-      all().then(function (found) {
-        if (!found[row.dataset.key]) throw new Error("This login has changed. Load the page again.");
-        pw.textContent = found[row.dataset.key]; show.textContent = "Hide password"; show.dataset.on = "1"; copy.style.display = "";
-      }).catch(function (e) { err.textContent = e.message; err.style.display = ""; });
-    });
-    copy.addEventListener("click", function () {
-      function said(text) { copy.textContent = text; setTimeout(function () { copy.textContent = "Copy"; }, 2000); }
-      (navigator.clipboard ? navigator.clipboard.writeText(pw.textContent) : Promise.reject()).then(function () {
-        said("Copied");
-      }).catch(function () {             // the browser does not let the page copy: mark it, to copy by hand
-        var range = document.createRange(); range.selectNodeContents(pw);
-        window.getSelection().removeAllRanges(); window.getSelection().addRange(range);
-        said("Selected: copy it");
-      });
-    });
-  });
-})();
-</script>{% endif %}"""
-
 
 # a machine that is set up and was lost or replaced: the steps of its first install again, with
 # the "Still to set up" card's macro in the phase that fits (recovery.py, docs/recovery.md)
@@ -3826,7 +3768,7 @@ def make_app(control: Control):
 
     # where each slot's data is for a controller (the page fills them from its own templates)
     SLOT_DATA = {"notices": ["/api/status", "/api/machines"], "next": ["/api/steps"], "next-step": ["/api/steps?machine={host}"],
-                 "picture": ["/api/home"], "logins": ["/api/hosts/{host}/logins"], "said": [],
+                 "picture": ["/api/home"], "said": [],
                  "hoster": ["/api/machines/add"], "details": ["/api/machines/{host}"], "extras": [], "sshca-sign": ["/api/sshca"],
                  "documents": ["/settings/documents.zip?lang=de", "/settings/documents.zip?lang=en"]}
 
@@ -5854,7 +5796,7 @@ def make_app(control: Control):
         except KiwiError:               # the services are listed all the same
             hidden = {}
         by = {}
-        for t in with_logins(tiles([m for m in ms if m["phase"] not in ("enroll", "build", "install", "invalid", "bare")]), info):
+        for t in with_logins(tiles([m for m in ms if m["phase"] not in ("enroll", "build", "install", "invalid", "bare")]), info if allowed(request, "secrets") else None):
             t["public"] = not t["site"].endswith(domain)
             t["asked"], t["down"] = t["site"] in asked, asked.get(t["site"]) is False
             t["onion"] = hidden.get("%s.%s" % (t["site"].split(".", 1)[0], t["machine"]))
@@ -6890,7 +6832,7 @@ def make_app(control: Control):
         m["mesh"] = machtable.mesh_of(machtable.masters_in_use(_info)).get(name, "")     # two masters: a master's range
         shared = {}
         if not classic(request):            # Kiwi Server's hero, view switcher and Overview (kiwiserver.ui)
-            net = page_net()[0]
+            net = page_net(request=request)[0]
             if tab == "overview":           # (its System fold's app chips say their titles when pointed at)
                 net["titles"] = module_titles()
             for x in net["machines"]:       # its reinstall over the network in full: whether it can be, and why not
@@ -6915,7 +6857,6 @@ def make_app(control: Control):
                 to = {"overview": "/hosts/%s" % name, "settings": "/hosts/%s/settings" % name}
                 marks = {k: lambda _p, k=k: markupsafe.Markup("<!--kiwi:%s-->" % k) for k in ("details", "extras")}
                 marks["next-step"] = lambda p: slot_group(p, "<!--kiwi:next-step-->")
-                marks["logins"] = lambda _p: markupsafe.Markup(env.get_template("logins.html").render(logins=logins_of(_info, name), m=m))
                 if tab in ("services", "backups"):      # (what the tabs read besides the machine: Kiwi Server's the same)
                     net = dict(net, health=services_known(net), onion=onion_or_none() or {},
                                standby={name: standby_on(m)}, move_to={name: same_kind(m, ms)}, titles=module_titles())
@@ -6933,7 +6874,7 @@ def make_app(control: Control):
                               ui_body=uihtml.draw(place["parts"], PageCtx(request, net, marks, "/hosts/%s?tab=%s" % (name, tab)
                                                                           if tab == "history" else "/hosts/" + name))
                               if tab in ("overview", "services", "backups", "history") else "")
-        return page("host.html", request, "/machines", live=True, m=m, **shared, tiles=tiles([m]), logins=logins_of(_info, name), tab=tab,
+        return page("host.html", request, "/machines", live=True, m=m, **shared, tiles=tiles([m]), logins=logins_of(_info, name) if allowed(request, "secrets") else [], tab=tab,
                     chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, starts=starts, own=own,
                     days=days, show=show, show_filters=timeline.FILTERS, badge=timeline.badge, clock=timeline.clock,
                     targets=same_kind(m, ms) if tab == "services" else [], fresh=machtable.FRESH,
@@ -7119,19 +7060,32 @@ def make_app(control: Control):
     @app.get("/api/hosts/{name}/logins")
     @app.get("/api/machines/{name}/logins")          # the word list of 8 Dec 2026; the old name stays
     def api_logins(request: Request, name: str):
-        """A machine's logins with their passwords, for "Show password" on its page: the one
-        place a page hands a password out. The audit says that it did, with the machine's
-        name and nothing of what was shown. A controller (kiwi-app, with its token) may ask too: the
-        audit then names the controller."""
+        """A machine's logins without their passwords (logins.for_host's rows): whose each is, and the key that asks for its
+        password."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        try:
+            found = loginsmod.control_page(loginsmod.public(control.logins(name)), control.network_mode() == "accounts")
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"host": name, "logins": found, "accounts": control.has_accounts()}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/hosts/{name}/logins/{key}")
+    @app.get("/api/machines/{name}/logins/{key}")
+    def api_login(request: Request, name: str, key: str):
+        """One login's password, for a controller to show once (Show password). The audit log says which login of which app was
+        shown, and to whom."""
         u = user(request) or bearer(request)
         if not u:
             return JSONResponse({"error": "log in"}, status_code=401)
         try:
-            found = control.logins(name)
+            x = control.login_password(u, name, key, address=address(request))
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        control.audit(u, "logins shown", hosts=[name], address=address(request))
-        return JSONResponse({"host": name, "logins": found}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"host": name, "login": {k: x[k] for k in ("key", "module", "label", "user", "password")},
+                             "place": None, "said": "", "here": "/hosts/%s/logins" % name, "acts": {},
+                             "shown_once": [{"title": "%s: %s" % (name, x["label"]), "text": "User name: %s" % x["user"] if x["user"] else "", "code": x["password"]}]},
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/api/hosts/{name}/snapshots")
     @app.get("/api/machines/{name}/snapshots")          # the word list of 8 Dec 2026; the old name stays
@@ -9378,7 +9332,7 @@ def make_app(control: Control):
         what the control node knows of them, the note at the foot. Only reads, as /api/status."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        net = page_net()[0]
+        net = page_net(request=request)[0]
         net["health"], net["onion"] = services_known(net), onion_or_none() or {}
         return uimod.services_json(net, time.time())
 
@@ -10423,6 +10377,23 @@ def make_app(control: Control):
         if server.get("waiting") and not shown:
             answer.headers["Refresh"] = "3;url=?auto=1"
         return answer
+
+    @app.get("/hosts/{name}/logins")
+    def logins_page(request: Request, name: str, show: str = ""):
+        """A machine's logins, a page of its own (ui.logins_place, Kiwi Server's too). `show`: the key of the one whose password is
+        shown now, and that in the audit log. A controller that reads the page asks /api/machines/NAME/logins/KEY for it."""
+        if not user(request):
+            return login_page()
+        net = page_net()[0]
+        if not any(m["name"] == name for m in net["machines"]):
+            return RedirectResponse("/machines", status_code=303)
+        shown, error, api = None, "", wants_json(request)
+        if show and not api:
+            try:
+                shown = control.login_password(user(request), name, show, address=address(request))
+            except KiwiError as e:
+                error = str(e)
+        return shared_place(request, "/machines", uimod.logins_place(net, name, shown, api), error=error)
 
     @app.get("/hosts/{name}/install-media")
     def install_media_page(request: Request, name: str):
@@ -11506,8 +11477,10 @@ def make_app(control: Control):
             return request.query_params.get("look") == "classic"
         return os.environ.get("KIWI_UI") == "classic"
 
-    def page_net(full=False):
-        """What the shared places read, from the control node's state: the same fields as Kiwi Server's."""
+    def page_net(full=False, request=None):
+        """What the shared places read, from the control node's state: the same fields as Kiwi Server's. `request`: of a place
+        that leads to a machine's logins, which are an admin's: nobody else is told of them."""
+        logins = request is None or allowed(request, "secrets")
         ms, st, info = machines()
         said = {h.get("host"): h for h in st.get("hosts") or []}
         locked = control.locked()
@@ -11533,7 +11506,7 @@ def make_app(control: Control):
             x.update(windows.get(m["name"], {}))
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
-            x["logins"] = logins_of(info, m["name"])
+            x["logins"] = logins_of(info, m["name"]) if logins else []
             out.append(x)
         others = {x["name"]: x for x in out}
         for x in out:                       # (its apps that a person may start on their warm standby while it does not answer)
@@ -11814,7 +11787,8 @@ def make_app(control: Control):
                                  "app": "/machines#add-app" if by else "/machines/add"}.get(rest, "/add")},
                 "adopt": {"href": "/machines/add"},
                 "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
-                "logins": {"href": "/hosts/%s?tab=services#logins" % host}, "move": {"href": "/hosts/%s?tab=backups#move" % host},
+                "logins": {"href": "/hosts/%s/logins" % host},
+                "login-show": {"href": "/hosts/%s/logins?show=%s#%s" % (host, rest.split(":")[0], rest.split(":")[0])}, "move": {"href": "/hosts/%s?tab=backups#move" % host},
                 "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},
                 "backup-file": {"href": "/backups/network.tar"}, "restore-all": run("restore"),
                 "start-new": run("start-new"), "prune": run("prune"),
@@ -11912,7 +11886,7 @@ def make_app(control: Control):
                 "account-export": {"post": "/run", "fields": {"action": "export", "at": host}},
                 "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},
                 "account-group": dict({"post": "/accounts/" + rest.split(":")[0], "fields": dict({"name": host, "note": rest.split(":")[1] if ":" in rest else ""}, **last)},
-                                      **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud and Immich from the next login there." % host}
+                                      **({"confirm": "Make %s an admin? An admin of Forgejo, Nextcloud, Immich and Paperless from the next login there." % host}
                                          if rest.startswith("admins:on:") else {})),
                 "account-role": {"post": "/accounts/role", "fields": dict({"name": host, "note": rest.split(":")[0]}, **last)},
                 "sso": {"post": "/accounts/connect", "fields": {"name": host, "note": rest.split(":")[0]}},
@@ -12014,7 +11988,7 @@ def make_app(control: Control):
     def shared_services(request):
         """Services from kiwiserver.ui: Kiwi Server's groups by machine, with what the control node knows of each service
         (up or down, its 90 days, its availability and response time)."""
-        net, _ms, _st, _info = page_net()
+        net, _ms, _st, _info = page_net(request=request)
         net["health"], net["onion"] = services_known(net), onion_or_none() or {}
         place = lists(request, "/services", uimod.services(net, time.time()))
         body = uihtml.draw(place["parts"], PageCtx(request, net, {}, "/services"))

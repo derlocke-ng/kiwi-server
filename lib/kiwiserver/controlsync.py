@@ -2841,6 +2841,15 @@ def emergency_api(fleet_dir, what="", ident="", key=None):
     return out["logins"]
 
 
+def login_shown(fleet_dir, host, key, timeout=10):
+    """Tells the control node that a login's password is shown at this controller: it answers with it, and its audit log says
+    who was shown which. The answer is not used: what is shown is this copy's own."""
+    api, _key = api_for(fleet_dir, timeout=timeout)
+    status, out = api.call("GET", "/api/machines/%s/logins/%s" % (urllib.parse.quote(host, safe=""), urllib.parse.quote(key, safe="")))
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node did not note it (%d)" % status)
+
+
 def joins_api(fleet_dir, what="", name="", fingerprint="", key=None):
     """The devices that wait for a yes, joined by a login lately, or are stopped (joinlogin.py): {waiting, joined, stopped}, after
     `what` was said to one: allow, refuse, not-me, or again (of an account)."""

@@ -2,7 +2,7 @@
 # {{ hostname }}'s Paperless: what a person of the network's accounts may do here (docs/modules.md, "When a person leaves").
 #   paperless.sh end ID…       the user not active: sessions, API token and own password gone, its share links closed
 #   paperless.sh begin ID…     the user active again, its share links open
-#   paperless.sh noadmin ID…   nothing: Paperless keeps admins of its own
+#   paperless.sh noadmin ID…   no superuser any more, in open sessions too (Paperless reads it anew with every request)
 # A share link is closed by its end date, 400 years back (the calendar repeats itself after that many); 1500 stands for one without
 # an end, and for one that ends in 2300 or later (400 years less would still be to come). Paperless deletes a bundle of documents
 # whose date has passed: that one is marked as failed, with the state it had.
@@ -10,7 +10,6 @@
 # in Paperless left them, and `begin` does not come for this one, so nothing would open them again.
 set -euo pipefail
 [[ $({{ runtime }} container inspect -f '{{ '{{.State.Running}}' }}' {{ container_prefix }}-paperless 2>/dev/null) == true ]] || { echo "Paperless does not run" >&2; exit 75; }
-[[ $1 != noadmin ]] || { echo "done"; exit 0; }
 {{ runtime }} exec -e KIWI_PEOPLE="$*" --user paperless -w /usr/src/paperless/src {{ container_prefix }}-paperless python3 manage.py shell -v 0 -c '
 import os
 from datetime import UTC, datetime
@@ -19,7 +18,7 @@ from django.db import transaction
 from documents.models import ShareLink, ShareLinkBundle
 from rest_framework.authtoken.models import Token
 op, *ids = os.environ["KIWI_PEOPLE"].split()
-assert op in ("end", "begin")
+assert op in ("end", "begin", "noadmin")
 now, never, far = datetime.now(UTC), datetime(1500, 1, 1, tzinfo=UTC), datetime(2300, 1, 1, tzinfo=UTC)
 def moved(at, years):
     at = at.astimezone(UTC)
@@ -44,6 +43,12 @@ def reopen(x):
         x.save(update_fields=["expiration"])
 for sa in SocialAccount.objects.filter(provider="accounts", uid__in=ids).select_related("user"):
     u = sa.user
+    if op == "noadmin":
+        if u.is_superuser or u.is_staff:
+            u.is_superuser = u.is_staff = False
+            u.save(update_fields=["is_superuser", "is_staff"])
+            print("changed", sa.uid)
+        continue
     if op == "begin":
         if not u.is_active:
             with transaction.atomic():

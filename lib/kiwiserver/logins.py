@@ -4,29 +4,82 @@ A module says in its module.yaml what there is to sign in to (`logins:`, kiwimod
 a label, the site, the user name and the setting that holds the password. Here a machine's
 own values go in: the address, the user name, and the password as the fleet has it, written
 in the fleet file or generated from the seed. Nothing is asked of the machine, so a password
-that was changed inside a service is not known here.
+that was changed inside a service is not known here before a rotation tries it (`changed`).
 
-The passwords are the answer of this command and of the control page's /api/hosts/<name>/logins,
+Each says whose it is (`kind`, backlog 742): own (a person's account; `sso`: the network's), shared (the admins'),
+program (a device's or a program's, `who`), emergency (the admins', for when an account does not work).
+
+A password is the answer of this command and of the control page's /api/machines/<name>/logins/<key>, one at a time there,
 and of nothing else: never a log, the audit or an error message.
 """
 import os
+import re
 
 from . import luks, modules as modmod, roles as rolesmod
 from .util import KiwiError
 
 COLUMNS = ("SERVICE", "ADDRESS", "USER NAME", "PASSWORD")
+ADMINS = "admins"           # who has a shared login and one for emergencies
 
 
 def for_host(host, role, ms):
     """The logins of one machine whose settings are resolved (roles.resolve_settings), in the
-    order of its modules: [{module, label, address, user, has_password, password, note}].
+    order of its modules: [{key, module, label, address, user, has_password, password, note, kind, sso, who, changed}].
+    `key`: what one is asked by (files-nextcloud.cloud); `changed`: its app has another password than any the network
+    had, as the last rotation found (rotate.THEIRS): the one here does not log in.
     Only what is on: a module the machine does not run, or a part of one that is switched
     off, is not in it. The address is that of a site (the names `list` gives as `sites`)
     with the login's path, or empty when nothing serves it."""
     if not role.stack:
-        return console(host)
+        return whose(console(host))
+    from . import people, rotate
+    people.connected(host.fleet, [host])        # (which apps sign people in with their accounts)
     found = modmod.Renderer(ms).logins(rolesmod.stack_spec(host, role))
-    return [dict(x, has_password=bool(x["password"])) for x in found] + console(host) + at_home(host, role, ms) + disk(host)
+    theirs = [k for k in host.fleet.pins() if k.startswith(rotate.THEIRS)] if any(x.get("password") for x in found) else []
+    out = [dict(x, has_password=bool(x["password"]), changed="%s%s/%s/%s" % (rotate.THEIRS, host.hostname, x["module"], x.pop("setting", "")) in theirs)
+           for x in found]
+    return whose(out + console(host) + at_home(host, role, ms) + disk(host))
+
+
+def whose(rows):
+    """The rows, each with its key and whose it is."""
+    out, seen = [], set()
+    for x in rows:
+        key = first = "%s.%s" % (re.sub("[^a-z0-9]+", "-", x["label"].lower()).strip("-"), x["module"])
+        n = 1
+        while key in seen:
+            n += 1
+            key = "%s-%d" % (first, n)
+        seen.add(key)
+        used = x.pop("used_by", "")
+        kind = x.get("kind", "own")
+        out.append(dict(x, key=key, kind=kind, sso=bool(x.get("sso")), changed=bool(x.get("changed")),
+                        who=used if kind == "program" else ADMINS if kind in ("shared", "emergency") else ""))
+    return out
+
+
+def control_page(rows, by_account):
+    """The rows with the control page's own as the network has it: admins log in there with their accounts, or all with the
+    network password (the module cannot know which)."""
+    return [dict(x, **({"kind": "own", "sso": True, "who": "", "note": ""} if by_account else {"kind": "shared", "who": ADMINS}))
+            if x["module"] == "control" else x for x in rows]
+
+
+def one(rows, key):
+    """The one login asked for, with its password; KiwiError when there is none by that key, or it has no password here."""
+    x = next((x for x in rows if x["key"] == key), None)
+    if x is None:
+        raise KiwiError("no login %s here" % key)
+    if not x["password"]:
+        raise KiwiError("%s: no password is kept here" % x["label"])
+    return x
+
+
+def said(login):
+    """What the audit log says when a login's password was shown: which app's, and which login. Never the password."""
+    if login["module"] == "disk":
+        return "LUKS password shown"            # (as the machine's page and Kiwi say it: offboard.knew reads it)
+    return "login shown: %s" % ", ".join(x for x in (login["label"], login["user"]) if x)
 
 
 def admin_password_file(host, own=False):
@@ -46,9 +99,13 @@ def console(host):
         pw = str((host.cfg.get("admin") or {}).get("password") or "")
     if not pw:
         return []
-    return [{"module": "console", "label": "Console password", "address": "", "user": host.admin["user"], "password": pw,
-             "has_password": True, "note": "At the machine's console (its screen and keyboard). Over SSH the local admin "
-                                           "user logs in with its SSH key, never with this."}]
+    return [{"module": "console", "kind": "emergency", "label": "Console password", "address": "", "user": host.admin["user"], "password": pw,
+             "has_password": True, "note": CONSOLE_NOTE}]
+
+
+CONSOLE_NOTE = "At the machine's console (its screen and keyboard). Over SSH the local admin user logs in with its SSH key, never with this."
+DISK_NOTE = ("Typed at the machine's console when it starts and nothing unlocks its disk automatically. "
+             "Write it down and keep it away from the machine.")
 
 
 def disk(host):
@@ -59,9 +116,8 @@ def disk(host):
         key, pending = luks.shown_key(host), luks.pending_key(host)
     except (OSError, KiwiError, KeyError, TypeError, AttributeError):
         key = pending = ""
-    row = {"module": "disk", "label": "LUKS password", "address": "", "user": "", "password": key, "has_password": True,
-           "note": "Typed at the machine's console when it starts and nothing unlocks its disk automatically. "
-                   "Write it down and keep it away from the machine."}
+    row = {"module": "disk", "kind": "emergency", "label": "LUKS password", "address": "", "user": "", "password": key, "has_password": True,
+           "note": DISK_NOTE}
     return [row] * bool(key) + [dict(row, label="New LUKS password", password=pending, note=PENDING)] * bool(pending)
 
 
@@ -87,7 +143,7 @@ def at_home(host, role, ms):
             "Set it on the device, or in your router for the whole home." % ip)
     else:
         return []
-    return [{"module": "gateway" if "gateway" in host.modules else "dns", "label": label, "address": "", "user": "",
+    return [{"kind": "", "module": "gateway" if "gateway" in host.modules else "dns", "label": label, "address": "", "user": "",
              "password": "", "has_password": False, "note": note}]
 
 

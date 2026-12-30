@@ -230,8 +230,8 @@ def row(r, ctx):
     if r.get("expand"):                     # AdwExpanderRow: a row that opens to the rows inside
         inside = "".join(row(x, ctx) for x in r["expand"])
         head = row(dict(r, expand=None, go=None, arrow=True), ctx)
-        return '<details class="adw-exp"%s><summary>%s</summary><div class="adw-exp-in"%s>%s</div></details>' % (
-            (' id="%s"' % esc("-".join(r["mark"]))) if r.get("mark") else "", head, listed(r), inside)
+        return '<details class="adw-exp"%s%s><summary>%s</summary><div class="adw-exp-in"%s>%s</div></details>' % (
+            (' id="%s"' % esc("-".join(r["mark"]))) if r.get("mark") else "", " open" if r.get("open") else "", head, listed(r), inside)
     if r.get("off"):                        # an action that cannot work now: dimmed, its reason as its subtitle
         return ('<div class="adw-row off" aria-disabled="true"><span class="adw-rt"><span class="title">%s</span>%s</span></div>' % (
             esc(r["title"]), ('<span class="subtitle">%s</span>' % esc(r["sub"])) if r.get("sub") else ""))

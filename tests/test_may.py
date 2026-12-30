@@ -549,6 +549,34 @@ class RoutesTest(WebBase):
             os.remove(luks._path(h.fleet, h.name, "renew"))
             self.assertEqual(self.c.machine_passwords(self.machine), ["one-before-it"])
 
+    def test_a_machines_logins_are_an_admins(self):
+        """Whose each is and every password (backlog 742): nobody else gets the page, the list or one of them, and no row says that there are any."""
+        login = {"key": "files.cloud", "module": "cloud", "label": "Files (Nextcloud)", "address": "https://cloud.papaya.home", "user": "admin", "note": "",
+                 "has_password": True, "kind": "emergency", "sso": True, "who": "admins", "changed": False}
+        for h in self.info["hosts"]:
+            h.update(sites=["cloud.papaya.home"], logins=[login])
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(self.info))
+        rows = ("/services", "/services?look=classic", "/hosts/papaya?tab=services", "/hosts/papaya?tab=services&look=classic", "/api/services", "/find?q=logins")
+        ways = ["/hosts/papaya/logins", "/hosts/papaya/logins?show=files.cloud"] + [
+            "/api/%s/papaya/logins%s" % (kind, one) for kind in ("hosts", "machines") for one in ("", "/files.cloud")]
+
+        def said(path):
+            status, body = self.ask(path)
+            self.assertEqual(status, 200, path)
+            return [w for w in ("/hosts/papaya/logins", "logins:papaya", ">Logins<", "Logins of papaya", '"logins":true') if w in body]
+        with mock.patch.object(self.c, "logins", lambda name: [dict(login, password="made-up-word")]):
+            for who in ("operator", "viewer"):
+                with self.as_role(who):
+                    for path in ways:
+                        self.refused(self.call("GET", path), "admin")
+                    self.assertEqual({p: said(p) for p in rows}, dict.fromkeys(rows, []), who)
+            self.assertEqual([e["what"] for e in self.c.audit_tail(9) if "shown" in e["what"]], [])
+            with self.as_role("admin"):
+                self.assertEqual([p for p in rows if not said(p)], [])
+                for path in ways:
+                    self.assertEqual(self.call("GET", path)[0], 200, path)
+                self.assertNotIn("made-up-word", json.dumps(self.call("GET", ways[2])[-1]))
+
     def test_a_secret_shown_only_when_asked_for(self):
         shown = lambda: [e["what"] for e in self.c.audit_tail(4) if "shown" in e["what"] or "fetched" in e["what"]]  # noqa: E731
         with mock.patch.object(self.c, "machine_password", lambda name: "luks-of-" + name), \
@@ -568,7 +596,6 @@ class RoutesTest(WebBase):
                     self.assertIn("Needs an admin", body)
                     self.refused(self.call("GET", "/hosts/%s?show=luks" % self.machine), "admin")
                     self.refused(self.call("GET", "/api/hosts/%s/luks-password" % self.machine), "admin")
-                    self.refused(self.call("GET", "/api/hosts/%s/logins" % self.machine), "admin")
                     # its server at the hosting provider, and its rescue password
                     self.assertEqual(self.ask("/hosts/%s/server" % self.machine)[0], 200)
                     status, body = self.ask("/hosts/%s/server?show=rescue" % self.machine)
@@ -844,7 +871,7 @@ class WhoHasWhichRoleTest(WebBase):
             for path in ("/api/status", "/api/machines", "/api/jobs", "/api/timeline", "/api/devices", "/api/access"):
                 self.assertNotIn(self.get(path, way)[0], (401, 403), path)
             for path, needs in (("/api/jobs/%s/log" % JOB, "operator"), ("/api/settings", "admin"), ("/api/accounts", "admin"),
-                                ("/api/hosts/papaya/logins", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
+                                ("/api/hosts/papaya/logins", "admin"), ("/api/hosts/papaya/logins/files.cloud", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
                 self.assertEqual(self.get(path, way), (403, {"error": "role", "needs": needs}), path)
         self.assertEqual(self.get("/api/controllers", {"Cookie": vik}), (403, {"error": "role", "needs": "admin"}))
         status, got = self.get("/api/controllers", token)                   # (their own device: test_join_login.TestOwnDevice)

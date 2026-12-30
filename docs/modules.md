@@ -273,15 +273,20 @@ logins:
                                      # the first that is set. Left out when the network keeps no password
     note: "One plain sentence."      # for example how a person gets in when there is no password here
     when: jdownloader                # a setting, a derived value or has_<module>: listed only while it is set
+    kind: shared                     # whose it is: own (each person's own), shared (the admins'), program (a script's or a device's).
+                                     # Without it: shared with a password, own without one
+    used_by: "{{ used_by }}"         # with kind: program: the device or program
+    sso: accounts_client             # the setting that is set while people sign in with their accounts: the shared login is
+                                     # then for emergencies
 ```
 
-`user`, `address` and `note` are Jinja over the module's settings. The web
+`user`, `address`, `note` and `used_by` are Jinja over the module's settings. The web
 address of a login is `https://<site><path>`. A machine without the reverse
 proxy has no web addresses, so such a login has no address there.
 
 The entries are checked when the modules are read. An unknown key, a
 `password` that is not a secret setting of the module, a `site` that no nginx
-server of the module has and a `when` that names nothing are errors.
+server of the module has, a `when` or `sso` that names nothing and an unknown `kind` are errors.
 `kiwi-server roles --porcelain` publishes the entries with each module, as
 they are written.
 

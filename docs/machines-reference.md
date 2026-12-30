@@ -1003,7 +1003,11 @@ password. `kiwi-server logins` lists them, machine by machine:
 kiwi-server logins fleet.yaml               # every machine
 kiwi-server logins fleet.yaml papaya           # one machine
 kiwi-server logins fleet.yaml --porcelain   # the same as JSON
+kiwi-server logins fleet.yaml papaya --only files-nextcloud.cloud   # one login
 ```
+
+`--only` takes the login's `key`, as `--porcelain` lists it. The audit log of the control node then says
+which login was shown at this controller.
 
 For each service the list has the address, the user name, the password and,
 where one is needed, a note. A machine is listed with the apps it has in

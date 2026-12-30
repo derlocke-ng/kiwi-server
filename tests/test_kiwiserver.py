@@ -18859,9 +18859,16 @@ class TestLogins(Base):
         self.assertNotEqual(got["sh3"]["Portainer"], got["m1"]["Portainer"])
         for h in hosts.values():
             for x in h["logins"]:
-                self.assertEqual(sorted(x), ["address", "has_password", "label", "module", "note", "password", "user"])
+                self.assertEqual(sorted(x), ["address", "changed", "has_password", "key", "kind", "label", "module", "note", "password", "sso", "user", "who"])
                 self.assertEqual(x["has_password"], bool(x["password"]))
                 self.assertTrue(x["password"] or x["note"], x["label"])   # no password: a word on how to get in
+            self.assertEqual(len({x["key"] for x in h["logins"]}), len(h["logins"]))
+        # whose each is
+        self.assertEqual([(x["key"], x["kind"], x["who"]) for x in hosts["m1"]["logins"]], [
+            ("dns-server-pi-hole.dns", "shared", "admins"), ("downloads-transmission.downloader", "shared", "admins"),
+            ("downloads-jdownloader.downloader", "shared", "admins"), ("portainer.portainer", "shared", "admins"),
+            ("file-transfer-sftp.sftp", "program", ""), ("console-password.console", "emergency", "admins")])
+        self.assertEqual({x["label"]: x["kind"] for x in hosts["sh3"]["logins"]}["Passwords (Vaultwarden)"], "own")
         # one machine only
         hosts, _err = self.logins(f.path, "sh3")
         self.assertEqual(list(hosts), ["sh3"])
@@ -18870,6 +18877,52 @@ class TestLogins(Base):
         self.assertIn("no such machine", err)
         self.assertNotIn("did you mean", err)
         self.assertIn("no such machine in fleet.yaml: sh33 — did you mean sh3?", self.run_cli("logins", f.path, "sh33")[2])
+
+    def test_one_login_is_shown_and_the_audit_log_says_which(self):
+        """Backlog 742: never the password; at the control node, else in this copy's own log."""
+        f = self.network()
+        hosts, _err = self.logins(f.path, "sh3", "--only", "files-nextcloud.cloud")
+        self.assertEqual([x["label"] for x in hosts["sh3"]["logins"]], ["Files (Nextcloud)"])
+        pw = hosts["sh3"]["logins"][0]["password"]
+        self.assertEqual(pw, self.settings(f.path, "sh3")["cloud"]["admin_password"])
+        log = os.path.join(os.path.dirname(f.path), "control", "audit.jsonl")
+        lines = [json.loads(x) for x in util.read_text(log).splitlines()]
+        self.assertEqual([(x["what"], x["hosts"]) for x in lines], [("login shown: Files (Nextcloud), admin", ["sh3"])])
+        self.assertNotIn(pw, util.read_text(log))
+        from kiwiserver import controlsync
+        with mock.patch.object(controlsync, "login_shown") as told:              # a controller: the control node's log says it, once
+            self.logins(f.path, "sh3", "--only", "files-nextcloud.cloud")
+        self.assertEqual(told.call_args.args[1:], ("sh3", "files-nextcloud.cloud"))
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_JOB": "1"}):               # the control page's own call: the page writes who asked
+            self.logins(f.path, "sh3", "--only", "files-nextcloud.cloud")
+        self.assertEqual(len(util.read_text(log).splitlines()), 1)
+        for args, why in ((("sh3", "--only", "nope.cloud"), "no login nope.cloud here"), (("--only", "files-nextcloud.cloud"), "one login of one machine: name that machine"),
+                          (("sh3", "--only", "passwords-vaultwarden.vault"), "no password is kept here")):
+            rc, out, err = self.run_cli("logins", f.path, *args)
+            self.assertEqual((rc, out), (1, ""))
+            self.assertIn(why, err)
+        self.assertEqual(len(util.read_text(log).splitlines()), 1)
+
+    def test_the_shared_login_is_for_emergencies_once_people_sign_in_with_their_accounts(self):
+        """`accounts connect` keeps the app's client in a file of its own (the lab, 30 Dec 2026: it still said shared)."""
+        f = self.network()
+        folder = os.path.join(os.path.dirname(f.path), "secrets", "accounts")
+        os.makedirs(folder, exist_ok=True)
+        for part in ("cloud", "vault"):
+            util.write_text(os.path.join(folder, "sh3-%s.json" % part), json.dumps({"client": "kiwi-" + part, "issuer": "https://id.kiwi/x", "secret": "s"}), 0o600)
+        hosts, _err = self.logins(f.path, "sh3")
+        self.assertEqual([(x["label"], x["kind"], x["sso"]) for x in hosts["sh3"]["logins"]], [
+            ("Files (Nextcloud)", "emergency", True), ("Passwords (Vaultwarden)", "own", True), ("Portainer", "shared", False),
+            ("Console password", "emergency", False)])
+
+    def test_a_password_that_a_person_changed_in_the_app_is_marked(self):
+        """What the last rotation found (rotate.THEIRS): the password here does not log in."""
+        from kiwiserver import rotate
+        f = self.network()
+        os.makedirs(os.path.join(os.path.dirname(f.path), "secrets"), exist_ok=True)
+        f.change_pins(lambda p: p.update({rotate.THEIRS + "sh3.kiwi/cloud/admin_password": "1"}))
+        hosts, _err = self.logins(f.path, "sh3")
+        self.assertEqual([x["label"] for x in hosts["sh3"]["logins"] if x["changed"]], ["Files (Nextcloud)"])
 
     def test_what_is_off_is_not_listed(self):
         f = self.network(
@@ -18970,7 +19023,8 @@ class TestLogins(Base):
         rc, out, _err = self.run_cli("roles", "--porcelain")
         modules = {m["name"]: m["logins"] for m in json.loads(out)["modules"]}
         self.assertEqual(modules["cloud"], [{"label": "Files (Nextcloud)", "site": "", "path": "", "address": "", "user": "admin",
-                                             "password": ["admin_password"], "note": modules["cloud"][0]["note"], "when": ""}])
+                                             "password": ["admin_password"], "note": modules["cloud"][0]["note"], "when": "",
+                                             "kind": "shared", "used_by": "", "sso": "accounts_client"}])
         self.assertEqual(modules["dns"][0]["path"], "/admin")
         self.assertEqual([x["site"] for x in modules["downloader"]], ["dl", "jd"])
         self.assertEqual(modules["tor"], [])
@@ -24687,8 +24741,8 @@ if args[:2] == ["device", "groups"]:
         with mock.patch.object(self.c, "controller", lambda t: "phone"), mock.patch.object(self.c, "fleet_info", lambda fresh=False: None):
             self.assertEqual(get("/api/machines", "tok-phone"), (200, {}))       # the fleet is locked
         self.assertEqual((util.read_text(audit) if os.path.isfile(audit) else ""), before)     # reads: no line per call
-        # a machine's logins: the phone too, and the audit says the phone was shown them
-        shown = [{"label": "Files", "module": "cloud", "address": "https://cloud.papaya.home", "user": "admin",
+        # a machine's logins: the phone too, without passwords; one asked for, and the audit says which one the phone was shown
+        shown = [{"key": "files.cloud", "label": "Files", "module": "cloud", "address": "https://cloud.papaya.home", "user": "admin",
                   "password": "pw-of-the-test", "note": ""}]
         self.assertEqual(get("/api/hosts/papaya/logins")[0], 401)
         with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok-phone" else None), \
@@ -24696,10 +24750,15 @@ if args[:2] == ["device", "groups"]:
             req = urllib.request.Request(self.url + "/api/hosts/papaya/logins", headers={"Authorization": "Bearer tok-phone"})
             with urllib.request.urlopen(req) as r:
                 self.assertEqual(r.headers.get("Cache-Control"), "no-store")
-                self.assertEqual(json.loads(r.read()), {"host": "papaya", "logins": shown})
+                self.assertEqual(json.loads(r.read()), {"host": "papaya", "accounts": False, "logins": [
+                    {k: v for k, v in shown[0].items() if k != "password"}]})
+            self.assertEqual((util.read_text(audit) if os.path.isfile(audit) else ""), before)      # (none was shown yet)
             self.assertEqual(get("/api/hosts/papaya/logins", "not-a-token")[0], 401)
+            self.assertEqual(get("/api/machines/papaya/logins/files.cloud", "not-a-token")[0], 401)
+            status, one = get("/api/machines/papaya/logins/files.cloud", "tok-phone")
+            self.assertEqual((status, one["login"]["password"], one["shown_once"][0]["code"]), (200, "pw-of-the-test", "pw-of-the-test"))
         line = json.loads(util.read_text(audit).splitlines()[-1])
-        self.assertEqual((line["user"], line["what"], line["hosts"]), ("phone", "logins shown", ["papaya"]))
+        self.assertEqual((line["user"], line["what"], line["hosts"]), ("phone", "login shown: Files, admin", ["papaya"]))
         self.assertNotIn("pw-of-the-test", util.read_text(audit))                # which machine, never what was shown
         self.ask("/login", {"password": self.PW})                                  # the page's login reads them too
         self.assertEqual(self.ask("/api/status")[0], 200)
@@ -28327,33 +28386,51 @@ class TestFirstRunPage(StoreBase):
         rolesmod.resolve_settings(self.roles[host.role], host, self.ms)
         pihole = host.module_settings["dns"]["pihole_password"]
         self.assertEqual(len(pihole), 32)
-        # the machine's page: a row per service, the label a link, and no password in it
-        status, body, _ = self.ask("/hosts/%s?tab=services" % master, cookie=cookie)
+        # the machine's Services tab leads to a page of its own: a row per service, and no password in it
+        self.assertIn('/hosts/%s/logins"' % master, self.ask("/hosts/%s?tab=services" % master, cookie=cookie)[1])
+        status, body, _ = self.ask("/hosts/%s/logins" % master, cookie=cookie)
         self.assertEqual(status, 200)
-        self.assertIn('<h2 id="logins" style="scroll-margin-top:64px">Logins</h2>', body)
-        self.assertIn('<a href="https://pihole.%s/admin" target="_blank" rel="noopener">DNS server (Pi-hole)</a>' % host.hostname, body)
-        self.assertEqual(body.count(">Show password</button>"), 1)
-        self.assertIn("/logins", body)                                          # where the button asks
+        self.assertIn('https://pihole.%s/admin' % host.hostname, body)
+        self.assertEqual(body.count(">Show password</a>"), 1)
         self.assertNotIn(pihole, body)
+        for word in (">Shared<", ">admins<"):                                       # (its preset has the accounts app: whose it is is said)
+            self.assertIn(word, body)
+        self.assertNotIn("login shown", str(self.c.audit_tail(20)))
+        status, body, headers = self.ask("/hosts/%s/logins?show=dns-server-pi-hole.dns" % master, cookie=cookie)
+        self.assertIn(pihole, body)
+        self.assertEqual(self.c.audit_tail(1)[0]["what"], "login shown: DNS server (Pi-hole)")
+        self.assertIn("No login nope here", self.ask("/hosts/%s/logins?show=nope" % master, cookie=cookie)[1])
+        self.assertEqual(self.ask("/hosts/nobody/logins", cookie=cookie)[0], 303)
+        # Kiwi reads the page as a place: its button is the address of that one password, which the page never sends it
+        before, one = len(self.c.audit_tail(50)), "/api/machines/%s/logins/dns-server-pi-hole.dns" % master
+        for q in ("", "&show=dns-server-pi-hole.dns"):
+            said = json.loads(self.ask("/hosts/%s/logins?format=json%s" % (master, q), cookie=cookie)[1])
+            self.assertEqual((said["place"]["key"], said["acts"][one]["href"]), ("logins", one))
+            self.assertNotIn(pihole, json.dumps(said))
+        self.assertEqual(len(self.c.audit_tail(50)), before)
         self.assertNotIn(pihole, util.read_text(os.path.join(self.c.run, "fleet.json")))    # nor in what the page keeps
         # a machine that is not on the VPN yet has no card
-        self.assertNotIn('id="logins"', self.ask("/hosts/%s?tab=services" % self.node(), cookie=cookie)[1])
+        self.assertNotIn('/logins"', self.ask("/hosts/%s?tab=services" % self.node(), cookie=cookie)[1])
         # asked for: only with a login
         api = "/api/hosts/%s/logins" % master
+        for path in (api, api + "/dns-server-pi-hole.dns"):
+            self.assertEqual(self.ask(path)[0], 401)
         status, said, _ = self.ask(api)
         self.assertEqual((status, json.loads(said)), (401, {"error": "log in"}))
         self.assertEqual(self.ask(api, cookie="kiwi_session=not-a-session")[0], 401)
-        self.assertNotIn("logins shown", str(self.c.audit_tail(20)))
         status, said, _ = self.ask(api, cookie=cookie)
         self.assertEqual(status, 200)
         answer = json.loads(said)
-        self.assertEqual(answer["host"], master)
-        self.assertEqual([(x["label"], x["address"], x["user"], x["password"]) for x in answer["logins"]], [
-            ("DNS server (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", pihole)])
-        # the audit says that they were shown, and of which machine: nothing else
+        self.assertEqual((answer["host"], answer["accounts"]), (master, True))
+        self.assertEqual([(x["key"], x["label"], x["address"], x["user"], x["kind"], x["who"]) for x in answer["logins"]], [
+            ("dns-server-pi-hole.dns", "DNS server (Pi-hole)", "https://pihole.%s/admin" % host.hostname, "", "shared", "admins")])
+        self.assertNotIn(pihole, said)
+        status, said, _ = self.ask(api + "/dns-server-pi-hole.dns", cookie=cookie)
+        self.assertEqual((status, json.loads(said)["login"]["password"]), (200, pihole))
+        # the audit says that it was shown, which app's, and of which machine: nothing else
         last = self.c.audit_tail(1)[0]
         self.assertEqual(sorted(k for k in last if k not in ("prev", "mac")), ["address", "hosts", "time", "user", "what"])   # (+ its chain)
-        self.assertEqual((last["what"], last["hosts"], last["user"]), ("logins shown", [master], "admin"))
+        self.assertEqual((last["what"], last["hosts"], last["user"]), ("login shown: DNS server (Pi-hole)", [master], "admin"))
         log = util.read_text(os.path.join(self.c.dir, "audit.jsonl"))
         self.assertNotIn(pihole, log)
         # nothing of it was kept: no file here holds a password
@@ -28381,7 +28458,7 @@ class TestFirstRunPage(StoreBase):
         with mock.patch.object(self.c, "fleet_info", lambda **_k: info):
             body = self.ask("/services", cookie=cookie)[1]             # every service under its machine
         self.assertIn("<h1>Services</h1>", body)
-        self.assertEqual(body.count('href="/hosts/%s?tab=services#logins">login</a>' % master), 1)       # (Pi-hole; plain WireGuard has no page)
+        self.assertEqual(body.count('href="/hosts/%s/logins">login</a>' % master), 1)       # (Pi-hole; plain WireGuard has no page)
         self.assertNotIn(pihole, body)
         # the keys locked: nothing is handed out
         self.c.lock_store()

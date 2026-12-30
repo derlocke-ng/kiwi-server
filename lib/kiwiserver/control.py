@@ -12166,7 +12166,8 @@ class Control:
         with self._book:                    # two looks at once must not both start a try for one machine
             back = [h for h in sorted(data) if (rows.get(h) or {}).get("state") in ("ok", "warn", "bad")
                     and not (h in skipped and due(h) == ("update", True))
-                    and data[h].get("after", 0) <= self.clock() and h not in self._retrying and busy is not EVERY and h not in (busy or ())]
+                    and data[h].get("after", 0) <= self.clock() and h not in self._retrying and busy is not EVERY and h not in (busy or ())
+                    and not applyask.waits(self.asked_by(h))]       # (it asked a person: another try asks the same)
             # two masters in use: one waits while the other does not answer (it carries everyone: never both away at once);
             # when that one is back both go in one job, one after the other (careful.py)
             # (the other one answering is not enough: with something wrong on it, it may carry nobody)

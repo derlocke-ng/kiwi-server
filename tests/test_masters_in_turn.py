@@ -1027,6 +1027,17 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
         self.assertEqual((job["state"], c.waiting(), c.retry(job)), ("ok", {}, None))
         self.assertIn("tries again", job["said"])
 
+    def test_a_machine_that_asked_a_person_is_not_tried_again(self):
+        c = self.control("print('error: x')\nraise SystemExit(1)")
+        c._write_waiting({"sh3": {"action": "apply", "tries": 0}})
+        asks = {"by": "", "had": "", "data": [], "backup": [{"app": "photo", "why": "", "stops": True}]}
+        with mock.patch.object(c, "asked_by", lambda h: asks):
+            self.assertIsNone(c._apply_who_is_back({"sh3": {"state": "ok"}}))
+        asks["backup"][0]["stops"] = False          # (an app that waits for its backup is no question)
+        with mock.patch.object(c, "asked_by", lambda h: asks), mock.patch.object(c, "start", return_value="job1") as start:
+            self.assertEqual(c._apply_who_is_back({"sh3": {"state": "ok"}}), "job1")
+        start.assert_called_once()
+
     def test_history_and_retry_of_a_partial_update(self):
         from kiwiserver import timeline
         c = self.control("print(':: gate: update complete')\nprint(':: sh3: image waits: repo/photo needs more disk space')\n"

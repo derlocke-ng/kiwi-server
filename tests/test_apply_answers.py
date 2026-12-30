@@ -83,6 +83,17 @@ class TestTheSentences(unittest.TestCase):
         self.assertEqual(asks, {"by": "", "had": "", "data": [], "backup": [{"app": "immich", "why": "", "stops": True}]})
         self.assertEqual(applyask.plain("applying them ended with 1: " + said[:160]), "the backup before the new version of immich failed")
 
+    def test_the_question_stays_whole_after_a_line_for_every_app(self):
+        """It names each app twice and comes last: cut short, a machine would ask nobody and try three times."""
+        with tempfile.TemporaryDirectory() as tmp:
+            said = said_there(tmp, " ".join("app%02d" % i for i in range(60)))
+            warning = next(x for x in said.splitlines() if " has data in both runtimes. " in x)
+            said = (warning + "\n") * 45 + said.splitlines()[-1] + "\n"
+            self.assertGreater(len(said.splitlines()[-1]), 700)
+            util.write_text(tmp + "/asks", bash(applyask.SCAN + "asks_of", said))
+            self.assertEqual(util.read_text(tmp + "/asks").splitlines()[-1], said.splitlines()[-1])
+            self.assertEqual(subprocess.run(["sh", "-c", applyask.SCAN + 'asks_person "$0"', tmp + "/asks"]).returncode, 0)
+
     def test_the_data_of_both_runtimes_with_sizes_and_dates(self):
         with tempfile.TemporaryDirectory() as tmp:
             said = said_there(tmp)
@@ -385,6 +396,25 @@ cat %(t)s/question; exit 1
         os.remove(self.t + "/breaks")
         self.assertEqual(self.tick(self.want()), [self.NONE, self.OLD])                     # the answer was for that one apply
         self.assertTrue(self.there("asks"))
+
+    def test_a_question_that_reaches_the_log_a_moment_later_is_a_question(self):
+        """The role's own tee writes its last lines after the role has ended."""
+        self.script = self.script.replace("run_pieces \"$new.new\"", "late \"$new.new\"", 1).replace(
+            "\nin_window() {", "\nlate() { run_pieces \"$@\" > \"$eng/later\"; late_rc=$?; (sleep 1; cat \"$eng/later\") & return $late_rc; }\nin_window() {", 1)
+        self.assertIn("late \"$new.new\"", self.script)
+        self.tick(self.want())
+        self.assertTrue(self.there("asks"))
+        self.assertEqual(self.tick(self.want()), [])
+
+    def test_an_answer_whose_pieces_do_not_come_leaves_the_question(self):
+        self.tick(self.want())
+        whole = self.script
+        self.script = whole.replace('fetch() { cp ', 'fetch() { return 1; cp ', 1)
+        self.assertEqual(self.tick(self.order("n-1", "answer", "without-backup:immich"), self.want()), [])
+        self.assertEqual(self.tries(), 1)
+        self.script = whole
+        os.remove(self.t + "/engine/answer")        # (too old meanwhile)
+        self.assertEqual(self.tick(self.want()), [])
 
     def test_the_reason_is_its_error_not_what_it_puts_back_after_it(self):
         """The lab, 29 Dec 2026: a change to Docker stopped with the question, and the page said "docker is switched off again" as the reason."""

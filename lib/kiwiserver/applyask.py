@@ -26,13 +26,15 @@ MARK = "kiwi-server: answered "             # in that log, before the apply that
 # asks_of: what the newest apply in a log (stdin) asked, as kiwi-stack wrote it, after the answers it already had
 SCAN = r'''asks_of() {
     awk '/^kiwi-server: answered / {told = $0; next}
-        /^:: kiwi-(server|stack) [0-9]/ {n = 0; had = told; told = ""; next}
+        /^:: kiwi-(server|stack) [0-9]/ {n = 0; err = ""; had = told; told = ""; next}
         /^kiwi-agent: / {next}
         {told = ""}
-        / has data in both runtimes\. / || /, which it runs on now, and .* has data for it: / || /^error: .*KIWI_(NO_BACKUP_FOR|DATA_FROM)=/ {
+        # (the question itself, whole: it names every app twice, and comes after a line for each)
+        /^error: .*KIWI_(NO_BACKUP_FOR|DATA_FROM)=/ {err = substr($0, 1, 8000); next}
+        / has data in both runtimes\. / || /, which it runs on now, and .* has data for it: / {
             if (n < 40) l[n++] = substr($0, 1, 700)
         }
-        END {if (n) {if (had != "") print had; for (i = 0; i < n; i++) print l[i]}}'
+        END {if (n || err != "") {if (had != "") print had; for (i = 0; i < n; i++) print l[i]; if (err != "") print err}}'
 }
 # A warning about data can precede an unrelated failure. Only the error that asks for a choice stops retries.
 asks_person() {
@@ -227,6 +229,11 @@ def full(asks, answers):
     """The answers to send: with those the stopped apply had already, or its next one would stop at what was answered before."""
     stopped = asks["data"] or any(b["stops"] and b["app"] in answers["without_backup"] for b in asks["backup"])
     return together(parse(asks["had"]), answers) if stopped else answers
+
+
+def waits(asks):
+    """Did the apply stop with a question? Another try asks the same."""
+    return bool(asks and (asks["data"] or any(b["stops"] for b in asks["backup"])))
 
 
 def fits(asks, answers):

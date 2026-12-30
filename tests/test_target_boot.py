@@ -311,7 +311,7 @@ class TargetBoot(unittest.TestCase):
                     with mock.patch.object(unlock, "drop_standin") as drop, mock.patch.object(unlock.remote, "run") as run:
                         disk.without_rings(h, "t", control=control, failed=failed)
                         self.assertEqual(drop.called, name in OPENSSH)
-                        guard = not control and name not in OPENSSH and (failed or name == "debian")
+                        guard = not control and name not in OPENSSH and (failed or name in DROPBEAR)
                         self.assertEqual(run.called, guard, (name, control, failed))
                         if guard:
                             run.assert_called_once_with("t", unlock.INSTALL_KEY_ONLY)

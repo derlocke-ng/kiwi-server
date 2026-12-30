@@ -73,8 +73,10 @@ class Sandbox:
         os.chmod(self.host, 0o755)
         self.env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], KT_ROOT=self.root, KIWI_AGENT_DIR=self.agent)
 
-    def t(self, *args, c="kn-tang-infra", ok=True):
-        """SCRIPT in that container."""
+    def t(self, *args, c="kn-tang-infra", ok=True, at=None):
+        """SCRIPT in that container. `at`: the control node's time in a list (now)."""
+        if args[0] in ("may", "heard") and len(args) > 1:
+            args = args[:2] + (str(int(time.time()) if at is None else at),) + args[2:]
         env = dict(self.env, KT_DB=self.db(c), KT_RAM=self.ram(c))
         got = subprocess.run(["sh", "-s", "--"] + list(args), input=here(tangkeys.SCRIPT), text=True, capture_output=True, env=env, timeout=30)
         if ok and got.returncode:

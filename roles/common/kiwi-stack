@@ -130,7 +130,7 @@ if [[ ${1:-} == cache-near ]]; then
         if ! systemctl reload docker.service; then
             echo "kiwi-stack: Docker could not reload $file. Check journalctl -u docker." >&2
             [[ ! -L $file ]] && cmp -s "$file" <(printf '%s\n' "$json") || return 0
-            if [[ -f $ours ]]; then cp "$ours" "$tmp" && mv -T "$tmp" "$file"
+            if [[ -f $ours ]]; then cp "$ours" "$tmp" && sync_file "$tmp" && mv -T "$tmp" "$file"
             else rm -f "$file"; fi
         elif [[ -n $list ]]; then put "$ours" "$json"
         elif [[ ! -L $file ]] && cmp -s "$file" <(printf '%s\n' "$json"); then rm -f "$file" "$ours"; fi
@@ -185,8 +185,19 @@ if [[ ${1:-} == address ]]; then
     # after the role.
     shift
     file=/etc/systemd/network/05-kiwi-lan.network      # sorts before netplan's files in /run: it wins for its card
-    ifc=$(ip -o -4 route show default | awk '{print $5; exit}')
-    [[ -n $ifc ]] || { echo "kiwi-stack: this machine has no default route, so no card to give the address to" >&2; exit 3; }
+    # A phone on a USB cable is a network card too, and brings a default route: it never gets this address. rndis_host and ipheth
+    # are phones alone. cdc_ether and cdc_ncm are phones or USB network cards: only when no other card with a driver has a default route.
+    # What has no driver (a bridge, a tunnel) counts only when it stands first (backlog 411)
+    ifc='' driver=''
+    while read -r card; do
+        name=$(readlink "${KS_SYS_NET:-/sys/class/net}/$card/device/driver") || true; name=${name##*/}
+        case $name in
+            rndis_host|ipheth) ;;
+            ''|cdc_ether|cdc_ncm) [[ -n $ifc ]] || ifc=$card driver=$name ;;
+            *) ifc=$card driver=$name; break ;;
+        esac
+    done < <(ip -o -4 route show default | awk '{ for (i = 2; i < NF; i++) if ($i == "dev") { print $(i + 1); next } }')
+    [[ -n $ifc ]] || { echo "kiwi-stack: this machine has no default route (a phone's does not count), so no card to give the address to" >&2; exit 3; }
     state=$(networkctl status "$ifc" 2>/dev/null || true)      # not piped into grep -q: pipefail would count its early exit
     by=networkd con=kiwi-static was=''                 # (the profile the install media write for a fixed address)
     if ! systemctl is-active --quiet systemd-networkd || [[ $state != *"(configured)"* ]]; then
@@ -226,6 +237,11 @@ if [[ ${1:-} == address ]]; then
             nmcli connection add type ethernet con-name "$con" ifname "$ifc" autoconnect yes >/dev/null
         fi
         nmcli connection modify "$con" ipv4.method manual ipv4.addresses "$want" ipv4.gateway "$gw" ipv4.dns "$*"
+        # The profile of the install media names no card, so that a replaced one gets the address too: any card but a phone's.
+        # In a step of its own: NetworkManager before 1.26 does not know this setting, and has to take the address all the same
+        phones='!rndis_host,!ipheth'
+        for d in cdc_ether cdc_ncm; do [[ $d == "$driver" ]] || phones+=",!$d"; done
+        nmcli connection modify "$con" match.driver "$phones" 2>/dev/null || true
     else
         if [[ -f $file ]]; then old=$(cat "$file"); fi
         {
@@ -234,6 +250,7 @@ if [[ ${1:-} == address ]]; then
             for d in "$@"; do printf 'DNS=%s\n' "$d"; done
         } > "$file.new"
     fi
+    tries=20
     if [[ $by == nm ]]; then
         nmcli connection up "$con" ifname "$ifc" >/dev/null 2>&1 || true      # (whether it works is looked at below)
     else
@@ -243,12 +260,12 @@ if [[ ${1:-} == address ]]; then
         sync -- "$file.new" 2>/dev/null || true
         mv -f -- "$file.new" "$file"
         sync -- "${file%/*}" 2>/dev/null || true
-        networkctl reload
-        networkctl reconfigure "$ifc"
+        # If networkd rejects the change, put the previous file back immediately.
+        networkctl reload && networkctl reconfigure "$ifc" || tries=0
     fi
     # it works when the card has the address and the router is there (seen on the wire: some do not answer pings)
     ip neigh del "$gw" dev "$ifc" 2>/dev/null || true
-    for _ in $(seq 1 20); do
+    for (( i=0; i<tries; i++ )); do
         if mine; then
             ping -c 1 -W 1 "$gw" >/dev/null 2>&1 || true
             if ip neigh show "$gw" dev "$ifc" 2>/dev/null | grep lladdr >/dev/null; then
@@ -270,8 +287,14 @@ if [[ ${1:-} == address ]]; then
         nmcli connection up "$was" ifname "$ifc" >/dev/null 2>&1 || true
     else
         if [[ -n $old ]]; then printf '%s\n' "$old" > "$file"; else rm -f "$file"; fi
-        networkctl reload
-        networkctl reconfigure "$ifc"
+        if ! networkctl reload || ! networkctl reconfigure "$ifc"; then
+            echo "kiwi-stack: The previous settings are back on disk, but networkd could not apply them to $ifc." >&2
+            exit 4
+        fi
+        if (( ! tries )); then
+            echo "kiwi-stack: Networkd could not apply $want to $ifc. The previous settings are back." >&2
+            exit 4
+        fi
     fi
     echo "kiwi-stack: $want did not work on $ifc (the router $gw was not there): what it had before is back" >&2
     exit 4
@@ -2205,10 +2228,6 @@ update_one_by_one() {   # [went-back]   (remember_images first)
 # restarted; each of those is checked before the old copies go (check_updated)
 update_podman() {
     local rc=0 m=() out n unit image state
-    if [[ ${STACK_AUTO_UPDATE:-registry} != registry ]]; then
-        echo "auto_update is off: images change with an apply"; rm -f "$POSTPONED" "$NOT_UPDATED"
-        return 0
-    fi
     remember_images
     went_back_tidy
     if tight; then old_images quiet || true; update_one_by_one; return 0; fi

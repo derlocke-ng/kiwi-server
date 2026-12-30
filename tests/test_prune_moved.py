@@ -191,7 +191,9 @@ class TestWithRestic(Base):
             "lime": {"role": "node", "node": dict(node, vpn_ip="10.8.0.11", **app)}}})
         now = datetime.datetime.now(UTC).replace(hour=0, minute=30, second=0, microsecond=0)
         moved = now - datetime.timedelta(days=16, hours=-1)
-        days = [d for d in range(0, 16)], [16, 17, 18, 19, 20, 21, 22, 30, 37, 60, 90, 120]
+        # (three months, each a month of its own: on 30 December 60 and 90 days ago are both in October)
+        months = [(now - now.replace(year=now.year - (now.month <= k), month=(now.month - k - 1) % 12 + 1, day=15)).days for k in (3, 4, 5)]
+        days = [d for d in range(0, 16)], [16, 17, 18, 19, 20, 21, 22, 30, 37] + months
 
         def at(d):
             return now - datetime.timedelta(days=d)

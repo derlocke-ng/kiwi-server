@@ -203,7 +203,7 @@ def _lan_rule(rule):
     if len(w) != 4 or w[1] != "to" or not _ipv4(w[2], bits=True):
         return False
     for part in w[3].split(","):
-        if part != "any" and not (re.fullmatch(r"(tcp|udp):[0-9]{1,5}", part) and 1 <= int(part.split(":")[1]) <= 65535):
+        if part != "any" and not (re.fullmatch(r"(tcp|udp):[1-9][0-9]{0,4}", part) and int(part.split(":")[1]) <= 65535):    # iptables reads 022 as octal
             return False
     return True
 
@@ -256,6 +256,17 @@ def _vpn_names(records, domain):
     return lookup
 
 
+def _bad_block(groups, records, domain, hostname, server_ip):
+    """A block that the VPN server cannot keep. A name that is unknown here is none: the machine was removed, or is not set up yet."""
+    lookup = _vpn_names(records, domain)
+    for group in (groups or {}).values():
+        for target in (group or {}).get("block") or []:
+            host, _, port = str(target).partition(":")
+            if port == "53" and (host in (hostname, hostname.split(".")[0], server_ip) or lookup(host, port)[0] == server_ip):
+                return "Remove %s from block because the VPN server always provides DNS." % target
+    return ""
+
+
 def _vpn_sums(rules):
     """Checksum each source's rules in order, including grants before the group blocks."""
     sums = {}
@@ -266,10 +277,127 @@ def _vpn_sums(rules):
     return {net: value.hexdigest() for net, value in sums.items()}
 
 
+def _lans_beside(lans, own):
+    """The controllers' networks without this machine's own, `own` (empty: it has the VPN, and all of them count)."""
+    return [x for lan in lans for x in (link_ranges(lan, {}, exclude=own) if own and _ipv4(lan) else [lan])]
+
+
 def _vpn_group(group):
     # (reach: written empty is nothing, as in groups.rules; a switch written empty is off)
-    return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach"))
+    return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach")) and _vpn_targets(group.get("block"))
             and all(group.get(k) is None or isinstance(group.get(k), bool) for k in ("admin", "internet", "peers")))
+
+
+SWITCHES = (("peers", True), ("internet", True), ("admin", False))      # of a VPN group, and what each is when it is not written
+
+
+def vpn_merged(groups, names):
+    """The rules of one device in the groups `names`: what they give added up, what they block added up (a block always wins:
+    _vpn_blocked, groups.rules). `exit`: of the first of them that names one. `apart`: what a group has only with everything
+    ("all") AND switches, where none of these alone has them: this master's containers; what is outside the VPN and not the
+    Internet (linked networks it does not name, the LAN behind this master)."""
+    of = [groups[n] or {} for n in names]
+    out = {"of": list(names), "reach": [], "block": []}
+    for g in of:
+        out["reach"] += [e for e in g.get("reach", ["all"]) or [] if e not in out["reach"]]
+        out["block"] += [e for e in g.get("block") or [] if e not in out["block"]]
+    for switch, given in SWITCHES:
+        out[switch] = any(bool(g.get(switch, given)) for g in of)
+    if out["peers"] and any(not g.get("peers", True) for g in of):
+        # A node must be reachable AND pingable in the same group.
+        out["ping"] = [r for g in of if g.get("peers", True) for r in g.get("reach", ["all"]) or []]
+    out["exit"] = next((g["exit"] for g in of if g.get("exit")), "")
+    whole = [g for g in of if "all" in (g.get("reach", ["all"]) or []) and g.get("internet", True)]
+    out["apart"] = ([] if any(g.get("admin") for g in whole) else ["containers"]) + ([] if whole else ["outside"])
+    return out
+
+
+def _vpn_device_error(members, addresses, groups):
+    """(One without an address is no error: kiwi-server leaves out who has the access of the address's range anyway, and stops by itself
+    when it cannot read one.)"""
+    seen = set()
+    for name in members or {}:
+        if "device." + name in (groups or {}):
+            return "The group name device.%s is already used by member_of." % name
+        address = (addresses or {}).get(name)
+        if address and address in seen:
+            return "Give %s its own IPv4 address in device_ips." % name
+        seen.add(address)
+    return ""
+
+
+def vpn_devices(groups, member_of=None, addresses=None, links=None, closed="", isolated="", allow=None):
+    """The VPN's groups with an entry for each device whose groups are named (`member_of`, at its address in `addresses`), before
+    the ranges: the first entry that has an address decides everything about it. `closed`: the range of the devices in no
+    group; they reach nothing. A linked network that is the exit of some groups only (`links`) is it for the devices in
+    them too, and not for one whose exit another of its groups names first (`leaves`)."""
+    groups = {n: g or {} for n, g in (groups or {}).items()}
+    if isolated:
+        groups["isolated"] = dict(subnet=isolated, reach=["nodes"] + (allow or []), peers=False)
+    error = _vpn_device_error(member_of, addresses, groups)
+    if error:
+        raise KiwiError(error)
+    out = {"device." + name: dict(vpn_merged(groups, member_of[name] or []), subnet=addresses[name] + "/32")
+           for name in sorted(member_of or {}) if (addresses or {}).get(name)}
+    ranges = dict(groups)
+    if closed:
+        ranges["-none-"] = {"subnet": closed, "reach": [], "peers": False, "internet": False}
+    for link in (links or {}).values():
+        by_it = link.get("exit") if isinstance(link, dict) else None
+        if not isinstance(by_it, list):
+            continue
+        first = {n: next((g for g in d["of"] if g in by_it or groups[g].get("exit")), "") for n, d in out.items()}
+        for n, d in out.items():
+            if first[n] in by_it:       # (the link decides: a master that a later group names does not)
+                d["exit"] = groups[first[n]].get("exit") or ""
+        for name in by_it:
+            own = [_network(groups[name]["subnet"])]
+            for n, d in out.items():
+                here = _network(d["subnet"])
+                if first[n] not in by_it:
+                    own = [x for p in own for x in (p.address_exclude(here) if here.subnet_of(p) else [p])]
+                elif first[n] == name:
+                    own.append(here)
+            if own != [_network(groups[name]["subnet"])]:
+                ranges[name] = dict(ranges[name], leaves=[str(x) for x in ipaddress.collapse_addresses(own)])
+    return dict(out, **ranges)
+
+
+def _vpn_blocked(groups):
+    """The groups with what each blocks taken out of what it gives, for groups.rules and start.sh. Machines, addresses and
+    ports keep their own refusals there; here go the switches, and everything at once (block: [all])."""
+    out = {}
+    for name, g in (groups or {}).items():
+        block = [str(e) for e in g.get("block") or []]
+        if block:
+            g = dict(g, block=block)
+            if "all" in block:
+                g["reach"] = []
+            for switch, _given in SWITCHES:
+                if switch in block or ("all" in block and switch != "internet"):
+                    g[switch] = False
+        out[name] = g
+    return out
+
+
+def _vpn_known(groups, plain=""):
+    """The groups start.sh itself knows. It is no live file: another text starts the VPN server anew. So a device with an entry of
+    its own (`of`: the groups it is in) is there only where start.sh treats it otherwise than its range: as an admin while the
+    VPN is closed and at the boot addresses, or as a device outside every group."""
+    def unrestricted(g):
+        return g.get("admin") and "all" in (g.get("reach", ["all"]) or []) and g.get("peers", True) and not g.get("block")
+    ranges = {n: g for n, g in groups.items() if "of" not in g}
+    out = {}
+    for name, g in groups.items():
+        if "of" in g:
+            here = _network(g["subnet"])
+            homes = [r for r in ranges.values() if here.subnet_of(_network(r["subnet"]))]
+            if len(homes) == 1 and unrestricted(homes[0]) and unrestricted(g):
+                continue
+            if homes and not g.get("admin") and not any(r.get("admin") for r in homes) and not (plain and here.subnet_of(_network(plain))):
+                continue
+        out[name] = g
+    return out
 
 
 def _bad_brackets(links):
@@ -326,16 +454,18 @@ def _vpn_links(links, own):
     return not any(alias.overlaps(net) for alias, mesh in aliases.items() for net in (meshes - {mesh}) | {local})
 
 
-def link_ranges(mesh, links, within=None):
+def link_ranges(mesh, links, within=None, exclude=None):
     """Which addresses WireGuard gives this partner, optionally within a source range or this VPN's own.
     An address in two ranges belongs to the longer prefix, whichever partner is named first."""
     mesh = ipaddress.ip_network(mesh, strict=False)
     limit = ipaddress.ip_network(within, strict=False) if within else mesh
     parts = [mesh if mesh.subnet_of(limit) else limit] if mesh.overlaps(limit) else []
-    for link in links.values():
-        other = ipaddress.ip_network(link["mesh"], strict=False)
-        if other != mesh and other.subnet_of(mesh):
-            parts = [x for p in parts if not p.subnet_of(other) for x in (p.address_exclude(other) if other.subnet_of(p) else [p])]
+    others = [_network(link["mesh"]) for link in links.values()]
+    cuts = [other for other in others if other != mesh and other.subnet_of(mesh)]
+    if exclude:
+        cuts.append(_network(exclude))
+    for other in cuts:
+        parts = [x for p in parts if not p.subnet_of(other) for x in (p.address_exclude(other) if other.subnet_of(p) else [p])]
     return [str(p.network_address) if p.prefixlen == 32 else str(p) for p in sorted(parts)]
 
 
@@ -404,6 +534,12 @@ def _jinja():
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
     env.filters["vpn_sums"] = _vpn_sums
+    env.filters["lans_beside"] = _lans_beside
+    env.filters["bad_block"] = _bad_block
+    env.filters["vpn_device_error"] = _vpn_device_error
+    env.filters["vpn_devices"] = vpn_devices
+    env.filters["vpn_blocked"] = _vpn_blocked
+    env.filters["vpn_known"] = _vpn_known
     env.filters["bad_brackets"] = _bad_brackets
     env.filters["socks_port"] = _socks_port
     env.filters["vpn_socks"] = _vpn_socks
@@ -414,6 +550,8 @@ def _jinja():
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
     env.tests["holding"] = _holding
+    env.tests["vpn_members"] = lambda names, groups: (isinstance(names, list) and all(isinstance(n, str) and n in (groups or {}) for n in names)
+                                                      and len(set(names)) == len(names))
     env.tests["overlapping"] = lambda a, b: _ipv4(a) and _ipv4(b) and _network(a).overlaps(_network(b))
     env.tests["outside"] = lambda a, b: _ipv4(a) and _ipv4(b) and not _network(a).subnet_of(_network(b))
     # an address or a range, as nginx's allow and deny take it
@@ -891,7 +1029,7 @@ class StackSpec:
         self.pub_iface = pub_iface or ""
         self.variables = dict(variables or {})
         self.module_config = {k: dict(v or {}) for k, v in (module_config or {}).items()}
-        for name, keys in (("vpn-server", ("wg_subnet", "phones_subnet", "isolated_subnet", "isolated_allow", "groups", "federation")),
+        for name, keys in (("vpn-server", ("wg_subnet", "phones_subnet", "isolated_subnet", "isolated_allow", "no_group_subnet", "groups", "federation")),
                            ("mesh", ("mesh_a", "mesh_b")), ("gateway", ("lan_groups",))):
             settings = self.module_config.get(name, {})
             for key in keys:
@@ -1603,7 +1741,7 @@ class Renderer:
 
     # ---- nginx aggregation ---------------------------------------------------------
     def nginx_blocks(self, spec, ordered, base):
-        upstreams, servers = [], []
+        servers = []
         for name in ordered:
             mod = self.ms.get(name)
             if not mod.nginx or (isinstance(mod.nginx, dict) and mod.nginx.get("aggregator")):
@@ -1619,7 +1757,6 @@ class Renderer:
                 if not isinstance(u, dict) or not u.get("name") or not u.get("server"):
                     raise KiwiError("%s: upstream needs name: and server:" % what)
                 uname, userver = self.expand(u["name"], ctx, what), self.expand(u["server"], ctx, what)
-                upstreams.append({"name": uname, "server": userver})
                 alias[uname] = userver
             entries = list(nx.get("servers") or [])
             if nx.get("server_name"):
@@ -1693,7 +1830,7 @@ class Renderer:
         public = bool((spec.module_config.get("reverse-proxy") or {}).get("public"))
         for s in servers:
             s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
-        return upstreams, servers
+        return servers
 
     @staticmethod
     def check_names(spec, s):
@@ -1730,7 +1867,7 @@ class Renderer:
         records must carry for this host. Cheap: no compose rendering."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
-        _upstreams, servers = self.nginx_blocks(spec, ordered, base)
+        servers = self.nginx_blocks(spec, ordered, base)
         return [s["server_name"] for s in servers] + [s["alias"] for s in servers if s["alias"] and s["alias"] != s["server_name"]]
 
     def admin_names(self, spec):
@@ -1739,7 +1876,7 @@ class Renderer:
         the cache. Who on the VPN may open them is decided apart from the apps."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
-        _upstreams, servers = self.nginx_blocks(spec, ordered, base)
+        servers = self.nginx_blocks(spec, ordered, base)
         return [s["server_name"] for s in servers if s.get("admin")]
 
     def mesh_only_names(self, spec):
@@ -1748,7 +1885,7 @@ class Renderer:
         machine's address at home."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
-        _upstreams, servers = self.nginx_blocks(spec, ordered, base)
+        servers = self.nginx_blocks(spec, ordered, base)
         return [s["server_name"] for s in servers if s.get("mesh_only")]
 
     # ---- logins ----------------------------------------------------------------------
@@ -1760,7 +1897,7 @@ class Renderer:
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
         # a site is served by the reverse proxy: without one, nothing answers at its name
-        servers = self.nginx_blocks(spec, ordered, base)[1] if "reverse-proxy" in ordered else []
+        servers = self.nginx_blocks(spec, ordered, base) if "reverse-proxy" in ordered else []
         out = []
         for name in ordered:
             mod = self.ms.get(name)
@@ -1860,7 +1997,7 @@ class Renderer:
         base = self.base_context(spec, ordered)
         names = []
         if (spec.module_config.get("reverse-proxy") or {}).get("public"):      # web sites: only with a public proxy
-            _up, servers = self.nginx_blocks(spec, ordered, base)
+            servers = self.nginx_blocks(spec, ordered, base)
             names = [s["server_name"] for s in servers if s["public"]]
         ports = []
         for name in ordered:
@@ -1946,21 +2083,20 @@ class Renderer:
         prefix = base["container_prefix"]
 
         # cross-module facts first: the compose fragments read them too
-        upstreams, servers = self.nginx_blocks(spec, own, base)
-        base["upstreams"], base["servers"] = upstreams, servers
+        servers = self.nginx_blocks(spec, own, base)
+        base["servers"] = servers
         for s in servers:
             self.check_names(spec, s)
             self.stays_inside(spec, s)
         base["public_names"] = [s["server_name"] for s in servers if s["public"]]
         # the proxy as it is once the parts kept ready run here: a switch puts it in place
         # (kiwi-stack ready start) and their names answer here in seconds, before the apply
-        ready_proxy = None
+        ready_servers = None
         if ready:
-            r_up, r_servers = self.nginx_blocks(spec, ordered, base)
-            for s in r_servers:
+            ready_servers = self.nginx_blocks(spec, ordered, base)
+            for s in ready_servers:
                 self.check_names(spec, s)
                 self.stays_inside(spec, s)
-            ready_proxy = {"upstreams": r_up, "servers": r_servers}
         rp = spec.module_config.get("reverse-proxy") or {}
         base["exposed"] = rp.get("exposed") or {}
         base["f2b_jails"] = self.login_jails(spec, own, base)
@@ -2027,8 +2163,8 @@ class Renderer:
                 bundle.add_file(rel, text, int(out.get("mode", 0o644)), name)
                 if out.get("live"):     # dnsmasq's hostsdir: read again by the running part (module.yaml `live`)
                     bundle.live.add(rel.strip("/"))
-                if name == "reverse-proxy" and key == "nginx" and ready_proxy:
-                    text = self.render_text(mod.template(key), dict(fctx, **ready_proxy),
+                if name == "reverse-proxy" and key == "nginx" and ready_servers is not None:
+                    text = self.render_text(mod.template(key), dict(fctx, servers=ready_servers),
                                             "modules/%s/%s" % (name, fname))
                     bundle.add_file(re.sub(r"\.conf$", "", rel) + "-ready.conf", text, int(out.get("mode", 0o644)), name)
             # embedded files (file-type settings): where the module says they go

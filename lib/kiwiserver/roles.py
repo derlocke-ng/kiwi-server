@@ -36,6 +36,7 @@ from kiwimodules.manifest import _bash_var, _q, stack_vars  # noqa: F401  (re-ex
 from kiwimodules.resolver import (_mesh_address_from_wireguard, service_user,  # noqa: F401
                                   stack_spec)
 
+from . import targets as systems
 from . import baseline as baselinemod, privacy, riseup, util
 from .util import KiwiError
 
@@ -105,15 +106,16 @@ class Role(_profiles.Profile):
         super().__init__(path, roles_root)
         meta = yaml.safe_load(util.read_text(os.path.join(path, "role.yaml"))) or {}
         self.targets = [str(t) for t in (meta.get("targets") or ["coreos", "ucore", "debian"])]
-        # coreos-ram is CoreOS live, for masters (docs/design/ram-master.md): a master or a bare
-        # machine that runs on coreos runs there too. Decided here, the profiles are kiwi-modules'.
-        if "coreos" in self.targets and (self.node_type == "master" or not self.stack) and "coreos-ram" not in self.targets:
-            self.targets.append("coreos-ram")
-        # armbian is Debian on a board: what runs on debian runs there, and a setting for debian
-        # (bare's extra packages) counts there too
+        # A system that is LIKE another runs what that one runs. In RAM (docs/design/ram-master.md) only a master or a bare
+        # machine; Debian on a board takes a setting for debian (bare's extra packages) too. Decided here, the profiles
+        # are kiwi-modules'.
+        for system in systems.every():
+            if system.IN_RAM and system.LIKE and system.LIKE in self.targets and (self.node_type == "master" or not self.stack) and system.NAME not in self.targets:
+                self.targets.append(system.NAME)
         for targets in [self.targets] + [s.targets for s in self.settings]:
-            if "debian" in targets and "armbian" not in targets:
-                targets.insert(targets.index("debian") + 1, "armbian")
+            for system in systems.every():
+                if not system.IN_RAM and system.LIKE and system.LIKE in targets and system.NAME not in targets:
+                    targets.insert(targets.index(system.LIKE) + 1, system.NAME)
         for setting in self.settings:
             if setting.key == "wg_mtu" and "(WG_MTU)" in setting.help:
                 setting.help = "The MTU of the VPN client, the server's wg0 and device configs." + setting.help.partition("(WG_MTU);")[2]
@@ -290,7 +292,7 @@ def mount_lines(mounts, ways=None):
     if not mounts:
         return no_mount_lines()
     out = ["# ---- data disks (fleet.yaml mounts) --------------------------------------",
-           "ks_mounts() {",
+           "ks_data_mounts() {",
            "    local f dev at fmt enc way real state fs name kf mk made half src uuid opts piece port now was disks etc=${KS_ETC:-/etc} sbin=${KS_SBIN:-/usr/local/sbin}",
            "    disks=$etc/kiwi-server/disks",
            "    ks_mkfs() {     # FORMAT DEVICE [again]: the tool comes along where a small system has none (Debian: xfsprogs)",
@@ -557,7 +559,7 @@ def mount_lines(mounts, ways=None):
 
 
 def _opener_lines():
-    """What puts DATA_OPENER_SH and its unit on the machine, as lines of ks_mounts."""
+    """What puts DATA_OPENER_SH and its unit on the machine, as lines of ks_data_mounts."""
     from . import luks
     return (["    install -d \"$sbin\" \"${KS_SYSTEMD_DIR:-/etc/systemd/system}\"",
              "    cat > \"$sbin/kiwi-data-disks.new\" <<'KS_DATA_OPENER'"] + DATA_OPENER_SH.rstrip("\n").split("\n") + ["KS_DATA_OPENER",
@@ -572,7 +574,7 @@ def no_mount_lines():
     the rest for the next apply. The key files stay: a disk taken out of the fleet file by mistake opens again with its
     line back."""
     return ["# ---- data disks (fleet.yaml mounts): none, and none left from before -----",
-            "ks_mounts() {"] + PLACE_LINES + [
+            "ks_data_mounts() {"] + PLACE_LINES + [
             "    local f etc=${KS_ETC:-/etc} unit=${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-data-disks.service left=",
             "    # (the way back after pieces that did not apply: this role can be older than a data disk of the network's settings)",
             "    if [[ ${KS_WAY_BACK:-0} == 1 ]]; then",
@@ -884,7 +886,7 @@ def baseline_setting_lines(host, bundle):
     the role's own fingerprint (cli._system_print) as the window's lines are: firewall: false alone runs the small steps,
     not the whole role."""
     lines = []
-    if host.target == "ucore":          # firewalld: kiwi-stack opens its apps' ports there, this step the person's own
+    if systems.get(host.target).FIREWALL == "firewalld":          # firewalld: kiwi-stack opens its apps' ports there, this step the person's own
         apps = ["%s:%s" % tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)[1:]
                 if " " in what and not who.startswith("open_ports")]
         # (and the port of a Tang host's lists, which no module names: baseline.LISTS)
@@ -928,6 +930,18 @@ def firewalld_lines():
             "    if [[ -n ${ports// /} ]]; then mkdir -p \"${f%/*}\" && printf '%s\\n' $ports > \"$f\"; else rm -f \"$f\"; fi",
             "    return 0",
             "}", ""]
+
+
+def goodbye_lines(folder):
+    """A master's step before its stack: a linked network that the new stack has no more is told so while the link is there
+    (linkinfo.GOODBYE)."""
+    from . import linkinfo
+    read = 'cat "$KS_BUNDLE_DIR/$fed" 2>/dev/null || true' if folder else 'printf %s "${KS_FILES[stack/$fed]:-}" | base64 -d'
+    # (nothing read means "no linked network any more" only where the rest of the VPN server is found: else nobody is told anything)
+    there = '[ -s "$KS_BUNDLE_DIR/$vpn/start.sh" ]' if folder else '[ -n "${KS_FILES[stack/$vpn/start.sh]:-}" ]'
+    return linkinfo.GOODBYE.strip("\n").split("\n") + [
+        "ks_goodbye() {", "    local vpn=$KS_STACK_PREFIX-vpn-server", "    local fed=$vpn/fed-link/fed-link.json", "    %s || return 0" % there,
+        '    { %s; } | link_goodbye "$KS_STACK_DIR" "$KS_STACK_PREFIX" "$KS_STACK_RUNTIME" || true' % read, "}", ""]
 
 
 def baseline_lines(firewalld=False):
@@ -1269,7 +1283,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += window_lines()
     lines += os_updates_lines()
     if base:
-        lines += baseline_lines(firewalld=host.target == "ucore")
+        lines += baseline_lines(firewalld=systems.get(host.target).FIREWALL == "firewalld")
     if mounts:
         # how each data disk's key is kept (never the key: it comes before the role, or with the machine's pieces)
         ways = {at: unlock.data_way(host) for _d, at, _f, e in mounts if e}
@@ -1277,7 +1291,10 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         data += ["disk " + row for row in mount_rows(mounts, ways)]
     else:
         lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too
-    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_wol", "    ks_asleep", "    ks_mounts",
+    master = bundle is not None and role.node_type == "master"
+    if master:
+        lines += goodbye_lines(folder)
+    lines += ["ks_role_apply() {"] + (["    ks_goodbye"] if master else []) + ["    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_wol", "    ks_asleep", "    ks_data_mounts",
               "    ks_role_apply_role", "}", ""]
     lines += [
               "# ---- post script (fleet.yaml post_script) -----------------------------",

@@ -13,7 +13,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import cli, config, control, controlsync, fleetstate, install as installmod, machtable, netcup, providers, recovery, remote, roles, ui, util  # noqa: E402
+from kiwiserver import cli, config, control, controlsync, fleetstate, install as installmod, machtable, netcup, providers, recovery, remote, roles, targets, ui, util  # noqa: E402
 import kiwi_test  # noqa: E402
 from test_names import FLEET  # noqa: E402
 
@@ -579,6 +579,21 @@ class TestInstall(unittest.TestCase):
                 self.assertIn(name, said)
                 self.assertIn("again", said)
                 client.upload_iso.assert_not_called()
+
+    def test_a_nickname_of_a_machine_with_two_records_says_what_to_set(self):
+        """The question could not name the server, so its answer was refused, and asking again gave the same question."""
+        util.write_text(self.path, util.read_text(self.path).replace("server: 7", "server: west"))
+        old = dict(name="gate", key="before.iso", target="ucore", media="old", pending=False)
+        cli.change_state(self.f, lambda s: s.update(server_installs={"netcup:7": old, "netcup:8": dict(old, key="other.iso", media="other")}))
+        client = provider()
+        client.find.side_effect = lambda _: {"id": 7, "name": "west"}
+        asked = installmod.confirmed(installmod.saved(self.path, "gate"))
+        rc, said = run(client, "next", self.path, "gate", "--yes", "--install-again", "--confirmed", asked)
+        self.assertEqual((rc, "Set vps.server to 7, then install again" in said), (1, True), said)
+        util.write_text(self.path, util.read_text(self.path).replace("server: west", "server: 7"))
+        asked = installmod.confirmed(installmod.saved(self.path, "gate"))
+        rc, said = run(client, "next", self.path, "gate", "--yes", "--install-again", "--confirmed", asked)
+        self.assertEqual(rc, 0, said)
 
     def test_ssh_answers_before_any_provider_lookup(self):
         util.write_text(self.path, util.read_text(self.path).replace("server: 7", "server: west"))
@@ -1287,6 +1302,12 @@ class TestInstall(unittest.TestCase):
         self.assertNotIn("Everything on that server", master["you"])
         gate.cfg["vps"]["provider"] = "elsewhere"
         self.assertIn("kiwi-server build", recovery.rebuild_commands(gate, "fleet.yaml"))
+        # a network without a master has no VPN, so no device on it that could be lost (backlog 728)
+        self.assertIn("device", [c["id"] for c in cases])
+        del self.f.hosts["gate"]
+        cases = recovery.cases(self.f, known, None, {}, {}, "fleet.yaml")
+        self.assertNotIn("device", [c["id"] for c in cases])
+        self.assertNotIn("your VPN", json.dumps(cases))
 
     def test_reusing_media_needs_no_new_join_group(self):
         c = control.Control(self.path)
@@ -1424,7 +1445,7 @@ class TestRebuild(unittest.TestCase):
             def __init__(self, **kw):
                 self.set_child, self.get_child, self.close = mock.Mock(), mock.Mock(), mock.Mock()
         self.adw, self.gtk, self.row = mock.Mock(Dialog=Dialog), mock.Mock(), mock.Mock()
-        ns = dict(os=os, Adw=self.adw, Gtk=self.gtk, GLib=mock.Mock(), uimod=ui, providersmod=providers, installmod=installmod, machtable=machtable, KiwiError=util.KiwiError, long_row=self.row, said_label=mock.Mock())
+        ns = dict(os=os, Adw=self.adw, Gtk=self.gtk, GLib=mock.Mock(), uimod=ui, providersmod=providers, systems=targets, installmod=installmod, machtable=machtable, KiwiError=util.KiwiError, long_row=self.row, said_label=mock.Mock())
         tree = ast.parse(util.read_text(os.path.join(ROOT, "gui", "kiwi-server-gui")))
         classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
         nodes = [classes["RebuildDialog"]] + [n for n in classes["Window"].body if isinstance(n, ast.FunctionDef)
@@ -1433,6 +1454,7 @@ class TestRebuild(unittest.TestCase):
         self.ns = ns
         self.win = mock.Mock(status={"gate": {"provider": "netcup", "role": "master", "modules": ["backup"]}})
         self.win.phase_of.return_value = "build"
+        self.win.when_back.return_value = False         # (its window is not locked)
         self.win.install_at.side_effect = lambda *a: self.ns["install_at"](self.win, *a)
 
     def test_back_up_before_rebuild(self):

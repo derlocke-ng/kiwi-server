@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from . import auditwords, util
 
 # what the control node's actions are called, as the page and the app say them (done, not doing)
-VERBS = {"peer-remove": "Removed a VPN peer from", "disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
+VERBS = {"admin-login": "Admin login changed", "peer-remove": "Removed a VPN peer from", "disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
          "boot key differs": "Boot system with another SSH key: nothing sent", "restarted unasked": "Restarted, not planned", "login": "Login", "login failed": "Login failed", "opened the secret store": "Store opened", "status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
          "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
          "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "address-allow": "Allowed a new address for the unlock of", "boot-key-accept": "Accepted a new boot key of", "router": "Set up the router",
@@ -35,6 +35,7 @@ VERBS = {"peer-remove": "Removed a VPN peer from", "disk unlocked": "Unlocked th
          "ring-off": "Turned a Tang server off:", "ring-on": "Turned a Tang server on:",
          "nbde-tang": "Set up network unlock", "nbde-bind": "Bound a disk to its Tang servers:",
          "at-boot": "Set At boot:", "unlock-pause": "Paused or resumed automatic unlock",
+         "unlock-group": "Automatic unlock for a VPN group", "unlock-group-stop": "Stopped automatic unlock of a VPN group",
          "self-unlock-on": "Turned self-unlock on:", "self-unlock-off": "Turned self-unlock off:", "self-unlock over": "Self-unlock ended:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
@@ -42,7 +43,7 @@ VERBS = {"peer-remove": "Removed a VPN peer from", "disk unlocked": "Unlocked th
          "ssh logins left out": "SSH logins left out"}
 # what failed, as one word for the thing (kiwi2, 13 Dec 2026: a failed update read "Updated", and the owner read it as
 # nothing happened); others keep their word and the mark that says it did not work
-FAILED = {"peer-remove": "VPN peer removal failed", "update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
+FAILED = {"admin-login": "Admin login unchanged", "peer-remove": "VPN peer removal failed", "update": "Update failed", "self-update": "Control node update failed", "apply": "Apply failed", "backup": "Backup of the network failed", "save": "Backup failed",
           "restore": "Restore failed", "setup": "Setup failed", "move": "Move failed", "move-gone": "Move failed",
           "switch": "Switchover failed", "switch-gone": "Start on the standby failed", "old-data": "Old data not removed", "rotate": "SSH key rotation failed", "rotate-seed": "Secret rotation failed",
           "rotate-ring": "Tang key rotation failed", "rotate-luks": "New LUKS password failed", "rotate-machine-key": "WireGuard key rotation not finished", "unlock": "Unlock failed", "address-allow": "Address not allowed", "boot-key-accept": "Boot key not accepted", "router": "Router setup failed",
@@ -52,7 +53,7 @@ FAILED = {"peer-remove": "VPN peer removal failed", "update": "Update failed", "
           "remove-erase": "Erase not finished", "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
           "firmware-now": "Firmware update failed", "netboot": "Reinstall failed", "card": "SD card not written"}
 # while it runs or waits (the control page's words since 2.200)
-DOING = {"peer-remove": "Removing a VPN peer from", "status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
+DOING = {"admin-login": "Changing admin login", "peer-remove": "Removing a VPN peer from", "status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
         "update": "Updating the network", "self-update": "Updating the control node first",
         "vps-restart": "Restarting at its hosting provider:", "vps-snapshot": "Taking a server snapshot of",
@@ -235,7 +236,7 @@ def _logged(e):
 # the settings' own options (form.py), the rest as the control node's planned restarts and the page's "Unlock it too" say it
 SET = {"at-boot": {"automatic": "Automatic", "planned": "Planned restarts", "on-demand": "On demand"},
        "unlock-pause": {"on": "Paused", "off": "Resumed"},
-       "unlock": {"planned": "Before a planned restart", "over": "After a planned restart", "no-emergency": "Without its emergency key"},
+       "unlock": {"data": "Data disks", "planned": "Before a planned restart", "over": "After a planned restart", "no-emergency": "Without its emergency key"},
        "reboot": {"no-unlock": "Disk not unlocked"}, "wake": {"no-unlock": "Disk not unlocked"}}
 
 
@@ -244,6 +245,11 @@ def _set(a, e):
     if a in ("ring-off", "ring-on", "rotate-ring") and e.get("tang"):
         return "Tang server %s" % e["tang"]
     word = SET.get(a, {}).get(str(e.get("at") or ""), "")
+    if a in ("unlock-group", "unlock-group-stop") and e.get("group"):
+        till = e.get("until")
+        return "%s · until %s" % (e["group"], util.at(till, "%-d %b %H:%M")) if isinstance(till, int) and till else str(e["group"])
+    if a == "at-boot" and word and e.get("group"):
+        return "%s for the VPN group %s" % (word, e["group"])
     if a == "at-boot" and word and not e.get("hosts"):
         return "%s for the network" % word
     return word

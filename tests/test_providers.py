@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import addflow, cli, config, fleetstate, install, machtable, netcup, providers, renew, setup, ui, util, watchdog, wipe  # noqa: E402
+from kiwiserver import addflow, cli, config, fleetstate, install, machtable, netcup, providers, renew, setup, targets, ui, util, watchdog, wipe  # noqa: E402
 import test_api_provision as provision  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
 import kiwi_test  # noqa: E402
@@ -61,6 +61,15 @@ class Shed(providers.Provider):
 
     def boot_order(self, sid, order):
         self.calls.append(("order", sid, order))
+
+
+def app_logins(env):
+    """The app's own functions of a login at a provider, in `env`."""
+    import ast
+    tree = ast.parse(util.read_text(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")))
+    exec(compile(ast.Module([f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name in ("hoster_login", "ask_hoster_keys")], []),
+                 "app", "exec"), env)
+    return env
 
 
 class TestShed(unittest.TestCase):
@@ -114,7 +123,7 @@ class TestShed(unittest.TestCase):
             plan = install.saved(self.path, "gate")
             self.assertEqual(plan["sid"], "west-7")
             self.assertIsNone(plan["before"]["server"])
-            self.assertIn("shed server west-7", install.question(plan))
+            self.assertIn("The Shed server west-7", install.question(plan))
         self.shed.can += ("media", "disks")
         self.shed.find = mock.Mock(return_value={"id": "east-8"})
         self.shed.upload = mock.Mock()
@@ -167,10 +176,11 @@ class TestShed(unittest.TestCase):
         util.write_text(self.path, NETWORK.replace("west-7", "west"))
         old = dict(name="gate", key="before", target="ucore", media="old", pending=False)
         fleetstate._write(self.f.dir, {"server_installs": {"shed:west-7": old}})
-        words, key = providers.named(self.path, "gate")
-        self.assertIn("west", words)
-        self.assertIn("shed:west-7", words)
+        key = providers.known(self.path, "gate")
         self.assertEqual(key, "shed:west-7")
+        self.assertEqual(providers.server_called(self.path, "gate", key), "west, shed:west-7")
+        util.write_text(self.path, NETWORK.replace("vpn.example.org", "203.0.113.7"))
+        self.assertEqual(providers.server_called(self.path, "gate", "shed:west-7"), "203.0.113.7, shed:west-7")
         self.assertEqual(self.shed.calls, [])
 
     def test_a_resumed_update_checks_a_text_id_before_reboot(self):
@@ -282,7 +292,7 @@ class TestShed(unittest.TestCase):
         self.assertIsNone(win.ui_action("machine:vps-server:papaya"))
         win.ui_action("machine:vps-restart:papaya")()
         self.assertEqual(win.did, [("vps_restart_ask", ("papaya",))])
-        guide = window_part("guide_step", dict(providersmod=providers, machtable=machtable))
+        guide = window_part("guide_step", dict(providersmod=providers, systems=targets, machtable=machtable))
         win.status["papaya"] = gate
         win.phase_of, win.group_of = lambda h: "build", lambda h: "Masters"
         self.assertEqual(guide(win, "papaya")[1], "Make install media")
@@ -295,7 +305,7 @@ class TestShed(unittest.TestCase):
             adw = mock.Mock()
             snapshots, rescue = mock.Mock(), mock.Mock()
             adw.PreferencesGroup.side_effect = [snapshots, rescue]
-            env = dict(Gtk=mock.Mock(), Adw=adw, plain_row=mock.Mock(), providersmod=providers, GLib=mock.Mock(), run_cli=mock.Mock(return_value=(0, "[]", "")), json=json)
+            env = dict(Gtk=mock.Mock(), Adw=adw, plain_row=mock.Mock(), providersmod=providers, systems=targets, GLib=mock.Mock(), run_cli=mock.Mock(return_value=(0, "[]", "")), json=json)
             bind(dialog, env, "ServerDialog", "load", "show_list")
             dialog.load()
             self.assertEqual(env["run_cli"].called, group == "snapshots")
@@ -306,8 +316,9 @@ class TestShed(unittest.TestCase):
     def test_the_app_carries_the_id_from_all_three_questions(self):
         win, adw = mock.Mock(), mock.Mock()
         win.doc.path = self.path
-        env = dict(Adw=adw, providersmod=providers, KiwiError=util.KiwiError)
-        bind(win, env, "Window", "vps_restart_ask")
+        env = dict(Adw=adw, providersmod=providers, systems=targets, KiwiError=util.KiwiError, GLib=mock.Mock(idle_add=lambda f, *a: f(*a)),
+                   threading=mock.Mock(Thread=lambda target, daemon: types.SimpleNamespace(start=target)))
+        bind(win, env, "Window", "vps_restart_ask", "vps_restart_question")
         dialog = mock.Mock(host="gate", win=win, path=self.path, server="shed:west-7")
         bind(dialog, env, "ServerDialog", "ask_back", "ask_rescue")
         for action, ask in (("restart", lambda: win.vps_restart_ask("gate")), ("revert", lambda: dialog.ask_back(None, "saved")),
@@ -321,6 +332,24 @@ class TestShed(unittest.TestCase):
                 argv = win.spawn.call_args.args[0]
                 self.assertEqual(argv[:4], ["vps", action, self.path, "gate"])
                 self.assertIn("--confirmed=shed:west-7", argv)
+
+    def test_the_app_asks_which_server_an_address_means_before_its_question(self):
+        win, adw = mock.Mock(), mock.Mock()
+        win.doc.path = self.path
+        env = dict(Adw=adw, providersmod=providers, KiwiError=util.KiwiError, GLib=mock.Mock(idle_add=lambda f, *a: f(*a)),
+                   threading=mock.Mock(Thread=lambda target, daemon: types.SimpleNamespace(start=target)))
+        bind(win, env, "Window", "vps_restart_ask", "vps_restart_question")
+        self.shed.is_id = lambda word: word.startswith("west-")
+        util.write_text(self.path, NETWORK.replace("west-7", "203.0.113.7"))
+        with mock.patch.object(Shed, "find", side_effect=util.KiwiError("The Shed does not answer")):
+            win.vps_restart_ask("gate")
+        win.toast.assert_called_once_with("The Shed does not answer", "bad")
+        adw.AlertDialog.assert_not_called()
+        with mock.patch.object(Shed, "find", lambda p, word: p.server("west-7")):
+            win.vps_restart_ask("gate")
+        self.assertEqual(adw.AlertDialog.call_args.kwargs["heading"], "Restart gate at 203.0.113.7, shed:west-7?")
+        adw.AlertDialog.return_value.connect.call_args.args[1](None, "go")
+        self.assertIn("--confirmed=shed:west-7", win.spawn.call_args.args[0])
 
     def test_add_in_the_app_keeps_the_selected_providers_login(self):
         win, filled = mock.Mock(), mock.Mock()
@@ -347,11 +376,11 @@ class TestShed(unittest.TestCase):
         glib.idle_add.side_effect = lambda fn, *args: fn(*args)
         sub.Popen.return_value.stdout = []
         sub.Popen.return_value.wait.return_value = 0
-        threads.Thread.side_effect = lambda target, **kw: mock.Mock(start=target)
+        threads.Thread.side_effect = lambda target, **kw: mock.Mock(start=lambda: target(*kw.get("args", ())))
         rows = mock.Mock(return_value=(0, json.dumps(self.shed.servers()), ""))
         dialog = types.SimpleNamespace(win=mock.Mock())
-        bind(dialog, dict(Gtk=gtk, GLib=glib, Adw=mock.Mock(), os=os, json=json, subprocess=sub, threading=threads,
-                          run_cli=rows, providersmod=providers), "AddMachineDialog", "hoster")
+        bind(dialog, app_logins(dict(Gtk=gtk, GLib=glib, Adw=mock.Mock(), os=os, json=json, subprocess=sub, threading=threads,
+                                     run_cli=rows, providersmod=providers, systems=targets)), "AddMachineDialog", "hoster")
         first, second = {}, {}
         for picked in (first, second):
             dialog.hoster({"title": "", "desc": ""}, self.shed, picked, mock.Mock())
@@ -370,8 +399,8 @@ class TestShed(unittest.TestCase):
         sub.Popen.return_value.wait.return_value = 0
         threads.Thread.side_effect = lambda target, args, **kw: mock.Mock(start=lambda: target(*args))
         env = dict(Gtk=gtk, GLib=glib, Adw=mock.Mock(), os=os, json=json, subprocess=sub, threading=threads,
-                   run_cli=lambda *a, **kw: (0, json.dumps(self.shed.servers()), ""))
-        bind(wizard, env, "SetupWizard", "row_for", "lookup_row")
+                   run_cli=lambda *a, **kw: (0, json.dumps(self.shed.servers()), ""), providersmod=providers)
+        bind(wizard, app_logins(env), "SetupWizard", "row_for", "lookup_row")
         opts = [{"label": p.name, "value": p.id} for p in (self.shed, providers.get("netcup"))]
         choice = wizard.row_for({"id": "where", "type": "choice", "label": "Where", "options": opts})
         choice.get_selected.return_value = 0
@@ -720,7 +749,7 @@ class TestPageAndKiwi(tk.WebBase):
                 self.assertFalse(what in body, (what, path))
         with mock.patch.object(self.c, "_vps_snapshots") as snapshots:
             status, body = self.ask("/hosts/gate/server?format=json")
-            self.assertEqual(status, 404)
+            self.assertEqual((status, json.loads(body)["place"]["title"]), (200, "Restart at provider"))
             self.assertNotIn("vps-snapshot", body)
             self.assertNotIn("vps-rescue", body)
             snapshots.assert_not_called()
@@ -813,9 +842,20 @@ class TestPageAndKiwi(tk.WebBase):
         util.write_text(path, NETWORK.replace("west-7", "203.0.113.7"))
         with mock.patch.object(s, "find", side_effect=AssertionError("asked while drawing")):
             status, act, _ = self.call("POST", "/api/act", {"do": "machine:vps-restart:gate"})
-        self.assertEqual(status, 200, act)
-        self.assertIn("203.0.113.7", act["confirm"])
+        self.assertEqual((status, act.get("href")), (200, "/hosts/gate/server"), act)       # (which server that is: asked there)
+        with mock.patch.object(s, "find", side_effect=AssertionError("asked while drawing")), mock.patch("kiwiserver.control.threading.Thread") as worker:
+            page = json.loads(self.ask("/hosts/gate/server?format=json")[1])
+        self.assertEqual(page["acts"]["machine:vps-restart:gate"].get("href"), "/hosts/gate/server")
+        with mock.patch.object(type(s), "find", lambda p, word: p.server("west-7")):
+            worker.call_args.kwargs["target"]()
+        act = json.loads(self.ask("/hosts/gate/server?format=json")[1])["acts"]["machine:vps-restart:gate"]
+        self.assertIn("gate (203.0.113.7, shed:west-7)", act["confirm"])
         fields = act["fields"]
+        self.assertEqual(fields["confirmed"], "shed:west-7")
+        for by_name in ("?shed 203.0.113.7", "203.0.113.7", "west"):         # (a name or an address is no answer: another server can have it by now)
+            with mock.patch.object(type(s), "find", lambda p, word: p.server("west-7")):
+                self.assertEqual(self.call("POST", "/api/jobs", dict(action="vps-restart", hosts=["gate"], confirmed=by_name))[0], 400)
+                self.assertEqual(cli.main(["vps", "restart", path, "gate", "--confirmed=" + by_name]), 1)
         job = dict(action=fields["action"], hosts=["gate"], confirmed=fields["confirmed"])
         at = {"203.0.113.7": "west-7", "203.0.113.8": "west-8"}
         with mock.patch.object(self.c, "_start_job") as worker, mock.patch.object(type(s), "find", lambda p, word: p.server(at[word])):

@@ -1,4 +1,5 @@
 """What a network backup lacks is said, and a restore that was cut off goes on (the outside review of 20 Dec 2026, C2)."""
+import json
 import os
 import time
 import unittest
@@ -268,6 +269,15 @@ class TestNetworkBackup(StoreBase):
         with self.assertRaisesRegex(KiwiError, "holds a network already"):
             backup.restore_copy(data, self.recovery, into)
         self.assertEqual(os.listdir(into), ["secrets"])
+
+    def test_a_restore_brings_no_time_of_a_vpn_group_back(self):
+        """Somebody may have pressed Stop since that backup (Disk unlock, backlog 460)."""
+        state = {"applied": {"a": 1700000000}, "unlock_groups": {"office": {"until": 0, "hours": 0, "by": "mira"}}}
+        util.write_text(self.f.resolve_path(".kiwi-state.json"), json.dumps(state))
+        data, into = backup.create_copy(self.fleet_with()), os.path.join(self.tmp, "back")
+        for _again in range(2):                                 # (one that was cut off goes on)
+            backup.restore_copy(data, self.recovery, into)
+            self.assertEqual(json.loads(util.read_text(os.path.join(into, ".kiwi-state.json"))), {"applied": {"a": 1700000000}})
 
     def test_a_restore_cut_off_goes_on_and_another_network_is_never_touched(self):
         data = backup.create_copy(self.fleet_with("notes.txt"))

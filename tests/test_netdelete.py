@@ -754,10 +754,14 @@ class TestDeleteNetwork(Base):
         wipe.note(fleet, fleet.hosts["quince"], wipe.ERASED, copy="stays", isos=["kiwi-quince-1.iso"])
         self.down.add("quince")
         q = json.loads(self.cli(path, "--porcelain")[1])
-        stays = ("quince", ui.DELETE_COPIES["stays"])
-        self.assertIn(stays, [(r["title"], r["sub"]) for p in ui.delete_place(q)["parts"] if p.get("title") == "Not erased" for r in p["rows"]])
-        stopped = ui.delete_progress(q, {}, ended="stopped")
-        self.assertIn(stays, [(r["title"], r["sub"]) for p in stopped["parts"] if p.get("title") == "Left" for r in p["rows"]])
+        stays, iso = ("quince", ui.DELETE_COPIES["stays"]), ("quince", ui.DELETE_ISO)
+
+        def rows(place, title):
+            return [(r["title"], r["sub"]) for p in place["parts"] if p.get("title") == title for r in p["rows"]]
+        self.assertEqual([x for x in rows(ui.delete_place(q), "Not erased") if x in (stays, iso)], [stays, iso])
+        q["began"]["isos"] = {"fig": ["kiwi-fig-1.iso"]}            # (one that went before, by the deletion's own record)
+        self.assertIn(("fig", ui.DELETE_ISO), rows(ui.delete_place(q), "Not erased"))
+        self.assertEqual(rows(ui.delete_progress(q, {}, ended="stopped"), "Left"), [stays, iso])
         rc, out = self.cli(path, "--no-backup", "--name", "orchard")
         self.assertEqual(rc, 0, out)
         self.assertIn("quince: " + wipe.COPY_STAYS, out[out.index("is deleted"):])
@@ -765,7 +769,9 @@ class TestDeleteNetwork(Base):
         rec = cli.fleet_state(cli.config.Fleet.load(path))["delete"]
         self.assertEqual((rec["copies"], rec["isos"]), ({"quince": "stays"}, {"quince": ["kiwi-quince-1.iso"]}))
         again = ui.delete_place({"name": "orchard", "began": rec})
-        self.assertIn(stays, [(r["title"], r["sub"]) for p in again["parts"] if p.get("title") == "Left" for r in p["rows"]])
+        self.assertEqual(rows(again, "Left"), [stays, iso])
+        del rec["copies"]
+        self.assertEqual(rows(ui.delete_place({"name": "orchard", "began": rec}), "Left"), [iso])
 
     def test_a_deletion_not_finished_names_the_disks_of_the_ones_gone(self):
         """An outside review of the hardening, 26 Dec 2026: opened again after a cut, the window left out the ones removed before it, and
@@ -971,6 +977,17 @@ class TestDeleteNetwork(Base):
         self.assertNotIn("plum", [r[0] for r in left])
         before = next(p for p in ui.delete_progress(q, {}, ended="done", stayed=rec.get("kept"))["parts"] if p.get("title") == "Left")
         self.assertNotIn("fig", [r["title"] for r in before["rows"]])          # (without the record: as it was)
+
+    def test_an_iso_that_stays_at_the_provider_has_a_row_of_its_own_in_left(self):
+        """Backlog 649: the end text named it, the window's group Left did not. Stopped or done, one row for each ISO."""
+        q = json.loads(self.cli(self.net(), "--porcelain")[1])
+        isos = {"quince": ["kiwi-quince-1766000000-0123456789abcdef.iso", "kiwi-quince-1.iso"], "fig": []}
+        for ended in ("done", "stopped"):
+            end = ui.delete_progress(q, {"quince": "done"}, ended=ended, isos=isos)
+            left = [(r["title"], r["sub"], r.get("info")) for p in end["parts"] if p.get("title") == "Left" for r in p["rows"]]
+            self.assertEqual([r for r in left if r[1] == ui.DELETE_ISO],
+                             [("quince", ui.DELETE_ISO, "Not deleted: %s. Delete it there." % k) for k in isos["quince"]])
+        self.assertNotIn("quince", [r["title"] for p in ui.delete_progress(q, {}, ended="stopped")["parts"] if p.get("title") == "Left" for r in p["rows"]])
 
     def test_a_silent_machine_s_data_disk_known_from_its_record_is_shown_before_the_erase(self):
         """Backlog 516: a data disk known only from NAME.data of a machine that does not answer had no row before the erase."""

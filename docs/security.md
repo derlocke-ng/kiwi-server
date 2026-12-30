@@ -31,6 +31,7 @@ Open **Disk unlock** on the control page. It shows which machine unlocks which, 
 
 - *At boot* for each machine: *Automatic*, *Planned restarts* or *On demand* (then it waits for you after a restart)
 - *Pause automatic unlock* for the whole network, and a switch for each Tang server
+- for each VPN group with PCs or laptops *Automatic for 8 h*: they unlock without a person until the time is over or you press *Stop*
 - in each machine's row its Tang servers, *Required responses*, *Boot SSH* and *Reboot on Tang loss*
 
 If Tang does not answer, the control node can send the LUKS password over **Boot SSH**. If the machine shows
@@ -77,6 +78,7 @@ An account's group at the accounts gives its role. Set it under **Accounts**, th
 | Manage controllers, the network password, the secret store; rotate keys | | | yes |
 | See or download a secret: passwords, logins, install media, the network's data | | | yes |
 
+Everybody with a role can remove another device of their own that joined by a login, in the Kiwi app.
 Operators can stop or retry only jobs they may start. Applying to a different address and rebooting with Self-unlock need an admin.
 
 Update phones to Kiwi v0.1.407 or later before assigning anyone under **Controllers**. With the Accounts app, the first

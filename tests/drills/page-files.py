@@ -12,6 +12,8 @@ kiwi-server answers `list`, `status`, `access`, `recovery`, `unlock` and `backup
 The pages in the page's own look (KIWI_UI=shared, as a control node serves them); -e KIWI_UI=classic for its
 former templates (the tests' default, which drew a machine's problems without their buttons: #761, 14 Dec 2026).
 -e KIWI_SHOTS_NET=first_run (or media_made): the pages of a network just made, nothing installed (tests/networks.py).
+-e KIWI_SHOTS_UNFOLD=ID: the folded group with that id, open (who-family on /access).
+-e KIWI_PREVIEW_GROUPS=1: devices in several VPN groups and in none, a group that blocks, a change that waits for its Apply.
 -e KIWI_SHOTS_DOWN=papaya: that machine restarts, as anna asked, and does not answer.
 -e KIWI_SHOTS_JOB=running|failed: an apply of every machine runs (6 of 9 through, kumquat failed), or ended so (the bar, 521 A).
 -e KIWI_PREVIEW_AWAY=1: guava, medlar and quince are off, and quince cannot be woken; -e KIWI_SHOTS_JOB=woken: Power on for the
@@ -24,6 +26,8 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_PREVIEW_CARDS=1: papaya reports an SD card in its card reader, a USB stick and a mounted backup disk (Write card…, backlog 542),
    and KIWI_PREVIEW_BOARD, when it is a file there (an .img.xz), is loquat's image;
 -e KIWI_SHOTS_CARD=done|failed: loquat's image written onto it, ended so (its job page).
+-e KIWI_SHOTS_ACCOUNTS=1: the page in a network where admins have accounts, as /controllers/recovery and /controllers/move say it.
+-e KIWI_SHOTS_TIME=N: each page asked N times after a first one, and its line says the middle time in ms, the least, the most, and its size.
 post:/api/machines/papaya/backups/open and post:/api/machines/papaya/backups/ls?q={"app":"cloud"}: Open… of its backups, and a folder
    (or ls?in=anna/files/Photos: that folder of the newest one, madeup.in_backup).
 post:/refresh?back=/machines: the form sent as the page's button sends it, and the page it leads to, with its answer on top.
@@ -56,7 +60,7 @@ elif what == "backups" and "--porcelain" in sys.argv:
     print(json.dumps(madeup.snapshots(sys.argv[3])))
 elif what == "unlock" and "--porcelain" in sys.argv:
     sys.path.insert(0, %(lib)r)
-    print(json.dumps({"machines": madeup.nbde()}))
+    print(json.dumps({"machines": madeup.nbde(), "groups": madeup.unlock_groups()}))
 elif what in ("roles", "targets") and "--porcelain" in sys.argv:
     # what the program itself knows (roles, modules, their settings): the real CLI's answer, no network, no fleet,
     # so Add machine shows its presets and apps (a preview without them showed an empty Preset, 12 Dec 2026)
@@ -93,6 +97,10 @@ def write(out, n, path, code, body):
     if files:                   # (ticked in a backup's folder)
         body = body.replace("</body>", "<script>%s.forEach(function(n){var b=[].filter.call(document.querySelectorAll('input[name=pick]'),function(x){"
                             "return x.value==JSON.stringify(n)})[0];if(b)b.click()})</script></body>" % json.dumps(files.split(",")))
+    fold = os.environ.get("KIWI_SHOTS_UNFOLD")
+    if fold:                    # (as a person's clicks on their titles would: ID,ID, and what each is in)
+        body = body.replace("</body>", "<script>%s.forEach(function(i){for(var e=document.getElementById(i);e;e=e.parentElement)if(e.tagName=='DETAILS')e.open=true})"
+                                       "</script></body>" % json.dumps(fold.split(",")))
     with open(os.path.join(out, name), "w") as fh:
         fh.write(body)
     print("wrote %s (%d)" % (name, code), flush=True)
@@ -108,6 +116,10 @@ def main():
     os.environ.setdefault("KIWI_UI", "shared")
     out, paths = sys.argv[1], sys.argv[2:] or ["/status"]
     os.makedirs(out, exist_ok=True)
+    if os.environ.get("KIWI_SHOTS_ALONE"):                  # (Add machine as in a network without a master)
+        from kiwiserver import addflow
+        ways = addflow.ways
+        addflow.ways = lambda kind, alone=False, master="": ways(kind, True, "")
     if os.environ.get("KIWI_SHOTS_NET"):
         import networks
         with getattr(networks, os.environ["KIWI_SHOTS_NET"])() as net:
@@ -118,6 +130,9 @@ def main():
         return
     from kiwiserver import control as controlmod
     controlmod.Control.settings = made_up_settings
+    # its linked network; KIWI_LINK_ENDED=DAY: as after that one ended the link
+    controlmod.Control.federation = lambda self: {n: dict(p, ended=os.environ.get("KIWI_LINK_ENDED") or None) for n, p in madeup.partners().items()}
+    controlmod.Control.link_groups = lambda self, name: ["family"]
     controlmod.Control.compliance_checks = lambda self: madeup.compliance()       # (as page-preview.py has them)
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
     case.setUp()
@@ -139,6 +154,7 @@ def main():
     case.c.accounts = madeup.accounts                       # people, requests, codes (as page-preview.py has them)
     case.c.onion = lambda: {"%s.%s" % (x["service"], x["host"]): x for x in madeup.hidden()["services"]}
     case.c.has_jabber_join = lambda: True
+    case.c.unlock_groups = madeup.unlock_groups
     case.ask("/login", {"password": case.PW})               # the store opens: the devices go into it, not beside it
     if os.environ.get("KIWI_PREVIEW_BOARD"):                # loquat's image, made up (madeup.py): its file here, its sum taken
         image = os.path.join(case.c.media_dir(), "loquat", "loquat.img.xz")
@@ -198,6 +214,8 @@ def main():
     with open(case.c.health_file, "w") as fh:                # what the status checks would have kept
         json.dump(madeup.health(time.time()), fh)
     csrf = re.search(r'name="csrf" value="([^"]+)"', case.ask("/")[1]).group(1)
+    if os.environ.get("KIWI_SHOTS_ACCOUNTS"):               # (what the page says where admins have accounts; the login stays the password's)
+        case.c.network_mode = lambda: "accounts"
     for n, path in enumerate(paths, 1):
         if path.startswith("post:"):
             to, fields = form_of(path)
@@ -207,6 +225,15 @@ def main():
             code, body = case.ask(where) if where.startswith("/") else (0, where)
         else:
             code, body = case.ask(path)
+            if os.environ.get("KIWI_SHOTS_TIME"):
+                took = []
+                for _ in range(int(os.environ["KIWI_SHOTS_TIME"])):
+                    start = time.perf_counter()
+                    case.ask(path)
+                    took.append((time.perf_counter() - start) * 1000)
+                took.sort()
+                print("%s: %d ms (%d to %d, %d runs), %d kB" % (path, took[len(took) // 2], took[0], took[-1], len(took),
+                                                                len(body.encode()) // 1000), flush=True)
         if re.fullmatch(r"/jobs/[\w.-]+", path):           # (a job's page reads its log from here: what it answers, kept in the file)
             log = case.ask("/api/jobs/%s/log?offset=0" % path.rsplit("/", 1)[1])[1]
             body = body.replace("<head>", "<head><script>window.fetch=function(u){return String(u).indexOf('/api/jobs/')==0&&String(u)"

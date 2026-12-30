@@ -183,6 +183,24 @@ class PageLinks(unittest.TestCase):
                 self.assertEqual(start.call_args.args, ("restore", ["papaya"]))
                 self.assertEqual(start.call_args.kwargs["module"], "")
 
+    def test_the_data_disk_warning_opens_the_running_machines_disks(self):
+        c = self.net.control
+        status = c.status()
+        m = next(x for x in status["hosts"] if x["host"] == "papaya")
+        m["state"], m["problems"], _ = facts.assess({"applied": True, "data_disks": facts.data_disks_of("/mnt/data locked tang")})
+        with mock.patch.object(c, "status", return_value=status), mock.patch.object(c, "start", return_value="j1") as start:
+            for style in ("shared", "classic"):
+                with self.subTest(style=style), mock.patch.dict(os.environ, KIWI_UI=style):
+                    page = self.net.html("/hosts/papaya")
+                    self.assertIn("/mnt/data", page)
+                    forms = [test_ui.sent_by(f) for f in re.findall(r'<form .*?</form>', page, re.S) if "Unlock disk" in f]
+                    fields, = [f for f in forms if f.get("at") == ["data"]]
+                    fields.pop("csrf")
+                    self.assertEqual(self.net.form("/run", **fields)[2], "/jobs/j1")
+                    self.assertEqual(start.call_args.args, ("unlock", ["papaya"]))
+                    self.assertEqual(start.call_args.kwargs["at"], "data")
+                    self.assertEqual(c.argv("unlock", ["papaya"], at="data")[-2:], ["papaya", "--data"])
+
     def test_mute_each_warning(self):
         keys = facts.QUIETABLE.keys() - {"no-backup"}       # no-backup has its own row on Overview
         status = self.net.control.status()

@@ -19,17 +19,19 @@ kiwi-server device add fleet.yaml phone --group devices --qr   # a device: secre
 kiwi-server device add fleet.yaml laptop --group devices --split   # only the mesh through the tunnel, its own internet otherwise
 kiwi-server device add fleet.yaml fritzbox --group routers        # for a router — see routers.md
 kiwi-server device add fleet.yaml papaya --reuse-peer          # the config of a client that exists, again
-kiwi-server device list fleet.yaml                       # the devices: VPN group, VPN address, split or full tunnel
+kiwi-server device groups fleet.yaml phone family staff   # its VPN groups; none: it reaches nothing
+kiwi-server device list fleet.yaml                       # the devices: VPN groups, VPN address, split or full tunnel
 ```
 
-- `--group` puts it into that group's VPN subnet (`vpn-server.groups`). Without it,
-  `device add` uses `family` or the first group without admin services.
+- `--group` puts it into that group's VPN subnet (`vpn-server.groups`). `--group family,staff` puts it into
+  both, with an address in the first one's subnet; `--group none` into none: it reaches nothing. Without `--group`,
+  `device add` uses `family` or the first group without admin services, and refuses when there is none.
   The control page and Kiwi Server suggest an admin group such as `devices`
   until a device is in an admin group or outside all groups.
   By default, in your VPN subnet 10.X.0.0/16: 10.X.1.0/24 guests, 10.X.2.0/24 pentest,
   10.X.3.0/24 devices, 10.X.4.0/24 routers, 10.X.5.0/24 family. The master's
   firewall rules go by these.
-- `--address` sets the VPN address by hand.
+- `--address` sets the VPN address by hand. Outside every group's subnet it needs `--group` (or `--group none`).
 - A machine's name on the VPN is its host name in the fleet file.
 - Nodes send everything through the VPN (full tunnel); `--split` is for devices that should
   reach the network but keep their own Internet connection (split tunnel). Such a config carries
@@ -450,8 +452,9 @@ from here.
 
 ## Access rules
 
-The access rules set each group's access. A device on the VPN belongs to a group:
-you choose it when you add the device (`device add --group`, or *Group* on the control page).
+The access rules set each group's access. A device on the VPN belongs to one group or several:
+you choose the first when you add the device (`device add --group`, or *Group* on the control page), and
+change them later under *VPN groups…* at the device.
 A group is a VPN subnet on the master. Each group reaches what it is given, and nothing
 else. A new network has five:
 
@@ -471,8 +474,37 @@ grant access to one admin service by name.
 service only when it is named. `kiwi-server access` lists the admin services of your
 network.
 
-A device outside every group reaches everything by default.
-With `vpn-server.admin_from_mesh: false`, the master blocks its admin pages for these devices.
+### Several groups for a device
+
+What a device's groups allow is added up. What one of them blocks stays blocked, whatever another one gives:
+
+```bash
+kiwi-server device groups ~/kiwi/fleet.yaml phone family staff       # in both
+kiwi-server device groups ~/kiwi/fleet.yaml phone careful --add      # one more
+kiwi-server device groups ~/kiwi/fleet.yaml phone none               # in none: it reaches nothing
+kiwi-server access ~/kiwi/fleet.yaml careful --block papaya internet # what a group blocks
+kiwi-server access ~/kiwi/fleet.yaml careful --block nothing         # no block
+```
+
+- `--block` takes the words a group can be given (below), and `internet`, `peers` and `admin`. `--internet no`,
+  `--peers no` and `--admin no` are no blocks: another group of the device may give it.
+- The names (DNS), a ping of the master and the answers to the control node stay open, whatever is blocked.
+- The device's VPN address and config stay as they are. The groups are in the fleet file as
+  `vpn-server.member_of: {phone: [family, staff]}`. A device without an entry is in the group whose subnet its
+  address is in.
+- Until all affected masters and nodes have applied the change, **Waits for Apply** on the page, in Kiwi Server and
+  in `device list` tells you what access the old rules may still give or block. Apply on the machines listed at the device.
+- Keep at least one group and one device that can open the admin services and the control page.
+- Two groups that name different exits: the first one in the device's list counts.
+- A linked network's rules for one of your groups (`from`) go by the group's subnet, not by `member_of`.
+
+A new device in no group reaches nothing: the names and a ping of the master, no more. Its address is in a closed
+subnet: 10.X.239.0/24, or the next free one below it. A VPN subnet of /20 or smaller has no room for it, so a new
+device there needs a group. A device from before, in no group and without an entry, reaches everything, as it
+did. *VPN groups…* shows which of the two it is. With `vpn-server.admin_from_mesh: false`,
+the master blocks its admin pages for the devices that reach everything so.
+
+### What a group is given
 
 The master itself: a group with `all`, the master's name or its VPN address
 needs *Admin services* for its web pages. You can also allow Pi-hole on its
@@ -545,8 +577,13 @@ drops the rest. All services of a node share one address and port, so the node's
 reverse proxy does the rest: it refuses a group the services it was not given,
 and the admin services when it has not the switch.
 
-On the control page and in Kiwi Server this is the area *Access rules*: a tick per
-machine and service.
+Open **Access rules** on the control page or in Kiwi Server. Expand a machine to choose **Allowed**,
+**Not allowed** or **Blocked** for each app. The same choices apply to **Reach other devices**,
+**Internet egress** and **Admin services**. The default **Not allowed** leaves other groups free to allow it.
+**Blocked** overrides every grant, including **Every app** and **All VPN**.
+
+In **Ports, linked networks**, type `papaya:22 kiwi2` to allow both or `!papaya:22 !kiwi2` to block both.
+You can mix the two forms. On the command line put the entries to block after `--block` without the exclamation marks.
 
 To see that the rules hold, with one real device per group:
 
@@ -579,7 +616,7 @@ with `--vpn-subnet 10.11.0.0/16`. Nothing has an address there. A phone with the
 plain WireGuard app can tell two masters apart by range only, so through the second
 master it reaches each machine at its place in that range, which the second master
 translates. Its VPN server listens at its standby address (`vpn-server.wg_host`).
-The VPN groups are the same on both masters; groups in the first master's own block
+The VPN groups and each device's groups are the same on both masters; those in the first master's own block
 move to the defaults, so both have them. It also starts with the first master's
 key at a commercial VPN provider. Give it one of its own (`vpn-client`,
 *WireGuard private key*): Mullvad, for one, asks for a separate key for each device
@@ -927,6 +964,26 @@ or **Copy** and send it to the other admin to import as a link file. Its own CA 
 offered: it could sign your names. Networks linked before 2.222.0 bring their CA when they
 are linked again: on the control page, *CA certificate* says that their link file brought
 none, and *Their link file…* leads to *Link a network*, where their link file is taken again.
+
+### End a link
+
+On the control page and in Kiwi Server: *Linked networks*, the **⋮** of the network, **End link…**. The question names what stops. On the
+command line:
+
+```bash
+kiwi-server link ~/kiwi/fleet.yaml --end kiwi2     # says what stops, then asks (--yes: does not ask, --dry-run: only says it)
+```
+
+It works for a link the other network never joined, too. The linked network leaves `federation.yaml` and the rules of the VPN groups, and
+its certificates leave the secret store. **Apply** then takes it off the machines: the WireGuard peer, the firewall rules and the DNS
+forwarding off the master, its CA and its route off the nodes. Other linked networks keep their addresses.
+
+Before the master lets go of the peer, it tells the other network's master, which takes about a minute. The other network's *Linked
+networks* then says that the link ended and offers **End link…**: nothing is removed there until its admin does that. A network that is
+offline at that moment is not told; tell its admin. Networks without a control node do not show it.
+
+Devices that imported the other network's CA certificate keep it until it is removed there. To link the two networks again, exchange link
+files as before.
 
 ### Share files between two Nextclouds
 

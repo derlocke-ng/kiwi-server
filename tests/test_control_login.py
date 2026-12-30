@@ -83,6 +83,55 @@ class LoginTest(WebBase):
             raw = r.read()
             return r.status, json.loads(raw) if raw[:1] == b"{" else raw.decode(), r.headers
 
+    def test_login_help_has_the_same_reach_as_recover(self):
+        for headers in ({}, {"X-Real-IP": "192.168.2.42"}, {"X-Real-IP": "192.168.2.42", "Authorization": "Bearer invalid"}):
+            self.assertEqual(self.send("/login/help", **headers)[0], self.send("/recover", **headers)[0])
+        self.assertEqual(self.send("/login/help", form={})[0], 405)
+        with mock.patch.object(self.c, "fresh", return_value=True):
+            self.assertEqual(self.send("/login/help")[2]["location"], "/setup")
+
+    def test_damage_reaches_the_login_page_and_api(self):
+        from kiwiserver import cli, storeopen, web
+        c = self.c
+        util.write_text(c._whose_file(), "{")
+        util.write_text(c.open_file, "{")
+        for path in ("/unlock-page", "/recovery/try"):
+            with self.subTest(path=path):
+                status, page, _ = self.send(path, form={"password": self.PW, "csrf": self.csrf}, cookie=self.cookie)
+                self.assertIn(status, (200, 503))
+                self.assertIn("secrets/controllers.json", page)
+        c.lock_store()
+        # A readable copy can hide damage in the encrypted record until the password opens it.
+        util.write_text(c._persons_file(), '{"controllers":{}}')
+        _, page, _ = self.send("/login", form={"password": self.PW})
+        self.assertIn("secrets/controllers.json", page)
+        self.assertTrue(c.locked())
+        util.write_text(c._persons_file(), "{")
+        self.assertTrue(self.send("/healthz")[1]["damaged"])
+        for path, form in (("/login", None), ("/login", {"password": self.PW}), ("/login/help", None),
+                           ("/recover", {"password": self.PW, "again": self.PW})):
+            with self.subTest(path=path, posted=bool(form)):
+                status, page, _ = self.send(path, form=form)
+                self.assertIn(status, (200, 503))
+                self.assertIn("network data is damaged", page)
+                self.assertIn(storeopen.COPY, page)
+                self.assertNotIn(self.tmp, page)
+        for path, options in (("/api/me", {"who": "phone"}), ("/api/store/open", {"who": "phone"}),
+                              ("/api/store/open", {"who": "control"}),
+                              ("/api/store/open", {"body": {}, "who": "phone"}),
+                              ("/api/v1/store/open", {"body": {}, "Authorization": "Bearer bad", "X-Real-IP": "192.168.2.42"}),
+                              ("/api/recovery/try", {"body": {"recovery": "x"}, "who": "control"})):
+            with self.subTest(path=path, options=options):
+                status, body, _ = self.send(path, **options)
+                self.assertEqual(status, 503)
+                self.assertIn(storeopen.COPY, body["error"])
+                self.assertNotIn(self.tmp, str(body))
+        self.assertTrue(c.locked())
+        with mock.patch.object(control, "Control", return_value=c), mock.patch.object(web, "serve") as serve:
+            cli.cmd_serve(types.SimpleNamespace(fleet=c.fleet_path, set_password=False, status_minutes=10, wait=True,
+                                                https=False, listen="127.0.0.1:0"))
+            serve.assert_called_once()
+
     def test_controller_lan(self):
         lan = {"X-Real-IP": "192.168.2.42"}
         self.assertEqual(self.send("/login", **lan)[0], 403)
@@ -874,12 +923,39 @@ class LoginTest(WebBase):
         self.assertIn("Wrong password", other)
         self.assertIn("log in with your account", answers[0])
 
+    def test_store_open_needs_a_controller_login(self):
+        expired = self.c._controller_token("phone", "phone|1|old")
+        for path in ("/api/store/open", "/api/v1/store/open"):
+            for headers in ({}, {"Authorization": "Bearer " + expired}):
+                with self.subTest(path=path, headers=headers):
+                    self.assertEqual(self.send(path, {"password": self.PW}, **headers)[:2], (401, {"error": "who?"}))
+            for mode in ("password", "accounts"):
+                with mock.patch.object(self.c, "network_mode", return_value=mode):
+                    self.assertEqual(self.send(path, {"password": self.PW}, **{"X-Real-IP": "192.168.2.42"})[:2],
+                                     (403, {"error": "from this network, a controller's token only"}))
+        self.assertFalse(self.c.failures.get("127.0.0.1"))
+
     def test_store_open_looks_once(self):
         self.c.lock_store()
         self.c.look.reset_mock()
         for pw, status in (("bad", 403), (self.PW, 200), (self.PW, 200)):
             self.assertEqual(self.send("/api/store/open", {"password": pw}, "phone")[0], status)
         self.c.look.assert_called_once()
+
+    def test_a_store_that_is_stuck_is_no_wrong_password(self):
+        """kiwi2, 30 Dec 2026: the store opened with no key. The right password was "wrong", and after five it was refused for ten minutes."""
+        self.c.lock_store()
+        stuck = mock.patch.object(store.Store, "_open", side_effect=util.KiwiError("no room in memory for /secret/path"))
+        with stuck:
+            for _n in range(6):
+                status, said, _h = self.send("/api/store/open", {"password": self.PW}, "phone")
+                self.assertEqual((status, said), (409, {"error": self.c.NOT_THE_KEY}))
+            self.assertIsNone(self.c.login(self.PW, "127.0.0.1"))
+            self.assertEqual(self.c.login_why, self.c.NOT_THE_KEY)
+            self.assertFalse(self.c.failures.get("127.0.0.1"))
+            self.assertEqual(self.send("/api/store/open", {"password": "bad"}, "phone")[0], 403)       # (a wrong one is a wrong one)
+            self.assertEqual(len(self.c.failures["127.0.0.1"]), 1)
+        self.assertEqual(self.send("/api/store/open", {"password": self.PW}, "phone")[0], 200)
 
     def test_open_does_not_wait_for_the_look(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -910,7 +986,7 @@ class LoginTest(WebBase):
         self.c.set_person("phone", "anna")
         self.c.logins = lambda name: []
         via = {"X-Real-IP": "10.8.0.7"}
-        with mock.patch.object(providers, "get", return_value=mock.Mock(id="netcup", servers=lambda path: [])):
+        with mock.patch.object(providers, "get", return_value=mock.Mock(id="netcup", fields=(), servers=lambda path: [])):
             self.assertEqual(self.send("/machines/hoster", {"provider": "netcup", "csrf": self.csrf}, cookie=self.cookie, **via)[0], 200)
             self.assertEqual(self.send("/api/hosters/netcup/login", {}, "phone", **via)[0], 200)
         for path in ("/api/machines/a/logins", "/api/hosts/a/logins"):

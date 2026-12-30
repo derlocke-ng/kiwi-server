@@ -15,7 +15,7 @@ import re
 import secrets as pysecrets
 import time
 
-from . import atrest, facts, modules as modmod, names as namesmod, remote, spare, unitsh, updateskip, util
+from . import applyask, atrest, facts, linkinfo, modules as modmod, names as namesmod, remote, spare, unitsh, updateskip, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/agent"
@@ -26,7 +26,12 @@ SKEW = 300          # seconds a report's own time may be off the control node's
 LIMIT = 512 * 1024  # bytes of a report
 
 APPLY_LOCK = "/run/kiwi-apply.lock"     # held by whatever applies on the machine: an apply over SSH, the agent's pieces
-ORDERS = ("restart", "start", "stop", "update", "held", "again")   # what the agent takes; nothing else, never a command
+ENGINE = "/var/lib/kiwi-server/engine"  # the pieces the agent ran, and what became of the ones that did not apply
+# after an apply over SSH that went through: pieces of the agent's that had failed are tried anew, and `current` is what ran before that
+# apply, so pieces of that name count as others too (by-ssh). Without this a person's answer over SSH left the agent with its question,
+# and a change back to what it had run before was never made (29 Dec 2026)
+OVER_SSH = "if [ -s %(e)s/failed ]; then : > %(e)s/by-ssh && rm -f %(e)s/failed %(e)s/asks %(e)s/answer; fi" % {"e": ENGINE}
+ORDERS = ("restart", "start", "stop", "update", "held", "again", "answer")   # what the agent takes; nothing else, never a command
 ORDER_AGE = 900     # seconds an order counts; older ones are answered "too old" and not run
 
 # How an agent finds the control node, this one and a desktop's (clientagent.py): shell, both scripts begin with it
@@ -190,12 +195,41 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
                 said=$(timeout 600 "${KIWI_STACK_BIN:-/usr/local/bin/kiwi-stack}" held 2>&1); rc=$? ;;
             again)      # pieces that failed three times are tried once more: a person said so
                 rm -f "${KIWI_ENGINE_DIR:-/var/lib/kiwi-server/engine}/failed"; said="it tries them again"; rc=0 ;;
+            answer)     # pieces that stopped with a question are tried once more with what a person answered (applyask.py): these
+                # pieces alone, once, within the order's time (answer_take). $target is in what the order's signature covers
+                said=$(answer_keep "$target" "$at" 2>&1); rc=$? ;;
             *) echo "kiwi-done $id 2 not an order this agent takes: $what" >> "$st/told"; continue ;;
         esac
         logger -t kiwi-agent "order $id from the control node: $what $target: exit $rc"
         echo "kiwi-done $id $rc $(printf '%s' "$said" | tr '\n' ' ' | cut -c1-200)" >> "$st/told"
     done < "$1"
     if [ -f "$st/done" ]; then tail -n 200 "$st/done" > "$st/done.new" && mv -f "$st/done.new" "$st/done"; fi
+}
+# ---- a question an apply stopped with (applyask.py): what a person answered, for the pieces that asked, for one apply
+''' + applyask.SCAN + r'''answer_keep() { # ANSWERS AT
+    local e=${KIWI_ENGINE_DIR:-/var/lib/kiwi-server/engine} plain secret rest
+    printf '%s\n' "$1" | grep -Eqx "(without-backup:$app_re|data-from:$app_re:(docker|podman))(,(without-backup:$app_re|data-from:$app_re:(docker|podman)))*" \
+        || { echo "not an answer this agent takes"; return 2; }
+    [ -s "$e/failed" ] && [ -s "$e/asks" ] || { echo "nothing here waits for an answer"; return 2; }
+    read -r plain secret rest < "$e/failed"
+    (umask 077; echo "$plain $secret $2 $1" > "$e/answer.new") && mv -f "$e/answer.new" "$e/answer" || return 1
+    echo "it applies them again with that answer"
+}
+app_re='[a-z0-9][a-z0-9-]{0,62}'
+answer_take() { # PLAIN SECRET NOW: $answered, for these pieces, and what kiwi-stack reads: $no_backup, $data_from
+    local plain secret at said x
+    answered= no_backup= data_from=
+    [ -s "$eng/answer" ] || return 0
+    read -r plain secret at said < "$eng/answer"
+    case $at in ""|*[!0-9]*) at=0 ;; esac
+    if [ "$plain $secret" != "$1 $2" ] || [ $(($3 - at)) -gt 900 ]; then rm -f "$eng/answer"; return 0; fi
+    answered=$said
+    for x in $(printf '%s' "$said" | tr ',' ' '); do
+        case $x in
+            without-backup:*) no_backup="$no_backup${no_backup:+ }${x#*:}" ;;
+            data-from:*) data_from="$data_from${data_from:+ }${x#*:}" ;;
+        esac
+    done
 }
 # ---- an app of this machine that another one keeps ready (partstandby.py, "Never twice"): the control node's answer to a
 # report that says "gate=APP closed" (after a boot), the line "standby APP may|no AT SIGNATURE": it still runs here, or it
@@ -304,6 +338,7 @@ apply_pieces() {     # Only the role and kiwi-stack apply give 76 this meaning, 
     logger -t kiwi-agent "Applied. Some apps still wait. The machine tries again."
     return 0
 }
+''' + linkinfo.GOODBYE.strip("\n") + r'''
 run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is another, else its stack alone
     if whole "$1" "$2"; then
         echo "kiwi-agent: the whole role (the machine's own part is another than before, or this is its first)"
@@ -314,6 +349,9 @@ run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is a
         fi
     else
         [ -x "$stack" ] || { echo "kiwi-stack is not on this machine, and these pieces bring no role"; return 1; }
+        of_stack() { sed -n "s/^KS_STACK_$1=//p" "$2/stack.sh" | tr -d "'\""; }
+        [ ! -s "$1/$(of_stack PREFIX "$1")-vpn-server/start.sh" ] || link_goodbye "$(of_stack DIR "$1")" "$(of_stack PREFIX "$1")" "$(of_stack RUNTIME "$1")" \
+            < <(cat "$1/$(of_stack PREFIX "$1")-vpn-server/fed-link/fed-link.json" 2>/dev/null) || true
         KS_HOLD_RESTARTS=$3 apply_pieces "$stack" apply "$1" || return $?
         # its maintenance window, a step of its own beside the stack's (roles.window_lines; a window moved alone)
         if [ -f "$1/role.sh" ]; then ${KIWI_ROLE_BASH:-bash} "$1/role.sh" --window || true; fi
@@ -441,7 +479,7 @@ rings() {
     else [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"; fi
 }
 engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
-    local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0
+    local kind plain secret at how window sign want now tries new rc prev x why applied=0 hold=0 answered no_backup data_from
     while read -r kind plain secret at how window sign; do
         [ "$kind" = want ] || continue
         case "$plain$secret" in ""|*[!0-9a-f]*) continue ;; esac
@@ -452,25 +490,37 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then return 0; fi
         mkdir -p "$eng" 2>/dev/null; chmod 0700 "$eng" 2>/dev/null
         echo "$window" > "$eng/window"
-        [ "$(cat "$eng/current" 2>/dev/null)" = "$plain $secret" ] && return 0        # it runs them
+        [ "$(cat "$eng/current" 2>/dev/null)" = "$plain $secret" ] && [ ! -e "$eng/by-ssh" ] && return 0        # it runs them
         # an effect of a change elsewhere: what restarts for it waits for this machine's update window. Not
         # its first pieces, and not a change a person made to this machine's own settings (how: now)
         [ "$how" = hold ] && [ -s "$eng/current" ] && hold=1
         tries=0
         [ "$(cut -d' ' -f1,2 "$eng/failed" 2>/dev/null)" = "$plain $secret" ] && tries=$(cut -d' ' -f3 "$eng/failed")
         case $tries in ""|*[!0-9]*) tries=0 ;; esac
+        answer_take "$plain" "$secret" "$now"
+        # (a person answered: tried once more, and nothing of it waits for the window. `kiwi-stack held` would want the backup again)
+        [ -z "$answered" ] || { tries=0; hold=0; }
         [ "$tries" -ge 3 ] && return 0          # these failed three times: it waits for other ones
+        # an apply with an answer asked the next thing: it waits for a person. Without that answer it would only ask the first again
+        [ -z "$answered" ] && [ "$tries" -ge 1 ] && grep -qs '^kiwi-server: answered ' "$eng/asks" && return 0
         apply_lock || { logger -t kiwi-agent "an apply over SSH runs: its pieces wait for the next report"; return 0; }
         new="$eng/$plain-$secret"
         rm -rf "$new.new"; mkdir -m 0700 "$new.new" || return 0
         prev=""; [ -s "$eng/current" ] && prev=$(tr ' ' '-' < "$eng/current")
+        # after an apply over SSH the folder of `current` may not be what runs: these pieces bring their whole role, and so does the way back
+        than=$prev; [ ! -e "$eng/by-ssh" ] || than=""
         engine_said=""; rc=1
         if fetch plain "$plain" "$eng/plain.tgz" && fetch secret "$secret" "$eng/secret.tgz"; then
             if tar -xzf "$eng/plain.tgz" -C "$new.new" --no-same-owner 2>/dev/null \
                     && tar -xzf "$eng/secret.tgz" -C "$new.new" --no-same-owner 2>/dev/null && ! before_take "$new.new"; then
                 applied=1; rc=0
-                run_pieces "$new.new" "$prev" "$hold" > "$eng/last.log" 2>&1 || rc=$?
-                [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(tail -n 1 "$eng/last.log" | tr -d '\r' | cut -c1-160)"
+                rm -f "$eng/answer"         # (gone before it runs: it counts for one apply, also when that one is cut off)
+                [ -z "$answered" ] || logger -t kiwi-agent "a person's answer goes with these pieces: $answered"
+                { [ -z "$answered" ] || echo "kiwi-server: answered $answered"
+                  KIWI_NO_BACKUP_FOR=$no_backup KIWI_DATA_FROM=$data_from run_pieces "$new.new" "$than" "$hold"; } > "$eng/last.log" 2>&1 || rc=$?
+                # (the error it ended with: what it puts back after that is said later, Docker switched off again for one)
+                why=$(grep '^error: ' "$eng/last.log" | tail -n 1)
+                [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(printf '%s' "${why:-$(tail -n 1 "$eng/last.log")}" | tr -d '\r' | cut -c1-160)"
             elif [ -z "$engine_said" ]; then
                 engine_said="the pieces did not unpack"
             fi
@@ -478,8 +528,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         rm -f "$eng"/plain.tgz* "$eng"/secret.tgz*
         if [ "$rc" = 0 ]; then
             rm -rf "$new"; mv "$new.new" "$new"
-            echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current"
-            rm -f "$eng/failed"
+            echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current" && rm -f "$eng/by-ssh"
+            rm -f "$eng/failed" "$eng/asks"
             for x in "$eng"/*/; do      # the folder it runs and the one before, for a way back; older ones go
                 x=${x%/}               # (names: the network's zone, zone_take; site: its neighbours, near_take)
                 case ${x##*/} in "$plain-$secret"|"$prev"|names|site) ;; *) rm -rf "$x" ;; esac
@@ -490,12 +540,14 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             # node locked or away, a proxy in between) are asked for again with the next report
             [ "$applied" = 1 ] && tries=$((tries + 1))
             echo "$plain $secret $tries $engine_said" > "$eng/failed"
+            # what it asked, before the way back writes into the log (facts.sh says it)
+            if [ "$applied" = 1 ]; then (umask 077; asks_of < "$eng/last.log" > "$eng/asks"); [ -s "$eng/asks" ] || rm -f "$eng/asks"; fi
             logger -t kiwi-agent "the pieces $plain $secret did not apply: $engine_said"
             # an apply that stopped halfway: back to the folder it ran before, which is still here (its whole
             # role, when the ones that failed brought another). What was held for the update window stays held on the way back.
             # KS_WAY_BACK: that role takes no data disk out, it may be older than the disk (roles.mount_lines)
             if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then
-                if whole "$new.new" "$prev" && [ -f "$eng/$prev/role.sh" ]; then
+                if whole "$new.new" "$than" && [ -f "$eng/$prev/role.sh" ]; then
                     KS_WAY_BACK=1 KS_HOLD_RESTARTS=$hold apply_pieces ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                     if [ -s "${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}" ]; then
                         echo "$plain $secret $tries $engine_said; its data disks stayed as they were" > "$eng/failed"
@@ -503,6 +555,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
                 elif [ -x "$stack" ]; then
                     KS_HOLD_RESTARTS=$hold apply_pieces "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                 fi
+                [ ! -f "$eng/asks" ] || touch "$eng/asks"       # (no older than the log the way back wrote: applyask.SAYS)
             fi
             rm -rf "$new.new"
         fi
@@ -898,6 +951,8 @@ else
     exec 9>"${KIWI_AGENT_RUN:-/run}/kiwi-agent.lock"; flock -n 9 || exit 0
     skip_check
     (wg_next) || true               # (in a subshell: the stack's settings it reads stay there)
+    # SSH logins that ended before systemd had made their scope stay listed as failed units, hundreds of them: these alone are cleared
+    systemctl reset-failed 'session-*.scope' 2>/dev/null
     timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
     echo >> "$body" || exit 1
     # Keep the results until the control node takes them. An update that ends meanwhile goes with the next report.
@@ -913,8 +968,9 @@ else
     # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 6: it says
     # where the machines at its site reach it, and takes its neighbours; agent 8: it says who logged in by SSH;
     # agent 9: it reports to the control page's address before while a new one does not take its reports;
-    # agent 10 and 11: the WireGuard keys its tunnels and its VPN server run with; agent 12: it checks the answer to this report)
-    echo "kiwi-engine agent 12" >> "$body"
+    # agent 10 and 11: the WireGuard keys its tunnels and its VPN server run with; agent 12: it checks the answer to this report;
+    # agent 13: it takes a person's answer to what an apply asked)
+    echo "kiwi-engine agent 13" >> "$body"
     echo "kiwi-engine updates-skip ${skip_until:-0}" >> "$body"
     goodbye=$(cat "$st/goodbye" 2>/dev/null)
     if [ -n "$boot" ] && [ -n "$goodbye" ] && [ "${goodbye%% *}" != "$boot" ]; then

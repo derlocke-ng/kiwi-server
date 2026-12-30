@@ -32,6 +32,7 @@ from unittest import mock
 
 import drill
 from kiwiserver import atrest, facts, luks, selfunlock, targets, unlock
+from kiwiserver.targets.coreos import install as coreos_t
 from kiwiserver.util import KiwiError
 
 STEPS = ("first", "restart", "off", "apply", "window", "others", "reads", "cuts")
@@ -213,7 +214,7 @@ if "apply" in steps:
 if "window" in steps:
     run(opts.box, unlock.INSTALL_RINGS_ANSWER, unlock.RINGS_ANSWER.encode())
     window_at = box("date +%H:%M")
-    path = targets.WINDOW_SCRIPT if opts.kind == "debian" else targets.coreos.STAGED_REBOOT_SCRIPT
+    path = targets.WINDOW_SCRIPT if opts.kind == "debian" else coreos_t.STAGED_REBOOT_SCRIPT
     unit = "kiwi-reboot-if-required" if opts.kind == "debian" else "kiwi-staged-reboot"
     was = box("cat %s 2>/dev/null; systemctl cat %s 2>/dev/null" % (path, unit))
     if was:

@@ -483,6 +483,29 @@ class RoutesTest(WebBase):
         self.c.shown("other", "sum2", "VPN configuration shown", device="annas-phone")
         self.assertEqual(sorted(said()), [("other", "VPN configuration shown")] + [("pixel", "VPN configuration shown")] * 2)
 
+    def test_a_password_change_that_was_cut_off_is_shown_with_the_one_before(self):
+        import copy
+        from kiwiserver import logins, luks, unlock
+        fleet = config.Fleet.load(self.c.fleet_path)            # (the page's machine is a stand-in's: into the fleet file's words)
+        h = fleet.hosts[self.machine] = copy.copy(next(iter(fleet.hosts.values())))
+        h.name = self.machine
+        self.enterContext(mock.patch.object(config.Fleet, "load", lambda *a, **kw: fleet))
+        util.make_folder(os.path.dirname(luks.key_file(h)))
+        util.write_text(luks._path(h.fleet, h.name, "renew"), "new-one-of-it", 0o600)
+        with mock.patch.object(unlock, "_way", lambda h: "console"):
+            self.assertEqual(self.c.machine_passwords(self.machine), [])         # (none known before it: nobody can say what it is)
+            util.write_text(luks.key_file(h), "one-before-it", 0o600)
+            self.assertEqual((self.c.machine_password(self.machine), self.c.machine_passwords(self.machine)),
+                             ("one-before-it", ["one-before-it", "new-one-of-it"]))
+            body = self.ask("/hosts/%s?look=shared&show=luks" % self.machine)[1]
+            self.assertLess(body.index("one-before-it"), body.index("new-one-of-it"))
+            self.assertIn(logins.PENDING, body)
+            self.assertNotIn("new-one-of-it", self.ask("/hosts/%s?look=shared" % self.machine)[1])
+            shown = self.call("GET", "/api/hosts/%s/luks-password" % self.machine)[-1]
+            self.assertIn("new-one-of-it", json.dumps(shown))
+            os.remove(luks._path(h.fleet, h.name, "renew"))
+            self.assertEqual(self.c.machine_passwords(self.machine), ["one-before-it"])
+
     def test_a_secret_shown_only_when_asked_for(self):
         shown = lambda: [e["what"] for e in self.c.audit_tail(4) if "shown" in e["what"] or "fetched" in e["what"]]  # noqa: E731
         with mock.patch.object(self.c, "machine_password", lambda name: "luks-of-" + name), \
@@ -698,7 +721,8 @@ class WhoHasWhichRoleTest(WebBase):
         if cookie:
             headers["Cookie"] = cookie
         status, got = self.get("/api/me", headers)      # (without what an app's login screen needs: test_emergency_login)
-        return status, {k: v for k, v in got.items() if k not in ("login", "account_login", "password", "lock_after")}
+        self.assertEqual("csrf" in got, status == 200 and not who)      # (what the page's forms send: for the page's own login, never a controller)
+        return status, {k: v for k, v in got.items() if k not in ("login", "account_login", "password", "lock_after", "csrf")}
 
     def get(self, path, headers, method="GET", body=None):
         req = urllib.request.Request(self.url + path, headers=dict(headers, **({"Content-Type": "application/json"} if body is not None else {})),
@@ -777,8 +801,11 @@ class WhoHasWhichRoleTest(WebBase):
             for path in ("/api/status", "/api/machines", "/api/jobs", "/api/timeline", "/api/devices", "/api/access"):
                 self.assertNotIn(self.get(path, way)[0], (401, 403), path)
             for path, needs in (("/api/jobs/%s/log" % JOB, "operator"), ("/api/settings", "admin"), ("/api/accounts", "admin"),
-                                ("/api/controllers", "admin"), ("/api/hosts/papaya/logins", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
+                                ("/api/hosts/papaya/logins", "admin"), ("/api/hosts/papaya/luks-password", "admin")):
                 self.assertEqual(self.get(path, way), (403, {"error": "role", "needs": needs}), path)
+        self.assertEqual(self.get("/api/controllers", {"Cookie": vik}), (403, {"error": "role", "needs": "admin"}))
+        status, got = self.get("/api/controllers", token)                   # (their own device: test_join_login.TestOwnDevice)
+        self.assertEqual((status, got["own"], [r["name"] for r in got["controllers"]]), (200, True, ["pixel"]))
         started = []
         with mock.patch.object(self.c, "start", lambda *a, **kw: started.append(a) or JOB):
             for action, needs in (("status", "operator"), ("apply", "operator"), ("update", "operator"), ("rotate", "admin")):
@@ -796,6 +823,18 @@ class WhoHasWhichRoleTest(WebBase):
         # a shared controller that names a viewer is a viewer
         self.c.set_person("lime", "*")
         self.assertEqual(self.me("lime", "vik")[1]["role"], "viewer")
+
+    def test_overview_shows_a_role_only_what_it_may_use(self):
+        """Update network and Add device stood on a viewer's Overview as rows where nothing happened (seen 29 December 2026)."""
+        self.read()
+        update, add = ('<span class="title">%s</span>' % t for t in ("Update network", "Add device"))
+        with mock.patch.dict(os.environ, KIWI_UI="shared"):
+            for name, group, there in (("vik", "viewers", (False, False)), ("ola", "operators", (True, False)), ("anna", "admins", (True, True))):
+                req = urllib.request.Request(self.url + "/", headers={"Cookie": self.login(name, [group + "@id.papaya.example"])})
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    body = r.read().decode()
+                self.assertIn("The state of each, add one, update the network", body)
+                self.assertEqual((update in body, add in body), there, name)
 
     def test_only_the_groups_give_a_role(self):
         """What the accounts tell a service about admins (the claims kiwi_roles and immich_role: "admin", "user", or none)
@@ -1369,6 +1408,139 @@ class WhoHasWhichRoleTest(WebBase):
         self.c.set_person("pixel", "olga")
         self.assertEqual([self.c.role_of("admin"), self.c.role_of("recovery", controller=True), self.c.role_of("control", controller=True)],
                          ["admin"] * 3)
+
+    def test_a_change_of_the_admins_waits_for_the_directorys(self):
+        """The page and a directory (scim.py) could each take one of the last two admins away at the same moment."""
+        import threading
+        said = []
+        change = threading.Thread(target=lambda: said.append(self.c.accounts("member", "admins", "anna", "off", user="admin")))
+        with self.c.accounts_turn:
+            change.start()
+            look = threading.Thread(target=self.c.accounts, args=("groups",))
+            look.start()
+            look.join(10)
+            self.assertFalse(look.is_alive())               # who only reads does not wait
+            change.join(0.5)
+            self.assertEqual(said, [])
+        change.join(10)
+        self.assertEqual(len(said), 1)
+
+    def test_the_page_says_when_no_admin_is_left(self):
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel"), "Content-Type": "application/json"}
+        for op, listed, left in (("admins", people(anna=["admins"], olga=["admins"]), False), ("admins", people(anna=["admins"]), True),
+                                 ("public-delete", people(anna=["admins"]), False)):       # (a public account of that name is somebody else's)
+            with mock.patch.object(self.c, "accounts", lambda *a, **kw: listed if a == ("list",) else []):
+                status, got = self.get("/api/accounts", token, "POST", {"op": op, "name": "anna", "note": "off", "last": True})
+            self.assertEqual((status, "No admin is left" in got["said"]), (200, left), got)
+
+    def test_the_last_admin_is_asked_about_once_more_when_the_list_changed(self):
+        """The page asked "Remove anna from admins?" while there were two. By the click olga was gone: nobody asked about the last one."""
+        import threading
+        import urllib.parse
+        listed = [people(anna=["admins"], olga=["admins"])]
+        done, slow = [], threading.Event()
+
+        def accounts(*argv, **kw):
+            if argv[0] in ("list", "groups"):
+                return listed[0]
+            if argv[0] not in ("member", "role", "disable", "delete"):
+                return []
+            slow.wait(0.2)
+            done.append(argv)
+            gone = argv[2] if argv[0] == "member" else argv[1]
+            listed[0] = [p for p in listed[0] if p["name"] != [gone]] + people(**{gone: []})
+        self.enterContext(mock.patch.object(self.c, "accounts", accounts))
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel"), "Content-Type": "application/json"}
+        do = lambda **body: self.get("/api/accounts", token, "POST", body)      # noqa: E731
+
+        def fields():           # what the page's own button of anna's sends
+            self.c.accounts_anew()
+            acts = self.get("/accounts", {"Authorization": token["Authorization"], "Accept": "application/json"})[1]["acts"]
+            return {k: v["fields"] for k, v in acts.items() if v and k.endswith((":anna", ":olga")) and "last" in (v.get("fields") or {})}
+        self.assertEqual(fields(), {})
+        # both at the same moment: the second one is asked
+        got = []
+        two = [threading.Thread(target=lambda n=n: got.append(do(op="admins", name=n, note="off"))) for n in ("anna", "olga")]
+        for t in two:
+            t.start()
+        for t in two:
+            t.join(20)
+        self.assertEqual((sorted(s for s, _g in got), len(done)), ([200, 400], 1), got)
+        left = next(n for n in ("anna", "olga") if ("member", "admins", n, "off") not in done)
+        no = next(g for s, g in got if s == 400)
+        self.assertEqual((no["reason"], no["error"].startswith(left + " is the last admin now: only the network password logs in then."),
+                          "Nothing was changed" in no["error"]), ("last-admin", True, True), no)
+        # a controller that knows nothing of it chooses the same again, and that is its yes
+        listed[0] = people(anna=["admins"])
+        self.assertEqual(do(op="delete", name="anna")[0], 400)
+        self.assertEqual(do(op="disable", name="anna")[0], 400)     # (at once, as a double click: no yes)
+        self.now[0] += 5
+        self.assertEqual((do(op="disable", name="anna")[0], done[-1]), (200, ("disable", "anna")))
+        # the page's form: its question of now says it, so that click is the yes
+        listed[0] = people(anna=["admins"], ben=["operators"])
+        now = fields()
+        self.assertEqual({k.split(":")[0] for k in now}, {"account-group", "account-role", "account-disable", "account-delete"})
+        self.assertEqual({v["last"] for v in now.values()}, {"1"})
+        opener, count = urllib.request.build_opener(urllib.request.HTTPCookieProcessor()), len(done)
+        for more, words in (({}, "anna is the last admin now"), ({"last": "1"}, "No admin is left")):
+            form = urllib.parse.urlencode(dict({"name": "anna", "note": "viewer", "csrf": self.c.csrf(self.admin.split("=", 1)[1])}, **more)).encode()
+            with opener.open(urllib.request.Request(self.url + "/accounts/role", data=form, headers={"Cookie": self.admin}), timeout=20) as r:
+                self.assertIn(words, r.read().decode())
+        self.assertEqual(done[count:], [("role", "anna", "viewer")])
+
+    def test_what_the_accounts_say_now_is_asked_although_they_were_down(self):
+        """The mark that they did not answer, 30 s old, was kept: a person's offboarding took the old error for the state of now."""
+        with mock.patch.object(self.c, "accounts", side_effect=util.KiwiError("no answer")), self.assertRaises(util.KiwiError):
+            self.c.accounts_read("groups")
+        self.c.accounts_anew("list")
+        with mock.patch.object(self.c, "accounts", return_value=["anna"]):
+            self.assertEqual(self.c.accounts_read("list"), ["anna"])
+
+    def test_a_list_read_before_a_change_is_not_kept_after_it(self):
+        """The directory's look found the admin that the page had just taken away, and took the last one too."""
+        import threading
+        begun, go, change = threading.Event(), threading.Event(), self.c.accounts
+        now = [["anna", "olga"]]
+
+        def accounts(*argv, **kw):
+            if argv != ("groups",):
+                return change(*argv, **kw)
+            got = list(now[0])
+            if not begun.is_set():
+                begun.set()
+                go.wait(10)
+            return got
+        with mock.patch.object(self.c, "accounts", accounts):
+            early = threading.Thread(target=self.c.accounts_read, args=("groups",))
+            early.start()
+            begun.wait(10)
+            now[0] = ["olga"]
+            self.c.accounts("member", "admins", "anna", "off", user="admin")
+            go.set()
+            early.join(10)
+            self.assertEqual(self.c.accounts_read("groups"), ["olga"])
+
+    def test_the_turn_ends_once_the_role_is_noted_and_the_wait_for_it_ends_too(self):
+        import threading
+        free = []
+
+        def look():
+            t = threading.Thread(target=lambda: free.append(self.c.accounts_turn.acquire(blocking=False) and not self.c.accounts_turn.release()))
+            t.start()
+            t.join()
+        note = self.c.role_note
+        with mock.patch.object(self.c, "role_note", lambda *a, **kw: (look(), note(*a, **kw))):
+            self.c.accounts("member", "admins", "anna", "off", user="admin")
+        look()
+        self.assertEqual(free, [False, True])
+        # a request does not wait for ever, and only so many wait at all
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel"), "Content-Type": "application/json"}
+        ask = lambda: self.get("/api/accounts", token, "POST", {"op": "admins", "name": "anna", "note": "off"})     # noqa: E731
+        with mock.patch.object(self.c, "ACCOUNTS_WAIT", 0.2), self.c.accounts_turn:
+            status, got = ask()
+            self.assertEqual((status, "still under way" in got["error"]), (400, True), got)
+            with mock.patch.object(self.c.lock, "WAITERS", 0):
+                self.assertEqual(ask()[0], 503)
 
     def test_the_password_when_the_last_admin_went_at_the_accounts(self):
         """Emergency only: the kept roles can be an hour old, so the accounts are asked before the password is refused."""

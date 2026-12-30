@@ -187,7 +187,7 @@ class RenewTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         fleet = types.SimpleNamespace(resolve_path=lambda p: os.path.join(self.tmp, p))
-        self.h = types.SimpleNamespace(fleet=fleet, name="fig", target="coreos", role="node", cfg={"debian": {}})
+        self.h = types.SimpleNamespace(fleet=fleet, name="fig", target="coreos", role="node", cfg={"debian": {}}, provider=lambda: "")
         os.makedirs(os.path.join(self.tmp, "secrets", "luks"))
         self.put("key", "old-one")
         self.disk, self.asked = {"old-one"}, []         # the passwords that open its disk; what the machine was asked
@@ -1491,6 +1491,9 @@ class OffboardTest(WebBase):
         self.assertTrue(v["last_admin"])
         self.assertIn("Last admin", json.dumps(ui.offboard_place(v)))
         self.assertIn("last admin", "\n".join(cli.offboard_lines(v)).lower())
+        warned = "\n".join(cli.offboard_lines(dict(v, mode="accounts", warning=" Only the recovery key is left.")))
+        self.assertIn("Only the recovery key is left.", warned)
+        self.assertNotIn("last admin", warned.lower())
         # the network password logs in daily: said as well (the owner, 28 Dec 2026), in other words
         self.c.password_emergency = lambda: False
         v = offboard.Offboarding(self.c).view("carla")
@@ -1501,6 +1504,12 @@ class OffboardTest(WebBase):
         self.people = [person("anna", "admins"), person("carla", "admins")]
         self.c.password_emergency = lambda: True
         self.assertFalse(offboard.Offboarding(self.c).view("carla")["last_admin"])
+
+    def test_c_the_other_admin_went_since_the_page_was_drawn(self):
+        self.people = [person("anna"), person("carla", "admins")]
+        status, got = self.call("annas-pixel", {"rotate": []})
+        self.assertEqual((status, "carla is the last admin now" in got["error"], self.states()), (400, True, None), got)
+        self.assertEqual(self.call("annas-pixel", {"rotate": [], "last": True})[0], 200)
 
     def test_10_the_command_says_what_the_page_says(self):
         from kiwiserver import cli

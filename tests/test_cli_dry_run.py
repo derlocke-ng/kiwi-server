@@ -27,6 +27,7 @@ BOTH = {
     "move": ["move", F, "vault", "papaya", "fig"], "netboot": ["netboot", F, "papaya"],
     "power": ["power", F, "papaya", "off"], "firmware": ["firmware", F, "papaya"], "prune": ["prune", F],
     "control": ["control", "offboard", F, "carla"], "masters": ["masters", F, "gate-b", "--in-use"],
+    "link": ["link", F, "--end", "kiwi2"],
 }
 
 
@@ -204,7 +205,7 @@ class TestNothingIsChanged(Base):
         body = src[src.index("def cmd_accounts(args):"):src.index("def import_rows(")]
         first_act = min(body.index(w) for w in ("accounts_erase(", "accounts_export(", "remote.run("))
         self.assertLess(guard - src.index("def cmd_accounts(args):"), first_act)       # before anything is asked of a machine
-        self.assertEqual(set(cli.ACCOUNT_READS), {"list", "invites", "requests", "groups", "members", "where"})
+        self.assertEqual(set(cli.ACCOUNT_READS), {"factors", "login", "list", "invites", "requests", "groups", "members", "where"})
 
 
 class TestVpsDryRun(Base):

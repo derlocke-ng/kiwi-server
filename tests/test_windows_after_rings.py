@@ -17,7 +17,8 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 from kiwiserver import VERSION, cli, config, facts, form, machineagent, pieces, roles as rolesmod, targets, ui, unlock, windows  # noqa: E402
-from kiwiserver.targets import coreos, debian  # noqa: E402
+from kiwiserver.targets.coreos import install as coreos  # noqa: E402
+from kiwiserver.targets.debian import install as debian  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+windows+test+key+0000000000000000000000000000 test@kiwi"
 

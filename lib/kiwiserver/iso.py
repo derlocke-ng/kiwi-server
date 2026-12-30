@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 
 from . import datadisk, thin, util
 from .util import KiwiError
-from .targets import debian as debian_target
+from .targets.debian import install as debian_target
 
 DEBIAN_BASE = "https://cdimage.debian.org/debian-cd/current/%s/iso-cd/"
 INSTALL_DIR = {"amd64": "/install.amd", "arm64": "/install.a64"}   # where each netinst keeps its installer
@@ -229,6 +229,29 @@ def mark_script(host, mid):
     return MARK_SCRIPT.replace("@ID@", mid).replace("@HOST@", host.name).replace("@MARK@", MARK)
 
 
+ONCE_SCRIPT = r"""#!/bin/bash
+# kiwi-server: the one-time LUKS password onto the boot partition, until the first apply replaces it (luks.opens_itself_once)
+kiwi_once() {
+    local p m key=@KEY@
+    udevadm settle --timeout=30 2>/dev/null || true
+    p=$(lsblk -lnpo NAME,FSTYPE,LABEL @DISK@ | awk '$2 == "ext4" && $3 == "boot" { print $1 }')
+    [ -n "$p" ] && [ "$(printf '%s\n' "$p" | wc -l)" = 1 ] || { echo "kiwi-server: one boot partition expected, found: ${p:-none}"; return 1; }
+    m=$(mktemp -d) && mount "$p" "$m" || return 1
+    (umask 077; printf %s "$key" > "$m/@FILE@") && sync || { umount "$m"; return 1; }
+    umount "$m" && mount -o ro "$p" "$m" || return 1        # read back from the disk: without it the machine waits at its first boot
+    [ "$(cat "$m/@FILE@")" = "$key" ] || { umount "$m"; return 1; }
+    umount "$m" && rmdir "$m"
+}
+kiwi_once || { echo "kiwi-server: the one-time LUKS password is not on the boot partition"; exit 1; }
+"""
+
+
+def once_script(key, disk=""):
+    from . import luks
+    return (ONCE_SCRIPT.replace("@DISK@", shlex.quote(disk) if disk not in ("", "auto") else "").replace("@FILE@", luks.BOOT_KEY)
+            .replace("@KEY@", shlex.quote(key)))
+
+
 POWEROFF_SCRIPT = """#!/bin/bash
 # kiwi-server: the install is done — turn the machine off so the install media
 # can be removed before it boots again (install.on_done: poweroff)
@@ -334,7 +357,7 @@ def live_butane(host):
     console password and keys, so a stopped install has a shell, and the
     machine's disks printed on the console before the installer looks for
     `disk:` (the live ISO's own root is locked and no user exists otherwise)."""
-    from .targets import coreos as coreos_t
+    from .targets.coreos import install as coreos_t
     users = []
     ph = host.password_hash()
     keys = host.ssh_keys()
@@ -371,7 +394,7 @@ def customize_args(tc, host, ign_path, work, poweroff=True):
     """The options of `coreos-installer iso customize` and `pxe customize` that make a machine's own
     installer: its disk, its Ignition, the guard and the mark, its console, the live system's login.
     The same for install media and netboot (netboot.py): (options, this installer's id)."""
-    from .targets import coreos as coreos_t
+    from .targets.coreos import install as coreos_t
     disk = host.cfg.get("disk")
     argv = ["--dest-ignition", ign_path]
     mid = media_id()
@@ -400,6 +423,11 @@ def customize_args(tc, host, ign_path, work, poweroff=True):
         argv += ["--dest-karg-append", str(k)]
     post = os.path.join(work, host.name + ".post-install.sh")
     post_text = mark_script(host, mid)
+    once = getattr(host, "unlock_once", None)
+    if once and once["key"]:
+        from . import luks
+        post_text += once_script(once["key"], str(host.cfg.get("disk") or "")).split("\n", 1)[1]
+        argv += ["--dest-karg-append", "rd.luks.key=%s=/%s:LABEL=boot" % (once["uuid"], luks.BOOT_KEY)]
     if poweroff:
         # the live system would reboot into the installed disk — with the stick
         # or the provider's ISO still first in the boot order, that boots the
@@ -646,7 +674,7 @@ def debian_iso(tc, host, preseed_path, files_dir, out_iso, base_iso, workdir):
         raise KiwiError("%s: disk: is required to build its install media" % host.name)
     if os.path.isdir(workdir):
         shutil.rmtree(workdir)
-    os.makedirs(workdir, mode=0o700)
+    util.make_folder(workdir, 0o700)
     # this media's own id (a new one each time it is made): the installer leaves it on the installed
     # system, and its guard looks for it before anything is erased
     mid = media_id()

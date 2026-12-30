@@ -308,6 +308,40 @@ class Skip(tk.Base):
         c._read_applied(meta)
         self.assertEqual(c.waiting()["quince"]["tries"], 2)
 
+    def test_a_machine_asleep_in_the_networks_update_gets_it_when_it_is_back(self):
+        """quince sleeps by its window or runs on demand while the control node updates the network: "it gets its update when it
+        is back". Nobody wakes it for that, asleep again is no failed try, and Not this time holds the update back."""
+        c = self.c
+        c._start_job = mock.Mock()
+        os.makedirs(c.jobs_dir, exist_ok=True)
+
+        def ended(said, user="control"):
+            util.write_text(c._log_path("j1"), said)
+            c._read_applied({"id": "j1", "action": "update", "hosts": ["pear", "quince"], "user": user})
+            c._retrying.clear()
+        asleep = ":: pear: update complete\n:: quince is asleep: skipped, nothing changed there (it gets its update when it is back)\n"
+        for _again in range(c.RETRIES + 1):
+            ended(asleep)
+            self.assertEqual({n: (e["user"], e["action"], e["tries"]) for n, e in c.waiting().items()}, {"quince": ("control", "update", 0)})
+        self.assertIsNone(c._apply_who_is_back({"quince": {"state": "asleep"}}))
+        c._start_job.assert_not_called()
+        rows = {"quince": {"state": "ok"}}
+        self.press()
+        self.assertIsNone(c._apply_who_is_back(rows))
+        self.press(on=False)
+        self.assertIsNotNone(c._apply_who_is_back(rows))
+        self.assertEqual([c._start_job.call_args.args[0][k] for k in ("action", "hosts", "keep_skips")], ["update", ["quince"], True])
+        # a retry that a person cancelled meanwhile stays cancelled
+        c.forget_waiting("quince")
+        self.assertIn("quince", c._retrying)
+        ended(asleep)
+        self.assertEqual(c.waiting(), {})
+        # a person's own update of it is not held back
+        ended(asleep, "anna")
+        self.press()
+        self.assertIsNotNone(c._apply_who_is_back(rows))
+        self.assertNotIn("keep_skips", c._start_job.call_args.args[0])
+
     def test_its_own_update_left_out_while_it_waited_its_turn(self):
         """The control node's update of itself stands in the queue when its window is left out: nothing starts, nothing follows it
         twenty minutes later, and the next window starts it anew."""
@@ -339,7 +373,7 @@ class Skip(tk.Base):
         self.assertFalse(selfupdate.read(c.dir))
 
     def test_key_switch_in_the_window(self):
-        state = {"wireguard": {"quince": {"switch": "window"}}}
+        state = {"wireguard": {"quince": {"switch": "window", "old": "A", "new": "B"}}}
         with mock.patch.object(rotate, "agent_reports", return_value=({}, {})), mock.patch.object(rotate, "switch_waits", return_value=[]):
             def when():
                 return self.c.rotation_steps(state, self.now)["wireguard"]["quince"]["switches"]
@@ -348,7 +382,7 @@ class Skip(tk.Base):
             self.now = SUNDAY
             self.assertEqual(when(), until)
             # one that was cut off after the key was sent goes on: the master may have it already
-            state["wireguard"]["quince"]["put"] = "x"
+            state["wireguard"]["quince"]["put"] = {"to": "new", "number": 2, "at": ""}
             self.assertEqual(when(), SUNDAY)
             del state["wireguard"]["quince"]["put"]
             self.now = until

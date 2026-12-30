@@ -236,6 +236,20 @@ def group_subnet(groups, address_):
                  and _within(address_, g["subnet"])), "")
 
 
+def desk_subnet(fleet, master, name, address_):
+    """The subnet a desktop's one-time key gets, or "" for none: its group's; with groups of its own (vpn-server.member_of) the first one's,
+    and where one of them blocks something the phones' one-time group (the control page and nothing else): a key is no device, the
+    blocks of a second group would not count for it."""
+    from . import access
+    groups, mine = _groups(master), fleet.member_of().get(name)
+    if mine is None:
+        return group_subnet(groups, address_)
+    named = [groups[g] for g in mine if isinstance(groups.get(g), dict) and groups[g].get("subnet")]
+    if any(g.get("block") for g in named):
+        named = [g for g in [groups.get(access.JOIN_GROUP)] if isinstance(g, dict) and g.get("subnet")]
+    return str(named[0]["subnet"]) if named else ""
+
+
 def make_desk(fleet, master, name, control_ip):
     """A desktop's join peer (made once) as NetworkManager's keyfile, for its install media."""
     own = fleet.resolve_path("secrets/devices/%s.conf" % name)
@@ -243,7 +257,7 @@ def make_desk(fleet, master, name, control_ip):
         raise KiwiError("%s has no place on the VPN: add it with the VPN on, or switch Install over VPN off" % name)
     if not control_ip:
         raise KiwiError("the control node has no VPN address: a desktop can only be installed over the VPN when it has one")
-    subnet = group_subnet(_groups(master), address(util.read_text(own)))
+    subnet = desk_subnet(fleet, master, name, address(util.read_text(own)))
     if not subnet:
         raise KiwiError("%s is in no VPN group, so the one-time key on its install media would open the whole network: give it a "
                         "group first" % name)

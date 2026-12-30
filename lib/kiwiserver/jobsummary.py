@@ -35,6 +35,8 @@ _WOKE_NOT = re.compile(r"^([a-z0-9-]+): ((?:not woken|did not come up)\b.*)$")
 # (the book of waiting applies reads these: control._note_applied)
 _APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|update complete\s*$|applying itself, detached\b|it is applying itself already\b)")
 
+_DONE = re.compile(r"^([a-z0-9-]+): applied\s*$")
+
 STEP = {"running": "applying", "rebooting": "rebooting"}
 
 
@@ -134,7 +136,7 @@ def summarize(hosts, lines, state="running", update=None):
     order = [h for h in hosts if not h.startswith("-")]
     steps = {h: {"name": h, "state": "waiting", "step": "", "error": ""} for h in order}
     stopped, left = "", []
-    waits, applied = {}, {}
+    waits, applied, plain = {}, {}, set()       # (plain: through by "applied" alone, the last line of an ordinary apply)
     if update is None:
         update = any(_UPDATING.match(_PREFIX.sub("", line.strip())) or _COMPLETE.match(_PREFIX.sub("", line.strip())) for line in lines)
 
@@ -181,6 +183,12 @@ def summarize(hosts, lines, state="running", update=None):
                 waits[m.group(1)] = "The machine has not confirmed this update."
             at(m.group(1)).update(state="running", step="updating")
             continue
+        m = not update and _DONE.match(line)
+        if m:
+            if at(m.group(1))["state"] in ("waiting", "running"):
+                steps[m.group(1)].update(state="ok", step="")
+                plain.add(m.group(1))
+            continue
         m = _BEGINS.match(line)
         if m:
             at(m.group(1)).update(state="running", step="updating")
@@ -196,7 +204,8 @@ def summarize(hosts, lines, state="running", update=None):
             s.pop("images", None)
             waits.pop(m.group(1), None)
             applied.pop(m.group(1), None)
-            if s["state"] in ("waiting", "running"):
+            if s["state"] in ("waiting", "running") or m.group(1) in plain:
+                plain.discard(m.group(1))
                 s.update(state="running", step=STEP["running"])
             continue
         m = _POSTPONED.match(line) or _KEPT.match(line)
@@ -209,6 +218,7 @@ def summarize(hosts, lines, state="running", update=None):
             continue
         m = not update and _OK.match(line)
         if m:
+            plain.discard(m.group(1))
             at(m.group(1)).update(state="ok", step="")
             continue
         m = _WOKE_SENT.match(line)
@@ -250,6 +260,9 @@ def summarize(hosts, lines, state="running", update=None):
         if state == "failed" and not stopped:
             m = _FAILED_LIST.search(" ".join(lines[-20:]))
             named = {x.strip() for x in m.group(1).split(",")} if m else {}
+        for h in plain if state != "ok" and not named and not left else ():      # (it failed and names nobody: one of these, after all)
+            if steps[h]["state"] == "ok":
+                steps[h]["state"] = "running"
         for h in order:
             s = steps[h]
             if h in left:

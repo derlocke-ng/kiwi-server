@@ -10,7 +10,7 @@ import ipaddress
 import json
 import re
 import time
-from . import atrest, bootopen, card, diskhealth, firmware, osimage, selfunlock, util
+from . import applyask, atrest, bootopen, card, diskhealth, firmware, osimage, selfunlock, util
 
 MARK = "--- kiwi-facts ---"
 MARK_LINE = "^" + MARK + r"(?:\r?\n|\Z)"
@@ -92,6 +92,8 @@ kv applied "$(cat /var/lib/kiwi-server/role.done 2>/dev/null)"
 if [ -f /var/lib/kiwi-server/role.failed ]; then
     kv role_failed "$(head -n 3 /var/lib/kiwi-server/role.failed | tr '\n' ' ' | cut -c1-300)"
 fi
+# what its last apply asked a person (applyask.py)
+""" + applyask.SAYS + r"""apply_asks
 (. /etc/os-release 2>/dev/null; kv os "${PRETTY_NAME:-}")
 # the box, summed as the network's clients sum theirs (docs/design/clients.md): a person's system
 # booted on this hardware (a pentest SSD) is shown on it. Only with the agent's salt: x86 boards
@@ -192,8 +194,9 @@ if [ -f /run/kiwi-server/restart-held ]; then kv restart_held "$(head -c 200 /ru
 if [ -s /etc/kiwi-server/silenced ]; then
     grep -v '^#' /etc/kiwi-server/silenced | head -n 5 | cut -c1-300 | tr -cd '[:print:]\n' | while read -r line; do kv silenced "$line"; done
 fi
-# (podman's health checks are transient units of their own: one left failed by a container's restart is not the machine's)
-kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
+# (podman's health checks are transient units of their own: one left failed by a container's restart is not the machine's.
+# A login that ended before systemd had made its scope is no service: session-N.scope)
+kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '$1 !~ /^session-.*[.]scope$/ && !/\[systemd-run\] .*podman .*healthcheck run/ {print $1}' | tr '\n' ' ')"
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
 """ + CA_EXPIRY + firmware.PROBE + osimage.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
@@ -461,6 +464,7 @@ _HEALTH = re.compile(r"\((?:health: )?(healthy|unhealthy|starting)\)")
 # while its container starts or restarts is not a broken machine, and the container says so itself (backlog 93;
 # the facts script leaves them out by their description, "[systemd-run] /usr/bin/podman healthcheck run", too)
 _HEALTHCHECK_UNIT = re.compile(r"^(libpod-healthcheck-)?[0-9a-f]{64}(-startup)?(-[0-9a-f]+)?\.(service|timer)$")
+_SESSION_UNIT = re.compile(r"^session-.*\.scope$")       # a login, ended before systemd had made its scope (backlog 712; the script too)
 RUNNING = ("active", "running")
 BOOTING = 300     # seconds after boot in which a stack that is not up yet is only late
 BACKUP_LATE = 36 * 3600      # a nightly backup that missed a night
@@ -826,6 +830,7 @@ def parse(data, local_now=None):
     vpn_firewall = {}               # a master whose VPN server's rules were refused: {closed, groups, links, without, at} (kiwi-modules' start.sh)
     masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
     handshakes, addresses = [], []
+    asked = []                      # what its last apply asked a person (applyask.py)
     here_now = int(local_now if local_now is not None else time.time())
     for line in directives(data).splitlines():
         key, sep, value = line.partition("=")
@@ -835,7 +840,9 @@ def parse(data, local_now=None):
                 if len(words) == 4 and words[3] in ("direct", "master"):
                     near[words[2][:63]] = words[3]
             continue
-        if key == "vpn_handshake":
+        if key in ("apply_ask", "backup_waits"):
+            asked.append(line)
+        elif key == "vpn_handshake":
             handshakes.append(value)
         elif key == "vpn_ips":
             addresses.append(value)
@@ -1003,6 +1010,7 @@ def parse(data, local_now=None):
     out = {
         "applied": raw.get("applied", ""),
         "role_failed": raw.get("role_failed", ""),
+        "asks": applyask.raw_read("\n".join(asked + ["apply_asks_by=" + raw.get("apply_asks_by", "")])),
         "os": raw.get("os", ""),
         "box": raw.get("box", ""),
         "mac": raw.get("mac", ""),
@@ -1039,7 +1047,7 @@ def parse(data, local_now=None):
         # what its updates found: a container that went back to its earlier image, or is not well on its new one
         "went_back": went_back_of(raw.get("went_back")),
         # a game server asleep whose stop ended with an error code of its own is no failure (Zandronum)
-        "failed_units": [u for u in raw.get("failed", "").split() if not _HEALTHCHECK_UNIT.match(u)
+        "failed_units": [u for u in raw.get("failed", "").split() if not _HEALTHCHECK_UNIT.match(u) and not _SESSION_UNIT.match(u)
                          and u[:-len(".service")] not in {s["name"] for s in services if s["asleep"]}
                          and not (u == "bootloader-update.service" and raw.get("secureboot_ca") == "missing")],
         # its own problem below, with the way out, not a bare failed unit
@@ -1198,8 +1206,11 @@ HINTS = {
     "new-addresses": "Its key is used at several addresses at once: its disk may have been copied. Allow none that you cannot place.",
     "elsewhere": "A machine of its place is on the VPN from another address: it was taken away, or that machine stands elsewhere.",
     "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
+    "backup-waits": "It stays on the version it runs. Repair the backup and apply again, or update without one.",
+    "which-data": "The container runtime changes, and the new one has data of the same apps. What you do not choose is kept.",
     "role-failed": "The output of its last apply says where it stopped (its Details). Apply it again.",
     "not-applied": "Apply it.",
+    "one-admin-device": "Once it is lost, only the recovery key opens the closed secret store. A second phone or computer opens it too.",
     "service": "Restart it; its log says why it stopped.",
     "unhealthy": "Its log says why; a restart often helps.",
     "tunnel": "Apply the machine. If it stays, read the VPN client's log.",
@@ -1328,6 +1339,7 @@ ACTIONS = {
     "image-failed": [{"label": "Update…", "do": "machine:update:{host}"}],     # (image-waits too, where Update can: renew.told)
     "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
+    "data-disk": [dict(_UNLOCK, at="data", do="unlock-data:{host}")],
     "boot-key": [_BREAKS],
     "new-address": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
     "new-addresses": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
@@ -1340,6 +1352,12 @@ ACTIONS = {
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
     "not-applied": [{"label": "Apply", "run": "apply"}],
+    # what an apply asked (applyask.py; {target}: the whole answer): one for one apply, asked first
+    "backup-waits": [{"label": "Update without backup…", "do": "answer:{target}:{host}",
+                      "ask": ["Update {who} without a backup?", "{who} on {host} gets its new version now. Its data has no copy from right before.",
+                              "Update"]}],
+    "which-data": [{"label": "Choose data…", "do": "choose-data:{host}"}],
+    "one-admin-device": [{"label": "Controllers", "page": "/controllers", "app": "controllers"}],
     "tunnel": [{"label": "Apply", "run": "apply"}],
     "clock": [{"label": "Apply", "run": "apply"}],
     "ca-certificate": [{"label": "Rotate keys", "do": "lost"}],
@@ -1359,6 +1377,7 @@ def actions(key):
 REBOOT_WAITS = 14 * 86400      # an update that has waited this long for a reboot is a warning, not a note
 
 QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk is not encrypted",
+             "data-disk": "A data disk is locked or missing",
              "swap-plain": "Swap in the clear",
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
@@ -1366,7 +1385,10 @@ QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk
              "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out",
              "image-failed": "An OS image did not work", "master-away": "A master it does not reach",
              "vpn-firewall": "Firewall rules of the VPN were refused", "master-link": "No link to the other master",
+             "one-admin-device": "Only one admin device",
              "no-backup": "Its data is not backed up"}      # (Overview's row, no problem of the machine: ui.unbacked_part)
+# ... and that no phone gets a message about: nothing happened, it stands on the pages until somebody acts or mutes it
+UNTOLD = ("one-admin-device",)
 MASTER_AWAY = 300              # seconds without an answer from one of two masters before it is said: longer than its restart
 
 
@@ -1386,8 +1408,11 @@ WORDS = {
     "new-addresses": ("Several addresses", "Its disk may have been copied"),
     "elsewhere": ("Unknown address", "It waits for unlock, not at its site's address"),
     "role-failed": ("Apply failed", "Its last apply stopped half way"),
+    "backup-waits": ("{who} not updated", "The backup before its new version failed"),
+    "which-data": ("Apply stopped", "Docker and Podman both have data of {who}"),
     "vpn-peers": ("VPN peer check failed", "Check the VPN server"),
     "not-applied": ("Not applied yet", "Apply sets it up"),
+    "one-admin-device": ("One admin device", "Add a second phone or computer"),
     "service": ("{who} stopped", "Its container does not run"),
     "unhealthy": ("{who} unhealthy", "Its health check fails"),
     "tunnel": ("No VPN tunnel", "Its VPN client has no connection"),
@@ -1436,6 +1461,7 @@ WORDS = {
     "standby-waits": ("{who} waits", "Standby and control node silent"),
     "disk-plain": ("Disk not encrypted", "Readable by whoever has it"),
     "data-disk-plain": ("Data disk unencrypted", "Readable by whoever takes it"),
+    "data-disk": ("Data disk locked", ""),
     "swap-plain": ("Swap not encrypted", "Memory can land on the disk in the clear"),
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
     "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
@@ -1513,6 +1539,24 @@ def listed(names, most=50):
     return str(len(names)) if names else ""
 
 
+def asked_of(asks):
+    """What the last apply asked a person, as problems with their answer (applyask.py)."""
+    out = []
+    for b in (asks or {}).get("backup") or []:
+        app, had = b["app"], applyask.parse(asks["had"])
+        p = dict(problem("bad" if b["stops"] else "warn", "%s: the backup before its new version failed%s" % (
+            app, ": " + b["why"] if b["why"] else ", and the apply stopped"), "backup-waits", who=app), who=app)
+        p["target"] = applyask.spec(applyask.full(asks, dict(applyask.none(), without_backup=[app])))
+        if b["stops"] and applyask.spec(had):         # (that apply had answers already: the next one stops there without them)
+            title, body, yes = p["actions"][0]["ask"]
+            p["actions"][0]["ask"] = [title, "%s As in the last apply: %s." % (body, applyask.said(had)), yes]
+        out.append(p)
+    if (asks or {}).get("data"):
+        who = applyask.names([d["app"] for d in asks["data"]])
+        out.append(dict(problem("bad", applyask.which_data(asks["data"]), "which-data", WORDS["which-data"][1].format(who=who)), who=who))
+    return out
+
+
 def assess(f, quiet=(), now=None):
     """(state, problems, notes). state: ok, warn or bad; a problem is problem()'s, a note a Note.
     `quiet`: the keys of warnings this machine leaves out (QUIETABLE): they become notes."""
@@ -1526,6 +1570,7 @@ def assess(f, quiet=(), now=None):
         problems.append(bad("the role failed: %s" % f["role_failed"], "role-failed"))
     elif not f.get("applied"):
         problems.append(warn("no role has been applied here yet", "not-applied"))
+    problems += asked_of(f.get("asks"))
     waiting = {c: g for g in f.get("gate") or [] if g["waits"] for c in g["containers"]}
     for g in f.get("gate") or []:       # (the word comes within the first minute, normally)
         if g.get("runs_on"):
@@ -1883,11 +1928,14 @@ def assess(f, quiet=(), now=None):
             problems.append(warn("its replica of %s (warm standby) is %s old%s" % (
                 k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old",
                 "%s, fetched %s ago" % (k["part"], lasts_s(k["age"]))))
-    for k in f.get("standby_kept") or []:
-        # what this machine wrote before the part went to the other one, beside the copy it keeps now (partstandby.PULL)
-        until = util.at(k["at"] + 14 * 86400, "%d %b")
-        notes.append(Note("its own data of %s from before the switchover is in %s until %s" % (k["part"], k["path"], until),
-                          "Old data kept", "%s, until %s" % (k["part"], until), k["path"]))
+    # what this machine wrote before a part went to the other one, beside the copy it keeps now (partstandby.PULL): one row for each part
+    for part in dict.fromkeys(k["part"] for k in f.get("standby_kept") or []):
+        kept = sorted((k["at"], k["path"]) for k in f["standby_kept"] if k["part"] == part)
+        places = ["%s until %s" % (path, util.at(at + 14 * 86400, "%d %b")) for at, path in kept]
+        last = util.at(kept[-1][0] + 14 * 86400, "%d %b")
+        notes.append(Note("its own data of %s from before the switchover is in %s" % (part, ", ".join(places)), "Old data kept",
+                          "%s, until %s" % (part, last) if len(kept) == 1 else "%s, %d folders, the last until %s" % (part, len(kept), last),
+                          kept[0][1] if len(kept) == 1 else ", ".join(places)))
     for o in f.get("onion") or []:
         if not o["ok"]:
             notes.append(Note("the onion service %s did not answer through Tor at the last status check" % o["service"],
@@ -1911,12 +1959,21 @@ def assess(f, quiet=(), now=None):
     rb = str(f.get("rings_bind") or "")
     if rb.startswith("waits "):     # its pieces name other Tang servers, and it could not bind its disk to them itself
         problems.append(warn(rb[6:].strip(), "rings-bind"))
+    for disk in f.get("data_disks") or []:
+        if disk["state"] in ("locked", "missing"):
+            text = "The data disk at %s is %s." % (disk["at"], disk["state"])
+            problems.append(warn(text, "data-disk", text, title="Data disk %s" % disk["state"]))
     if f.get("plain_data_disks"):
         n = f["plain_data_disks"]
         problems.append(warn("%s not encrypted: whoever takes %s can read everything on %s"
                              % ("a data disk is" if n == 1 else "%d data disks are" % n, "it" if n == 1 else "them",
                                 "it" if n == 1 else "them"), "data-disk-plain",
                              None if n == 1 else "%d disks: readable by whoever takes them" % n))
+    if "admin_device" in f:         # (the control node's own machine: Control.lone_admin_device)
+        problems.append(warn("%s is the only admin device: once it is lost, only the recovery key opens the closed secret store" % f["admin_device"],
+                             "one-admin-device") if f["admin_device"] else
+                        warn("no admin device is left: only the recovery key opens the closed secret store", "one-admin-device",
+                             "Add a phone or computer", title="No admin device"))
     kept = []
     for p in problems:      # what this machine leaves out on purpose stays visible, as a note
         if p["level"] == "warn" and p["key"] in quiet:

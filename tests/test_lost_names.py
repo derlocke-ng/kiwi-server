@@ -12,7 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def lost(text):
     """[(line, name)] of the names a module reads and binds nowhere, in no scope of it."""
     tree = ast.parse(text)
-    have = set(dir(builtins)) | {"__file__", "__name__"}
+    have = set(dir(builtins)) | {"__file__", "__name__", "__path__"}
     for n in ast.walk(tree):
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             have.add(n.name)

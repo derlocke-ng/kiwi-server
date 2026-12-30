@@ -12,7 +12,7 @@ import yaml
 
 from test_kiwiserver import KEY, Base, have, write
 from kiwiserver import baseline, cli, config, install, logins, sshca, util
-from kiwiserver.targets import ram
+from kiwiserver.targets.coreos_ram import live as ram
 from kiwiserver.util import KiwiError
 
 

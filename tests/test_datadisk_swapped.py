@@ -14,7 +14,7 @@ import test_datadisk_keys as keys
 import test_kiwiserver
 from test_kiwiserver import write
 from kiwiserver import atrest, cli, config, datadisk, luks, remote, roles as rolesmod, tangkeys, unlock, util
-from kiwiserver.targets import debian
+from kiwiserver.targets.debian import install as debian
 from kiwiserver.util import KiwiError
 
 PW, OLD, URL, TREE = keys.PW, keys.OLD, keys.URL, keys.TREE
@@ -54,7 +54,7 @@ class Machine(keys.OnTheMachine):
 
     def none(self):
         """An apply after the last data disk was taken out of the settings."""
-        script = "set -euo pipefail\n" + "\n".join(rolesmod.no_mount_lines()).replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")) + "\nks_mounts\n"
+        script = "set -euo pipefail\n" + "\n".join(rolesmod.no_mount_lines()).replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")) + "\nks_data_mounts\n"
         r = subprocess.run(["bash", "-c", script], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 

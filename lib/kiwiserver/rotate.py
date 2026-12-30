@@ -476,27 +476,30 @@ def note_given(fleet, ms, hosts):
         fleet.change_pins(lambda pins: (pins.update(have), seedline.note(pins, fleet, hosts)))
 
 
-def set_aside(fleet, ms, host):
-    """A machine leaves the network: its databases' passwords, its data disks' keys and its onion services' keys, the ones it
-    has now and the ones noted before, under removed/ with the date. How many."""
+def aside_of(fleet, ms, host):
+    """A machine leaves the network: what `aside` needs to know of it once it is out of the fleet file, {} where nothing is kept."""
     if not fleet.has_seed() and not fleet.pins():
-        return 0
-    own = (host.hostname + "/", "onion/%s/" % host.name)        # (its onion services' addresses and client keys: by its name)
-    of = lambda pins, mark="": [k for k in pins if k.startswith(tuple(mark + o for o in own))]     # noqa: E731
-    have = {k: v for k, v in (_kept_of(fleet, ms, [host]) if fleet.has_seed() else {}).items() if k.startswith(own)}
+        return {}
+    own = [host.hostname + "/", "onion/%s/" % host.name]        # (its onion services' addresses and client keys: by its name)
+    kept = _kept_of(fleet, ms, [host]) if fleet.has_seed() else {}
+    return {"host": host.hostname, "own": own, "have": {k: v for k, v in kept.items() if k.startswith(tuple(own))}}
 
-    def aside(pins):
-        for k in of(pins, GIVEN):
-            have.setdefault(k[len(GIVEN):], pins.pop(k))
-        for k in of(pins) + of(pins, TRIED):
-            have[k] = pins.pop(k)
-        for k in of(pins, THEIRS) + of(pins, seedline.HAD) + [seedline.NOTED + host.hostname]:
-            pins.pop(k, None)
-        for k in of(pins, config.MOVED):
-            have.setdefault(k[len(config.MOVED):], pins.pop(k))
-        for k, v in have.items():
-            config.pin_aside(pins, k, v)
-    fleet.change_pins(aside)
+
+def aside(pins, what):
+    """Its databases' passwords, its data disks' keys and its onion services' keys (`what`: aside_of), the ones it had and the ones
+    noted before, go under removed/ with the date. How many. Done again after a cut, it changes nothing more."""
+    of = lambda mark="": [k for k in pins if k.startswith(tuple(mark + o for o in what["own"]))]     # noqa: E731
+    have = dict(what["have"])
+    for k in of(GIVEN):
+        have.setdefault(k[len(GIVEN):], pins.pop(k))
+    for k in of() + of(TRIED):
+        have[k] = pins.pop(k)
+    for k in of(THEIRS) + of(seedline.HAD) + [seedline.NOTED + what["host"]]:
+        pins.pop(k, None)
+    for k in of(config.MOVED):
+        have.setdefault(k[len(config.MOVED):], pins.pop(k))
+    for k, v in have.items():
+        config.pin_aside(pins, k, v)
     return len(have)
 
 
@@ -1072,6 +1075,17 @@ def ca_skip(fleet, names, say=util.say):
     say("the finish does not wait for %s: it needs a new link file to know the new CA" % ", ".join(names))
 
 
+def ca_forget_skipped(fleet, linked):
+    """Left out of the wait (ca_skip) is only who is still `linked`."""
+    if not util.there(_state_path(fleet)):
+        return
+    state = load(fleet)
+    skip = (state.get("ca") or {}).get("skip") or []
+    if any(n not in linked for n in skip):
+        state["ca"] = dict(state["ca"], skip=[n for n in skip if n in linked])
+        _save(fleet, state)
+
+
 def ca_finishing(fleet, state):
     """Finish was cut off: the old CA is gone, or only the record still needs to be saved."""
     ca, d = state.get("ca") or {}, ca_dir(fleet)
@@ -1264,9 +1278,10 @@ def _rekey_configs(fleet, old, new):
     return done
 
 
-def plain_devices(fleet, key):
+def plain_devices(fleet, key, kiwi=()):
     """The devices with a plain WireGuard config naming this master's key: no agent follows for them, each needs
-    its new WireGuard config. Machines and desktops are left out: their agents follow."""
+    its new WireGuard config. Machines and desktops are left out: their agents follow, and the phones Kiwi carries
+    (`kiwi`: carried_by_kiwi): Kiwi takes the new key itself."""
     from . import clientagent
     try:
         desktops = set(clientagent.names(fleet))
@@ -1278,19 +1293,29 @@ def plain_devices(fleet, key):
         if not f.endswith(".conf") or f.startswith("."):
             continue
         name = f[:-len(".conf")].split("@")[0]
-        if name in desktops or name in out:
+        if name in desktops or name in out or name in kiwi:
             continue
         if _peer_key(util.read_text(os.path.join(p, f)), key, key) is not None:
             out.append(name)
     return out
 
 
-def new_key_words(fleet, master):
+def carried_by_kiwi(path, fleet, now=None):
+    """The devices that Kiwi is known to carry (kiwi-phones.json at `path`, the control node's), not those it only may carry."""
+    now, kept = time.time() if now is None else now, {}
+    with contextlib.suppress(KiwiError):        # (an unreadable list of desktops: every device counts as plain, as before)
+        kept = phones_kept(path, fleet, now) if path else {}
+    return [n for n in kiwi_phones(kept, now) if "unsure" not in kept[n]]
+
+
+def new_key_words(fleet, master, only=None):
     """What a switch of this master's key, done by the control node, takes from whoever starts it: a computer with a plain WireGuard app
     loses its VPN at that moment, and with it every answer of the control node. So its new key is said before (it is a public one).
-    "" when nobody here has such an app, or nothing is announced."""
+    "" when nobody here has such an app, or nothing is announced. `only`: the devices the control node lists for it; a phone whose Kiwi
+    has the key is not among them. None: it did not say."""
     entry = (load(fleet).get("wireguard") or {}).get(master) or {}
     devices = plain_devices(fleet, entry["old"]) if entry.get("new") and entry.get("old") and not entry.get("switched") else []
+    devices = [d for d in devices if only is None or d in only]
     return "" if not devices else (
         "%s %s a plain WireGuard app and no VPN after the switch until the config there has %s's new key: PublicKey = %s"
         % (", ".join(devices), "has" if len(devices) == 1 else "have", master, entry["new"]))
@@ -1359,6 +1384,19 @@ def _confirmed(h, tgt, reach, want, number, off=False, away=None):
                 tgt = reach(h)              # (to where it answers now)
 
 
+def _runs_new(h, entry, reach):
+    """After a switch that was cut off: does the master run with the new key, and has it saved? Ending it cuts nobody more off then. Only
+    the master's own answer now says so, never a report."""
+    from . import wgplain
+    if (entry.get("put") or {}).get("to") != "new":
+        return False
+    try:
+        running, saved, _number = wgplain.ask(h, reach(h))
+    except KiwiError:
+        return False
+    return running == saved == entry["new"]
+
+
 def _change_key(fleet, state, entry, h, to, reach, runner, say, keep):
     """The master, and all that follows it, onto one of its rotation's two keys: `to` "new" (the switch) or "old" (the way back).
     entry["put"] = {to, number, at} is on the disk before the master is touched, and stands until the network's data name the same key:
@@ -1383,8 +1421,14 @@ def _change_key(fleet, state, entry, h, to, reach, runner, say, keep):
         running, saved, number = "", "", 0
     if to == "new" and before:              # (for the way back: the network's data have it only until the switch)
         util.write_text(_wg_key(fleet, name, "old"), before + "\n", 0o600)
-    lost = None
-    if not (running == saved == want and was.get("to") == to and was.get("number") == number):      # (else it has it: only its answer was lost)
+    # It has it: only its answer was lost, or what follows here was cut off. Its number may be lower than the record's (a second try cut
+    # off before its push): the data take the record's then, so that a push on its way is no newer key. Not on the way back, where a push
+    # of the new key can still be on its way: that one goes out again.
+    lost, put = None, int(was.get("number") or 0)
+    has = running == saved == want and was.get("to") == to and (number == put or to == "new" and number < put)
+    if has:
+        number = put
+    else:
         number = max(number, int(wgplain.Peers(fleet, h).state["server"].get("number") or 0), int(was.get("number") or 0)) + 1
         hand = entry.get("switch")
         entry["put"] = {"to": to, "number": number, "at": _stamp()}
@@ -1402,12 +1446,15 @@ def _change_key(fleet, state, entry, h, to, reach, runner, say, keep):
                 raise
         with wgplain.vpn_lock(fleet):       # (nobody's peer is added or taken out between the look at them and the push)
             now = wgplain.Peers(fleet, h).state
+            entry["put"]["at"] = _stamp()       # (keep() can take a minute: a report from before this says nothing of the key sent now)
+            _save(fleet, state)
             try:
                 wgplain.push(h, tgt, runner, state=dict(now, server=dict(now["server"], **wgplain.server_key(private, number))))
             except KiwiError as e:
                 lost = e                    # (it can have it all the same: the master says)
     try:
-        _confirmed(h, tgt, reach, want, number)
+        if not has:
+            _confirmed(h, tgt, reach, want, number)
     except KiwiError as e:
         says = "%s did not confirm its %s WireGuard key: %s%s. It may have either one" % (
             name, to, e, " (%s)" % lost if lost and str(lost) != str(e) else "")
@@ -1455,7 +1502,8 @@ def _standbys_take(fleet, state, entry, h, reach, runner, say, skip=()):
 
 
 def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False, cancel=False, why="",
-              say=util.say, runner=subprocess.run, waits=(), window="", keep=None, behind=None, named=(), anyway=False, skip=()):
+              say=util.say, runner=subprocess.run, waits=(), window="", keep=None, behind=None, named=(), anyway=False, skip=(),
+              kiwi=()):
     """A master's WireGuard key rotated in three steps: begun (the new key made and announced: every machine's
     pieces and every desktop's profile name it beside the old one), switch (the master's VPN server and its
     standby masters take it; every config the network keeps names it; machines and desktops whose tunnel to it
@@ -1465,15 +1513,15 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
     once every machine and desktop with a tunnel to it has the new key; the switch is at once with `switch`.
     `waits`: who a finish waits for (wireguard_waits): refused while there is one. `keep()`: the secret store onto the disk, and to
     the control node, before the master is touched. `behind()`: who a switch would cut off now (switch_waits); it goes on only when
-    each of them is in `named`, those a person confirmed, or with `anyway`. `skip`: machines a finish or cancel does not ask."""
+    each of them is in `named`, those a person confirmed, or with `anyway`. `skip`: machines a finish or cancel does not ask. `kiwi`: carried_by_kiwi."""
     if master not in fleet.hosts:
         raise KiwiError("%s is not a master of this network with a VPN server" % master)
     with _one(fleet, "wireguard:" + master):
         return _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, runner, waits, window, keep, behind, named, anyway,
-                          skip)
+                          skip, kiwi)
 
 
-def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, runner, waits, window, keep, behind, named, anyway, skip):
+def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, runner, waits, window, keep, behind, named, anyway, skip, kiwi):
     from . import wgconf, wgplain
     h = fleet.hosts.get(master)
     if h is None or getattr(h, "standby_of", None) or "vpn-server" not in (h.modules or []):
@@ -1497,7 +1545,7 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
             except KiwiError as e:
                 raise KiwiError("Cannot cancel. %s did not say which WireGuard key it has (%s)" % (master, e))
             if entry["new"] in (running, saved):
-                entry["put"] = {"to": "new", "number": number, "at": _stamp()}
+                entry["put"] = {"to": "new", "number": number, "at": _stamp(), "found": True}       # (no switch of ours: not ended by itself)
                 entry["switch"] = "hand"
                 _save(fleet, state)
                 raise util.Worded("%s has its new WireGuard key. Put the old one back first (--back)" % master,
@@ -1522,11 +1570,11 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
             left = _standbys_take(fleet, state, entry, h, reach, runner, say)
             if left:
                 raise KiwiError("%s has its old WireGuard key; %s may still have the new one" % (master, ", ".join(left)))
-            return plain_devices(fleet, entry["old"])
+            return plain_devices(fleet, entry["old"], kiwi)
         changed = _change_key(fleet, state, entry, h, "old", reach, runner, say, keep)
         say("%s has its old WireGuard key again; %d configs name it again. Machines and desktops that took the new one "
             "go back by themselves the same way" % (master, changed))
-        return plain_devices(fleet, entry["old"])
+        return plain_devices(fleet, entry["old"], kiwi)
     if finish:
         if entry and entry.get("put"):
             raise KiwiError("the last change of %s's WireGuard key did not end: switch it again or put the old one back" % master)
@@ -1567,9 +1615,10 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
                 say("%s gets its VPN peers with its next update: %s" % (master, e))
             entry["standbys"] = _standbys(fleet, master)
             _standbys_take(fleet, state, entry, h, reach, runner, say)
-            return plain_devices(fleet, entry["new"])
+            return plain_devices(fleet, entry["new"], kiwi)
         waiting = behind() if behind and not anyway else []
-        if any(n not in named for n, _why in waiting):
+        # (one that was cut off on the new key is ended whoever is away; before anything is sent they are asked about again: kept)
+        if any(n not in named for n, _why in waiting) and not _runs_new(h, entry, reach):
             raise not_fetched(master, waiting)
 
         def kept():
@@ -1579,7 +1628,7 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
             if any(n not in named for n, _why in now):
                 raise not_fetched(master, now)
         changed = _change_key(fleet, state, entry, h, "new", reach, runner, say, kept)
-        devices = plain_devices(fleet, entry["new"])
+        devices = plain_devices(fleet, entry["new"], kiwi)
         say("%s answers with its new WireGuard key; %d configs the network keeps name it. Machines and desktops follow by "
             "themselves: with their next pieces or profile, or after 150 s without an answer" % (master, changed))
         if devices:
@@ -1594,7 +1643,7 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
                 if window and entry.get("switch") == "window" else
                 "the control node switches it once every machine and desktop has it" if entry.get("switch") == "window" else
                 "it switches when a person says so")))
-        return plain_devices(fleet, entry["new"] if entry.get("switched") else entry["old"])
+        return plain_devices(fleet, entry["new"] if entry.get("switched") else entry["old"], kiwi)
     from . import machinekey
     both = machinekey.on_master(state, master)
     if both:
@@ -1613,7 +1662,7 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
     rot[master] = {"address": address, "old": old, "new": wgconf.public_key(private), "begun": _stamp(), "switched": None,
                    "why": why, "switch": "window"}
     _save(fleet, state)
-    devices = plain_devices(fleet, old)
+    devices = plain_devices(fleet, old, kiwi)
     say("%s has a new WireGuard key, announced to every machine (with its next pieces) and desktop (with its next profile); "
         "nothing changes yet. The control node switches it %s once they all have it; --switch does it now" % (
             master, "in its maintenance window (%s)" % window if window else "(it has no maintenance window)"))
@@ -1826,6 +1875,41 @@ def switch_waits(fleet, master, reports_dir, seen, phones, now=None):
         fleet, phones_kept(phones, fleet, now), e["old"], e["new"], now)
 
 
+def says_new(entry, report):
+    """Does the master's last report say that it runs with the new key, after a switch that was cut off? Then the control node plans its
+    end whoever is away. The job asks the master itself before it believes it (_runs_new)."""
+    t = told(report)
+    return (entry.get("put") or {}).get("to") == "new" and t["server"] == t["runs"] == entry["new"]
+
+
+HAND_WAITS = 900        # seconds after which a switch by hand that was cut off is ended by the control node
+
+
+def put_at(entry):
+    """When the last change of this master's key was sent to it, in seconds; 0 when that is not known."""
+    try:
+        return datetime.datetime.fromisoformat((entry.get("put") or {}).get("at") or "").timestamp()
+    except ValueError:
+        return 0
+
+
+def switch_unsure(entry, report, came):
+    """Was a switch cut off on the new key, and has the master not said since which key it runs with (`report`: its last one, `came`: when)?
+    A switch by hand asks the master itself then, and is refused by its answer (_runs_new). Once a report names another key, whoever
+    would be cut off is asked about before the job, as at any other switch."""
+    return (entry.get("put") or {}).get("to") == "new" and (not came or came < put_at(entry) or told(report)["runs"] is None)
+
+
+def keeps_its_key(entry, report, came):
+    """Did a change of this master's key not end, and may the master have the key it was sent (`report`: its last one, `came`: when)?
+    The network's data and so its pieces name the other one: they would put that back on the master. Its pieces wait until the change
+    ended, or until the master says that the key never arrived. Not a report that was on its way while the key was sent, nor one that
+    does not say which key it has (its VPN server was just starting)."""
+    put, t = entry.get("put") or {}, told(report)
+    return bool(put) and (not came or came < put_at(entry) + TAKES or None in (t["runs"], t["server"])
+                          or entry.get(put.get("to")) in (t["runs"], t["server"]))
+
+
 def _agent_why(t, desktop):
     """Why an agent cannot say yet, or ''."""
     if desktop:
@@ -1959,7 +2043,8 @@ def plan(fleet, control_ways=(), ms=None, unknown=()):
     for k in other_keys(fleet):
         rows.append(("SSH key %s" % (k if not config.is_ssh_key(k) else " ".join(k.split()[2:]) or k.split()[1][-12:]),
                      "an SSH key of yours", "by hand: change admin.ssh_keys, then apply"))
-    if "control" in control_ways:
+    from . import controlsync
+    if "control" in control_ways and not controlsync.by_accounts(os.path.dirname(os.path.abspath(fleet.path))):
         rows.append(("The network password", "", "on the page: Controllers, Change password"))
     if ms is not None and fleet.has_seed():
         gen = generated(fleet, ms)

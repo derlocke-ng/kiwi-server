@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import time
@@ -69,7 +70,12 @@ LIMIT = 64 * 1024
 # 62: the watch stays awake when the bus goes just as a round ends
 # 64: each answer signed for its request, and the result of an update once it ends
 # 65: read the answer's headers in any case and keep whole letters in the result of an update
-VERSION = 66        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 67: leave takes the locks of a managed computer away too; its logins and sudo stay
+# 68: says that it is a laptop (Disk unlock names a VPN group's PCs and laptops, backlog 460); leave waits for a run under way, and switches
+#     a kill switch off that the network had switched on (on its own word alone)
+# 69: a connection that wg_next turned to a key the network has forgotten since is made anew from its profile
+# 70: the name of its VPN connection is written in one step: a power cut left an empty file, and Auto-connect did nothing from then on
+VERSION = 70        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -85,6 +91,7 @@ echo "kernel $(uname -r)"
 echo "uptime $(cut -d. -f1 /proc/uptime)"
 c=$(timedatectl show -p NTPSynchronized --value 2>/dev/null); [ -n "$c" ] && echo "clock $c"        # kept right by a time server? (agent 21)
 echo "hostname $(cat /proc/sys/kernel/hostname)"
+case $(cat /sys/class/dmi/id/chassis_type 2>/dev/null) in 8|9|10|11|14|30|31|32) echo "chassis laptop" ;; esac      # (SMBIOS: portable to detachable)
 for i in $(ip -o link show type wireguard 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1); do
     echo "vpn $i $(ip -o -4 addr show dev "$i" 2>/dev/null | awk '{print $4}' | head -n 1)"
 done
@@ -229,11 +236,11 @@ if [ "${1:-}" = bind ]; then
         rpm-ostree kargs --append-if-missing=rd.neednet=1 --append-if-missing=ip=dhcp >/dev/null || exit 1
         command -v clevis >/dev/null 2>&1 || { echo "that counts from the next start: reboot the computer, then run this again"; exit 0; }
     elif command -v apt-get >/dev/null 2>&1; then
-        echo "clevis and its initramfs part, and the network at boot (apt, grub)"
+        echo "clevis and its initramfs part (apt)"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q clevis clevis-luks clevis-initramfs >/dev/null || exit 1
-        # ip=::::::dhcp, not ip=dhcp: clevis-initramfs takes field 6 of ip= as the device to wait for
-        mkdir -p /etc/default/grub.d && printf 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX ip=::::::dhcp"\n' > /etc/default/grub.d/kiwi-clevis.cfg
-        update-grub >/dev/null 2>&1 || echo "update-grub did not run: the initramfs may find no network" >&2
+        # No ip= for the kernel: clevis-initramfs asks for an address by itself where a cable is plugged in. With one, a laptop
+        # without a network waited for DHCP after its typed password too, more than five minutes (lab, Debian 13, 29 Dec 2026)
+        if [ -e /etc/default/grub.d/kiwi-clevis.cfg ]; then rm -f /etc/default/grub.d/kiwi-clevis.cfg; update-grub >/dev/null 2>&1; fi
     else
         command -v clevis >/dev/null 2>&1 || { echo "no rpm-ostree, no apt-get here: install clevis with its initramfs part, then run this again" >&2; exit 2; }
     fi
@@ -373,6 +380,10 @@ fi
 if [ "${1:-}" = leave ]; then
     # this computer leaves the network: everything the agent put on it goes, the agent last
     [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }
+    # a run under way would put back what goes here: its end is waited for a minute, then it is stopped. Never given up halfway: the
+    # network may have taken this computer off the VPN by now
+    exec 9>/run/kiwi-client-agent.lock
+    flock -w 60 9 || { systemctl stop -q kiwi-client-agent.service 2>/dev/null; flock -w 10 9; }
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
     nft delete table ip kiwi_client_near 2>/dev/null; nft delete table ip kiwi_client_way 2>/dev/null; ip route flush proto 76 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
@@ -380,10 +391,31 @@ if [ "${1:-}" = leave ]; then
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
     if [ -n "$con" ] && [ -f "$st/vpn.sum" ] && nmcli connection delete "$con" >/dev/null 2>&1; then echo "its VPN connection $con is gone"; fi
     if [ -n "$con" ] && [ -f "$st/vpn-b.sum" ] && nmcli connection delete "$con-b" >/dev/null 2>&1; then echo "its VPN connection $con-b is gone"; fi
-    # the kill switch's network file, after the connections it names (backlog 217). The kill switch stays on or off as it was
+    # the kill switch's network file, after the connections it names (backlog 217). Left on without the network's VPN, the kill switch blocks
+    # everything: what the network had switched on goes with it. A connection of the person's own in it, or a mode picked here, stays
     if [ -f "$st/killswitch.sum" ] && [ -e /etc/kiwi-killswitch/network.json ]; then
+        ks_is() { printf '%%s\n' "$1" | sed -n "s/^$2 = //p" | head -n 1; }
+        ks_yes() { [ "$(ks_is "$1" "$2" | tr 'A-Z' 'a-z')" = true ]; }
+        was=$(kiwi-killswitch status 2>/dev/null); now=$was
         rm -f /etc/kiwi-killswitch/network.json
-        echo "the kill switch no longer has the network's policy: its own settings apply again (left on, it blocks until you pick a connection or turn it off)"
+        echo "the kill switch no longer has the network's policy: its own settings apply again"
+        # (turned off only on its own word that it is on without a network and without a connection of the person's: no answer is none)
+        if [ -z "$(ks_is "$was" armed)" ]; then echo "the kill switch did not say whether it is on. If it blocks everything: sudo kiwi-killswitch disarm"
+        elif ks_yes "$was" armed; then
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do        # (it sees a moment later that the file is gone)
+                now=$(kiwi-killswitch status 2>/dev/null); [ -n "$(ks_is "$now" armed)" ] && [ -z "$(ks_is "$now" network)" ] && break; sleep 1
+            done
+            own=$(ks_is "$now" vpn)
+            if [ -z "$(ks_is "$now" armed)" ] || [ -n "$(ks_is "$now" network)" ]; then
+                echo "the kill switch did not say that the network's policy is gone, and stays on. If it blocks everything: sudo kiwi-killswitch disarm"
+            elif ! ks_yes "$now" armed; then :
+            elif [ -z "$(ks_is "$was" network)" ]; then echo "the kill switch stays on: the network's policy was not in force, it was turned on here (kiwi-killswitch disarm turns it off)"
+            elif [ -n "$own" ]; then echo "the kill switch stays on for your own connection $own: it blocks while that is not up, until you turn it off (kiwi-killswitch disarm)"
+            elif ! ks_yes "$was" network_locked && [ "$(ks_is "$was" network_mode)" != "$(ks_is "$was" network_default)" ]; then
+                echo "the kill switch stays on, as it was set here: it blocks until you pick a connection or turn it off (kiwi-killswitch disarm)"
+            elif kiwi-killswitch disarm >/dev/null 2>&1; then echo "the kill switch is off: the network had switched it on"
+            else echo "the kill switch is still on and blocks everything: sudo kiwi-killswitch disarm"; fi
+        fi
     fi
     for f in /etc/pki/ca-trust/source/anchors/kiwi-*.pem /usr/local/share/ca-certificates/kiwi-*.crt; do
         [ -f "$f" ] || continue
@@ -396,6 +428,19 @@ if [ "${1:-}" = leave ]; then
     done
     ks_gui_off
     if [ -f /etc/dconf/db/local.d/40-kiwi-killswitch ]; then rm -f /etc/dconf/db/local.d/40-kiwi-killswitch; dconf update 2>/dev/null; fi
+    # what only restricts a managed computer's people goes (software, roles, desktop). The network's logins and sudo stay: on one
+    # without a local password they are the only way in
+    rm -f /etc/polkit-1/rules.d/49-kiwi-managed.rules /etc/polkit-1/rules.d/49-kiwi-kvm.rules
+    if [ -f /etc/fapolicyd/rules.d/05-kiwi-roles.rules ]; then     # (stopped first, where the agent started it: without them it denies more)
+        [ -e "$st/fapolicyd.on" ] && systemctl disable --now -q fapolicyd 2>/dev/null
+        rm -f /etc/fapolicyd/rules.d/05-kiwi-roles.rules; fagenrules --load >/dev/null 2>&1
+        echo "its people's programs are as the system has them again (no roles)"
+    fi
+    if [ -f /etc/dconf/db/local.d/50-kiwi ] || [ -f /etc/dconf/db/local.d/locks/50-kiwi ]; then
+        rm -f /etc/dconf/db/local.d/50-kiwi /etc/dconf/db/local.d/locks/50-kiwi; dconf update 2>/dev/null
+        echo "its desktop settings are its people's again"
+    fi
+    [ ! -f /etc/sudoers.d/kiwi-network ] || echo "logins with the network's accounts and its admins' sudo stay on this computer (kanidm-unixd, /etc/sudoers.d/kiwi-network)"
     if [ -e "$st/tailscale.off" ] && systemctl unmask -q tailscaled.service 2>/dev/null; then echo "Tailscale is no longer masked (not started)"; fi
     rm -f /etc/default/grub.d/kiwi-clevis.cfg
     rm -rf "$d" "$st" /etc/systemd/system/kiwi-client-agent.service /etc/systemd/system/kiwi-client-agent.timer \
@@ -960,6 +1005,7 @@ forget() {      # the masters are the other end of its VPN again: when its watch
 # shell's own, and what they find goes into a variable, not through a subshell
 clock() { printf -v NOW '%%(%%s)T' -1; }                               # NOW: the time in seconds
 line() { local l_=; [ ! -e "$2" ] || IFS= read -r l_ 2>/dev/null < "$2"; printf -v "$1" %%s "$l_"; }       # VAR FILE: its first line
+one_step() { [ "$(cat "$1" 2>/dev/null)" = "$2" ] || { printf '%%s\n' "$2" > "$1.new" && put "$1"; }; }     # FILE WORD: the same, never left empty by a cut
 note() { local n_; line n_ "$1"; [ "$n_" = "$2" ] || echo "$2" > "$1"; }                                       # FILE WORD: written only when it is another
 declare -A MN=() MA=() MH=() MC=()
 masters_read() { # the masters of its profile, each by its letter: MN its name, MC its connection, MA its address there (a second master's is in its
@@ -1817,9 +1863,12 @@ look() {        # [quick]: one look: the mode, the masters' connections with it,
     # nothing else is asked then, so that a laptop's watch costs next to nothing between two changes. One at a time with the
     # profile's apply, which changes the same connections (the lock, review of 18 Dec 2026)
     LOOKED=
-    [ -s "$st/masters" ] && [ -s "$st/vpn.name" ] && command -v nmcli >/dev/null 2>&1 || return 0
+    [ -s "$st/masters" ] && { [ -s "$st/vpn.name" ] || [ -s "$st/vpn.sum" ]; } && command -v nmcli >/dev/null 2>&1 || return 0
     [ -d "$wst" ] || mkdir -m 0700 "$wst" 2>/dev/null
     exec 7>"$wst/lock"; flock -n 7 || return 0
+    # (its connection was made and the name is empty: a power cut in an agent before 70)
+    [ -s "$st/vpn.name" ] || one_step "$st/vpn.name" "$(sed -n 's/^connection //p' "$st/vpn.profile" 2>/dev/null | head -n 1)"
+    [ -s "$st/vpn.name" ] || { exec 7>&-; return 0; }
     looked "${1:-}"
     exec 7>&-                               # (closed is given back: nothing it started goes on)
 }
@@ -2178,6 +2227,16 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     mkdir -m 0700 "$wst" 2>/dev/null
     ( flock -w 30 7 || say "its VPN waited 30 s for Auto-connect's watch, and is set up all the same"; vpn_part "$p" ) 7>"$wst/lock"
 }
+peer_key() {    # CONNECTION: the WireGuard key of its master as NetworkManager has it now (wg_next may have turned it), or nothing
+    local kf; kf=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$1" '$1 == n {print $2; exit}')
+    [ -n "$kf" ] && [ -f "$kf" ] && sed -n 's/^\[wireguard-peer\.\([A-Za-z0-9+/=]*\)\]$/\1/p' "$kf" | head -n 1
+}
+forgotten_key() { # CONNECTION LETTER VPN: does it name a master's key that neither its profile's config (VPN, base64) nor an announcement
+    # names? wg_next turned it, and the network went back and forgot that key: the config is the one of before, so nothing else puts it right
+    local k; k=$(peer_key "$1"); [ -n "$k" ] || return 1
+    awk -v l="$2" -v k="$k" '$1 == l && ($3 == k || $4 == k) {f = 1} END {exit !f}' "$st/vpn-next" 2>/dev/null && return 1
+    ! printf '%%s' "$3" | base64 -d 2>/dev/null | grep -E '^[[:space:]]*PublicKey[[:space:]]*=' | tr -d ' \t' | grep -qxF "PublicKey=$k"
+}
 vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connections, one for each master, and the kill switch's file with them.
     # `again`: from what it kept of its last profile, inside a look (conns_again); LETTERS: these masters' connections are made anew at
     # the address follow found, all else as it was
@@ -2204,7 +2263,7 @@ vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connectio
     killswitch
     [ -n "$vpn" ] || return 0
     command -v nmcli >/dev/null 2>&1 || { say "no NetworkManager here: the profile's VPN is not set up"; return 1; }
-    mode=$(sed -n 's/^vpn_mode //p' "$p"); search=$(sed -n 's/^search //p' "$p"); echo "$mode" > "$st/vpn.mode"
+    mode=$(sed -n 's/^vpn_mode //p' "$p"); search=$(sed -n 's/^search //p' "$p"); one_step "$st/vpn.mode" "$mode"
     # (the mode and the connection its person protects in own, asked once; which were up before)
     unset ACTIVE FILES; ks_now; first=$(mode_of); own=; [ "$first" != own ] || own=$(printf '%%s\n' "$STAT" | ks_key vpn)
     on=yes; case $first in own|off) on=no ;; esac
@@ -2216,7 +2275,8 @@ vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connectio
         [ "$first" = full ] || echo none > "$st/exit"
     fi
     sum=$(printf '%%s%%s' "$vpn" v2 | sha256sum | cut -d' ' -f1)
-    if [ "$sum" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] || [ "${anew//[!a]/}" = a ] || ! nmcli -t -f NAME connection show | grep -qx "$con"; then
+    forgotten_key "$con" a "$vpn" && anew=${anew}a
+    if [ "$sum" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] || [ -n "${anew//[!a]/}" ] || ! nmcli -t -f NAME connection show | grep -qx "$con"; then
         tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1       # nmcli names the connection after the file; in memory only
         printf '%%s' "$vpn" | base64 -d > "$tmp/$con.conf" && chmod 0600 "$tmp/$con.conf"
         every_way "$tmp/$con.conf"
@@ -2247,7 +2307,7 @@ vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connectio
         # another first connection (its group's exit changed, the order of its masters with it): the Internet goes
         # through it, not through the one that was the second while the first did not answer (agent 18)
         [ "$sum" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] && [ "$(cat "$st/exit" 2>/dev/null)" = b ] && rm -f "$st/exit"
-        echo "$sum" > "$st/vpn.sum"; echo "$con" > "$st/vpn.name"
+        one_step "$st/vpn.name" "$con"; echo "$sum" > "$st/vpn.sum"
         say "its VPN connection $con is made"; made=1
     fi
     # (`again`: only the one that was made anew is set and brought up; the other is as the looks keep it)
@@ -2261,7 +2321,8 @@ vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connectio
     # gone, the other answers, and its answers lead through it
     if [ -n "$vpnb" ]; then
         sum=$(printf '%%s%%s%%s' "$vpnb" "$mode" v2 | sha256sum | cut -d' ' -f1)
-        if [ "$sum" != "$(cat "$st/vpn-b.sum" 2>/dev/null)" ] || [ "${anew//[!b]/}" = b ] || ! nmcli -t -f NAME connection show | grep -qx "$conb"; then
+        forgotten_key "$conb" b "$vpnb" && anew=${anew}b
+        if [ "$sum" != "$(cat "$st/vpn-b.sum" 2>/dev/null)" ] || [ -n "${anew//[!b]/}" ] || ! nmcli -t -f NAME connection show | grep -qx "$conb"; then
             tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1
             printf '%%s' "$vpnb" | base64 -d > "$tmp/$conb.conf" && chmod 0600 "$tmp/$conb.conf"
             every_way "$tmp/$conb.conf"
@@ -2539,10 +2600,6 @@ cards_out() {   # CARDS: the cards with a default route that are none of the mas
         [ "$to$mask" = 0000000000000000 ] || continue
         case " $CARDS " in *" $d "*) ;; *) CARDS="$CARDS${CARDS:+ }$d" ;; esac
     done 2>/dev/null < /proc/net/route
-}
-peer_key() {    # CONNECTION: the WireGuard key of its master as NetworkManager has it now (wg_next may have turned it), or nothing
-    local kf; kf=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$1" '$1 == n {print $2; exit}')
-    [ -n "$kf" ] && [ -f "$kf" ] && sed -n 's/^\[wireguard-peer\.\([A-Za-z0-9+/=]*\)\]$/\1/p' "$kf" | head -n 1
 }
 ks_found() {    # LETTER NAME: the address the kill switch found for this master (from STAT): kiwi-killswitch 0.8.0 asks a master's `server` itself,
     # past the VPN, once no master has had a session for 20 s, and says `network_master_found = NAME ADDRESS[, NAME ADDRESS]`, NAME
@@ -2902,11 +2959,23 @@ systemctl restart %(unit)s.timer
 systemctl try-restart %(watch_unit)s.service
 systemctl start --no-block %(unit)s.service
 '''
-# its VPN connection and the CA it put in the system's trust stay: the person decides about those
-REMOVE = ("systemctl disable --now -q %s.timer 2>/dev/null || true; systemctl disable --now -q %s.service 2>/dev/null || true; "
-          "rm -rf %s %s /var/lib/kiwi-client "
-          "/etc/systemd/system/%s.service /etc/systemd/system/%s.timer /etc/systemd/system/%s.service; systemctl daemon-reload"
-          % (UNIT, WATCH_UNIT, DIR, SCRIPT_PATH, UNIT, UNIT, WATCH_UNIT))
+LEAVE_UNIT = "kiwi-client-leave"
+
+
+def leave_there(name, url="", ca=""):
+    """For `desktop remove --ssh`, on that computer: its own `leave`, when it says that it is this desktop. "leaves"; "is NAME": another
+    one, nothing is touched; "other URL": one of that name in another network; "": no agent of a network there; "old": an agent that
+    would take `leave` for a report. In a unit of its own: the SSH connection may come over the VPN that goes with it.
+    Another network: it knows neither this one's control page (`url`) nor its CA. One of them alone may have changed while it was off."""
+    lines = [c.split()[-2] for c in re.findall("BEGIN CERTIFICATE-+(.*?)-+END", ca, re.S) if len(c.split()) > 1]    # (of its signature)
+    return ("is=$(sed -n 's/^NAME=//p' %(dir)s/conf 2>/dev/null | head -n 1); [ -n \"$is\" ] || exit 0\n"
+            "[ \"$is\" = %(name)s ] || { echo \"is $is\"; exit 0; }\n"
+            "at=$(sed -n 's/^URL=//p' %(dir)s/conf | head -n 1)\n%(same)s"
+            "[ -x %(script)s ] && grep -qF '= leave ]' %(script)s 2>/dev/null || { echo old; exit 0; }\n"
+            "systemd-run --quiet --collect --unit=%(unit)s %(script)s leave || exit\necho leaves\n"
+            % {"dir": DIR, "name": shlex.quote(name), "script": SCRIPT_PATH, "unit": LEAVE_UNIT,
+               "same": "[ \"$at\" = %s ] || grep -qsxF %s %s/ca.pem || { echo \"other $at\"; exit 0; }\n" % (
+                   shlex.quote(url), " ".join("-e " + shlex.quote(x) for x in lines), DIR) if url and lines else ""})
 
 
 def names(fleet):
@@ -3180,6 +3249,8 @@ def parse(text):
             out[k] = int(v)
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
             out[k] = plain(v)[:200]
+        elif k == "chassis" and v == "laptop":     # (agent 68)
+            out[k] = v
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
             out[k] = v
         elif k == "exit_gateway" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .:()-]{0,79}", v):     # or the node at home (agent 55)
@@ -3804,7 +3875,7 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, agent=None, page=
         # its first connection goes to the master its Internet goes through: its group's exit (vpn-server.groups.NAME
         # .exit), else the network's first master; the agent moves the Internet to the other when that one is gone
         from . import access as accessmod
-        order = fleet.exit_order(accessmod.device_address(util.read_text(conf), fleet.mesh_of(every[0])))
+        order = fleet.exit_order(accessmod.device_address(util.read_text(conf), fleet.mesh_of(every[0])), name)
         if not os.path.isfile(at(order[0])):
             order = every           # no place on its exit yet: as before
     first = at(order[0]) if order else conf

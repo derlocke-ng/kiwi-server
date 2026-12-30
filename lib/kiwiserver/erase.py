@@ -277,6 +277,13 @@ def whose(part, user, m):
     return dict(got, kind="theirs" if got["theirs"] else got["why"])
 
 
+def _paperless_ref(ref):
+    try:
+        return str(int(ref))
+    except (TypeError, ValueError, OverflowError):
+        raise KiwiError("%r is not a Paperless user ID." % (ref,)) from None
+
+
 def users(part, out, name, m):
     """The users an app of IDS keeps for the ids, the name and the address, from its answer to find_script: [{ref, id, ...}]."""
     lines = out.splitlines()
@@ -305,7 +312,7 @@ def users(part, out, name, m):
         raise KiwiError("%s did not answer" % label(part))
     if part == "paperless":
         # (one user may have several sign-ins, connected by hand in the profile: theirs only when all of them are)
-        return [{"ref": str(int(u["id"])), "id": next((x for x in u["uids"] if x != meant(m)), (u["uids"] or [""])[0]),
+        return [{"ref": _paperless_ref(u["id"]), "id": next((x for x in u["uids"] if x != meant(m)), (u["uids"] or [""])[0]),
                  "several": len(set(u["uids"])) > 1, "documents": int(u.get("documents") or 0)} for u in got]
     return [{"ref": str(u["id"]), "id": str(u.get("oauth") or ""), "assets": int(u.get("assets") or 0), "gone": bool(u.get("gone"))} for u in got]
 
@@ -519,7 +526,7 @@ def erase_script(part, m, name, ref):
         return h + '$rt exec --user 33 nextcloud-aio-nextcloud php /var/www/html/occ user:delete %s\n' % shlex.quote(ref)
     if part == "paperless":
         return h + ('$rt exec -e KIWI_REF=%s --user paperless -w /usr/src/paperless/src "$p-paperless" python3 manage.py shell -c %s\n'
-                    % (shlex.quote(str(int(ref))), shlex.quote(PAPERLESS_ERASE)))
+                    % (shlex.quote(_paperless_ref(ref)), shlex.quote(PAPERLESS_ERASE)))
     if part == "immich":
         if not re.fullmatch(r"[0-9a-f-]{36}", ref):
             raise KiwiError("not an Immich user: %r" % ref)

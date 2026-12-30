@@ -182,8 +182,17 @@ WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: 
         "secrets/" + storemod.EMERGENCY_COPY_KEY: storemod.EMERGENCY}
 
 
-def way_words(name):
-    return {"control": "the network password", "recovery": "the recovery key", storemod.EMERGENCY: "the emergency key"}.get(
+OWN_KEY = "the control node's key"
+
+
+def _own_key(*trees):
+    """Is the control node's key its own in one of these trees' lists (storeopen.py), and not made by a network password?"""
+    return any(storemod.CONTROL_OWN in _text(t) for t in trees if t)
+
+
+def way_words(name, *trees):
+    """A key of the list in words. `trees`: whose lists say whether the control node's key comes from a network password."""
+    return {"control": OWN_KEY if _own_key(*trees) else "the network password", "recovery": "the recovery key", storemod.EMERGENCY: "the emergency key"}.get(
         name, "the controller key of %s" % name)
 
 
@@ -211,7 +220,7 @@ def merge_ways(base, here, there, keep=None):
         for side, side_ways, its in ((here, h, hr), (there, t, tr)):
             if sorted(ways) == sorted(side_ways) and lines == its:
                 return side[WAYS]
-        return storemod.Store._ways_text(ways, storemod.list_id(texts[1]), lines).encode()
+        return storemod.Store._ways_text(ways, storemod.list_id(texts[1]), lines, _own_key(here, there)).encode()
 
     of = lambda ways, name: [k for n, k in ways if n == name]           # noqa: E731
 
@@ -228,7 +237,7 @@ def merge_ways(base, here, there, keep=None):
         if not changed or keep:
             return answer(moved[1] if not changed else h if keep == "here" else t, [], h + t)
         return answer(h, ["the secret store's keys (hybrid on one side only, and the other side changed: %s)"
-                          % ", ".join(sorted({way_words(n) for n in changed}))])
+                          % ", ".join(sorted({way_words(n, here, there) for n in changed}))])
 
     names = [{k: n for n, k in ways} for ways in (b, h, t)]
 
@@ -256,7 +265,7 @@ def merge_ways(base, here, there, keep=None):
         if len(of(h, name)) != 1 or len(of(t, name)) != 1 or len(of(ways, name)) != 2:
             continue                        # (a name one side has twice names no one key: all of them stay)
         if not keep:
-            both.append(way_words(name))
+            both.append(way_words(name, here, there))
         drop = of(t, name)[0] if keep != "there" else of(h, name)[0]
         ways.remove((name, drop))
         lost.append((name, drop))
@@ -312,7 +321,7 @@ def not_known(here, there):
     """(what the other side did not know when it was saved, in words: who was removed here, or a new recovery key or network password;
     whether one that was removed may have saved it)."""
     h, t = [set(storemod.folder_keys_in(x.get(FOLDER_KEYS))) for x in (here, there)]
-    new = [way_words(n).replace("the ", "the new ") for n in NEVER_OUT if _replaced(here, there, n)]
+    new = [way_words(n, here, there).replace("the ", "the new ") for n in NEVER_OUT if _replaced(here, there, n)]
     if not new:
         return "who was removed here", True
     gone = {k for (k, _tag), back in storemod.list_removed(_text(here)).items() if not back} - {storemod.key_sum(k) for _n, k in _keys_of(there, *NEVER_OUT)}
@@ -326,6 +335,23 @@ def own_ways(merged, here, there):
     return _finished(now, storemod.list_removed(_text(merged)), dict.fromkeys(NEVER_OUT, here), here, there, ways)
 
 
+def with_own_keys(tree, there):
+    """The tree with the other side's network password, recovery key and emergency key, and what goes with each. A side that moved to
+    another kind of key stays as it is: the two lists cannot become one (merge_ways asks)."""
+    mine, theirs = [storemod.list_ways(_text(x)) for x in (tree, there)]
+    if {storemod.is_pq(k) for _n, k in mine} != {storemod.is_pq(k) for _n, k in theirs}:
+        return tree
+    out = dict(tree)
+    out[WAYS] = _finished([w for w in mine if w[0] not in NEVER_OUT] + _keys_of(there, *NEVER_OUT), storemod.list_removed(_text(tree)), {
+        n: there for n in NEVER_OUT}, tree, there)[0]
+    for path, name in WITH.items():
+        if _keys_of(tree, name) != _keys_of(there, name):
+            out.pop(path, None)
+            if path in there:
+                out[path] = there[path]
+    return out
+
+
 def _finished(ways, removed, sides, here, there, before=()):
     lines = storemod.list_removals(list(before) or ways, ways, removed)
     for x in (here, there):                         # (as the side has it which holds the same)
@@ -333,7 +359,7 @@ def _finished(ways, removed, sides, here, there, before=()):
             text = x[WAYS]
             break
     else:
-        text = storemod.Store._ways_text(ways, storemod.list_id(_text(here)), lines).encode()
+        text = storemod.Store._ways_text(ways, storemod.list_id(_text(here)), lines, _own_key(here, there)).encode()
     return text, {name: sides[name] for name in NEVER_OUT if _keys_of(here, name) != _keys_of(there, name)}, []
 
 
@@ -439,7 +465,7 @@ def list_rules(merged, here, there, me):
     now, had = [{k: n for n, k in storemod.list_ways(_text(x))} for x in (merged, here)]
     asks = late(here, there)[1] or bool(there) and not storemod.folder_keys_in(here.get(FOLDER_KEYS))
     moved = [sorted(way_words(n) for k, n in x.items() if k not in y and n not in NEVER_OUT) if asks else [] for x, y in ((had, now), (now, had))]
-    return (me in had and me not in now, [way_words(n) for n in NEVER_OUT if _keys_of(merged, n) != _keys_of(here, n)], *moved)
+    return (me in had and me not in now, [way_words(n, merged, here) for n in NEVER_OUT if _keys_of(merged, n) != _keys_of(here, n)], *moved)
 
 
 def new_ways(now, before):
@@ -448,7 +474,7 @@ def new_ways(now, before):
     n, b = [storemod.list_ways(_text(x)) for x in (now, before)]
     rekeyed = {storemod.is_pq(k) for _n, k in n} != {storemod.is_pq(k) for _n, k in b}
     had = {name if rekeyed else k for name, k in b}
-    return sorted({way_words(name) for name, k in n if (name if rekeyed else k) not in had})
+    return sorted({way_words(name, now, before) for name, k in n if (name if rekeyed else k) not in had})
 
 
 def ways_summary(here, there):

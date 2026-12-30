@@ -11,13 +11,20 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-from kiwiserver import backup, cli, copylogin, recovery  # noqa: E402
+from kiwiserver import backup, cli, copylogin, recovery, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 COPY_KEY = "ab" * 32
 
 
 class TestTheKey(unittest.TestCase):
+    def test_from_the_copy_key_alone(self):
+        with mock.patch("hashlib.scrypt", side_effect=AssertionError):
+            pair = copylogin.pair(COPY_KEY)
+            self.assertEqual(copylogin.pair(COPY_KEY + "\n"), pair)
+            self.assertNotEqual(copylogin.pair("cd" * 32)[1], pair[1])
+        self.assertNotEqual(copylogin.pair(COPY_KEY, "")[1], pair[1])
+
     def test_from_both_and_always_the_same(self):
         private, public = copylogin.pair(COPY_KEY, "a long password")
         self.assertEqual(copylogin.pair(COPY_KEY, " a long password ")[1], public)      # (as the page takes it)
@@ -92,6 +99,26 @@ class TestOnAMachine(unittest.TestCase):
 class TestAsking(unittest.TestCase):
     KEY = "AGE-SECRET-KEY-1" + "Q" * 58
 
+    def test_both_are_asked_for_at_once(self):
+        """As before there were accounts: no failed try first. Where admins log in with accounts the password stays empty."""
+        args = types.SimpleNamespace(archive=None, ssh=None, fetch="papaya", recovery_file=None, into="/nowhere")
+        denied = util.NamedError("copy-login-refused", "refused")
+        with mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch.object(backup, "recovery_key", return_value=self.KEY), \
+                mock.patch.object(backup, "kind", return_value="store"), mock.patch.object(cli, "restore_copy"), \
+                mock.patch("getpass.getpass", side_effect=["last password", "", "wrong"]) as ask, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(copylogin, "fetch", side_effect=[b"copy", b"copy", denied]) as fetch:
+            cli.cmd_restore(args)
+            cli.cmd_restore(args)
+            with self.assertRaisesRegex(KiwiError, "refused"):
+                cli.cmd_restore(args)
+            self.assertEqual([c.args[2] for c in fetch.call_args_list], ["last password", None, "wrong"])
+            self.assertEqual(ask.call_count, 3)
+            self.assertIn("empty if admins log in with accounts", ask.call_args.args[0])
+
+    def test_one_line_on_stdin(self):
+        with mock.patch.object(sys, "stdin", io.StringIO(self.KEY.lower() + "\n")):
+            self.assertEqual(cli.fetch_secrets(None), (self.KEY, None))
+
     def fetch(self, rc, out=b"", err=b""):
         with mock.patch("kiwiserver.store.is_identity", lambda k: k.startswith("AGE-SECRET-KEY-1")):
             return copylogin.fetch("203.0.113.40", self.KEY, "pw", runner=lambda argv, **kw: subprocess.CompletedProcess(argv, rc, out, err))
@@ -120,6 +147,29 @@ class TestAsking(unittest.TestCase):
 
 
 class TestRecovery(unittest.TestCase):
+    def test_only_the_recovery_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            copylogin.note(d, "ssh-ed25519 old", recovery="ssh-ed25519 first")
+            self.assertTrue(copylogin.note(d, recovery="ssh-ed25519 next", now=9))
+            self.assertFalse(copylogin.note(d, recovery="ssh-ed25519 next", now=10))
+            mine = copylogin.read(d)
+            self.assertEqual(mine, {"recovery": "ssh-ed25519 next", "at": 9})
+            state = {"copy": {"hosts": {"a": 8}}}
+            self.assertTrue(copylogin.waits(mine, state))
+            self.assertTrue(copylogin.waits(mine, {"copy": {"hosts": {"a": 9}}}))       # (the same second: it may be the old one's)
+            self.assertFalse(copylogin.waits(mine, {"copy": {"hosts": {"a": 10}}}))
+            copylogin.stored(state, "a", mine["recovery"])
+            self.assertEqual(copylogin.ready(mine, state, ["a"]), ["a"])
+
+    def test_not_alone_beside_a_password(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertTrue(copylogin.note(d, "ssh-ed25519 pw", recovery="ssh-ed25519 key", alone=False, now=1))
+            self.assertEqual(copylogin.read(d), {"key": "ssh-ed25519 pw", "at": 1})
+            self.assertFalse(copylogin.note(d, recovery="ssh-ed25519 key", alone=False, now=2))
+            copylogin.note(d, recovery="ssh-ed25519 key", now=3)
+            self.assertTrue(copylogin.note(d, recovery="ssh-ed25519 key", alone=False, now=4))
+            self.assertEqual(copylogin.read(d), {"key": "ssh-ed25519 pw", "at": 4})
+
     def test_the_machine_to_fetch_from(self):
         def host(name, modules=(), wg_host="", port=22):
             return types.SimpleNamespace(name=name, modules=list(modules), role_settings_raw={"vpn-server": {"wg_host": wg_host}} if wg_host else {},

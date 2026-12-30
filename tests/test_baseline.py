@@ -187,7 +187,7 @@ class TestWhatIsOpen(unittest.TestCase):
 class TestRuleset(unittest.TestCase):
     def host(self, target="debian", **cfg):
         return types.SimpleNamespace(target=target, hostname="lime.home", admin={"ssh_port": cfg.pop("ssh_port", 22)},
-                                     cfg=cfg)
+                                     cfg={"network": {"dhcp": True}, **cfg})
 
     def bundle(self, ports, modules, owners=None):
         return types.SimpleNamespace(ports=ports, modules=modules, port_modules=owners or {}, compose={})
@@ -199,7 +199,11 @@ class TestRuleset(unittest.TestCase):
             ("tcp 22", "ssh"), ("udp 3478", "turn"), ("udp 49152-49200", "turn"), ("tcp 80", "reverse-proxy"), ("vrrp", "vip")])
         text = baseline.ruleset(self.host(), b, ssh_ports=[22])
         self.assertIn('udp dport { 3478, 49152-49200 } accept comment "turn"', text)
-        self.assertIn('ip protocol 112 accept comment "vip (VRRP)"', text)
+        self.assertIn('        ip protocol 112 accept comment "vip (VRRP)"', text.splitlines())        # (no fixed address: its LAN is not known)
+        text2 = baseline.ruleset(self.host(network={"dhcp": False, "address": "192.168.1.64/24"}), b, ssh_ports=[22])
+        self.assertIn('        ip saddr 192.168.1.0/24 ip protocol 112 accept comment "vip (VRRP)"', text2.splitlines())
+        r = self.nft_check(text2)
+        self.assertTrue(r is None or r.returncode == 0, r and r.stderr)
         self.assertIn('"kiwi-mesh-*"', text)
         self.assertNotIn("bogus", text)
         self.assertNotIn("70000", text)

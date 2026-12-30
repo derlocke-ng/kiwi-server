@@ -115,7 +115,9 @@ looks after takes it by itself:
    agent that Kiwi Agent installed). One that reaches the control node gets new pieces or a new
    profile with the new key anyway. Kiwi does the same for its phone after 3 minutes without a
    handshake (kiwi-app 0.1.211). A device with only a WireGuard app needs its new WireGuard
-   config: its QR code on Devices. The control page lists those devices before the switch.
+   config: its QR code on Devices. The control page lists those devices before the switch. A phone
+   that had not fetched the new key before a *Switch now* has no VPN until Kiwi is opened there: the
+   page names it, and *Finish now* asks with its name.
 4. **Finish,** a day after every machine and desktop answers through the new key, and the master
    and its standby masters with it (*Finish now*: at once). The announcement leaves the pieces
    and profiles. Refused while one of them is behind.
@@ -123,7 +125,9 @@ looks after takes it by itself:
 **The way back:** before the switch, *Cancel* forgets the new key. After it, *Use old key* puts
 the old key on the master again, and the machines and desktops that took the new one
 go back the same way: silent for 150 seconds, the other key. The control node does not switch
-again by itself after that: *Switch now* does.
+again by itself after that: *Switch now* does. When the new key is forgotten before a desktop went back, its
+profile's config is the one it had all along: its agent makes a connection anew whose key neither that
+config nor an announcement names.
 
 ### The change on the master
 
@@ -141,6 +145,16 @@ A switch and the way back are the same change in two directions (`rotate._change
 When the master does not confirm, the note stays and the job says so. Nothing is rolled back by
 itself. *Switch now* or *Use old key* makes the change again; *Cancel* and *Finish* are refused
 until one of them ended.
+
+A switch that was cut off after the master took the new key is ended by the control node, whoever
+is away, once the master's report says that it runs with it: half an hour after its own last try,
+or at once when a person's *Switch now* was cut off; a quarter of an hour after that when only a
+person was to switch it (after *Use old key*).
+
+Until the change ended, the network's data name the key from before, and so would the master's
+pieces. The control node offers this master no pieces until then, or until the master says that
+the key never arrived. (Without that, a master ran with its old key again half a minute after the
+control node came back from a power cut, 29 December 2026.)
 
 Each key of a master has a number that only grows, in the network's data and in `wg0.conf`
 (`# Key = NUMBER MASTER`). A master refuses a `wg0.conf` with a lower number, so an answer that

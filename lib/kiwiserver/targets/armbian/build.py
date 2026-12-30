@@ -28,8 +28,8 @@ import shlex
 import subprocess
 import time
 
-from .. import bootrelay, config, luks, util
-from ..util import KiwiError
+from ... import bootrelay, config, luks, util
+from ...util import KiwiError
 
 CONTAINER = "kiwi-armbian-build"
 IMAGE = "docker.io/library/ubuntu:24.04"
@@ -97,6 +97,13 @@ done
 cd /armbian
 as() { HOME=/tmp setpriv --reuid="$(stat -c %%u .)" --regid="$(stat -c %%g .)" --clear-groups -- "$@"; }
 [ -d .git ] || { as git init -q . && as git remote add origin https://github.com/armbian/build; }
+# `release`: the newest release branch (v26.11). Armbian's own images come from there, and its cache has the kernels. Its `main` is
+# the development version: a board built from it on 27 Dec 2026 did not come up again after some restarts.
+if [ "$KIWI_REF" = release ]; then
+    KIWI_REF=$(as git -c safe.directory=/armbian ls-remote --heads origin 'refs/heads/v[0-9][0-9].[0-9][0-9]' | sed -n 's|.*refs/heads/||p' | sort | tail -n 1)
+    [ -n "$KIWI_REF" ] || { echo "armbian.builder: found no release branch at github.com/armbian/build" >&2; exit 1; }
+fi
+echo "armbian.builder: builds from $KIWI_REF of Armbian's build framework"
 # FETCH_HEAD is what this fetch got, also for a full commit id with no branch or tag of its own.
 as git -c safe.directory=/armbian fetch -q --depth 1 origin "$KIWI_REF"
 as git -c safe.directory=/armbian -c advice.detachedHead=false checkout -q FETCH_HEAD
@@ -222,7 +229,7 @@ class Builder:
         elif name in fleet.hosts:
             machine = fleet.hosts[name]
         if machine is not None:
-            from .. import remote
+            from ... import remote
             self.argv, self.name, self.root = ["ssh"] + remote.ssh_opts() + [remote.reach(machine)], machine.name, True
         else:
             self.argv, self.name, self.root = list(SSH) + [name], name, False
@@ -261,10 +268,12 @@ def customize(host):
         lines.append("echo 'extraargs=%s' >> /boot/armbianEnv.txt" % arg)
         # the system takes the same address from its first start, on that port (any Ethernet port
         # without one), before netplan's DHCP (10-netplan-*): no lease, no hunt for its address
+        # Not a phone on a USB cable (backlog 411): one "!" at the front turns the whole list round. cdc_ether and cdc_ncm are some
+        # phones' too, and real network cards': those stay in
         dns = "".join("DNS=%s\\n" % d for d in config.dns_servers(net))
         unit = ("# kiwi-server: the fixed address of this machine, as the fleet file says (network.address)\\n"
                 "[Match]\\nName=%s\\n\\n[Network]\\nAddress=%s\\nGateway=%s\\n%sDHCP=no\\n"
-                % (dev or "e*", iface, gw, dns))
+                % (dev or "e*\\nDriver=!rndis_host ipheth", iface, gw, dns))
         lines.append("install -d /etc/systemd/network")
         lines.append("printf '%s' > /etc/systemd/network/05-kiwi-static.network" % unit)
     return "\n".join(lines) + "\n"
@@ -297,7 +306,7 @@ def image(host, out_img):
     build = CONTAINER + "-" + secrets.token_hex(12)
     kernel = cfg.get("kernel_build") is True
     board = str(cfg["board"]).lower()
-    q = {"dir": shlex.quote(wdir), "ref": shlex.quote(str(cfg.get("build_ref") or "main")), "c": build, "image": IMAGE,
+    q = {"dir": shlex.quote(wdir), "ref": shlex.quote(str(cfg.get("build_ref") or "release")), "c": build, "image": IMAGE,
          "args": compile_args(cfg), "kernel_build": "yes" if kernel else "no", "board": shlex.quote("_" + board + "_")}
     util.say("%s: preparing Armbian's build framework on %s (%s)" % (host.name, builder.name, wdir))
     script = RUNTIME + PREPARE % q + UPLOAD + FETCH % dict(q, build=BUILD % q)
@@ -307,7 +316,7 @@ def image(host, out_img):
             if p.wait() == 75:
                 raise KiwiError("%s: a build is already running on %s" % (host.name, builder.name))
             raise KiwiError("%s: the builder %s is not ready" % (host.name, builder.name))
-        from .. import unlock
+        from ... import unlock
         keys = unlock.authorized_line(host)      # kiwi-server's unlock key, as apply writes it later (22 Nov 2026: the admin's was refused)
         key = luks.install_key(host)             # the one-time key: the first apply replaces it
         try:
@@ -358,7 +367,7 @@ def image(host, out_img):
     os.replace(part, out_img)
     size = os.path.getsize(out_img)
     util.say("%s: its disk image is ready, %s (%d MB, SHA-256 %s)" % (host.name, os.path.basename(out_img), size >> 20, digest.hexdigest()))
-    from .. import addflow          # (the lines Image ready shows after it, built once: addflow.BOARD_STEPS)
+    from ... import addflow          # (the lines Image ready shows after it, built once: addflow.BOARD_STEPS)
     util.say(util.do("%s: %s" % (host.name, " ".join(addflow.BOARD_STEPS)),
                      "%s: write it to its SD card (balenaEtcher, or xzcat %s | sudo dd of=/dev/sdX bs=4M conv=fsync); at its first "
                      "start its initramfs asks for the LUKS password in %s: kiwi-server unlock <network> %s --manual, then "

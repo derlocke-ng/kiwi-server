@@ -18,6 +18,9 @@ A phone becomes a controller when you add it: press **+**, choose **Smartphone**
 scans one QR code, which puts the phone on the VPN and joins it as a controller. With admin access the phone can
 download the stored LUKS passwords for machines with **Boot SSH** and use them offline.
 
+Without an invite, a computer joins by its person's login: in **Join as controller…**, type the control page's address and press
+**Join**. The browser opens the login. The computer must trust the network's CA certificate already.
+
 *Controller invites* lists the invites that are still valid. **Revoke…** makes one invalid before it is used.
 
 ## Say whose it is
@@ -25,6 +28,55 @@ download the stored LUKS passwords for machines with **Boot SSH** and use them o
 With the accounts app, use the control page to assign a person under **Controllers → ⋮ → Person…**. Another admin must assign your own controller.
 By default the first assignment turns on **Controller roles**. Controllers without a person lose access.
 On a shared controller, even an admin has at most the operator role unless **Admin here** is on.
+
+## Use a shared computer
+
+A computer that several people use needs no copy of the network. In **Join as controller…**, type the control page's address and
+turn on **Shared computer**. Kiwi Server then starts with the login, and everyone uses their own account and role.
+
+The computer keeps the address, the CA certificate and the names last used there. It gets no controller key and no network data.
+**Switch user** ends one person's login before the next one begins.
+
+Does the computer hold a copy of a network? Remove it under **Controllers** and delete its folder first.
+
+Some places open in the browser instead: the network settings, a machine's settings and the network map.
+
+## Lock Kiwi Server
+
+The foot of the sidebar shows whose window it is. Its menu has these entries:
+
+| Entry | What it does |
+|---|---|
+| **Lock now** | hides the window until the same person logs in again. What runs goes on, and what it has to say waits. What Kiwi Server copied leaves the clipboard |
+| **Switch user** | ends this login and shows the next one (networks with accounts) |
+| **Log out** | on an own computer, locks the window and closes that computer's secret store; on a shared one, ends the login |
+
+On a network with one password, that password ends the lock. The recovery key ends it too, also while the control node is off.
+The lock covers the window only. Encrypt the computer's disk to protect the data on it.
+
+## Use accounts for admins
+
+Log in with your own admin account. Under **Controllers → Admins**, choose **Use accounts…**.
+Accounts must answer and require a second factor for admins. Each admin needs a passkey or a
+second factor. Use **Reset link** beside a name to help that person set one up.
+
+Open Kiwi on an admin's own phone or Kiwi Server on their computer. The page checks for a
+device that can open the store and has logged in in the last ten minutes. Type the recovery
+key and choose **Check key**, then **Use accounts**. A missing backup elsewhere or a device
+without a person only gives a warning.
+
+The network password and logins made with it end. Controller roles apply. After a restart,
+an admin's own device or the recovery key opens the store unless it opens automatically.
+While only one device of the only admin is left, *Overview* shows *One admin device*: once that device is lost, only the
+recovery key opens the closed secret store. Add a second phone or computer, or mute the warning.
+
+When the Accounts app has not answered for 7 days, nobody's role counts any more. The recovery key still lets you in. So
+does an admin's own phone or computer that opens the secret store: **Emergency login** in Kiwi Server. It is an admin's
+until Accounts answers. *Activity* names it, and the other admins are told. A shared computer, and the device of somebody
+who was offboarded, disabled or stopped, does not get it.
+
+To go back, select **Admins log in with accounts → Use a password…** and enter a new
+network password twice.
 
 ## Remove a controller
 
@@ -49,7 +101,7 @@ A removed controller still knows what it read before. If you do not trust it any
    | Machine WireGuard keys | each machine makes a new key and restarts its VPN client |
    | Master WireGuard keys | per master: announced first, switched in its maintenance window, finished a day later |
 
-3. Change the network password if the controller knew it.
+3. Change the network password if the network has one and the controller knew it.
 
 A machine that is off does not block a rotation: the old SSH key works until the last machine has changed. What is not
 rotated yet is listed in [The control node in detail](control-reference.md#rotate-keys).
@@ -59,6 +111,9 @@ rotated yet is listed in [The control node in detail](control-reference.md#rotat
 ```bash
 kiwi-server control invite ~/kiwi/fleet.yaml                     # a controller invite
 kiwi-server control join ~/kiwi/fleet.yaml <link>                # on the new computer
+kiwi-server control join ~/kiwi/fleet.yaml --login https://control.example   # the same, by logging in there; the recovery key can be typed as the yes
+kiwi-server control me ~/kiwi/fleet.yaml                         # whose this computer is, and its role
+kiwi-server control open-store ~/kiwi/fleet.yaml                 # open the control node's closed secret store
 kiwi-server control invites ~/kiwi/fleet.yaml                    # the invites that are still valid
 kiwi-server control controllers ~/kiwi/fleet.yaml                # the controllers
 kiwi-server control controllers ~/kiwi/fleet.yaml --remove office-laptop

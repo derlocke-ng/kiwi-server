@@ -100,7 +100,7 @@ def rotations(all_data, seen, rot, disks, desks=()):
     if disks:
         which = list(disks) if held or not shown else shown
         out.append({"key": "luks", "title": "LUKS passwords", "hosts": which, "on": bool(held or shown),
-                    "why": "%d disks: they held them all" % len(which) if held else
+                    "why": ("%d disks: they held them all" % len(which) if len(which) > 1 else "1 disk: they held it") if held else
                     "Shown to them: %s" % ", ".join(shown) if shown else "Not shown to them"})
     if (rot.get("ca") or {}):
         out.append({"key": "ca", "title": "CA certificate", "on": bool(held),
@@ -111,19 +111,20 @@ def rotations(all_data, seen, rot, disks, desks=()):
     return out
 
 
-def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept=(), added=None, desks=None, others=(), offsite=()):
+def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept=(), added=None, desks=None, others=(), offsite=(),
+            password=True):
     """What only a person can change: [{key, title, why, do}]. `keys`: the names of the SSH keys somebody put into the
     settings (admin.ssh_keys): the rotation leaves them in, and one of them may be this person's own. `apps`, `kept`:
     the apps whose own admin password no rotation changes, and the other generated secrets none changes (rotate.kept),
     for who held the network's data. `added`: {device: day}, the VPN devices they added that are still there; `others`: the
     ones somebody else added, one of which may be theirs. `offsite`: the backup servers with an offsite copy: its login is
-    the provider's, and was in the data they held."""
+    the provider's, and was in the data they held. `password`: does the network have one?"""
     out = []
     if keys:
         said = ", ".join(keys)
         out.append({"key": "ssh-keys", "title": "Added SSH keys", "why": "Is one theirs? %s" % said if len(said) < 40
                     else "Is one of these %d theirs?" % len(keys), "do": "/settings"})
-    if admin or all_data:
+    if password and (admin or all_data):
         out.append({"key": "password", "title": "Network password", "why": "Change it if they knew it", "do": "/controllers"})
     if seen["recovery"]:
         out.append({"key": "recovery", "title": "Recovery key", "why": "They made it on %s" % seen["recovery"], "do": "/controllers"})
@@ -248,7 +249,8 @@ class Offboarding:
                 # nobody could log in at the page afterwards: said before it begins (the network password stays for
                 # when the accounts are down)
                 "last_admin": bool(person.get("admin") and not person.get("off")) and not any(p["admin"] and not p.get("off") and p["name"] != name for p in people),
-                "emergency_only": bool(self.c.password_emergency()),
+                "mode": self.c.network_mode(), "emergency_only": bool(self.c.password_emergency()),
+                "warning": self.c.recovery_warnings(people).get("remove_admin", {}).get(name, ""),
                 "devices": [d for d in devices if d in theirs],
                 "steps": rotations(all_data, seen, self.c.rotation(), machines + desks, desks),
                 "hand": by_hand(all_data, seen, bool(person.get("admin")), shared, bool(person.get("jabber")),
@@ -256,7 +258,7 @@ class Offboarding:
                                 {d: day for d, day in seen["devices"].items() if d in devices and d not in theirs},
                                 {d: day for d, day in seen["desktops"].items() if d in desktops},
                                 [d for d in devices if d not in seen["devices"] and d not in have and d not in desktops and not d.endswith("-join")],
-                                self._offsite() if all_data else ())}
+                                self._offsite() if all_data else (), self.c.network_mode() == "password")}
 
     def _offsite(self):
         """The backup servers with an offsite copy. With the apps worked out: a network's file alone does not say which are on."""
@@ -289,7 +291,7 @@ class Offboarding:
     def _gone(self, name, fresh=False):
         """Is there no such account any more (Delete… in Accounts meanwhile)? Accounts that do not answer: KiwiError."""
         if fresh:
-            self.c._accounts_kept.pop(("list",), None)
+            self.c.accounts_anew("list")
         got = self.c.accounts_read("list")
         return got is not None and not any((p.get("name") or [""])[0] == name for p in got)
 
@@ -542,7 +544,7 @@ class Offboarding:
         """The groups that give this account a role (may.GROUPS), as the accounts say it now: enabled again, it has none."""
         from . import may
         self._person(name)
-        self.c._accounts_kept.pop(("list",), None)
+        self.c.accounts_anew("list")
         raw = next((p for p in self.c.accounts_read("list") or [] if (p.get("name") or [""])[0] == name), {})
         return sorted({str(g).split("@")[0] for g in raw.get("memberof") or []} & set(may.GROUPS))
 

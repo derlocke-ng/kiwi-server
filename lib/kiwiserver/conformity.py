@@ -193,6 +193,8 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
         state, line = "partly", "Kept %s; chained on the control node" % kept
     elif audit["broken"]:
         state, line = "open", "Changed: %d lines do not match" % len(audit["broken"])
+    elif audit.get("torn"):
+        state, line = "partly", "A power cut took its newest entries" + (" %d times" % len(audit["torn"]) if len(audit["torn"]) > 1 else "")
     elif audit["signed"] < audit["chained"]:
         state, line = "partly", "%d of %d chained entries are unsigned" % (audit["chained"] - audit["signed"], audit["chained"])
     elif audit["chained"]:

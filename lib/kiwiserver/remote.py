@@ -2,7 +2,9 @@
 other side. Everything that reaches a node goes through here — the fleet
 backup, `apply`, `status` — so one place knows how a host is addressed and how a failure reads.
 """
+import base64
 import contextlib
+import gzip
 import hashlib
 import os
 import re
@@ -125,8 +127,15 @@ def address_of(tgt):
     return rest.rsplit(":", 1)[0] if tgt.startswith("ssh://") and rest.count(":") == 1 else rest
 
 
+def _guard(host):
+    """Nothing goes to a machine whose SSH host key an install has to prove first (reinstall.py)."""
+    from . import reinstall
+    reinstall.guard(host)
+
+
 def target(host, override=None):
     """user@address: the admin user at the hostname, unless told otherwise; on admin.ssh_port."""
+    _guard(host)
     if override:
         return override if override.startswith("ssh://") else with_port(override, ssh_port(host))
     return with_port("%s@%s" % (host.admin["user"], own_name(host)), ssh_port(host))
@@ -384,6 +393,7 @@ def reach(host, override=None):
     record: an address on someone else's LAN must never get a role script
     because the first key it showed was accepted. Nothing on record: the name.
     """
+    _guard(host)
     if override:
         return target(host, override) if remote_port_answers(override, ssh_port(host)) else override
     there = answering(host)
@@ -395,6 +405,10 @@ def reach(host, override=None):
 def answering(host):
     """reach() without the last resort: user@address where the machine answers now, or None when
     none of its addresses does (a machine that is off: no login is tried, it costs no minute)."""
+    try:
+        _guard(host)
+    except KiwiError:
+        return None
     user, port = host.admin["user"], ssh_port(host)
     own_key(host)
     for p in ([port, 22] if port != 22 else [22]):      # 22 still, while a move to another port is under way
@@ -541,13 +555,46 @@ def _timed(tgt, script, began):
             print("[times] %5.1f s  %s  %s" % (time.time() - began, tgt, first[:90]), file=sys.stderr, flush=True)
 
 
+MOST_ARGUMENT = 100 * 1000      # bytes of one argument from here. Linux takes 128 KiB, here for ssh and there for sudo, sh and a unit's bash
+
+
+def fits(text):
+    return len(text.encode("utf-8", "surrogateescape")) <= MOST_ARGUMENT
+
+
+def packed(script):
+    """`script` as a short one that unpacks it and runs it in the same shell: $0, its input, its `exit` and its exit status stay its own.
+    What does not unpack whole runs not at all and says so. The unpacked text is never an argument of a new process (printf and eval are
+    the shell's own), for the limit is the same there. The machine agent's script had grown past it, and an apply set no agent up any
+    more (a lab, 30 Dec 2026). Byte for byte: $(…) takes the newlines at an end away, so a dot stands behind it, taken off again. The name
+    is unset before the first line, on that line: what the script starts does not inherit it."""
+    if "\0" in script:
+        raise KiwiError("a script with a NUL byte cannot run on a machine: a shell leaves it out")
+    text = base64.b64encode(gzip.compress(script.encode("utf-8", "surrogateescape"), mtime=0)).decode()
+    return ('kiwi_script=$(printf %%s %s | base64 -d | { gzip -dc && echo .; }) && [ "$kiwi_script" != . ] || '
+            '{ echo "the script did not arrive whole" >&2; exit 1; }\n'
+            'eval "unset kiwi_script;${kiwi_script%%.}"' % text)
+
+
+def as_root(script):
+    """The command that runs `script` as root on a machine: one argument for ssh, so a long one goes packed. What counts is what is sent,
+    with each quote as the shell needs it."""
+    said = "sudo sh -c " + shlex.quote(script)
+    if fits(said):
+        return said
+    said = "sudo sh -c " + shlex.quote(packed(script))
+    if not fits(said):
+        raise KiwiError("a script of %d KB is too long for one command, packed too" % (len(script) // 1000))
+    return said
+
+
 def run(tgt, script, data=None, runner=subprocess.run, options=(), timeout=None, strict=False):
     """A shell script as root on the machine; stdout as bytes. `options` are more for ssh.
     `timeout`: seconds for all of it, then a KiwiError (a look at a machine must end). `strict`: a connection of its own, to a
     machine whose host key is on record already: for what cannot be taken back."""
     # with options of its own (a forward of a ring): a connection of its own, the forward ends with it
     opts = _strict(ssh_opts()) if strict else ssh_opts() if options else _reused(ssh_opts())
-    argv = ["ssh"] + opts + list(options) + [tgt, "sudo sh -c " + shlex.quote(script)]
+    argv = ["ssh"] + opts + list(options) + [tgt, as_root(script)]
     began = time.time()
     try:
         r = runner(argv, input=data, capture_output=True, **({"timeout": timeout} if timeout else {}))
@@ -567,7 +614,7 @@ _PRINT = threading.Lock()
 def run_into(tgt, script, out, chunk=1 << 20, popen=subprocess.Popen):
     """Like run(), but its output goes into `out` (a binary file) as it comes: a large one (a person's files, for their
     export) never sits in memory here. The bytes written; a KiwiError with its last line of stderr when it fails."""
-    argv = ["ssh"] + _reused(ssh_opts()) + [tgt, "sudo sh -c " + shlex.quote(script)]
+    argv = ["ssh"] + _reused(ssh_opts()) + [tgt, as_root(script)]
     try:
         p = popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except FileNotFoundError:
@@ -617,7 +664,7 @@ class Pieces:
 
     def __init__(self, tgt, script, data=b"", first=180, quiet=60, total=20 * 3600, popen=subprocess.Popen):
         self.tgt, self.quiet, self.said, self.ended = tgt, quiet, b"", False
-        argv = ["ssh"] + _strict(["-o", "ConnectTimeout=10"] + ssh_opts()) + [tgt, "sudo sh -c " + shlex.quote(script)]
+        argv = ["ssh"] + _strict(["-o", "ConnectTimeout=10"] + ssh_opts()) + [tgt, as_root(script)]
         now = time.monotonic()
         self.until, self.end = now + first, now + total
         try:
@@ -691,7 +738,7 @@ def run_stream(tgt, script, runner=subprocess.run, prefix=""):
     """Like run(), but the output goes straight to the terminal (a role
     script takes minutes and talks). `prefix`: each line under the machine's name, for
     several machines at once."""
-    argv = ["ssh"] + _reused(ssh_opts()) + [tgt, "sudo sh -c " + shlex.quote(script)]
+    argv = ["ssh"] + _reused(ssh_opts()) + [tgt, as_root(script)]
     if prefix:
         try:
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -752,6 +799,8 @@ def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, slee
     # A script ending with exit gets a shell of its own. kiwi-self-apply still speaks to its journal,
     # but only this run can write the answer we follow, even if another starts before we read it.
     path = "%s/%s" % (UNITS, uid)
+    if not fits(script.replace("$", "$$")):         # (systemd-run and the unit's bash get it as one argument too)
+        script = packed(script)
     output = "2>&1 | tee %s.log; rc=${PIPESTATUS[0]}" if unit else "> %s.log 2>&1; rc=$?"
     body = "( %s\n) < /dev/null %s; echo $rc > %s.rc.new; mv %s.rc.new %s.rc" % (script, output % path, path, path, path)
     if unit:
@@ -762,7 +811,7 @@ def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, slee
     seen, away, began = 0, None, time.time()
     while True:
         # (looked for again: a connection of its own, not the kept one, which may hang on the way that went away)
-        argv = ["ssh"] + (_reused(ssh_opts()) if away is None else ssh_opts()) + [tgt, "sudo sh -c " + shlex.quote(FOLLOW_UNIT % dict(names, line=seen + 1))]
+        argv = ["ssh"] + (_reused(ssh_opts()) if away is None else ssh_opts()) + [tgt, as_root(FOLLOW_UNIT % dict(names, line=seen + 1))]
         try:
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
         except FileNotFoundError:

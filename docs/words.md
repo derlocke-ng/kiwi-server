@@ -104,7 +104,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | VPN peer | the entry of a machine, desktop or device on the VPN | [wg(8)](https://man7.org/linux/man-pages/man8/wg.8.html) |
 | VPN address | an IP address on the VPN | |
 | VPN subnet | an address block on the VPN: a master's, a group's, a linked network's | [RFC 4632](https://www.rfc-editor.org/rfc/rfc4632) |
-| Group | a block of VPN addresses with its access rules | |
+| Group | a block of VPN addresses with its access rules; a device may be in several | |
 | LAN group | a subnet or VLAN at a site with its own access | IEEE 802.1Q |
 | Access rules | what each group may reach | |
 | Every app | an access rule: every service, but no admin services | |
@@ -263,7 +263,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | Save | storing settings, never a backup | |
 | Restore | getting data back | [restic restore](https://restic.readthedocs.io/en/stable/050_restore.html) |
 | backup | an app's data at one point in time (restic's snapshot; `kiwi-stack snapshots` lists them) | [restic forget](https://restic.readthedocs.io/en/stable/060_forget.html) |
-| server snapshot | netcup's image of a server's disk | |
+| server snapshot | the hosting provider's image of a server's disk | |
 | repository | where a machine's backups are stored | [restic repositories](https://restic.readthedocs.io/en/stable/045_working_with_repos.html) |
 | retention policy | which backups are kept | [restic forget](https://restic.readthedocs.io/en/stable/060_forget.html) |
 | backup server | the machine that stores the others' backups (restic rest-server) | [rest-server](https://github.com/restic/rest-server) |

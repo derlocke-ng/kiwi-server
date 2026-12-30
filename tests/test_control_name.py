@@ -348,7 +348,8 @@ class TestTheNodesSide(Net):
         write(f.path, yaml.safe_dump(f.raw, sort_keys=False))
         c, _now = self.node_of(f)
         sums = {"plain": "p", "secret": "s", "print": "P", "system": "S", "data": "D"}
-        with mock.patch.object(pieces, "read_sums", lambda *a: sums), mock.patch.object(c, "_modules", lambda: self.ms):
+        with mock.patch.object(pieces, "read_sums", lambda *a: sums), mock.patch.object(c, "_modules", lambda: self.ms), \
+                mock.patch.object(c, "locked", lambda: False):        # (nothing is noted while the store is closed)
             c._note_runs("papaya", {"runs": ("p", "s"), "agent": 9})
             state = fleetstate.read(f.dir)
             self.assertEqual((state["control_url"], state["control_names"]), ("https://page.kiwi", ["control.kiwi"]))

@@ -250,6 +250,96 @@ class Open(moves.Moves, tk.StoreBase):
         st.lock()
         self.assertFalse(os.path.isdir(st.runtime()))
 
+    def test_nothing_is_made_in_memory_after_the_close(self):
+        home = self.st.runtime()
+        self.st.lock()
+        for path in ("output/.rendered-prints.json", "secrets/mine", "fleet/fleet.yaml", "answers.json"):
+            with self.subTest(path=path), self.assertRaises(util.NamedError) as e:
+                util.write_text(os.path.join(home, path), "late")
+            self.assertEqual(e.exception.name, "store-locked")
+            self.assertFalse(os.path.lexists(home))
+
+    def test_another_copy_that_opened_in_between_keeps_its_store(self):
+        """Two copies of the network find the same leftover. The other one takes the place while this one unpacks: it holds the lock then."""
+        st, home, real, held = self.st, self.st.runtime(), store.extract, threading.Event()
+        st.lock()
+        os.makedirs(os.path.join(home, "output"))
+        other = os.path.join(self.tmp, "another")
+        os.mkdir(other)
+
+        def opens():
+            with util.dir_lock(self.run_dir, None):
+                held.set()
+                time.sleep(0.3)
+                shutil.rmtree(home)
+                tk.write(os.path.join(home, "secrets/mine"), "theirs")
+                tk.write(os.path.join(home, "digest"), "x")
+                tk.write(os.path.join(home, "fleet-dir"), other)
+                os.symlink(os.path.join(home, "secrets"), os.path.join(other, "secrets"))
+        thread = threading.Thread(target=opens)
+
+        def extract(data, tree):
+            thread.start()
+            held.wait(10)
+            return real(data, tree)
+        with mock.patch.object(store, "extract", extract), self.assertRaises(util.NamedError) as e:
+            st.unlock(self.key)
+        thread.join()
+        self.assertEqual(e.exception.name, "store-in-use")
+        self.assertEqual(util.read_text(os.path.join(home, "secrets/mine")), "theirs")
+        self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith((".left-", ".opening-"))], [])
+        shutil.rmtree(home)
+        st.unlock(self.key)
+
+    def test_no_rendering_makes_the_folder_of_a_closed_store(self):
+        home = self.st.runtime()
+        self.st.lock()
+        r = types.SimpleNamespace(out_dir=os.path.join(home, "output"), media_dir=None)
+        o = types.SimpleNamespace(stack=os.path.join(home, "output/fig/fig.stack"))
+        for what in (lambda: cli.Renderer._render(r, types.SimpleNamespace(name="fig", target="debian")), lambda: cli.Renderer.write_stack(r, o, None, None, None)):
+            with self.assertRaises(util.NamedError) as e:
+                what()
+            self.assertEqual(e.exception.name, "store-locked")
+            self.assertFalse(os.path.lexists(home))
+
+    def test_a_folder_left_in_memory_keeps_no_key_out(self):
+        """kiwi2, 30 Dec 2026: a file written right after the close made this folder anew, with no owner in it."""
+        st, home = self.st, self.st.runtime()
+        for more in ("", "fleet/fleet.yaml", "secrets/mine"):
+            with self.subTest(more=more):
+                st.lock()
+                os.makedirs(os.path.join(home, "output"))
+                open(os.path.join(home, ".kiwi-lock"), "w").close()
+                tk.write(os.path.join(home, "output", ".rendered-prints.json"), "{}")
+                if more:
+                    tk.write(os.path.join(home, more), "written late")
+                st.lock()               # closing it once more says nothing either
+                with mock.patch.object(util, "warn") as warning:
+                    st.unlock(self.key)
+                self.assertTrue(st.is_open())
+                self.assertFalse(os.path.lexists(self.mine))        # (what lay there is not taken for the store's)
+                left = [os.path.join(self.run_dir, n) for n in os.listdir(self.run_dir) if n.startswith(".left-")]
+                self.assertEqual(len(left), bool(more))
+                if more:
+                    self.assertIn(left[0], str(warning.call_args))
+                    self.assertEqual(util.read_text(os.path.join(left[0], more)), "written late")
+                    self.assertFalse(os.path.lexists(os.path.join(left[0], "output")))
+                    shutil.rmtree(left[0])
+
+    def test_another_copys_folder_in_memory_stays(self):
+        st, home = self.st, self.st.runtime()
+        os.remove(os.path.join(home, "fleet-dir"))      # its own, open, the note of its owner gone: nothing is taken out from under it
+        with self.assertRaisesRegex(KiwiError, "Cannot tell which network"):
+            st.lock()
+        self.assertTrue(os.path.isfile(os.path.join(home, "secrets", "seed")) or os.listdir(os.path.join(home, "secrets")))
+        other = store.Store(os.path.join(self.tmp, "other"))        # and a second copy does not take it for a leftover
+        os.mkdir(other.dir)
+        shutil.copy(st.file, other.dir)
+        shutil.copy(st.recipients, other.dir)
+        with self.assertRaisesRegex(KiwiError, "Cannot tell which network"):
+            other.unlock(self.key)
+        self.assertTrue(os.listdir(os.path.join(home, "secrets")))
+
     def test_a_writer_can_finish_after_close(self):
         st = self.st
         path = os.path.join("deep", "key")

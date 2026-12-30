@@ -22,6 +22,7 @@
       ca_was: |                      # the CA before it, while its rotation is under way (linkinfo.py)
       ca_since: 2026-12-22           # when this network learned its CA over the link
       our_name: kiwi                 # the name this network gave itself in this link (network_name)
+      ended: 2026-12-29              # that network ended the link and said so over it (linkinfo.py)
 
 The exit rides the link: the master is not a client of the partner's VPN server.
 
@@ -41,7 +42,7 @@ from .util import KiwiError
 
 FILE = "federation.yaml"
 KEYS = ("endpoint", "public_key", "mesh", "domain", "dns", "share", "from", "as", "exit", "internet", "groups", "seen_as", "ca",
-        "ca_was", "ca_since")
+        "ca_was", "ca_since", "ended")
 
 _P = 2 ** 255 - 19
 
@@ -469,13 +470,24 @@ def exit_through(fleet_dir):
 
 def with_addresses(found, mesh):
     """Each partner's `as`, where it is not given: the last /24 of this mesh, one address per
-    partner in the order of their names (10.9.255.1, .2, … in 10.9.0.0/16)."""
+    partner in the order of their names (10.9.255.1, .2, … in 10.9.0.0/16); one that is given to another partner (keep_addresses)
+    is left out."""
     net = ipaddress.ip_network(mesh, strict=False)
-    base = int(net.broadcast_address) - 255
-    for i, name in enumerate(sorted(found)):
+    base, given = int(net.broadcast_address) - 255, {str(p["as"]) for p in found.values() if p.get("as")}
+    free = (a for a in (str(ipaddress.ip_address(base + i)) for i in range(1, 256)) if a not in given)
+    for name in sorted(found):
         if not found[name].get("as"):
-            found[name]["as"] = str(ipaddress.ip_address(base + i + 1))
+            found[name]["as"] = next(free)
     return found
+
+
+def keep_addresses(data, now):
+    """federation.yaml's entries (`data`) with the `as` each has `now` ({partner: address}) written in. The machines' web servers tell
+    the partners apart by it: with the order of the names alone, one partner less or more gave the next one another address, and until
+    a machine was applied too its web server took one linked network for the other."""
+    for name, entry in data.items():
+        if isinstance(entry, dict) and not entry.get("as") and now.get(name):
+            entry["as"] = now[name]
 
 
 def node_rules(found, host, domain):
@@ -520,12 +532,21 @@ def admin_rules(rules, found, host, admin, domain, words=None):
 
 
 def inject(fleet_dir, data):
-    """Fill the settings in from federation.yaml before the fleet's hosts are made."""
+    """Fill the settings in from federation.yaml before the fleet's hosts are made. It alone says them: what a release before 2.451.0
+    left of them in the fleet file, with an app that moved, is of a link that may have ended since."""
     found = partners(fleet_dir)
-    if not found or not isinstance(data, dict):
+    if not isinstance(data, dict):
+        return
+    for cfg in (data.get("hosts") or {}).values() if isinstance(data.get("hosts"), dict) else ():
+        for role, app in (("master", "vpn-server"), ("node", "reverse-proxy")):
+            block = cfg.get(role) if isinstance(cfg, dict) else None
+            there = block.get(app) if isinstance(block, dict) else None
+            if isinstance(there, dict) and "federation" in there:
+                block[app] = {k: v for k, v in there.items() if k != "federation"}
+    if not found:
         return
     for p in found.values():                # the partner's CA is for this network's devices, not its machines
-        for k in ("ca", "ca_was", "ca_since"):
+        for k in ("ca", "ca_was", "ca_since", "ended"):
             p.pop(k, None)
     defaults = data.get("defaults") or {}
     domain = defaults.get("domain") or "home"
@@ -601,10 +622,11 @@ def dump(data):
     return HEAD + yaml.dump(data, Dumper=_Dumper, sort_keys=False, default_flow_style=None, allow_unicode=True)
 
 
-def proposed(fleet_dir, partner, entry, our_name=None, flags=None):
+def proposed(fleet_dir, partner, entry, our_name=None, flags=None, now=None):
     """One partner's entry, its share and from kept when it is there already (by its name, or by
     its mesh and endpoint or key when its folder was renamed). `our_name`: the name this network's link file gave it
-    (network_name), kept in this link and in each one that kept none yet; the one a link has stays.
+    (network_name), kept in this link and in each one that kept none yet; the one a link has stays. `now`: the address each link has
+    (addresses): it keeps that beside the new one.
     The name it is written under and the checked text, so both sides can be checked before either changes."""
     p = os.path.join(fleet_dir, FILE)
     data = (yaml.safe_load(util.read_text(p)) or {}) if os.path.isfile(p) else {}
@@ -612,7 +634,7 @@ def proposed(fleet_dir, partner, entry, our_name=None, flags=None):
     old = data.get(partner) or {}
     if old and all(old.get(k) != entry.get(k) for k in ("mesh", "endpoint", "public_key")):
         raise KiwiError("%s is already the name of the linked network at %s. Give the other one a different name, or, when "
-                        "it is the same network set up anew, take the old link away first." % (partner, old.get("endpoint")))
+                        "it is the same network set up anew, end the old link first." % (partner, old.get("endpoint")))
     entry = dict(entry, share=old.get("share") or [], **{"from": old.get("from") or []})
     if not entry.get("ca"):                 # a card without one keeps the CA there
         entry.pop("ca", None)
@@ -641,12 +663,13 @@ def proposed(fleet_dir, partner, entry, our_name=None, flags=None):
         for x in data.values():             # links from before names were kept: made with the name it has now
             if isinstance(x, dict) and not x.get("our_name"):
                 x["our_name"] = str(our_name)
+    keep_addresses(data, now or {})
     checked(p, data)
     return partner, dump(data)
 
 
-def write(fleet_dir, partner, entry, our_name=None):
-    partner, text = proposed(fleet_dir, partner, entry, our_name)
+def write(fleet_dir, partner, entry, our_name=None, now=None):
+    partner, text = proposed(fleet_dir, partner, entry, our_name, now=now)
     util.write_text(os.path.join(fleet_dir, FILE), text, 0o644)
     return partner
 
@@ -673,6 +696,59 @@ def set_ca(fleet_dir, partner, ca, was, since=None):
         elif k == "ca_was":
             entry.pop(k, None)
     util.write_text(p, dump(data), 0o644)
+
+
+def set_ended(fleet_dir, partner, since):
+    """Since when (a date) a partner says over the link that it ended it (linkinfo.take); "": it does not say so any more. The rest of
+    the file as it is: whoever runs this network ends the link here."""
+    p = os.path.join(fleet_dir, FILE)
+    data = yaml.safe_load(util.read_text(p)) or {}
+    data[partner] = {k: v for k, v in data[partner].items() if k != "ended"}
+    if since:
+        data[partner]["ended"] = since
+    util.write_text(p, dump(data), 0o644)
+
+
+def addresses(fleet):
+    """{partner: the address of this VPN subnet its connections come from (`as`)}, as the machines have it (inject)."""
+    for m in fleet.masters():
+        found = ((m.role_settings_raw or {}).get("vpn-server") or {}).get("federation")
+        if found:
+            return {n: str(p["as"]) for n, p in found.items() if p.get("as")}
+    return {}
+
+
+def without(fleet, partner):
+    """federation.yaml's text without one partner, the others at the addresses they have; None: it is in there no more."""
+    p = os.path.join(fleet.dir, FILE)
+    data = (yaml.safe_load(util.read_text(p)) or {}) if os.path.isfile(p) else {}
+    if partner not in data:
+        return None
+    keep_addresses(data, addresses(fleet))
+    del data[partner]
+    return dump(data)
+
+
+def named_in(text, partner):
+    """[(where in the fleet file, the list without it)]: the VPN groups' rules (reach, block) that name a linked network. A block that is
+    also a word of the rules (internet, admin …) or a machine's name stays: it goes on blocking that one."""
+    from .access import RESERVED
+    data, out = yaml.safe_load(text) or {}, []
+    defaults = data.get("defaults") if isinstance(data.get("defaults"), dict) else {}
+    blocks = [(["defaults"], defaults)] + [(["hosts", n], h) for n, h in (data.get("hosts") or {}).items()]
+    for at, block in blocks:
+        for role, cfg in (block or {}).items() if isinstance(block, dict) else ():
+            vs = cfg.get("vpn-server") if isinstance(cfg, dict) else None
+            groups = vs.get("groups") if isinstance(vs, dict) else None
+            for g, rules in groups.items() if isinstance(groups, dict) else ():
+                for k in ("reach", "block"):
+                    had = rules.get(k) if isinstance(rules, dict) else None
+                    if k == "block" and (partner in RESERVED or partner in (data.get("hosts") or {})):
+                        continue
+                    left = [x for x in had if str(x).strip().lower() != partner] if isinstance(had, list) else had
+                    if left != had:
+                        out.append((at + [role, "vpn-server", "groups", g, k], left))
+    return out
 
 
 def set_flag(fleet_dir, partner, key, on):

@@ -280,7 +280,7 @@ READS = {
     # change something lacked --pause, --at-boot and --all (backlog 578)
     "unlock": lambda g, d: d <= UNLOCK_READS and (bool(d & {"addresses", "tunnel"}) or not g),
     "compliance": lambda g, d: "checks" in d,       # the measures as JSON; else it writes documents
-    "link": lambda g, d: "ca" in d and not g,       # prints a linked network's CA certificate
+    "link": lambda g, d: "dry_run" in d or "ca" in d and not g,       # prints a linked network's CA certificate
     "onion": lambda g, d: not d & {"client", "remove", "new_address", "anyway"} and (not g or "show" in d),
     "access": lambda g, d: not g and not d & {"new", "add", "remove", "lan", "exit", "peers", "internet", "admin"},
     "sources": lambda g, d: (g or ["list"])[0] == "list",               # list (--check asks the repositories)

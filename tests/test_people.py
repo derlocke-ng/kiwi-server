@@ -399,11 +399,13 @@ class TestPeople(unittest.TestCase):
             yaml.safe_dump({"defaults": {"admin": {"user": "core", "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ made@up"]}, "domain": "home"},
                             "hosts": {"mango": {"role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"},
                                                 "node": node}}}, f)
-        said, outside = [], [""]
+        said, outside = [], ["", "done\n"]
 
         def run(tgt, script, data=None, timeout=None, **_kw):
             if data is None and script.endswith('" people'):
                 return (outside[0] if "/accounts-public.sh" in script else n.accounts).encode()
+            if data is None and script.endswith('" list'):
+                return outside[1].encode()
             if data is None:
                 said.append(("public " if "/accounts-public.sh" in script else "") + script.rsplit('"$S" ', 1)[-1])
                 return b"done\n"
@@ -417,6 +419,16 @@ class TestPeople(unittest.TestCase):
             return out.getvalue(), err.getvalue()
         return kiwi, said, outside
 
+    def test_the_command_says_when_no_admin_is_left(self):
+        """A word on the terminal, never refused: the page asks before it, and a directory may not."""
+        self.net.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"))
+        kiwi, _said, outside = self.command()
+        words = "no account is an admin of the network now"
+        for left, says in ((person(BEN, "ben", admin=True), False), (person(BEN, "ben", admin=True, off=True), True)):
+            outside[1] = json.dumps([person(ANNA, "anna"), left])
+            self.assertEqual(words in kiwi("member", "admins", "anna", "off")[1], says)
+        self.assertNotIn(words, kiwi("member", "admins", "anna", "off", "--later")[1])
+
     def test_the_command_disables_and_every_app_hears_it(self):
         """`accounts NETWORK disable|enable|member admins NAME off`, through the command itself."""
         from unittest import mock
@@ -426,7 +438,7 @@ class TestPeople(unittest.TestCase):
         kiwi("disable", "anna", "--later")                          # the control page answers first, and asks the apps by itself
         self.assertEqual((n.users("mango", "git")[ANNA], said), ("on", ["disable anna"]))
         self.assertIn("anna", fleetstate.read(n.tmp)["people"]["ended"])
-        kiwi("disable", "anna")
+        self.assertNotIn("no account is an admin", kiwi("disable", "anna")[1])
         self.assertEqual(n.users("mango", "git"), {ANNA: "off", BEN: "on"})
         n.off.add("mango")
         n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben", admin=True))

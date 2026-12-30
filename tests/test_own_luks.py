@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from test_ui import SheetCtx  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, have, write  # noqa: E402
 from kiwiserver import backup, cli, logins, luks, remote, ui, uihtml, unlock, util  # noqa: E402
-from kiwiserver.targets import debian  # noqa: E402
+from kiwiserver.targets.debian import install as debian  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 OWN = "correct horse 7 battery!"
@@ -479,6 +479,31 @@ class TestOwnLuks(Base):
             luks.swap(h, "core@fig")
         self.assertEqual((old.key, luks.shown_key(h), luks.chosen(h)), (OWN, OWN, ""))
         self.assertEqual(luks.one_time_key(h), "image password")
+
+    def test_a_run_cut_off_after_the_disk_took_the_new_one_shows_both(self):
+        """The network does not know which of the two the disk has: with one alone a person at the console could be locked out."""
+        def cut(disk):
+            def run(*args):
+                disk.run(*args)
+                raise KiwiError("the connection was lost")
+            return run
+        for make, disk, change in ((lambda: self.board(once="image password"), Disk("image password"), luks.swap),
+                                   (lambda: self.machine(key="old"), Disk("old"), luks.renew)):
+            h = make()
+            before = luks.shown_key(h)
+            self.assertEqual(luks.pending_key(h), "")
+            with mock.patch.object(remote, "run", cut(disk)), self.assertRaises(KiwiError):
+                change(h, "core@fig")
+            rows = logins.disk(h)
+            self.assertEqual([r["password"] for r in rows], [before, disk.key])
+            self.assertNotEqual(rows[0]["label"], rows[1]["label"])
+            with mock.patch.object(remote, "run", disk.run):
+                change(h, "core@fig")
+            self.assertEqual([r["password"] for r in logins.disk(h)], [disk.key])
+            for f in self.left(h):
+                os.remove(os.path.join(os.path.dirname(luks.key_file(h)), f))
+        write(luks._path(h.fleet, h.name, "next"), "left over")     # (with none before it, nobody can say which disk has it)
+        self.assertEqual((luks.pending_key(h), logins.disk(h)), ("", []))
 
     def board(self, once="", key="", passphrase=OWN):
         h = self.machine(once=once, key=key)

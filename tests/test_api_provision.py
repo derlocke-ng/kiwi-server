@@ -160,7 +160,8 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(got["master"], master)
         self.assertEqual(got["default_gateway"], "192.168.1.1")
         self.assertEqual(got["boards"], list(addflow.BOARDS))
-        self.assertEqual(got["providers"], [{"provider": "netcup", "name": "netcup", "login_kept": False}])
+        self.assertEqual(got["providers"][0], {"provider": "netcup", "name": "netcup", "login_kept": False})
+        self.assertEqual({p["provider"] for p in got["providers"][1:] if p["untested"]}, {"aws", "contabo", "digitalocean", "hetzner", "ionos"})
         self.assertIn("cloud", [p["preset"] for p in got["presets"]])
         self.assertIn("git", [a["name"] for c in got["apps"] for a in c["apps"]])
         self.assertIn("ucore", [t["target"] for t in got["targets"]])
@@ -194,7 +195,7 @@ class TestProvisionApi(StoreBase):
         self.network(NO_MASTER)
         got = self.call("GET", "/api/machines/add")[1]
         rented = next(k for k in got["kinds"] if k["kind"] == "rented")
-        self.assertEqual([w["way"] for w in rented["ways"]], ["netcup", "elsewhere"])
+        self.assertEqual([w["way"] for w in rented["ways"]], ["netcup", "aws", "contabo", "digitalocean", "hetzner", "ionos", "elsewhere"])
         netcup = rented["ways"][0]
         self.assertEqual([(f["name"], f["type"]) for f in netcup["fields"]],
                          [("hoster", "sign-in"), ("provider_server", "server"), ("address", "text"), ("name", "text"),
@@ -527,7 +528,8 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(install["job"], {"action": "setup", "hosts": ["trifle"], "again": True})     # (Install at …: by name)
         self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", install["confirm"])
         got = self.call("GET", "/api/machines/add")[1]
-        self.assertEqual(got["providers"], [{"provider": "netcup", "name": "netcup", "login_kept": True}])
+        self.assertEqual(got["providers"][0], {"provider": "netcup", "name": "netcup", "login_kept": True})
+        self.assertFalse(any(p["login_kept"] for p in got["providers"][1:]))
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "netcup", "address": "203.0.113.8"})
         self.assertEqual((st, list(out["wrong"])), (400, ["way"]), out)        # a master now: only a standby master
 
@@ -573,7 +575,7 @@ class TestProvisionApi(StoreBase):
 
         got = fields("loquat")
         self.assertFalse(fields("mango"))
-        for key, kind, default in (("armbian.build_ref", "string", "main"), ("armbian.kernel_build", "bool", False)):
+        for key, kind, default in (("armbian.build_ref", "string", "release"), ("armbian.kernel_build", "bool", False)):
             self.assertIn(key, got, list(got))
             self.assertEqual((got[key]["type"], got[key]["inherited"]), (kind, default))
             self.assertLessEqual(len(got[key]["help"]), 140)

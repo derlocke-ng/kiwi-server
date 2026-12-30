@@ -93,13 +93,13 @@ def _unit_name(service):
 
 def _spellings(secret):
     """How a secret can stand in a setting built around it: as it is, inside JSON (Python's, and the one jinja's `tojson`
-    writes, with <, >, & and ' as \\u003c …), or in an address."""
+    writes, with <, >, & and ' as \\u003c …), in an address, or in a .NET connection string (" doubled)."""
     plain = json.dumps(secret)[1:-1]
     html = plain
     for c in "<>&'":
         html = html.replace(c, "\\u%04x" % ord(c))
     return {secret, plain, html, json.dumps(secret, ensure_ascii=False)[1:-1], urllib.parse.quote(secret, safe=""),
-            urllib.parse.quote(secret), urllib.parse.quote_plus(secret)}
+            urllib.parse.quote(secret), urllib.parse.quote_plus(secret), secret.replace('"', '""')}
 
 
 def _is_secret(value, secrets):

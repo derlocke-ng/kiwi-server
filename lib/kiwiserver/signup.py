@@ -115,13 +115,14 @@ class Signup:
     def kanidm(self, method, path, body=None):
         if self.opener:
             return self.opener(method, path, body)
-        with open(self.token_file) as fh:
-            token = fh.read().strip()
-        req = urllib.request.Request(self.kanidm_url + path, method=method,
-                                     data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=20, context=self._kanidm_tls()) as r:
+            ctx = self._kanidm_tls()
+            with open(self.token_file) as fh:
+                token = fh.read().strip()
+            req = urllib.request.Request(self.kanidm_url + path, method=method,
+                                         data=json.dumps(body).encode() if body is not None else None,
+                                         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
                 text = r.read().decode() or "null"
                 return json.loads(text)
         except urllib.error.HTTPError as e:
@@ -135,11 +136,17 @@ class Signup:
 
     def _kanidm_tls(self):
         """Kanidm answers with the reverse proxy's certificate, for names the stack network does not
-        use: its own chain file is the trust anchor, the name is not checked. Without the file (an
-        older module): not checked at all, as before."""
-        if not (self.kanidm_cert and os.path.isfile(self.kanidm_cert)):
-            return ssl._create_unverified_context()
-        ctx = ssl.create_default_context(cafile=self.kanidm_cert)
+        use: its own chain file is the trust anchor, the name is not checked."""
+        try:
+            if not self.kanidm_cert or not os.path.isfile(self.kanidm_cert):
+                raise FileNotFoundError
+            ctx = ssl.create_default_context(cafile=self.kanidm_cert)
+        except FileNotFoundError:
+            raise util.Worded("The certificate file %s for the accounts server is missing. "
+                              "Apply the configuration to the machine that runs the accounts service to create it."
+                              % (self.kanidm_cert or "/certs/kanidm.pem"),
+                              "The certificate file for the accounts server is missing. "
+                              "The people who run the network can create it by applying the configuration to that machine.") from None
         ctx.check_hostname = False
         ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN     # the leaf or its issuer, as the file has them
         return ctx
@@ -515,6 +522,11 @@ def make_app(signup: Signup, brand="", terms=""):
     brand = brand or "Kiwi"
     terms = TERMS if terms is None or terms == "" else terms
 
+    def page_error(e):
+        if isinstance(e, util.Worded):
+            util.error(e.cli)
+        return util.in_words(e)
+
     def page(request=None, **kw):
         host = (request.headers.get("host") or "").split(":")[0] if request is not None else ""
         picture = ""
@@ -551,7 +563,7 @@ def make_app(signup: Signup, brand="", terms=""):
             made = signup.join(code, name, page=page_host(request), password=password if signup.ejabberd else None)
             return page(request, made=made, name=name.strip().lower())
         except KiwiError as e:
-            return page(request, error=str(e))
+            return page(request, error=page_error(e))
 
     @app.post("/join/ask")
     def join_ask(request: Request, name: str = Form(""), why: str = Form("")):
@@ -591,7 +603,7 @@ def make_app(signup: Signup, brand="", terms=""):
             try:
                 kw["display"] = signup.display_name(person)
             except KiwiError as e:
-                kw.setdefault("error", str(e))
+                kw.setdefault("error", page_error(e))
         return HTMLResponse(env.get_template("name.html").render(
             brand=brand, id_host=signup.id_host, nav=None, person=person, csrf=play.csrf(signup.key, tok),
             over_tor=bool(signup.id_onion) and page_host(request) == signup.id_onion, **kw), headers={"Cache-Control": "no-store"})
@@ -618,7 +630,7 @@ def make_app(signup: Signup, brand="", terms=""):
             try:
                 person = signup.signed_in(code, verifier)
             except KiwiError as e:
-                return name_page(request, error=str(e))
+                return name_page(request, error=page_error(e))
             return name_cookie(RedirectResponse("/display-name", 303), NAME_COOKIE, play.token(signup.key, person, hours=1), 3600)
 
         @app.post("/display-name")
@@ -630,7 +642,7 @@ def make_app(signup: Signup, brand="", terms=""):
             try:
                 signup.set_display_name(person, display)
             except KiwiError as e:
-                return name_page(request, error=str(e), display=display)
+                return name_page(request, error=page_error(e), display=display)
             return RedirectResponse("/display-name?saved=1", 303)
 
     @app.get("/join/healthz")

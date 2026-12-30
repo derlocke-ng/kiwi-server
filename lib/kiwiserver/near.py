@@ -193,7 +193,7 @@ def _whole(group, other):
     """Does the master let everything of this group through to the machine `other`? Its reach gives all of it (access.py's
     words: all, nodes, its name), and the group may reach other peers: without `peers` the master drops its pings."""
     reach = [str(e).lower() for e in ((group or {}).get("reach", ["all"]) or [])]
-    if not (group or {}).get("peers", True):
+    if not (group or {}).get("peers", True) or (group or {}).get("block"):
         return False
     return "all" in reach or "nodes" in reach or other.name.lower() in reach or other.hostname.lower() in reach
 
@@ -205,14 +205,21 @@ def _in(address, subnet):
         return False
 
 
+def _counts(groups, address, inside):
+    """The groups that count for an address, by `inside` (_in, _touches): an entry for that one device (`of`: what its groups give
+    together, kiwimodules.modules.vpn_devices) stands for the ranges it is in, as at the masters."""
+    got = [(n, g) for n, g in (groups or {}).items() if not isinstance(g, dict) or (g.get("subnet") and inside(address, g["subnet"]))]
+    own = {n.partition("/")[0] for n, g in got if isinstance(g, dict) and "of" in g}
+    return [g for n, g in got if not isinstance(g, dict) or n.partition("/")[0] not in own or "of" in g or n.endswith("/isolated_subnet")]
+
+
 def may(groups, lan_groups, a, b):
     """May `a` and `b` have a direct connection? Each a (host, VPN address, LAN address). No, when a group one of them is
     in, by its VPN address or by its LAN address, is given less than the whole of the other: on a direct connection the
     masters' rules, which keep that group to what it was given, would not see the packets."""
     for (host, vpn, lan), (other, _v, _l) in ((a, b), (b, a)):
-        for g in (groups or {}).values():
-            if (g or {}).get("subnet") and _in(vpn, g["subnet"]) and not _whole(g, other):
-                return False
+        if any(isinstance(g, dict) and not _whole(g, other) for g in _counts(groups, vpn, _in)):
+            return False
         for g in (lan_groups or {}).values():
             if (g or {}).get("subnet") and _in(lan, g["subnet"]) and not _whole(g, other):
                 return False
@@ -292,9 +299,14 @@ def vpn_groups(servers):
     """The VPN groups that direct connections go by: those of every master's `vpn-server:` block, as it is set up with them
     (the module's own where the network's file names none), and a group for each older `isolated_subnet`, whose devices reach
     no other peer. The narrowest one counts (may, may_desk)."""
+    from kiwimodules import modules as modmod
     out = {}
     for i, vs in enumerate(servers):
-        for n, g in ((vs or {}).get("groups") or {}).items():
+        vs = vs or {}
+        groups = {n: g for n, g in (vs.get("groups") or {}).items()}
+        if all(isinstance(g, dict) for g in groups.values()):       # (one that is none: no direct connection, may_desk)
+            groups = modmod.vpn_devices(groups, vs.get("member_of"), vs.get("device_ips"), None, vs.get("no_group_subnet") or "")
+        for n, g in groups.items():
             out["%d/%s" % (i, n)] = g
         if (vs or {}).get("isolated_subnet"):
             out["%d/isolated_subnet" % i] = {"subnet": vs["isolated_subnet"], "reach": ["nodes"], "peers": False}
@@ -314,15 +326,12 @@ def may_desk(groups, lan_groups, address, host, vpn, lan):
     masters let everything of the pair through, both ways: the desktop's groups reach all of that node, and every group the
     node is in reaches everything (a desktop is none of `nodes`). A group that is no group: no."""
     for table, mine in ((groups, address), (lan_groups, None)):
-        for g in (table or {}).values():
-            if not isinstance(g, dict):
-                return False
-            if not g.get("subnet"):
-                continue
-            if mine and _touches(mine, g["subnet"]) and not _whole(g, host):
-                return False
-            if _touches(vpn if mine else lan, g["subnet"]) and not (
-                    "all" in [str(e).lower() for e in g.get("reach", ["all"]) or []] and g.get("peers", True)):
+        if any(not isinstance(g, dict) for g in (table or {}).values()):
+            return False
+        if mine and any(not _whole(g, host) for g in _counts(table, mine, _touches)):
+            return False
+        for g in _counts(table, vpn if mine else lan, _touches):
+            if not ("all" in [str(e).lower() for e in g.get("reach", ["all"]) or []] and g.get("peers", True)) or g.get("block"):
                 return False
     return True
 
@@ -502,9 +511,9 @@ def carried_rules(groups_rules, masters, phones=""):
         if words[:2] != ["-A", "KIWI_GROUPS_FWD"] or "-o" in words:         # (-o eth0: how that master sends them to the Internet)
             continue
         verdict = words[words.index("-j") + 1] if "-j" in words[:-1] else ""
-        if verdict not in ("ACCEPT", "DROP") or not all(_WORD.match(w) for w in words):
+        if verdict not in ("ACCEPT", "DROP", "RETURN") or not all(_WORD.match(w) for w in words):
             raise KiwiError("a rule of the VPN groups that a gateway node cannot keep to: %s" % line)
-        rest = " ".join(words[2:-2] + ["-j", "RETURN" if verdict == "ACCEPT" else "DROP"])
+        rest = " ".join(words[2:-2] + ["-j", "DROP" if verdict == "DROP" else "RETURN"])
         out.append("-A " + rest)
         if "conntrack" in words:            # (a gateway node keeps no state of what it passes on: an answer to a ping by its kind)
             out.append("-A -d %s -p icmp --icmp-type echo-reply -j RETURN" % words[words.index("-d") + 1])

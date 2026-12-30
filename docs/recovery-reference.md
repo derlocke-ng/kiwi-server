@@ -298,7 +298,7 @@ What is rotated and what is not yet:
 ## The controller or control node with the network data is lost
 
 The Recovery plan has this as two cases, *Control node lost* and *Network data lost*. When the control node is lost and there
-is a [spare control node](control-reference.md#a-spare-control-node), the spare takes over with the network password
+is a [spare control node](control-reference.md#a-spare-control-node), the spare takes over with the network password, or with the recovery key where admins have accounts
 ([Take over](control-reference.md#take-over)). If automatic jobs are paused, choose **Controllers → Other is off…**
 only after checking that the former control node is off.
 
@@ -313,15 +313,14 @@ If both the network password and recovery key are lost, an admin controller can
 the machine's screen and the recovery key for the network backup.
 
 To fetch the newest backup, enter the **Address of one of its machines**
-(add `:PORT` if SSH uses another port) and the last network password.
-The network keeps that password.
+(add `:PORT` if SSH uses another port) and:
 
-Every machine that keeps a network backup lets in one more SSH key for this,
-made from the recovery key and that password together. All it can do is hand over
-the newest network backup, which stays encrypted. Whoever finds your recovery
-key alone gets nothing with it. Machines learn the key with the first network
-backup after a login to the control page (since 2.370.0), and a new one when the
-password changes. The report names the machine and its address.
+- **With one network password**: that password, as it was last. The network keeps it. A found recovery key alone fetches nothing.
+- **Where admins have accounts**: leave the network password empty. The recovery key alone is enough, so anyone with it and the
+  address can fetch and open the network backup.
+
+A machine learns the SSH key for this with each network backup, also after a change from one to the other. That key can
+only fetch the newest encrypted network backup. The report names the machine and its address.
 
 Without that password or a reachable machine, choose **From a file…** or
 **From offsite copy…** and enter a **New network password** of at least

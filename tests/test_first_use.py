@@ -312,10 +312,10 @@ class FirstUse(unittest.TestCase):
                 mock.patch.object(c, "device_rows", lambda: rows), \
                 mock.patch.object(c, "device_seen", lambda n: {"name": n, "seen": seen.get(n, 0)}):
             self.assertEqual(c.page_reach(), {"ok": False, "waiting": []})
-            rows.append({"name": "annas-phone", "group": "family"})
+            rows.append({"name": "annas-phone", "groups": ["family"], "admin": False})
             seen["annas-phone"] = 5
             self.assertEqual(c.page_reach(), {"ok": False, "waiting": []})      # connected, but the apps only
-            rows.append({"name": "my-phone", "group": "devices"})
+            rows.append({"name": "my-phone", "groups": ["devices"], "admin": True})
             self.assertEqual(c.page_reach(), {"ok": False, "waiting": ["my-phone"]})
             seen["my-phone"] = 5
             self.assertEqual(c.page_reach(), {"ok": True, "waiting": []})

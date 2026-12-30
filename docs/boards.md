@@ -101,7 +101,7 @@ as before. You can also use any image writer.
 | `armbian.encrypt` | `false` | The board's disk is encrypted. Add machine sets this for a build. |
 | `armbian.builder` | — | `control`, a machine of the network, or an SSH name |
 | `armbian.builder_dir` | `/var/tmp/kiwi-armbian-build` | The folder on the builder where Armbian keeps its framework, cache and disk images |
-| `armbian.build_ref` | `main` | **Build version** of Armbian's build framework, a branch, a tag or a full commit ID (40 hex digits) |
+| `armbian.build_ref` | `release` | **Build version** of Armbian's build framework: its newest release (`release`), its development version (`main`), or a branch, a tag or a full commit ID (40 hex digits) |
 | `armbian.kernel_build` | `false` | **Build kernel** on the builder if Armbian has none ready |
 | `armbian.release` | `trixie` | |
 | `armbian.branch` | `current` | |
@@ -115,6 +115,11 @@ Kiwi sets a static IP address (`network.address`, `dhcp: false`) at first
 start or, with `adopt`, at the next reboot. It uses systemd-networkd or
 NetworkManager. On an encrypted image, the initramfs uses that address
 too, so **Set up** can reach the board to unlock its disk.
+
+The disk image does not give this address to a phone on a USB cable that uses
+the driver `rndis_host` or `ipheth`. Some phones use `cdc_ether` or `cdc_ncm`,
+as real network cards do. If such a phone can be plugged in, name the board's
+LAN card in `network.interface`.
 
 Odroid N2/N2+: the boot switch must be on MMC, not SPI.
 
@@ -154,10 +159,10 @@ If interrupted, keep both `NAME.once` and `NAME.next` in `secrets/luks/`.
 Kiwi Server saves the new password in `NAME.next` before changing the disk.
 You may already need it at the console even while Kiwi Server shows the old
 password. Once the board is running, repeat `apply` with the same settings.
-It checks which password works and tries `cryptsetup reencrypt` again.
-With the change still recorded in the LUKS2 header, `cryptsetup` can resume.
-A power cut may require recovery. If the disk finished but the reply was
-lost, the change can start over. On success Kiwi Server keeps the new
+The new volume key goes on in the machine when the connection breaks or
+Kiwi Server stops: the next `apply` waits for it and takes its result. After
+a power cut, `cryptsetup` resumes from the LUKS2 header with the next
+`apply`. On success Kiwi Server keeps the new
 password in `NAME.key` and removes `NAME.once`.
 If you changed cards, the previous card's password stays in
 `NAME.before` or with the passwords set aside under `secrets/luks/removed/`.
@@ -196,7 +201,8 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
   build there, even from another controller. If SSH breaks, a build still
   running keeps the lock until it ends.
 - Each build gets a temporary privileged container. It checks out Armbian's
-  framework at `build_ref` (default `main`). The builder needs no git.
+  framework at `build_ref` (default `release`, its newest release branch).
+  The builder needs no git.
   Armbian's own Docker mode would prune the machine's container images.
 - The builder gets the board's one-time LUKS password on a tmpfs in the container.
   The builder removes the container and the password when the build ends, even if the

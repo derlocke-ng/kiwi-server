@@ -185,7 +185,7 @@ class TestApiForms(FormsBase):
     def test_a_controller_fetches_its_unlock_kit_and_gives_its_key(self):
         """docs/design/unlock-kit.md (the owner, 13 Dec 2026): the phone's own SSH key goes into the boot systems by a job
         of the control node, and the kit comes as an age file only that controller's key opens."""
-        from kiwiserver import unlock
+        from kiwiserver import config, unlock
         self.log_in()
         secret, public = store.keygen()
         ways = self.c.controllers
@@ -193,11 +193,9 @@ class TestApiForms(FormsBase):
         phone = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9q"
         self.assertEqual(self.call("GET", "/api/unlock/kit", token="")[0], 401)                 # a controller's token only
         self.assertEqual(self.call("POST", "/api/unlock/key", {"public": "ssh-rsa AAAA"})[0], 400)
-        self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet: [1]))        # (a machine with a boot system)
         st, out, _h = self.call("POST", "/api/unlock/key", {"public": phone + " kiwi@pixel"})
-        self.assertEqual(st, 200, out)
-        job = self.c.job(out["job"])
-        self.assertEqual((job["action"], job["user"]), ("boot-keys", "control"))                # written at once, by itself
+        self.assertEqual((st, out), (200, {"job": ""}))                 # (written behind the answer: tests/test_boot_keys.py)
+        self.assertEqual(unlock.controller_keys(config.Fleet.load(self.c.fleet_path)), {"phone": phone})
         self.assertEqual(self.call("POST", "/api/unlock/key", {"public": phone})[1], {"job": ""})   # the same: nothing to do
         kit = {"made": 1, "sum": "abc", "machines": [{"name": "papaya", "addresses": ["192.168.2.30"], "port": 2222,
                                                       "host_key": "ssh-ed25519 AAAAboot", "password": "thediskkey", "ready": True}]}
@@ -330,7 +328,7 @@ class TestApiForms(FormsBase):
         everything = self.caught()
         self.closed_again()
         st, out, _h = self.call("POST", "/api/control/password", {"old": self.PW, "new": NEW_PW})
-        self.assertEqual((st, out), (409, {"error": "the secret store is closed: log in"}))
+        self.assertEqual((st, out), (409, {"error": "the secret store is closed: log in", "closed": True}))
         self.log_in()
         for body, code, said in (({"old": self.PW, "new": NEW_PW, "again": NEW_PW + "x"}, 400, "the two new passwords are not the same"),
                                  ({"old": "wrong wrong wrong", "new": NEW_PW}, 400, "the current password is not right"),
@@ -352,7 +350,7 @@ class TestApiForms(FormsBase):
             self.assertNotIn(secret, text)
 
     def test_a_forgotten_password_with_the_recovery_key(self):
-        """As the login page's Forgot the password?, for a controller: the store may be closed; what is wrong changes nothing."""
+        """As Recovery key under the login page's Can't log in?, for a controller: the store may be closed; what is wrong changes nothing."""
         everything = self.caught()
         self.closed_again()
         good = {"recovery": self.recovery, "new": NEW_PW}
@@ -504,7 +502,7 @@ class TestApiForms(FormsBase):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "anna@laptop", "-f", key], check=True)
         public = util.read_text(key + ".pub").strip()
         self.closed_again()
-        self.assertEqual(self.call("POST", "/api/sshca/sign", {"public_key": public})[:2], (409, {"error": "the secret store is closed: log in"}))
+        self.assertEqual(self.call("POST", "/api/sshca/sign", {"public_key": public})[:2], (409, {"error": "the secret store is closed: log in", "closed": True}))
         self.log_in()
         # every network has its SSH CA from its first run: nothing creates one here
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca",
@@ -548,7 +546,7 @@ class TestApiForms(FormsBase):
         self.assertEqual(self.call("POST", "/api/store/lock")[:2], (200, {"closed": True}))
         self.assertTrue(self.c.locked())
         self.assertEqual(self.last_audit(), ("phone", "closed the secret store"))
-        self.assertEqual(self.call("GET", "/api/machines/papaya/history")[:2], (409, {"error": "the secret store is closed: log in"}))
+        self.assertEqual(self.call("GET", "/api/machines/papaya/history")[:2], (409, {"error": "the secret store is closed: log in", "closed": True}))
         self.assertEqual(self.call("GET", "/api/timeline")[0], 200)          # the audit log is not in the store
         self.assertIsNotNone(self.c.login(self.PW))
         self.assertEqual(self.call("POST", "/api/store/close")[:2], (200, {"closed": True}))     # the word list's verb

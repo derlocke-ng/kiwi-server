@@ -232,9 +232,23 @@ public half: **`POST /api/unlock/key`**. The control node keeps it with the cont
 system (`unlock.authorized_lines`), with the same restrictions as the network's own key: the
 command `unlock` and nothing else, no forwarding, no terminal.
 
-A boot system is rebuilt when its machine is applied. So the control node applies those machines
-by itself when a key comes or goes, and the kit says `ready` for a machine once its boot system
-has the key. Removing a controller takes its line out the same way.
+A boot system is rebuilt when its machine is applied. When a key comes or goes, the control node
+writes the boot systems itself, with a small job for one machine at a time (`Control.boot_keys_tick`),
+and the kit says `ready` for a machine once its boot system has the key. Removing a controller takes
+its line out the same way.
+
+- **Behind the answer.** The jobs begin half a minute after the last change. Removing a phone is several
+  requests, and each of them would wait for a job that runs.
+- **A machine that is off, asleep or waits at boot** is left out. It is no failure. Its boot system is
+  written as soon as the machine answers again.
+- **What is due** is no list of its own. The network's data hold which keys each boot system has
+  (`secrets/unlock_controllers.installed.json`, written with every set-up of a boot system). What differs from
+  the keys of now is due. A restart of the control node forgets nothing, and a machine that was installed
+  anew is judged by its new boot system.
+- **A key that went** comes before one that is missing. While a machine that is away still has it, the answer
+  to the removal and the audit log name the machine: "Its key is still in node1's boot system". One that goes
+  away only after the removal, or whose job ended without writing its boot system, is named in the audit log
+  then. The audit log also says when the key is out.
 
 ## The masters' login for Allow once
 
@@ -324,6 +338,12 @@ Nothing of it is on the phone's storage in plain text.
   DNS name, or until an admin allows the new address once. A machine at another site has no names
   of its own yet. A machine whose own last handshake is more than a day old counts only through
   its site's gateway.
+- **No limit on logins with a copied tunnel key.** Whoever copied one can log in to a master with it again and again. Each login
+  ends at once, opens no port and no session, and takes one of the machine's three places in the gate's list at most. It costs
+  the master what a stranger's connection without any key costs, and sshd's `MaxStartups` counts both until the login. A limit
+  would keep a real machine out. By address: after a power cut a whole site dials every 20 s from one address, together with
+  the admins there. By key: the machine and whoever copied its key are one to sshd, so filling the limit locks the machine out. By
+  both: after a power cut the machine's own address is a new one, as unknown as the copy's.
 - **The control node waits too.** Then there is no page and no API, and nobody is told. An admin's
   phone asks the master itself ([the masters' login](#the-masters-login-for-allow-once)), and so does a
   computer with the network's data: `kiwi-server unlock NAME --addresses` and
@@ -337,8 +357,8 @@ Nothing of it is on the phone's storage in plain text.
   VPN connection goes to, so the kit names that address once.
 - **`unlock.ssh_from`** on a CoreOS machine limits where the network's unlock key may come from.
   Through a tunnel it comes from the boot system itself (127.0.0.1), so that key is refused there.
-- **A lost phone.** Removing the controller takes its SSH line out of every boot system with the
-  next apply, which the control node starts by itself. The phone knew the LUKS passwords of the
+- **A lost phone.** Removing the controller takes its SSH line out of every boot system, as soon as
+  each machine answers. The phone knew the LUKS passwords of the
   kit's machines, as it knew every secret of the store. Nothing changes a LUKS password today;
   *Rotate keys* gets that step, and Recovery's *A controller was lost* says it until then.
 

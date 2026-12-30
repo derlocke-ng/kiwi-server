@@ -14,10 +14,10 @@ import shlex
 import subprocess
 import time
 
-from .. import baseline, remote, sshca, util
-from ..util import KiwiError
-from . import ROLE_DIR, ROLE_MARKER, ROLE_SCRIPT
-from . import coreos as coreos_t
+from ... import baseline, remote, sshca, util
+from ...util import KiwiError
+from .. import ROLE_DIR, ROLE_MARKER, ROLE_SCRIPT
+from ..coreos import install as coreos_t
 
 FROMRAM = "coreos.liveiso.fromram"
 HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
@@ -88,7 +88,7 @@ def host_key(host):
     d = key_dir(host)
     key = os.path.join(d, "ssh_host_ed25519_key")
     if not os.path.isfile(key):
-        os.makedirs(d, mode=0o700, exist_ok=True)
+        util.make_folder(d)             # (never beside the store's file: it may have closed since this render began)
         try:
             r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "%s host" % host.hostname, "-f", key],
                                capture_output=True, text=True)
@@ -113,7 +113,7 @@ def pin(host, public, known_hosts):
         old = util.read_text(known_hosts).splitlines()
         if os.path.isfile(known_hosts + ".old"):
             os.remove(known_hosts + ".old")
-    os.makedirs(os.path.dirname(os.path.abspath(known_hosts)), exist_ok=True)
+    util.make_folder(os.path.dirname(os.path.abspath(known_hosts)), 0o777)
     util.write_text(known_hosts, "\n".join(old + [line]) + "\n", 0o600)
     return True
 
@@ -170,7 +170,7 @@ def live_kargs(host):
 
 def iso(tc, host, ign_path, out_iso, cache_dir):
     """The stock live ISO with this host's live Ignition: the whole system, no installer."""
-    from .. import iso as isomod
+    from ... import iso as isomod
     base = isomod.fcos_base_iso(tc, host.cfg["coreos"]["stream"], cache_dir)
     argv = ["coreos-installer", "iso", "customize", "--live-ignition", ign_path]
     for k in live_kargs(host):
@@ -262,7 +262,7 @@ def _unit(fleet_path):
 
 def watch_timer(fleet_path, on, systemctl=None):
     """A timer on this computer that runs `watch --once` every minute, or none."""
-    from .. import backup
+    from ... import backup
     systemctl = systemctl or backup._systemctl_user
     unit, d = _unit(fleet_path), backup._user_units()
     if not on:

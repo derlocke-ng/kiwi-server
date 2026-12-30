@@ -29,6 +29,17 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual([s["state"] for s in steps], ["ok", "waiting", "failed"])
         self.assertIn("OS image", steps[2]["error"])
 
+    def test_an_ordinary_apply_is_done_with_its_applied_line(self):
+        lines = [":: a: sending the role script to core@a", ":: a: applied", ":: b: sending the role script to core@b"]
+
+        def states(more=(), state="running", hosts=("a", "b")):
+            return [s["state"] for s in jobsummary.summarize(list(hosts), lines[:2 * len(hosts)] + list(more), state)["steps"]]
+        self.assertEqual(states(), ["ok", "running"])
+        self.assertEqual(states(["error: failed: a"], "failed"), ["failed", "ok"])                      # (named at its end all the same)
+        self.assertEqual(states([":: a: rebooting"]), ["running", "running"])
+        self.assertEqual(states([":: a: sending the role script to core@a"]), ["running", "running"])
+        self.assertEqual(states(["error: not all boot systems are as set"], "failed", ("a",)), ["failed"])      # (it names nobody)
+
     def test_a_plain_apply_can_finish_beside_a_missed_update(self):
         lines = [":: a: update complete", ":: b: sending the role script to core@b",
                  ":: b: applied. Some container images still wait. The machine tries again.", ":: b: applied"]

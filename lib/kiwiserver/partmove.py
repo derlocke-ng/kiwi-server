@@ -182,14 +182,14 @@ def plan(fleet, roles, ms, part, src_name, dst_name, applied=None, render=None, 
     opened = lambda h: bool(((h.role_settings_raw or {}).get(PROXY) or {}).get("public"))
     open_too = bool(nb) and is_public(out["name"], src) and opened(src) and not opened(dst)
     out["open"] = open_too
-    data = changed_data(fleet.raw, part, src, dst, out["name_setting"], out["name_value"], open_too, swap_ready=standby)
+    data = changed_data(fleet.as_file, part, src, dst, out["name_setting"], out["name_value"], open_too, swap_ready=standby)
     out["data"] = data
     def tried(data):
         """What is in the way with the fleet as `data` has it: does the new machine take the part,
         and does the old one stand without it?"""
         found = []
         try:
-            after = config.Fleet(fleet.path, copy.deepcopy(data))
+            after = config.Fleet.of(fleet.path, copy.deepcopy(data))
             for e in after.hosts[dst_name].validate(roles) + after.hosts[src_name].validate(roles):
                 found.append(e)
             namesmod.assign(after, ms)

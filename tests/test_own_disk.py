@@ -51,7 +51,7 @@ class OwnDisk(unittest.TestCase):
 
     def sh(self, script, data=""):
         open(self.tmp + "/log", "w").close()
-        r = subprocess.run(["bash", "-c", script.replace("/run/kiwi-luks", self.tmp + "/kiwi-luks").replace("/etc/crypttab", self.tmp + "/crypttab")
+        r = subprocess.run(["bash", "-c", script.replace("/run/kiwi-", self.tmp + "/kiwi-").replace("/etc/crypttab", self.tmp + "/crypttab")
                             .replace("readlink -f", "echo"), "x"], input=data, text=True, capture_output=True,
                            env={"PATH": self.tmp + "/bin:" + os.environ["PATH"], "HOME": self.tmp})
         with open(self.tmp + "/log") as fh:
@@ -123,7 +123,34 @@ esac''')
         self.assertFalse(any("luks unbind" in c for c in self.asked))
         self.assertEqual(r.stdout, "")
 
+    def units(self):
+        """systemd-run and systemctl: the unit runs at once, or it is over after three looks when $HOME/runs is there."""
+        self.fake("systemd-run", 'while [ "${1#--}" != "$1" ]; do shift; done\n"$@"; exit 0')
+        self.fake("systemctl", r'''[ "$1" = is-active ] || exit 0
+[ -s "$HOME/runs" ] || exit 3
+sed -i 1d "$HOME/runs"; [ -s "$HOME/runs" ] || echo ''' + OWN + r''' > "$HOME/kiwi-reencrypt.done"''')
+        self.fake("journalctl", "echo 'No key available with this passphrase.'")
+        self.fake("sleep", "exit 0")
+
+    def test_a_new_volume_key_goes_on_without_its_kiwi(self):
+        """cryptsetup cannot go on with a disk that is open once its process died (the lab, 29 Dec 2026: `Device is still in use`)."""
+        self.units()
+        self.fake("cryptsetup", "exit 9")
+        for runs, said in (("1\n2\n3\n", ".\n.\n"), ("", "")):          # it still runs from the run before; it was over before
+            with self.subTest(runs=runs):
+                with open(self.tmp + "/runs", "w") as f:
+                    f.write(runs)
+                with open(self.tmp + "/kiwi-reencrypt.done", "w") as f:
+                    f.write("" if runs else OWN + "\n")
+                r = self.sh(luks.REENCRYPT_SCRIPT, "pw\n" + OWN + "\n")
+                self.assertEqual((r.returncode, r.stdout, self.asked), (0, said, []), r.stderr)
+                self.assertFalse(os.path.exists(self.tmp + "/kiwi-reencrypt.done"))       # (the next install's disk gets its own)
+        with open(self.tmp + "/kiwi-reencrypt.done", "w") as f:
+            f.write("/dev/sdz9\n")                                         # another disk's result is not this one's
+        self.assertEqual(self.sh(luks.REENCRYPT_SCRIPT, "pw\n" + OWN + "\n").returncode, 3)
+
     def test_reencrypt_removes_the_key_directory_even_on_failure(self):
+        self.units()
         for code in (0, 1):
             with self.subTest(code=code):
                 self.fake("cryptsetup", r'''
@@ -133,7 +160,8 @@ printf '%s\n' "$key" "${!#}" > "$HOME/used"
 cat "$key" >> "$HOME/used" || exit 2
 exit ''' + str(code))
                 r = self.sh(luks.REENCRYPT_SCRIPT, "  key\\word  \n" + OWN + "\n")
-                self.assertEqual(r.returncode, code, r.stderr)
+                self.assertEqual(r.returncode, 3 if code else 0, r.stderr)
+                self.assertEqual("No key available with this passphrase." in r.stderr, bool(code))
                 with open(self.tmp + "/used") as f:
                     key, dev, password = f.read().split("\n", 2)
                 self.assertEqual((dev, password), (OWN, "  key\\word  "))

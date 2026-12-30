@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A data disk's key on a real machine (roles.mount_lines, ks_mounts): a disk in LUKS in a VM of its own, real restarts, and the
+# A data disk's key on a real machine (roles.mount_lines, ks_data_mounts): a disk in LUKS in a VM of its own, real restarts, and the
 # power gone at a step. What must hold: the disk opens at every start, whatever key an apply brought.
 #
 #   tests/drills/disk-key-vm.sh [VMHOST]      (default sh3; TREE=another checkout: its roles in place of this one's;
@@ -64,7 +64,7 @@ apply() { # KEY [SHELL LINES run first]: this step of an apply, with this key fr
     PYTHONPATH=$tree/lib python3 -c 'import sys
 from kiwiserver import roles
 at = "/srv/data"
-print(". /root/lib.sh\nset +eu\n" + sys.argv[1] + "\n" + "\n".join(roles.mount_lines([("/dev/disk/by-id/virtio-drill", at, "xfs", True)], {at: "file"})) + "\nks_mounts")' \
+print(". /root/lib.sh\nset +eu\n" + sys.argv[1] + "\n" + "\n".join(roles.mount_lines([("/dev/disk/by-id/virtio-drill", at, "xfs", True)], {at: "file"})) + "\nks_data_mounts")' \
         "${2:-}" > "$t/part.sh" || exit 1
     said=$(vm 'cat > /root/part.sh; bash /root/part.sh 2>&1' < "$t/part.sh"); }
 kf=/etc/kiwi-server/disks/kiwi-data-srv-data.key

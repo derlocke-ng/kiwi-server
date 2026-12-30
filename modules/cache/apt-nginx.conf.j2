@@ -4,7 +4,8 @@
 worker_processes 1;
 events { worker_connections 256; }
 http {
-    resolver 1.1.1.1 1.0.0.1 valid=300s ipv6=off;
+    # the DNS of its container network, as the web server: names go nowhere the network's own DNS does not send them
+    resolver {{ '127.0.0.11' if runtime == 'docker' else docker_gateway }} valid=300s ipv6=off;
     proxy_cache_path /var/cache/nginx/apt levels=1:2 keys_zone=apt:20m max_size={{ apt_size }} inactive=180d use_temp_path=off;
     map $host $apt_known {
         default 0;

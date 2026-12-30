@@ -414,8 +414,8 @@ def _network_warnings(host):
 
     if "vip" in apps:
         vip = apps["vip"]
-        if not vip["password"]:
-            _warn(host, "vip.password is empty. The bundled image uses the shared fallback password kiwi.")
+        if vip["password"] == "kiwi":
+            _warn(host, "vip.password is kiwi, the word every pair without a password had. Set another one on both machines.")
         if not modmod._ipv4(vip["address"], bits=True):
             warn("vip.address", vip["address"], "use an IPv4 address with an optional prefix")
         router = vip["router_id"] or int(vip["address"].split("/")[0].split(".")[-1])
@@ -480,7 +480,7 @@ def _app_warnings(host, role, ms, raw):
     onions = proxy.get("onion") or {}
     if onions:
         renderer, spec = modmod.Renderer(ms), stack_spec(host, role)
-        _, sites = renderer.nginx_blocks(spec, host.modules, renderer.base_context(spec, host.modules))
+        sites = renderer.nginx_blocks(spec, host.modules, renderer.base_context(spec, host.modules))
         for site in sites:
             name = site["server_name"]
             if name in onions and (site["admin"] or not site["onion"]):
@@ -494,12 +494,6 @@ def _app_warnings(host, role, ms, raw):
         _warn(host, "control.website_hostname starts with www. The proxy also adds www. to that name.")
     if (control.get("website_cdn_hostname") or "").endswith("." + host.domain):
         _warn(host, "control.website_cdn_hostname is inside this network. Use a public name for a public CDN.")
-    if "btcpay" in apps:
-        pay = apps["btcpay"].get("pay_hostname") or "pay." + host.hostname
-        if pay in onions or (proxy.get("public") and not pay.endswith("." + host.domain)):
-            _warn(host, "Keep BTCPay private until you verify the first account. It becomes the admin.")
-        if any(name in apps for name in ("downloader", "xmpp", "onion", "tor")):
-            _warn(host, "BTCPay uses PostgreSQL trust on 127.0.0.1:5432. Other apps sharing vpn-client can connect without a password.")
     ai = apps.get("ai", {})
     if ai.get("engine") == "studio":
         if not ai.get("studio_key") and (ai.get("model") or "studio_context" in (raw.get("ai") or {})):
@@ -540,7 +534,7 @@ def _admin_pages(host, role, ms):
     onion = proxy.get("onion") or {}
     if pages and (proxy.get("public") or onion):
         renderer, spec = modmod.Renderer(ms), stack_spec(host, role)
-        _, servers = renderer.nginx_blocks(spec, list(pages), renderer.base_context(spec, host.modules))
+        servers = renderer.nginx_blocks(spec, list(pages), renderer.base_context(spec, host.modules))
         for s in servers:
             name = s["server_name"] if s["public"] else onion.get(s["server_name"])
             if name:

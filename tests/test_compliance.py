@@ -381,6 +381,21 @@ class TestReview(Base):
             self.assertIn("17 days", docs[compliance.FILES["en"][kind]])
             self.assertIn("check in Nextcloud", docs[compliance.FILES["en"][kind]])
 
+    def test_where_admins_have_accounts_no_network_password_is_named(self):
+        words = {"en": ("the network password", "an account of each admin's own", "There is no shared password"),
+                 "de": ("etzwerkpasswort", "ein eigenes Konto je Admin", "Ein gemeinsames Passwort gibt es nicht")}
+        for lang, (password, sign_in, shared) in words.items():
+            before = "\n".join(self.make(lang).values())
+            self.assertIn(password, before)
+            with mock.patch.object(compliance.controlsync, "by_accounts", return_value=True):
+                docs = self.make(lang)
+            text = "\n".join(docs.values())
+            self.assertNotIn(password, text)
+            self.assertIn(sign_in, docs[compliance.FILES[lang]["processing"]])
+            self.assertIn(shared, docs[compliance.FILES[lang]["tom"]])
+            self.assertNotIn("\n\n\n", text)
+            self.assertNotIn(sign_in, before)
+
     def test_the_controller_reports_the_control_nodes_prune_schedule(self):
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": ""}):
             for lang, word in (("en", "every week"), ("de", "jede Woche")):
@@ -864,6 +879,15 @@ class TestChecks(Base):
         met, of = got["score"]["DSGVO"]
         self.assertTrue(0 < met < of)
         self.assertEqual(set(got["score"]) - set(conformity.FAMILIES), set())
+
+    def test_an_audit_log_that_a_power_cut_tore_is_not_called_changed(self):
+        from kiwiserver import conformity
+        fleet, _roles, _ms = self.load()
+        for torn, broken, want in (([4], [], ("partly", "A power cut took its newest entries")), ([4, 90], [], ("partly", "A power cut took its newest entries 2 times")),
+                                   ([4], [(7, "not an entry")], ("open", "Changed: 1 lines do not match"))):
+            audit = {"lines": 99, "chained": 98, "signed": 98, "since": "", "broken": broken, "torn": torn}
+            c = next(c for c in conformity.checks({}, {}, fleet, audit=audit) if c["key"] == "audit")
+            self.assertEqual((c["state"], c["line"]), want)
 
     def test_the_cyberrisikocheck_says_what_the_network_answers_and_leaves_the_rest_to_a_person(self):
         """Its 27 points (DIN SPEC 27076; the owner, 16 Dec 2026): each once, a measure behind each that the network answers,

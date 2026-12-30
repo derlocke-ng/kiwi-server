@@ -9,10 +9,10 @@ import ipaddress
 
 import yaml
 
-from .. import unlock, util
-from ..util import KiwiError
-from ..config import DAYS
-from . import ROLE_DIR, ROLE_SCRIPT, agent_files, on_calendar, role_unit, window_restart_sh
+from ... import unlock, util
+from ...util import KiwiError
+from ...config import DAYS
+from .. import ROLE_DIR, ROLE_SCRIPT, agent_files, get, on_calendar, role_unit, window_restart_sh
 
 BUTANE_VARIANT = "fcos"
 BUTANE_VERSION = "1.6.0"
@@ -69,7 +69,12 @@ def nm_keyfile(host):
     lines = ["[connection]", "id=kiwi-static", "type=ethernet"]
     if iface:
         lines.append("interface-name=%s" % iface)
-    lines += ["autoconnect=true", "", "[ipv4]", "method=manual",
+    lines.append("autoconnect=true")
+    if not iface:
+        # a phone on a USB cable is an Ethernet card too, and got the machine's address (backlog 411). cdc_ether and cdc_ncm are
+        # some phones' too, and real network cards': those stay in
+        lines += ["", "[match]", "driver=!rndis_host;!ipheth;"]
+    lines += ["", "[ipv4]", "method=manual",
               "address1=%s,%s" % (net["address"], net["gateway"] or "")]
     if net["dns"]:
         lines.append("dns=%s;" % ";".join(net["dns"]))
@@ -114,7 +119,7 @@ def wait_for_ucore(name, tgt, say=util.say, run=None, sleep=None, tries=120, pau
     restart, and what it left half done broke the second step on a test machine. So an apply
     waits until the switch is through. True when it had to wait."""
     import time
-    from .. import remote
+    from ... import remote
     run, sleep = run or remote.run, sleep or time.sleep
     waited = False
     for _ in range(tries):
@@ -149,9 +154,10 @@ def stages(host):
     updates too: its window has it turned on right before the restart. And one of two masters in use: nor does it ask
     whether the other one is up (turns.py). And one that runs an app with a warm standby (keep_ready): nor does it ask
     whether that standby's machine or the control node answers, which the app waits for after the boot (backlog 481)."""
-    from .. import partstandby, selfunlock, turns, unlock
-    return host.target == "ucore" or (host.target == "coreos" and (unlock.wanted(host) or selfunlock.updates(host) or turns.other(host) is not None
-                                                                   or bool(partstandby.kept(host))))
+    from ... import partstandby, selfunlock, turns, unlock
+    how = get(host.target).UPDATES
+    return how == "rpm-ostree" or (how == "zincati" and (unlock.wanted(host) or selfunlock.updates(host) or turns.other(host) is not None
+                                                         or bool(partstandby.kept(host))))
 
 STAGED_REBOOT_SCRIPT = ROLE_DIR + "/staged-reboot.sh"
 def staged_reboot_sh(host):
@@ -173,6 +179,23 @@ def staged_reboot_units(host):
         {"name": "kiwi-staged-reboot.service", "contents": svc},
         {"name": "kiwi-staged-reboot.timer", "enabled": bool(u["enabled"]), "contents": timer},
     ]
+
+
+def window_files(host):
+    """targets.window_files, for Fedora CoreOS and uCore."""
+    if get(host.target).UPDATES == "rpm-ostree":
+        timer = next(u["contents"] for u in staged_reboot_units(host) if u["name"] == "kiwi-staged-reboot.timer")
+        return [("/etc/systemd/system/kiwi-staged-reboot.timer", timer, 0o644, "kiwi-staged-reboot.timer", ""),
+                (STAGED_REBOOT_SCRIPT, staged_reboot_sh(host), 0o755, "", "")]
+    if stages(host):
+        # Fedora CoreOS whose disk opens through Tang servers. One installed before it had any ran under Zincati: what
+        # takes its place is written beside Zincati's own file, each beside the one before it
+        units = {u["name"]: u["contents"] for u in staged_reboot_units(host)}
+        service, timer = "/etc/systemd/system/kiwi-staged-reboot.service", "/etc/systemd/system/kiwi-staged-reboot.timer"
+        return [(STAGED_REBOOT_SCRIPT, staged_reboot_sh(host), 0o755, "", ZINCATI_WINDOW),
+                (service, units["kiwi-staged-reboot.service"], 0o644, "", STAGED_REBOOT_SCRIPT),
+                (timer, units["kiwi-staged-reboot.timer"], 0o644, "kiwi-staged-reboot.timer", service)]
+    return [(ZINCATI_WINDOW, zincati_config(host), 0o644, "zincati.service", "")]
 
 
 def _file(path, contents, mode=0o644, overwrite=True):
@@ -274,7 +297,7 @@ def assemble(user, files, dirs, links, units):
 def build_butane(host, role_script):
     c = host.cfg
     pins = getattr(host, "unlock_pins", None)
-    ucore = host.target == "ucore"
+    ucore = get(host.target).SWITCHES
     files, dirs, links, units = [], [], [], []
 
     user = admin_user(host)
@@ -313,6 +336,14 @@ def build_butane(host, role_script):
         files.append(_file("/etc/wireguard/kiwi-join.conf", host.join_conf, mode=0o600))
         units.append({"name": "wg-quick@kiwi-join.service", "enabled": True})
 
+    once = getattr(host, "unlock_once", None)
+    if once:
+        from ... import reinstall
+        more, unit = reinstall.first_login_files(once["number"])
+        for path, (text, mode) in more.items():
+            files.append(_file(path, text, mode=mode))
+        units.append(unit)
+
     co = c["coreos"]
     passthrough(co, files, dirs, units)
     bu = assemble(user, files, dirs, links, units)
@@ -324,6 +355,12 @@ def build_butane(host, role_script):
         bu["kernel_arguments"] = {"should_exist": kargs}
     if co.get("boot_device"):
         bu["boot_device"] = co["boot_device"]
+    elif once and once["key"]:
+        # no TPM there and no ring it reaches: a one-time password, which the installer puts on the boot partition too (iso.once_script)
+        storage["luks"] = [{"name": "root", "label": "luks-root", "device": "/dev/disk/by-partlabel/root", "uuid": once["uuid"],
+                            "key_file": {"inline": once["key"]}, "discard": True, "wipe_volume": True}]
+        storage["filesystems"] = [{"device": "/dev/mapper/root", "format": "xfs", "label": "root", "wipe_filesystem": True}]
+        storage["disks"] = _sized_by_ignition()         # (CoreOS's own growing opens a disk through Clevis only)
     elif not pins and getattr(host, "unlock_standin", False):
         # no ring answers yet: the machine's TPM stands in (the install checks there is one), and the
         # first apply puts the rings or the key for its screen in its place and removes it

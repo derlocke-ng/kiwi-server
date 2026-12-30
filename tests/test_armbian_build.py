@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import config, form, logins, luks, remote, unlock, util  # noqa: E402
-from kiwiserver.targets import armbian_build  # noqa: E402
+from kiwiserver.targets.armbian import build as armbian_build  # noqa: E402
 
 MISS = ("Artifact is not available in remote cache [ ghcr.io/armbian/os/kernel-rockchip64-current:"
         "7.3.11-S5e35-D5c86-P6e54-C5da1-H3dcb-HK01ba-Vc222-Bfbba-R448a ]")
@@ -27,9 +27,9 @@ class TestBoardBuild(unittest.TestCase):
         self.cfg = self.host.cfg["armbian"]
 
     def test_build_settings(self):
-        self.assertEqual(self.cfg["build_ref"], "main")
+        self.assertEqual(self.cfg["build_ref"], "release")
         self.assertIs(self.cfg.get("kernel_build"), False)
-        for ref in ("main", "release/26.11", "v26.11.1-rc1", "ab01" * 10):
+        for ref in ("release", "main", "release/26.11", "v26.11.1-rc1", "ab01" * 10):
             self.cfg["build_ref"] = ref
             self.assertEqual(self.host.validate(None), [], ref)
         for ref in ("", "a b", "-f", "main:other", "x;id", "HEAD~2", "main..next", "x/.git", "a//b", "abc1234", 123, True):
@@ -126,6 +126,25 @@ class TestBoardBuild(unittest.TestCase):
             luks.swap(h, "root@opi")
         self.assertEqual(ran.call_count, 2)
         self.assertEqual((luks.current_key(h), luks.one_time_key(h)), ("already-on-the-disk", once))
+
+    def test_unlock_disk_tries_the_new_one_of_a_change_that_was_cut_off(self):
+        h = self.host
+        util.make_folder(os.path.dirname(luks.key_file(h)))
+        util.write_text(luks.key_file(h), "one-before")
+        util.write_text(luks._path(h.fleet, h.name, "renew"), "new-one")
+        pinned = unlock._known_hosts(h)
+        util.make_folder(os.path.dirname(pinned))
+        util.write_text(pinned, "192.168.1.2 ssh-ed25519 AAAA\n")
+        for target in ("armbian", "ucore", "debian"):
+            h.target = target
+            sent = mock.Mock(side_effect=[subprocess.CompletedProcess([], 1, b"", b"No key available with this passphrase."),
+                                          subprocess.CompletedProcess([], 0)])
+            with self.subTest(target=target), mock.patch.object(remote, "_answers", return_value=True), \
+                    mock.patch.object(unlock, "_unlock_key", return_value="id"), mock.patch.object(unlock, "takes_password", return_value=True):
+                unlock.type_key(h, runner=sent, ways=[("192.168.1.2", 2222, None)])
+            self.assertEqual([c.kwargs["input"].strip() for c in sent.call_args_list], [b"one-before", b"new-one"])
+            for c in sent.call_args_list:       # (ssh itself refuses a boot key that is not on record)
+                self.assertEqual(next(x for x in c.args[0] if x.startswith("StrictHostKeyChecking=")), "StrictHostKeyChecking=yes")
 
     def test_a_finished_or_failed_build_changes_nothing_for_the_card_in_the_board(self):
         h, old = self.host, " by hand "
@@ -420,7 +439,7 @@ esac
 import os, sys
 sys.path.insert(0, os.path.abspath('../lib'))
 from kiwiserver import config, unlock
-from kiwiserver.targets import armbian_build
+from kiwiserver.targets.armbian import build as armbian_build
 unlock.authorized_line = lambda h: 'key'
 d = os.environ['HOME']
 h = config.Fleet(d + '/fleet.yaml', {'hosts': {'opi': {'target': 'armbian', 'armbian': %r}}}).hosts['opi']
@@ -570,15 +589,18 @@ exit "$RESULT"
             git("commit", "-q", "-m", str(n))
         git("config", "uploadpack.allowReachableSHA1InWant", "true")
         older = git("rev-parse", "HEAD~1")
+        for name, commit in (("v25.11", "HEAD~2"), ("v26.08", "HEAD"), ("v26.11", "HEAD~1"), ("v26.11-next", "HEAD"), ("v3", "HEAD")):
+            git("branch", name, commit)
         script = armbian_build.PREPARE % {"dir": "w", "ref": "x", "c": "c", "image": "i"}
-        lines = [x for x in script.split("cd /armbian\n", 1)[1].splitlines() if x.startswith(("[ -d .git ]", "as git"))]
-        self.assertEqual(len(lines), 3, lines)
-        run = "set -eu\nas() { \"$@\"; }\n" + "\n".join(lines).replace("https://github.com/armbian/build", "file://" + up) + "\n"
-        for folder, ref in (("new", older), ("had-main", "main"), ("had-main", older)):
+        lines = script.split("\n[ -d .git ]", 1)[1].split("\nas mkdir", 1)[0]
+        run = "set -eu\nas() { \"$@\"; }\n[ -d .git ]" + lines.replace("https://github.com/armbian/build", "file://" + up) + "\n"
+        for folder, ref in (("new", older), ("had-main", "main"), ("had-main", older), ("had-main", "release"), ("newest", "release")):
             os.makedirs(self.d + "/" + folder, exist_ok=True)
             r = subprocess.run(["bash", "-c", run], cwd=self.d + "/" + folder, env=dict(env, KIWI_REF=ref), capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(git("rev-parse", "HEAD", cwd=self.d + "/" + folder), git("rev-parse", ref), (folder, ref))
+            built = "v26.11" if ref == "release" else ref       # (the newest release branch, no other name)
+            self.assertIn("builds from %s of" % built, r.stdout)
+            self.assertEqual(git("rev-parse", "HEAD", cwd=self.d + "/" + folder), git("rev-parse", built), (folder, ref))
             self.assertEqual(git("rev-list", "--count", "HEAD", cwd=self.d + "/" + folder), "1")        # (shallow: one commit)
         self.assertEqual(util.read_text(self.d + "/had-main/compile.sh"), "echo 2\n")
 

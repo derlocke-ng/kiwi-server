@@ -13,12 +13,14 @@ one fails test_every_name_used_is_made_to_happen.
 import ast
 import contextlib
 import glob
+import http.server
 import io
 import json
 import os
 import sys
 import tempfile
 import shutil
+import threading
 import types
 import unittest
 from unittest import mock
@@ -28,7 +30,7 @@ from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import backup, cli, config, control as controlmod, controlsync, form as formmod, machtable, merge, providers, remote, store, takeover, util  # noqa: E402
+from kiwiserver import backup, cli, config, control as controlmod, controlsync, form as formmod, machtable, merge, providers, remote, store, takeover, targets, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -164,6 +166,49 @@ class TestNames(unittest.TestCase):
             fn(*args, **kw)
         return util.error_name(c.exception)
 
+    def joins(self):
+        """The requests to join by a login, of a control node with nobody in it yet."""
+        from kiwiserver import joinlogin
+        c = mock.MagicMock(dir=self.tmp, _waiting={})
+        c.clock.return_value, c.controllers.return_value = 0.0, []
+        return joinlogin.JoinLogins(c)
+
+    def test_too_many(self):
+        """A fourth request to join by a login from one address."""
+        ones = self.joins()
+        with mock.patch.object(store, "is_public", return_value=True), mock.patch.object(store, "kind_error", return_value=""):
+            for n in range(3):
+                self.assertTrue(ones.begin("pixel", "key%d" % n, "10.9.1.5"))
+            self.assertEqual(self.raised(ones.begin, "pixel", "key4", "10.9.1.5"), "too-many")
+
+    def test_not_allowed(self):
+        """The computer's own password dialog closed while a stick is written. (A refused join says its reason with the same word.)"""
+        from kiwiserver import stick
+
+        class Refused(Exception):
+            message = "no"
+        disks = stick.Bus.__new__(stick.Bus)
+        disks.Gio, disks.GLib, disks.conn = mock.MagicMock(), mock.MagicMock(Error=Refused), mock.MagicMock()
+        disks.Gio.DBusError.get_remote_error.return_value = "org.freedesktop.UDisks2.Error.NotAuthorized"
+        disks.conn.call_sync.side_effect = Refused()
+        self.assertEqual(self.raised(disks.objects), "not-allowed")
+
+    def test_not_complete(self):
+        """The recovery key where files of the network are missing: it says nothing about the key."""
+        c = mock.MagicMock(**{"_tries.return_value": [], "ready.return_value": False})
+        self.assertEqual(self.raised(controlmod.Control.open_with_recovery, c, "KEY"), "not-complete")
+        c._failed.assert_not_called()
+
+    def test_no_opening_key(self):
+        """A shared controller is known there, and has no key of its own to the store: the recovery key, as for an unknown one."""
+        api = controlsync.Api("https://control.test")
+        with mock.patch.object(api, "call", return_value=(404, {"error": "no key"})):
+            self.assertEqual(self.raised(api.opening, "/api/spare/store", "KEY", "abc"), "no-opening-key")
+
+    def test_not_yours(self):
+        """Not me for a device that did not join by that person's login."""
+        self.assertEqual(self.raised(self.joins().not_me, "pixel", "laptop", True, "mira", False), "not-yours")
+
     # ---- the protocol --------------------------------------------------------------------------
 
     def test_every_name_used_is_made_to_happen(self):
@@ -206,6 +251,10 @@ class TestNames(unittest.TestCase):
             self.assertEqual(self.raised(c.offsite_host_keys, "0000-0000", "sftp://sftp.example.org/kiwi"), "code")
             self.assertEqual(self.raised(c.restore_offsite, "0000-0000", "a long password", "https://dav.example.org/kiwi", "me", "pw", "key"), "code")
 
+    def test_password(self):
+        """A password restore still needs the page's password after the backup opens."""
+        self.assertEqual(self.raised(controlmod.Control._restore_password, ""), "password")
+
     def test_offsite_address(self):
         """The Kiwi app's restore from an offsite host gives this name too where urllib refuses the address (web.py, tried)."""
         from kiwiserver import offsite
@@ -233,12 +282,41 @@ class TestNames(unittest.TestCase):
             return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
         self.assertEqual(self.raised(backup.prune_repository, "c@n", "podman", "/d/x", "r:1", "p", lock="/l", runner=busy), "offsite-busy")
 
+    def test_key_here(self):
+        """A computer that has a key for the network joins it by login once more: only when a person says so (JoinDialog, Join again?)."""
+        with mock.patch.object(controlsync, "by_address", return_value=("https://control.test", {"ca": "PEM", "store": "abc", "pq": False})), \
+                mock.patch.object(store, "keyring_held", return_value="AGE-SECRET-KEY-1ABC"), mock.patch.object(controlsync, "join_login") as asked:
+            self.assertEqual(self.raised(controlsync.join_by_login, os.path.join(self.tmp, "new"), "control.test", "desk"), "key-here")
+        asked.assert_not_called()
+
     def test_push_closed(self):
         api = mock.Mock()
         api.call.return_value = (423, {"closed": True, "error": "Open the secret store on the control node and send again."})
-        with mock.patch.object(controlsync, "_store"), mock.patch.object(controlsync, "_revision", return_value=("abc", False)), \
-                mock.patch.object(controlsync, "_blobs", return_value={}):
+        with mock.patch.object(controlsync, "_store_and_key", return_value=(mock.Mock(), None)), \
+                mock.patch.object(controlsync, "_revision", return_value=("abc", False)), mock.patch.object(controlsync, "_blobs", return_value={}):
             self.assertEqual(self.raised(controlsync._push_api, self.tmp, "fleet.yaml", True, None, None, api=api), "push-closed")
+
+    def other_key(self, own):
+        """A push whose list of keys has another one for `own`, refused by the control node, as the controller says it."""
+        c = mock.MagicMock()
+        c.store.ways.return_value = [("control", "age1a"), ("recovery", "age1b"), (store.EMERGENCY, "age1c")]
+        c.store.ways_checked.return_value = [(n, k + "x" * (n == own)) for n, k in c.store.ways.return_value]
+        with self.assertRaises(KiwiError) as refused:
+            controlmod.Control._push_checked(c, b"")
+        api = mock.Mock()
+        api.call.side_effect = [(200, {"revision": "old"}), (400, {"error": str(refused.exception), "why": refused.exception.name})]
+        with mock.patch.object(controlsync, "_store_and_key", return_value=(mock.Mock(), "KEY")), \
+                mock.patch.object(controlsync, "_blobs", return_value={}):
+            return self.raised(controlsync._push_api, self.tmp, "fleet.yaml", True, None, None, api=api)
+
+    def test_push_control_key(self):
+        self.assertEqual(self.other_key("control"), "push-control-key")
+
+    def test_push_recovery_key(self):
+        self.assertEqual(self.other_key("recovery"), "push-recovery-key")
+
+    def test_push_emergency_key(self):
+        self.assertEqual(self.other_key(store.EMERGENCY), "push-emergency-key")
         self.assertEqual(controlsync._stamp(self.tmp), ("", ""))
 
     def test_reset_closed(self):
@@ -439,6 +517,49 @@ class TestNames(unittest.TestCase):
         self.assertEqual((rc, err.names), (1, ("unknown-controller",)), err)
         self.assertIn("--by-ssh --force", err)
 
+    def refused_login(self, status, body):
+        """(name, words) of the error a controller's login ends with when the control node's address answers `status` with `body`."""
+        class Answers(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Answers)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        with self.assertRaises(KiwiError) as c:
+            controlsync.Api("http://127.0.0.1:%d" % srv.server_address[1]).login("desk", "AGE-SECRET-KEY-1X", self.tmp)
+        return util.error_name(c.exception), str(c.exception)
+
+    # (each of these was told "does not know a controller called desk", and Kiwi Server then offered to send its network data: backlog 486)
+    def test_store_closed(self):
+        for status, said in ((503, b'{"error": "store-closed", "closed": true}'), (403, b'{"error": "the secret store is closed: open it first", "closed": true}')):
+            name, words = self.refused_login(status, said)
+            self.assertEqual(name, "store-closed")
+            self.assertIn("is closed, and only the store says whether desk is a controller", words)
+
+    def test_vpn_only(self):
+        page = util.read_text(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "modules", "reverse-proxy", "nginx.conf.j2"))
+        page = next(line for line in page.splitlines() if "vpn-only" in line).strip()[len('default "'):-2]
+        name, words = self.refused_login(403, page.encode())
+        self.assertEqual(name, "vpn-only")
+        self.assertIn("opens on the VPN only: turn the VPN on", words)
+
+    def test_a_login_while_the_control_page_starts(self):
+        name, words = self.refused_login(502, b"<html><h1>502 Bad Gateway</h1></html>")
+        self.assertEqual(name, "control-node-silent")
+        self.assertIn("does not answer (502)", words)
+        for status, body in ((502, b"502"), (503, b"[]"), (500, b"null")):       # (JSON, and no object)
+            self.assertEqual(self.refused_login(status, body)[0], "control-node-silent")
+        self.assertEqual(self.refused_login(404, b'"no"')[0], "unknown-controller")
+        self.assertEqual(self.refused_login(404, b'{"error": "unknown"}')[0], "unknown-controller")
+
     def test_not_joined(self):
         """client list, client invite --code and control order, on a copy that belongs to no control node."""
         self.assertEqual(self.raised(controlsync.api_for, self.tmp), "not-joined")
@@ -629,7 +750,7 @@ class TestNames(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")) as f:
             app = f.read()
         offer = app.split("    def beside_button(self, h):", 1)[1].split("\n    def ", 1)[0]
-        for part in ('self.phase_of(h) != "install"', 'providersmod.installs(', '"Set up", lambda: self.confirm_apply(h)'):
+        for part in ('self.phase_of(h) != "install"', 'providersmod.installs_name(', '"Set up", lambda: self.confirm_apply(h)'):
             self.assertIn(part, offer)
         self.assertEqual(app.count("self.beside_button("), 3)       # Setup steps, a machine's Next step, its page
 
@@ -839,7 +960,7 @@ class TestNames(unittest.TestCase):
 
             def connect(self, _signal, act):
                 self.press = act
-        ns = {"Gtk": mock.Mock(Button=Button), "providersmod": providers, "machtable": machtable}
+        ns = {"Gtk": mock.Mock(Button=Button), "providersmod": providers, "systems": targets, "machtable": machtable}
         for name in ("guide_step", "beside_button"):
             node = next(n for n in window.body if isinstance(n, ast.FunctionDef) and n.name == name)
             exec(compile(ast.Module(body=[node], type_ignores=[]), "kiwi-server-gui", "exec"), ns)
@@ -863,7 +984,7 @@ class TestNames(unittest.TestCase):
                 b.press()
                 self.assertEqual(app.mock_calls, [does[second]])
         # at a provider kiwi-server cannot install at: its media are made here, as for any other machine
-        app = mock.Mock(status={"gate": {"provider": "hetzner", "installed": False}})
+        app = mock.Mock(status={"gate": {"provider": "elsewhere", "installed": False}})
         app.phase_of.return_value, app.group_of.return_value = "build", "Masters"
         self.assertEqual(ns["guide_step"](app, "gate")[1], "Make install media")
         app.phase_of.return_value = "install"
@@ -982,7 +1103,8 @@ class TestNames(unittest.TestCase):
             controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
             has_accounts=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
             controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get,
-            _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "")
+            _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "",
+            join_logins=mock.Mock())
         node._stays_admin = types.MethodType(controlmod.Control._stays_admin, node)
         for controller, person in (("pixel", "olga"), ("pixel", "anna"), ("pixel", "*")):
             self.assertEqual(self.raised(controlmod.Control.set_person, node, controller, person, "lime", True), "first-person")
@@ -1004,7 +1126,8 @@ class TestNames(unittest.TestCase):
         self.assertEqual(self.raised(controlmod.Control.add_device, node, "annas-phone"), "device-exists")
 
     def test_computer_exists(self):
-        node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [], controllers=lambda: [("annas-phone", "age1x")])
+        node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [], controllers=lambda: [("annas-phone", "age1x")],
+                                     join_logins=mock.Mock())
         self.assertEqual(self.raised(controlmod.Control.phone_code, node, "https://control.papaya.home", "annas-phone"),
                          "computer-exists")
 
@@ -1016,21 +1139,9 @@ class TestNames(unittest.TestCase):
     def test_no_such_device(self):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: [], left_on=lambda _n: [])
         self.assertEqual(self.raised(controlmod.Control.set_device_split, node, "annas-phone", True), "no-such-device")
-        self.assertEqual(self.raised(controlmod.Control.set_device_group, node, "annas-phone", "family"), "no-such-device")
+        node.lock, node._device_groups = contextlib.nullcontext(), lambda *a: controlmod.Control._device_groups(node, *a)
+        self.assertEqual(self.raised(controlmod.Control.set_device_groups, node, "annas-phone", ["family"]), "no-such-device")
         self.assertEqual(self.raised(controlmod.Control.remove_device, node, "annas-phone"), "no-such-device")
-
-    def test_boot_keys_not_started(self):
-        """A controller's key for the boot systems was saved, and the job that writes it did not start (backlog 547): said so,
-        never as done, and the same key again asks for the job."""
-        def refused(*_a, **_k):
-            raise KiwiError("another master holds the network")
-        node = types.SimpleNamespace(locked=lambda: False, controllers=lambda: [("pixel", "k")], lock=contextlib.nullcontext(),
-                                     fleet_path=self.path, store=types.SimpleNamespace(sync=lambda: None), _sync_store=lambda: None, _boot_keys_due=False,
-                                     audit=lambda *a, **k: None, _allow_soon=lambda: None, start=refused)
-        with mock.patch("kiwiserver.unlock.set_controller_key", lambda fleet, name, public: True), \
-                mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): [1]):
-            self.assertEqual(self.raised(controlmod.Control.set_unlock_key, node, "pixel", "ssh-ed25519 AAAA"), "boot-keys-not-started")
-        self.assertTrue(node._boot_keys_due)
 
     def test_cannot_netboot(self):
         """A reinstall over the network asked for while it cannot be (GET's cant_why), or while one is being made."""

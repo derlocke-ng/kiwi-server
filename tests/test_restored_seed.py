@@ -510,7 +510,7 @@ class TestRestoredSeed(World):
         self.off = set()
         g = self.now()
         rotate.resolve(g, cli.rolesmod.discover(), self.ms)
-        rotate.set_aside(g, self.ms, g.hosts["plum"])
+        g.change_pins(lambda pins: rotate.aside(pins, rotate.aside_of(g, self.ms, g.hosts["plum"])))
         self.m["plum"] = {"seed": "", "given": "", "has": {}, "data": {}}
         self.assertEqual(self.apply("plum"), 0, self.said)
         self.assertEqual(self.turn_all(), 0, self.out)

@@ -185,16 +185,17 @@ def _plain_token(tok, before):
     return sum(c in "aeiouAEIOU" for c in core) / letters >= 0.35    # letters alone: as many vowels as words have
 
 
-_SUMS = re.compile(r"# (?:sum [0-9./]+|minimum)(?: [0-9a-f]{64})*\Z")
+_SUMS = re.compile(r"""# (?:sum [0-9./]+|minimum)(?: [0-9a-f]{64})*\Z|"""
+                   r"""\s*if \(kind != "live"\) sum\["[0-9./]+"\] = kind == "minimum" \? "[0-9a-f]{64}" : "[0-9a-f]{64}"\Z""")
 
 
 def _plain(m, text):
     """Whether a match of _TOKEN is no secret. The VPN server's access rules (groups.rules) carry checksums of themselves, on lines
-    that hold nothing else."""
+    that hold nothing else, and its start.sh the two of the rules it adds itself."""
     if _plain_token(m.group(0), text[max(0, m.start() - 24):m.start()]):
         return True
     start, end = text.rfind("\n", 0, m.start()) + 1, text.find("\n", m.end())
-    return text.startswith("# ", start) and bool(_SUMS.match(text[start:end if end >= 0 else len(text)]))
+    return bool(_SUMS.match(text[start:end if end >= 0 else len(text)]))
 
 
 def _literal(value):
@@ -363,14 +364,14 @@ def private_copy(fleet_path):
         raise utilmod.NamedError("store-locked", "the secret store is closed: unlock the page first")
     real = os.path.realpath(os.environ.get("KIWI_SECRETS_DIR") or os.path.join(os.path.dirname(os.path.abspath(fleet_path)), "secrets"))
     base = st.runtime() if st.exists() else (os.environ.get("XDG_RUNTIME_DIR") or os.path.dirname(real))
-    os.makedirs(base, mode=0o700, exist_ok=True)
+    utilmod.make_folder(base)
     tmp = tempfile.mkdtemp(prefix="inspect-", dir=base)
     copy = os.path.join(tmp, "secrets")
     try:
         if os.path.isdir(real):
             shutil.copytree(real, copy)
         else:
-            os.makedirs(copy, mode=0o700)
+            utilmod.make_folder(copy)
         had = _files(copy)
         before = os.environ.get("KIWI_SECRETS_DIR")
         os.environ["KIWI_SECRETS_DIR"] = copy

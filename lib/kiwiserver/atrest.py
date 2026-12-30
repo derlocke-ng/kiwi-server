@@ -7,6 +7,7 @@ is looked at: on the machine where it can be asked, else as the network writes i
 refused, unless a person accepted it for that machine: its setting `quiet` leaves out the warning
 `disk-plain` ("Disk not encrypted"), which the page and the app offer where they show it.
 """
+from . import targets as systems
 from . import remote
 from .util import KiwiError
 
@@ -84,17 +85,7 @@ boot_disks() {
 
 def written(host):
     """True when the network writes this machine with an encrypted system disk."""
-    t = host.target
-    if t == "coreos-ram":           # in RAM only: nothing rests on a disk
-        return True
-    if t in ("coreos", "ucore"):
-        return host.cfg.get("encryption", True) is not False
-    if t == "debian":
-        d = host.cfg.get("debian") or {}
-        return bool(d.get("encrypt") or d.get("partitioning") == "crypto")
-    if t == "armbian":
-        return bool((host.cfg.get("armbian") or {}).get("encrypt"))
-    return False
+    return systems.get(host.target).encrypted(host.cfg)
 
 
 def carries_secrets(host):

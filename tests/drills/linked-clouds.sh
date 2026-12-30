@@ -13,9 +13,9 @@
 #   tests/drills/linked-clouds.sh share        the share between the two Nextclouds: a file, a folder, 300 MB, deleted, taken back
 #   tests/drills/linked-clouds.sh again        check and share after a restart of every machine, a link cut for 15 minutes, and
 #                                              new WireGuard keys on north's master   (CUT=SECONDS, STEPS="tarte cut keys ...")
-#   tests/drills/linked-clouds.sh unlink       the link taken away on both sides, and what is left
-#   tests/drills/linked-clouds.sh all          everything above, in this order
-#   tests/drills/linked-clouds.sh on NAME CMD | kiwi north|south ARGS... | dev north|south CMD | status | stop | start | down
+#   tests/drills/linked-clouds.sh unlink       the link ended on north, then on south, and what is left
+#   tests/drills/linked-clouds.sh pc | seen    kiwi-server on ctl as this checkout has it; what each side's report says of the other
+#   tests/drills/linked-clouds.sh on NAME CMD | kiwi north|south ARGS... | dev north|south CMD | status
 #
 # Lab on VMHOST (default lemlab: ~/kiwi-dev/LEM-LAB.md). The host of the VMs is the router: lk-out (198.51.100.0/24) is "the
 # Internet" with the masters, lk-north and lk-south are the two sites behind NAT; nothing enters a site from outside. Test values
@@ -317,25 +317,20 @@ t_again() {
         t_check; t_share --big 0; done
     open_control north; open_control south; }
 
-t_unlink() {    # there is no step for it: the linked network's block goes from federation.yaml, on one side first, then on the other
+t_unlink() {    # `link --end` on one side first: its machines let go of the link and the other side is told; then there
     local n m o; people; ctl 'cat > /run/lk/share.py' < "$top/tests/drills/linked-clouds-share.py"; ctl 'python3 /run/lk/share.py --keep' | grep FAIL
     for n in north south; do o=$(other $n)
-        as "${ADMIN[$n]}" "/opt/kiwi/bin/kiwi-server control pull $n/fleet.yaml" > "$LOGS/unlink-$n.log" 2>&1 </dev/null
-        ctl "python3 - /home/${ADMIN[$n]}/$n/federation.yaml $o" <<'PY'
-import os, sys, yaml
-p, name = sys.argv[1:]
-d = yaml.safe_load(open(p)); d.pop(name)
-if d: open(p, "w").write(yaml.safe_dump(d))
-else: os.remove(p)
-PY
-        k $n control push $n/fleet.yaml >> "$LOGS/unlink-$n.log" 2>&1 </dev/null; check $? "$n no longer has $o as a linked network"
+        k $n link $n/fleet.yaml --end $o --yes > "$LOGS/unlink-$n.log" 2>&1 </dev/null; check $? "$n no longer has $o as a linked network"
         for m in ${MASTER[$n]} ${NODE[$n]}; do by_control $n $m; done; sleep 60; on ${NODE[$n]} 'kiwi-stack held' >/dev/null 2>&1 </dev/null; sleep 60
-        say "==== after $n unlinked"; left; done; }
+        say "==== after $n unlinked"; left
+        [ $n = south ] || { k south control pull south/fleet.yaml > /dev/null 2>&1 </dev/null
+            as bert "grep -c '^  ended:' south/federation.yaml" 2>/dev/null </dev/null | grep -qx 1; check $? "south was told that north ended the link"; }
+    done; }
 
 left() {        # what is left of the link, on each side
     local n o m; for n in north south; do o=$(other $n) m=${NODE[$n]}
         say "SEEN $n: its device and $o's cloud: name '$(dev $n "dig +short +time=3 cloud.${NODE[$o]}.$o.internal" 2>/dev/null | tail -n 1)', answer $(code_of $n https://cloud.${NODE[$o]}.$o.internal/status.php)"
-        say "SEEN $n: on ${MASTER[$n]} wg-fed: $(on ${MASTER[$n]} 'podman exec km-vpn-server wg show wg-fed peers 2>&1 | wc -l' </dev/null) peer line(s); on $m: $(on $m 'ip route | grep -c "kiwi-mesh-a.*proto static scope link src"; ls /home/user/docker/kiwi/ca' </dev/null | tr '\n' ' ')"; done
+        say "SEEN $n: on ${MASTER[$n]} wg-fed: $(on ${MASTER[$n]} 'podman exec km-vpn-server wg show wg-fed peers 2>/dev/null | wc -l' </dev/null) peer line(s); on $m: $(on $m 'ip route | grep -c "kiwi-mesh-a.*proto static scope link src"; ls /home/user/docker/kiwi/ca' </dev/null | tr '\n' ' ')"; done
     say "SEEN sara: $(ctl 'python3 /run/lk/share.py --while-cut' 2>&1 | tr '\n' ' ')"
     say "SEEN nora still has it shared with: $(occ quince sharing:list 2>/dev/null </dev/null | grep -c sara) share(s) in her cloud's list"; }
 

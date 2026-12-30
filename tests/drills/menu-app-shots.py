@@ -46,6 +46,10 @@ def popover_shot(number, what, win, button):
 
 def script(win):
     yield 1200
+    import madeup                   # (a linked network beside the fleet file, as the page's pictures have it)
+    import yaml
+    with open(os.path.join(os.path.dirname(FLEET), "federation.yaml"), "w") as fh:
+        yaml.safe_dump(madeup.partners(), fh)
     win.open_path(FLEET, sync=False)
     waited = 0
     while (win.polling or not win.live) and waited < 60000:
@@ -125,6 +129,23 @@ def script(win):
         button = next((x for x in walk(win.desk_bin.get_child()) if isinstance(x, Gtk.MenuButton)), None)
         if button is not None:
             yield from popover_shot("64", "desktop-page-menu", win, button)
+
+    # Linked networks: the ⋮ of one, and the question of End link…
+    win.select_scope(":federation")
+    yield from settled(1500)
+    button = next((x for x in walk(win.pages.get_visible_child()) if isinstance(x, Gtk.MenuButton) and x.get_mapped()
+                   and (x.get_tooltip_text() or "").startswith("More for ")), None)
+    if button is not None:
+        yield from popover_shot("65", "linked-network-menu", win, button)
+        button.popup()
+        yield 500
+        end = next(x for x in walk(button.get_popover()) if isinstance(x, Gtk.ListBoxRow) and any(
+            isinstance(y, Gtk.Label) and y.get_label() == "End link…" for y in walk(x)))
+        end.get_parent().emit("row-activated", end)
+        yield from settled(700)
+        yield from shot(name("66", "linked-network-end"), win)
+        close_all(win)
+        yield 300
 
     # a machine whose name does not resolve from here: before, a hint at the command line; now a button
     live = win.live.get(node)

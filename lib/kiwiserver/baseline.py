@@ -14,11 +14,12 @@ machine's container networks and its WireGuard interfaces are trusted, as firewa
 uCore (lib.sh ks_firewall_trust_stack, ks_firewall_trust_mesh)."""
 import re
 
+from . import targets as systems
 from . import modules as modmod
 from .tangkeys import PEER_PORT
 
-TARGETS = ("debian", "armbian", "coreos", "coreos-ram")
-SYSCTL_TARGETS = ("debian", "armbian", "coreos", "coreos-ram", "ucore")
+TARGETS = tuple(s.NAME for s in systems.every() if s.FIREWALL == "nftables")
+SYSCTL_TARGETS = tuple(s.NAME for s in systems.every())
 TABLE = "inet kiwi"
 NFT_PATH = "/etc/kiwi-server/firewall.nft"
 UNIT = "kiwi-firewall.service"
@@ -230,7 +231,9 @@ def ruleset(host, bundle, ssh_ports=None):
         groups.setdefault((who, proto), []).append(port)
     for (who, proto), plist in groups.items():
         if proto == "vrrp":
-            L.append("        ip protocol 112 accept comment %s" % _q(who + " (VRRP)"))
+            # From its own LAN: a pair shares one, and there the other machine may have an address that this file does not know yet
+            lan = _lan(host)
+            L.append("        %sip protocol 112 accept comment %s" % ("ip saddr %s " % lan if lan and lan.version == 4 else "", _q(who + " (VRRP)")))
             continue
         dport = plist[0] if len(plist) == 1 else "{ %s }" % ", ".join(plist)
         L.append("        %s dport %s accept comment %s" % (proto, dport, _q(who)))

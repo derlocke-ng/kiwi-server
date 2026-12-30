@@ -3,5 +3,7 @@
 # shellcheck disable=SC2154
 ks_role_apply() {
     ks_stack_apply
-    ks_say "LAN clients: DNS = this machine; default gateway = this machine routes them through the VPN"
+    local vpn=''        # (without a master there is no VPN to route anybody through)
+    [[ -z ${KS_STACK_VPN_CONTAINER:-} && " ${KS_STACK_MODULES[*]:-} " != *" mesh "* ]] || vpn='; default gateway = this machine routes them through the VPN'
+    ks_say "LAN clients: DNS = this machine$vpn"
 }

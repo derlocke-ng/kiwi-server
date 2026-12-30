@@ -70,6 +70,28 @@ AAAA record with the master's public IPv6 address, once its ports answer there.
 - **Which family a program takes.** With a ULA as its source, glibc takes IPv4 for a site that has both
   (measured) and IPv6 where there is no IPv4. Other systems: not tried.
 
+**An address of its own, as a choice** (decided 30 December 2026, not built). A device or a machine can
+leave with a public IPv6 address of its own in place of the shared one. The shared address stays the default.
+
+- **Where.** At a master that is the exit itself and whose hosting provider gives it a /64. Not at a
+  commercial VPN provider's exit: there every customer leaves from the provider's addresses. The choice is
+  shown only where it works.
+- **How.** The address is `PUBLIC::GROUP:NUMBER`, from the /64 of the master the device goes out by, with
+  the digits of its pair. It stands in the device's WireGuard config as a third address, and nothing translates
+  it. A public address as the source also makes programs take IPv6 for a site that has both families, which
+  a ULA does not (above). A translation at the exit would leave the device with the ULA.
+- **Inside the network nothing changes.** Names answer the pair. Rules name the pair, and the master takes
+  the public address only from the peer it belongs to.
+- **From the Internet nothing gets in** until a rule opens a port of that device. Answers to what the
+  device asked for come back.
+- **Two masters.** The address changes with the exit, as the shared one does. Kiwi, a managed computer and a
+  machine have both in their data. A plain WireGuard app has the one of its master.
+- **The hosting provider.** Where the /64 is routed to the server, nothing more is needed. Where the
+  provider's router asks for each address on the wire, the master answers for the addresses that are given
+  out, one entry each (`ip -6 neigh add proxy`). Which of the two a provider does shows only at a real server.
+- **The setting.** *Internet address*: *Shared* or *Own*, for a VPN group and for a single device. The ⓘ says
+  that every site can then recognise the device.
+
 ### 4. Outside: the masters over both families
 
 - A master has one public IPv6 address beside its IPv4 one, and its name (`wg_host`) has A and AAAA.
@@ -200,8 +222,8 @@ Not tried: real machines, a real DS-Lite line, Android, Windows, Apple systems, 
 
 - **IPv6 only inside, NAT64 on the masters.** One address in the strict sense, but programs that use
   IPv4 addresses break, and Android runs no CLAT on a VPN (from memory, not checked).
-- **A public IPv6 address per device** from the hosting provider's or the home's prefix: every site
-  could tell the devices apart, and not every provider routes a prefix.
+- **A public IPv6 address for every device by default**: every site could tell the devices apart, and not
+  every provider routes a prefix. It is a choice (3).
 - **Services at home over the home's public prefix** (ROADMAP, "IPv6, end to end"): public services go
   through the master.
 - **A second range for the plain app through master B**: a second address per device.
@@ -241,6 +263,7 @@ kiwi-stack#130, which nothing sets yet) has no such route, and the rule has to c
 | 1. The pair | the prefix in the network's data, both addresses in every WireGuard config, both families routed and filtered on the masters, names with AAAA | L |
 | 2. The Internet | NAT66 at the exit, "no route" where it has no IPv6, the stack network with IPv6, the desktop's connection, the devices' configs | M |
 | 3. Outside | the masters' ports and names in both families, clients take the family that answers, gates by /64 | M |
+| 3b. An address of its own | the third address in the configs, the master's answers for it, the setting, ports opened to it | M |
 | 4. Gateways | the site's /64, the advertisement, the report of other routers, the filter on managed machines, the LAN table | M |
 | 5. Linked networks | the link over IPv6, the translation deleted | M |
 
@@ -254,8 +277,7 @@ IPv6 reaches the masters over IPv4.
    IPv4 addresses keep working.
 2. Names answer A and AAAA? Recommended: both. Every program finds a family it has, and both lead to
    the same machine under the same rules.
-3. IPv6 leaves from one address (NAT66)? Recommended: yes. A public address per device lets every site
-   tell the devices apart, and needs a routed prefix.
+3. IPv6 leaves from one address (NAT66)? Decided: yes as the default, an address of its own as a choice.
 4. A gateway advertises a /64 of the network's prefix? Recommended: yes. It never changes with the
    provider's line, and devices without a VPN get an address of the network.
 5. Linked networks over IPv6 only, the translation deleted? Recommended: yes. Two prefixes from two
@@ -312,7 +334,7 @@ kiwi-killswitch at 0.4.4, Kiwi (the Android app, files by their package folder) 
 | `modules/vpn-server/start.sh.j2:125,135`, `module.yaml:146` | the Tang gate: `ahostsv4`, IPv4 endpoints only; a port forward's target is an IPv4 address |
 | `lib/kiwiserver/bootrelay.py:345,373,375` | the unlock tunnel's `from=` takes IPv4 only: a machine whose VPN comes over IPv6 is refused |
 | `lib/kiwiserver/unlock.py:577,582` | the Tang URL has no brackets for an IPv6 address |
-| `lib/kiwiserver/targets/coreos.py:72-76,200` | a fixed address is IPv4 (`ip=`, `[ipv4] method=manual`); IPv6 is `auto` |
+| `lib/kiwiserver/targets/coreos/install.py:72-76,200` | a fixed address is IPv4 (`ip=`, `[ipv4] method=manual`); IPv6 is `auto` |
 | **fail2ban** | |
 | `modules/fail2ban/own.sh.j2:9` | the network's own addresses: an endpoint cut at its first colon |
 | `modules/fail2ban/ratelimit.sh.j2:5-7`, `kiwi.local.j2:13` | the SSH rate limit is `iptables` only; `ignoreip` has the VPN's IPv4 subnet |

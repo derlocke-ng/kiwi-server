@@ -91,6 +91,48 @@ class TestJobQueue(QueueBase):
         self.ended(self.c.start("setup", ["a"], again=True))
         self.assertEqual(self.said(), ["next-a", "next-b", "next-a"])
 
+    def test_a_boot_systems_keys_are_written_beside_the_apply_of_another_machine(self):
+        """One small job for one machine: it goes beside another's apply, and waits for its own machine's. The key that went is said to
+        be still in the boot system of the machine that is away once the apply is over, and not lost meanwhile."""
+        from kiwiserver import config, unlock
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9q"
+        fleet = config.Fleet.load(self.c.fleet_path)
+        for n in ("b", "c"):
+            fleet.hosts.setdefault(n, mock.Mock())
+        self.enterContext(mock.patch.object(config.Fleet, "load", lambda *a, **k: fleet))
+        self.enterContext(mock.patch.object(cli, "boot_systems", lambda f, names=(): [type("H", (), {"name": n}) for n in HOSTS]))
+        states = {"c": "down"}
+        self.c.status = lambda: {"hosts": [{"host": n, "state": states.get(n, "ok")} for n in HOSTS]}
+        unlock.set_controller_key(fleet, "pixel", key)
+        util.write_text(fleet.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps(dict.fromkeys(HOSTS, [unlock.key_print(key)])))
+        unlock.set_controller_key(fleet, "pixel", None)
+
+        def said():
+            return [e["what"] for e in self.c.audit_tail(30) if "boot system" in e["what"]]
+
+        def written(name):
+            got = unlock._json_at(fleet, unlock.CONTROLLER_KEYS_IN)
+            util.write_text(fleet.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps(dict(got, **{name: []})))
+        apply_b = self.c.start("apply", ["b"], user="admin")
+        self.began("apply-b")
+        first = self.c.boot_keys_tick()
+        self.began("apply-b", "unlock-a")                       # (both run)
+        self.assertEqual((self.state(apply_b), self.state(first)), ("running", "running"))
+        self.assertIsNone(self.c.boot_keys_tick())              # (one at a time)
+        written("a")
+        self.let("unlock-a")
+        self.ended(first)
+        second = self.c.boot_keys_tick()
+        self.waits(second, 1)                                   # (its own machine is applied: after that)
+        self.assertEqual(said(), [])                            # (an apply holds the network's data: said later)
+        written("b")
+        self.let("apply-b", "unlock-b")
+        self.ended(apply_b)
+        self.ended(second)
+        # (what the job still writes when it is over holds the network's data for a moment: the next look says it, a minute later)
+        self.assertEqual(eventually(lambda: (self.c.boot_keys_tick(), said()), lambda got: got[0] is not None or got[1]),
+                         (None, ["the unlock key of pixel is still in c's boot system"]))
+
     def test_stopping_a_waiter_does_not_hide_the_install(self):
         first = self.c.start("setup", ["a"], again=True)
         self.began("next-a")

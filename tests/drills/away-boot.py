@@ -163,7 +163,7 @@ def wrong(case, res):
     elif asked["home"]:
         out.append("the Tang server at home was reached from away: the drill's own fault")
     elif typed is None:
-        if not asked["public"] or [x[2] for x in by] != ["31"]:
+        if not asked["public"] or [x for x in by if x[2] != "31"]:      # (on Fedora Clevis's own loop can be the first: no line of ours then)
             out.append("not opened by the public port")
     return out
 

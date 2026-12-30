@@ -511,6 +511,129 @@ class AppPlaces(unittest.TestCase):
         view.action("account-disable:mira", "Disable")()
         self.assertEqual((asked, posted), (["Really?"], ["/x", "/x"]))
 
+    def test_a_sheet_of_somebodys_login_is_the_one_of_the_other_window(self):
+        """Offboard on a shared computer: its question once, its red button, the switches that go together, and one that is off is not sent
+        (as "None" it was, and the page took it for yes)."""
+        asked, posted = [], []
+        win = types.SimpleNamespace(ui_ask=lambda q, then: asked.append(q[0]) or then(), toast=mock.Mock())
+        view = types.SimpleNamespace(win=win, touch=lambda: None, went=None, find=None, typing=False, ask=lambda work, then=None, **_k: work(),
+                                     login=types.SimpleNamespace(post=lambda p, f: posted.append((p, f))),
+                                     acts={"account-offboard-go:carla": {"post": "/accounts/offboard/carla", "fields": {"last": "1"}, "confirm": "Really?"}})
+        bind(view, self.env, "NodeView", "draw", "action", "do")
+        rows = {"rotate:ssh": mock.Mock(), "rotate:luks": mock.Mock()}
+        form = types.SimpleNamespace(groups=[], rows=rows, lacks=lambda: "", asked=[("Service secrets", {"name": "rotate:ssh", "with": "rotate:luks"})],
+                                     values=lambda: {"rotate:ssh": None, "rotate:luks": "yes", "take:cloud@fig": "anna"})
+        self.env.update(AddForm=lambda _win, _p: form, enter_does=mock.Mock())
+        bind(win, self.env, "Window", "ui_own_sheet")
+        self.env["Gtk"].Button.reset_mock()
+        view.draw([ui.sheet([], "account-offboard-go:carla", "Offboard carla", "", own=True, style="destructive", ask=["Offboard carla?", "Now.", "Offboard"])])
+        self.assertIn("destructive-action", self.env["Gtk"].Button.call_args.kwargs["css_classes"])
+        rows["rotate:luks"].connect.assert_called_once()
+        self.env["Gtk"].Button.return_value.connect.call_args.args[1](None)
+        self.assertEqual((asked, posted), (["Offboard carla?"], [("/accounts/offboard/carla", {"last": "1", "rotate:luks": "yes", "take:cloud@fig": "anna"})]))
+        view.do({"post": "/x"}, {"rotate:ssh": None, "off": False, "on": True, "name": ""})
+        self.assertEqual(posted[-1], ("/x", {"on": "yes", "name": ""}))
+
+    def offboard(self, *answers):
+        """The offboarding's dialog, its command answered one after the other: (the dialog, the commands)."""
+        ran, answers = [], list(answers)
+
+        def run_cli(_cli, args, timeout=0):
+            ran.append(args[4:])
+            got = answers.pop(0)
+            return (0, json.dumps(got) + "\n", "") if isinstance(got, dict) else (1, "", "error: %s\n" % got)
+        self.env.update(run_cli=run_cli)
+        self.env["Adw"].NavigationPage.side_effect = lambda **kw: mock.Mock(**kw)
+        stack = []
+        nav = types.SimpleNamespace(stack=stack, replace=lambda pages: stack.__setitem__(slice(None), pages), push=stack.append, pop=stack.pop,
+                                    get_visible_page=lambda: stack[-1])
+        self.w.cli = "kiwi-server"
+        d = types.SimpleNamespace(win=self.w, name="carla", nav=nav, asking=False, load=mock.Mock())
+        bind(d, self.env, "OffboardPages", "offboard", "offboard_ways", "offboard_shown", "offboard_mark", "offboard_job")
+        bind(d, self.env, "OffboardDialog", "ask", "wait_for", "push", "offboard_refused")
+        self.w.ui_draw.return_value = []
+        d.ask()
+        return d, ran
+
+    VIEW = {"name": "carla", "display": "Carla", "account": True, "record": None, "admin": True, "last_admin": False, "controllers": [], "devices": [], "unset": [], "steps": [], "hand": [],
+            "take": []}
+
+    def test_no_page_asks_the_control_node_under_the_answer(self):
+        d, _ran = self.offboard(self.VIEW)
+        self.assertEqual([p.title for p in d.nav.stack], ["Offboard carla"])
+        self.assertFalse(d.asking)
+        # one that does not answer says so in that place, with Retry, and that asks again
+        d, ran = self.offboard("the control node does not answer", self.VIEW)
+        self.assertEqual((len(d.nav.stack), d.asking), (1, True))
+        self.assertEqual(self.env["Adw"].StatusPage.call_args.kwargs["title"], "Not offboarded")
+        self.env["Gtk"].Button.return_value.connect.call_args.args[1](None)
+        self.assertEqual((len(ran), len(d.nav.stack), d.asking), (2, 1, False))
+        # a step that fails leaves its page as it is
+        d.offboard_shown(None, "not now", False)
+        self.assertEqual(len(d.nav.stack), 1)
+        self.w.toast.assert_called_with("not now")
+
+    def test_the_last_admin_goes_with_the_question_that_said_so(self):
+        for last in (False, True):
+            d, ran = self.offboard(dict(self.VIEW, last_admin=last), {"name": "carla", "record": None, "ended": True})
+            d.offboard_ways()["account-offboard-go"]("carla", {"rotate:ssh": "yes", "rotate:seed": None, "take:cloud@fig": "anna", "take:git@fig": ""})
+            self.assertEqual(ran[-1], ["--yes", "--only", "ssh", "--over", "cloud@fig=anna"] + ["--last"] * last + ["--porcelain"])
+
+    def test_who_takes_over_in_an_app_that_answers_now(self):
+        d, ran = self.offboard(self.VIEW, self.VIEW, self.VIEW)
+        d.offboard_ways()["offboard-give"]("carla:over:cloud@fig", {"to": "anna"})
+        d.offboard_ways()["offboard-give"]("carla:over:cloud@fig", {"to": ""})
+        self.assertEqual(ran[1:], [["--mark", "give=over:cloud@fig", "--over", "cloud@fig=anna", "--porcelain"], ["--mark", "give=over:cloud@fig", "--porcelain"]])
+
+    def test_a_new_devices_person_is_said_when_the_control_node_has_it(self):
+        did = []
+        self.w.sync.side_effect = lambda after_save=False, then=None, **_k: did.append("sync") or then and then()
+        self.w.set_device_person.side_effect = lambda name, person: did.append((name, person))
+        self.w.cli, self.w.writing.return_value, self.w.doc.dirty, self.w.doc.path = "kiwi-server", "", False, "/n/fleet.yaml"
+        d = types.SimpleNamespace(win=self.w, clients=lambda: {}, person_typed=lambda: "carla")
+        d.client_command = lambda args, name, new, then: then(0, "", "", True, "")
+        self.env.update(join_code_of=lambda out: "", ComputerJoinDialog=mock.Mock())
+        bind(d, self.env, "DeviceDialog", "add_computer")
+        d.add_computer("carlas-pc", False, False, "")
+        self.assertEqual(did, ["sync", ("carlas-pc", "carla")])
+        # a phone or a PC with only its VPN
+        did.clear()
+        self.w.doc.dir = self.enterContext(tempfile.TemporaryDirectory())
+        os.makedirs(os.path.join(self.w.doc.dir, "secrets", "devices"))
+        with open(os.path.join(self.w.doc.dir, "secrets", "devices", "pixel.conf"), "w") as fh:
+            fh.write("[Interface]\n")
+        self.env.update(jobsummary=mock.Mock(untold_words=lambda x: ""), wgconf=mock.Mock(OWN_KEY="%s"), subprocess=mock.Mock(run=mock.Mock(side_effect=OSError), TimeoutExpired=TimeoutError))
+        self.env["GLib"].Error = ValueError
+        for own in (False, True):
+            d = types.SimpleNamespace(win=self.w, note=mock.Mock(), go=mock.Mock(), own_key=lambda conf, own=own: own, nav=mock.Mock(), vpn_wait=mock.Mock(), finish=None, save=None)
+            bind(d, self.env, "DeviceDialog", "done")
+            did.clear()
+            d.done(0, "made", "pixel", person="carla")
+            self.assertEqual(did, ["sync", ("pixel", "carla")], own)
+
+    def test_a_desktop_in_devices_has_its_person(self):
+        self.w.with_persons.side_effect = lambda then: then({"persons": [{"name": "carla", "devices": ["carlas-pc"]}]})
+        d = types.SimpleNamespace(win=self.w, col=mock.Mock(), q=mock.Mock(get_text=lambda: ""), clients=lambda: {"carlas-pc": {"kind": ""}, "office-pc": {}})
+        self.env.update(accessmod=mock.Mock(DeviceError=KeyError), machtable=mock.Mock(device_rows=lambda *a: [], device_names=lambda *a: []))
+        bind(d, self.env, "DeviceDialog", "draw_shared", "persons_anew")
+        d.draw_shared()
+        drawn = json.dumps(self.w.ui_long.call_args.args[1], default=str)
+        self.assertIn("device-person:carlas-pc", drawn)
+        self.assertIn("Whose it is: carla", drawn)
+        self.assertIn("device-person:office-pc", drawn)
+        self.w.with_persons.assert_called_once()
+
+    def test_what_the_takeover_of_users_says(self):
+        for got, words in (({"job": "j7"}, "The control node hands over on fig now: Activity shows it"), ({"users": [{"user": "carla", "account": "carla", "done": True}]}, "Handed over on fig"),
+                           ({"job": "", "users": [{"user": "carla", "account": "carla", "done": False}, {"user": "ben", "account": "", "done": False}]},
+                            "carla: handed over with the next apply of fig")):
+            self.assertEqual(ui.joined_words(got, "fig"), words)
+        a = types.SimpleNamespace(win=self.w, sign_on_seen={"connected": True}, nav=mock.Mock(), act=mock.Mock())
+        bind(a, self.env, "AccountsDialog", "sign_on_go")
+        a.sign_on_go("paperless:fig", {"join:carla": "carla", "join:office": "-"})
+        args, said = a.act.call_args.args
+        self.assertEqual((args, said({"job": "j7"})), (["join", "paperless@fig", "carla=carla"], "The control node hands over on fig now: Activity shows it"))
+
     def test_a_join_that_ends_after_it_was_given_up(self):
         """The yes came first: this computer is a controller, and it is said. Another network that is open stays open."""
         for path in ("", "/other/fleet.yaml"):

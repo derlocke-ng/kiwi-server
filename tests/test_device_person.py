@@ -7,6 +7,7 @@ import types
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
@@ -140,6 +141,22 @@ class PersonsTest(WebBase):
         self.assertEqual((self.p.of_devices(), self.p.choices()["names"][-1][0]), ({"tablet": "carla"}, "carla"))
         self.c._persons_ids({"carla": "99"})
         self.assertEqual(self.p.of_devices(), {})
+
+    def test_a_device_that_is_gone_asks_nothing(self):
+        """Its name stays in the record: Add controller asked for the person, had nobody to offer, and led back to where it stood."""
+        whose = self.c.persons()
+        self.c._whose_put(lambda got: got.setdefault("devices", {}).update({"old-phone": {"person": "bert"}}))
+        self.assertEqual((whose.asks(), whose.choices()), (False, None))
+
+    def test_a_computer_that_manages_may_be_shared(self):
+        """`shared` and `nobody` are said of the controller: the device was made, and then refused for that word."""
+        for word in (self.c.SHARED, self.c.NOBODY):
+            made = []
+            with mock.patch.object(self.c, "group_choices", return_value=[]), mock.patch.object(addone, "manage_refused", return_value=""), \
+                    mock.patch.object(self.c, "add_device", side_effect=lambda name, *a, **k: made.append(name) or "[Interface]"), \
+                    mock.patch.object(self.c, "device_said", return_value=""), mock.patch.object(self.c, "new_invite", return_value="kiwi://x") as invite:
+                got = self.c.add_one("vpn", "office-pc", manage=True, person=word)
+            self.assertEqual((got["invite"], made, invite.call_args.kwargs["meta"]), ("kiwi://x", ["office-pc"], {"as": "office-pc", "whose": word}))
 
     def test_an_invite_says_whose_the_controller_is(self):
         """Backlog 742: joining did not ask, and an offboarding found no controller. The account's role counts from the join on, and

@@ -8108,6 +8108,8 @@ def offboard_lines(got):
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "ends", "removed") for c in got.get("controllers") or []]
     out += ["%-28s %-10s %s" % ("device:" + d, "ends", "removed") for d in got.get("devices") or []]
     for x in got.get("take") or []:
+        if got.get("account", True) and x["user"] and not x["has"] and not x["error"]:
+            continue                    # (nothing of theirs is there: no line on the page either)
         who = [n for n, _l in x["people"]]
         left = len(who) - 3 + (x.get("more") or 0)
         out.append("%-28s %-10s %s" % ("over:" + x["key"], "stays" if x["user"] and not x["error"] else "by hand", "; ".join([

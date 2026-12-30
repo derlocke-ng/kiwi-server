@@ -100,9 +100,10 @@ class Persons:
         return out
 
     def asks(self):
-        """Does Add ask whose it is (choices)? Without a look at the accounts: every page asks this for its buttons."""
+        """Does Add ask whose it is (choices)? Without a look at the accounts: every page asks this for its buttons. A device that is gone asks nothing."""
         whose = self.c._whose() or {"controllers": {}}
-        return self.c.has_accounts() or bool(record(whose)) or any(p not in (self.c.SHARED, self.c.NOBODY) for p in self.c.controller_persons(whose).values())
+        return self.c.has_accounts() or any(p not in (self.c.SHARED, self.c.NOBODY) for p in self.c.controller_persons(whose).values()) or (
+            bool(record(whose)) and bool(self.named()))
 
     def choices(self, asks="", controller=False):
         """Who a form offers, or None where it does not ask (addone.fields): a network without accounts where nobody was named yet has

@@ -582,7 +582,7 @@ class OffboardTest(WebBase):
         self.assertIn('name="rotate:ssh"', body)
         self.assertIn("carlas-pc", body)
         csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
-        self.assertEqual(self.ask("/accounts/offboard/carla", {"rotate:ssh": "1", "csrf": csrf})[0], 303)
+        self.assertEqual(self.ask("/accounts/offboard/carla", {"rotate:ssh": "yes", "csrf": csrf})[0], 303)
         st = self.states()
         self.assertEqual((st["ssh"], st["seed"]), ("running", "skipped"))
         body = self.ask("/accounts/offboard/carla")[1]

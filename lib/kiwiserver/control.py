@@ -16767,7 +16767,7 @@ class Control:
             _command, _link, code = self.add_computer(name, vpn=vpn, group=group, full=not split, user=user,
                                                       managed=kind == "managed", tunnel_choice=tunnel_choice)
             out = {"kind": kind, "name": name, "join_code": code}
-        if person:
+        if person and person not in (self.SHARED, self.NOBODY):     # (those two are a controller's: said with its invite)
             self.persons().set(name, person, user)
         if manage:
             out["invite"] = self.new_invite(base_url, user, meta=dict({"as": name}, **({"whose": person} if person else {})))

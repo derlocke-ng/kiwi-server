@@ -134,7 +134,7 @@ ACTIONS = {
         "spare": ("[machine|off]", "the spare control node: which machine it is and how old its data is; set or end it",
                   "--identity --porcelain --gone"),
         "offboard": ("[name]", "a person leaves: access ends, keys are rotated (without --yes: only listed)",
-                     "--yes --dry-run --only --over --mark --identity --porcelain"),
+                     "--yes --dry-run --only --over --last --mark --identity --porcelain"),
         "former": ("[--remove name]", "the control page's names from before that desktops still use; --remove ends one",
                    "--remove --yes --identity --porcelain"),
         "publish": ("[--remove name,name]", "a network restored from a network backup reaches the machines (without --yes: only shown)",

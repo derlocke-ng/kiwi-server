@@ -92,16 +92,15 @@ $copy = fn($uid, $uri) => "kiwi-" . substr(hash("sha256", $uid), 0, 8) . "-" . $
 // (every card of it is in the copy, the same or a later one)
 $whole = fn($id, $new) => (int)$one("SELECT count(*) AS n FROM *PREFIX*cards c WHERE c.addressbookid = ? AND NOT EXISTS (SELECT 1 FROM *PREFIX*cards x"
     . " WHERE x.addressbookid = ? AND x.uri = c.uri AND (x.etag = c.etag OR x.lastmodified >= c.lastmodified))", [(int)$id, (int)$new])[0]["n"] === 0;
-$has = function ($uid, $to = "") use ($one, $P, $store, $theirs, $copy, $whole) {
+$has = function ($uid) use ($one, $P, $store, $theirs, $copy, $whole) {
     $files = $one("SELECT count(*) AS n " . $theirs, $store($uid));
     $cals = $one("SELECT c.id, c.uri, c.displayname, (SELECT count(*) FROM *PREFIX*calendarobjects o WHERE o.calendarid = c.id AND o.calendartype = 0"
         . " AND o.deleted_at IS NULL) AS n FROM *PREFIX*calendars c WHERE c.principaluri = ? AND c.deleted_at IS NULL AND c.uri <> 'contact_birthdays' ORDER BY c.id", [$P . $uid]);
     $books = $one("SELECT b.id, b.uri, b.displayname, (SELECT count(*) FROM *PREFIX*cards c WHERE c.addressbookid = b.id) AS n"
         . " FROM *PREFIX*addressbooks b WHERE b.principaluri = ? ORDER BY b.id", [$P . $uid]);
     $full = fn($l) => array_values(array_filter($l, fn($x) => (int)$x["n"] > 0));
-    // (an address book stays where it is when somebody gets its copy: one with a whole copy, at $to or without one at anybody, is handed over)
-    $given = fn($b) => count(array_filter($one("SELECT id, principaluri AS p FROM *PREFIX*addressbooks WHERE uri = ?", [$copy($uid, $b["uri"])]),
-        fn($x) => ($to === "" || $x["p"] === $P . $to) && $whole($b["id"], $x["id"]))) > 0;
+    // (an address book stays where it is when somebody gets its copy: one with a whole copy at anybody is handed over, as a file that is theirs)
+    $given = fn($b) => count(array_filter($one("SELECT id FROM *PREFIX*addressbooks WHERE uri = ?", [$copy($uid, $b["uri"])]), fn($x) => $whole($b["id"], $x["id"]))) > 0;
     return ["files" => (int)$files[0]["n"], "calendars" => $full($cals), "books" => array_values(array_filter($full($books), fn($b) => !$given($b)))];
 };
 $signin = function () {                 // (the accounts as Nextcloud's sign-in knows them; null without single sign-on)
@@ -127,10 +126,10 @@ if ($op === "make") {                   // an account's user before its first lo
     echo "KIWI ", json_encode(["user" => $u->getUserId()]), "\n";
     exit(0);
 }
-$list = function () use ($db, $has, $store, $theirs, $a, $b) {     // what is $a's still, a line each: a file, a calendar, an address book that $b has no copy of
+$list = function () use ($db, $has, $store, $theirs, $a) {     // what is $a's still, a line each: a file, a calendar, an address book nobody has a copy of
     $r = $db->executeQuery("SELECT f.fileid AS id " . $theirs, $store($a));
     while ($x = $r->fetch()) yield "f " . $x["id"];
-    $h = $has($a, $b); foreach ($h["calendars"] as $c) yield "c " . $c["id"]; foreach ($h["books"] as $k) yield "b " . $k["id"];
+    $h = $has($a); foreach ($h["calendars"] as $c) yield "c " . $c["id"]; foreach ($h["books"] as $k) yield "b " . $k["id"];
 };
 if ($op === "list") { foreach ($list() as $x) echo $x, "\n"; echo "end\n"; exit(0); }
 if ($op === "judge") {                  // where the things of the record (on the input) are now
@@ -163,7 +162,7 @@ if ($op !== "move") exit(2);             // (the calendars and the address books
 $cal = Server::get(\OCA\DAV\CalDAV\CalDavBackend::class); $card = Server::get(\OCA\DAV\CardDAV\CardDavBackend::class);
 $who = $from->getDisplayName(); $mark = substr(hash("sha256", $a), 0, 8);
 $free = function ($uri, $there) use ($mark) { return $there($uri) ? $uri . "-" . $mark : $uri; };
-$mine = $has($a, $b);
+$mine = $has($a);
 foreach ($mine["calendars"] as $c) {
     $uri = $free($c["uri"], fn($u) => $cal->getCalendarByUri($P . $b, $u) !== null);
     // (one of the same name from a run before, or the bin of the new owner: another number)

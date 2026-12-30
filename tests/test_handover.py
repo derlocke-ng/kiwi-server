@@ -19,6 +19,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.request
 from unittest import mock
 
 import yaml
@@ -29,7 +30,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from test_offboard import OffboardTest as Base, flat, person  # noqa: E402
 from test_people import ANNA, BEN, CARLA, fleet_people  # noqa: E402
 from kiwi_test import own_network  # noqa: E402
-from kiwiserver import cli, fleetstate, handover, offboard, people, remote, ui  # noqa: E402
+from kiwiserver import cli, controlsync, fleetstate, handover, offboard, people, remote, ui  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 IDS = {"anna": ANNA, "ben": BEN, "carla": CARLA}
@@ -162,9 +163,9 @@ class Apps:
     def at_cloud(self, op, a, b, said):
         old, new = self.cloud.get(a), self.cloud.get(b)
 
-        def there(to):
+        def there():
             return [] if old is None else ["f %d" % i for i in sorted(old["files"])] + ["c %d" % i for i in sorted(old["calendars"])] + [
-                "b %d" % self.book(a, uri) for uri, cards in old["books"].items() if cards and not self.whole(a, uri, to)]
+                "b %d" % self.book(a, uri) for uri, cards in old["books"].items() if cards and not self.whole(a, uri)]
         if op == "look":
             return {"users": [{"user": k, "id": u["id"], "name": u["name"], "on": u["on"]} for k, u in self.cloud.items()], "connected": self.connected,
                     "has": {k: {"files": len(u["files"]), "calendars": len(u["calendars"]), "books": sum(not self.whole(k, uri) for uri, c in u["books"].items() if c)}
@@ -177,9 +178,9 @@ class Apps:
             self.did.append("off cloud")
             return {"on": False}
         if op == "list":
-            return there(b)
+            return there()
         if op == "judge":
-            left, out = there(b), []
+            left, out = there(), []
             for x in said.splitlines():
                 kind, i = x[0], int(x[2:])
                 here = i in new["files"] if kind == "f" else i in new["calendars"] if kind == "c" else self.whole(*self.books[i], b)
@@ -187,7 +188,7 @@ class Apps:
             return ["left " + x for x in left] + out
         new["calendars"] |= old["calendars"]
         old["calendars"] = set()
-        for uri, cards in old["books"].items():
+        for uri, cards in [x for x in old["books"].items() if not self.whole(a, x[0])]:
             copy = new["books"].setdefault("kiwi-%s-%s" % (a, uri), {})
             for c, x in cards.items():
                 if c not in copy or copy[c][0] != x[0] and copy[c][1] < x[1]:
@@ -387,10 +388,14 @@ class HandOver(unittest.TestCase):
 
     def test_two_people_one_after_the_other(self):
         self.assertEqual(self.give("cloud", "anna"), "212 files, 1 calendar, 1 address book")
-        # Carla goes on for a while; then her things go to Ben: what is there now, and her address book
+        with self.assertRaisesRegex(KiwiError, "nothing is left there: anna has it"):       # (her address book stays where it was: Anna's copy counts)
+            self.give("cloud", "ben")
+        # Carla goes on for a while; then her things go to Ben: what is there now
         self.apps.cloud[CARLA]["files"] = {7, 8}
-        self.assertEqual(self.give("cloud", "ben"), "2 files, 1 address book")
-        self.assertEqual((self.apps.has("anna")[0], self.apps.has("ben")), (212, (2, 0, ["kiwi-%s-contacts" % CARLA])))
+        self.assertEqual(self.give("cloud", "ben"), "2 files")
+        self.assertEqual((self.apps.has("anna")[0], self.apps.has("ben")), (212, (2, 0, [])))
+        self.apps.cloud[CARLA]["books"]["contacts"]["dora.vcf"] = ("Dora", 9)
+        self.assertEqual((self.give("cloud", "ben"), self.apps.has("ben")), ("1 address book", (2, 0, ["kiwi-%s-contacts" % CARLA])))
         self.assertEqual(self.give("paperless", "anna"), "38 documents")
         with self.assertRaisesRegex(KiwiError, "nothing is left there: anna has it"):
             self.give("paperless", "ben")
@@ -650,6 +655,18 @@ class CommandTest(unittest.TestCase):
         self.kiwi("handover", "carla", "immich@fig", "ben", rc=1)
         self.kiwi("handover", "carla", "git@fig", "ben", "--dry-run")
         self.assertIn(("carla", "wiki"), self.apps.repos.values())
+
+    def test_the_choice_goes_to_the_control_node_that_is_in_charge(self):
+        self.apps = Apps(own=True)
+        self.network("accounts", "cloud", "git", "paperless")
+        asked = []
+        for job in ("", "j7"):
+            api = types.SimpleNamespace(call=lambda *a, job=job: asked.append(a) or (200, {"job": job}))
+            with mock.patch.object(cli, "to_control_node", lambda _dir: True), mock.patch.object(controlsync, "api_for", lambda *a: (api, None)):
+                got = self.kiwi("join", "paperless@fig", "carla=carla", "ben=-")
+            self.assertEqual((got["job"], [u["done"] for u in got["users"]]), (job, [False, False]))
+        self.assertEqual(asked, [("POST", "/api/accounts/sign-on/fig/paperless", {"join": {"carla": "carla", "ben": "-"}, "enable": False})] * 2)
+        self.assertEqual(people.joins(fleetstate.read(self.dir).get("people") or {}), [])       # (nothing of it only here)
 
     def test_a_disabled_accounts_access_ends_before_anything_moves(self):
         self.apps, self.away = Apps(), ["carla"]
@@ -941,6 +958,42 @@ class StepsTest(Base):
     def all_states(self):
         return {s["key"]: s["state"] for s in next(r for r in offboard.Offboarding(self.c).all() if r["name"] == "carla")["steps"]}
 
+    def test_the_controllers_command_and_its_arguments(self):
+        """`control offboard`: every recipient on its own, nothing said twice or left over, the last admin only with --last."""
+        sent = []
+
+        def api(_dir, name, body=None, key=None):
+            sent.append(body)
+            return dict(self.c.offboarding().view("carla"), last_admin=True) if not body else {"name": name, "ended": True}
+        self.look[0]["people"] = [["anna", "anna"], ["ben", "ben"], ["cleo", "cleo"], ["dora", "dora"]]
+
+        def kiwi(*words):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(controlsync, "offboard_api", api), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = cli.main(["control", "offboard", self.c.fleet_path, "carla", *words])
+            return rc, out.getvalue() + err.getvalue()
+        rc, said = kiwi()
+        self.assertIn("to hand it over: --over cloud@fig=anna, or to ben or cleo (1 more) instead", said)
+        self.assertEqual((rc, sent), (0, [{}]))
+        for words, why in ((["--over", "cloud@fig=anna,cloud@fig=ben"], "names cloud@fig twice"), (["--over", "cloud@fig=anna,", "git@fig=ben"], "git@fig=ben is no part of it"),
+                           (["--over", "cloud@fig=anna", "cloud@fig=ben"], "cloud@fig=ben is no part of it"), (["--over", "cloud@fig="], "cloud@fig names nobody"),
+                           (["--over", "cloud@fig"], "cloud@fig names nobody"), (["--over", "=ben"], "names no app")):
+            sent.clear()
+            rc, said = kiwi("--yes", "--only", "", *words)
+            self.assertEqual((rc, sent), (1, []), words)
+            self.assertIn(why, said)
+        sent.clear()
+        kiwi("--yes", "--only", "ssh", "--over", "cloud@fig=anna,git@fig=nobody", "--last")
+        kiwi("--mark", "give=over:cloud@fig", "--over", "cloud@fig=ben")
+        self.assertEqual(sent, [{}, {"rotate": ["ssh"], "over": {"cloud@fig": "anna", "git@fig": "-"}, "last": True}, {"what": "give", "key": "over:cloud@fig", "to": "ben"}])
+
+    def test_a_switch_that_is_off_rotates_nothing(self):
+        """A client that sends a switch's state sends "None" or "no" for one that is off: only on is on."""
+        csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/accounts/offboard/carla")[1]).group(1)
+        for off in "None", "no":
+            self.assertEqual(self.ask("/accounts/offboard/carla", {"rotate:seed": off, "rotate:ssh": "yes", "take:cloud@fig": "ben", "csrf": csrf})[0], 303)
+            self.assertEqual({k: s for k, s in self.all_states().items() if k in ("ssh", "seed")}, {"ssh": "waiting", "seed": "skipped"})
+
     def test_what_is_over_at_once_says_so(self):
         """One VPN device and no account: nothing is left before the answer goes out, and the view of somebody who is nobody is no answer."""
         self.without_accounts()
@@ -987,6 +1040,12 @@ class StepsTest(Base):
         self.assertNotIn("starts with a new one", said)                 # (that was just asked)
         self.assertEqual((code, [a for a in self.asked if a[0] in ("join", "connect")]), (200, [("join", "paperless@fig", "carla=carla", "office=-"), ("connect", "fig", "paperless")]))
         self.assertEqual(self.jobs, {})
+        self.asked.clear()                                              # (`accounts join` of a controller: noted here, and not enabled by it)
+        req = urllib.request.Request(self.url + "/api/accounts/sign-on/fig/paperless", data=json.dumps({"join": {"carla": "carla"}, "enable": False}).encode(), method="POST", headers={
+            "Authorization": "Bearer " + self.c._controller_token("annas-pixel"), "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            self.assertEqual(json.loads(r.read()), {"job": ""})
+        self.assertEqual([a for a in self.asked if a[0] in ("join", "connect")], [("join", "paperless@fig", "carla=carla")])
         self.asked.clear()
         for join in ({"join:carla": "dora"}, {"join:admin": "carla"}):      # (an account that is none, a user that is not offered)
             self.ask("/accounts/sign-on/fig/paperless", dict(join, csrf=csrf))

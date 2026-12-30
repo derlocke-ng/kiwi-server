@@ -270,7 +270,8 @@ class TestProvisionApi(StoreBase):
         opi = self.hosts()["loquat"]
         self.assertEqual(opi["armbian"], {"board": "orangepi4-lts", "encrypt": True, "builder": node})
         self.assertEqual(opi["network"]["dns"], ["192.168.1.30"])
-        self.assertTrue(opi["unlock"]["ssh"])
+        self.assertNotIn("ssh", opi["unlock"])          # (Tang opens it: Boot SSH is there by itself until a start has shown that)
+        self.assertEqual(opi["unlock"]["rings"], ["home"])
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image"})
         self.assertEqual((st, list(out["wrong"])), (400, ["board"]), out)
         st, made, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "standby", "address": "203.0.113.8"})

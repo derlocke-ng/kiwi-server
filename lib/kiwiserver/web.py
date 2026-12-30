@@ -1916,12 +1916,14 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 {% else %}{% if w.waits %}<p class="small" style="margin:4px 0 0">Finish waits for: {% for x in w.waits %}<strong>{{ x.name }}</strong> ({{ x.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
 <button class="small primary" disabled title="Finish waits until every machine and desktop answers through the new key">Finish now</button>
 {% else %}{% if w.finishes_words %}<p class="small" style="margin:4px 0 0">Finishes by itself on {{ w.finishes_words }}.</p>{% endif %}
-<form class="inline" method="post" action="/run">{{ tok }}
+<form class="inline" method="post" action="/run"{% if w.phones %} onsubmit="return confirm({{ no_vpn_words(w.phones) | tojson | forceescape }})"{% endif %}>{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="finish"><button class="small primary">Finish now</button></form>{% endif %}
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Put the old WireGuard key on {{ w.name }} again? Its VPN server starts again; machines and desktops go back by themselves.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Use old key</button></form>{% endif %}
-{% if w.devices and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
-{{ w.devices|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
+{% if w.phones %}<p class="small" style="margin:4px 0 0">{{ no_vpn_words(w.phones) }}</p>{% endif %}
+{% set plain = (w.devices or [])|reject("in", w.phones or [])|list %}
+{% if plain and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
+{{ plain|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
 {% if not accounts_mode %}<details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Network password</b><small>Logs in to this page</small></span><span class="go">›</span></summary><div class="lb">
 <form method="post" action="/controllers/password">{{ tok }}
 <input type="password" name="old" placeholder="Current password" autocomplete="current-password" required>
@@ -3197,7 +3199,7 @@ def make_app(control: Control):
     env.globals.update(version=VERSION, ago=ago, age=age, hint=hint, words=lambda s: WORDS.get(s, s),
                        kind=lambda r, standby_of="": ("Standby master of %s" % standby_of) if standby_of else KIND.get(r, r), verb=lambda a: VERB.get(a, a), jobword=lambda s: JOBWORD.get(s, s),
                        to_text=formmod.to_text, icon=icon, size=size, navitems=NAV, yesno=lambda v: "" if v is None else "yes" if v else "no")
-    env.globals.update(switch_names=uimod.switch_names, not_fetched_words=uimod.not_fetched_words, hhmm=hhmm, said_at=timeline.said_at, checked_line=checked_line, place_name=place_name)
+    env.globals.update(switch_names=uimod.switch_names, not_fetched_words=uimod.not_fetched_words, no_vpn_words=uimod.no_vpn_words, hhmm=hhmm, said_at=timeline.said_at, checked_line=checked_line, place_name=place_name)
 
     # ---- roles (may.py; docs/design/controllers.md, Roles): one gate before every route. It only ever refuses: who is
     # not logged in gets each route's own answer, as before. -------------------------------------------------------------

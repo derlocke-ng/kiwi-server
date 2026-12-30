@@ -115,7 +115,9 @@ looks after takes it by itself:
    agent that Kiwi Agent installed). One that reaches the control node gets new pieces or a new
    profile with the new key anyway. Kiwi does the same for its phone after 3 minutes without a
    handshake (kiwi-app 0.1.211). A device with only a WireGuard app needs its new WireGuard
-   config: its QR code on Devices. The control page lists those devices before the switch.
+   config: its QR code on Devices. The control page lists those devices before the switch. A phone
+   that had not fetched the new key before a *Switch now* has no VPN until Kiwi is opened there: the
+   page names it, and *Finish now* asks with its name.
 4. **Finish,** a day after every machine and desktop answers through the new key, and the master
    and its standby masters with it (*Finish now*: at once). The announcement leaves the pieces
    and profiles. Refused while one of them is behind.

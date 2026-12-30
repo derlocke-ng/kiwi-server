@@ -6491,6 +6491,11 @@ def not_fetched_words(names):
     return "Not fetched yet: %s. They are cut off from the VPN until they have it." % ", ".join(names)
 
 
+def no_vpn_words(names, most=0):
+    """The phones that Kiwi had not fetched a master's new WireGuard key on before it switched."""
+    return "No VPN until Kiwi is opened there: %s." % (facts.listed(names, most) if most else ", ".join(names))
+
+
 def _day(t):
     return timeline.said_at(t, "%Y-%m-%d")
 
@@ -6642,10 +6647,13 @@ def rotate_keys(net, rot):
                     rows.append(row(m, ("Switched; finishes %s" % w["finishes_words"]) if w.get("finishes_words")
                                     else "Switched %s" % _day(w.get("switched")),
                                     buttons=[button("Finish now…", do + ":finish", "suggested", [
-                                        "Finish the rotation of %s's WireGuard key?" % m, "The announcement goes; every "
-                                        "machine and desktop keeps the new key.", "Finish"])], menu=back))
-            if w.get("devices") and w.get("begun"):
-                rows.append(row("%s: devices to update" % m, "New WireGuard config: %s" % facts.listed(w["devices"], 34), info=info_of(", ".join(w["devices"])), buttons=[button("Devices", "/devices", "flat")]))
+                                        "Finish the rotation of %s's WireGuard key?" % m, no_vpn_words(w["phones"]) if w.get("phones") else
+                                        "The announcement goes; every machine and desktop keeps the new key.", "Finish"])], menu=back))
+            phones, plain = w.get("phones") or [], [d for d in w.get("devices") or [] if d not in (w.get("phones") or [])]
+            if (phones or plain) and w.get("begun"):
+                rows.append(row("%s: devices to update" % m, " ".join(
+                    ([no_vpn_words(phones, 34)] if phones else []) + (["New WireGuard config: %s" % facts.listed(plain, 34)] if plain else [])),
+                    info=info_of(", ".join(phones + plain)), buttons=[button("Devices", "/devices", "flat")]))
         parts.append(group("Master WireGuard keys", rows,
                            info="Announce, switch (maintenance window), finish a day later. WireGuard-only devices need a new config."))
     if side_page and net.get("mode") != "accounts":

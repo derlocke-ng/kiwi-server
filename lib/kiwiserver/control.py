@@ -3322,15 +3322,18 @@ class Control:
         wg_dir = os.path.join(self.fleet_dir, "secrets", "wg-easy")
         masters = []
         phones = self.kiwi_phones() if any((state.get("wireguard") or {}).values()) else {}
+        sure = {n for n in phones if "unsure" not in self._phones_kept().get(n, {})}
         for f in sorted(os.listdir(wg_dir)) if os.path.isdir(wg_dir) else []:
             if f.endswith(".json") and not f.startswith("."):
                 m = f[:-len(".json")]
                 e = (state.get("wireguard") or {}).get(m) or {}
-                # (a Kiwi phone told the new key follows by itself: not a device to update)
+                # (a Kiwi phone told the new key follows by itself: not a device to update. One that was not told before the switch
+                # has no VPN until Kiwi is opened there: `phones`)
+                devices = [d for d in self._plain_devices(e.get("new") if e.get("switched") else e.get("old"), data)
+                           if not e.get("new") or e["new"] not in phones.get(d, [])]
                 masters.append(dict({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m),
-                                     "cut_off": bool(e.get("put")),
-                                     "devices": [d for d in self._plain_devices(e.get("new") if e.get("switched") else e.get("old"), data)
-                                                 if not e.get("new") or e["new"] not in phones.get(d, [])]},
+                                     "cut_off": bool(e.get("put")), "devices": devices,
+                                     "phones": [d for d in devices if d in sure] if e.get("switched") else []},
                                     **((steps.get("wireguard") or {}).get(m) or {})))
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
                 "machine_pending": [n for n in names if n in ((state.get("machine_key") or {}).get("pending") or {})],

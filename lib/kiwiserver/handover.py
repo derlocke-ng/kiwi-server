@@ -55,7 +55,13 @@ $has = function ($uid) use ($one, $P) {
     $books = $one("SELECT b.id, b.uri, b.displayname, (SELECT count(*) FROM *PREFIX*cards c WHERE c.addressbookid = b.id) AS n"
         . " FROM *PREFIX*addressbooks b WHERE b.principaluri = ? ORDER BY b.id", [$P . $uid]);
     $full = fn($l) => array_values(array_filter($l, fn($x) => (int)$x["n"] > 0));
-    return ["files" => (int)$files[0]["n"], "calendars" => $full($cals), "books" => $full($books)];
+    // (an address book stays where it is when somebody gets its copy: one with a whole copy is handed over)
+    $given = function ($b) use ($one, $uid) {
+        $copies = $one("SELECT (SELECT count(*) FROM *PREFIX*cards c WHERE c.addressbookid = b.id) AS n FROM *PREFIX*addressbooks b WHERE b.uri = ?",
+            ["kiwi-" . substr(hash("sha256", $uid), 0, 8) . "-" . $b["uri"]]);
+        return count(array_filter($copies, fn($x) => (int)$x["n"] >= (int)$b["n"])) > 0;
+    };
+    return ["files" => (int)$files[0]["n"], "calendars" => $full($cals), "books" => array_values(array_filter($full($books), fn($b) => !$given($b)))];
 };
 $signin = function () {                 // (the accounts as Nextcloud's sign-in knows them; null without single sign-on)
     if (!class_exists(\OCA\UserOIDC\Db\ProviderMapper::class)) return null;
@@ -64,7 +70,7 @@ $signin = function () {                 // (the accounts as Nextcloud's sign-in 
 };
 if ($op === "look") {
     $users = []; $mine = array_values(array_filter(explode(" ", $a))); $had = [];
-    $people->callForAllUsers(function ($u) use (&$users, &$had, $has, $mine) {
+    $people->callForAllUsers(function ($u) use (&$users, &$had, $has, $mine, $b) {
         $uid = $u->getUID(); $sso = $u->getBackendClassName() === "user_oidc";
         if (count($users) < 5000) $users[] = ["user" => $uid, "id" => $sso ? $uid : "", "name" => $u->getDisplayName(), "on" => $u->isEnabled()];
         if (in_array($uid, $mine, true) || ($b === "own" && !$sso && count($had) < 200)) { $h = $has($uid); $had[$uid] = ["files" => $h["files"], "calendars" => count($h["calendars"]), "books" => count($h["books"])]; }
@@ -170,6 +176,9 @@ elif op == "tie":
     u = User.objects.get(username=a)
     if not SocialAccount.objects.filter(provider="accounts", uid=b).exists():
         SocialAccount.objects.create(user=u, provider="accounts", uid=b, extra_data={})
+        # (and what everybody gets who comes with an account: this user may have had no rights at all)
+        from django.contrib.auth.models import Group
+        u.groups.add(*Group.objects.filter(name__in=os.environ.get("PAPERLESS_SOCIAL_ACCOUNT_DEFAULT_GROUPS", "").split(",")))
     say({"user": SocialAccount.objects.get(provider="accounts", uid=b).user.username})
 elif op == "off":
     from rest_framework.authtoken.models import Token
@@ -394,7 +403,8 @@ def whose(got, ids, name, admin=""):
     """(the leaver's user, one of the app's own that only has the name) in an app's answer (Asker.look). With `ids` the first is the account's;
     without (a network without accounts) the user of that name is theirs. The app's own admin, which the admins share, is nobody's."""
     mine = next((u for u in got["users"] if ids and u["id"] in ids), None)
-    same = next((u for u in got["users"] if not u["id"] and u["user"].split("@")[0].lower() == name and u["user"] != (got.get("admin") or admin)), None)
+    same = next((u for u in got["users"] if not u["id"] and u["user"].split("@")[0].lower() == name and u["user"] != (got.get("admin") or admin)
+                 and (u["on"] or not ids)), None)
     return (mine, same) if ids else (same, None)
 
 

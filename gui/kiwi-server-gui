@@ -12777,7 +12777,7 @@ class Window(Adw.ApplicationWindow):
                 then()
         run_cli_then(self.cli, ["control", "device", self.doc.path, name, "--person", person or "nobody", "--porcelain"], done, timeout=120)
 
-    def add_controller(self):
+    def invite_controller(self):
         """Add controller: whose it is first (kiwiserver.ui.add_controller_place), where the network has accounts or names; then its invite."""
         def shown(got):
             people = ((got or {}).get("choices") or {}).get("controller")
@@ -13199,7 +13199,7 @@ class Window(Adw.ApplicationWindow):
             "disks": lambda: DisksDialog(self, host, None).present(self),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Acknowledging the emergency…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
-            "add-controller": self.add_controller,
+            "add-controller": self.invite_controller,
             "device-person": lambda: self.device_person(host), "account-offboard": lambda: OffboardDialog(self, rest).present(self),
             "invites": lambda: self.select_scope(":controllers"),       # (they are a group there)
             "folder": lambda: FolderDialog(self).present(self), "control-setup": lambda: ControlSetupDialog(self).present(self),

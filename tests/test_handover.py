@@ -174,6 +174,8 @@ class HandOver(unittest.TestCase):
         self.apps.git["carla"]["id"] = ""
         got = self.look()
         self.assertEqual((got["git"]["user"], got["git"]["own"]), ("", "carla"))
+        self.apps.git["carla"]["off"] = True                            # (one that is off already needs nobody)
+        self.assertNotIn("git", self.look())
 
     def test_everything_goes_over_and_the_person_stays_on(self):
         self.assertEqual(self.give("cloud"), "212 files, 1 calendar")

@@ -1130,6 +1130,15 @@ print("\n".join(d.get("sigs", [])))
         self.assertFalse(zeros((0, 1)))
         self.assertFalse(zeros((size - 1, 1)))
         self.assertFalse(zeros((size // 2, 32 << 20)))       # what an encrypted disk without a header looks like, a small part of it
+        step = size // 4097 // (256 << 10) * (256 << 10)
+        for place in (1, 2, 3, 4, 4000):                     # (each of the four readers finds its own)
+            self.assertFalse(zeros((step * place, 1)), place)
+        with open(path, "wb") as f:
+            f.truncate(size)
+        for place in (3, 4000):                              # (a place that cannot be read is no empty one, at any of the readers)
+            r = subprocess.run(["bash", "-c", '. "$0"; dd() { case " $* " in *" skip=$bad "*) return 1 ;; esac; command dd "$@"; }; bad="$3"; zeros "$1" "$2"',
+                                os.path.join(self.tmp, "live.sh"), path, str(size), str(step * place // (256 << 10))], capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, r.stderr), (1, ""), place)
 
     def test_what_a_disk_holds(self):
         def holds(d, name="/dev/vda"):

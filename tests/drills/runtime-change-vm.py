@@ -324,7 +324,7 @@ def up():
     on("mkdir -p %s && cat > %s/user-data && printf 'instance-id: %s-%d\\nlocal-hostname: guava\\n' > %s/meta-data" % (D, D, VM, time.time(), D), stdin=user)
     rc, out = on("set -e; cd %s; cp --reflink=auto %s system.qcow2; qemu-img resize -q system.qcow2 7400M; "
                  "xorriso -as mkisofs -quiet -output seed.iso -volid cidata -joliet -rock user-data meta-data; virt-install --connect qemu:///system --name %s --memory 4096 --vcpus 4 --cpu host-passthrough "
-                 "--import --osinfo linux2022 --graphics none --noautoconsole --network network=default,model=virtio,mac=%s --disk path=%s/system.qcow2,bus=virtio,discard=unmap "
+                 "--boot uefi --import --osinfo linux2022 --graphics none --noautoconsole --network network=default,model=virtio,mac=%s --disk path=%s/system.qcow2,bus=virtio,discard=unmap "
                  "--disk path=%s/seed.iso,device=cdrom >/dev/null" % (D, BASE, VM, MAC, D, D), 600)
     if rc != 0:
         raise SystemExit("the VM: " + out[-800:])
@@ -363,7 +363,7 @@ def push():
 
 
 def down(quiet=False):
-    on("%s destroy %s >/dev/null 2>&1; %s undefine %s >/dev/null 2>&1; rm -rf %s" % (V, VM, V, VM, D))
+    on("%s destroy %s >/dev/null 2>&1; %s undefine --nvram %s >/dev/null 2>&1; rm -rf %s" % (V, VM, V, VM, D))
     if not quiet:
         subprocess.run(["rm", "-rf", S])
         say("the VM %s, its disk and the drill's network are gone" % VM)

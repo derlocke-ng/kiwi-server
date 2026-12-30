@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 import yaml  # noqa: E402
 
+import kiwiserver  # noqa: E402
 from kiwiserver import (addflow, adopt, atrest, baseline, careful, cli, compliance, config, firmware, form, install,  # noqa: E402
                         iso, luks, machtable, netboot, roles as rolesmod, selfunlock, setup, targets, ui, unlock, updateskip, util, wake)
 
@@ -152,8 +153,9 @@ class TestTargetGolden(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def clean(self, text):
-        # (the folder of this run and the ones a build makes in it, and the image file's own number and times: install.keep)
-        text = re.sub(r'"stamp": \[[0-9, ]+\]', '"stamp": "FILE"', str(text))
+        # (the folder of this run and the ones a build makes in it, the image file's own number and times (install.keep), and the
+        # release, which is another one with every release)
+        text = re.sub(r'"stamp": \[[0-9, ]+\]', '"stamp": "FILE"', str(text).replace("kiwi-server %s " % kiwiserver.VERSION, "kiwi-server VERSION "))
         return re.sub(r"TMP(/[^\s'\"]*)?/(?:\.work-|tmp)[a-z0-9_]{6,}(?=/|\b)", r"TMP\1/WORK", text.replace(self.tmp, "TMP"))
 
     def built(self, host, out_img):

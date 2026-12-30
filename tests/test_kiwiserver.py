@@ -5738,6 +5738,12 @@ class TestSetup(Base):
         self.assertEqual(calls, [])
         self.assertEqual(cli.changed_since_apply(fleet, roles, r, skip={node}), [c for c in changed if c != node])
         self.assertEqual(calls, [])
+        # the store closed meanwhile (its folder in memory is gone): the same answer, and nothing is made in its place
+        gone = os.path.join(self.tmp, "ram", "kiwi-server-0123456789abcdef")
+        os.makedirs(os.path.dirname(gone))
+        late = cli.Renderer(fleet, roles, os.path.join(gone, "output"), None, cli.modset(fleet))
+        self.assertEqual(cli.changed_since_apply(fleet, roles, late), changed)
+        self.assertEqual(os.listdir(os.path.dirname(gone)), [])
         os.environ["KIWI_RENDER_ALWAYS"] = "1"                                       # the way out: render every time
         try:
             self.assertEqual(cli.changed_since_apply(fleet, roles, r), changed)

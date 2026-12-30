@@ -371,6 +371,41 @@ cat %(t)s/question; exit 1
         self.assertEqual(self.tick(self.want()), [self.NONE, self.OLD])                     # the answer was for that one apply
         self.assertTrue(self.there("asks"))
 
+    def test_the_reason_is_its_error_not_what_it_puts_back_after_it(self):
+        """The lab, 29 Dec 2026: a change to Docker stopped with the question, and the page said "docker is switched off again" as the reason."""
+        with open(self.t + "/question") as f:
+            asked = f.read()
+        self.w("question", asked + ":: docker is switched off again, as it was: its firewall policy could hide the ports of the stack on Podman\n")
+        self.tick(self.want())
+        with open(self.t + "/engine/failed") as f:
+            said = f.read().split(" ", 3)[3]
+        self.assertTrue(said.startswith("applying them ended with 1: error: the backup before the new version of immich failed"), said)
+        self.assertEqual(applyask.plain(said), "the backup before the new version of immich failed")
+        self.w("question", "no word that begins with it\nthe last line\n")
+        self.tick(self.want())
+        with open(self.t + "/engine/failed") as f:
+            self.assertEqual(f.read().split(" ", 3)[3], "applying them ended with 1: the last line\n")
+
+    def test_an_apply_over_ssh_ends_its_question(self):
+        """The lab, 29 Dec 2026: its pieces stopped with a question, a person answered over SSH, and later the network said again what the
+        agent had run before. It said "current" and did nothing: the machine stayed on the other runtime."""
+        os.rename(self.t + "/engine/%s-%s" % (self.A, self.A), self.t + "/engine/%s-%s" % (self.A, self.B))
+        self.w("engine/current", "%s %s\n" % (self.A, self.B))
+        for _ in range(3):
+            self.tick(self.want())
+        self.assertEqual(self.tick(self.want(self.A)), [])
+        over_ssh = cli.run_role().replace("/var/lib/kiwi-server/role.sh", self.t + "/role.sh").replace(machineagent.APPLY_LOCK, self.t + "/lock").replace(
+            machineagent.ENGINE, self.t + "/engine")
+        for rc, kept in ((1, True), (0, False)):
+            self.w("role.sh", "exit %d\n" % rc)
+            self.assertEqual(subprocess.run(["bash", "-c", over_ssh]).returncode, rc)
+            self.assertEqual((self.there("failed"), self.there("asks")), (kept, kept))      # (one that failed too leaves the question)
+        self.w("no-kiwi-stack", "#!/bin/bash\n[ \"$1\" != apply ] || echo applied >> %s/applied\n" % self.t, 0o755)
+        self.assertEqual(self.tick(self.want(self.A)), ["applied"])
+        self.assertEqual(self.tick(self.want(self.A)), [])                      # now it does run them
+        subprocess.run(["bash", "-c", over_ssh])                                # an apply over SSH while nothing failed: as before
+        self.assertEqual(self.tick(self.want(self.A)), [])
+
     def test_never_for_other_pieces(self):
         self.tick(self.want())
         self.assertEqual(self.tick(self.order("n-1", "answer", "without-backup:immich"), self.want("c" * 64)), [self.NONE, self.OLD])

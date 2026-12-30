@@ -250,6 +250,46 @@ class Open(moves.Moves, tk.StoreBase):
         st.lock()
         self.assertFalse(os.path.isdir(st.runtime()))
 
+    def test_nothing_is_made_in_memory_after_the_close(self):
+        home = self.st.runtime()
+        self.st.lock()
+        for path in ("output/.rendered-prints.json", "secrets/mine", "fleet/fleet.yaml", "answers.json"):
+            with self.subTest(path=path), self.assertRaises(util.NamedError) as e:
+                util.write_text(os.path.join(home, path), "late")
+            self.assertEqual(e.exception.name, "store-locked")
+            self.assertFalse(os.path.lexists(home))
+
+    def test_a_folder_left_in_memory_keeps_no_key_out(self):
+        """kiwi2, 30 Dec 2026: a file written right after the close made this folder anew, with no owner in it."""
+        st, home = self.st, self.st.runtime()
+        for more in ("", "fleet/fleet.yaml", "secrets/mine"):
+            with self.subTest(more=more):
+                st.lock()
+                os.makedirs(os.path.join(home, "output"))
+                open(os.path.join(home, ".kiwi-lock"), "w").close()
+                tk.write(os.path.join(home, "output", ".rendered-prints.json"), "{}")
+                if more:
+                    tk.write(os.path.join(home, more), "written late")
+                st.lock()               # closing it once more says nothing either
+                with mock.patch.object(util, "warn") as warning:
+                    st.unlock(self.key)
+                self.assertTrue(st.is_open())
+                self.assertFalse(os.path.lexists(self.mine))        # (what lay there is not taken for the store's)
+                left = [os.path.join(self.run_dir, n) for n in os.listdir(self.run_dir) if n.startswith(".left-")]
+                self.assertEqual(len(left), bool(more))
+                if more:
+                    self.assertIn(left[0], str(warning.call_args))
+                    self.assertEqual(util.read_text(os.path.join(left[0], more)), "written late")
+                    self.assertFalse(os.path.lexists(os.path.join(left[0], "output")))
+                    shutil.rmtree(left[0])
+
+    def test_another_copys_folder_in_memory_stays(self):
+        st, home = self.st, self.st.runtime()
+        os.remove(os.path.join(home, "fleet-dir"))      # its own, open, the note of its owner gone: nothing is taken out from under it
+        with self.assertRaisesRegex(KiwiError, "Cannot tell which network"):
+            st.lock()
+        self.assertTrue(os.path.isfile(os.path.join(home, "secrets", "seed")) or os.listdir(os.path.join(home, "secrets")))
+
     def test_a_writer_can_finish_after_close(self):
         st = self.st
         path = os.path.join("deep", "key")

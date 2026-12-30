@@ -1512,14 +1512,14 @@ class Renderer:
             raise util.Worded("%s: no Ignition config — butane is needed (see kiwi-server doctor)" % host.name,
                               "%s: no Ignition config: butane is missing here (Check tools, under Help)" % host.name)
         if system.IN_RAM:
-            os.makedirs(o.media, exist_ok=True)
+            util.make_folder(o.media, 0o777)
             ram_t.iso(self.tc, host, o.ign, o.iso, cache_dir)
             util.write_text(o.bare_mark, "This ISO carries no role. It has the SSH host key and the administrator password hash.\n", 0o644)
             return o
         if system.MEDIA != "board" and not host.cfg.get("disk"):
             raise KiwiError("%s: disk: is required to build an ISO (it is wiped on boot)" % host.name)
         builder = system.MEDIA == "board" and host.cfg["armbian"].get("encrypt") and host.cfg["armbian"].get("builder")
-        os.makedirs(o.media, exist_ok=True)
+        util.make_folder(o.media, 0o777)
         isomod.room_for(os.path.dirname(o.media), host.name, isomod.THIN_ROOM if thin.wanted() and system.MEDIA == "ignition" else isomod.MEDIA_ROOM)
         if builder:
             # The builder verifies the download before replacing the old image.
@@ -3798,9 +3798,8 @@ def since_apply(fleet, roles, r, skip=()):
             state = after
         if state and kept:
             try:
-                os.makedirs(r.out_dir, exist_ok=True)
                 util.write_text(_judged_path(r), json.dumps({"v": 3, "hosts": kept}, sort_keys=True), 0o600)
-            except OSError:
+            except (OSError, KiwiError):        # (KiwiError: the store closed meanwhile, and nothing is made in its place)
                 pass
     # a warm standby that could not be told that the app went elsewhere: only an apply over SSH takes its copying away, and the pieces
     # that its agent brings do not (partstandby.STALE)
@@ -4288,7 +4287,8 @@ def run_role(flags=""):
             "else bash /var/lib/kiwi-server/role.sh --force%s; fi; rc=$?; "
             "[ \"$rc\" = 75 ] && echo 'kiwi-server: the machine agent applied something for 15 minutes: try again' >&2; "
             "[ \"$(stat -c %%i /var/lib/kiwi-server/role.sh 2>/dev/null)\" != \"$sent\" ] || rm -f /var/lib/kiwi-server/role.sh; "
-            "[ \"$rc\" = 0 ]" % (lock, flags, flags))
+            "case $rc in 0|%d) %s ;; esac; "
+            "[ \"$rc\" = 0 ]" % (lock, flags, flags, NOT_UP, agentmod.OVER_SSH))
 
 
 def host_cert_files(fleet, h, out):

@@ -391,13 +391,18 @@ def _store_closed(d):
                       "(nothing was written to %s)" % d, page=STORE_CLOSED + " (nothing was written)")
 
 
+STORE_RAM = re.compile(r"kiwi-server-[0-9a-f]{16}")     # the open store's folder in memory (Store._home_runtime)
+
+
 def guard_store_dir(d):
     """Never make the secret store's folder on disk: with the store locked its link is gone, and
     a write into secrets/ made a plain folder beside secrets.age (an apply that outlived the
-    idle lock, 23 Nov 2026). Any folder still to be made whose name plus .age exists is it."""
+    idle lock, 23 Nov 2026). Any folder still to be made whose name plus .age exists is it.
+    Nor its folder in memory: only an opening puts that there, whole (Store._open). One made by a write that came just
+    after the close had no owner in it and kept every key out (kiwi2, 30 Dec 2026)."""
     d = os.path.abspath(d)
     while d and not os.path.lexists(d):
-        if os.path.exists(d + ".age"):
+        if os.path.exists(d + ".age") or STORE_RAM.fullmatch(os.path.basename(d)):
             raise _store_closed(d)
         parent = os.path.dirname(d)
         if parent == d:
@@ -419,7 +424,7 @@ def make_folder(d, mode=0o700):
             return
     if os.path.isdir(d):
         return
-    if os.path.exists(d.rstrip(os.sep) + ".age"):
+    if os.path.exists(d.rstrip(os.sep) + ".age") or STORE_RAM.fullmatch(tail):
         raise _store_closed(d)
     try:
         os.mkdir(d, mode)

@@ -150,19 +150,22 @@ class TestSafeApply(t.Base):
         return b""
 
     def host(self, **kw):
-        return self.fleet({"hosts": {"client": {"unlock": dict(rings=["one", "two"], threshold=2, **kw)}}}).hosts["client"]
+        h = self.fleet({"hosts": {"client": {"unlock": dict(rings=["one", "two"], threshold=2, **kw)}}}).hosts["client"]
+        util.write_text(h.fleet.resolve_path(unlock.CONTROLLER_KEYS_IN), '{"client": []}')     # (an earlier apply put Boot SSH in)
+        return h
 
-    def test_an_existing_binding_must_open_here_each_time(self):
+    def test_an_existing_binding_must_open_here(self):
         h = self.host()
+        self.passes = False
+        self.assertFalse(unlock.bind(h, "t", {}))
+        self.remove.assert_not_called()
+        self.assertIn("Boot SSH stays", str(self.said.call_args_list))
+        self.passes, self.proofs = True, []
         self.assertFalse(unlock.bind(h, "t", {}))
         self.remove.assert_called_once()
         self.assertIn("clevis luks pass -d /dev/vda3 -s 1", self.proofs[0])
         self.assertIn("cryptsetup open --test-passphrase --key-slot 1", self.proofs[0])
         self.assertNotIn("luks bind", self.proofs[0])
-        self.passes = False
-        self.assertFalse(unlock.bind(h, "t", {}))
-        self.remove.assert_called_once()
-        self.assertIn("Boot SSH stays", str(self.said.call_args_list))
 
     def test_a_silent_server_then_an_answer(self):
         h = self.host()
@@ -171,7 +174,7 @@ class TestSafeApply(t.Base):
         self.assertIn("clevis luks pass", self.proofs[0])
         self.assertNotIn("cryptsetup open", self.proofs[0])
         self.remove.assert_not_called()
-        self.install.assert_not_called()
+        self.install.assert_called_once()       # (with the keys of now: a controller that is gone does not log in there)
         self.assertIn("Boot SSH stays", str(self.said.call_args_list))
         self.passes = True
         unlock.bind(h, "t", {})
@@ -198,19 +201,34 @@ class TestSafeApply(t.Base):
         self.assertIn("unbind -f -d /dev/vda3 -s 2", self.proofs[0])
         self.assertNotIn("unbind -f -d /dev/vda3 -s 1", self.proofs[0])
         self.remove.assert_not_called()
-        self.install.assert_not_called()
+        self.install.assert_called_once()
 
     def test_failed_bind_leaves_boot_ssh_alone_unless_switched_off(self):
         for settings in ({}, {"ssh": False}):
             h = self.host(**settings)
             with mock.patch.object(util, "warn"), mock.patch.object(cli, "data_disk_keys"):
                 cli.tang_away(h, "t", {}, util.KiwiError("silent"))
-            self.install.assert_not_called()
             if settings:
                 self.remove.assert_called_once()
+                self.install.assert_not_called()
             else:
                 self.remove.assert_not_called()
+                self.install.assert_called_once()
+                self.install.reset_mock()
                 self.assertIn("Boot SSH stays", str(self.said.call_args_list))
+
+    def test_nothing_is_said_or_put_back_once_it_is_gone(self):
+        """Tang opened the disk with an earlier apply and Boot SSH went. A Tang server that is silent in a later one changes nothing."""
+        h = self.host()
+        util.write_text(h.fleet.resolve_path(unlock.CONTROLLER_KEYS_IN), "{}")
+        self.passes = None
+        unlock.bind(h, "t", {})
+        with mock.patch.object(util, "warn"), mock.patch.object(cli, "data_disk_keys"):
+            cli.tang_away(h, "t", {}, util.KiwiError("silent"))
+        self.remove.assert_not_called()
+        self.install.assert_not_called()
+        self.assertNotIn("Boot SSH", str(self.said.call_args_list))
+        self.assertFalse(h.boot_ssh_pending)
 
     def test_switch_off_does_not_need_proof(self):
         h = self.host(ssh=False)

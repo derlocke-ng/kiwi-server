@@ -1315,19 +1315,24 @@ def leash_script(host, wanted_tree):
 
 
 def keep_boot_ssh(host, tgt, servers=None):
+    """Tang has not been seen to open its disk in this apply: what is in its boot system stays, with the keys of now (a controller
+    that is gone does not log in there), and the next apply tries again. Nothing to do or to say where it went with an earlier apply."""
+    first = getattr(host, "boot_ssh_first", False)      # (a newly adopted machine may have none yet)
+    if not first and host.name not in _json_at(host.fleet, CONTROLLER_KEYS_IN):
+        return
     host.boot_ssh_pending = True
-    if getattr(host, "boot_ssh_first", False):
-        # A newly adopted machine may have no boot server yet. Record its own key on the first apply.
+    if first or servers is not None:
         try:
             _ssh_network(host, tgt)
             if _initramfs_ssh(host, tgt, servers):
                 raise KiwiError("A boot image could not be updated.")
         except KiwiError as e:
-            util.warn("%s: Boot SSH could not be installed. Apply will try again. %s" % (host.name, str(e).splitlines()[-1][:160]))
+            util.warn("%s: Boot SSH could not be %s. Apply will try again. %s" % (
+                host.name, "installed" if first else "brought up to date", str(e).splitlines()[-1][:160]))
             return
         finally:
             host.boot_ssh_first = False
-    util.say("%s: Boot SSH stays as it is until Apply sees Tang unlock the disk." % host.name)
+    util.say("%s: Boot SSH stays until Apply sees Tang unlock the disk." % host.name)
 
 
 def boot_ssh_off(host, tgt, images=None, proven=False):

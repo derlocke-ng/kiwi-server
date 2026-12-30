@@ -36,7 +36,7 @@ gui = importlib.util.module_from_spec(spec)
 loader.exec_module(gui)
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
-ERRORS, SEEN, WHERE, BASE = [], [], ["starting"], [0]
+ERRORS, SEEN, WHERE = [], [], ["starting"]
 # KIWI_PREVIEW=fresh: a network as the first run leaves it (app-preview.sh), nothing installed
 FRESH = os.environ.get("KIWI_PREVIEW") == "fresh"
 # what says so in a message instead of a dialog: this network is on no other computer yet; and
@@ -70,15 +70,14 @@ def walk(w):
             c = c.get_prev_sibling()
 
 
-def settled(least=350, limit=8000):
-    """Give what was just opened time to draw. Where the walk needs the answer, wait for it with until()."""
+def settled(least=350, limit=60000):
+    """Only the control watcher lives with the window. A slow command is still work, even after a poll or reload."""
     yield least
-    waited = 0
-    while threading.active_count() > BASE[0] and waited < limit:
-        yield 200
-        waited += 200
-    if waited >= limit:
-        BASE[0] = threading.active_count()      # one that stays (a watcher): not waited for again
+
+    def idle():
+        return all(t is threading.main_thread() or t.name == "kiwi-control-watch" for t in threading.enumerate())
+
+    yield from until(idle, "the window's workers to finish", limit)
     yield 200
 
 
@@ -444,7 +443,6 @@ def script(win):
         waited += 500
     if win.polling or not win.live:
         raise RuntimeError("the look at the machines did not end in a minute (the sidebar stays on Checking…)")
-    BASE[0] = threading.active_count()
     hosts = list(win.doc.hosts())
     states = {h: win.state_of(h) for h in hosts}
     for want in () if FRESH else ("ok", "warn", "down", "asleep"):
@@ -874,7 +872,6 @@ def script(win):
         again = [x for x in walk(win.area_bins["access"].get_child()) if isinstance(x, Adw.SwitchRow)]
         if not again or again[0].get_active() != want:
             raise RuntimeError("the access rule that was saved is not what the page shows afterwards")
-        BASE[0] = threading.active_count()
     else:               # the made-up rules: a machine's row says what its group's switches give it, as they stand
         at("Access rules: what a machine's row says")
         win.select_scope(":access")
@@ -1091,7 +1088,6 @@ def script(win):
         if "access" in win.area_dirty or win.current_scope != gui.FLEET:
             raise RuntimeError("Ctrl+S on Home with a changed access rule: still changed %s, one is at %r"
                                % (sorted(win.area_dirty), win.current_scope))
-        BASE[0] = threading.active_count()
         adding = win.write_begins("adding walk-laptop")     # one of the app's own commands writes the file: no save over it
         win.write_ends(win.write_begins("saving the access rules"))    # (two at once: the first to end does not let the app save)
         quiet = list(win.doc.get("lime", ("quiet",)) or [])
@@ -1122,7 +1118,6 @@ def script(win):
         if "ghost" in win.last_seen or not win.status:
             raise RuntimeError("the network read again: a machine that is gone is still known (%s), or nothing is (%d)"
                                % ("ghost" in win.last_seen, len(win.status)))
-        BASE[0] = threading.active_count()
     if FRESH:               # a person's computer, for real: into the network's file and out again (no VPN: no master runs)
         at("Devices: a computer added and removed")
         win.select_scope(":devices")
@@ -1147,7 +1142,6 @@ def script(win):
         yield from settled(900)
         if "walk-laptop" in (win.doc.data.get("clients") or {}):
             raise RuntimeError("a computer removed is still in the network's file")
-        BASE[0] = threading.active_count()
 
     at("install media without the tools")       # offered where it fails, not left in an output nobody has open
     win.after_spawn(1, "error: xorriso is not installed and the toolchain image x is missing — run: kiwi-server toolchain build\n",
@@ -1545,7 +1539,6 @@ def script(win):
     if win.following:
         raise RuntimeError("after a pull that brought something the app still waits for it: it follows the control node no more")
     yield from settled(900)
-    BASE[0] = threading.active_count()
 
     at("the setup wizard")
     win.new_dialog()

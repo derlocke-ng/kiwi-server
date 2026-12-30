@@ -619,10 +619,11 @@ def own_conf(host):
     return own if own and own != os.path.basename(mine) and os.path.realpath(host.fleet.resolve_path(own)) != os.path.realpath(mine) else ""
 
 
-def push_all(fleet, master, ssh=None, off="", loaded=None):
+def push_all(fleet, master, ssh=None, off="", loaded=None, warn=None):
     """push() to the master and its standbys: [the ones that are not reached]. Those get it with their next update. `off`: the machine that
     leaves the VPN with it. `loaded`, for a join that waits for the masters: a dict that gets {the master's name: whether its running VPN
     server has the peers now}; then one that does not answer now is not logged in to (that takes ssh's 15 s, and the join's answer with it)."""
+    warn = warn or util.warn
     silent = []
     for h in [master] + list(fleet.standbys(owner(master))):
         try:
@@ -635,12 +636,12 @@ def push_all(fleet, master, ssh=None, off="", loaded=None):
             if push(h, tgt, loaded=loaded if h is master else None):
                 util.say("%s: its VPN server has the network's peers now" % h.name)
             if own_conf(h):
-                util.warn("%s: its VPN server's config is a file of your own (%s): change it there too, its next update brings that file back"
-                          % (h.name, own_conf(h)))
+                warn("%s: its VPN server's config is a file of your own (%s): change it there too, its next update brings that file back"
+                     % (h.name, own_conf(h)))
         except KiwiError as e:
             if off and not applied(fleet, h.name):
                 continue        # it never ran: no VPN server of it accepts that key
             silent.append(h.name)
-            util.warn("%s does not answer: it accepts the WireGuard key of %s until its next update, which takes it out" % (h.name, off) if off else
-                      "%s: its VPN server gets the new peers with its next update (not reached now: %s)" % (h.name, e))
+            warn("%s does not answer: it accepts the WireGuard key of %s until its next update, which takes it out" % (h.name, off) if off else
+                 "%s: its VPN server gets the new peers with its next update (not reached now: %s)" % (h.name, e))
     return silent

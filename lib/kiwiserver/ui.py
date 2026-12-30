@@ -3450,7 +3450,8 @@ def card_drive_place(board, on, d, image):
                              row("Name", "%s · %s" % (d["name"], d["id"].rsplit("/", 1)[-1]), property=True, lines=0)]),
              group("On it", [row(a, b) for a, b in card.on_it(d)] or [row("Nothing", "No partitions")])]
     if d["refused"]:
-        parts.append({"kind": "note", "text": "Not written: %s." % card_refused(d)[0], "links": []})
+        why = card_refused(d)[0]
+        parts.append({"kind": "note", "text": why if why == card.NO_PYTHON else "Not written: %s." % why, "links": []})
     elif d["ask"]:
         parts.append({"kind": "form", "title": "Write", "do": do, "key": "card", "complete": True, "desc": CARD_ASK_DESC % d["ask"],
                       "info": CARD_ASK_INFO,

@@ -11760,8 +11760,15 @@ class Control:
 
     def take_state(self, steps):
         """A computer's changes to what the network remembers; the state after them."""
-        from . import fleetstate
-        return fleetstate.receive(self.fleet_dir, steps)
+        from . import fleetstate, zone
+        state = fleetstate.receive(self.fleet_dir, steps)
+        # Send only the names, from the same record the node uses after a restart.
+        names = zone.held(self.dir)
+        if names:
+            state["zones_held"] = names
+        else:
+            state.pop("zones_held", None)
+        return state
 
     def changes(self):
         """A mark that moves whenever something a page shows has changed: the last look, the

@@ -19,7 +19,8 @@ import time
 
 from . import providers, util
 
-HERE_ONLY = ("unlock_groups",)      # (kept by the keeper alone: a computer asks it to start or stop a VPN group's time, and never sends one)
+# Only the keeper sets VPN group times and knows which machines reported a zone.
+HERE_ONLY = ("unlock_groups", "zones_held")
 
 FILE = ".kiwi-state.json"
 OUTBOX = os.path.join("control", "state-out.json")     # changes made here, not taken by the control node yet

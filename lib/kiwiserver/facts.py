@@ -223,7 +223,7 @@ fi
 # its disks, as data (docs/design/disks.md): each whole disk with what is on it, and the name of it that does not change
 # (by-id, else by-path: a virtual disk without a serial)
 if command -v lsblk >/dev/null 2>&1; then
-    """ + card.GENERATIONS + r"""
+    """ + card.WRITER + card.GENERATIONS + r"""
     kv blockdevs "$(""" + DRIVES_LSBLK + r""" 2>/dev/null | tr -d '\n' | tr -s ' ')"
     for p in /dev/disk/by-path/*; do [ -e "$p" ] && kv bypath "${p##*/} $(readlink -f "$p")"; done 2>/dev/null
     """ + DRIVES_BYID % "kv byid" + r"""
@@ -1164,7 +1164,7 @@ def parse(data, local_now=None):
         for name, dev in byid_pairs:
             links.setdefault(dev, []).append(name)
         try:
-            text = card.generations(raw["blockdevs"], cardseq)
+            text = card.generations(raw["blockdevs"], cardseq, raw.get("card_python"))
             disks = {d.get("name"): d for d in json.loads(text).get("blockdevices") or []}
         except (ValueError, KeyError, TypeError, AttributeError):
             text, disks = raw["blockdevs"], {}

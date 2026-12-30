@@ -15513,7 +15513,7 @@ class Window(Adw.ApplicationWindow):
                     if self.watching != gen:
                         return
                     time.sleep(1)
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, name="kiwi-control-watch", daemon=True).start()
 
     def heard_bar(self, gen, bar):
         """The bar of a job on the control node, whoever started it (the page, Kiwi, another controller), as its event

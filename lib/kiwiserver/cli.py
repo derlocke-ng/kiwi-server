@@ -10459,7 +10459,22 @@ def enroll_one(args):
         return _enroll_one(args)
 
 
-def _enroll_one(args):
+def _push_device(pushes, ready):
+    """The files are complete. Wait for the masters together, still under the VPN lock."""
+    def push(item):
+        fleet, master, ssh = item
+        loaded, warnings = {}, []
+        wgplain.push_all(fleet, master, ssh, loaded=loaded, warn=warnings.append)
+        return loaded, warnings
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(pushes))) as pool:
+        for loaded, warnings in pool.map(push, pushes):      # one line per warning, in master order
+            ready.update(loaded)
+            for message in warnings:
+                util.warn(message)
+
+
+def _enroll_one(args, pushes=None):
     fleet, roles, ms = load(args)
     every = fleet.masters()
     if args.name not in fleet.hosts:
@@ -10504,20 +10519,28 @@ def _enroll_one(args):
             if not gone:
                 raise KiwiError("there is no device called %s" % args.name)
             return
-        for m in every:
-            util.say("%s: on %s (%s %s)" % (args.name, m.name, "VPN subnet" if m is every[0] else "its range for phones", fleet.mesh_of(m)))
-            one = copy.copy(args)
-            one.master, one.ssh = m.name, args.ssh if m is every[0] else None
-            one.same_key = key
-            one.qr = args.qr and not device
-            if m is not every[0]:       # its one address, the same on every master (docs/design/one-address.md)
-                stem = args.name if args.name not in fleet.hosts else fleet.hosts[args.name].hostname
-                one.address = _conf_address(fleet, stem if args.name in fleet.hosts else "devices/" + stem) or args.address
-                one.group = None
-            one.every_master = True
-            enroll_one(one)
-            if device and key is None:
-                key = wgconf.private_key(util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % args.name)))
+        # A phone needs the first master's key and address on the others. Prepare them in order,
+        # then overlap only the independent SSH pushes for a join that asks who is ready.
+        ready = getattr(args, "ready", None)
+        pushes = [] if device and ready is not None and not getattr(args, "ends", None) else None
+        try:
+            for m in every:
+                util.say("%s: on %s (%s %s)" % (args.name, m.name, "VPN subnet" if m is every[0] else "its range for phones", fleet.mesh_of(m)))
+                one = copy.copy(args)
+                one.master, one.ssh = m.name, args.ssh if m is every[0] else None
+                one.same_key = key
+                one.qr = args.qr and not device
+                if m is not every[0]:       # its one address, the same on every master (docs/design/one-address.md)
+                    stem = args.name if args.name not in fleet.hosts else fleet.hosts[args.name].hostname
+                    one.address = _conf_address(fleet, stem if args.name in fleet.hosts else "devices/" + stem) or args.address
+                    one.group = None
+                one.every_master = True
+                _enroll_one(one, pushes)
+                if device and key is None:
+                    key = wgconf.private_key(util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % args.name)))
+        finally:
+            if pushes:      # even if a later master could not make its place
+                _push_device(pushes, ready)
         if device:
             # the Internet through its group's exit (vpn-server.groups.NAME.exit), else the network's first master:
             # that master's peer comes first in its config
@@ -10769,7 +10792,10 @@ def _enroll_one(args):
                              wgconf.public_key(wgconf.private_key(text)), args.ends)
         util.say("%s: %s ends automatically on %s at %s" % (master.name, name, master.name,
                                                         time.strftime("%H:%M UTC", time.gmtime(args.ends))))
-    wgplain.push_all(fleet, master, args.ssh, loaded=ready)
+    if pushes is not None:
+        pushes.append((fleet, master, args.ssh))
+    else:
+        wgplain.push_all(fleet, master, args.ssh, loaded=ready)
     if getattr(args, "ends", None) and not host:
         for s in fleet.standbys(master.name):       # a standby master carries the master's VPN peers: it ends it too
             try:

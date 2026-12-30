@@ -32,8 +32,12 @@ def local(cls, method):
     draw = next(f for f in classes[cls].body if isinstance(f, ast.FunctionDef) and f.name == method)
     tables = [n.value for n in ast.walk(draw) if isinstance(n, ast.keyword) and n.arg == "local" and isinstance(n.value, ast.Dict)
               or isinstance(n, ast.Assign) and getattr(n.targets[0], "attr", "") == "handlers"]
+    # (the Person… dialogs share one: what each gives it, and what it adds)
+    tables += [d for n in ast.walk(draw) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "person_dialog" for d in n.args if isinstance(d, ast.Dict)]
+    tables += [d for n in ast.walk(draw) if method == "person_dialog" and isinstance(n, ast.keyword) and n.arg == "local" for d in ast.walk(n.value) if isinstance(d, ast.Dict)]
     env = {"self": types.SimpleNamespace()}
-    bind(env["self"], env, cls, *(v.attr for d in tables for v in d.values if isinstance(v, ast.Attribute)))
+    for c in [cls] + [b.id for b in classes[cls].bases if isinstance(b, ast.Name) and b.id in classes]:      # (its own, or of what it is made from; also **self.ways())
+        bind(env["self"], env, c, *(v.attr for d in tables for v in (getattr(x, "func", x) for x in d.values) if isinstance(v, ast.Attribute)))
     names = {v.id for d in tables for v in d.values if isinstance(v, ast.Name)}
     nested = [f for f in ast.walk(draw) if isinstance(f, ast.FunctionDef) and f.name in names]
     exec(compile(ast.Module(nested, []), APP, "exec"), env)
@@ -178,20 +182,29 @@ class AppPlaces(unittest.TestCase):
         own.update({"activity": local("ActivityDialog", "fill"), "access": local("AccessDialog", "build"),
                     "federation": local("FederationDialog", "build"), "rotate": local("RotateDialog", "show"),
                     "card": cards, "delete-network": local("Window", "delete_network_dialog"),
-                    "remove": local("Window", "remove_host_dialog"), "controller-person": local("Window", "controller_person"),
+                    "remove": local("Window", "remove_host_dialog"), "controller-person": local("Window", "controller_person_shown"), "device-person": local("Window", "device_person"),
+                    "add-controller": local("Window", "invite_controller"), "account-sign-on": accounts,
                     "logins": local("LoginsDialog", "draw")})
+        for k in ("controller-person", "device-person", "add-controller"):
+            own[k] = dict(own[k], **local("Window", "person_dialog"))
         # The two Add sheets and Settings have their own rows outside ui_draw.
         forms = types.SimpleNamespace()
         bind(forms, self.env, "Form", "test_message")
         bind(forms, self.env, "AddMachineDialog", "go")
         bind(forms, self.env, "DeviceDialog", "add", "add_agent")
+        who = {"accounts": True, "names": [("anna", "anna"), ("carla", "carla")], "mine": ""}
         places = [p for p, sides in t.places() if "app" in sides or p["key"] == "remove"]
         w.clients_of.return_value = {p["title"]: {} for p in places if p["key"] == "desktop"}
         places += [ui.controllers(net), ui.incident_place(), dict(ui.sidebar(net), key="sidebar"),
                    {"key": "menu", "menu": [{"do": item[1]} for item in ui.main_menu("app") if item]},
                    {"key": "find", "rows": [{"go": do} for _, _, _, do in ui.find_index(net)]},
                    ui.use_network({"mark": "abcd", "link": "https://status.fig.home/#use=abcd"}),
-                   ui.controller_person_place("pc", "*", [], admin_here=False), ui.account_erase_place(), ui.account_import_place(),
+                   ui.controller_person_place("pc", "*", [], admin_here=False), ui.add_controller_place(who),
+                   ui.device_person_place("tablet", "carla", who, {"name": "carla", "controllers": ["pc"], "devices": ["tablet"]}),
+                   *(ui.sign_on_place({"host": "fig", "app": "paperless", "title": "Documents (Paperless)", "connected": on, "admin": "admin", "admins": ["anna"],
+                                       "accounts": ["anna"], "users": [{"user": "office", "name": "", "has": "2 documents", "how": "join", "account": "", "noted": ""}]})
+                     for on in (False, True)),
+                   ui.account_erase_place(), ui.account_import_place(),
                    ui.account_new_place(), ui.account_new_place("public"), *(ui.invite_place(k) for k in ("", "public", "xmpp"))]
         for place in places:
             key = place["key"]

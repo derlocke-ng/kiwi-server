@@ -5785,7 +5785,7 @@ def sign_on_place(v):
         return dict(head, parts=parts)
     return dict(head, parts=[sheet(parts, "sso-go:%s:%s" % (v["app"], v["host"]), "Hand over" if foot else "Enable single sign-on",
                                    "" if foot else "Then apply %s." % v["host"], own=True, style="suggested",
-                                   ask=["Hand these users over?", "What is theirs goes to the account, and the user is disabled.", "Hand over"] if foot else None)])
+                                   ask=["Hand these users over?", "What is theirs goes to the account. Then they log in with it.", "Hand over"] if foot else None)])
 
 
 def take_words(x):

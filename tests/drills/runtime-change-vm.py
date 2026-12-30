@@ -16,8 +16,9 @@ runtime"; docs/design/engine.md, "A question"): what `kiwi-server apply` and the
   data     both runtimes have data of an app: the question has the size and the time of both; each of the two answers over SSH and by
            the machine agent. The data that was not chosen is still there
   back     by the machine agent: the runtime is changed and a later step of the same role fails, so the agent goes back to the pieces before
-  cut      the connection goes away in the middle of the copy: once only SSH, once the whole command
-  power    the machine's power goes in the middle of the copy; the next apply goes through
+  cut      the connection goes away while the copy is on its way to the disk (150 MB on a disk that takes 12 MB a second): once only
+           SSH, once the whole command
+  power    the machine's power goes at that moment, once in each direction; the next apply goes through
 
 What must hold after each change: every paste and every tag of Portainer's is there, read from the apps themselves (their HTTPS and their
 API), no other container is left on the runtime before, and no copy of kiwi-stack's own is left. A PASS or FAIL line per check; a check of

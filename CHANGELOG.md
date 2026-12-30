@@ -10,6 +10,13 @@
 - **SSH** reports when a machine refuses a connection on the local network or the connection times out, even if its VPN name is unknown.
 - **Generated passwords** for LUKS, account exports and Jabber now have four groups of five characters separated by dots. Existing passwords stay the same.
 - Kiwi turns off **Boot SSH** on servers that can start with Tang alone: with the first apply after a start that Tang unlocked. The control node keeps Boot SSH. Your own settings still apply. To keep Boot SSH on, use the switch in **Disk unlock** or set `unlock.ssh: true` under `defaults:`.
+- **After a master restarts, its devices are back at once.** With Podman some took up to two minutes (measured in a lab: 127 to 133 seconds before, 0 to 6 now). On a master with Docker the link to the other master comes back after a restart too.
+- **Add smartphone / Add PC**: *Controller* picks a group that opens the admin services and offers only those. Whom a device is for is asked only when there is somebody to choose.
+- **Two masters:** an update ends its wait for missing devices also when a master's VPN server starts over and over, and finishes the machines before one that failed. A machine whose maintenance window was skipped no longer counts as updated.
+- **Update network:** the control node's own update shows as done once it runs the newer release.
+- **The installer** looks four times faster whether a disk is empty.
+- **Backup:** a removed app's old database dumps go after 90 days, once a finished backup lists every one of them.
+- Stack: kiwi-modules 0.252.0.
 
 ## 2.452.0 — logins of one's own in every app, jobs that wait in a queue, what somebody leaves behind goes to somebody else
 

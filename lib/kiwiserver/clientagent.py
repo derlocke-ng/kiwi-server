@@ -265,7 +265,7 @@ disk_proof() {
             [ "${#keys[@]}" = 1 ] && proof=${keys[0]}
         fi
     fi
-    if [ -n "$proof" ] && ! printf %s "$proof" | cmp -s - "$st/disk.key"; then
+    if [ -n "$proof" ] && [ "$proof" != "$(cat "$st/disk.key" 2>/dev/null)" ]; then
         for slot in $active; do
             [ -z "${drop[$slot]:-}" ] && ! token_slot "$slot" || continue
             if printf %s "$proof" | disk_test "$slot"; then survivor=$slot; return 0; fi

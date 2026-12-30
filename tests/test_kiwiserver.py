@@ -16061,6 +16061,7 @@ class TestEraseCommand(Base):
             erased = [s for _t, s in sent if "KIWI-PART" not in s]
             self.assertIn("occ user:delete 7c9e6679-7425-40de-944b-e07fc1f90ae7", erased[0])
             self.assertIn("forgejo admin user delete --id 5 --username dora --purge", erased[1])
+            self.assertIn('w=$($rt exec "$p-git" stat -c %u:%g /var/lib/gitea); [ "${w%%:*}" != 0 ] || w=git\n$rt exec --user "$w" ', erased[1])
             self.assertIn('sh "$S" delete "$name"', erased[2])              # the account last
             self.assertEqual(len(erased), 3)                                # Paperless keeps hers: her id stays noted
             sent.clear()

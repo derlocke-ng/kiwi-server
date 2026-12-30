@@ -543,7 +543,10 @@ def erase_script(part, m, name, ref):
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", ref["login"]) or int(ref["id"]) < 1:
             raise KiwiError("not a Forgejo user: %r" % ref)
         # both: Forgejo refuses when the user of that id has another name by now
-        return h + '$rt exec "$p-git" forgejo admin user delete --id %d --username %s --purge\n' % (int(ref["id"]), shlex.quote(ref["login"]))
+        # as the owner of its data: Forgejo refuses root, which a container that looks for that owner starts as (kiwi-modules' git)
+        return h + ('w=$($rt exec "$p-git" stat -c %%u:%%g /var/lib/gitea); [ "${w%%%%:*}" != 0 ] || w=git\n'
+                    '$rt exec --user "$w" "$p-git" forgejo admin user delete --id %d --username %s --purge\n'
+                    % (int(ref["id"]), shlex.quote(ref["login"])))
     if part == "xmpp":
         c, vh = ref.get("container") or "", ref.get("domain") or ""
         if not (re.fullmatch(r"[a-z0-9-]+", c) and re.fullmatch(r"[a-z0-9.-]+", vh)):

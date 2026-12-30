@@ -9643,7 +9643,7 @@ def make_app(control: Control):
         taken over with the apply; else a job does it now. (the job's id, what Enable says)."""
         v = sign_on_view(host, app)
         mine = {u["user"] for u in v["users"] if u["how"] == "join"}
-        if not all(k in mine and a in ["-"] + v["accounts"] for k, a in join.items()):
+        if not all((k in mine or v.get("more")) and a in ["-"] + v["accounts"] for k, a in join.items()):       # (one that is not listed: the command looks)
             raise KiwiError("These users changed meanwhile. Nothing was changed: look again.")
         pairs = ["%s=%s" % x for x in sorted(join.items())]
         if v["connected"]:

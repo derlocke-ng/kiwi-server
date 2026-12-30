@@ -208,11 +208,16 @@ done
 # In Paperless's container: the same three things
 PAPERLESS_PY = r'''
 import json, os, sys
-from datetime import timezone
+from datetime import datetime, timezone
 from django.contrib.auth.models import User
 from django.db import transaction
 from documents.models import Correspondent, Document, DocumentType, ShareLink, StoragePath, Tag
 from guardian.shortcuts import get_objects_for_user     # noqa: F401 (Paperless without its permissions is none this knows)
+try:
+    from documents.models import ShareLinkBundle
+    links = [ShareLink, ShareLinkBundle]
+except ImportError:
+    links = [ShareLink]
 op, a, b = (os.environ["KIWI_IN"].split("\n") + ["", "", ""])[:3]
 docs = getattr(Document, "global_objects", Document.objects)
 def say(x):
@@ -242,10 +247,22 @@ elif op == "tie":
 elif op == "off":
     from rest_framework.authtoken.models import Token
     u = User.objects.get(username=a)
-    u.is_active = False
-    u.set_unusable_password()
-    u.save()
-    Token.objects.filter(user=u).delete()
+    with transaction.atomic():
+        u.is_active = False
+        u.set_unusable_password()
+        u.save()
+        Token.objects.filter(user=u).delete()
+        # (what is open without a login too, by the dates and states of paperless-people.sh; `give` opens it for who takes over)
+        now, never, far = datetime.now(timezone.utc), datetime(1500, 1, 1, tzinfo=timezone.utc), datetime(2300, 1, 1, tzinfo=timezone.utc)
+        for kind in links:
+            for x in kind.objects.filter(owner=u):
+                if x.expiration is not None and x.expiration <= now or getattr(x, "status", "") == "failed":
+                    continue
+                if kind is not ShareLink:
+                    kind.objects.filter(pk=x.pk).update(status="failed", last_error={"kiwi": x.status, "was": x.last_error})
+                    continue
+                at = x.expiration.astimezone(timezone.utc) if x.expiration and x.expiration < far else None
+                kind.objects.filter(pk=x.pk).update(expiration=at.replace(year=at.year - 400) if at else never)
     say({"on": User.objects.get(username=a).is_active})
 elif op == "list":              # (the lines of RECORD, and where they are now)
     for i in docs.filter(owner__username=a).order_by("id").values_list("id", flat=True):
@@ -261,12 +278,7 @@ elif op == "judge":
 elif op == "give":
     old, new = User.objects.get(username=a), User.objects.get(username=b)
     ids = list(docs.filter(owner=old).values_list("id", flat=True))
-    kinds = [ShareLink, Tag, Correspondent, DocumentType, StoragePath]
-    try:
-        from documents.models import ShareLinkBundle
-        kinds.append(ShareLinkBundle)
-    except ImportError:
-        pass
+    kinds = [*links, Tag, Correspondent, DocumentType, StoragePath]
     with transaction.atomic():
         docs.filter(id__in=ids).update(owner=new)
         for kind in kinds:
@@ -423,7 +435,8 @@ class Asker:
             if done:
                 return done[0]["came"]
             if other:
-                raise KiwiError("nothing is left there: %s has it" % facts.listed(sorted({x["to"] for x in other}), 60))
+                to = sorted({x["to"] for x in other})
+                raise KiwiError("nothing is left there: %s %s it" % (facts.listed(to, 60), "has" if len(to) == 1 else "have"))
             if not old:
                 raise KiwiError("%s has no such user any more, and nothing went to %s" % (APPS[app], to))
             return ""

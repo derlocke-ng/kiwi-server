@@ -4,6 +4,7 @@ import argparse
 import atexit
 import collections
 import contextlib
+import datetime
 import hashlib
 import io
 import json
@@ -399,6 +400,7 @@ class HandOver(unittest.TestCase):
         self.assertEqual(self.give("paperless", "anna"), "38 documents")
         with self.assertRaisesRegex(KiwiError, "nothing is left there: anna has it"):
             self.give("paperless", "ben")
+        self.assertEqual(self.give("paperless", "anna"), "38 documents")          # (to her once more: she has it, and it says so again)
         self.assertEqual((self.apps.docs_of("anna"), self.apps.docs_of("ben")), (38, 0))
 
     def test_two_at_the_same_time(self):
@@ -775,6 +777,141 @@ class CommandTest(unittest.TestCase):
         self.assertEqual((self.apps.papers["carla"]["id"], len(people.joins(fleet_people(self.dir)))), ("", 1))
 
 
+class Table:
+    """What PAPERLESS_PY asks of a Django table: rows in a list, `owner__username` and `id__in` in a filter."""
+
+    def __init__(self, *rows):
+        self.rows, self.objects = [types.SimpleNamespace(**r) for r in rows], self
+        if any("name" in r for r in rows):
+            self.name = "a field"
+        for i, x in enumerate(self.rows, 1):
+            x.id = x.pk = getattr(x, "id", i)
+
+    def some(self, rows):
+        out = Table()
+        out.rows = rows
+        return out
+
+    @staticmethod
+    def fits(x, key, value):
+        key, _in, many = key.partition("__in")
+        for part in key.split("__"):
+            x = getattr(x, part)
+        return x in value if _in else x == value
+
+    def filter(self, **kw):
+        return self.some([x for x in self.rows if all(self.fits(x, k, v) for k, v in kw.items())])
+
+    def values_list(self, *names, flat=False):
+        return [getattr(x, names[0]) if flat else tuple(self.of(x, n) for n in names) for x in self.rows]
+
+    @staticmethod
+    def of(x, name):
+        for part in name.split("__"):
+            x = getattr(x, part)
+        return x
+
+    def update(self, **kw):
+        for x in self.rows:
+            vars(x).update(kw)
+
+    def delete(self):
+        for x in self.rows:
+            x.user = None
+
+    def get(self, **kw):
+        return self.filter(**kw).rows[0]
+
+    def order_by(self, *_a):
+        return self
+
+    def __iter__(self):
+        return iter(list(self.rows))
+
+
+class PaperlessTest(unittest.TestCase):
+    """The script itself, which the stand-in only plays: on tables like Paperless', with a queue that may be down."""
+    FAR = datetime.datetime(2027, 3, 1, 12, tzinfo=datetime.timezone.utc)
+
+    def setUp(self):
+        def user(name):
+            u = types.SimpleNamespace(username=name, is_active=True, password="x")
+            u.set_unusable_password, u.save = lambda: setattr(u, "password", "!"), lambda: None
+            return u
+        self.carla, self.anna = user("carla"), user("anna")
+        own = lambda **kw: dict({"owner": self.carla}, **kw)            # noqa: E731
+        users = Table()
+        users.rows = [self.carla, self.anna]
+        link = lambda **kw: own(**dict({"expiration": None}, **kw))     # noqa: E731
+        self.t = {"Document": Table(own(), own(), dict(owner=self.anna), own()), "Tag": Table(own(name="bill"), own(name="car"), dict(owner=self.anna, name="bill")),
+                  "ShareLink": Table(link(), link(expiration=self.FAR), link(expiration=self.FAR.replace(year=2020)), link(owner=self.anna)),
+                  "ShareLinkBundle": Table(link(status="ready", last_error=None), link(status="failed", last_error={"disk": "full"})),
+                  "Correspondent": Table(), "DocumentType": Table(), "StoragePath": Table()}
+        self.token, self.sent, self.down = Table(dict(user=self.carla)), [], False
+
+        @contextlib.contextmanager
+        def atomic():
+            was = [(x, dict(vars(x))) for t in [*self.t.values(), users, self.token] for x in t.rows]
+            try:
+                yield
+            except BaseException:
+                for x, kept in was:
+                    vars(x).clear()
+                    vars(x).update(kept)
+                raise
+
+        def queue(**kw):
+            if self.down:
+                raise OSError("the queue does not answer")
+            self.sent.append((kw["kwargs"]["document_ids"], kw["countdown"] > 0))
+        put = {"django": {}, "django.contrib": {}, "django.contrib.auth": {}, "django.contrib.auth.models": {"User": users}, "django.db": {"transaction": types.SimpleNamespace(atomic=atomic)},
+               "documents": {}, "documents.models": self.t, "documents.tasks": {"bulk_update_documents": types.SimpleNamespace(apply_async=queue)},
+               "guardian": {}, "guardian.shortcuts": {"get_objects_for_user": None}, "rest_framework": {}, "rest_framework.authtoken": {}, "rest_framework.authtoken.models": {"Token": self.token}}
+        mods = {}
+        for name, has in put.items():
+            mods[name] = types.ModuleType(name)
+            vars(mods[name]).update(has)
+        self.enterContext(mock.patch.dict(sys.modules, mods))
+
+    def run_it(self, op, a="carla", b="anna"):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"KIWI_IN": "\n".join((op, a, b))}), contextlib.redirect_stdout(out):
+            exec(compile(handover.PAPERLESS_PY, "paperless", "exec"), {"__name__": "paperless"})
+        return out.getvalue()
+
+    def owners(self, table):
+        return [x.owner.username for x in self.t[table].rows]
+
+    def links(self):
+        return [x.expiration for x in self.t["ShareLink"].rows], [(x.status, x.last_error) for x in self.t["ShareLinkBundle"].rows]
+
+    def test_a_queue_that_is_down_leaves_all_of_it_with_who_leaves(self):
+        """The documents had a new owner and the search's index the old one, for good: a try again found nothing to move."""
+        was = self.links()
+        self.down = True
+        with self.assertRaises(OSError):
+            self.run_it("give")
+        self.assertEqual((self.owners("Document"), self.owners("Tag"), self.links()), (["carla", "carla", "anna", "carla"], ["carla", "carla", "anna"], was))
+        self.assertEqual(self.run_it("list"), "d 1\nd 2\nd 4\nend\n")
+        self.down = False
+        self.run_it("give")
+        self.assertEqual((set(self.owners("Document")), self.sent, self.run_it("list")), ({"anna"}, [([1, 2, 4], True)], "end\n"))
+        self.assertEqual(self.owners("Tag"), ["carla", "anna", "anna"])                 # (the one whose name Anna has already stays)
+
+    def test_share_links_are_closed_and_opened_for_who_takes_over(self):
+        was = self.links()
+        self.run_it("off")
+        dates, bundles = self.links()
+        self.assertTrue(all(d.year < 1900 for d in dates[:2]))
+        self.assertEqual((dates[2:], bundles), (was[0][2:], [("failed", {"kiwi": "ready", "was": None}), ("failed", {"disk": "full"})]))     # (what was closed, and Anna's)
+        self.assertEqual((self.carla.is_active, self.carla.password, self.token.rows[0].user), (False, "!", None))
+        closed = self.links()
+        self.run_it("off")                      # (tried again: closed once)
+        self.assertEqual(self.links(), closed)
+        self.run_it("give")
+        self.assertEqual((self.links(), set(self.owners("ShareLink"))), (was, {"anna"}))
+
+
 class StepsTest(Base):
     """The hand-overs of an offboarding: first of all its jobs, after their access has ended."""
 
@@ -1050,6 +1187,55 @@ class StepsTest(Base):
         for join in ({"join:carla": "dora"}, {"join:admin": "carla"}):      # (an account that is none, a user that is not offered)
             self.ask("/accounts/sign-on/fig/paperless", dict(join, csrf=csrf))
         self.assertEqual({a[0] for a in self.asked}, {"users"})
+
+    def test_from_the_page_to_the_app_itself(self):
+        """Enable single sign-on over people who use Paperless already: the page's choice, the note, the end of the apply and the app;
+        afterwards the same as a job. The commands are the real ones, the app's scripts too."""
+        there = CommandTest()
+        self.addCleanup(there.doCleanups)
+        there.apps = Apps(own=True)
+        there.network("accounts", "cloud", "git", "paperless")
+        connects = []
+        self.c.accounts = lambda *argv, user="admin": connects.append(argv) or {} if argv[0] == "connect" else there.kiwi(*argv) or {}
+        self.c.accounts_read = lambda *a: self.people
+        csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/accounts/offboard/carla")[1]).group(1)
+        self.assertEqual(self.ask("/accounts/connect", {"name": "fig", "note": "paperless", "csrf": csrf}), (303, "/accounts/sign-on/fig/paperless"))
+        self.assertIn("38 documents", self.ask("/accounts/sign-on/fig/paperless")[1])
+        self.ask("/accounts/sign-on/fig/paperless", {"join:carla": "carla", "join:ben": "-", "csrf": csrf})
+        self.assertEqual((len(connects), people.joins(fleet_people(there.dir))), (1, [("paperless@fig", "carla", "carla", CARLA)]))
+        self.assertEqual(there.apps.papers["carla"]["id"], "")
+        there.apps.connected = True
+
+        def applied():
+            args = argparse.Namespace(fleet=there.path, ssh=None)
+            cli.joins_now(args, *cli.load(args), {"fig"})
+            return 0
+        there.kiwi(then=applied)
+        self.assertEqual((there.apps.papers["carla"]["id"], there.apps.docs_of("carla"), people.joins(fleet_people(there.dir))), (CARLA, 38, []))
+        code, to = self.ask("/accounts/sign-on/fig/paperless", {"join:ben": "ben", "csrf": csrf})
+        self.assertEqual((code, to), (303, "/jobs/j1"))
+        argv = self.c.argv("handover", ["fig"], module="paperless", at=self.jobs["j1"]["at"])
+        there.kiwi(*argv[argv.index("accounts") + 2:])
+        self.assertEqual(there.apps.papers["ben"]["id"], BEN)
+
+    def test_a_list_that_is_cut_says_so(self):
+        self.sign_on(connected=True, carla={})
+        v = dict(self.c.accounts("users", "paperless@fig"), host="fig", app="paperless", admins=["anna"], more=812)
+        r = ui.sign_on_place(v)["parts"][0]
+        self.assertIn('"812 more"', json.dumps(r))
+        self.assertIn("join paperless@fig USER=ACCOUNT", json.dumps(r))
+        for x in flat({"parts": [r]}):
+            for k in ("title", "sub", "info"):
+                for y in x["rows"]:
+                    self.assertLessEqual(len(y.get(k) or ""), ui.TEXT_LIMITS[k], y)
+        # one that is not listed is not refused for that: the command looks at it
+        csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/accounts/offboard/carla")[1]).group(1)
+        run = self.c.accounts
+        for more, asked in ((812, 1), (0, 0)):
+            self.c.accounts = lambda *a, user="admin", more=more: dict(run(*a), more=more)
+            before = len(self.jobs)
+            self.ask("/accounts/sign-on/fig/paperless", {"join:u6000": "carla", "csrf": csrf})
+            self.assertEqual(len(self.jobs) - before, asked)
 
     def test_afterwards_a_job_hands_over(self):
         self.sign_on(connected=True, carla={}, office={})

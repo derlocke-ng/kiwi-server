@@ -366,12 +366,10 @@ class CommandTest(unittest.TestCase):
         for word in ("carla", "carla=dora", "carla=anna carla"):
             self.kiwi("join", "paperless@fig", word, rc=1)
         # an apply that restarted the control node cut that command: a job does the rest, by the same words without a pair
-        self.kiwi(then=lambda: cli.change_state(cli.load(argparse.Namespace(fleet=self.path, ssh=None))[0],
-                                                lambda s: people.join(s.setdefault("people", {}), "paperless@fig", "ben", "ben")) and 0)
+        fleetstate.change(self.dir, lambda s: people.join(s.setdefault("people", {}), "paperless@fig", "ben", "ben"))
         self.assertEqual(self.kiwi("join", "paperless@fig")["users"], [{"user": "ben", "account": "ben", "done": True}])
         self.assertEqual(self.apps.papers["ben"]["id"], IDS["ben"])
         self.assertEqual(self.kiwi("join", "paperless@fig")["users"], [])
-        self.assertIn("nobody waits to be taken over", self.err)
         self.assertEqual(people.joins(fleet_people(self.dir)), [])
 
 

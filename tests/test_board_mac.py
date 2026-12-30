@@ -86,8 +86,9 @@ class BoardMac(unittest.TestCase):
         hook = tree[self.hook][0]
         copy = """copy_file() { echo "$2"; }
 copy_exec() { basename "$1"; }"""
+        # (a board has ip; the container the tests run in at GitHub has none: setUp's)
         r = subprocess.run(["sh", "-c", hook.replace(". /usr/share/initramfs-tools/hook-functions", copy)],
-                           capture_output=True, check=True, text=True)
+                           capture_output=True, check=True, text=True, env=dict(os.environ, PATH=os.environ["PATH"] + ":" + self.d))
         self.assertCountEqual(r.stdout.splitlines(), [self.program, self.rule, "sha256sum", "ip"])
         self.assertLess(custom.index(self.hook), custom.index("update-initramfs -u -k all"))
         self.assertEqual(tree[self.hook][1], 0o755)

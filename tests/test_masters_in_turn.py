@@ -257,6 +257,17 @@ class TestNobodyIsCutOff(Base):
         names, slept, _said = self.again(A, B)
         self.assertEqual((names, slept), (["pear"], careful.LATE))
 
+    def test_a_vpn_server_that_starts_over_and_over_ends_the_wait(self):
+        """Its age never reaches the limit then: the job counts for itself."""
+        self.back[A] = 9999
+        real, self.sleep = self.sleep, lambda s: (real(s), setattr(self, "up", self.up % 60))[0]
+        for before in ((A, B), None):
+            self.slept = self.up = 0
+            with contextlib.redirect_stdout(io.StringIO()):
+                names = careful.heard_again(self.gate, ("one", before and list(before)), run=self.ask, reach=lambda h: h, sleep=self.sleep)
+            self.assertIn("pear", names)
+            self.assertEqual(self.slept, careful.LATE + 60)
+
     def test_who_was_not_on_it_before_or_is_on_neither_holds_nothing(self):
         self.up, self.back[A] = 30, 9999
         self.assertEqual(self.again(B)[:2], ([], 0))        # (pear never reached gate: its port is closed there)
@@ -449,6 +460,29 @@ class TestUpdateTakesThemInTurn(Base):
         self.assertEqual(self.events[-3:], ["update gate-b", "back gate-b", "released gate-b"])
         self.assertEqual(heard.call_args.args[-1], ["gate"])
         self.assertEqual(again.call_args.args[-1], {"gate"})
+
+    def test_a_role_or_a_check_that_fails_leaves_the_earlier_master_done(self):
+        def fail_role(name):
+            if name == "gate-b":
+                raise KiwiError("its role stopped")
+        for agent, back in ((fail_role, []), (None, ["its VPN server does not run"])):
+            self.agent, self.back, self.events = agent, {"gate-b": back}, []
+            with self.subTest(back=back), mock.patch.object(cli, "own_keys_heard") as heard, mock.patch.object(cli, "accounts_again") as again, \
+                    mock.patch.object(careful, "look", lambda *a, **k: ""):
+                rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("role gate-b", self.events)
+                heard.assert_called_once()
+                self.assertEqual((heard.call_args.args[-1], again.call_args.args[-1]), (["gate"], {"gate"}))
+
+    def test_a_machine_whose_window_is_skipped_is_not_done(self):
+        from kiwiserver import updateskip
+        with mock.patch.object(cli, "own_keys_heard") as heard, mock.patch.object(updateskip, "held", lambda f, name, now: name == "gate-b"), \
+                mock.patch.dict(os.environ, KIWI_CONTROL_OWN="1", KIWI_KEEP_SKIPS="1"):
+            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "gate", "gate-b")
+        self.assertIn("gate-b skips this maintenance window.", out, err)
+        self.assertNotIn("role gate-b", self.events)
+        self.assertEqual(heard.call_args.args[-1], ["gate"])
 
     def test_the_control_masters_failed_update_is_checked_before_release(self):
         def fail_second(name):

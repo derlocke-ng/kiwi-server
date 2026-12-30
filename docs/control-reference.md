@@ -702,13 +702,14 @@ One button on Overview and on Devices, **Add device**, asks first what the
 new thing is, and then only what that kind needs. Kiwi Server has the same steps
 (Devices, *Add device…*), and so has the API (`/api/add`, below).
 
-- **Smartphone.** Its name, its *Group* and *Controller*. A controller may manage the
+- **Smartphone.** Its name, *Controller* and its *Group*. A controller may manage the
   network. Each group shows its access, in the words of *Access rules*.
-  *Controller* is ticked automatically for a group that reaches the admin services (the control
-  page is one of them), and only such a group may have it: a phone in another group could
-  not reach the control page over the VPN. When the page cannot read what a group reaches,
-  it makes no controller.
-  - Ticked: the page shows one QR code, and the same as a link, *Open in Kiwi*
+  A controller needs a group that reaches the admin services (the control page is one of them): a phone in
+  another group could not reach the control page over the VPN. So the switch picks such a group, and *Group* offers only
+  those while it is on. Switched off, the group from before is back. It is on from the start when the usual group for new
+  devices reaches the admin services. When no group does, it cannot be switched on. When the page cannot read what a group
+  reaches, it makes no controller.
+  - On: the page shows one QR code, and the same as a link, *Open in Kiwi*
     (`kiwi://…`, for the phone itself; in a browser on Android a link that only the Kiwi app
     can open, from Kiwi 0.1.344 on). In Kiwi on the phone, *Join as controller*, scan
     it. It puts the phone on the VPN and joins it as a controller, in one go and from
@@ -717,7 +718,7 @@ new thing is, and then only what that kind needs. Kiwi Server has the same steps
     (`kiwi-join`, it reaches only the control page): the page makes it, applies them when
     nothing else waits there, and asks you to make the code again when that is done. How
     the one code works: [phone-vpn.md](design/phone-vpn.md#one-qr-code).
-  - Not ticked: *VPN traffic* (*Full tunnel*, or *Split tunnel* for only the
+  - Off: *VPN traffic* (*Full tunnel*, or *Split tunnel* for only the
     network: for a laptop at home that keeps its own Internet), then the device's QR code.
     In Kiwi on the phone: *More*, *VPN* (or *VPN* on its start screen), *Scan a device's
     QR code*. A device without Kiwi (an iPhone, a laptop) uses the WireGuard app or the

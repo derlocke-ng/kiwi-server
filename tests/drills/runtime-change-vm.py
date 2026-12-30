@@ -323,7 +323,7 @@ def up():
             "    ssh_authorized_keys: [\"%s\"]\n" % pub)
     on("mkdir -p %s && cat > %s/user-data && printf 'instance-id: %s-%d\\nlocal-hostname: guava\\n' > %s/meta-data" % (D, D, VM, time.time(), D), stdin=user)
     rc, out = on("set -e; cd %s; cp --reflink=auto %s system.qcow2; qemu-img resize -q system.qcow2 7400M; virt-install --connect qemu:///system --name %s --memory 4096 --vcpus 4 --cpu host-passthrough "
-                 "--import --osinfo debian13 --graphics none --noautoconsole --network network=default,model=virtio,mac=%s --disk path=%s/system.qcow2,bus=virtio,discard=unmap "
+                 "--import --osinfo linux2022 --graphics none --noautoconsole --network network=default,model=virtio,mac=%s --disk path=%s/system.qcow2,bus=virtio,discard=unmap "
                  "--cloud-init user-data=user-data,meta-data=meta-data >/dev/null" % (D, BASE, VM, MAC, D), 600)
     if rc != 0:
         raise SystemExit("the VM: " + out[-800:])

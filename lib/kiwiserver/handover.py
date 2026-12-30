@@ -55,21 +55,21 @@ done
 echo "$pair" > "$d/$app.now"; trap 'touch "$d/$app.now"' EXIT
 '''
 
-# APP-LEAVER-NEW OWNER: a line "KIND NUMBER" for each thing that one has to move, until all of it was found there; then what came over is in
-# APP-LEAVER-NEW OWNER.done. Its lists end with a line "end": one that was cut off counts for nothing
+# APP-LEAVER-NEW OWNER: a line "KIND NUMBER" for each thing that one has to move, until all of it was found there; then the lines are in
+# APP-LEAVER-NEW OWNER.went and what came over in .done. Its lists end with a line "end": one that was cut off counts for nothing
 RECORD = r'''
 whole() { cat > "$rec.new"; [ "$(tail -n 1 "$rec.new")" = end ] || exit 1; sed -i '$d' "$rec.new"; }
 listed() {      # what there is now; an earlier try's lines stay
     whole; echo "KIWI-FILES $(grep -c '^f ' "$rec.new")"
-    [ ! -s "$rec.new" ] || { rm -f "$rec.done"; [ ! -e "$rec" ] || cat "$rec" >> "$rec.new"; sort -u "$rec.new" > "$rec.all" && mv -f "$rec.all" "$rec"; }
+    [ ! -s "$rec.new" ] || { rm -f "$rec.done" "$rec.went"; [ ! -e "$rec" ] || cat "$rec" >> "$rec.new"; sort -u "$rec.new" > "$rec.all" && mv -f "$rec.all" "$rec"; }
     rm -f "$rec.new"
 }
+counted() { whole; cut -d' ' -f1,2 "$rec.new" | sort | uniq -c | sed 's/^ */KIWI-N /'; }
 judged() {      # the same lines after "came", "left" or "gone", counted. What is gone is said once, and not looked for again
-    whole; cut -d' ' -f1,2 "$rec.new" | sort | uniq -c | sed 's/^ */KIWI-N /'
-    sed -n '/^gone /!s/^[a-z]* //p' "$rec.new" > "$rec.all" && mv -f "$rec.all" "$rec"; rm -f "$rec.new"
+    counted; sed -n '/^gone /!s/^[a-z]* //p' "$rec.new" > "$rec.all" && mv -f "$rec.all" "$rec"; rm -f "$rec.new"
 }
 state() {
-    [ ! -e "$rec" ] || echo KIWI-OPEN; [ ! -e "$rec.done" ] || echo "KIWI-DONE $(cat "$rec.done")"
+    [ ! -e "$rec" ] || echo KIWI-OPEN; [ ! -e "$rec.done" ] || [ ! -e "$rec.went" ] || echo "KIWI-DONE $(cat "$rec.done")"
     for x in "$d/$app-$who-"*.done; do [ ! -e "$x" ] || [ "$x" = "$rec.done" ] || echo "KIWI-OTHER $(cat "$x")"; done
 }
 '''
@@ -432,27 +432,41 @@ class Asker:
         out = self.turn(app, now + "state\n", WAIT).splitlines()
         done, other = ([json.loads(x.partition(" ")[2]) for x in out if x.startswith(w)] for w in ("KIWI-DONE ", "KIWI-OTHER "))
         if "KIWI-OPEN" not in out:              # nothing is there (any more) that this one has to move
-            if done:
+            # (this command again, or its second half after a cut: said once more when all of it is there still. Else it went on since, to who is asked for now)
+            if done and set(self._judge(app, old, new, "went", "counted")) <= {"came"}:
                 return done[0]["came"]
             if other:
-                to = sorted({x["to"] for x in other})
-                raise KiwiError("nothing is left there: %s %s it" % (facts.listed(to, 60), "has" if len(to) == 1 else "have"))
+                raise KiwiError("nothing is left there: %s got it" % facts.listed([x["to"] for x in sorted(other, key=lambda x: x["at"], reverse=True)], 60))
+            if done:
+                raise KiwiError("nothing is left there: %s got it on %s, and some of it is elsewhere now" % (to, util.at(done[0]["at"], "%d %b %H:%M")))
             if not old:
                 raise KiwiError("%s has no such user any more, and nothing went to %s" % (APPS[app], to))
             return ""
         if old:
             getattr(self, "_move_" + app)(old, new, *["KIWI-FILES 0" not in out] * (app == "cloud"))
-        out = self.turn(app, lines("judge", old, new, io='< "$rec" | judged || exit 1') if lines else self._lines(self.git_judge(old, new), "judged"), 1800)
-        n = {}
-        for count, verdict, kind in re.findall(r"^KIWI-N (\d+) (came|left|gone) ([a-z])$", out, re.M):
-            n.setdefault(verdict, {})[KINDS[kind]] = int(count)
+        n = self._judge(app, old, new, "", "judged")
         if n.get("left"):
             raise KiwiError("still there: %s" % words(app, n["left"]))
         if n.get("gone"):
             raise KiwiError("not there any more: %s. Look for them in %s" % (words(app, n["gone"]), APPS[app]))
         came = words(app, n.get("came") or {})
-        self.turn(app, "printf '%%s\\n' %s > \"$rec.done\" && rm -f \"$rec\"\n" % shlex.quote(json.dumps({"to": to, "came": came, "at": int(time.time())})))
+        self.turn(app, "printf '%%s\\n' %s > \"$rec.done\" && mv -f \"$rec\" \"$rec.went\"\n" % shlex.quote(json.dumps({"to": to, "came": came, "at": int(time.time())})))
         return came
+
+    def _judge(self, app, old, new, which, then):
+        """{"came", "left" or "gone": {kind: how many}} of the record's lines (`which`: its ending)."""
+        rec, lines = '"$rec%s"' % ("." + which if which else ""), {"cloud": _cloud, "paperless": _paperless}.get(app)
+        if not lines:
+            script = self._lines(self.git_judge(old, new, rec), then)
+        elif which and not old:                 # (the address books of a user who is gone went with them: nothing to compare their copies with)
+            script = "sed '/^b /d' %s > \"$rec.seen\"\n" % rec + lines("judge", old, new, io='< "$rec.seen" | %s || exit 1' % then) + 'rm -f "$rec.seen"\n'
+        else:
+            script = lines("judge", old, new, io="< %s | %s || exit 1" % (rec, then))
+        out = self.turn(app, script, 1800)
+        n = {}
+        for count, verdict, kind in re.findall(r"^KIWI-N (\d+) (came|left|gone) ([a-z])$", out, re.M):
+            n.setdefault(verdict, {})[KINDS[kind]] = int(count)
+        return n
 
     @staticmethod
     def _lines(lines, into):
@@ -483,8 +497,8 @@ class Asker:
             raise KiwiError("Forgejo answered %d" % code)
         return (str(r["owner"]["login"]).lower(), str(r["name"])) if code == 200 else None
 
-    def git_judge(self, old, new):
-        kept = set(self.turn("git", 'cat "$rec"\n').splitlines())
+    def git_judge(self, old, new, rec):
+        kept = set(self.turn("git", "cat %s\n" % rec).splitlines())
         left = set(self.git_lines(old)) if old else set()
         for x in sorted(kept | left):
             i = int(x[2:])

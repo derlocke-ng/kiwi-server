@@ -389,7 +389,7 @@ class HandOver(unittest.TestCase):
 
     def test_two_people_one_after_the_other(self):
         self.assertEqual(self.give("cloud", "anna"), "212 files, 1 calendar, 1 address book")
-        with self.assertRaisesRegex(KiwiError, "nothing is left there: anna has it"):       # (her address book stays where it was: Anna's copy counts)
+        with self.assertRaisesRegex(KiwiError, "nothing is left there: anna got it"):       # (her address book stays where it was: Anna's copy counts)
             self.give("cloud", "ben")
         # Carla goes on for a while; then her things go to Ben: what is there now
         self.apps.cloud[CARLA]["files"] = {7, 8}
@@ -398,10 +398,28 @@ class HandOver(unittest.TestCase):
         self.apps.cloud[CARLA]["books"]["contacts"]["dora.vcf"] = ("Dora", 9)
         self.assertEqual((self.give("cloud", "ben"), self.apps.has("ben")), ("1 address book", (2, 0, ["kiwi-%s-contacts" % CARLA])))
         self.assertEqual(self.give("paperless", "anna"), "38 documents")
-        with self.assertRaisesRegex(KiwiError, "nothing is left there: anna has it"):
+        with self.assertRaisesRegex(KiwiError, "nothing is left there: anna got it"):
             self.give("paperless", "ben")
         self.assertEqual(self.give("paperless", "anna"), "38 documents")          # (to her once more: she has it, and it says so again)
         self.assertEqual((self.apps.docs_of("anna"), self.apps.docs_of("ben")), (38, 0))
+
+    def test_what_went_on_since_is_not_said_again(self):
+        """In the lab, 30 Dec: Finn's documents had gone to Eva, and from her to Ben; asked for Eva once more, it was "4 documents" again."""
+        for app, all_ in (("cloud", "212 files, 1 calendar, 1 address book"), ("git", "2 repositories, 1 organisation"), ("paperless", "38 documents")):
+            with self.subTest(app=app):
+                self.setUp()
+                self.assertEqual((self.give(app, "anna"), self.give(app, "anna")), (all_, all_))
+                uid = self.apps.uid                 # one of it went on, or was deleted by her
+                if app == "cloud":
+                    self.apps.cloud[uid["anna"]]["files"].pop()
+                elif app == "git":
+                    self.apps.repos[1] = ("ben", "wiki")
+                else:
+                    self.apps.docs[next(i for i, who in self.apps.docs.items() if who == "anna")] = "ben"
+                with self.assertRaisesRegex(KiwiError, r"^nothing is left there: anna got it on \d\d \w+ \d\d:\d\d, and some of it is elsewhere now$"):
+                    self.give(app, "anna")
+                with self.assertRaisesRegex(KiwiError, "^nothing is left there: anna got it$"):
+                    self.give(app, "ben")
 
     def test_two_at_the_same_time(self):
         """Carla to Anna while Carla to Ben begins: Ben's waits, reads anew and says that Anna has it."""
@@ -428,7 +446,7 @@ class HandOver(unittest.TestCase):
         go.set()
         a.join(30)
         b.join(30)
-        self.assertEqual(got, {"anna": "212 files, 1 calendar", "ben": "nothing is left there: anna has it"})
+        self.assertEqual(got, {"anna": "212 files, 1 calendar", "ben": "nothing is left there: anna got it"})
         self.assertEqual((self.apps.has("anna")[:2], self.apps.has("ben")[:2], self.apps.did), ((212, 1), (0, 0), ["give cloud while on"]))
 
     def test_the_turn_of_one_that_was_cut_off_ends(self):

@@ -563,7 +563,8 @@ The owner, 18 December 2026: remove an admin's account and controllers, and rota
     `off:APP@MACHINE` of its own disables the app's user, in every app before the first hand-over; it cannot be skipped alone.
   - A record on the machine (`/var/lib/kiwi-server/hand-over/APP-LEAVER-NEWOWNER`, ids as hashes) lists by number what is to go. The step
     is `ok` when every number of it is the new owner's; what is gone from both is an error, and so is a list that nobody can check any
-    more. With `.done` beside it the same command answers again what it did. A record is kept for 90 days.
+    more. With `.done` beside it the same command answers again what it did, after another
+    look at the new owner's side. A record is kept for 90 days.
   - One hand-over per app and machine at a time (`flock`, and `APP.now` while it runs in the background). Who waited reads the list anew.
   - Nextcloud's own transfer runs as a unit of the machine (`kiwi-hand-over-cloud`): neither a cut connection nor a restarting control
     node stops it between the files and their shares, and whoever comes again waits for it.

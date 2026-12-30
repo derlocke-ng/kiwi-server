@@ -569,6 +569,7 @@ class RoutesTest(WebBase):
                 with self.as_role(who):
                     for path in ways:
                         self.refused(self.call("GET", path), "admin")
+                    self.refused(self.call("POST", "/hosts/papaya/logins", {}), "admin")
                     self.assertEqual({p: said(p) for p in rows}, dict.fromkeys(rows, []), who)
             self.assertEqual([e["what"] for e in self.c.audit_tail(9) if "shown" in e["what"]], [])
             with self.as_role("admin"):

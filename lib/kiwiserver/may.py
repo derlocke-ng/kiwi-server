@@ -299,7 +299,7 @@ ROUTES.update(_routes(
     # Write card…: the drives a board's image may go to, and the write itself (its job's own rule, JOBS["card"])
     "GET:/hosts/{name}/card POST:/hosts/{name}/card",
     # a machine's logins: whose each is, and one password at a time
-    "GET:/hosts/{name}/logins GET:/api/hosts/{name}/logins GET:/api/machines/{name}/logins",
+    "GET:/hosts/{name}/logins POST:/hosts/{name}/logins GET:/api/hosts/{name}/logins GET:/api/machines/{name}/logins",
     "GET:/api/hosts/{name}/logins/{key} GET:/api/machines/{name}/logins/{key}",
     "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
     "POST:/api/sshca/sign",

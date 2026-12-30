@@ -10380,20 +10380,28 @@ def make_app(control: Control):
 
     @app.get("/hosts/{name}/logins")
     def logins_page(request: Request, name: str, show: str = ""):
-        """A machine's logins, a page of its own (ui.logins_place, Kiwi Server's too). `show`: the key of the one whose password is
-        shown now, and that in the audit log. A controller that reads the page asks /api/machines/NAME/logins/KEY for it."""
+        """A machine's logins, a page of its own (ui.logins_place, Kiwi Server's too), without a password. `show`: the key of the one
+        whose password is shown now, and that in the audit log: only from Show password (logins_show), never from an address, or a
+        tab that comes back would show it again. A controller that reads the page asks /api/machines/NAME/logins/KEY for it."""
         if not user(request):
             return login_page()
+        show = show if request.method == "POST" else ""
         net = page_net()[0]
         if not any(m["name"] == name for m in net["machines"]):
             return RedirectResponse("/machines", status_code=303)
         shown, error, api = None, "", wants_json(request)
         if show and not api:
+            request.state.secret_shown = True
             try:
                 shown = control.login_password(user(request), name, show, address=address(request))
             except KiwiError as e:
                 error = str(e)
         return shared_place(request, "/machines", uimod.logins_place(net, name, shown, api), error=error)
+
+    @app.post("/hosts/{name}/logins")
+    def logins_show(request: Request, name: str, show: str = Form(""), csrf: str = Form("")):
+        """Show password: the page again, with that one password in it."""
+        return logins_page(request, name, show) if posted(request, csrf) else login_page()
 
     @app.get("/hosts/{name}/install-media")
     def install_media_page(request: Request, name: str):
@@ -11788,7 +11796,7 @@ def make_app(control: Control):
                 "adopt": {"href": "/machines/add"},
                 "backup-now": run("save") if host else {"post": "/run", "fields": {"action": "backup"}},
                 "logins": {"href": "/hosts/%s/logins" % host},
-                "login-show": {"href": "/hosts/%s/logins?show=%s#%s" % (host, rest.split(":")[0], rest.split(":")[0])}, "move": {"href": "/hosts/%s?tab=backups#move" % host},
+                "login-show": {"post": "/hosts/%s/logins#%s" % (host, rest.split(":")[0]), "fields": {"show": rest.split(":")[0]}}, "move": {"href": "/hosts/%s?tab=backups#move" % host},
                 "snapshots": {"href": "/backups/%s" % host}, "logout": {"post": "/logout"},
                 "backup-file": {"href": "/backups/network.tar"}, "restore-all": run("restore"),
                 "start-new": run("start-new"), "prune": run("prune"),

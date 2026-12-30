@@ -4896,14 +4896,10 @@ def named(words, names, most=TEXT_LIMITS["title"]):
 
 def waiting_words(job):
     """The queue's short reasons as sentences, also for the terminal."""
-    waits = job.get("waits") or ""
-    if not waits:
-        return "This job is waiting for its turn."
+    waits = (job.get("waits") or "").rstrip(".")
     if waits.endswith(" before it"):
-        return "One job is ahead of this one." if waits == "1 job before it" else "%s are ahead of this one." % waits.removesuffix(" before it")
-    if waits.startswith("until "):
-        return "This job is waiting %s." % waits
-    return capital(waits).rstrip(".") + "."
+        return "After %s" % waits.removesuffix(" before it")
+    return capital(waits)
 
 
 def waiting_jobs(queue):
@@ -4913,7 +4909,7 @@ def waiting_jobs(queue):
         name = j.get("person") or timeline.person(j.get("user"))
         words = timeline.DOING.get(j["action"], capital(j["action"]))
         title, whole = named(words, j["hosts"]) if j["hosts"] else (words, True)
-        stop = button("Stop", "stop-job:" + j["id"], "destructive",
+        stop = button("Stop", "stop-job:" + j["id"],
                       ask=["Stop this job?", "If it has already begun, the changes it made will stay.", "Stop"])
         rows.append(row(title, " · ".join(x for x in (name, waiting_words(j)) if x), lines=0,
                         info="" if whole else ", ".join(j["hosts"]), go="/jobs/" + j["id"],

@@ -28380,7 +28380,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn(status, (404, 405))
 
     def test_a_machines_logins_are_listed_and_a_password_is_fetched_when_asked(self):
-        cookie, _csrf = self.made()
+        cookie, csrf = self.made()
         master = next(n for n, h in self.data()["hosts"].items() if h["role"] == "master")
         host = config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts[master]
         rolesmod.resolve_settings(self.roles[host.role], host, self.ms)
@@ -28391,15 +28391,22 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask("/hosts/%s/logins" % master, cookie=cookie)
         self.assertEqual(status, 200)
         self.assertIn('https://pihole.%s/admin' % host.hostname, body)
-        self.assertEqual(body.count(">Show password</a>"), 1)
+        self.assertEqual(body.count(">Show password</button>"), 1)
         self.assertNotIn(pihole, body)
         for word in (">Shared<", ">admins<"):                                       # (its preset has the accounts app: whose it is is said)
             self.assertIn(word, body)
         self.assertNotIn("login shown", str(self.c.audit_tail(20)))
-        status, body, headers = self.ask("/hosts/%s/logins?show=dns-server-pi-hole.dns" % master, cookie=cookie)
-        self.assertIn(pihole, body)
+        # an address shows none (a tab that comes back, a link from elsewhere): only the button does, and no browser keeps that page
+        self.assertNotIn(pihole, self.ask("/hosts/%s/logins?show=dns-server-pi-hole.dns" % master, cookie=cookie)[1])
+        self.assertNotIn(pihole, self.ask("/hosts/%s/logins" % master, cookie=cookie, form={"show": "dns-server-pi-hole.dns", "csrf": "no"})[1])
+        self.assertNotIn("login shown", str(self.c.audit_tail(20)))
+        req = urllib.request.Request(self.url + "/hosts/%s/logins" % master, data=urllib.parse.urlencode({"show": "dns-server-pi-hole.dns", "csrf": csrf}).encode(),
+                                     headers={"Cookie": cookie, "Origin": self.url})
+        with urllib.request.urlopen(req, timeout=20) as reply:
+            self.assertIn(pihole, reply.read().decode())
+            self.assertEqual(reply.headers["Cache-Control"], "no-store")
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "login shown: DNS server (Pi-hole)")
-        self.assertIn("No login nope here", self.ask("/hosts/%s/logins?show=nope" % master, cookie=cookie)[1])
+        self.assertIn("No login nope here", self.ask("/hosts/%s/logins" % master, cookie=cookie, form={"show": "nope", "csrf": csrf})[1])
         self.assertEqual(self.ask("/hosts/nobody/logins", cookie=cookie)[0], 303)
         # Kiwi reads the page as a place: its button is the address of that one password, which the page never sends it
         before, one = len(self.c.audit_tail(50)), "/api/machines/%s/logins/dns-server-pi-hole.dns" % master

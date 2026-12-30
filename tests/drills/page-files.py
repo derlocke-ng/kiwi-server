@@ -190,6 +190,15 @@ def main():
                                       for n, x in zip(names, states)], "stopped": "", "left": []}}
         case.c.jobs = lambda n=20: [made]
         case.c.job = lambda jid: made if jid == made["id"] else None
+    if os.environ.get("KIWI_SHOTS_QUEUE"):                  # (an update of papaya runs, three jobs of two people wait for their turn)
+        asked = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        waits = [{"id": "20261230-19000%d-%s" % (i, action), "action": action, "hosts": hosts, "user": person, "person": person, "state": "waiting",
+                  "priority": 0, "asked": asked, "position": i, "waits": why} for i, (action, hosts, person, why) in enumerate((
+                      ("save", ["papaya"], "anna", "1 job before it"), ("apply", ["lychee"], "bert", "2 jobs before it"),
+                      ("update", [], "anna", "until its maintenance window opens at 02:00")), 1)]
+        case.c.queue = lambda: [dict(j) for j in waits]
+        old_job = case.c.job
+        case.c.job = lambda i: next((dict(j) for j in waits if j["id"] == i), None) or old_job(i)
     if os.environ.get("KIWI_SHOTS_CARD"):                   # (Write card…: loquat's image written onto the SD card in papaya, ended so)
         ok = os.environ["KIWI_SHOTS_CARD"] == "done"
         card = {"id": "20261226-203110-card", "action": "card", "hosts": ["loquat", "papaya"], "user": "anna",

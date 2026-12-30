@@ -7730,7 +7730,7 @@ class Control:
         previous = self._unwritten.get(jid) or self._record(jid)[0] or {}
         state = previous.get("state")
         if state in ("waiting", "running"):
-            return "This job is waiting for job %s to finish." % jid
+            return "until job %s is over" % jid
         if state != "ok":
             why = {"failed": "failed", "stopped": "was stopped", "restarted": "was interrupted by a restart"}
             raise NotBegun("This job was not begun because job %s %s." % (jid, why.get(state, "has no recorded result")))
@@ -7751,8 +7751,8 @@ class Control:
                     raise NotBegun("This job did not start because %s was still not ready %d minutes after job %s ended."
                                    % (name, watchdog.PLANNED_WAIT // 60, jid))
                 if not ready:
-                    return "This job is waiting for %s to report after its restart." % name
-                return "This job is waiting for the disks on %s to unlock." % name
+                    return "until %s reports after its restart" % name
+                return "until the disks on %s are unlocked" % name
         return ""
 
     def _held_ids(self):

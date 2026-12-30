@@ -768,7 +768,7 @@ class TestJobQueue(QueueBase):
             first = self.c.start("update", ["a", "b"], wait=True)
         self.assertEqual(self.state(first), "ok")
         second = self.c.start("plan", ["c"], after=first)
-        self.assertIn("for a to report", eventually(lambda: self.c.job(second).get("waits"), seconds=3) or "")
+        self.assertIn("until a reports", eventually(lambda: self.c.job(second).get("waits"), seconds=3) or "")
         other = self.c.start("status", ["b"])
         self.began("status-b")
         self.let("all")
@@ -836,8 +836,8 @@ class TestJobQueue(QueueBase):
                 queue = page.split("Waiting jobs", 1)[1]
                 self.assertLess(queue.index(first), queue.index(second))
                 self.assertIn("anna", queue)
-                self.assertIn("One job is ahead of this one.", queue)
-                self.assertIn("2 jobs are ahead of this one.", queue)
+                self.assertIn("After 1 job", queue)
+                self.assertIn("After 2 jobs", queue)
                 for jid in (first, second):
                     self.assertEqual(queue.count('data-go="/jobs/%s"' % jid), 1)
                     self.assertEqual(queue.count('action="/jobs/%s/stop"' % jid), 1)
@@ -847,7 +847,7 @@ class TestJobQueue(QueueBase):
         self.assertEqual([q["id"] for q in got["queue"]], [first, second])
         words = "\n".join(cli.activity_lines(got))
         self.assertLess(words.index(first), words.index(second))
-        self.assertIn("One job is ahead of this one.", words)
+        self.assertIn("After 1 job", words)
         self.assertIn("anna", words)
         self.assertNotIn("waiting  status", words)
         bar = json.loads(self.ask("/api/applying")[1])["bar"]

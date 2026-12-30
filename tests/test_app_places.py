@@ -89,8 +89,8 @@ class AppPlaces(unittest.TestCase):
         group = w.ui_draw.call_args.args[0][0]
         first, second = group["rows"]
         self.assertIn("Anna", first["sub"])
-        self.assertIn("This job is waiting until b is back.", first["sub"])
-        self.assertIn("The secret store is closed.", second["sub"])
+        self.assertIn("Until b is back", first["sub"])
+        self.assertIn("The secret store is closed", second["sub"])
         self.assertFalse(second.get("buttons"))
         stop, = first["buttons"]
         self.assertEqual(stop["label"], "Stop")

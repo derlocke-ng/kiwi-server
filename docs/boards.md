@@ -101,7 +101,7 @@ as before. You can also use any image writer.
 | `armbian.encrypt` | `false` | The board's disk is encrypted. Add machine sets this for a build. |
 | `armbian.builder` | — | `control`, a machine of the network, or an SSH name |
 | `armbian.builder_dir` | `/var/tmp/kiwi-armbian-build` | The folder on the builder where Armbian keeps its framework, cache and disk images |
-| `armbian.build_ref` | `main` | **Build version** of Armbian's build framework, a branch, a tag or a full commit ID (40 hex digits) |
+| `armbian.build_ref` | `release` | **Build version** of Armbian's build framework: its newest release (`release`), its development version (`main`), or a branch, a tag or a full commit ID (40 hex digits) |
 | `armbian.kernel_build` | `false` | **Build kernel** on the builder if Armbian has none ready |
 | `armbian.release` | `trixie` | |
 | `armbian.branch` | `current` | |
@@ -200,7 +200,8 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
   build there, even from another controller. If SSH breaks, a build still
   running keeps the lock until it ends.
 - Each build gets a temporary privileged container. It checks out Armbian's
-  framework at `build_ref` (default `main`). The builder needs no git.
+  framework at `build_ref` (default `release`, its newest release branch).
+  The builder needs no git.
   Armbian's own Docker mode would prune the machine's container images.
 - The builder gets the board's one-time LUKS password on a tmpfs in the container.
   The builder removes the container and the password when the build ends, even if the

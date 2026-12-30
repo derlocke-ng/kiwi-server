@@ -162,7 +162,7 @@ DEFAULTS = {
         # armbian_build.py). It gets the board's one-time disk key on a tmpfs and public keys only.
         "builder": None,
         "builder_dir": "/var/tmp/kiwi-armbian-build",
-        "build_ref": "main",     # the build framework's branch, tag or full commit id
+        "build_ref": "release",  # the build framework's branch, tag or full commit id; release: its newest release branch
         "kernel_build": False,   # true: a kernel Armbian's cache does not have is compiled on the builder (hours); false: the build stops
         # A password on record for a board installed by hand. The builder always uses the one-time LUKS password.
         "passphrase": None,

@@ -27,9 +27,9 @@ class TestBoardBuild(unittest.TestCase):
         self.cfg = self.host.cfg["armbian"]
 
     def test_build_settings(self):
-        self.assertEqual(self.cfg["build_ref"], "main")
+        self.assertEqual(self.cfg["build_ref"], "release")
         self.assertIs(self.cfg.get("kernel_build"), False)
-        for ref in ("main", "release/26.11", "v26.11.1-rc1", "ab01" * 10):
+        for ref in ("release", "main", "release/26.11", "v26.11.1-rc1", "ab01" * 10):
             self.cfg["build_ref"] = ref
             self.assertEqual(self.host.validate(None), [], ref)
         for ref in ("", "a b", "-f", "main:other", "x;id", "HEAD~2", "main..next", "x/.git", "a//b", "abc1234", 123, True):
@@ -589,15 +589,18 @@ exit "$RESULT"
             git("commit", "-q", "-m", str(n))
         git("config", "uploadpack.allowReachableSHA1InWant", "true")
         older = git("rev-parse", "HEAD~1")
+        for name, commit in (("v25.11", "HEAD~2"), ("v26.08", "HEAD"), ("v26.11", "HEAD~1"), ("v26.11-next", "HEAD"), ("v3", "HEAD")):
+            git("branch", name, commit)
         script = armbian_build.PREPARE % {"dir": "w", "ref": "x", "c": "c", "image": "i"}
-        lines = [x for x in script.split("cd /armbian\n", 1)[1].splitlines() if x.startswith(("[ -d .git ]", "as git"))]
-        self.assertEqual(len(lines), 3, lines)
-        run = "set -eu\nas() { \"$@\"; }\n" + "\n".join(lines).replace("https://github.com/armbian/build", "file://" + up) + "\n"
-        for folder, ref in (("new", older), ("had-main", "main"), ("had-main", older)):
+        lines = script.split("\n[ -d .git ]", 1)[1].split("\nas mkdir", 1)[0]
+        run = "set -eu\nas() { \"$@\"; }\n[ -d .git ]" + lines.replace("https://github.com/armbian/build", "file://" + up) + "\n"
+        for folder, ref in (("new", older), ("had-main", "main"), ("had-main", older), ("had-main", "release"), ("newest", "release")):
             os.makedirs(self.d + "/" + folder, exist_ok=True)
             r = subprocess.run(["bash", "-c", run], cwd=self.d + "/" + folder, env=dict(env, KIWI_REF=ref), capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(git("rev-parse", "HEAD", cwd=self.d + "/" + folder), git("rev-parse", ref), (folder, ref))
+            built = "v26.11" if ref == "release" else ref       # (the newest release branch, no other name)
+            self.assertIn("builds from %s of" % built, r.stdout)
+            self.assertEqual(git("rev-parse", "HEAD", cwd=self.d + "/" + folder), git("rev-parse", built), (folder, ref))
             self.assertEqual(git("rev-list", "--count", "HEAD", cwd=self.d + "/" + folder), "1")        # (shallow: one commit)
         self.assertEqual(util.read_text(self.d + "/had-main/compile.sh"), "echo 2\n")
 

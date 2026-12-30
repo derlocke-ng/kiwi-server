@@ -575,7 +575,7 @@ class TestProvisionApi(StoreBase):
 
         got = fields("loquat")
         self.assertFalse(fields("mango"))
-        for key, kind, default in (("armbian.build_ref", "string", "main"), ("armbian.kernel_build", "bool", False)):
+        for key, kind, default in (("armbian.build_ref", "string", "release"), ("armbian.kernel_build", "bool", False)):
             self.assertIn(key, got, list(got))
             self.assertEqual((got[key]["type"], got[key]["inherited"]), (kind, default))
             self.assertLessEqual(len(got[key]["help"]), 140)

@@ -97,6 +97,13 @@ done
 cd /armbian
 as() { HOME=/tmp setpriv --reuid="$(stat -c %%u .)" --regid="$(stat -c %%g .)" --clear-groups -- "$@"; }
 [ -d .git ] || { as git init -q . && as git remote add origin https://github.com/armbian/build; }
+# `release`: the newest release branch (v26.11). Armbian's own images come from there, and its cache has the kernels. Its `main` is
+# the development version: a board built from it on 27 Dec 2026 did not come up again after some restarts.
+if [ "$KIWI_REF" = release ]; then
+    KIWI_REF=$(as git -c safe.directory=/armbian ls-remote --heads origin 'refs/heads/v[0-9][0-9].[0-9][0-9]' | sed -n 's|.*refs/heads/||p' | sort | tail -n 1)
+    [ -n "$KIWI_REF" ] || { echo "armbian.builder: found no release branch at github.com/armbian/build" >&2; exit 1; }
+fi
+echo "armbian.builder: builds from $KIWI_REF of Armbian's build framework"
 # FETCH_HEAD is what this fetch got, also for a full commit id with no branch or tag of its own.
 as git -c safe.directory=/armbian fetch -q --depth 1 origin "$KIWI_REF"
 as git -c safe.directory=/armbian -c advice.detachedHead=false checkout -q FETCH_HEAD
@@ -299,7 +306,7 @@ def image(host, out_img):
     build = CONTAINER + "-" + secrets.token_hex(12)
     kernel = cfg.get("kernel_build") is True
     board = str(cfg["board"]).lower()
-    q = {"dir": shlex.quote(wdir), "ref": shlex.quote(str(cfg.get("build_ref") or "main")), "c": build, "image": IMAGE,
+    q = {"dir": shlex.quote(wdir), "ref": shlex.quote(str(cfg.get("build_ref") or "release")), "c": build, "image": IMAGE,
          "args": compile_args(cfg), "kernel_build": "yes" if kernel else "no", "board": shlex.quote("_" + board + "_")}
     util.say("%s: preparing Armbian's build framework on %s (%s)" % (host.name, builder.name, wdir))
     script = RUNTIME + PREPARE % q + UPLOAD + FETCH % dict(q, build=BUILD % q)

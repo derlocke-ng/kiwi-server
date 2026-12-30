@@ -14259,14 +14259,15 @@ class Control:
         except (KiwiError, OSError, ValueError):
             return False
 
-    def pcs_waiting(self):
-        """The PCs and laptops that wait for unlock at boot now, by name (clients()' `waits`). Read only when a Tang server names one."""
+    def pcs_waiting(self, away=False):
+        """The PCs and laptops that wait for unlock at boot now, by name (clients()' `waits`); `away`: the ones away from home. Read only when
+        a Tang server names one."""
         from . import cli
         if self.locked():
             return []
         asked = set(cli.tang_asked(self.reports_dir)) - {h.get("name") for h in (self.fleet_info() or {}).get("hosts") or []}
         try:
-            return [r["name"] for r in self.clients() if r.get("waits")] if asked else []
+            return [r["name"] for r in self.clients() if r.get("waits_away" if away else "waits")] if asked else []
         except (KiwiError, OSError, ValueError):
             return []
 

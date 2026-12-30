@@ -11743,7 +11743,7 @@ def make_app(control: Control):
             x["starts"] = partstandby.offers(x, others)
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
                "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],
-               "release": control.release_state(), "pcs_waiting": control.pcs_waiting(),
+               "release": control.release_state(), "pcs_waiting": control.pcs_waiting(), "pcs_away": control.pcs_waiting(away=True),
                "device_count": len(control.devices())}
         up = {m["name"] for m in ms if m["state"] in ("ok", "warn", "bad")}
         net["silent"] = [x for x in control.health().get("services") or [] if not x["ok"] and x["host"] in up]

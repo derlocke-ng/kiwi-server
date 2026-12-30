@@ -927,7 +927,7 @@ def waiting_part(net):
                 go="/hosts/%s" % m["name"], machine=m["name"],
                 buttons=[button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]) for m in waits]
     # (a PC or laptop has its own button only: "Unlock all" is for the machines, and never opens a laptop that somebody took)
-    rows += [row(n, "PC or laptop", dot="warn", lines=0, go="/desktops/%s" % n,
+    rows += [row(n, "Away from home" if n in (net.get("pcs_away") or []) else "PC or laptop", dot="warn", lines=0, go="/desktops/%s" % n,
                  buttons=[button("Unlock disk", "run:unlock:%s" % n, "suggested")]) for n in pcs]
     return [group("Waiting for unlock", rows, key="unlock-waits",
                   buttons=[button("Unlock all", "unlock-all:%s" % ",".join(m["name"] for m in waits), "flat")] if len(waits) > 1 else [])]
@@ -3636,19 +3636,24 @@ def public_rows(m, s, pcs):
 def tang_rows(machines, pcs=()):
     """The network's Tang servers, one row per machine that runs one, with its switch, the main one (the owner, 20 Dec 2026:
     "just disable the Tang server"): whom it unlocks, and who waits while it is off. One on a disk that is not encrypted says
-    so: its Tang keys are readable there."""
+    so: its Tang keys are readable there. `pcs`: every PC and laptop (unlock.pcs_now), one by its name, several by their number."""
     from .unlock import _either
     rows = []
     for m in machines:
         for s in m.get("serves") or []:
             who = s.get("unlocks") or []
             alone = [n for n in who if n in (s.get("alone") or [])]
+            theirs = [p for p in pcs if s["ring"] in [x["ring"] for x in p["rings"]]]
+            wait = [p["name"] for p in theirs if sum(1 for x in p["rings"] if x["on"] and x["ring"] != s["ring"]) < p["threshold"]]
+            theirs = [p["name"] for p in theirs]
+            who, alone = [a + (b if len(b) == 1 else ["%d PCs" % len(b)] if b else []) for a, b in ((who, theirs), (alone, wait))]
+            many = len(alone) + len(wait) > 2 or len(alone) > 1
             if not who:
                 sub = "Unlocks no machine now"
             elif s["on"]:
                 sub = "Unlocks %s" % _either(who, "and")
             else:
-                sub = ("Off: %s wait%s for you" % (_either(alone, "and"), "" if len(alone) > 1 else "s") if alone
+                sub = ("Off: %s wait%s for you" % (_either(alone, "and"), "" if many else "s") if alone
                        else "Off: the others unlock %s" % _either(who, "and"))
             r = row(m["name"], sub, lines=0, mark=("tang", s["ring"]),
                     switch={"on": bool(s["on"]), "do": "ring:%s:%s" % ("off" if s["on"] else "on", s["ring"]),
@@ -3656,7 +3661,7 @@ def tang_rows(machines, pcs=()):
             if s["on"]:
                 r["switch"]["ask"] = ["Turn off Tang on %s?" % m["name"],
                                       "%s then wait%s for Unlock disk after a restart. The machines go on running." % (
-                                          capital(_either(alone, "and")), "" if len(alone) > 1 else "s") if alone
+                                          capital(_either(alone, "and")), "" if many else "s") if alone
                                       else "No machine waits for it.", "Turn off"]
             if s.get("plain"):
                 r["icon"] = ["dialog-warning-symbolic", "warn", "Not encrypted: its Tang keys are readable"]
@@ -4669,7 +4674,7 @@ def desktop_place(v, tab="overview", now=None):
     level = row_.get("level") or "dim"
     hero = {"dot": {"ok": "ok", "warn": "warn", "bad": "bad"}.get(level, "unknown"), "title": name,
             "pill": ("secret store closed", "dim") if locked else (machtable.DESKTOP_WORDS.get(row_.get("state"), row_.get("state") or "–"), level),
-            "line": as_line((row_.get("kind"), f.get("os"), "at " + str(row_.get("site") or machtable.ELSEWHERE), row_.get("line"))),
+            "line": as_line((row_.get("kind"), f.get("os"), "away from home" if (rep or {}).get("waits_away") else "at " + str(row_.get("site") or machtable.ELSEWHERE), row_.get("line"))),
             "story": "", "pending": "", "chips": []}
     place = {"key": "desktop", "title": name, "sub": (row_.get("kind") or "desktop").lower(), "back": {"to": "/machines", "label": "Machines"},
              "hero": hero, "tab": tab,
@@ -4731,7 +4736,7 @@ def desktop_overview(v, said, now):
                            info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     rows = [row("State", (machtable.DESKTOP_WORDS.get(row_.get("state"), row_.get("state") or "–")) + (
                 " · last report %s ago" % short(now - rep["seen"]) if rep and rep.get("seen") else ""), property=True, lines=0),
-            row("Site", row_.get("site") or "–", property=True, lines=0),
+            row("Site", "Away from home" if (rep or {}).get("waits_away") else row_.get("site") or "–", property=True, lines=0),
             row("Operating system", f.get("os") or "–", property=True, lines=0),
             row("VM host", (rep or {}).get("box_of") or ("bare metal" if f.get("box") else "–"), property=True, lines=0),
             row("VPN", ", ".join("%s %s" % (x.get("link"), x.get("address") or "") for x in f.get("vpn") or []).strip()
@@ -4740,8 +4745,6 @@ def desktop_overview(v, said, now):
         rows.append(row("Disk password", rep["disk_wait"], property=True, lines=0))
     if (rep or {}).get("tang_wait"):
         rows.append(row("Tang key", rep["tang_wait"], property=True, lines=0))
-    if (rep or {}).get("away") and not v.get("locked"):
-        rows.append(away_row(dict(rep, name=name)))
     if v.get("exit"):
         rows.append(row("Exit", "through %s" % v["exit"], property=True, lines=0, info=DESK_EXIT_INFO))
     if enrol:
@@ -4762,7 +4765,8 @@ def desktop_overview(v, said, now):
     if f.get("trust") == "none":
         rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
                         info="The network's services open with a warning there. Import the CA certificate by hand: Devices on the control page."))
-    rows += [row("Disk", said["disk"] or "–", property=True, lines=0), row("OS updates", said["updates"] or "–", property=True, lines=0),
+    rows += [row("Disk", said["disk"] or "–", property=True, lines=0)] + (
+        [away_row(dict(rep, name=name))] if (rep or {}).get("away") and not v.get("locked") else []) + [row("OS updates", said["updates"] or "–", property=True, lines=0),
              row("Machine agent", said["agent"] or "–", property=True, lines=0), row("Profile", f.get("profile") or "–", property=True, lines=0)]
     parts.append(group("Status", rows, desc="From its last report to the control node" if rep else (row_.get("line") or "No report of it yet")))
     return parts

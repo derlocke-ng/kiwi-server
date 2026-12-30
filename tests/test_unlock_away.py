@@ -461,6 +461,8 @@ class TestTheRows(Base):
         self.assertEqual(parts[0]["title"], "Waiting for unlock, away from home")
         row = next(r for x in parts for r in x.get("rows") or [] if r["title"] == "Away from home")
         self.assertEqual(row["choice"]["do"], "away:%s:dev-1")
+        self.assertIn("away from home", ui.desktop_place(v)["hero"]["line"])                                # (never "at home", its last report's)
+        self.assertEqual([r["sub"] for r in ui.waiting_part({"pcs_waiting": ["dev-1", "dev-2"], "pcs_away": ["dev-1"]})[0]["rows"]], ["Away from home", "PC or laptop"])
         for gone in (dict(v, locked=True), dict(v, report=dict(report, away=None))):
             self.assertFalse([r for x in ui.desktop_place(gone)["parts"] for r in x.get("rows") or [] if r["title"] == "Away from home"])
 

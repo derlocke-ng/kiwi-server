@@ -328,6 +328,21 @@ class TestOnTheControlNode(FormsBase):
                     self.c.pc_bind_tick(now=1010)
             self.assertEqual(ran, want, facts)
 
+    def test_a_tang_server_names_the_pcs_it_unlocks(self):
+        """Turning it off keeps them waiting too: the question before it said that no machine waits."""
+        from kiwiserver import ui
+        pc = lambda n, rings, need=1: {"name": n, "rings": [{"ring": r, "server": r, "on": True} for r in rings], "threshold": need}      # noqa: E731
+        serves = lambda on=True, who=(), alone=(): [{"name": "papaya", "serves": [{"ring": "infra", "on": on, "unlocks": list(who), "alone": list(alone)}]}]    # noqa: E731
+        one, three = [pc("dev-1", ["infra"])], [pc("dev-1", ["infra"]), pc("dev-2", ["infra", "home"], 2), pc("desk-1", ["infra", "home"]), pc("desk-2", ["home"])]
+        ask = lambda *a: ui.tang_rows(*a)[0]["switch"]["ask"][1].split(". ")[0]             # noqa: E731
+        self.assertEqual(ui.tang_rows(serves(), one)[0]["sub"], "Unlocks dev-1")
+        self.assertEqual(ui.tang_rows(serves(who=["fig"]), three)[0]["sub"], "Unlocks fig and 3 PCs")
+        self.assertEqual(ask(serves(), one), "Dev-1 then waits for Unlock disk after a restart")
+        self.assertEqual(ask(serves(who=["fig"]), three), "2 PCs then wait for Unlock disk after a restart")
+        self.assertEqual(ask(serves(who=["fig"], alone=["fig"]), one), "Fig and dev-1 then wait for Unlock disk after a restart")
+        self.assertEqual(ask(serves(who=["fig"]), three[2:3]), "No machine waits for it.")
+        self.assertEqual(ui.tang_rows(serves(False, who=["fig"]), three)[0]["sub"], "Off: 2 PCs wait for you")
+
     def test_what_a_new_key_waits_for(self):
         f = self.network()
         tangkeys.note_renewed(f, "dev-1")

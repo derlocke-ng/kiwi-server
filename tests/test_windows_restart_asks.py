@@ -101,6 +101,7 @@ class TestTheRestartAsksFirst(unittest.TestCase):
         for tool in ("sh", "cat", "awk", "mkdir", "rm", "head", "sed", "echo", "cut", "mv", "grep"):
             if shutil.which(tool):
                 os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
+        self.fake("flock", "exit 0")
         open(os.path.join(self.tmp, "run", "reboot-required"), "w").close()
 
     def fake(self, name, body, where=None):
@@ -152,6 +153,53 @@ class TestTheRestartAsksFirst(unittest.TestCase):
             if os.path.exists(f):
                 os.remove(f)
         return out, "reboot" in said, int(open(os.path.join(t, "now")).read()) - begin
+
+    def test_a_window_that_stays_up_ends_its_tang_request(self):
+        from kiwiserver import selfunlock, unlock
+        from pathlib import Path
+        ask = Path(self.tmp, "run/kiwi-server/tang.ask")
+        self.fake("systemctl", "exit 0")
+        self.fake("date", 'cat now')
+        self.fake("sleep", 'echo 31 > now')
+        self.fake("find", 'test -s "$1" && echo "$1"')
+        for tool in ("tr", "head"):
+            if not os.path.exists(os.path.join(self.bin, tool)):
+                os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
+        def shell(code):
+            return subprocess.run(["sh", "-c", code.replace("/run/kiwi-server", str(ask.parent))], cwd=self.tmp,
+                                  env={"PATH": self.bin}, capture_output=True, text=True)
+        for opens in (False, True, None):
+            if opens is None:
+                self.fake("sleep", 'kill -TERM "$PPID"')
+            Path(self.tmp, "now").write_text("0")
+            check = 'check() { [ "$(date)" = 31 ]; }' if opens else 'check() { return 1; }'
+            script = unlock.RINGS_ANSWER
+            run = shell('set -- 30 window\n' + check + '\n' + script[script.index('deadline=$(( $(date'):])
+            self.assertEqual(run.returncode, 0 if opens else 1, run.stderr)
+            if opens:
+                self.assertTrue(Path(str(ask) + ".pending").exists())
+                self.assertFalse(self.window(0, rings=1)[1])
+            token = Path(str(ask) + ".over")
+            report = shell('kv() { echo "$1=$2"; }\n' + '\n'.join(x for x in selfunlock.PROBE.splitlines() if "tang" in x))
+            self.assertEqual(selfunlock.asked(report.stdout.encode(), "tang_over"), token.read_text().strip())
+            token.unlink()
+
+    def test_a_late_tang_request_is_closed_when_the_reboot_is_refused(self):
+        from pathlib import Path
+        ask = Path(self.tmp, "run/kiwi-server/tang.ask")
+        self.fake("agent", "")
+        self.window(0, rings=1, edit=[(targets.AGENT, os.path.join(self.bin, "agent"))])
+        self.assertFalse(ask.exists())
+        self.assertTrue(Path(str(ask) + ".over").is_file())
+
+    def test_stopping_the_window_during_the_disk_wait_cancels_the_request(self):
+        from pathlib import Path
+        ask = Path(self.tmp, "run/kiwi-server/tang.ask")
+        self.fake("agent", "")
+        self.fake("rings", '[ "${1:-}" != 90 ] || kill -TERM "$PPID"; exit 1', os.path.join(self.tmp, "rings"))
+        self.window(0, edit=[(targets.AGENT, os.path.join(self.bin, "agent"))])
+        self.assertFalse(ask.exists())
+        self.assertTrue(Path(str(ask) + ".over").is_file())
 
     def problem(self, now):
         f = facts.parse("now=%d\napplied=x\nclock=yes\nuptime=99999\nreboot=yes\nrestart_held=%s" % (now, self.held().strip()),
@@ -234,7 +282,7 @@ class TestTheRestartAsksFirst(unittest.TestCase):
         said, restarted, _took = self.window(0, begin=self.BEGIN + 7 * 86400, rings=1)
         self.assertFalse(restarted)
         self.assertIn("the rings that open its disk do not answer", said)
-        self.assertIsNone(self.held())
+        self.assertIn("rings", self.held())
 
     def test_it_waits_for_them_before_self_unlock_is_asked_for(self):
         # with Self-unlock for updates: silent the whole window, Self-unlock is never turned on; answered after ten minutes, then
@@ -275,6 +323,24 @@ class TestTheRestartAsksFirst(unittest.TestCase):
     def test_texts_keep_the_looks_lengths(self):
         self.assertLessEqual(len(facts.WORDS["restart-held-standby"][1]), 50)
         self.assertLessEqual(len(facts.HINTS["restart-held-standby"]), 140)
+
+    def test_a_hold_that_begins_while_waiting_for_the_apply_lock(self):
+        for name, script, reason in [
+                ("rings", "exit 1", "rings"),
+                ("kiwi-standby", "# " + targets.GATE_ASKS + "\necho git:lime; exit 3", "standby"),
+                ("bin/busctl", """echo 'a(ssssuu) 1 "shutdown" "fwupd" "writing" "block" 0 1'""", "fwupd"),
+                ("bin/systemctl", 'echo "kn-backup.service loaded active running"', "kn-backup")]:
+            with self.subTest(name):
+                self.fake("later", script)
+                self.fake("flock", "mv %s/bin/later %s/%s" % (self.tmp, self.tmp, name))
+                said, restarted, _ = self.window(0, rings=0)
+                self.assertFalse(restarted, said)
+                self.assertIn(reason, self.held())
+                if name == "bin/systemctl":
+                    with open(os.path.join(self.tmp, "lib", "window-skipped")) as f:
+                        self.assertIn("kn-backup", f.read())
+        self.fake("flock", "echo %d > %s/now" % (self.BEGIN + 5400, self.tmp))
+        self.assertFalse(self.window(0, rings=0)[1])
 
     def test_an_apply_ends_before_the_restart_and_none_begins(self):
         """The review of 26 Dec 2026: the window's restart came in the middle of an apply over SSH (its role, a disk's binding,

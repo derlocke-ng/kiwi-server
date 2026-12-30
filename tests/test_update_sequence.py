@@ -85,6 +85,14 @@ class CarefulApply(Sequence):
         self.assertEqual(rc, 0, err)
         probe.assert_not_called()
 
+    def test_no_promise_of_a_window_when_updates_are_off(self):
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST="gate"), \
+                mock.patch.object(type(self.net.f.hosts["gate"]), "updates", return_value={"enabled": False, "time": "03:30", "days": [], "length_minutes": 90}):
+            rc, out, err = self.apply("gate")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("it waits for its maintenance window", out)
+        self.assertIn("Reboot", out)
+
     def plan(self, needs=True, reason=""):
         self.enterContext(mock.patch.object(careful, "needs_restart", return_value=(needs, "boot")))
         self.enterContext(mock.patch.object(cli, "self_unlock_for_update", return_value=True))
@@ -120,6 +128,15 @@ class CarefulApply(Sequence):
         self.close.assert_called_once()
         self.disarm.assert_called_once()
 
+    def test_a_late_hold_is_reported_without_waiting_for_a_reboot(self):
+        self.plan()
+        self.restart.side_effect = careful.RestartHeld("its backup runs")
+        _, out, _ = self.apply("gate")
+        self.assertIn("its backup runs: not rebooted", out)
+        self.health.assert_not_called()
+        self.disarm.assert_called_once()
+        self.close.assert_called_once()
+
     def test_restart_error_disarms_self_unlock(self):
         self.plan()
         self.restart.side_effect = util.KiwiError("not back")
@@ -127,8 +144,45 @@ class CarefulApply(Sequence):
         self.assertEqual(rc, 1)
         self.assertIn("not back", err)
         self.disarm.assert_called_once()
-        self.close.assert_not_called()          # (it may still be starting: its planned minutes end by their timer)
+        self.close.assert_called_once()
         self.assertNotIn("role gate-b", self.net.events)
+
+    def test_success_and_interruption_end_both_windows(self):
+        self.plan()
+        rc, _, err = self.apply("gate")
+        self.assertEqual(rc, 0, err)
+        self.restart.side_effect = KeyboardInterrupt
+        self.assertEqual(self.apply("gate")[0], 130)
+        self.assertEqual(self.close.call_count, 2)
+        self.assertEqual(self.disarm.call_count, 2)
+
+    def test_cancellation_while_opening_tang_disarms_self_unlock(self):
+        self.plan()
+        with mock.patch.object(cli, "planned_open", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.apply("gate")[0], 130)
+        self.disarm.assert_called_once()
+
+    def test_cancellation_while_reading_the_planned_end_closes_both_windows(self):
+        self.plan()
+        read = cli.fleet_state
+        opened = False
+
+        def start(*args):
+            nonlocal opened
+            opened = True
+            return True
+
+        def state(fleet):
+            nonlocal opened
+            if opened:
+                opened = False
+                raise KeyboardInterrupt
+            return read(fleet)
+
+        with mock.patch.object(cli, "planned_open", start), mock.patch.object(cli, "fleet_state", state):
+            self.assertEqual(self.apply("gate")[0], 130)
+        self.close.assert_called_once()
+        self.disarm.assert_called_once()
 
     def test_a_tang_server_whose_reply_is_lost_does_not_stay_open(self):
         """Each Tang server is asked on its own, and its error is kept there: `let` says nobody answered. One may have heard it."""
@@ -219,6 +273,15 @@ class RamApply(Sequence):
             rc, _, err = self.net.update("gate")
         self.assertEqual(rc, 1)
         self.assertIn("rollback required", err)
+
+    def test_a_refused_turn_on_the_new_image_is_no_failed_boot(self):
+        def switch(args, fleet, roles, modules, renderer, host, send, well, ready):
+            with mock.patch.object(careful, "claim", side_effect=util.KiwiError("gate could not claim its turn")):
+                send()
+        with mock.patch.object(cli, "renew_image", switch):
+            rc, _, err = self.net.update()
+        self.assertEqual(rc, 1)
+        self.assertIn("gate could not claim its turn. Stopped here. Not touched: gate-b", err)
 
     def test_resume_blocked_leaves_peer_up(self):
         self.net.broken_off()

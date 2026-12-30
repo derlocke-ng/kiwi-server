@@ -553,7 +553,7 @@ said:
 ======== window /etc/systemd/system/kiwi-staged-reboot.timer 0644 unit=kiwi-staged-reboot.timer beside=
 (the same as debian: file debian/debian.kiwi-server/kiwi-reboot-if-required.timer 0644)
 ======== window /var/lib/kiwi-server/staged-reboot.sh 0755 unit= beside=
-(the same as debian: file debian/debian.kiwi-server/window-restart.sh 0755)
+(the same as coreos-tang: window /var/lib/kiwi-server/staged-reboot.sh 0755 unit= beside=/etc/zincati/config.d/55-updates-strategy.toml)
 ======== OS updates: rpm-ostree
 ======== skipped update units
 (the same as coreos: skipped update units)

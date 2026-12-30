@@ -996,10 +996,11 @@ class TestMastersRestartInTurn(QueueBase):
         self.now[0] += watchdog.PLANNED_WAIT + 1                            # longer than a planned restart may take
         self.ended(second, "failed")
         self.assertIn("b is not restarted: a is not back from its restart after 10 minutes, and b carries the network alone. "
-                      "Asked again, it is done", self.c.log(second)[0])
+                      "Try again when a is back.", self.c.log(second)[0])
         self.assertEqual(self.said(), ["power-a"])                          # nothing was done on b
         self.assertNotIn("b", [d["name"] for d in self.c.down()])
-        again = self.c.start("reboot", ["b"], user="pixel")                 # a person asks again: their decision now
+        self.reports(self.c, "a", "boot-2")
+        again = self.c.start("reboot", ["b"], user="pixel")
         self.began("power-a", "power-b")
         self.let("power-b")
         self.ended(again)
@@ -1066,6 +1067,7 @@ class TestAMastersRestartFromAComputer(Base):
             "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
             "sh3": {"role": "bare"}}})
         self.sent, self.done, self.back = [], [], []
+        self.ssh = mock.Mock(return_value=b"")
 
     def power(self, *args, forward=True, **env):
         out, err = io.StringIO(), io.StringIO()
@@ -1074,7 +1076,7 @@ class TestAMastersRestartFromAComputer(Base):
             if forward:
                 self.sent.append((action, list(hosts)))
             return forward
-        with mock.patch.object(cli, "forward_to_control", to_control), \
+        with mock.patch.object(cli, "forward_to_control", to_control), mock.patch.object(remote, "run", self.ssh), \
                 mock.patch.object(power, "run", lambda host, action, ssh=None, **k: self.done.append((host.name, action))), \
                 mock.patch.object(cli, "mark_off", lambda *a, **k: None), mock.patch.object(remote, "reach", lambda h, *a: "core@" + h.name), \
                 mock.patch.object(careful, "master_back", lambda h, tgt, before, **k: list(self.back)), \
@@ -1095,6 +1097,7 @@ class TestAMastersRestartFromAComputer(Base):
         self.assertEqual((len(self.sent), self.done), (2, [("sh3", "restart")]))
         self.power("gate", "restart", "--yes", "--ssh", "core@192.0.2.7")           # a way given by hand: from here
         self.assertEqual(self.done[-1], ("gate", "restart"))
+        self.assertTrue(any("claim 90 job-" in call.args[1] for call in self.ssh.call_args_list))
         self.power("gate", "restart", "--yes", forward=False)                       # no control node, or this is it: from here
         self.assertEqual((len(self.sent), self.done[-1]), (2, ("gate", "restart")))
 
@@ -1111,8 +1114,11 @@ class TestAMastersRestartFromAComputer(Base):
         rc, said = self.power("gate-b", "restart", "--yes", forward=False, KIWI_WAITED_FOR="gate")
         self.assertEqual((rc, self.done), (1, []))                                  # nothing done on gate-b
         self.assertIn("gate-b is not restarted: gate is not back (its VPN server is not up), and gate-b carries the network alone. "
-                      "Asked again, it is done", said)
-        rc, _said = self.power("gate-b", "restart", "--yes", forward=False)         # asked again: nobody was waited for
+                      "Try again when gate is back", said)
+        rc, _said = self.power("gate-b", "restart", "--yes", forward=False)
+        self.assertEqual((rc, self.done), (1, []))    # the peer is still down
+        self.back = []
+        rc, _said = self.power("gate-b", "restart", "--yes", forward=False)
         self.assertEqual((rc, self.done), (0, [("gate-b", "restart")]))
 
 

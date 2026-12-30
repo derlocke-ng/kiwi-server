@@ -575,6 +575,18 @@ class TestTheChange(Base):
         self.assertRaises(renew.NotNow, w.renewal().step)
         self.assertEqual((w.attached, w.power_on), ("new.iso", True))
 
+    def test_a_refused_turn_does_not_spend_a_role_try_on_either_image(self):
+        w = self.w
+        r = w.begin()
+        r.role = mock.Mock(side_effect=renew.NotNow("the other master is away"))
+        with self.assertRaises(renew.NotNow):
+            r._settle(True)
+        r.note(phase="return", started=True)
+        w.role = False
+        with self.assertRaises(renew.NotNow):
+            r.step()
+        self.assertFalse(r.rec().get("tries"))
+
     def test_a_failed_role_on_return_does_not_finish_the_change(self):
         w = self.w
         r = w.begin()

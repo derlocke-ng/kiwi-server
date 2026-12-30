@@ -1235,10 +1235,10 @@ HINTS = {
                      "the firmware takes changes signed by its maker only (its KEK has no Microsoft key, an ASUS "
                      "board, 23 Nov 2026): in its setup, Secure Boot, Key Management, Restore Factory Keys after a "
                      "BIOS update, or append the certificate to db from a USB stick.",
-    "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
-    "restart-held-backup": "Its next maintenance window reboots it without waiting for the backup jobs; Reboot does it now.",
+    "restart-held": "Try Reboot again once the machine is ready.",
+    "restart-held-backup": "Try Reboot when the backup finishes, or move the maintenance window to a different time.",
     "restart-held-master": "One of two masters stays up. It reboots in its next window, also without the other one once that is away for two days.",
-    "restart-held-standby": "Each window waits for an answer of its warm standby's machine or the control node. Reboot does it now; its apps then wait for that word.",
+    "restart-held-standby": "Check the connection to the warm standby or the control node and try Reboot again.",
     "os-held": "Apps that ran before the update did not run in the new OS image: its runbook asked to go back (its Log says which). "
                "It takes OS updates again on that day.",
     "self-unlock-stuck": "It tries again every minute. Off removes the key slot; the machine's log says why it stays.",
@@ -1789,7 +1789,9 @@ def assess(f, quiet=(), now=None):
                           "%d, last at %s" % (frag["count"], last), "A tunnel's MTU is larger than its path carries. Measure MTU is under ⋮."))
     held = f.get("restart_held")
     job = BACKUP_JOBS.get(re.sub(r"^.*-backup-offsite\.service$", "offsite", str((held or {}).get("who") or "")))
-    if held and f.get("reboot") and job:    # its own backup job ran through the window: the next one does not wait for it
+    if held and held["who"].startswith("now: "):
+        problems.append(warn("It did not restart because %s." % held["who"][5:], "restart-held", "Try again when it is ready"))
+    elif held and f.get("reboot") and job:
         problems.append(warn("its reboot in the maintenance window was held back: %s ran through the window" % job,
                              "restart-held-backup", "%s ran through the window" % (job[:1].upper() + job[1:])))
     elif held and f.get("reboot") and str(held.get("who") or "").startswith("master: "):       # two masters: never both down (turns.py)

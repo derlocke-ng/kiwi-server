@@ -36,11 +36,11 @@ LAST = (2, 2 + APART, 2 + 2 * APART)
 SCRIPT = r'''#!/bin/bash
 # kiwi-server: two masters in use, one after the other in their own maintenance windows (turns.py). It asks %(other)s itself,
 # over the link between the two; the control node is not needed.
-#   master-turn.sh restart END    before the reboot of its window, which ends at END (seconds since 1970): waits for its turn.
+#   master-turn.sh restart END OWNER    before the reboot of its window, which ends at END (seconds since 1970): waits for its turn.
 #                                 0: it has it, and %(other)s waits meanwhile. 1: not in this window; the last line says why
 #   master-turn.sh images         the same before the weekly image update, for %(images)d minutes at most
-#   master-turn.sh claim MINUTES  a job of the control node works on this master, for so long at most
-#   master-turn.sh done [boot]    its turn is over (boot: one from before this start of the machine)
+#   master-turn.sh claim MINUTES OWNER  a job of the control node works on this master, for so long at most
+#   master-turn.sh done OWNER|boot    its turn is over (boot: one from before this start of the machine)
 other=%(other)s first=%(first)d domain=%(domain)s last=%(last)d
 name=%(name)s.$domain since=%(since)s list=51825
 KIWI_STACK_ENV=${KIWI_STACK_ENV:-/etc/kiwi-server/stack.env}
@@ -128,7 +128,7 @@ take() { # UNTIL: waits for its turn until then
         if [ "$now" -ge "$1" ]; then
             # its Pi-hole cannot say it, and the other one is well: their last moments are apart
             if [ "$why" = own ]; then echo "$(words own): it goes without its word"; return 0; fi
-            if long "$why"; then echo "$(words "$why"), for two days or longer: it goes without it"; return 0; fi
+            if [ "$why" != turn ] && long "$why"; then echo "$(words "$why"), for two days or longer: it goes without it"; return 0; fi
             unclaim
             words "$why"; return 1
         fi
@@ -136,31 +136,82 @@ take() { # UNTIL: waits for its turn until then
         sleep 15
     done
 }
+# Every invocation owns its turn. A renewal has a fresh timer even for the same owner.
+# Serialize publication and removal, including a timer that was already firing at renewal.
+fail() { echo "$1" >&2; exit 1; }
+busy() { systemctl is-active -q kiwi-self-apply.service 'kiwi-apply-*.service' kiwi-stack-update.service 2>/dev/null; }
+exec 9>>"$since.lock" || exit 1
+if [ "$1" = done ]; then
+    if [ "$2" = idle ]; then
+        while grep -qsF " $3 " "$since.owner" && busy; do sleep 15; done
+        flock 9 || exit 1
+    else
+        flock -w 15 9 || exit 1
+    fi
+else
+    flock -n 9 || fail "Another job or maintenance window is taking this turn."
+fi
+read -r holder timer started 2>/dev/null < "$since.owner" || holder=''
+release() {
+    # If the last attempt cannot allocate a temporary file, remove only our generated word.
+    unclaim || { [ "$1" = idle ] && rm -f "$file" || return 1; }
+    rm -f "$since.owner"
+    [ -z "$timer" ] || systemctl stop "kiwi-master-turn-over-$timer.timer" >/dev/null 2>&1
+    gone
+}
 case ${1:-} in
+done)
+    case ${2:-} in
+        boot) grep -qs "$boot" "$file" && exit 0
+              [ "$started" != "$boot" ] || grep -qs '^[0-9]' "$file" || exit 0 ;;
+        idle) [ -n "$timer" ] && [ "$timer" = "$3" ] || exit 0 ;;
+        images) [ "$holder" = "images-${INVOCATION_ID:-legacy}" ] || exit 0 ;;
+        job-*) [ "$holder" = "$2" ] || exit 0
+               # The controller can disappear while a detached role is still working.
+               systemctl list-jobs --no-legend 2>/dev/null | grep -qw reboot.target && exit 0
+               if busy; then
+                   # Release when the unit finishes, with the original expiry as a fallback.
+                   systemd-run --quiet --collect --unit="kiwi-master-turn-idle-$timer" /bin/bash "$0" done idle "$timer" >/dev/null 2>&1
+                   exit 0
+               fi ;;
+        *) [ "${holder:-legacy}" = "${2:-legacy}" ] || exit 0 ;;
+    esac
+    release "$2"
+    exit 0 ;;
+claim) owner=${3:-legacy}; minutes=${2:-60} ;;
+images) owner=images-${INVOCATION_ID:-legacy}; minutes=90 ;;
+restart) owner=${3:-legacy}; minutes=$(( ($2 - $(date +%%s)) / 60 + 15 )) ;;
+*) exit 2 ;;
+esac
+[ -z "$holder" ] || [ "$holder" = "$owner" ] || fail "Another job or maintenance window holds this turn."
+if [ -z "$holder" ] && grep -qs '^[0-9]' "$file"; then
+    fail "An earlier turn is still in use. Try again when it ends."
+fi
+token=$(cat /proc/sys/kernel/random/uuid) || exit 1
+systemd-run --quiet --collect --on-active="${minutes}m" --unit="kiwi-master-turn-over-$token" /bin/bash "$0" done idle "$token" >/dev/null 2>&1 ||
+    fail "The timer to release the turn could not start."
+echo "$owner $token $boot" > "$since.owner.new" && mv -f "$since.owner.new" "$since.owner" || fail "The turn could not be recorded."
+[ -z "$timer" ] || systemctl stop "kiwi-master-turn-over-$timer.timer" >/dev/null 2>&1
+timer=$token
+trap release EXIT
+trap 'exit 1' TERM INT HUP
+case $1 in
 restart|images)
-    trap unclaim EXIT; trap 'exit 1' TERM INT HUP
     now=$(date +%%s)
     if [ "$1" = images ]; then until=$((now + %(images)d * 60)); else until=$(($2 - last * 60)); fi
     if take "$until"; then
-        # (Not this time may have come while it waited)
         if [ "$1" = images ] && kiwi_skipped >/dev/null; then echo "this maintenance window is left out"; exit 1; fi
         trap - EXIT; exit 0
     fi
-    # the weekly image update asks again in a few hours, as one does that a registry did not answer
     if [ "$1" = images ]; then systemd-run --quiet --collect --on-active=6h --unit=kiwi-master-turn-again systemctl start --no-block kiwi-stack-update.service >/dev/null 2>&1; fi
     exit 1 ;;
 claim)
-    systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1
-    systemd-run --quiet --collect --on-active="${2:-60}m" --unit=kiwi-master-turn-over /bin/bash "$0" done >/dev/null 2>&1
-    claim ;;
-done)
-    if [ "${2:-}" = boot ] && grep -qs "$boot" "$file"; then exit 0; fi
-    if grep -q '^[0-9]' "$file" 2>/dev/null; then
-        unclaim || exit 0           # (not written, a full disk: its timer stays, and tries again)
-        systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1
-        gone
-    else systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1; fi
-    exit 0 ;;
+    if ! claim; then
+        [ "$("$rt" inspect -f '{{.State.Running}}' "$dns" 2>/dev/null)" = false ] || fail "Its own Pi-hole did not confirm the turn."
+        unclaim || exit 1
+        echo "Its own Pi-hole does not run. It takes its turn without its word."
+    fi
+    trap - EXIT; exit 0 ;;
 *) sed -n '4,8s/^# *//p' "$0"; exit 2 ;;
 esac
 '''
@@ -229,7 +280,7 @@ def files(host):
     two = other(host) is not None
     images, start = "", ""
     if two:
-        images = ("ExecCondition=/bin/bash %s images\nExecStopPost=-/bin/bash %s done\n" % (PATH, PATH))
+        images = ("ExecCondition=/bin/bash %s images\nExecStopPost=-/bin/bash %s done images\n" % (PATH, PATH))
         start = "ExecStartPre=-/bin/bash %s done boot\n" % PATH
     say = "# kiwi-server: two masters in use, one after the other (turns.py)\n[Service]\n"
     return [(PATH, script(host), 0o755, "", BOOT_UNIT if two else ""),

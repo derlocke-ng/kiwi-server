@@ -182,6 +182,11 @@ class TestAMasterIsBack(unittest.TestCase):
                            env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], KIWI_STACK_ENV=os.path.join(d, "stack.env")))
         return r.stdout.splitlines()
 
+    def test_only_the_turn_address_counts_as_a_turn(self):
+        for reply, wanted in ((";; connection timed out", []), ("192.0.2.11", []), ("192.0.2.1", ["turn"])):
+            podman = 'case $1 in ps) echo km-pihole ;; exec) echo "%s" ;; esac' % reply
+            self.assertEqual(self.run_script(podman, script=careful.TURN_SCRIPT), wanted)
+
     def test_the_script_asks_the_vpn_server_and_the_pihole(self):
         def podman(ago, leaving):
             return ('case "$*" in\n'
@@ -272,12 +277,94 @@ class TestUpdateTakesThemInTurn(Base):
                 rc = e.code
         return rc, out.getvalue(), err.getvalue()
 
+    def test_a_turn_refused_before_work_or_at_renewal(self):
+        for refusal in (1, 2):
+            self.events.clear()
+            calls = []
+
+            def take(h, *args):
+                calls.append(args[-1])
+                if len(calls) == refusal:
+                    raise KiwiError("gate could not claim its turn because the timer failed")
+
+            with mock.patch.object(careful, "claim", take), mock.patch.object(careful, "unclaim") as release:
+                rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("gate failed: gate could not claim its turn because the timer failed. Stopped here.", err)
+            self.assertNotIn("role gate", self.events)
+            self.assertIn("gate-b", jobsummary.summarize(["gate", "gate-b"], err.splitlines(), "failed")["left"])
+            release.assert_called_once()
+            self.assertEqual(set(calls), {release.call_args.args[-1]})
+
+    def test_a_named_master_is_applied_even_if_the_timer_fails(self):
+        with mock.patch.object(careful, "claim", side_effect=KiwiError("gate could not claim its turn")):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("asked for by itself", err)
+        self.assertIn("role gate", self.events)
+
+    def test_a_job_cut_off_during_the_role_gives_back_its_own_turn(self):
+        self.agent = mock.Mock(side_effect=KeyboardInterrupt)
+        with mock.patch.object(careful, "unclaim") as release, mock.patch.object(careful, "claim") as take:
+            with contextlib.suppress(KeyboardInterrupt):
+                self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+        release.assert_called_once()
+        self.assertEqual(take.call_count, 2)
+        self.assertEqual(release.call_args.args[-1], take.call_args.args[-1])
+
     def test_the_second_one_after_the_first_is_back(self):
         rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
         self.assertEqual(rc, 0, err)
         # the first one is asked again before the second's turn: well when its turn ended is not well now (a review, 27 Dec 2026)
-        self.assertEqual(self.events, ["look gate-b", "role gate", "back gate", "look gate", "role gate-b", "back gate-b"])
+        self.assertEqual(self.events, ["look gate-b", "look gate-b", "role gate", "back gate", "look gate", "look gate", "role gate-b", "back gate-b"])
         self.assertIn("gate: its VPN server and its Pi-hole are back, 1 peer shook hands with it", out)
+
+    def test_a_failure_after_an_earlier_master_finishes_that_masters_work(self):
+        def fail_second(name):
+            if name == "gate-b":
+                self.images = 1
+        self.agent = fail_second
+        with mock.patch.object(cli, "own_keys_heard") as heard, mock.patch.object(cli, "accounts_again") as again, \
+                mock.patch.object(careful, "unclaim", lambda h, *a: self.events.append("released " + h.name)):
+            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(self.events[-3:], ["update gate-b", "back gate-b", "released gate-b"])
+        self.assertEqual(heard.call_args.args[-1], ["gate"])
+        self.assertEqual(again.call_args.args[-1], {"gate"})
+
+    def test_the_control_masters_failed_update_is_checked_before_release(self):
+        def fail_second(name):
+            if name == "gate" and self.events[-1] == "update gate":
+                self.images = 1
+        self.agent = fail_second
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST="gate-b", KIWI_CONTROL_JOB="1"), \
+                mock.patch.object(cli, "own_keys_heard") as heard, \
+                mock.patch.object(careful, "unclaim", lambda h, *a: self.events.append("released " + h.name)):
+            rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(self.events[-2:], ["back gate-b", "released gate-b"], out + err)
+        self.assertEqual(heard.call_args.args[-1], ["gate"])
+
+    def test_power_never_overrides_a_refused_turn(self):
+        from kiwiserver import power
+        for names in (["gate"], ["gate", "gate-b"]):
+            with self.subTest(names=names), mock.patch.object(careful, "claim", side_effect=KiwiError("gate could not claim its turn")), \
+                    mock.patch.object(careful, "unclaim") as release, mock.patch.object(power, "run") as go, \
+                    mock.patch.object(careful, "restart_and_wait") as restart, mock.patch.object(cli, "forward_to_control", return_value=False):
+                rc, out, err = self.run_cli("power", self.f.path, *names, "restart", "--yes", "--no-unlock")
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("gate could not claim its turn", err)
+                go.assert_not_called()
+                restart.assert_not_called()
+                release.assert_called_once()
+
+    def test_the_other_master_leaves_before_the_role(self):
+        with mock.patch.object(careful, "look", side_effect=["", "is unreachable"]), mock.patch.object(careful, "unclaim") as release:
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("gate-b is unreachable", err)
+        self.assertNotIn("role gate", self.events)
+        release.assert_called_once()
 
     def test_a_missing_role_is_not_a_request_for_one_master(self):
         script = cli.Renderer.script
@@ -461,7 +548,7 @@ class TestUpdateTakesThemInTurn(Base):
         self.images = 1
         with mock.patch.object(cli, "record_backup_clients", wraps=cli.record_backup_clients) as kept:
             rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--update", "gate", "gate-b")
-        self.assertEqual((rc, self.events), (1, ["look gate-b", "role gate", "update gate"]), out + err)
+        self.assertEqual((rc, self.events), (1, ["look gate-b", "look gate-b", "role gate", "update gate", "back gate"]), out + err)
         self.assertIn("the container images were not updated", err)
         self.assertEqual(kept.call_args.args[1].name, "gate")
         steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")["steps"]
@@ -481,7 +568,7 @@ class TestUpdateTakesThemInTurn(Base):
         needs = careful.needs_restart
         with mock.patch.object(careful, "needs_restart", lambda h, tgt: needs(h, tgt, run=answers("fine"))):
             rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--reboot", "gate", "gate-b")
-        self.assertEqual((rc, self.events), (1, ["look gate-b", "role gate"]), out + err)
+        self.assertEqual((rc, self.events), (1, ["look gate-b", "look gate-b", "role gate"]), out + err)
         steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")["steps"]
         self.assertEqual([s["state"] for s in steps], ["failed", "left"])
 
@@ -495,15 +582,46 @@ class TestUpdateTakesThemInTurn(Base):
         self.assertEqual([(s["name"], s["state"]) for s in steps["steps"]], [("gate", "failed"), ("gate-b", "left")])
         self.assertEqual(steps["steps"][0]["error"], "its VPN server is not up; its Pi-hole does not answer")
 
+    def test_a_plain_apply_renews_and_asks_again_before_the_role(self):
+        with mock.patch.object(careful, "look", side_effect=["", "is unreachable"]) as look, \
+                mock.patch.object(careful, "claim") as claim, mock.patch.object(careful, "unclaim") as release:
+            rc, out, err = self.run_cli("apply", self.f.path, "gate", "gate-b")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("gate-b is unreachable", err)
+        self.assertIn("Not touched: gate-b", err)
+        self.assertEqual(look.call_count, 2)
+        self.assertEqual(claim.call_count, 2)
+        release.assert_called_once()
+        self.assertEqual(self.events, [])
+
+    def test_a_plain_update_stops_the_next_wave_when_images_fail(self):
+        self.images = 1
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}, "pear": {}}})
+        with mock.patch.object(cli, "own_keys_heard") as heard:
+            rc, out, err = self.run_cli("apply", f.path, "--update", "gate", "pear")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("Not touched: pear", err)
+        self.assertNotIn("role pear", self.events)
+        heard.assert_not_called()
+
+    def test_a_later_disk_error_cannot_hide_a_failed_image_update(self):
+        self.images = 1
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}, "pear": {}}})
+        with mock.patch.object(cli, "data_disk_keys", side_effect=KiwiError("cannot save the keys")):
+            rc, out, err = self.run_cli("apply", f.path, "--update", "gate", "pear")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("cannot save the keys", err)
+        self.assertNotIn("role pear", self.events)
+
     def test_a_plain_apply_waits_for_the_first_one_too(self):
         """`apply gate gate-b` without --careful: the second master restarted while the machines were still on their way back
         to the first one."""
         rc, out, err = self.run_cli("apply", self.f.path, "gate", "gate-b")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(self.events, ["role gate", "back gate", "role gate-b"])
+        self.assertEqual(self.events, ["look gate-b", "look gate-b", "role gate", "back gate", "look gate", "look gate", "role gate-b"])
         self.events, self.back["gate"] = [], ["its VPN server is not up"]
         rc, out, err = self.run_cli("apply", self.f.path, "gate", "gate-b")
-        self.assertEqual((rc, self.events), (1, ["role gate", "back gate"]))
+        self.assertEqual((rc, self.events), (1, ["look gate-b", "look gate-b", "role gate", "back gate"]))
         self.assertIn("gate: applied, and its VPN server is not up", err)
         self.assertIn("gate-b: not applied: gate is not well, and gate-b carries the network alone", err)
         self.events, self.back = [], {}                             # one of them by itself: nobody's turn comes after it
@@ -515,8 +633,8 @@ class TestUpdateTakesThemInTurn(Base):
         with mock.patch.object(careful, "claim", lambda h, *a: self.events.append("claim " + h.name)), \
                 mock.patch.object(careful, "unclaim", lambda h, *a: self.events.append("unclaim " + h.name)):
             self.assertEqual(self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")[0], 0)
-            self.assertEqual(self.events, ["claim gate", "look gate-b", "role gate", "back gate", "unclaim gate",
-                                           "claim gate-b", "look gate", "role gate-b", "back gate-b", "unclaim gate-b"])
+            self.assertEqual(self.events, ["claim gate", "look gate-b", "claim gate", "look gate-b", "role gate", "back gate", "unclaim gate",
+                                           "claim gate-b", "look gate", "claim gate-b", "look gate", "role gate-b", "back gate-b", "unclaim gate-b"])
             self.events, self.away = [], {"gate"}                   # left alone: it lets go of it
             self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
             self.assertEqual(self.events, ["claim gate-b", "unclaim gate-b"])
@@ -995,7 +1113,7 @@ class TestUpdateTakesThemInTurn(Base):
         self.assertEqual(rc, 1)
         self.assertIn("gate is the only master left: skipped, nothing changed there (gate-b is not well (it still says that it stops);", err)
         # its own turn: the first carries everyone and is well, so it is applied, and then not back
-        self.assertEqual(self.events, ["look gate-b", "look gate", "role gate-b", "back gate-b"])
+        self.assertEqual(self.events, ["look gate-b", "look gate", "look gate", "role gate-b", "back gate-b"])
         self.assertIn("gate-b is applied, and it still says that it stops. Stopped here. Not touched: none", err)
 
     def test_asked_for_by_itself_it_is_applied(self):
@@ -1018,7 +1136,7 @@ class TestUpdateTakesThemInTurn(Base):
         self.back.clear()
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1"}):             # the other one well: it gets its update
             rc, _out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
-        self.assertEqual((rc, self.events), (0, ["look gate-b", "role gate", "back gate"]), err)
+        self.assertEqual((rc, self.events), (0, ["look gate-b", "look gate-b", "role gate", "back gate"]), err)
 
     def test_one_master_is_asked_nothing_new(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})

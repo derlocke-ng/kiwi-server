@@ -57,6 +57,21 @@ class Update(unittest.TestCase):
         self.assertIsNone(c._apply_who_is_back(rows))
         c.audit.assert_called_once()
 
+    def test_an_update_in_its_own_window_is_no_retry(self):
+        c = self.node()
+        c.fleet_info = lambda: {"hosts": [{"name": "lime"}]}
+        c.audit = mock.Mock()
+        c._write_waiting({"lime": {"tries": c.RETRIES - 1, "action": "update", "user": "anna"}})
+        log = Path(c.jobs_dir, "job.log")
+        job = {"id": "job", "hosts": ["lime"], "user": "control", "action": "update", "until": 123}
+        log.write_text(":: lime: applied\n")
+        c._note_applied(job)
+        self.assertEqual(c.waiting()["lime"]["tries"], c.RETRIES - 1)
+        c.audit.assert_not_called()
+        log.write_text(":: lime: update complete\n")
+        c._note_applied(job)
+        self.assertEqual(c.waiting(), {})
+
     def test_retrying_the_one_machine_left_is_still_a_network_update(self):
         from kiwiserver import cli
         c = self.node()
@@ -447,7 +462,7 @@ class Update(unittest.TestCase):
         hosts = [mock.Mock(overrides={}) for _ in range(3)]
         for h, n in zip(hosts, ("fig", "lime", "pear")):
             h.name = n
-        fleet = mock.Mock()
+        fleet = mock.Mock(dir=str(self.d))
         fleet.select.return_value = hosts
         renderer = mock.Mock()
         renderer.pieces.side_effect = [util.KiwiError("a"), None, util.KiwiError("b")]

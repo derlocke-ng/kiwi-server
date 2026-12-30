@@ -401,6 +401,7 @@ class TestOnTheMachine(unittest.TestCase):
         t = self.tmp
         self.fake("date", 'case "$*" in *-d*) echo %d ;; *) cat %s/now ;; esac' % (self.BEGIN, t))
         self.fake("sleep", 'n=$(cat %s/now); echo $((n + %s)) > %s/now' % (t, sleep_adds, t))
+        self.fake("flock", "exit 0")
         self.fake("busctl", 'n=$(cat %s/asked); echo $((n + 1)) > %s/asked\n%s cat %s/locks'
                   % (t, t, "[ \"$n\" -ge %d ] ||" % after if after is not None else "", t))
         self.fake("systemctl", 'case "$1" in show) echo "{ OnCalendar=Sun *-*-* 04:15:00 ; next_elapse=Sun 2027-01-17 04:15:00 CET }" ;; esac')
@@ -504,7 +505,7 @@ class TestOnTheMachine(unittest.TestCase):
         self.assertNotIn("check-inhibitors", targets.window_restart_sh(HOST))
 
     def test_every_write_of_the_held_file_is_made_whole_through_new(self):
-        """A reader of the held file (facts.PROBE) never sees it empty or half written: each write goes to HELD_FILE.new,
+        """A reader of the held file (facts.PROBE) never sees it empty or half written: each write goes to HELD_FILE.$$,
         then mv -f, in every form of the script (one of two masters, Self-unlock for updates)."""
         held = targets.HELD_FILE
 
@@ -517,11 +518,11 @@ class TestOnTheMachine(unittest.TestCase):
                 text = targets.window_restart_sh(host)
                 self.assertEqual("master-turn.sh restart" in text, two, cfg)
                 writes = [(line, to) for line in text.splitlines() for to in re.findall(r">>?\s*(\S+)", line) if to.startswith(held)]
-                # its warm standby's, fwupd's and a backup job's line (and the masters' turn's)
-                self.assertEqual(len(writes), 4 if two else 3, (cfg, two))
+                # Its warm standby has a count. All the others use record.
+                self.assertEqual(len(writes), 2, (cfg, two))
                 for line, to in writes:
-                    self.assertEqual(to, held + ".new", line)
-                    self.assertIn("> %s.new && mv -f %s.new %s" % (held, held, held), line)
+                    self.assertEqual(to, held + ".$$", line)
+                    self.assertIn("> %s.$$ && mv -f %s.$$ %s" % (held, held, held), line)
 
 
 class TestTheJob(unittest.TestCase):

@@ -10,6 +10,15 @@
 #                                              (control-job.py update): each master's DNS port once a second (a connection,
 #                                              no question: nothing in Pi-hole's log); how long each was away, and every
 #                                              span in which neither answered. Ends with 1 when both were away at once
+#
+# Run "both" throughout each test below. Use two lab masters only, both healthy to begin with.
+#   rolling-masters.sh backup SECONDS          as root on the first master, with a pending OS restart and kn-backup
+#       Start this during its role in Update network. It runs the configured backup and waits for a new hold.
+#       If the backup ends too soon, repeat closer to the restart. Check the job and page name the backup,
+#       then retry the update after it finishes and check that the machine comes back.
+#   rolling-masters.sh pihole SECONDS OTHER-DNS   as root on the first master, before another Update network
+#       Give the job time to reach this master. Check that the job says it takes its turn without its word
+#       and brings Pi-hole back before touching the second master. The timer starts it even if the job is lost.
 set -uo pipefail
 case "${1:-}" in
 both)
@@ -45,9 +54,35 @@ client)
     }
     i=0; for u; do i=$((i + 1)); one $i "$u" & done; wait
     cat "$d"/*.out ;;
+backup)
+    [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "backup SECONDS"; exit 2; }
+    hold=/run/kiwi-server/restart-held
+    before=$(cat "$hold" 2>/dev/null)
+    systemctl start --no-block kn-backup.service || exit 1
+    for ((i=0; i<$2; i++)); do
+        sleep 1
+        now=$(cat "$hold" 2>/dev/null)
+        if [[ $now != "$before" && $now == *"now: its backup runs (kn-backup.service)" ]]; then
+            echo "The restart waited for kn-backup.service."
+            exit 0
+        fi
+        systemctl is-active --quiet kn-backup.service || break
+    done
+    echo "No new backup hold was recorded. Check the backup and repeat closer to the restart."
+    exit 1 ;;
+pihole)
+    [[ ${2:-} =~ ^[1-9][0-9]*$ && -n ${3:-} ]] || { echo "pihole SECONDS OTHER-DNS"; exit 2; }
+    # shellcheck disable=SC1091
+    . /etc/kiwi-server/stack.env || exit 1
+    rt=${STACK_RUNTIME:-podman} dns=${STACK_PREFIX:-km}-pihole
+    "$rt" exec "$dns" dig +short +time=2 +tries=1 pi.hole "@$3" | grep -Eq '^[0-9.]+$' ||
+        { echo "The other master did not answer. Pi-hole stays up."; exit 1; }
+    systemd-run --quiet --collect --unit=kiwi-drill-pihole --on-active="${2}s" "$rt" start "$dns" || exit 1
+    "$rt" stop "$dns" || exit 1
+    echo "Pi-hole is stopped. Its recovery timer runs in $2 seconds." ;;
 master)
     [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "SECONDS?"; exit 2; }
     systemd-run -q --collect --unit kiwi-drill-rolling bash -c "echo stops; /usr/local/bin/kiwi-stack stop; sleep $2; /usr/local/bin/kiwi-stack start; echo started" \
         && echo "down for $2 s from $(date +%T)" ;;
-*) sed -n '2,15p' "$0"; exit 2 ;;
+*) sed -n '2,/^set -/ { /^#/p; }' "$0"; exit 2 ;;
 esac

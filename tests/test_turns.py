@@ -1,6 +1,7 @@
 """Two masters in use, one after the other in their own maintenance windows (turns.py; backlog 211). The scripts run as bash with
 stand-ins for podman and the clock; in network namespaces, with a real link: tests/drills/master-windows-netns.py."""
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -19,6 +20,7 @@ d=%s
 echo "podman $*" >> $d/calls
 case "$*" in
 "inspect -f x km-pihole") exit $(cat $d/nodns 2>/dev/null || echo 0) ;;
+"inspect -f {{.State.Running}} km-pihole") [ -e $d/stopped ] && echo false || echo true ;;
 "exec km-vpn-server timeout"*) printf "$(cat $d/list 2>/dev/null)" ;;
 "exec km-vpn-server cat /dev/shm/kiwi-masters/heard") printf "$(cat $d/mine)" ;;
 "exec km-vpn-server cat /etc/wireguard/masters.state") cat $d/state 2>/dev/null ;;
@@ -83,7 +85,7 @@ class TestTurns(Base):
         write(d + "/now", str(now))
         for x, text in (("podman", PODMAN % d), ("date", "#!/bin/bash\ncat %s/now\n" % d),
                         ("sleep", "#!/bin/bash\necho $(( $(cat %s/now) + $1 * %d )) > %s/now\n[ ! -x %s/onsleep ] || %s/onsleep\n" % (d, fast, d, d, d)),
-                        ("systemctl", "#!/bin/bash\necho \"systemctl $*\" >> %s/calls\n" % d),
+                        ("systemctl", "#!/bin/bash\necho \"systemctl $*\" >> %s/calls\n[ \"$1\" != is-active ]\n" % d),
                         ("systemd-run", "#!/bin/bash\necho \"systemd-run $*\" >> %s/calls\n" % d)):
             write(os.path.join(d, "bin", x), text)
             os.chmod(os.path.join(d, "bin", x), 0o755)
@@ -108,7 +110,8 @@ class TestTurns(Base):
                            env=dict(os.environ, PATH=self.d + "/bin:" + os.environ["PATH"], KIWI_STACK_ENV=self.d + "/stack.env",
                                     KIWI_AGENT_STATE=self.d))
         waits = r.stderr.strip().splitlines()
-        self.assertEqual([x for x in waits if not x.startswith("waiting: ")], [])       # (nothing else goes wrong)
+        if not r.returncode:
+            self.assertEqual([x for x in waits if not x.startswith("waiting: ")], [])       # (nothing else goes wrong)
         return r.returncode, "\n".join(waits + r.stdout.strip().splitlines())
 
     def word(self):
@@ -251,11 +254,173 @@ class TestTurns(Base):
         write(calls, "")
         self.assertEqual(self.run_it("done")[0], 0)
         self.assertTrue(self.word())
-        self.assertNotIn("stop kiwi-master-turn-over.timer", util.read_text(calls))
+        self.assertNotIn("stop kiwi-master-turn-over-", util.read_text(calls))
         os.remove(self.d + "/bin/mktemp")
         self.run_it("done")
         self.assertFalse(self.word(), names)
-        self.assertIn("stop kiwi-master-turn-over.timer", util.read_text(calls))
+        self.assertIn("stop kiwi-master-turn-over-", util.read_text(calls))
+
+    def test_expiry_on_a_full_disk_does_not_leave_the_word_forever(self):
+        self.machine()
+        self.run_it("claim", 90, "job-one")
+        timer = re.search(r"done idle (\S+)", util.read_text(self.d + "/calls")).group(1)
+        self.then("bin/mktemp", "exit 1")
+        self.run_it("done", "idle", timer)
+        self.assertFalse(self.word())
+
+    def test_a_long_apply_keeps_its_turn(self):
+        self.machine()
+        self.assertEqual(self.run_it("claim", 90)[0], 0)
+        token = re.search(r"done idle (\S+)", util.read_text(self.d + "/calls")).group(1)
+        self.then("bin/systemctl", 'if [ "$1" = is-active ] && [ ! -f looked ]; then touch looked; exit 0; fi; exit 1')
+        self.assertEqual(self.run_it("done", "idle", token)[0], 0)
+        self.assertGreater(self.waited(), 0)
+        self.assertFalse(self.word())
+
+    def test_a_late_timer_gives_back_no_later_claim(self):
+        """The timer of a job's claim that waited for an apply gives back nothing that was claimed again since (Gemini A1)."""
+        self.machine()
+        self.run_it("claim", 90)
+        old = re.search(r"done idle (\S+)", util.read_text(self.d + "/calls")).group(1)
+        self.run_it("claim", 90)                # the next master's turn of the same job, or its own window: claimed again
+        self.then("bin/systemctl", '[ "$1" != is-active ]')        # (no apply runs any more)
+        self.assertEqual(self.run_it("done", "idle", old)[0], 0)
+        self.assertTrue(self.word())
+
+    def test_a_master_whose_pihole_is_stopped_takes_its_turn(self):
+        """Update network goes on with a master whose own Pi-hole is stopped, as it did before the claim was strict (Gemini B2);
+        one whose Pi-hole runs and does not answer still stops it."""
+        self.machine()
+        self.other_is(mute="")
+        self.assertEqual(self.run_it("claim", 90)[0], 1)
+        self.assertFalse(self.word())
+        self.other_is(stopped="")
+        rc, said = self.run_it("claim", 90)
+        self.assertEqual((rc, said), (0, "Its own Pi-hole does not run. It takes its turn without its word."))
+        self.assertFalse(self.word())
+
+    def test_no_claim_without_its_timer(self):
+        self.machine()
+        self.then("bin/systemd-run", "exit 1")
+        self.assertNotEqual(self.run_it("claim", 90)[0], 0)
+        self.assertFalse(self.word())
+
+    def test_image_service_cleanup_only_releases_its_own_invocation(self):
+        from unittest import mock
+        self.machine()
+        with mock.patch.dict(os.environ, INVOCATION_ID="one"):
+            self.assertEqual(self.run_it("images")[0], 0)
+        with mock.patch.dict(os.environ, INVOCATION_ID="two"):
+            self.run_it("done", "images")
+            self.assertTrue(self.word())
+        with mock.patch.dict(os.environ, INVOCATION_ID="one"):
+            self.run_it("done", "images")
+            self.assertFalse(self.word())
+
+    def test_a_cut_connection_leaves_the_running_unit_protected(self):
+        self.machine()
+        self.then("bin/systemctl", '[ "$1" = is-active ] && [ -f running ]')
+        self.assertEqual(self.run_it("claim", 90, "job-one")[0], 0)
+        self.other_is(running="")
+        self.run_it("done", "job-one")
+        self.assertTrue(self.word())
+        self.assertIn("--unit=kiwi-master-turn-idle-", util.read_text(self.d + "/calls"))
+        self.other_is(running=None)
+        timer = re.search(r"done idle (\S+)", util.read_text(self.d + "/calls")).group(1)
+        self.run_it("done", "idle", timer)
+        self.assertFalse(self.word())
+
+    def test_the_first_job_upgrades_an_old_helper_and_obeys_its_answer(self):
+        from unittest import mock
+        self.machine()
+        h = self.net().hosts["gate"]
+        path = self.d + "/lib/master-turn.sh"
+        def run(tgt, text):
+            r = subprocess.run(["sh", "-c", text.replace("/var/lib/kiwi-server", self.d + "/lib")],
+                               capture_output=True, env=dict(os.environ, PATH=self.d + "/bin:" + os.environ["PATH"],
+                                                            KIWI_STACK_ENV=self.d + "/stack.env"))
+            if r.returncode:
+                raise util.KiwiError(r.stderr.decode().strip())
+            return r.stdout
+        with careful.master_turn(h, run, lambda _: "gate") as take:
+            take()              # first install, no window yet
+        write(path, "exit 0")
+        with careful.master_turn(h, run, lambda _: "gate") as take:
+            take()
+            self.assertTrue(self.word())
+            take()
+        self.assertFalse(self.word())
+        self.other_is(stopped="", mute="")
+        with mock.patch.object(util, "warn") as warn, careful.master_turn(h, run, lambda _: "gate") as take:
+            take()
+        self.assertIn("without its word", warn.call_args.args[0])
+        self.then("bin/systemd-run", "exit 1")
+        with self.assertRaisesRegex(util.KiwiError, "gate could not claim its turn.*timer"), careful.master_turn(h, run, lambda _: "gate") as take:
+            take()
+
+    def test_stopping_the_job_returns_its_turn(self):
+        # A separate process receives the same signal as a stopped control job.
+        script = """
+import signal
+from types import SimpleNamespace
+from kiwiserver import careful
+def run(tgt, text):
+    print(text.splitlines()[-1], flush=True)
+try:
+    with careful.master_turn(SimpleNamespace(name="gate"), run, lambda _: "gate") as take:
+        take()
+        signal.raise_signal(signal.SIGTERM)
+except KeyboardInterrupt:
+    print("stopped")
+"""
+        r = subprocess.run([sys.executable, "-c", script], env=dict(os.environ, PYTHONPATH=sys.path[0]),
+                           capture_output=True, text=True)
+        self.assertIn("master-turn.sh done job-", r.stdout, r.stderr)
+        self.assertIn("stopped", r.stdout)
+
+    def test_a_fresh_turn_is_not_overridden_by_an_old_wait(self):
+        self.machine()
+        self.other_is(turn="192.0.2.1\n", state="up 5 51823 gate-b\n")
+        write(self.d + "/lib/other-master-since", "%d turn\n" % (self.now - 7 * 86400))
+        self.assertEqual(self.run_it("restart", self.now + 120)[0], 1)
+        self.assertFalse(self.word())
+
+    def test_a_restart_in_progress_keeps_the_word_until_boot(self):
+        self.machine()
+        self.then("bin/systemctl", '[ "$1" = list-jobs ] && echo "99 reboot.target start waiting"')
+        self.assertEqual(self.run_it("claim", 90, "job-one")[0], 0)
+        self.run_it("done", "job-one")
+        self.assertTrue(self.word())
+
+    def test_a_job_a_window_and_another_job_cannot_release_each_other(self):
+        self.machine()
+        self.assertEqual(self.run_it("claim", 90, "job-one")[0], 0)
+        for args in (("done",), ("done", "images"), ("done", "job-two"), ("done", "restart-1")):
+            self.run_it(*args)
+            self.assertTrue(self.word())
+        for args in (("claim", 90, "job-two"), ("images",), ("restart", self.now + 5400, "restart-1")):
+            self.assertNotEqual(self.run_it(*args)[0], 0)
+            self.assertTrue(self.word())
+        self.run_it("done", "job-one")
+        self.assertFalse(self.word())
+        self.assertEqual(self.run_it("restart", self.now + 5400, "restart-1")[0], 0)
+        for owner in ("restart-2", "job-one", "images"):
+            self.run_it("done", owner)
+            self.assertTrue(self.word())
+        self.run_it("done", "restart-1")
+        self.assertFalse(self.word())
+
+    def test_the_first_timer_survives_a_failed_renewal(self):
+        self.machine()
+        self.run_it("claim", 90, "job-one")
+        self.then("bin/systemd-run", "exit 1")
+        self.assertNotEqual(self.run_it("claim", 90, "job-one")[0], 0)
+        self.assertTrue(self.word())
+        self.assertNotIn("systemctl stop", util.read_text(self.d + "/calls"))
+        self.run_it("done", "job-one")
+        for args in (("images",), ("restart", self.now + 5400)):
+            self.assertNotEqual(self.run_it(*args)[0], 0)
+            self.assertFalse(self.word())
 
     def test_a_turn_from_before_the_machines_start_is_over(self):
         self.machine()

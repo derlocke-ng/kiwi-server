@@ -86,6 +86,7 @@ def what(host, roles, action, self_unlock=False):
 # silence that follows was asked for
 GOING_DOWN = "mkdir -p /run/kiwi-server && echo %s > /run/kiwi-server/going-down; "
 DO = {"off": "systemctl poweroff --no-block", "restart": "systemctl reboot --no-block"}
+RESULT = " || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok"
 SCRIPT = {"off": GOING_DOWN % "'switched off by kiwi-server power'" + DO["off"],
           "restart": GOING_DOWN % "'restarted by kiwi-server power'" + DO["restart"]}
 
@@ -96,9 +97,14 @@ def run(host, action, ssh=None, runner=None, why=None):
     go = runner or remote.run
     tgt = remote.reach(host, ssh)
     script = GOING_DOWN % shlex.quote(why) + DO[action] if why else SCRIPT[action]
+    from . import careful, targets
+    if action == "restart":
+        script = targets.restart_now(host, manual=True) + script
     try:
-        go(tgt, script + " || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok")        # (refused: nobody is told it goes)
+        out = go(tgt, script + RESULT)        # (refused: nobody is told it goes)
     except KiwiError as e:
         if "255" not in str(e) and "closed" not in str(e).lower():
             raise
+    else:
+        careful.check_restart(out)
     util.say("%s: %s" % (host.name, "switching off" if action == "off" else "restarting"))

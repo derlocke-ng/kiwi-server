@@ -139,7 +139,7 @@ class TestTheWindow(Fakes):
         # a backup job begins while the control node turns it on, and runs through the window
         answer = self.on() + "; echo 'kn-backup.service loaded activating start x' > %s/job" % self.tmp
         self.fake("systemctl", "")
-        with mock.patch.object(targets, "WINDOW_RESTART", targets.WINDOW_RESTART.replace(
+        with mock.patch.object(targets, "RESTART_GUARDS", targets.RESTART_GUARDS.replace(
                 "systemctl list-units --no-legend", "cat %s/job 2>/dev/null; : --no-legend" % self.tmp)):
             said, restarted = self.window(machine(self="updates"), answer, rings=0)
         self.assertFalse(restarted, said)
@@ -149,6 +149,7 @@ class TestTheWindow(Fakes):
         with mock.patch.object(targets, "WINDOW_RESTART", targets.WINDOW_RESTART.replace("systemctl reboot &&", "systemctl reboot; false &&")):
             said, _ = self.window(machine(self="updates"), self.on(), rings=0)
         self.assertIn("the reboot was refused", said)
+        self.assertTrue(self.there("run/kiwi-server/restart-held"))
         self.assertEqual(self.log("unlock")[-1], "off update")
         self.assertFalse(self.there("run/kiwi-server/going-down"))      # (its Tang clients' reports: it does not go)
 
@@ -156,6 +157,20 @@ class TestTheWindow(Fakes):
         """One of two masters: `rc` 0, it has its turn at once."""
         self.put("lib/master-turn.sh", "echo \"$1\" >> %s/turn.log\n[ $1 != restart ] || { echo 'lychee does not answer'; exit %d; }\n" % (self.tmp, rc))
         return mock.patch.object(turns, "other", lambda host: types.SimpleNamespace(name="lychee"))
+
+    def test_a_missing_turn_helper_on_a_pair_stops_the_restart(self):
+        with mock.patch.object(turns, "other", return_value=types.SimpleNamespace(name="lychee")):
+            said, restarted = self.window(machine(), rings=0)
+        self.assertFalse(restarted, said)
+        self.assertIn("Apply", said)
+        self.assertTrue(self.there("run/kiwi-server/restart-held"))
+
+    def test_a_window_denied_its_turn_does_not_disarm_the_running_job(self):
+        self.fake("kiwi-self-unlock", "exit 0", "sbin")
+        with self.two(1):
+            said, restarted = self.window(machine(self="updates"), rings=0)
+        self.assertFalse(restarted, said)
+        self.assertNotIn("off update", self.log("kiwi-self-unlock"))
 
     def test_one_of_two_masters_waits_for_its_turn_then_has_it_turned_on(self):
         with self.two():
@@ -166,13 +181,21 @@ class TestTheWindow(Fakes):
             said, restarted = self.window(machine(self="updates"), self.on(), rings=0)
         self.assertEqual((self.log("turn"), self.log("asked"), restarted), (["restart"], [], False), said)
 
+    def test_a_stopped_window_returns_its_turn_and_disarms_self_unlock(self):
+        self.fake("flock", 'kill -TERM "$PPID"')
+        with self.two():
+            said, restarted = self.window(machine(self="updates"), self.on(), rings=0)
+        self.assertFalse(restarted, said)
+        self.assertEqual(self.log("turn"), ["restart", "done"])
+        self.assertEqual(self.log("unlock")[-1], "off update")
+
     def test_one_of_two_masters_gives_its_turn_back(self):
         # a backup job begins meanwhile, and runs through the window; or the reboot is refused
         self.fake("systemctl", "")
-        job = targets.WINDOW_RESTART.replace("systemctl list-units --no-legend", "cat %s/job 2>/dev/null; : --no-legend" % self.tmp)
+        job = targets.RESTART_GUARDS.replace("systemctl list-units --no-legend", "cat %s/job 2>/dev/null; : --no-legend" % self.tmp)
         refused = targets.WINDOW_RESTART.replace("systemctl reboot &&", "systemctl reboot; false &&")
         for text, more in ((job, "; echo 'kn-backup.service loaded activating start x' > %s/job" % self.tmp), (refused, "")):
-            with self.two(), mock.patch.object(targets, "WINDOW_RESTART", text):
+            with self.two(), mock.patch.object(targets, "RESTART_GUARDS" if text == job else "WINDOW_RESTART", text):
                 said, _ = self.window(machine(self="updates"), self.on() + more, rings=0)
             self.assertEqual((self.log("turn")[-1], self.log("unlock")[-1]), ("done", "off update"), said)
 
@@ -665,6 +688,14 @@ class TestTurnedOn(unittest.TestCase):
         self.assertRaises(KiwiError, selfunlock.turn_off, machine(), "t", run=lambda t, s: b"slot 2 is the only one\nstays\n")
         selfunlock.turn_off(machine(), "t", run=lambda t, s: b"off\n")
 
+    def test_a_cut_during_self_unlock_takes_back_only_the_updates_key(self):
+        run = mock.Mock()
+        h = machine(self="updates")
+        with mock.patch.object(selfunlock, "turn_on", side_effect=KeyboardInterrupt), mock.patch.object(selfunlock, "turn_off") as off:
+            with self.assertRaises(KeyboardInterrupt):
+                cli.self_unlock_for_update(h, reach=lambda _: "t", run=run)
+            off.assert_called_once_with(h, "t", selfunlock.UPDATE, run=run)
+
     def test_an_update_goes_on_without_it(self):
         ran = lambda t, s, d=b"": b"no tpm\n"       # noqa: E731
         with mock.patch.object(selfunlock.luks, "current_key", return_value="pw"), mock.patch.object(util, "say"):
@@ -683,8 +714,9 @@ class TestAPersonsReboot(unittest.TestCase):
             d = tempfile.mkdtemp(prefix="kiwi-self-")
             self.addCleanup(shutil.rmtree, d, True)
             with open(d + "/systemctl", "w") as fh:
-                fh.write("#!/bin/sh\nexit %d\n" % rc)
+                fh.write('#!/bin/sh\n[ "$1" = reboot ] || exit 0\nexit %d\n' % rc)
             os.chmod(d + "/systemctl", 0o755)
+            os.symlink(shutil.which("true"), d + "/busctl")
             ran = []
 
             def go(tgt, script, d=d, ran=ran):
@@ -692,6 +724,7 @@ class TestAPersonsReboot(unittest.TestCase):
                 ran.append(r)
                 if r.returncode:
                     raise KiwiError("exit status %d" % r.returncode)
+                return r.stdout.encode()
             with mock.patch.object(power.remote, "reach", return_value="t"), mock.patch.object(util, "say"):
                 if want:
                     power.run(machine(), "restart", runner=go)
@@ -699,6 +732,19 @@ class TestAPersonsReboot(unittest.TestCase):
                     self.assertRaises(KiwiError, power.run, machine(), "restart", runner=go)
             self.assertEqual("ok" in ran[0].stdout, want)
             self.assertEqual(os.path.exists(d + "/kiwi-server/going-down"), want)
+
+    def test_a_stopped_power_job_takes_back_its_self_unlock(self):
+        h = machine()
+        h.role = "node"
+        args = cli.build_parser().parse_args(["power", "x.yaml", h.name, "restart", "--self-unlock", "--yes"])
+        fleet = types.SimpleNamespace(select=lambda names: [h], masters=lambda: [])
+        with mock.patch.object(cli, "load", return_value=(fleet, {}, {})), mock.patch.object(cli, "forward_to_control", return_value=False), \
+                mock.patch.object(cli, "unlock_too"), mock.patch.object(cli.remote, "reach", return_value="t"), \
+                mock.patch.object(selfunlock, "turn_on"), mock.patch.object(selfunlock, "turn_off") as off, \
+                mock.patch.object(power, "what", return_value=[]), mock.patch.object(power, "run", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                cli.cmd_power(args)
+            off.assert_called_once_with(h, "t")
 
     def test_hours_alone_turn_nothing_on(self):
         for given in (["--hours", "8"], ["--hours", "8", "--manual"], ["--question", "x"], ["--self", "off", "--hours", "8"], ["--self", "update"],

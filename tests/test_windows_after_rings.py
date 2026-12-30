@@ -55,6 +55,30 @@ class TestWindowsAfterRings(unittest.TestCase):
         h.validate(None)
         return h.warnings
 
+    def test_one_minute_is_saved_and_warned_about_only_where_the_script_restarts(self):
+        from unittest import mock
+        short = {"length_minutes": 1}
+        f = self.fleet({"lime": {"updates": short}, "apple": {"updates": {"length_minutes": 2}},
+                        "off": {"updates": dict(short, enabled=False)}, "ram": {"target": "coreos-ram", "updates": short},
+                        "plain": {"target": "coreos", "updates": short, "unlock": {"rings": []}},
+                        "staged": {"target": "coreos", "updates": short, "unlock": {"rings": ["home"]}}})
+        warning = "This maintenance window is too short to restart in and needs at least two minutes."
+        self.assertEqual(windows.problems(f.hosts["lime"].updates()), [])
+        self.assertEqual(f.hosts["lime"].updates()["length_minutes"], 1)
+        for name in f.hosts:
+            self.assertEqual(warning in self.warnings(f, name), name in ("lime", "staged"), name)
+        self.assertEqual(ui.page_warning({"warnings": f.hosts["lime"].warnings}), warning)
+        row = windows.warning_row(f.hosts["lime"])
+        self.assertIn(warning, str(ui.window_rows({"name": "lime", "facts": {}, "updates": f.hosts["lime"].updates(),
+                                                   "updates_overlap": row})))
+        args = cli.build_parser().parse_args(["check", f.path])
+        with mock.patch.object(cli, "load", return_value=(f, {}, None)), mock.patch.object(cli, "Renderer") as render, \
+                mock.patch.object(cli.util, "warn") as warn, mock.patch.object(cli, "make_tc"), \
+                self.assertRaisesRegex(cli.KiwiError, "no master"):
+            render.return_value.dns_records.return_value = []
+            cli.cmd_check(args)
+        warn.assert_any_call("lime: " + warning)
+
     def test_a_machine_starts_after_its_tang_servers_machines_window(self):
         f = self.fleet({"papaya": tang("home"), "lime": opened_by("home")})
         self.assertEqual(self.window(f, "papaya"), "Sun@03:30+90")          # the Tang server's machine: as set
@@ -731,6 +755,7 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
             fh.write(str(begin + 120))
         self.fake("date", 'case "$*" in *-d*) echo %d ;; *) cat %s/now ;; esac' % (begin, t))
         self.fake("sleep", 'n=$(cat %s/now); echo $((n + $1)) > %s/now' % (t, t))
+        self.fake("flock", "exit 0")
         self.fake("busctl", "")
         self.fake("rpm-ostree", "echo '{}'")
         self.fake("systemctl", 'case "$1" in\nshow) echo "{ OnCalendar=Sun *-*-* 04:15:00 ; next_elapse=x }" ;;\n'
@@ -752,12 +777,11 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
         self.assertTrue(restarted, said)
         self.assertEqual(self.now(), self.BEGIN + 120)              # not a second waited
 
-    def test_a_backup_that_runs_through_a_window_is_said_and_not_waited_for_in_the_next(self):
+    def test_a_backup_that_runs_through_a_window_is_said_and_waited_for_in_the_next(self):
         offsite = "kn-backup-offsite.service loaded activating start Offsite copy"
         said, restarted = self.run_window(offsite, 3 * 3600)
         self.assertFalse(restarted)
-        self.assertIn("but kn-backup-offsite.service still ran at the window's end: the next window, which does not wait "
-                      "for it", said)
+        self.assertIn("but kn-backup-offsite.service still ran at the window's end: the next window", said)
         at, who = self.file("run", "kiwi-server", "restart-held").split(" ", 1)
         self.assertEqual((who, self.file("lib", "window-skipped")), ("kn-backup-offsite.service\n",
                                                                      "%d kn-backup-offsite.service\n" % self.BEGIN))
@@ -769,10 +793,10 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
         # the same window asked again: it still waits
         said, restarted = self.run_window(offsite, 3 * 3600)
         self.assertFalse(restarted)
-        # the next week's window: the copy runs again, and the restart goes ahead at once (rclone resumes it)
-        said, restarted = self.run_window(offsite, 3 * 3600, begin=self.BEGIN + 7 * 86400)
+        # A second backup is protected too.
+        said, restarted = self.run_window(offsite, 600, begin=self.BEGIN + 7 * 86400)
         self.assertTrue(restarted, said)
-        self.assertEqual(self.now(), self.BEGIN + 7 * 86400 + 120)
+        self.assertGreaterEqual(self.now(), self.BEGIN + 7 * 86400 + 600)
         self.assertEqual((self.file("lib", "window-skipped"), self.file("run", "kiwi-server", "restart-held")), (None, None))
         # and the week after it waits for its backups again
         said, restarted = self.run_window("kn-backup.service loaded activating start Backup", 600, begin=self.BEGIN + 14 * 86400)

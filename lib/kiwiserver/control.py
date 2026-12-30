@@ -7917,8 +7917,8 @@ class Control:
         if late:
             mine = ", ".join(h for h in meta["hosts"] if h in masters)
             return "", ("%s is not %s: %s is not back from its restart after %d minutes, and %s carries the network alone. "
-                        "Asked again, it is done" % (mine, "restarted" if meta["action"] == "reboot" else "switched off",
-                                                     " and ".join(late), watchdog.PLANNED_WAIT // 60, mine))
+                        "Try again when %s is back." % (mine, "restarted" if meta["action"] == "reboot" else "switched off",
+                                                       " and ".join(late), watchdog.PLANNED_WAIT // 60, mine, " and ".join(late)))
         return "", ""
 
     def _down_from_jobs(self):
@@ -12298,7 +12298,8 @@ class Control:
                 e["action"] = "update"
             if persons and e["action"] == "update":     # a person asked for the settings alone: Not this time holds the update back
                 e["own_update"] = True
-            if own and h not in kept:
+            # The machine's scheduled update is independent of retries for an earlier request.
+            if own and h not in kept and not meta.get("until"):
                 e["tries"] = int(e.get("tries") or 0) + 1
             if e["tries"] >= self.RETRIES:
                 data.pop(h, None)
@@ -13029,15 +13030,18 @@ class Control:
                 return
             self._tang_window[name] = ends
             self.start("unlock", [name], user="control", at="planned")
-            self.__dict__.setdefault("_tang_planned", {})[name] = boot or self._boots.get(name)     # (its minutes end once it is back)
+            self.__dict__.setdefault("_tang_planned", {})[name] = (boot or self._boots.get(name), question)
         except (KiwiError, OSError, ValueError) as e:       # (its window goes on without it: it stays up)
             util.warn("control: the planned restart of %s: %s" % (name, e))
 
-    def _tang_planned_over(self, name, boot):
-        """It came back from the restart its maintenance window asked for: what was opened for it is taken back now, not at
-        the end of its minutes (the outside review, 4.1)."""
+    def _tang_planned_over(self, name, boot, body=b""):
+        """End the planned minutes once it boots or reports that it canceled this particular restart."""
+        from . import selfunlock
         planned = self.__dict__.setdefault("_tang_planned", {})
-        if name not in planned or not boot or planned[name] == boot:
+        if name not in planned:
+            return
+        before, question = planned[name]
+        if (not boot or before == boot) and selfunlock.asked(body, "tang_over") != question:
             return
         del planned[name]
         try:
@@ -14768,7 +14772,7 @@ class Control:
         before = self._reported_boot(name, sent, now, boot, body)
         if boot and (not last or before != boot):
             self._erase_outlived(name, boot)
-        self._tang_planned_over(name, boot)
+        self._tang_planned_over(name, boot, body)
         for n in sorted(({name} if not last or before != boot else set()) | set(self._opened_ask)):
             try:                    # (before the restart's job says that it is back)
                 with self._opened_lock:

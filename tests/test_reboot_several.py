@@ -90,8 +90,8 @@ class Machines:
         if script.endswith(careful.TURN_SCRIPT):
             self.turns.append("asked " + tgt)
             return b"turn\n" if tgt == self.window else b""
-        if script in (careful.CLAIM % careful.CLAIM_FOR, careful.UNCLAIM):
-            self.turns.append(("done " if script == careful.UNCLAIM else "claims ") + tgt)
+        if "master-turn.sh claim 90 job-" in script or "master-turn.sh done job-" in script:
+            self.turns.append(("done " if "master-turn.sh done job-" in script else "claims ") + tgt)
             return b""
         self.guards[tgt] = self.now
         return b"rings-silent\nasked\n" if tgt in self.silent else b"asked\n"         # (its guards)
@@ -203,8 +203,8 @@ class TestOneAfterTheOther(unittest.TestCase):
         """Each master says that it goes before the other one is looked at, so that one's own maintenance window waits (turns.py)."""
         m = Machines(host("sorbet", "master"), host("compote", "master"), host("mango"))
         self.assertEqual(m.go()[1], "")
-        self.assertEqual(m.turns, ["reboots mango", "claims sorbet", "asked compote", "asked compote", "reboots sorbet", "done sorbet",
-                                   "claims compote", "asked sorbet", "asked sorbet", "reboots compote", "done compote"])
+        self.assertEqual(m.turns, ["reboots mango", "claims sorbet", "asked compote", "claims sorbet", "asked compote", "reboots sorbet", "done sorbet",
+                                   "claims compote", "asked sorbet", "claims compote", "asked sorbet", "reboots compote", "done compote"])
         m = Machines(host("sorbet", "master"), host("compote", "master"))           # compote's own window has begun: both stay as they are
         m.window = "compote"
         said, err = m.go()

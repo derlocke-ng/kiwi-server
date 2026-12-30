@@ -1289,10 +1289,7 @@ def make(answers, fleet_dir, run=None):
         provider_target = master_target(a.get("master_where"))
         system = systems.get(provider_target) if provider_target else systems.for_add("master")
         hosts[m] = {"role": "master", "target": system.NAME, "disk": a.get("master_disk") or "auto", "master": master}
-        if hasattr(system, "new_install"):
-            system.new_install(hosts[m])
-        else:
-            hosts[m]["unlock"] = {"ssh": True}
+        system.new_master(hosts[m])
     if a.get("master_where") in providers.PROVIDERS:
         hosts[m]["vps"] = {"provider": a["master_where"]}
         if a.get("provider_server"):    # picked from the hoster's list: the install knows which one

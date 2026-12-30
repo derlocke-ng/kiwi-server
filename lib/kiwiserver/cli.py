@@ -33,7 +33,8 @@ from . import osimage as osimagemod, ownapply, reinstall as reinstallmod, renew 
 from .areas import NOT_REMOVED
 from .config import TARGETS
 from .targets.armbian import build as armbian_build, image as armbian_t  # noqa: F401 (old imports)
-from .targets.coreos import install as coreos_t
+from .targets.coreos import install as coreos_t  # noqa: F401
+from .targets.coreos.disk import COREOS_LUKS_MIB  # noqa: F401
 from .targets.coreos_ram import live as ram_t
 from .targets.debian import install as debian_t  # noqa: F401
 from .util import KiwiError
@@ -2479,7 +2480,7 @@ def disk_opens(fleet, h):
     no LUKS password on record yet, while its media encrypt the disk (with the TPM until the first apply): "not installed yet"."""
     way = unlock._way(h)
     fresh = not (fleet_state(fleet).get("applied") or {}).get(h.name)
-    return "not installed yet" if way == "not encrypted" and fresh and systems.get(h.target).MEDIA == "ignition" and atrestmod.written(h) else way
+    return "not installed yet" if way == "not encrypted" and fresh and systems.get(h.target).disk.pending_install(h) else way
 
 
 def vpn_open(ms, host, role, page=""):
@@ -4418,9 +4419,6 @@ def vps_server(client, fleet, name, override):
     return server if isinstance(client, providers.Provider) else server["raw"]
 
 
-COREOS_LUKS_MIB = 3500
-
-
 def _iso_key(host):
     """A name of its own for every upload: netcup booted the previous ISO of the same name."""
     return "kiwi-%s-%d-%s.iso" % (host.name, time.time(), os.urandom(8).hex())
@@ -4705,11 +4703,7 @@ def vps_install(args, fleet, client, server):
     anew = providers.reinstalls(client.id)
     if anew:
         reinstallmod.ready(h, client, server)
-    memory = server.get("memory_mb") or 0
-    if systems.get(h.target).MEDIA != "preseed" and unlock.wanted(h) and memory and memory < COREOS_LUKS_MIB:
-        raise KiwiError("%s has %d MiB of memory, and encrypting a CoreOS root copies the whole root into memory at the first boot: "
-                        "it runs out and stops in emergency mode, with nothing to see from here. Give it about 4 GiB, or target: debian"
-                        % (h.name, memory))
+    systems.get(h.target).disk.check_install_memory(h, server.get("memory_mb") or 0)
     disks = client.disks(sid) if "disks" in client.can and (not ram or p["scratch"]) else None
     want = disks[0].get("device") if disks and not ram else None
     if want and h.cfg.get("disk") not in (want, "auto"):
@@ -7212,8 +7206,9 @@ def cmd_apply(args):
                               "%s: its name %s resolves on the VPN only, and no other address of it is on record here: give "
                               "it one with Apply over IP address" % (h.name, h.hostname))
         try:
-            if not args.no_run and systems.get(h.target).SWITCHES:
-                coreos_t.wait_for_ucore(h.name, tgt)    # a fresh one restarts twice by itself first
+            system = systems.get(h.target)
+            if not args.no_run and hasattr(system, "wait_for_install"):
+                system.wait_for_install(h.name, tgt)    # a fresh one restarts twice by itself first
             refuse_older_page(h, tgt)       # before anything changes there
             seedlinemod.refuse(fleet, h, tgt)
             refuse_older_copy(fleet, h, tgt)        # (the last of the refusals: it also ends a record on the machine that is over)
@@ -7222,8 +7217,8 @@ def cmd_apply(args):
                 # before the role script: its secrets must not land on a disk the old key opens
                 luks.swap(h, tgt, keep=lambda: st.exists() and st.sync())
                 reinstallmod.finish(h, tgt)
-                if systems.get(h.target).MEDIA == "board" and systems.get(h.target).encrypted(h.cfg):
-                    unlock.grow(h, tgt)     # before the role: its images do not fit the image's 2 GB root
+                if hasattr(system.disk, "before_role"):
+                    system.disk.before_role(h, tgt)
             elif luks.uses_one_time_key(h) and luks.one_time_key(h):
                 util.warn("%s: apply --no-run sends the role script with its secrets without replacing the one-time LUKS password. "
                           "Run apply on the new installation to replace it." % h.name)
@@ -7350,13 +7345,11 @@ def cmd_apply(args):
                         util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks as before until an apply "
                                   "after they answer" % (h.name, e))
                         data_disk_keys(h, tgt, away=True)
-                        if systems.get(h.target).BOOT == "dracut":
-                            unlock.drop_standin(h, tgt)
+                        system.disk.without_rings(h, tgt, control=True, failed=True)
                         renew_boot_ssh(h, tgt, servers)
-                elif systems.get(h.target).BOOT == "dracut":
-                    unlock.drop_standin(h, tgt)
-                if not unlock.wanted(h) and (systems.get(h.target).INSTALLS
-                                             or (systems.get(h.target).MEDIA == "board" and systems.get(h.target).encrypted(h.cfg))):
+                else:
+                    system.disk.without_rings(h, tgt, control=True)
+                if not unlock.wanted(h) and system.disk.can_unbind(h):
                     unlock.unbind_rings(h, tgt)     # as any other machine's: Tang servers taken out of the fleet go from its disk
                 data_disk_keys(h, tgt)
                 if unlock.ssh_only(h):      # its LUKS password over SSH at boot: the one machine on site most of all
@@ -7473,10 +7466,8 @@ def cmd_apply(args):
                     unlock.bind(h, tgt, servers)
                 except KiwiError as e:
                     tang_away(h, tgt, servers, e)
-            elif systems.get(h.target).BOOT == "dracut":      # the starter's TPM, on a machine with no rings: the console key instead
-                unlock.drop_standin(h, tgt)
-            elif systems.get(h.target).PASSWORD_ON_MEDIA and luks.uses_one_time_key(h):    # encrypted, no ring: its key only
-                remote.run(tgt, unlock.INSTALL_KEY_ONLY)
+            else:
+                system.disk.without_rings(h, tgt)
             if unlock.ssh_only(h):          # no ring: its boot system's key on record at every apply too
                 try:
                     unlock.boot_ssh(h, tgt)
@@ -7484,8 +7475,7 @@ def cmd_apply(args):
                     util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
             elif not unlock.wanted(h):      # Boot SSH off: out of its boot system (with Tang servers: unlock.bind)
                 unlock.boot_ssh_off(h, tgt)
-            if not unlock.wanted(h) and (systems.get(h.target).INSTALLS
-                                         or (systems.get(h.target).MEDIA == "board" and systems.get(h.target).encrypted(h.cfg))):
+            if not unlock.wanted(h) and system.disk.can_unbind(h):
                 unlock.unbind_rings(h, tgt)     # rings taken out of the fleet: their bindings go too
                 if b"removed" in remote.run(tgt, unlock.REMOVE_LEASH):     # (and a leash with them: it had nothing to watch)
                     util.say("%s: the leash is off" % h.name)
@@ -7887,8 +7877,7 @@ def renew_boot_ssh(h, tgt, servers):
         unlock.boot_ssh_off(h, tgt)         # (off: out of its boot system, backlog 535)
         return
     try:
-        if not unlock.debian_like(h):       # CoreOS brings up no network there unless its boot is told to
-            remote.run(tgt, unlock.BOOT_NETWORK_COREOS, ("\n".join(unlock.boot_network_kargs(h)) + "\n").encode())
+        unlock._ssh_network(h, tgt)
         unlock._initramfs_ssh(h, tgt, servers)
     except KiwiError as e:
         util.warn("%s: its Boot SSH was not updated (%s): after a restart Unlock disk may not open it, its LUKS password at its "
@@ -7912,10 +7901,8 @@ def tang_away(h, tgt, servers, e):
     else:
         util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks with its LUKS password until an apply "
                   "after they answer" % (h.name, e))
-    if not bound and systems.get(h.target).BOOT == "dracut":
-        unlock.drop_standin(h, tgt)
-    elif not bound:
-        remote.run(tgt, unlock.INSTALL_KEY_ONLY)
+    if not bound:
+        systems.get(h.target).disk.without_rings(h, tgt, failed=True)
     data_disk_keys(h, tgt, away=True)
     renew_boot_ssh(h, tgt, servers)
 
@@ -11448,7 +11435,7 @@ def _render_or_build(args, build):
                 _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
                 o = r.build(h, cache_dir_for(args))
                 util.say("%s: %s (%d MB)" % (h.name, o.iso, thin.size(thin.find(o.iso) or o.iso) >> 20))
-                if luks.uses_one_time_key(h) and not luks.opens_itself_once(h) and not (systems.get(h.target).MEDIA == "board" and util.from_an_app()):   # (a board's: its build said it)
+                if luks.uses_one_time_key(h) and not luks.opens_itself_once(h) and not systems.get(h.target).disk.password_announced():   # (a board's: its build said it)
                     util.say("%s: at its first boot the disk asks for the one-time LUKS password in %s" % (h.name, luks.once_file(h)))
             else:
                 o, produced = r.render(h)

@@ -1,6 +1,7 @@
 """Fedora CoreOS in RAM: the live system with its Ignition, started from its media every time (live.py). Masters only."""
+from .. import _boot as boot
 from .. import _iso_actions as actions  # noqa: F401
-from . import media  # noqa: F401
+from . import disk, media  # noqa: F401
 
 NAME = "coreos-ram"
 ADD = ()
@@ -17,8 +18,8 @@ INSTALLS = False
 NETBOOT = hasattr(media, "netboot")
 ADOPT = ""
 PASSPHRASE = PASSWORD_ON_MEDIA = False
-BOOT = ""
-BOOT_SSH_PORT = 22
+BOOT = boot.NAME
+BOOT_SSH_PORT = boot.SSH_PORT
 UPDATES = "image"
 FIREWALL = "nftables"
 RUNTIME = "image"

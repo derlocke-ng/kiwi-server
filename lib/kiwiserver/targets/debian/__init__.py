@@ -1,6 +1,6 @@
 """Debian stable: its installer reads a preseed (install.py) and encrypts the disk with the LUKS password it is given."""
 from .. import _iso_actions as actions  # noqa: F401
-from . import media  # noqa: F401
+from . import boot, disk, media  # noqa: F401
 
 NAME = "debian"
 ADD = ("home", "choice", "takeover", "master")
@@ -18,8 +18,8 @@ NETBOOT = hasattr(media, "netboot")
 ADOPT = "ssh"
 PASSPHRASE = True
 PASSWORD_ON_MEDIA = True
-BOOT = "initramfs-tools"
-BOOT_SSH_PORT = 2222
+BOOT = boot.NAME
+BOOT_SSH_PORT = boot.SSH_PORT
 UPDATES = "apt"
 FIREWALL = "nftables"
 RUNTIME = "packages"
@@ -126,6 +126,9 @@ def new_install(host):
     # A one-time key for the first boot, handed to the boot system over SSH.
     host[BLOCK] = {"encrypt": True}
     host["unlock"] = dict({"ssh": True}, **(host.get("unlock") or {}))
+
+
+new_master = new_install
 
 
 def setup_fields(network, ring, *, as_is, inherited_disk, arch, **options):

@@ -1,5 +1,5 @@
 """uCore: installed as Fedora CoreOS (../coreos/install.py), it switches to its own image with two restarts."""
-from ..coreos import encrypted, first_on_site, noswap, one_time_password, window_files  # noqa: F401
+from ..coreos import boot, disk, encrypted, first_on_site, noswap, one_time_password, window_files  # noqa: F401
 
 from .. import _iso_actions as actions  # noqa: F401
 from . import media  # noqa: F401
@@ -19,8 +19,8 @@ INSTALLS = True
 NETBOOT = hasattr(media, "netboot")
 ADOPT = ""
 PASSPHRASE = PASSWORD_ON_MEDIA = False
-BOOT = "dracut"
-BOOT_SSH_PORT = 22
+BOOT = boot.NAME
+BOOT_SSH_PORT = boot.SSH_PORT
 UPDATES = "rpm-ostree"
 FIREWALL = "firewalld"
 RUNTIME = "image"
@@ -28,6 +28,11 @@ ROLLBACK = True
 SWITCHES = True
 IN_RAM = False
 LIKE = ""
+
+
+def wait_for_install(name, tgt):
+    from ..coreos import install
+    install.wait_for_ucore(name, tgt)
 
 
 def os_updates(host):

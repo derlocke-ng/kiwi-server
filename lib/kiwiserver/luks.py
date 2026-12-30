@@ -17,6 +17,7 @@ import sys
 import time
 
 from . import targets as systems
+from .targets.coreos import disk as _coreos_disk
 from . import atrest, remote, util
 from .util import KiwiError
 
@@ -185,37 +186,8 @@ exit 3
 '''
 
 
-BOOT_KEY = "kiwi-install.key"       # on the boot partition of such a CoreOS machine, until its first apply
-
-# After the first apply of a machine that a provider's stock system installed (reinstall.py): nothing opens its disk from the boot
-# partition any more, and what the first login needed goes. Every line can run again after a run that was cut off, and "clean" is said
-# only when all of it was looked at. A kernel argument that is still in /proc/cmdline names a file that is gone.
-FORGET_BOOT_KEY = _PRELUDE + atrest.OWN_DISKS + r'''
-key=/boot/@KEY@
-stays() { echo "$1" >&2; exit 5; }
-if [ -e $key ]; then
-    own_disk
-    if cryptsetup open --test-passphrase --key-file=$key "$dev" >/dev/null 2>&1; then
-        stays "$dev still opens with the one-time LUKS password on its boot partition"
-    fi
-    unshare -m sh -c "mount -o remount,rw /boot && { shred -u $key 2>/dev/null || rm -f $key; } && sync && [ ! -e $key ]" ||
-        stays "$key could not be removed"
-fi
-if [ -f /etc/crypttab ]; then sed -i '/^root[[:space:]].*[[:space:]]\/etc\/luks\/root\([[:space:]]\|$\)/d' /etc/crypttab || stays "/etc/crypttab could not be changed"; fi
-systemctl disable --quiet @UNIT@ 2>/dev/null || true
-rm -f /etc/luks/root /etc/systemd/system/@UNIT@ @NUMBER@ /etc/kiwi-server/first-login.sh || stays "the files of the first login could not be removed"
-gone=
-for i in 1 2 3 4 5 6 7; do
-    if args=$(rpm-ostree kargs 2>/dev/null); then
-        k=$(printf '%s\n' "$args" | tr ' ' '\n' | grep -m1 '^rd[.]luks[.]key=[^=]*=/@KEY@:LABEL=boot$' || true)
-        if [ -z "$k" ]; then gone=yes; break; fi
-        rpm-ostree kargs --delete-if-present="$k" >/dev/null 2>&1 && continue
-    fi
-    sleep @PAUSE@
-done
-[ -n "$gone" ] || stays "the kernel argument for the one-time LUKS password could not be removed"
-echo clean
-'''.replace("@KEY@", BOOT_KEY).replace("@UNIT@", "kiwi-first-login.service").replace("@NUMBER@", "/etc/kiwi-server/first-login")
+BOOT_KEY = _coreos_disk.BOOT_KEY
+FORGET_BOOT_KEY = _PRELUDE + atrest.OWN_DISKS + _coreos_disk.FORGET_BOOT_KEY
 
 
 def forget_boot_key(host, tgt):
@@ -311,10 +283,7 @@ def _make(path, length, chosen=""):
 def opens_itself_once(host):
     """CoreOS at a provider whose servers have no TPM and no drive (reinstall.py): its install media carry a one-time LUKS password, and
     until the first apply its disk opens with it from the boot partition. uCore restarts twice before that apply."""
-    from . import providers
-    co = host.cfg.get("coreos") or {}
-    return systems.get(host.target).MEDIA == "ignition" and providers.reinstalls(host.provider()) and bool(host.cfg.get("encryption", True)) \
-        and not co.get("luks") and not co.get("boot_device")
+    return systems.get(host.target).disk.opens_itself_once(host)
 
 
 def _installed_once(host):
@@ -334,7 +303,7 @@ def uses_one_time_key(host):
 def _block(host):
     """The settings with its `reencrypt`: its own system's, else debian's (the others have none)."""
     s = systems.get(host.target)
-    return host.cfg.get(s.BLOCK if s.PASSPHRASE else "debian") or {}
+    return host.cfg.get(s.BLOCK if s.PASSPHRASE else systems.LEGACY_REENCRYPT_BLOCK) or {}
 
 
 def _set_key(host):

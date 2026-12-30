@@ -138,7 +138,7 @@ class TestLowMemory(unittest.TestCase):
 
     def test_every_script_that_keeps_the_bindings_key_drops_the_warning(self):
         lib = os.path.dirname(os.path.abspath(unlock.__file__))
-        for name in ("unlock.py", "machineagent.py", "clientagent.py", "selfunlock.py"):
+        for name in ("unlock.py", "targets/coreos/slots.py", "machineagent.py", "clientagent.py", "selfunlock.py"):
             with open(os.path.join(lib, name)) as f:
                 lines = f.read().splitlines()
             for n, ln in enumerate(lines):

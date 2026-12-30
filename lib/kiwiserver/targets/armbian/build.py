@@ -31,6 +31,7 @@ import time
 from . import wired
 from ... import bootrelay, config, luks, util
 from ...util import KiwiError
+from . import boot
 
 CONTAINER = "kiwi-armbian-build"
 IMAGE = "docker.io/library/ubuntu:24.04"
@@ -346,7 +347,7 @@ def compile_args(cfg):
         ("KERNEL_CONFIGURE", "no"), ("CRYPTROOT_ENABLE", "yes"), ("CRYPTROOT_PARAMETERS", "--pbkdf pbkdf2 " + luks.FORMAT_OPTIONS), ("CRYPTROOT_SSH_UNLOCK", "yes"),
         # an .img.xz with its SHA-256 beside it: what image writers take (balenaEtcher, Raspberry Pi Imager, GNOME Disks,
         # xzcat | dd), a third of the size to download to a phone or PC (backlog 539)
-        ("CRYPTROOT_SSH_UNLOCK_PORT", "2222"), ("PREFER_DOCKER", "no"), ("COMPRESS_OUTPUTIMAGE", "sha,xz")))
+        ("CRYPTROOT_SSH_UNLOCK_PORT", str(boot.SSH_PORT)), ("PREFER_DOCKER", "no"), ("COMPRESS_OUTPUTIMAGE", "sha,xz")))
 
 
 def check_builder_dir(host):

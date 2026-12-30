@@ -468,7 +468,7 @@ class Host:
         if isinstance(c.get("unlock"), dict) and c["unlock"].get("ssh") is None:
             # Boot SSH on for every encrypted machine that can have it, unless it is turned off (unlock.ssh: false). A copy:
             # the merged block may be the defaults' own
-            c["unlock"] = dict(c["unlock"], ssh=bool(systems.get(self.target).BOOT) and self._disk_encrypted())
+            c["unlock"] = dict(c["unlock"], ssh=bool(systems.get(self.target).boot.SERVER) and self._disk_encrypted())
         for where, block in (("defaults.%s" % self.role, fleet.defaults.get(self.role)),
                              ("hosts.%s.%s" % (name, self.role), overrides.get(self.role))):
             if self.role and block is not None and not isinstance(block, dict):      # (`node: cloud`: a Python error)
@@ -489,10 +489,9 @@ class Host:
     def _disk_encrypted(self):
         """Its disk is encrypted, by the fleet file. CoreOS and uCore with `encryption: false`: by the LUKS password on record too,
         turned off in the settings it still opens the disk that is in the machine (as unlock._way)."""
-        from . import luks
         c, s = self.cfg, systems.get(self.target)
-        return bool((c.get("unlock") or {}).get("rings")) or bool(s.BOOT) and s.encrypted(c) \
-            or s.BOOT == "dracut" and os.path.isfile(luks.key_file(self))
+        return bool((c.get("unlock") or {}).get("rings")) or bool(s.boot.SERVER) and s.encrypted(c) \
+            or s.disk.saved_key(self)
 
     # ---- derived values -------------------------------------------------
     @property

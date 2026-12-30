@@ -1,6 +1,6 @@
 """Fedora CoreOS: Butane, converted to Ignition, in its own installer (install.py; uCore's too)."""
 from .. import _iso_actions as actions  # noqa: F401
-from . import media  # noqa: F401
+from . import boot, disk, media  # noqa: F401
 
 NAME = "coreos"
 ADD = ("home", "starter", "provider")
@@ -17,8 +17,8 @@ INSTALLS = True
 NETBOOT = hasattr(media, "netboot")
 ADOPT = "starter"
 PASSPHRASE = PASSWORD_ON_MEDIA = False
-BOOT = "dracut"
-BOOT_SSH_PORT = 22
+BOOT = boot.NAME
+BOOT_SSH_PORT = boot.SSH_PORT
 UPDATES = "zincati"
 FIREWALL = "nftables"
 RUNTIME = "image"
@@ -108,6 +108,11 @@ def add_fields(picker, name, asked_gateway):
     return [_f("address", "IP address", required=True, placeholder="192.168.1.40"),
             _f("code", "Setup code", required=True, placeholder="abcd-1234",
                help="The code on the machine's screen: it shows that you are at that machine.")] + picker + [name, at_boot_field()] + asked_gateway
+
+
+def new_master(host):
+    """The provider reinstalls from its stock system. Boot SSH is available from the start."""
+    host["unlock"] = {"ssh": True}
 
 
 def first_on_site(host):

@@ -12126,7 +12126,10 @@ class TestUnlock(Base):
         self.assertEqual(run("root=UUID=x rd.neednet=1 %s" % want[1]), ("", ""))   # already there: nothing
         out, did = run("rd.neednet=1 ip=dhcp")                                 # its own ip= stays
         self.assertEqual((out, did), ("", ""))
-        self.assertIn("BOOT_NETWORK_COREOS", util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "unlock.py")).split("def bind(")[1])
+        from kiwiserver import targets
+        with mock.patch.object(remote, "run", return_value=b"") as send:
+            targets.get(h.target).boot.after_bind(h, "t")
+            send.assert_called_once_with("t", unlock.BOOT_NETWORK_COREOS, ("\n".join(want) + "\n").encode())
         self.assertIn("ostree admin finalize-staged", unlock.BOOT_NETWORK_COREOS)          # (a power cut keeps them)
 
     def test_via_names_the_way_to_a_ring_off_the_lan(self):

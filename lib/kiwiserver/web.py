@@ -9638,9 +9638,9 @@ def make_app(control: Control):
         people = uimod.account_people(control.accounts_read("list") or [])
         return dict(got, host=host, app=app, admins=[p["name"] for p in people if p.get("admin") and not p.get("off")])
 
-    def sign_on_do(host, app, join, who):
-        """`join` {the app's own user: whose account it is, "-" for nobody's}. An app without single sign-on gets it, and they are taken over
-        with the apply; else a job does it now. (the job's id, what Enable says)."""
+    def sign_on_do(host, app, join, who, enable=True):
+        """`join` {the app's own user: whose account it is, "-" for nobody's}. An app without single sign-on gets it (`enable` False: not here), and they are
+        taken over with the apply; else a job does it now. (the job's id, what Enable says)."""
         v = sign_on_view(host, app)
         mine = {u["user"] for u in v["users"] if u["how"] == "join"}
         if not all(k in mine and a in ["-"] + v["accounts"] for k, a in join.items()):
@@ -9653,6 +9653,8 @@ def make_app(control: Control):
             return control.start("handover", [host], user=who, module=app, at=",".join(pairs)), {}
         if pairs:
             control.accounts("join", "%s@%s" % (app, host), *pairs, user=who)
+        if not enable:
+            return "", {}
         return "", dict(accounts_act("connect", who, name=host, note=app), note="")
 
     @app.get("/accounts/sign-on/{host}/{app}")
@@ -9693,7 +9695,8 @@ def make_app(control: Control):
 
     @app.post("/api/accounts/sign-on/{host}/{app}")
     async def api_sign_on_do(request: Request, host: str, app: str):
-        """{"join": {USER: account, or "-"}} -> {"job": id}, or {"job": ""} where single sign-on is enabled and an apply does the rest."""
+        """{"join": {USER: account, or "-"}} -> {"job": id}, or {"job": ""} where single sign-on is enabled and an apply does the rest; with
+        "enable": false that is only noted (accounts join)."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -9702,7 +9705,7 @@ def make_app(control: Control):
         if body is None or not isinstance(join, dict) or not all(isinstance(x, str) for x in join.values()):
             return JSONResponse({"error": 'a JSON object: {"join": {user: account}}'}, status_code=400)
         try:
-            return {"job": (await run_in_threadpool(sign_on_do, host, app, join, who))[0]}
+            return {"job": (await run_in_threadpool(sign_on_do, host, app, join, who, body.get("enable") is not False))[0]}
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
 
@@ -9720,7 +9723,7 @@ def make_app(control: Control):
         if not u:
             return login_page()
         form = await request.form()
-        chosen = [k[7:] for k in form if k.startswith("rotate:")]
+        chosen = [k[7:] for k, v in form.items() if k.startswith("rotate:") and v in ("on", "yes")]
         over = {k[5:]: str(v) for k, v in form.items() if k.startswith("take:")}
         place = "/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe="")
         try:

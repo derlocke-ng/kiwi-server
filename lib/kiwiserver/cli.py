@@ -8801,7 +8801,7 @@ def cmd_control(args):
         got = controlsync.offboard_api(fleet_dir, name, body, key)
         if args.yes and not args.mark and not got.get("record"):
             chosen = [k for k in args.only.split(",") if k] if args.only is not None else [s["key"] for s in got.get("steps") or [] if s["on"]]
-            got = controlsync.offboard_api(fleet_dir, name, dict({"rotate": chosen}, **({"over": over} if over else {})), key)
+            got = controlsync.offboard_api(fleet_dir, name, dict({"rotate": chosen}, **({"over": over} if over else {}), **({"last": True} if args.last else {})), key)
             for s in [s for s in (got.get("record") or {}).get("steps") or [] if s["key"] in ((got.get("record") or {}).get("also") or [])]:
                 if not args.porcelain:      # (what the control node added to what was asked for, and why)
                     util.say("%s rotated too: %s" % (s["title"], s.get("why") or ""))
@@ -9806,6 +9806,12 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
         for _u, to, pid in want:
             if to and not pid:
                 raise util.NamedError("no-such-account", "there is no account called %s" % to)
+        if to_control_node(fleet.dir) and not args.ssh:     # (its state is what the apply reads: a note of this computer alone was read by nobody)
+            from . import controlsync
+            got = controlsync.join_api(fleet.dir, m["name"], app, {u: to or "-" for u, to, _pid in want})
+            util.say("the control node does it now" if got.get("job") else "noted at the control node: with the next apply of %s" % m["name"])
+            print(json.dumps({"app": key, "job": got.get("job") or "", "users": [{"user": u, "account": to, "done": False} for u, to, _pid in want]}))
+            return
     failed, out = [], []
     for user, to, pid in want:
         try:
@@ -18144,6 +18150,7 @@ def build_parser():
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")
     s.add_argument("--only", metavar="KEYS", help="offboard: rotate only these, as listed (ssh,seed,luks …); empty: none")
     s.add_argument("--over", metavar="APP=WHO,…", help="offboard: who takes over in an app, as listed (cloud@papaya=carla); nobody: it stays there")
+    s.add_argument("--last", action="store_true", help="offboard: also the last admin (what is listed says so)")
     s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line; give=over:APP with --over APP=WHO: an app that did not answer before")
     s.add_argument("--person", metavar="WHO", help="controllers: NAME=WHO, whose it is: an account, shared or nobody; add, invite, device: "
                                                    "WHO the device or new controller belongs to")

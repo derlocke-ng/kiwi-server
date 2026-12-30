@@ -3487,7 +3487,8 @@ class OffboardPages:
             "account-offboard": lambda name, *_t: self.offboard(name),
             "account-offboard-go": lambda name, typed=None: self.offboard(name, ["--yes", "--only", ",".join(
                 k[7:] for k, v in (typed or dict()).items() if k.startswith("rotate:") and v), "--over", ",".join(
-                "%s=%s" % (k[5:], v) for k, v in (typed or dict()).items() if k.startswith("take:"))]),
+                "%s=%s" % (k[5:], v) for k, v in (typed or dict()).items() if k.startswith("take:") and v)]
+                + ["--last"] * bool(getattr(self, "offboard_last", False))),        # (its place said that this is the last admin, as the page's question does)
             "offboard-retry": lambda rest, *_t: self.offboard_mark("retry", rest),
             "offboard-skip": lambda rest, *_t: self.offboard_mark("skip", rest),
             "offboard-done": lambda rest, *_t: self.offboard_mark("done", rest),
@@ -3519,8 +3520,8 @@ class OffboardPages:
 
     def offboard_shown(self, got, said, changed):
         if not isinstance(got, dict):
-            self.win.toast(said)
-            return
+            return self.offboard_refused(said)
+        self.offboard_last = got.get("last_admin")
         if getattr(self, "offboard_page", None) is not None and self.nav.get_visible_page() is self.offboard_page:
             # after a step: the place anew, not a second one on top. Not a person's Back: the list is not asked again
             # in its place (Retry, Skip, Done and Refresh led back to Accounts)
@@ -3547,20 +3548,42 @@ class OffboardPages:
         self.offboard_back = self.offboard_page.connect("hidden", lambda *_: self.load()) if changed else None
         self.push(self.offboard_page)
 
+    def offboard_refused(self, said):
+        self.win.toast(said)
+
 
 class OffboardDialog(OffboardPages, Area):
     """Offboard NAME from a controller's or a device's Person…: somebody without an account stands in no list of the accounts."""
 
     def __init__(self, win, name):
         super().__init__(title="Offboard %s" % name, content_width=660, content_height=720)
-        self.win, self.name, self.nav = win, name, Adw.NavigationView()
+        self.win, self.name, self.nav, self.asking = win, name, Adw.NavigationView(), False
         self.set_child(self.nav)
-        self.push(Adw.NavigationPage(title="Offboard %s" % name, child=Adw.StatusPage(
-            title="Asking the control node…", child=Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER))))
-        self.offboard(name)
+        self.ask()
+
+    def ask(self):
+        """The first page while the control node is asked: what it answers stands in its place, never on top of it."""
+        self.wait_for("Asking the control node…", "", Gtk.Spinner(spinning=True, halign=Gtk.Align.CENTER))
+        self.offboard(self.name)
+
+    def wait_for(self, title, said, child):
+        tb = Adw.ToolbarView(content=Adw.StatusPage(title=title, description=GLib.markup_escape_text(said), child=child))
+        tb.add_top_bar(Adw.HeaderBar())
+        self.nav.replace([Adw.NavigationPage(title="Offboard %s" % self.name, child=tb)])
+        self.asking = True
 
     def push(self, page):
+        if self.asking:
+            self.asking = False
+            return self.nav.replace([page])
         self.nav.push(page)
+
+    def offboard_refused(self, said):
+        if not self.asking:                 # (a step that did not work: its page stays)
+            return self.win.toast(said)
+        again = Gtk.Button(label="Retry", halign=Gtk.Align.CENTER, css_classes=["pill"])
+        again.connect("clicked", lambda *_: self.ask())
+        self.wait_for("Not offboarded", said, again)
 
     def load(self):
         """Nothing is left of it, or a step back: the lists behind it anew."""
@@ -3625,7 +3648,8 @@ class AccountsDialog(OffboardPages, Area):
         threading.Thread(target=work, daemon=True).start()
 
     def act(self, args, done_text, show=None, then=None):
-        """One change, beside the window; then the list again, or `then`. `show`: what of the answer to show (a code, a link)."""
+        """One change, beside the window; then the list again, or `then`. `show`: what of the answer to show (a code, a link). `done_text`: what to say, or
+        a function of the command's answer."""
         path = self.win.doc.path
 
         def work():
@@ -3646,6 +3670,11 @@ class AccountsDialog(OffboardPages, Area):
             if answer.get("used"):
                 note += "\n\n" + uimod.used_text(answer["used"])
             TextDialog(title, "%s\n\n%s" % (answer.get(key, ""), note), mono=False).present(self.win)
+        if callable(done_text):
+            try:
+                done_text = done_text(json.loads(out.strip().splitlines()[-1]))
+            except (ValueError, IndexError):
+                done_text = done_text({})
         self.win.toast(done_text)
         self.load()
 
@@ -3916,7 +3945,7 @@ class AccountsDialog(OffboardPages, Area):
         self.nav.pop()
         if on:
             self.win.toast("Handing over on %s…" % host)
-            return self.act(["join", "%s@%s" % (app, host)] + pairs, "Handed over on %s" % host)
+            return self.act(["join", "%s@%s" % (app, host)] + pairs, lambda got: uimod.joined_words(got, host))
         then = lambda: self.single_sign_on(rest)                    # noqa: E731
         self.act(["join", "%s@%s" % (app, host)] + pairs, "", then=then) if pairs else then()
 
@@ -6695,7 +6724,10 @@ class DeviceDialog(Area):
         if locked and not why:
             why = "the secret store is closed: open it and its state shows"
         have = self.clients()
-        desks = [{"name": n, "kind": have[n].get("kind") or "",
+        if not hasattr(self, "whose"):      # (asked once a window; Person… draws it anew)
+            self.whose = {}
+            self.persons_anew()
+        desks = [{"name": n, "kind": have[n].get("kind") or "", "person": self.whose.get(n, ""),
                   "report": None if reports is None or why else reports.get(n),
                   "why": why or ("no report of it yet" if reports is not None and n not in reports else "")} for n in sorted(have)]
         try:
@@ -6704,6 +6736,13 @@ class DeviceDialog(Area):
             return self.col.show([Adw.StatusPage(title="Devices unavailable", description=GLib.markup_escape_text(str(e)))])
         net = {"devices": devices, "info": info, "locked": locked, "desktops_seen": desks}
         self.col.show(self.win.ui_long(self, uimod.devices(net, self.q.get_text()), "/devices", self.draw_shared, entry=self.q))
+
+    def persons_anew(self):
+        """Whose each device is, from the control node (`control persons`), into the lists."""
+        def got(answer):
+            self.whose = {d: p["name"] for p in (answer or {}).get("persons") or [] for d in p["devices"]}
+            self.draw_shared()
+        self.win.with_persons(got)
 
     def use_network(self):
         from kiwiserver import qr, util
@@ -7124,13 +7163,17 @@ class DeviceDialog(Area):
                 win.sync(after_save=True)
                 return win.toast("%s is a desktop of the network, not on the VPN yet" % name, "warn", why)
             win.toast("%s is a desktop of the network" % name)
-            if person:
-                win.set_device_person(name, person)
             # a network with a control node: it added the computer and made its one join code, which the dialog shows
             # (asked for again, a second code would be live). Without a control node the same dialog says where the
             # code comes from, and what to do instead.
             code = join_code_of(out)
-            win.sync(after_save=True, then=lambda: win.doc.path == path and ComputerJoinDialog(win, name, code=code).present(win))
+
+            def there():                    # (the control node has it now, and whose it is can be said)
+                if win.doc.path == path:
+                    ComputerJoinDialog(win, name, code=code).present(win)
+                    if person:
+                        win.set_device_person(name, person)
+            win.sync(after_save=True, then=there)
         self.client_command(args, name, True, then)
 
     def join_command(self, name):
@@ -7333,9 +7376,7 @@ class DeviceDialog(Area):
 
         def work():
             rc, out, err = run_cli(self.win.cli, args, timeout=180)
-            if rc == 0 and person:
-                GLib.idle_add(lambda: (self.win.set_device_person(name, person), False)[1])
-            GLib.idle_add(self.done, rc, (err or out), name, label, invite, self.form_kind == "vpn")
+            GLib.idle_add(self.done, rc, (err or out), name, label, invite, self.form_kind == "vpn", person)
         threading.Thread(target=work, daemon=True).start()
 
     def phone_code(self, rc, out, err, label):
@@ -7385,7 +7426,11 @@ class DeviceDialog(Area):
         self.win.sync(pull_only=True)   # the control node made its one-time place on the VPN: the copy here learns it
         return False
 
-    def done(self, rc, text, name, label="Add device", invite=False, computer=False):
+    def done(self, rc, text, name, label="Add device", invite=False, computer=False, person=""):
+        """`person`: whose it is, said once the control node has the device."""
+        def whose():
+            if person:
+                self.win.set_device_person(name, person)
         conf = os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf")
         if rc != 0 or not os.path.isfile(conf):
             self.note.set_label((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1])
@@ -7406,6 +7451,8 @@ class DeviceDialog(Area):
             close.connect("clicked", lambda *_: self.finish())
             box.append(close)
             self.nav.push(Adw.NavigationPage(title="Ready", child=box, can_pop=False))
+            if person:
+                self.win.sync(after_save=True, then=whose)
             return False
         qr = None
         try:                                 # kiwi-server draws it itself: nothing else to install
@@ -7457,7 +7504,7 @@ class DeviceDialog(Area):
                              xalign=0, css_classes=["dim-label", "caption"]))
         self.nav.push(Adw.NavigationPage(title="Ready", child=box, can_pop=False))
         if text is not None and rc == 0 and text != "":
-            self.win.sync(after_save=True)      # the control node learns the new device
+            self.win.sync(after_save=True, then=whose)      # the control node learns the new device
         if invite:                              # it may manage the network: its invite for Kiwi Server, from the control node
             self.win.invite()
         return False
@@ -8525,12 +8572,17 @@ class NodeView:
     def draw(self, parts):
         out = []
         for p in parts:
-            if p["kind"] == "sheet":
-                fields = {}
+            if p["kind"] == "sheet" and p.get("own"):      # (its question, its colour, the switches that go together: as in the other window)
+                b = p["buttons"][0]
+                out += self.win.ui_own_sheet(p, self.action(p["do"], b["label"], [] if b.get("ask") else None))
+                self.typing = True
+            elif p["kind"] == "sheet":
+                fields, said = {}, p["buttons"][0]
                 out += self.win.ui_draw(p["parts"], entry=self.find, fields=fields)
-                then = self.action(p["do"])
+                then = self.action(p["do"], said["label"], said.get("ask"))
                 if then is not None:
-                    b = Gtk.Button(label=p["buttons"][0]["label"], halign=Gtk.Align.START, css_classes=["pill", "suggested-action"])
+                    b = Gtk.Button(label=said["label"], halign=Gtk.Align.START,
+                                   css_classes=["pill", "destructive-action" if said.get("style") == "destructive" else "suggested-action"])
                     b.connect("clicked", lambda _b, then=then, fields=fields: then({k: get() for k, get in fields.items()}))
                     out.append(b)
                 self.typing = True
@@ -8611,8 +8663,8 @@ class NodeView:
         where = act.get("href") or act.get("get") or ""
         if "copy" in act:
             self.copy(act["copy"])
-        elif "post" in act:
-            fields = dict(act.get("fields") or {}, **(typed or {}))
+        elif "post" in act:                 # (a switch that is off is not sent, as by the page's form)
+            fields = {k: "yes" if v is True else v for k, v in dict(act.get("fields") or {}, **(typed or {})).items() if v is not None and v is not False}
             if fields.get("action") == "remove-left":
                 fields["confirmed"] = "1"
             self.ask(lambda: self.login.post(act["post"], fields), self.went)
@@ -14253,10 +14305,10 @@ class Window(Adw.ApplicationWindow):
         enter_does(g, go)                   # (Enter in a field sends it, as the page's form)
         return g
 
-    def ui_own_sheet(self, p):
-        """A sheet that is a page of its own (ui.sheet, `own`): its rows, and its button under them, which hands them to its `do`."""
+    def ui_own_sheet(self, p, then=None):
+        """A sheet that is a page of its own (ui.sheet, `own`): its rows, and its button under them, which hands them to its `do` (`then`: what that is here)."""
         form, b = AddForm(self, p), p["buttons"][0]
-        then = self.ui_action(p["do"], b["label"])
+        then = then or self.ui_action(p["do"], b["label"])
         go = Gtk.Button(label=b["label"], css_classes=["pill"] + (["%s-action" % b["style"]] if b.get("style") in ("suggested", "destructive") else []),
                         halign=Gtk.Align.CENTER, margin_top=10, sensitive=then is not None)
 

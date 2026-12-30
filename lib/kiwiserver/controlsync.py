@@ -852,6 +852,18 @@ def persons_api(fleet_dir, key=None):
     return out
 
 
+def join_api(fleet_dir, host, app, pairs, key=None):
+    """Which account takes over which user of an app's own ({user: account, "-" for nobody}), at the control node (POST /api/accounts/sign-on/HOST/APP), which keeps
+    it for the next apply or does it now: {"job": id or ""}."""
+    api, _key = api_for(fleet_dir, key)
+    status, out = api.call("POST", "/api/accounts/sign-on/%s/%s" % (urllib.parse.quote(host, safe=""), urllib.parse.quote(app, safe="")), {"join": pairs, "enable": False})
+    if status in (404, 405) and "error" not in out:
+        raise KiwiError("the control node is older than this kiwi-server: bring it up to date first")
+    if status != 200:
+        raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
+    return out
+
+
 def offboard_api(fleet_dir, name, body=None, key=None):
     """Offboarding as the control node has it (POST /api/accounts/offboard/NAME): {} asks, {"rotate": [...]} begins it,
     {"key", "what"} is a word on one line. Without a name: {"open": [...]}, who is being offboarded."""

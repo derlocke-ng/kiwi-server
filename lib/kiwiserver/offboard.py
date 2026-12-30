@@ -964,7 +964,7 @@ class Offboarding:
                     raise KiwiError("this step cannot be changed now")
                 other = next((t for t in rec["steps"] if t["key"] == s.get("with")), None)
                 if what == "skip" and other is not None and other["state"] != "skipped" and not s.get("pins") and not s.get("waits"):
-                    raise KiwiError("%s: skip %s first" % (TIED, other["title"]) if key == "luks" else "%s. Skip that first" % TIED_OFF)
+                    raise KiwiError("%s: skip %s first" % (TIED, other["title"]) if not key.startswith("off:") else "%s. Skip that first" % TIED_OFF)
                 if what == "retry":         # (who goes on with it: who began it may be no admin any more)
                     rec.update(by=user, person=self.c.person_of(user))
                 s.update(state="waiting" if what == "retry" else "skipped", error="", tries=0, again=0, older=False)

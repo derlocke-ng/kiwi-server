@@ -184,7 +184,7 @@ class TestTheJob(Unit, WebBase):
         """The command that does it at the end of an apply was cut with the page (cli.joins_now)."""
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         fleetstate.change(self.c.fleet_dir, lambda s: s.setdefault("people", {}).update(join={
-            "paperless@fig": {"carla": "carla", "ben": "ben"}, "cloud@plum": {"carla": "carla"}}))
+            "paperless@fig": {n: {"id": "id of " + n, "name": n} for n in ("carla", "ben")}, "cloud@plum": {"carla": {"id": "id of carla", "name": "carla"}}}))
         for end, want in (("role 1\nexit 1\n", []), ("role 0\nexit 0\n", [(("handover", ["fig"], "anna"), {"module": "paperless", "at": "="})])):
             self.cut(action="apply", end=end)
             self.assertTrue(self.c.login(self.PW, "10.0.0.9"))

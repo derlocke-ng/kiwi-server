@@ -5760,6 +5760,14 @@ SIGN_ON_USERS = ("cloud", "git", "paperless", "immich")
 SIGN_ON_INFO = "Nobody: the user stays with its own password, and that person's account starts empty."
 
 
+def joined_words(got, host):
+    """What `accounts join` answered (its JSON), in one line: a job of the control node, done, or noted until the next apply."""
+    if got.get("job"):
+        return "The control node hands over on %s now: Activity shows it" % host
+    waits = [u["user"] for u in got.get("users") or [] if u["account"] and not u["done"]]
+    return "%s: handed over with the next apply of %s" % (facts.listed(waits, 40), host) if waits else "Handed over on %s" % host
+
+
 def sign_on_place(v):
     """Enable single sign-on for an app that people use already (`v`: handover.users with the machine, and the network's admins): who has a
     user of its own there, and which account takes it over; afterwards the same for the ones that are left (Own users)."""

@@ -260,18 +260,31 @@ class Open(moves.Moves, tk.StoreBase):
             self.assertFalse(os.path.lexists(home))
 
     def test_another_copy_that_opened_in_between_keeps_its_store(self):
-        """Two copies of the network find the same leftover, and one of them has opened when the other puts it aside."""
-        st, home, real = self.st, self.st.runtime(), os.rename
+        """Two copies of the network find the same leftover. The other one takes the place while this one unpacks: it holds the lock then."""
+        st, home, real, held = self.st, self.st.runtime(), store.extract, threading.Event()
         st.lock()
         os.makedirs(os.path.join(home, "output"))
+        other = os.path.join(self.tmp, "another")
+        os.mkdir(other)
 
-        def rename(a, b):
-            if a == home and not os.path.exists(os.path.join(home, "fleet-dir")):
-                tk.write(os.path.join(home, "fleet-dir"), self.tmp + "/another")
+        def opens():
+            with util.dir_lock(os.path.join(self.run_dir, ".place-" + os.path.basename(home)), None):
+                held.set()
+                time.sleep(0.3)
+                shutil.rmtree(home)
                 tk.write(os.path.join(home, "secrets/mine"), "theirs")
-            return real(a, b)
-        with mock.patch.object(store.os, "rename", rename), self.assertRaises(util.NamedError) as e:
+                tk.write(os.path.join(home, "digest"), "x")
+                tk.write(os.path.join(home, "fleet-dir"), other)
+                os.symlink(os.path.join(home, "secrets"), os.path.join(other, "secrets"))
+        thread = threading.Thread(target=opens)
+
+        def extract(data, tree):
+            thread.start()
+            held.wait(10)
+            return real(data, tree)
+        with mock.patch.object(store, "extract", extract), self.assertRaises(util.NamedError) as e:
             st.unlock(self.key)
+        thread.join()
         self.assertEqual(e.exception.name, "store-in-use")
         self.assertEqual(util.read_text(os.path.join(home, "secrets/mine")), "theirs")
         self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith((".left-", ".opening-"))], [])
@@ -319,6 +332,13 @@ class Open(moves.Moves, tk.StoreBase):
         with self.assertRaisesRegex(KiwiError, "Cannot tell which network"):
             st.lock()
         self.assertTrue(os.path.isfile(os.path.join(home, "secrets", "seed")) or os.listdir(os.path.join(home, "secrets")))
+        other = store.Store(os.path.join(self.tmp, "other"))        # and a second copy does not take it for a leftover
+        os.mkdir(other.dir)
+        shutil.copy(st.file, other.dir)
+        shutil.copy(st.recipients, other.dir)
+        with self.assertRaisesRegex(KiwiError, "Cannot tell which network"):
+            other.unlock(self.key)
+        self.assertTrue(os.listdir(os.path.join(home, "secrets")))
 
     def test_a_writer_can_finish_after_close(self):
         st = self.st

@@ -371,7 +371,7 @@ def private_copy(fleet_path):
         if os.path.isdir(real):
             shutil.copytree(real, copy)
         else:
-            os.makedirs(copy, mode=0o700)
+            utilmod.make_folder(copy)
         had = _files(copy)
         before = os.environ.get("KIWI_SECRETS_DIR")
         os.environ["KIWI_SECRETS_DIR"] = copy

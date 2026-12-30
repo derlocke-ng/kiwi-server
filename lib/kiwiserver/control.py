@@ -1766,7 +1766,7 @@ class Control:
                     if os.path.islink(path):
                         os.remove(path)
                     continue
-                sha, data = incoming[name] if name in incoming else (util.sha256_file(path + ".age"), storemod.decrypt_file(identity, path + ".age"))
+                sha, data = incoming[name] if name in incoming else (util.sha256_file(path + ".age"), self._beside(identity, path + ".age"))
                 util.write_bytes(os.path.join(ram, name), data, 0o600)
                 if os.path.islink(path) or os.path.exists(path):
                     os.remove(path)
@@ -1778,6 +1778,15 @@ class Control:
             if was_locked and not self.locked():       # (open already: reload_if_pushed closes it)
                 self._undo_open()
             raise
+
+    @staticmethod
+    def _beside(identity, path):
+        """A fleet file beside the store that has just opened with this key. One that does not open now is no wrong key."""
+        try:
+            return storemod.decrypt_file(identity, path)
+        except storemod.WrongKey:
+            raise KiwiError("%s has another key than the secret store: a change of the password was cut off. The recovery key opens both"
+                            % os.path.basename(path))
 
     def _undo_open(self):
         # Nothing was edited here. Even a push that stalled during the login must not hold the plaintext open.

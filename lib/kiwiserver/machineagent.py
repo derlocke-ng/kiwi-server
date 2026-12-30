@@ -506,8 +506,9 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         apply_lock || { logger -t kiwi-agent "an apply over SSH runs: its pieces wait for the next report"; return 0; }
         new="$eng/$plain-$secret"
         rm -rf "$new.new"; mkdir -m 0700 "$new.new" || return 0
-        # (after an apply over SSH the folder of `current` is not what runs: these pieces bring their whole role, and there is no way back to it)
-        prev=""; [ -s "$eng/current" ] && [ ! -e "$eng/by-ssh" ] && prev=$(tr ' ' '-' < "$eng/current")
+        prev=""; [ -s "$eng/current" ] && prev=$(tr ' ' '-' < "$eng/current")
+        # after an apply over SSH the folder of `current` may not be what runs: these pieces bring their whole role, and so does the way back
+        than=$prev; [ ! -e "$eng/by-ssh" ] || than=""
         engine_said=""; rc=1
         if fetch plain "$plain" "$eng/plain.tgz" && fetch secret "$secret" "$eng/secret.tgz"; then
             if tar -xzf "$eng/plain.tgz" -C "$new.new" --no-same-owner 2>/dev/null \
@@ -516,7 +517,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
                 rm -f "$eng/answer"         # (gone before it runs: it counts for one apply, also when that one is cut off)
                 [ -z "$answered" ] || logger -t kiwi-agent "a person's answer goes with these pieces: $answered"
                 { [ -z "$answered" ] || echo "kiwi-server: answered $answered"
-                  KIWI_NO_BACKUP_FOR=$no_backup KIWI_DATA_FROM=$data_from run_pieces "$new.new" "$prev" "$hold"; } > "$eng/last.log" 2>&1 || rc=$?
+                  KIWI_NO_BACKUP_FOR=$no_backup KIWI_DATA_FROM=$data_from run_pieces "$new.new" "$than" "$hold"; } > "$eng/last.log" 2>&1 || rc=$?
                 # (the error it ended with: what it puts back after that is said later, Docker switched off again for one)
                 why=$(grep '^error: ' "$eng/last.log" | tail -n 1)
                 [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(printf '%s' "${why:-$(tail -n 1 "$eng/last.log")}" | tr -d '\r' | cut -c1-160)"
@@ -527,8 +528,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         rm -f "$eng"/plain.tgz* "$eng"/secret.tgz*
         if [ "$rc" = 0 ]; then
             rm -rf "$new"; mv "$new.new" "$new"
-            echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current"
-            rm -f "$eng/failed" "$eng/asks" "$eng/by-ssh"
+            echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current" && rm -f "$eng/by-ssh"
+            rm -f "$eng/failed" "$eng/asks"
             for x in "$eng"/*/; do      # the folder it runs and the one before, for a way back; older ones go
                 x=${x%/}               # (names: the network's zone, zone_take; site: its neighbours, near_take)
                 case ${x##*/} in "$plain-$secret"|"$prev"|names|site) ;; *) rm -rf "$x" ;; esac
@@ -546,7 +547,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             # role, when the ones that failed brought another). What was held for the update window stays held on the way back.
             # KS_WAY_BACK: that role takes no data disk out, it may be older than the disk (roles.mount_lines)
             if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then
-                if whole "$new.new" "$prev" && [ -f "$eng/$prev/role.sh" ]; then
+                if whole "$new.new" "$than" && [ -f "$eng/$prev/role.sh" ]; then
                     KS_WAY_BACK=1 KS_HOLD_RESTARTS=$hold apply_pieces ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                     if [ -s "${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}" ]; then
                         echo "$plain $secret $tries $engine_said; its data disks stayed as they were" > "$eng/failed"

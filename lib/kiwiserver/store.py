@@ -2042,26 +2042,18 @@ class Store:
 
     def _nobodys(self, ram):
         """A folder in the open store's place in memory that no opening made: an opening puts a whole one there, with its owner
-        in it. Until 2.450.0 a write that came just after a close made one (util.guard_store_dir)."""
+        and its digest in it. Until 2.450.0 a write that came just after a close made one (util.guard_store_dir)."""
         try:
             info = os.lstat(ram)
-            return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not os.path.lexists(os.path.join(ram, "fleet-dir"))
-                    and not self._leads_to(self.dir, ram))
+            return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not self._leads_to(self.dir, ram)
+                    and not any(os.path.lexists(os.path.join(ram, n)) for n in ("fleet-dir", "digest", "file-sha256", "this-key")))
         except OSError:
             return False
 
     def _leftover_aside(self, ram):
         """Such a folder out of the way of the opening. Rendered files go; anything else somebody wrote stays in memory, and is named."""
         gone = tempfile.mkdtemp(prefix=".left-", dir=os.path.dirname(ram))
-        try:
-            os.rename(ram, gone)
-            if os.path.lexists(os.path.join(gone, "fleet-dir")):        # (another copy of this network opened in between: its open store)
-                os.rename(gone, ram)
-                raise util.NamedError("store-in-use", "%s is in use. Close the other copy of the secret store first" % ram)
-        except FileNotFoundError:           # (another copy put it aside at the same moment)
-            with contextlib.suppress(OSError):
-                os.rmdir(gone)
-            return
+        os.rename(ram, gone)
         shutil.rmtree(os.path.join(gone, "output"), ignore_errors=True)
         with contextlib.suppress(OSError):
             if not os.path.getsize(os.path.join(gone, ".kiwi-lock")):
@@ -2256,16 +2248,20 @@ class Store:
                 self.close_kept(kept)
             elif self.is_open() and self.changed():
                 raise KiwiError("the open secret store changed while it was being opened again. Try again")
-            if self._nobodys(home):
-                self._leftover_aside(home)
-            elif os.path.lexists(home):
-                self._discard(home)
-            try:
-                os.rename(work, home)
-            except OSError as e:
-                if e.errno in (errno.ENOTEMPTY, errno.EEXIST):
-                    raise busy from None       # another copy opened after the check
-                raise
+            # one copy of the network at a time looks whose the place is and takes it. The lock lies beside it: the place itself moves
+            with util.dir_lock(os.path.join(base, ".place-" + os.path.basename(home)), None):
+                if self._nobodys(home):
+                    self._leftover_aside(home)
+                elif os.path.lexists(home):
+                    if not self._owns(home):       # (another copy opened after the first look)
+                        raise busy
+                    self._discard(home)
+                try:
+                    os.rename(work, home)
+                except OSError as e:
+                    if e.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                        raise busy from None
+                    raise
         except BaseException:
             shutil.rmtree(work, ignore_errors=True)
             raise

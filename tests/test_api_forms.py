@@ -328,7 +328,7 @@ class TestApiForms(FormsBase):
         everything = self.caught()
         self.closed_again()
         st, out, _h = self.call("POST", "/api/control/password", {"old": self.PW, "new": NEW_PW})
-        self.assertEqual((st, out), (409, {"error": "the secret store is closed: log in"}))
+        self.assertEqual((st, out), (409, {"error": "the secret store is closed: log in", "closed": True}))
         self.log_in()
         for body, code, said in (({"old": self.PW, "new": NEW_PW, "again": NEW_PW + "x"}, 400, "the two new passwords are not the same"),
                                  ({"old": "wrong wrong wrong", "new": NEW_PW}, 400, "the current password is not right"),
@@ -502,7 +502,7 @@ class TestApiForms(FormsBase):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "anna@laptop", "-f", key], check=True)
         public = util.read_text(key + ".pub").strip()
         self.closed_again()
-        self.assertEqual(self.call("POST", "/api/sshca/sign", {"public_key": public})[:2], (409, {"error": "the secret store is closed: log in"}))
+        self.assertEqual(self.call("POST", "/api/sshca/sign", {"public_key": public})[:2], (409, {"error": "the secret store is closed: log in", "closed": True}))
         self.log_in()
         # every network has its SSH CA from its first run: nothing creates one here
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca",
@@ -546,7 +546,7 @@ class TestApiForms(FormsBase):
         self.assertEqual(self.call("POST", "/api/store/lock")[:2], (200, {"closed": True}))
         self.assertTrue(self.c.locked())
         self.assertEqual(self.last_audit(), ("phone", "closed the secret store"))
-        self.assertEqual(self.call("GET", "/api/machines/papaya/history")[:2], (409, {"error": "the secret store is closed: log in"}))
+        self.assertEqual(self.call("GET", "/api/machines/papaya/history")[:2], (409, {"error": "the secret store is closed: log in", "closed": True}))
         self.assertEqual(self.call("GET", "/api/timeline")[0], 200)          # the audit log is not in the store
         self.assertIsNotNone(self.c.login(self.PW))
         self.assertEqual(self.call("POST", "/api/store/close")[:2], (200, {"closed": True}))     # the word list's verb

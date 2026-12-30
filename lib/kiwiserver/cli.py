@@ -4282,13 +4282,13 @@ def run_role(flags=""):
     # spare lab, 25 Dec 2026: the control node before still applied itself, its end took the next apply's script, which ended
     # with 127). remote.put moves each one into its place: a new one is another inode
     lock = agentmod.APPLY_LOCK
+    # what the agent has to know of it is written under the same lock: its own next run may fail and ask before this shell goes on
+    role = shlex.quote("bash /var/lib/kiwi-server/role.sh --force%s; rc=$?; case $rc in 0|%d) %s ;; esac; exit $rc" % (flags, NOT_UP, agentmod.OVER_SSH))
     return ("sent=$(stat -c %%i /var/lib/kiwi-server/role.sh 2>/dev/null); "
-            "if command -v flock >/dev/null 2>&1; then flock -w 900 -E 75 %s bash /var/lib/kiwi-server/role.sh --force%s; "
-            "else bash /var/lib/kiwi-server/role.sh --force%s; fi; rc=$?; "
+            "if command -v flock >/dev/null 2>&1; then flock -w 900 -E 75 %s bash -c %s; else bash -c %s; fi; rc=$?; "
             "[ \"$rc\" = 75 ] && echo 'kiwi-server: the machine agent applied something for 15 minutes: try again' >&2; "
             "[ \"$(stat -c %%i /var/lib/kiwi-server/role.sh 2>/dev/null)\" != \"$sent\" ] || rm -f /var/lib/kiwi-server/role.sh; "
-            "case $rc in 0|%d) %s ;; esac; "
-            "[ \"$rc\" = 0 ]" % (lock, flags, flags, NOT_UP, agentmod.OVER_SSH))
+            "[ \"$rc\" = 0 ]" % (lock, role, role))
 
 
 def host_cert_files(fleet, h, out):

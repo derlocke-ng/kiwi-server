@@ -161,7 +161,7 @@ def trust(fleet, known_hosts):
     keep = [x for x in old if not (x.startswith("@cert-authority ") and ca in x)]
     if line in old and len(keep) == len(old) - 1:
         return False
-    os.makedirs(os.path.dirname(os.path.abspath(known_hosts)), exist_ok=True)
+    util.make_folder(os.path.dirname(os.path.abspath(known_hosts)), 0o777)
     util.write_text(known_hosts, "\n".join(keep + [line]) + "\n", 0o600)
     return True
 

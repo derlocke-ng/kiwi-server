@@ -88,7 +88,7 @@ def host_key(host):
     d = key_dir(host)
     key = os.path.join(d, "ssh_host_ed25519_key")
     if not os.path.isfile(key):
-        os.makedirs(d, mode=0o700, exist_ok=True)
+        util.make_folder(d)             # (never beside the store's file: it may have closed since this render began)
         try:
             r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "%s host" % host.hostname, "-f", key],
                                capture_output=True, text=True)
@@ -113,7 +113,7 @@ def pin(host, public, known_hosts):
         old = util.read_text(known_hosts).splitlines()
         if os.path.isfile(known_hosts + ".old"):
             os.remove(known_hosts + ".old")
-    os.makedirs(os.path.dirname(os.path.abspath(known_hosts)), exist_ok=True)
+    util.make_folder(os.path.dirname(os.path.abspath(known_hosts)), 0o777)
     util.write_text(known_hosts, "\n".join(old + [line]) + "\n", 0o600)
     return True
 

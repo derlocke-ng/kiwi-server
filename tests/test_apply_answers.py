@@ -403,7 +403,8 @@ cat %(t)s/question; exit 1
         self.w("no-kiwi-stack", "#!/bin/bash\n[ \"$1\" != apply ] || echo applied >> %s/applied\n" % self.t, 0o755)
         self.assertEqual(self.tick(self.want(self.A)), ["applied"])
         self.assertEqual(self.tick(self.want(self.A)), [])                      # now it does run them
-        subprocess.run(["bash", "-c", over_ssh])                                # an apply over SSH while nothing failed: as before
+        self.w("role.sh", "exit 0\n")
+        self.assertEqual(subprocess.run(["bash", "-c", over_ssh]).returncode, 0)    # an apply over SSH while nothing failed: as before
         self.assertEqual(self.tick(self.want(self.A)), [])
 
     def test_a_change_back_after_an_apply_over_ssh_brings_the_whole_role(self):
@@ -418,6 +419,13 @@ cat %(t)s/question; exit 1
         self.assertEqual(self.tick(self.want("c" * 64)), ["whole"])
         self.assertFalse(self.there("by-ssh"))
         self.assertEqual(self.tick(self.want("d" * 64)), ["stack"])
+        # one that fails then goes back with the whole role of the pieces before it, too
+        self.w("engine/by-ssh", "")
+        self.w("engine/%s-%s/role.sh" % ("d" * 64, self.B), "echo back >> %s/applied\n" % self.t)
+        self.w("new/role.sh", "[ \"$1\" = --window ] || { echo whole >> %s/applied; exit 1; }\n" % self.t)
+        subprocess.run(["tar", "-czf", self.t + "/new.tgz", "-C", self.t + "/new", "."], check=True)
+        self.assertEqual(self.tick(self.want("e" * 64)), ["whole", "back"])
+        self.assertTrue(self.there("by-ssh"))
 
     def test_never_for_other_pieces(self):
         self.tick(self.want())

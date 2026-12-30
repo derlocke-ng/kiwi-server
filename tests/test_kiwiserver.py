@@ -14598,7 +14598,7 @@ class TestManage(Base):
             # gone when it ends, however it ends: it holds the machine's secrets (the gates, 7 Dec 2026)
             # one at a time with the machine agent's own runs: under its lock (cli.run_role)
             self.assertEqual(calls[-4], ("stream", "admin@192.168.1.7", cli.run_role() + "; exit $rc"))
-            self.assertIn("flock -w 900 -E 75 /run/kiwi-apply.lock bash /var/lib/kiwi-server/role.sh --force", calls[-4][2])
+            self.assertIn("flock -w 900 -E 75 /run/kiwi-apply.lock bash -c 'bash /var/lib/kiwi-server/role.sh --force", calls[-4][2])
             self.assertIn("rm -f /var/lib/kiwi-server/role.sh", calls[-4][2])
             self.assertIn("clevis luks list", calls[-3][2])
             self.assertIn("kiwi-leash.timer", calls[-2][2])                                 # (no Tang servers: no leash either)

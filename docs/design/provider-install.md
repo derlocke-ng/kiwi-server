@@ -54,7 +54,7 @@ Amazon: the public address changes at every stop without an Elastic IP, so Kiwi 
 - No SSH answer: it says to open port 22 in the company's firewall.
 
 ## 5. Systems
-- CoreOS and uCore: yes. uCore's install is tried in the lab (29 Dec 2026), its first apply not yet.
+- CoreOS and uCore: yes. uCore's install and its first apply are tried in the lab (30 Dec 2026, 1 run).
 - Debian: possible the same way with its network installer (netboot.py has the parts). Not in this step. First-run setup writes Debian for a rented master today; at these companies it writes CoreOS.
 - A master in RAM: no. It needs its image at every boot, and there is no drive that keeps it.
 

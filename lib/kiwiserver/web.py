@@ -26,7 +26,8 @@ import jinja2
 import markupsafe
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse as PlainJSON
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
@@ -42,6 +43,14 @@ from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
 from .util import KiwiError
+
+class JSONResponse(PlainJSON):
+    """An error that says that the secret store is closed also says `closed`: an app reads that, never the words or the status."""
+    def render(self, content):
+        if isinstance(content, dict) and str(content.get("error") or "").startswith("the secret store is closed"):
+            content = dict({"closed": True}, **content)
+        return super().render(content)
+
 
 COOKIE = "kiwi_session"
 COPY_MAX = 64 * 1024 * 1024         # a copy of a network is a few hundred KB; an upload larger than this is refused

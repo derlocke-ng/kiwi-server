@@ -1643,7 +1643,7 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
                 if window and entry.get("switch") == "window" else
                 "the control node switches it once every machine and desktop has it" if entry.get("switch") == "window" else
                 "it switches when a person says so")))
-        return plain_devices(fleet, entry["new"] if entry.get("switched") else entry["old"])
+        return plain_devices(fleet, entry["new"] if entry.get("switched") else entry["old"], kiwi)
     from . import machinekey
     both = machinekey.on_master(state, master)
     if both:

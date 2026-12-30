@@ -274,7 +274,7 @@ class TestTheLabsFindings(us.Controls):
     def test_a_wrong_host_key_at_its_name_and_its_fixed_address_is_tried(self):
         """Its NAME.home led to `::`, where the VM host's own port 2222 answered with another key: Unlock disk ended there
         ("not on record and there is no one-time LUKS password") without trying its fixed address."""
-        f = us.network(self)
+        f = us.network(self, lychee={"ssh": True})
         h = f.hosts["lychee"]
         sent, said = [], []
 
@@ -562,7 +562,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                   "etc/initramfs-tools/scripts/init-bottom/kiwi-relay", "etc/initramfs-tools/conf.d/kiwi-relay",
                   bootrelay.POST_UPDATE_PATH[1:], "var/lib/kiwi-server/boot-ssh-off.due"):
             self.assertFalse(m.exists(*p.split("/")), p)
-        self.assertNotIn("quince", unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN))
+        self.assertIs(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN).get("quince"), False)
         # the next apply: nothing there, nothing made
         built = open(m.path("state", "built")).read()
         self.assertEqual(self.off(m, h), (False, ["quince"]))
@@ -594,7 +594,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                     os.unlink(m.path("state", failure))
                 # With no Boot SSH to start with there is no "removed" line, and no reason to keep the note either.
                 self.assertEqual(self.off(m, h)[0], bool(failure))
-                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), {"lime": ["abc"]})
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), {"lime": ["abc"], "quince": False})
 
     def test_coreos_and_ucore(self):
         m = BootSystem(self, COREOS_TOOLS)
@@ -680,7 +680,15 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
         bind = src[src.index("def bind(host, tgt, servers"):src.index("# ---- data disks")]
         self.assertLess(bind.index("boot_ssh_off(host, tgt"), bind.index("boot.timeouts(host, tgt)"))
         apply = util.read_text(os.path.join(ur.ROOT, "lib", "kiwiserver", "cli.py"))
-        self.assertEqual(apply.count("elif not unlock.wanted(h):      # Boot SSH off: out of its boot system"), 2)
+        self.assertIn("without_tang(h, tgt, control=True)", apply)
+        self.assertIn("without_tang(h, tgt)\n", apply)
+        h = self.host("debian")
+        h.cfg["unlock"]["rings"] = []
+        with mock.patch.object(unlock, "boot_ssh_off") as remove, mock.patch.object(unlock, "unbind_rings"), \
+                mock.patch.object(unlock.remote, "run", return_value=b""):
+            for control in (True, False):
+                cli.without_tang(h, "t", control=control)
+            self.assertEqual(remove.call_args_list, [mock.call(h, "t")] * 2)
         went = []
         with mock.patch.object(unlock, "boot_ssh_off", lambda h, tgt: went.append(h.name)):
             cli.renew_boot_ssh(types.SimpleNamespace(name="quince", cfg={"unlock": {"ssh": False}}), "t", {})

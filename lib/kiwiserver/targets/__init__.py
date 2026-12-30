@@ -173,7 +173,7 @@ def choice_error(names):
 
 
 def unlock_line(ring):
-    return "    unlock: { ssh: true%s }" % (", rings: [%s]" % ring if ring else "")
+    return "    unlock: { rings: [%s] }" % ring if ring else "    unlock: { ssh: true }"
 
 
 def editor_fields(block, defaults, **fields):

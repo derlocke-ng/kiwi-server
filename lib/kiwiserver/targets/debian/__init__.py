@@ -152,7 +152,8 @@ ENCRYPT_LINE = "    debian: { encrypt: true }"
 def new_install(host):
     # A one-time key for the first boot, handed to the boot system over SSH.
     host[BLOCK] = {"encrypt": True}
-    host["unlock"] = dict({"ssh": True}, **(host.get("unlock") or {}))
+    if not (host.get("unlock") or {}).get("rings"):
+        host["unlock"] = dict({"ssh": True}, **(host.get("unlock") or {}))
 
 
 new_master = new_install

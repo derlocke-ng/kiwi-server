@@ -173,7 +173,7 @@ class TargetBoot(unittest.TestCase):
                     mock.patch.object(util, "say") as say, mock.patch.object(util, "warn") as warn:
                 self.assertEqual(unlock.boot_ssh_off(h, "t"), name in OPENSSH)
                 remove.assert_called_once_with(h)
-                self.assertEqual("fig" in unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), name in DROPBEAR)
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["fig"] is not False, name in DROPBEAR)
                 if name in DROPBEAR:
                     self.assertIn("still in its boot systems", warn.call_args.args[0])
                 else:
@@ -336,7 +336,7 @@ class TargetBoot(unittest.TestCase):
             self.assertEqual(windows._facts(h)["rings"], ["home"])
             with mock.patch.object(targets.get(name).disk, "window_disk", return_value=False):
                 self.assertEqual(windows._facts(h)["rings"], [])
-            h = self.host(name, encryption=False, unlock={"rings": ["home"]},
+            h = self.host(name, encryption=False, unlock={"ssh": True, "rings": ["home"]},
                           debian={"partitioning": "crypto"}, armbian={"encrypt": True})
             self.assertEqual(atrest.written(h), name in DROPBEAR)
             self.assertEqual(unlock._way(h), "by itself")
@@ -503,7 +503,7 @@ class TargetBoot(unittest.TestCase):
                 self.assertFalse(unlock.boot_ssh_off(h, "t"))
             warn.assert_called_once_with("fig: its Boot SSH is off, but dropbear-initramfs was not purged (full): "
                                          "it is still in its boot systems. The next apply tries again")
-            self.assertEqual("fig" in unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), name in DROPBEAR)
+            self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["fig"] is not False, name in DROPBEAR)
 
     def test_existing_boot_script_imports_still_reach_the_same_helpers(self):
         from kiwiserver import bootopen, bootrelay, selfunlock

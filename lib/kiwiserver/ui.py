@@ -3653,7 +3653,7 @@ def at_boot_row(m):
 def boot_ssh_can(m):
     """Is Boot SSH a setting of this machine (a system with a boot system of its own: unlock.takes_password)? A row of
     unlock.picture from before has no `target`: then only what it said."""
-    return bool(systems.get(m.get("target")).BOOT) and m.get("way") not in ("in RAM", "not encrypted")
+    return bool(systems.get(m.get("target")).boot.SERVER) and m.get("way") not in ("in RAM", "not encrypted")
 
 
 def tang_controls(machines, m):
@@ -3674,7 +3674,8 @@ def tang_controls(machines, m):
         sw = {"on": on, "do": unlockset.do("tang-%s" % ("off" if on else "on"), ring, name), "tip": "Tang on %s" % by}
         if on and len(mine) == 1:
             sw["ask"] = ["No Tang for %s?" % name, "After Apply its disk unlocks only by Unlock disk or its LUKS password."
-                         if m.get("over_ssh", True) else "After Apply only its LUKS password at its screen unlocks it.", "Turn off"]
+                         if m.get("over_ssh", True) or m.get("ssh_reason") == "" and boot_ssh_can(m)
+                         else "After Apply only its LUKS password at its screen unlocks it.", "Turn off"]
         stopped = on and any(x["ring"] == ring and x.get("on") is False for x in m.get("rings") or [])
         rows.append(row(by, ("Off: %s waits for you" % name if stopped else "Unlocks %s" % name) if on else "Not used", lines=0, switch=sw))
     if not rows:
@@ -3700,7 +3701,7 @@ def boot_ssh_controls(m, tang, n):
     """Its Boot SSH row's switch, with what stops working said before it goes off, and Allowed networks inside (CoreOS and
     uCore: Dropbear on Debian has no such limit), each network with a switch; any other is typed on its Settings tab."""
     from . import unlockset
-    name, on = m["name"], bool(m.get("over_ssh", True))
+    name, on = m["name"], bool(m.get("ssh", m.get("over_ssh", True)))
     sw = {"on": on, "do": unlockset.do("ssh", "off" if on else "on", name), "tip": "Boot SSH"}
     if on:
         sw["ask"] = ["Turn off Boot SSH?", (
@@ -3749,8 +3750,11 @@ def ways_to_unlock(machines, m, waiting=(), pending=False):
                        info=info_of(m.get("more")), **({"expand": tang} if tang else {})))
     elif tang:
         out.append(row(unlock.TANG, "None: pick a Tang server", lines=0, expand=tang))
-    if m.get("over_ssh", True) or boot_ssh_can(m):
-        if not m.get("over_ssh", True):
+    on = m.get("ssh", m.get("over_ssh", True))
+    if on or boot_ssh_can(m):
+        if not on and m.get("ssh_reason") == "" and m.get("rings"):
+            sub = "Off: Tang unlocks it"
+        elif not on:
             sub = "Off: no LUKS password if Tang is silent" if who else "Off: its LUKS password only at its screen"
         elif who and n > 1:
             sub = "Not used: %s Tang servers are required" % ("both" if len(who) == 2 else "all" if n >= len(who) else "%d of %d" % (n, len(who)))
@@ -3760,9 +3764,9 @@ def ways_to_unlock(machines, m, waiting=(), pending=False):
             sub = "If Tang is silent: LUKS password by Unlock disk"
         else:
             sub = "Unlock disk sends the LUKS password"
-        if name in waiting and m.get("over_ssh", True):
+        if name in waiting and on:
             sub = "It waits now: Unlock disk sends its LUKS password"
-        if m.get("internet") and name not in waiting and m.get("over_ssh", True):
+        if m.get("internet") and name not in waiting and on:
             sub = "%s sends it over the Internet" % m["refill"]
         r = row(unlock.SSH, sub, lines=0, **({"info": "Only to its Boot SSH host key on record. Tang servers would keep the "
                                                       "LUKS password off the Internet."} if m.get("internet") else {}))
@@ -7124,6 +7128,9 @@ def setting(f, host=None, typed=None, wrong=None):
         kind, value = "switch", bool(f["value"]) if f["name"] not in typed else typed[f["name"]] == "yes"
     elif f.get("secret"):
         kind, value = "password", ""
+    elif f["name"] == "unlock.ssh":
+        kind = "choice"
+        value = typed.get(f["name"], "" if f["value"] is None else "yes" if f["value"] else "no")
     elif t == "bool" and not here:
         kind = "switch"
         value = (typed[f["name"]] == "yes") if f["name"] in typed else bool(f["value"] if f["value"] is not None else f.get("inherited"))
@@ -7143,9 +7150,13 @@ def setting(f, host=None, typed=None, wrong=None):
             {"value": v, "label": v, "sub": "no machine runs it"} for v in value if v not in [o["value"] for o in f["picks"]]]
     if t == "bool" and kind == "choice":
         options = [{"value": "yes", "label": "On"}, {"value": "no", "label": "Off"}]
-    if kind == "choice" and not here and value == "":     # (nothing set and nothing built in: sent back as it is)
+    if f["name"] == "unlock.ssh" and (not here or not f.get("inherited_set")):
+        # (not said where the file cannot be read well enough to work it out)
+        label = "Automatic (%s)" % ("on" if f["inherited"] else "off") if here and f.get("inherited") is not None else "Automatic"
+        options = [{"value": "", "label": label}] + options
+    elif kind == "choice" and not here and value == "":     # (nothing set and nothing built in: sent back as it is)
         options = [{"value": "", "label": "Not set"}] + options
-    if kind == "choice" and here:       # (Kiwi Server's ComboRow: the first choice is what every machine has)
+    elif kind == "choice" and here:       # (Kiwi Server's ComboRow: the first choice is what every machine has)
         usual = ("on" if f.get("inherited") else "off") if t == "bool" else next(
             (o["label"] for o in f.get("options") or [] if o["value"] == inh), inh)       # (At boot: Automatic, not by-itself)
         options = [{"value": "", "label": "Every machine: %s" % usual if usual else "Every machine"}] + options

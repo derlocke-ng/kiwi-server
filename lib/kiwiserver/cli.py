@@ -3034,7 +3034,7 @@ def cmd_next(args):
     started = None
     if anew:
         pass                            # installed again as asked: what answers there now is erased, not set up
-    elif addr and media and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
+    elif addr and media and unlock.install_ssh(h) and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
             and not remote.speaks_ssh(addr, remote.ssh_port(h)):
         # Either disk may be in the machine. Unlock checks which boot system answers.
         if go("%s waits for its LUKS password at %s. Unlock its disk?" % (h.name, addr)):
@@ -4910,7 +4910,7 @@ def _installed(fleet, h, server):
         for a in addresses + [h.hostname]:
             subprocess.run(["ssh-keygen", "-q", "-R", a, "-f", known], capture_output=True)
     if luks.uses_one_time_key(h):
-        if h.cfg["unlock"].get("ssh"):
+        if unlock.install_ssh(h):
             util.say("%s: the disk waits for its LUKS password: kiwi-server unlock %s %s --manual" % (h.name, typed_path(fleet.path), h.name))
         else:
             util.say("%s: at the console, the disk asks for the LUKS password in %s" % (h.name, luks.once_file(h)))
@@ -7250,6 +7250,8 @@ def cmd_apply(args):
             if not args.no_run:
                 st = store.Store.for_fleet(args.fleet)
                 # before the role script: its secrets must not land on a disk the old key opens
+                if new_machine(h, args, remembered):
+                    unlock.boot_ssh_anew(h)
                 luks.swap(h, tgt, keep=lambda: st.exists() and st.sync())
                 reinstallmod.finish(h, tgt)
                 if hasattr(system.disk, "before_role"):
@@ -7382,17 +7384,8 @@ def cmd_apply(args):
                         system.disk.without_rings(h, tgt, control=True, failed=True)
                         renew_boot_ssh(h, tgt, servers)
                 else:
-                    system.disk.without_rings(h, tgt, control=True)
-                if not unlock.wanted(h) and system.disk.can_unbind(h):
-                    unlock.unbind_rings(h, tgt)     # as any other machine's: Tang servers taken out of the fleet go from its disk
+                    without_tang(h, tgt, control=True)
                 data_disk_keys(h, tgt)
-                if unlock.ssh_only(h):      # its LUKS password over SSH at boot: the one machine on site most of all
-                    try:
-                        unlock.boot_ssh(h, tgt)
-                    except KiwiError as e:
-                        util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
-                elif not unlock.wanted(h):      # Boot SSH off: out of its boot system (with Tang servers: unlock.bind)
-                    unlock.boot_ssh_off(h, tgt)
                 follow_ups(tgt)     # before it applies itself: this process may not outlive that
                 save_store(args)    # the disk's key sealed now: the role below restarts this container
                 # the control node applies itself: the role may restart the container this runs in,
@@ -7425,7 +7418,7 @@ def cmd_apply(args):
                     update_left = h.name in missed and (not update or bool(left) or h.name in os_held)
                     record_applied(fleet, h.name, update_left=waits or update_left)
                     record_backup_clients(fleet, h)
-                    record_rendered(fleet, h.name, script, whole=not left)
+                    record_rendered(fleet, h.name, script, whole=not left and not h.boot_ssh_pending)
                     record_control_url(fleet, ms, h.name)
                     if follow:
                         oauth_applied(h)
@@ -7507,18 +7500,7 @@ def cmd_apply(args):
                 except KiwiError as e:
                     tang_away(h, tgt, servers, e)
             else:
-                system.disk.without_rings(h, tgt)
-            if unlock.ssh_only(h):          # no ring: its boot system's key on record at every apply too
-                try:
-                    unlock.boot_ssh(h, tgt)
-                except KiwiError as e:
-                    util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
-            elif not unlock.wanted(h):      # Boot SSH off: out of its boot system (with Tang servers: unlock.bind)
-                unlock.boot_ssh_off(h, tgt)
-            if not unlock.wanted(h) and system.disk.can_unbind(h):
-                unlock.unbind_rings(h, tgt)     # rings taken out of the fleet: their bindings go too
-                if b"removed" in remote.run(tgt, unlock.REMOVE_LEASH):     # (and a leash with them: it had nothing to watch)
-                    util.say("%s: the leash is off" % h.name)
+                without_tang(h, tgt)
             data_disk_keys(h, tgt)
             follow_ups(tgt)
             tgt = sshport.ensure(h, tgt)     # admin.ssh_port: moved without locking anyone out
@@ -7537,7 +7519,7 @@ def cmd_apply(args):
                 record_applied(fleet, h.name, update_left=image_rc != 0 or h.name in missed)
                 record_backup_clients(fleet, h)
                 if not args.no_run:
-                    record_rendered(fleet, h.name, script, whole=not left)
+                    record_rendered(fleet, h.name, script, whole=not left and not h.boot_ssh_pending)
                     record_control_url(fleet, ms, h.name)
                 if left:
                     images[h.name] = left
@@ -7918,10 +7900,40 @@ def self_unlock_over(h, run=remote.run, reach=remote.reach):
         util.warn(str(e).splitlines()[-1])
 
 
+def new_machine(h, args, remembered):
+    """Is this the first apply of the machine that is there now? Asked before the install password is swapped."""
+    return bool(getattr(args, "as", None) or getattr(args, "new_host_key", False) or luks.at_first_boot(h) or reinstallmod.record(h)
+                or h.name not in (remembered.get("applied") or {}))
+
+
+def without_tang(h, tgt, control=False):
+    """Both kinds of apply must put Boot SSH in before removing the last Tang binding."""
+    disk = systems.get(h.target).disk
+    disk.without_rings(h, tgt, control=control)
+    if unlock.ssh_only(h):
+        try:
+            unlock.boot_ssh(h, tgt)
+            if unlock.images_left(h)[0]:
+                raise KiwiError("A boot image could not be updated.")
+        except KiwiError as e:
+            h.boot_ssh_pending = True
+            util.warn("%s: Boot SSH could not be installed. Any Tang binding stays. %s" % (h.name, str(e).splitlines()[-1][:160]))
+            return
+    else:
+        unlock.boot_ssh_off(h, tgt)
+    if disk.can_unbind(h):
+        unlock.unbind_rings(h, tgt)
+        if not control and b"removed" in remote.run(tgt, unlock.REMOVE_LEASH):
+            util.say("%s: the leash is off" % h.name)
+
+
 def renew_boot_ssh(h, tgt, servers):
     """SSH in its boot system brought up to date though not all of its Tang servers answer: that is when Unlock disk is
     needed, and a boot system from an older release may not take the LUKS password (the owner's lemonaide, 24 Dec 2026: an
     update left it as it was, and after the restart only its keyboard opened the disk)."""
+    if unlock.tang_only(h):
+        unlock.keep_boot_ssh(h, tgt, servers)
+        return
     if not h.cfg["unlock"].get("ssh"):
         unlock.boot_ssh_off(h, tgt)         # (off: out of its boot system, backlog 535)
         return
@@ -10135,7 +10147,7 @@ def _first_boot_waits(h):
     net = h.cfg.get("network") or {}
     addr = str(net["address"]).split("/")[0] if not net.get("dhcp", True) and net.get("address") else None
     try:
-        if addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
+        if addr and luks.at_first_boot(h) and unlock.install_ssh(h) and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
                 and not remote.speaks_ssh(addr, remote.ssh_port(h)):
             return addr
     except (KiwiError, OSError):
@@ -13879,6 +13891,9 @@ def data_disk_keys(h, tgt, away=False):
     apply goes on."""
     if unlock.wanted(h) and not away or not unlock.data_rows(h):
         return
+    # If the last Tang binding had to stay on the system disk, keep the data disks' bindings too.
+    if not unlock.wanted(h) and getattr(h, "boot_ssh_pending", False):
+        away = True
     try:
         unlock.data_disks(h, tgt, **({"password_only": True} if away else {}))
     except KiwiError as e:
@@ -16069,9 +16084,10 @@ def cmd_unlock(args):
         return
     if getattr(args, "all", False):     # Unlock all: every machine that waits at boot now, in the order they need each other
         from concurrent.futures import ThreadPoolExecutor
-        can = [h for h in fleet.hosts.values() if unlock.takes_password(h)]
+        asks = waits_for_tang(fleet)
+        can = [h for h in fleet.hosts.values() if unlock.takes_password(h) or h.name in asks]
         with ThreadPoolExecutor(max_workers=8) as pool:
-            waits = [h.name for h, place in zip(can, pool.map(lambda h: unlock.waiting_place(h, tunnels=not args.no_tunnel), can)) if place]
+            waits = [h.name for h, place in zip(can, pool.map(lambda h: h.name in asks or unlock.waiting_place(h, tunnels=not args.no_tunnel), can)) if place]
         if not waits:
             util.say("no machine waits for unlock")
             return
@@ -16191,6 +16207,22 @@ def set_group_at_boot(fleet, servers, group, value):
 
 
 FIRST_MINUTE = "its Tang servers get a minute first"
+
+
+def waits_for_tang(fleet):
+    """The machines that wait by the word of their Tang servers: one without Boot SSH shows nothing itself. On the control node from its
+    machines' reports, on a controller that has joined it from its last look."""
+    from . import controlsync
+    folder = os.environ.get("KIWI_AGENT_REPORTS")
+    if folder or not controlsync.remote_of(fleet.dir):
+        return tang_asking(folder)
+    try:
+        seen = controlsync.status_api(fleet.dir)
+    except (KiwiError, OSError, ValueError):        # (it may be the one that waits)
+        return set()
+    when = seen.get("time")
+    now = isinstance(when, (int, float)) and time.time() - when <= CONTROL_LOOK_AGE
+    return {h["host"] for h in seen.get("hosts") or [] if now and h.get("locked") and h.get("host") in fleet.hosts}
 
 
 def tang_asking(folder):
@@ -16399,9 +16431,12 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                     change_state(fleet, lambda st: _window_end(st, name, until))     # (no restart: nothing opens)
                     util.warn("%s: %s of its Tang servers could be told: it stays up until its next window" % (name, "too few" if by else "none"))
                 continue
-        place = unlock.waiting_place(h, tunnels=tunnels) if unlock.takes_password(h) and address is None else None
-        if place is None and address is None and not unlock._forwarded_rings(h):
-            if by or unlock.takes_password(h):
+        ssh = unlock.takes_password(h)
+        place = unlock.waiting_place(h, tunnels=tunnels) if ssh and address is None else None
+        # A spare route through Boot SSH may be configured even when enough servers answer directly.
+        forward = unlock._forwarded_rings(h) and (ring or ssh or not unlock.tang_only(h))
+        if place is None and address is None and not forward:
+            if by or ssh:
                 util.say("%s unlocks at its next start, until %s" % (name, util.at(until)))
             else:
                 failed.append(name)
@@ -16409,7 +16444,7 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
             continue
         util.say("Unlocking %s…" % name)
         try:
-            if unlock._forwarded_rings(h) and by:   # its Tang server comes to it through a tunnel
+            if forward and by:   # its Tang server comes to it through a tunnel
                 try:
                     unlock.open_disk(h, servers, ring=ring, address=address, port=port, timeout=timeout, tunnels=tunnels)
                     util.say("%s is unlocked. It boots." % name)

@@ -1923,7 +1923,7 @@ class TestAdopt(Base):
             raise KiwiError("the control node does not know a controller with this key")
         with mock.patch.object(controlsync, "remote_of", lambda d: {"url": "https://control.x"}), \
                 mock.patch.object(controlsync, "push_api", refuses), \
-                mock.patch.object(controlsync, "control_host", lambda fleet, to=None: fleet.hosts["a"]), \
+                mock.patch.object(controlsync, "control_host", lambda fleet, to=None, **kw: fleet.hosts["a"]), \
                 mock.patch.object(controlsync, "push", lambda fleet, h, tgt, force, **k: sent.append((h.name, tgt, force)) or 3), \
                 mock.patch.object(controlsync, "remember", lambda *a: None), \
                 mock.patch.object(remote, "reach", lambda h, o=None: "admin@" + h.name):
@@ -5200,9 +5200,9 @@ class TestSetup(Base):
         # machine, or one that gets its address from the router)
         for name, more, nodes, unlock in (
                 ("home", {}, [{"name": "mango", "preset": "cloud", "address": "192.168.1.30"},
-                              {"name": "quince", "preset": "minimal", "address": "192.168.1.31", "target": "debian"}], {"ssh": True, "rings": ["home"]}),
+                              {"name": "quince", "preset": "minimal", "address": "192.168.1.31", "target": "debian"}], {"rings": ["home"]}),
                 ("away", {"master_ring": True}, [{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}],
-                 {"ssh": True, "rings": ["away"]}),
+                 {"rings": ["away"]}),
                 ("first", {}, [{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}], {"ssh": True}),
                 ("router", {}, [{"name": "mango", "preset": "cloud", "address": "192.168.1.30"},
                                 {"name": "quince", "preset": "minimal", "target": "debian"}], {"ssh": True})):
@@ -5215,7 +5215,7 @@ class TestSetup(Base):
         fig = yaml.safe_load(util.read_text(path))["hosts"][added]
         # (a third machine: the second one has a Tang server too since 16 Dec 2026, one of them is enough; not on the router's address)
         third = ["home", "house"] if name != "router" else ["home"]
-        self.assertEqual((fig["debian"], fig["unlock"]), ({"encrypt": True}, {"ssh": True, "rings": third}))
+        self.assertEqual((fig["debian"], fig["unlock"]), ({"encrypt": True}, {"rings": third}))
         added = setupmod.add_home_machine(path, "minimal", "", "kiwi", "debian")                    # and one on the router's address
         kiwi = yaml.safe_load(util.read_text(path))["hosts"][added]
         self.assertEqual((kiwi["debian"], kiwi["unlock"]), ({"encrypt": True}, {"ssh": True}))
@@ -11509,7 +11509,7 @@ class TestForm(Base):
                                              "network.vlans": "- {id: 20, address: 192.168.20.5/24, name: iot}"})
         self.assertEqual(wrong, {})
         self.assertEqual(got, {("unlock", "rings"): ["house", "attic"], ("unlock", "control"): ["house"], ("unlock", "leash"): 10,
-                               ("unlock", "via"): {"away": "http://10.8.0.1:7501"}, ("unlock", "ssh"): False,   # (on unless turned off)
+                               ("unlock", "via"): {"away": "http://10.8.0.1:7501"}, ("unlock", "ssh"): False,
                                ("network", "vlans"): [{"id": 20, "address": "192.168.20.5/24", "name": "iot"}]})
         doc = formmod.Doc(data)
         doc.apply("papaya", {".".join(k): v for k, v in got.items()})
@@ -11848,7 +11848,7 @@ class TestPrune(Base):
 
 
 class TestUnlock(Base):
-    def unlock_fleet(self, rings=("infra",), threshold=1, lychee_net=None):
+    def unlock_fleet(self, rings=("infra",), threshold=1, lychee_net=None, **options):
         node = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         d = self.base_defaults(network={"dhcp": False, "gateway": "192.168.2.1", "dns": ["9.9.9.9"]})
         write(os.path.join(self.tmp, "secrets", "luks", "lychee.key"), "thediskkey\n")
@@ -11856,7 +11856,7 @@ class TestUnlock(Base):
             "papaya": {"network": {"address": "192.168.2.30/16"}, "disk": "/dev/sda", "role": "node",
                        "node": dict(node, modules=["vpn-client", "reverse-proxy", "tang"])},
             "lychee": {"target": "debian", "network": lychee_net or {"address": "192.168.2.61/16"}, "disk": "/dev/sda",
-                       "debian": {"encrypt": True}, "unlock": {"rings": list(rings), "threshold": threshold},
+                       "debian": {"encrypt": True}, "unlock": {"rings": list(rings), "threshold": threshold, **options},
                        "role": "node", "node": dict(node, preset="minimal")}}})
 
     def test_the_pieces_name_the_tang_servers_a_disk_opens_with(self):
@@ -11929,7 +11929,7 @@ class TestUnlock(Base):
                 self.key_only_undone = tgt
                 return b""
             if "if ! pkg_in dropbear-initramfs" in script or "unlock-boot.mark" in script:     # (its own: the others name the package too)
-                # Boot SSH, on for every encrypted machine (docs/design/unlock.md): its own tests (TestBootSsh, unlock kit)
+                # Boot SSH has its own tests (TestBootSsh, unlock kit).
                 self.boot_ssh = tgt
                 return b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBootKeyOfTheTest\n"
             if data == tangkeys.HOST_SCRIPT.encode():   # a machine's own key on the Tang server (tangkeys.py): its own tests
@@ -12076,18 +12076,17 @@ class TestUnlock(Base):
         with a, b, self.assertRaisesRegex(KiwiError, "cannot reach the Tang server on papaya"):
             unlock.bind(f.hosts["lychee"], "core@lychee", self.servers(f))
 
-    def coreos_host(self, network=None):
+    def coreos_host(self, network=None, **options):
         write(os.path.join(self.tmp, "secrets", "x"), "")
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"plum": {
-            "disk": "/dev/vda", "unlock": {"rings": ["house"], "via": {"house": "http://192.168.2.61:7500"}},
+            "disk": "/dev/vda", "unlock": {"rings": ["house"], "via": {"house": "http://192.168.2.61:7500"}, **options},
             "network": network or {"dhcp": True}}}})
         h = f.hosts["plum"]
         h.unlock_pins = [{"url": "http://192.168.2.61:7500", "thp": "THP", "adv": '{"payload":"x"}'}]
         return h
 
     def test_a_locked_machine_is_told_what_really_opens_it(self):
-        h = self.coreos_host()                                   # its ring is at home, nothing is forwarded
-        # Boot SSH is on for every encrypted machine (docs/design/unlock.md): the command sends its LUKS password
+        h = self.coreos_host(ssh=True)                           # its ring is at home, nothing is forwarded
         self.assertIn("kiwi-server unlock fleet.yaml plum --manual sends its LUKS password", unlock.locked_advice(h, "fleet.yaml", app=False))
         h.cfg["unlock"]["ssh"] = False                           # turned off: its console
         said = unlock.locked_advice(h, "fleet.yaml", app=False)
@@ -12607,9 +12606,8 @@ class TestUnlock(Base):
         self.assertEqual(unlock.initramfs_ip(h).split(":")[5], "IFACE")
 
     def test_media_without_ssh_stay_as_they_were(self):
-        f = self.unlock_fleet()
+        f = self.unlock_fleet(ssh=False)
         h = f.hosts["lychee"]
-        h.cfg["unlock"]["ssh"] = False          # (on for every encrypted machine unless turned off: docs/design/unlock.md)
         self.assertNotIn("dropbear", debian_t.preseed(h, VERSION))
         self.assertNotIn("dropbear-authorized_keys", debian_t.iso_files(h, "#!/bin/sh\n"))
 
@@ -14329,6 +14327,8 @@ class TestManage(Base):
             calls.append((script, data))
             if "luksChangeKey" in script:
                 return state.encode()
+            if "if ! pkg_in dropbear-initramfs" in script:
+                return b"ssh-ed25519 AAAABootKey\n"
             if "cryptsetup reencrypt" in script and reencrypt_fails:
                 raise KiwiError("the reencrypt was cut off")
             return b""
@@ -14452,8 +14452,7 @@ class TestManage(Base):
         self.assertEqual((once, current), (self.ONCE, ""))
         self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, new))
         self.assertIn("role.sh.tmp", calls[1][0])            # the secrets come after the swap
-        # no new volume key on a non-master; its disk opens with its key only: no restart for updates by itself. And Boot SSH,
-        # on for every encrypted machine (docs/design/unlock.md)
+        # No new volume key on a non-master. Without Tang it has Boot SSH and no unattended restart.
         boot = [c for c in calls if "if ! pkg_in dropbear-initramfs" in c[0] or "unlock-boot.mark" in c[0]]
         self.assertEqual(len(boot), 1)
         rest = [c for c in calls if c not in boot]

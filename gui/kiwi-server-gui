@@ -1134,7 +1134,7 @@ class Form:
     def bool_row(self, field):
         inh = self.inherited(field)
         cur = self.current(field)
-        if self.scope == "defaults":
+        if self.scope == "defaults" and field["path"] != ("unlock", "ssh"):
             row = Adw.ActionRow(title=field["label"])
             sw = Gtk.Switch(valign=Gtk.Align.CENTER, active=bool(cur if cur is not None else inh))
             sw.connect("notify::active", lambda w, _p: self.write(field, bool(w.get_active())))
@@ -1144,7 +1144,8 @@ class Form:
             return row
         row = Adw.ComboRow(title=field["label"])
         # ("every machine": the page's words for a value the machine does not set itself, short enough for the chooser)
-        row.set_model(Gtk.StringList.new(["Every machine: %s" % ("on" if inh else "off"), "On", "Off"]))
+        usual = field.get("labels", {}).get("") or "Every machine: %s" % ("on" if inh else "off")
+        row.set_model(Gtk.StringList.new([usual, "On", "Off"]))
         row.set_selected(0 if cur is None else (1 if cur else 2))
         row.connect("notify::selected",
                     lambda r, _p: self.write(field, {0: None, 1: True, 2: False}[r.get_selected()]))
@@ -1196,7 +1197,7 @@ class Form:
         if host is not None and host not in (data.get("hosts") or {}):     # (a standby master: listed, not in the file)
             data = dict(data, hosts=dict(data.get("hosts") or {}, **{host: {}}))
         try:
-            found = formmod.groups(schema, list(self.targets), data, host)
+            found = formmod.groups(schema, list(self.targets), data, host, self.doc.dir)
         except Exception as e:              # (a fleet file the form cannot read: said, the rest of the window works)
             found = []
             self.win.toast("Settings could not be read: %s" % e)
@@ -1275,7 +1276,8 @@ class Form:
                                    else "docs/fleet.md")
             w = self.row_for(dict(path=path, type=f["type"], label=r["title"], help=f.get("help") or "",
                                   options=list(f.get("choices") or []), default=f.get("default"),
-                                  labels={o["value"]: o["label"] for o in f.get("options") or [] if o["value"] and "label" in o},
+                                  labels={o["value"]: o["label"] for o in f.get("options") or [] if "label" in o and
+                                          (o["value"] or path == ("unlock", "ssh"))},
                                   placeholder=f.get("placeholder") or "", doc=doc))
             if f.get("error"):
                 self.mark_wrong(w, f["name"], f["error"])

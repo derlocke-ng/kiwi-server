@@ -98,7 +98,7 @@ class TestWhatTheSettingsSayOfADisk(unittest.TestCase):
             self.assertIs(self.host(target=system).cfg["unlock"]["ssh"], True, system)
             plain = self.host(target=system, encryption=False)
             self.assertIs(plain.cfg["unlock"]["ssh"], False, system)
-            self.assertIs(self.host(target=system, encryption=False, unlock={"rings": ["tang"]}).cfg["unlock"]["ssh"], True, system)
+            self.assertIs(self.host(target=system, encryption=False, unlock={"ssh": True, "rings": ["tang"]}).cfg["unlock"]["ssh"], True, system)
             self.assertIs(self.host(target=system, encryption=False, unlock={"ssh": True}).cfg["unlock"]["ssh"], True, system)
             # encryption turned off in the settings, the disk in the machine still opens with its LUKS password: its way in stays
             util.write_text(luks.key_file(plain), "k", 0o600)

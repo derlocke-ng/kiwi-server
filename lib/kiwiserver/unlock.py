@@ -57,11 +57,35 @@ done
 exit 0
 '''
 
-# stdin: the disk's key, device, Clevis tree, old slots, proof flag (for older
-# callers), then a smaller tree, "keep" or nothing. Always prove a replacement.
+# One proof for existing, new and replacement bindings. The password stays on the machine.
+_PROVE_SLOT = luks._PRELUDE + r'''
+opens_slot() {
+    [ -n "$2" ] && timeout 40 clevis luks pass -d "$1" -s "$2" </dev/null > "$d/said" 2>/dev/null \
+        && tail -n 1 "$d/said" > "$d/new" && [ -s "$d/new" ] \
+        && cryptsetup open --test-passphrase --key-slot "$2" --key-file="$d/new" "$1" >/dev/null 2>&1
+}
+'''
+VERIFY_SCRIPT = _PROVE_SLOT + r'''
+IFS= read -r dev; IFS= read -r slot
+opens_slot "$dev" "$slot" && echo "proven $slot"
+exit 0
+'''
+
+# Did a Tang server open its disk at this start, by the binding it still has? The running system proves less: it may reach over the VPN or a
+# later LAN what its boot system never can (ChatGPT's look, 30 Dec 2026). Clevis's word as bootopen.py has it. Not when its TPM did or could
+# have (Self-unlock), and not after a new binding: "tang", or nothing.
+OPENED_BY_TANG = r'''
+[ ! -e /run/kiwi-server/bound-anew ] && [ ! -s SELF_STARTED ] || exit 0
+if [ -s OPENED ]; then grep -qxE '[0-9]+([.][0-9]+)?' OPENED && echo tang
+elif journalctl -b -q --no-pager -o cat _RUNTIME_SCOPE=initrd _UID=0 _SYSTEMD_UNIT=clevis-luks-askpass.service 2>/dev/null | grep -q '^Unlocked /dev/'; then echo tang; fi
+exit 0
+'''.replace("SELF_STARTED", selfunlock.STARTED).replace("OPENED", bootopen.OPENED)
+
+# stdin: the disk's key, device, Clevis tree, old slots, proof mode, then a smaller tree, "keep" or nothing.
+# Always prove a replacement. "prove" checks a first binding too.
 # 3: proof failed, 4: no room. A good single route can stay in either case.
-BIND_SCRIPT = luks._PRELUDE + luks.TANG_ROOM + r'''
-IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r _; IFS= read -r fallback || fallback=
+BIND_SCRIPT = _PROVE_SLOT + luks.TANG_ROOM + r'''
+IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r mode; IFS= read -r fallback || fallback=
 printf %s "$key" > "$d/key"
 slots() { clevis luks list -d "$1" </dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p' | tr '\n' ' '; }
 fits() {
@@ -80,19 +104,24 @@ fit() {
 }
 proven() { # DEVICE KNOWN: the slot that is not among KNOWN gives a key for exactly that slot
     new=$(new_sss_slot "$1" "$2")
-    [ -n "$new" ] && timeout 40 clevis luks pass -d "$1" -s "$new" </dev/null > "$d/said" 2>/dev/null \
-        && tail -n 1 "$d/said" > "$d/new" && [ -s "$d/new" ] \
-        && cryptsetup open --test-passphrase --key-slot "$new" --key-file="$d/new" "$1" >/dev/null 2>&1
+    opens_slot "$1" "$new"
 }
 no() {
     if [ -n "$old" ]; then echo "$1 The old binding stays." >&2; else echo "$1" >&2; fi
     exit "$2"
 }
+# this start was not opened by the binding that is there from now on (OPENED_BY_TANG)
+anew() { mkdir -p /run/kiwi-server && : > /run/kiwi-server/bound-anew; }
 before=$(slots "$dev")
 if fit "$dev"; then
-    if [ -n "$old" ] && ! proven "$dev" "$before $old"; then
-        [ -z "$new" ] || clevis luks unbind -f -d "$dev" -s "$new" </dev/null >/dev/null 2>&1
-        no "The new binding did not open the disk from here." 3
+    anew
+    if [ -n "$old" ] || [ "$mode" = prove ]; then
+        if proven "$dev" "$before $old"; then
+            echo "proven $new"
+        elif [ -n "$old" ]; then
+            [ -z "$new" ] || clevis luks unbind -f -d "$dev" -s "$new" </dev/null >/dev/null 2>&1
+            no "The new binding did not open the disk from here." 3
+        fi
     fi
     for s in $old; do clevis luks unbind -f -d "$dev" -s "$s" || exit 1; done
 else
@@ -152,8 +181,8 @@ else
     if [ -n "$whole" ]; then
         # The old ones before the new one: seconds in which the LUKS password opens the disk. All of it has worked on the copy.
         trap '' HUP PIPE        # (a lost connection does not end it between the two)
-        drop_tokens "$dev" $ids && kill_slots "$dev" $old && add "$dev" && cryptsetup token import --token-id "$id" "$dev" < "$d/token" || alone
-    elif ! swap "$dev"; then
+        anew; drop_tokens "$dev" $ids && kill_slots "$dev" $old && add "$dev" && cryptsetup token import --token-id "$id" "$dev" < "$d/token" || alone
+    elif anew; ! swap "$dev"; then
         if [ "$(token_for "$(LC_ALL=C cryptsetup luksDump "$dev")" "$first")" = "$id" ]; then
             kill_slots "$dev" "$new" 2>/dev/null
             no "The new binding could not be added." 1
@@ -167,6 +196,7 @@ else
         exit 1
     fi
     [ -n "$whole" ] || kill_slots "$dev" "$first" || exit 1
+    echo "proven $new"
 fi
 [ "$took" = "$tree" ] || echo "one way only"
 '''
@@ -284,6 +314,7 @@ def images_left(host):
 def forget_images(host):
     """Before an apply's steps for its disk (images_left)."""
     host._boot_left = None
+    host.boot_ssh_pending = False
 
 
 def _boot_run(host, tgt, script, data=None):
@@ -940,7 +971,9 @@ def authorized_line(host):
 # could send its LUKS password ("android can do ssh too you know"). A controller's phone keeps an SSH key of its own
 # in the boot systems, and a kit: where each machine waits, the key its boot system shows, its LUKS password.
 CONTROLLER_KEYS = "secrets/unlock_controllers.json"                 # {controller: "ssh-ed25519 AAAA…"}, in the secret store
-CONTROLLER_KEYS_IN = "secrets/unlock_controllers.installed.json"    # {machine: [key prints its boot system has]}
+# {machine: [key prints its boot system has]}; false: Boot SSH was taken out of every kernel's. A machine that is not in it: not known,
+# which counts as "there" for whoever wants to use or to clean it, and as "without this key" for a controller's kit
+CONTROLLER_KEYS_IN = "secrets/unlock_controllers.installed.json"
 # {key print: {name, device, still}}: the controllers' keys that went, whose they were, while a boot system still has one of them.
 # `still`: the machines that were away then, as the audit log named them
 CONTROLLER_KEYS_GONE = "secrets/unlock_controllers.gone.json"
@@ -1098,9 +1131,34 @@ def minutes_until(state, name):
     return max((state.get(k) or {}).get(name) or 0 for k in ("unlock_windows", "unlock_planned"))
 
 
+def tang_only(host):
+    """Boot SSH is off because Tang should suffice. Only a live proof may take it out."""
+    return getattr(host, "boot_ssh_reason", None) == "" and host.boot_ssh_disk and wanted(host) and not host.cfg["unlock"].get("ssh")
+
+
+def install_ssh(host):
+    """An encrypted install still needs its first boots before an apply can prove Tang."""
+    return bool(host.cfg["unlock"].get("ssh")) or tang_only(host)
+
+
 def takes_password(host):
-    """Its boot system has SSH, and the command that takes the password: every system with a disk of its own."""
-    return bool(host.cfg["unlock"].get("ssh")) and bool(systems.get(host.target).boot.SERVER)
+    """Can its boot system take the LUKS password over SSH: where Tang is to do, until an apply has taken Boot SSH out."""
+    if not systems.get(host.target).boot.SERVER:
+        return False
+    return bool(host.cfg["unlock"].get("ssh")) or (tang_only(host) and not _boot_ssh_out(host))
+
+
+def _boot_ssh_out(host):
+    return _json_at(host.fleet, CONTROLLER_KEYS_IN).get(host.name) is False
+
+
+def boot_ssh_anew(host):
+    """Install media made for it, or a machine that is new under this name: what was taken out of the one before says nothing of it."""
+    with _recording(host.fleet):
+        got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
+        if got.get(host.name) is False:
+            del got[host.name]
+            _keep_json(host.fleet, CONTROLLER_KEYS_IN, got)
 
 
 def _boot_key_of(host):
@@ -1201,10 +1259,13 @@ def _initramfs_ssh(host, tgt, servers=None, images=None):
         util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
         # which controllers' keys its boot system has now: the kit says `ready` by it (a kernel's that was not made has the ones of
         # before, and may still let a controller in that is gone)
-        if takes_password(host) and not left:
-            got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
+        got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
+        if install_ssh(host) and not left:
             if got.get(host.name) != now:
                 _keep_json(host.fleet, CONTROLLER_KEYS_IN, dict(got, **{host.name: now}))
+        elif left and got.get(host.name) is False:      # (in some of its kernels again)
+            del got[host.name]
+            _keep_json(host.fleet, CONTROLLER_KEYS_IN, got)
     # its tunnel key on record, and on the masters it dials (backlog 209)
     bootrelay.took(host, out, relay)
     return left
@@ -1300,11 +1361,37 @@ def leash_script(host, wanted_tree):
     return LEASH_SCRIPT.replace("URLS", " ".join(urls)).replace("MINUTES", str(max(minutes, 5)))
 
 
-def boot_ssh_off(host, tgt, images=None):
-    """Boot SSH is off (unlock.ssh: false): none of it stays in its boot system after this apply, and its tunnel key goes from
-    the masters (backlog 535). Its default stays as it is (on for an encrypted machine). True when something went; a failure is
-    said, and the next apply tries again: a kernel's boot system that was not made by its kernel (images_said, `images` as
-    there)."""
+def _proven(host, failed):
+    """May what opened its disk just now count as its Tang servers? `failed`: {(Tang server, its machine): why it could not be asked}.
+    Where one of them is enough, whichever answered will do. With an emergency key that key may have opened it: none was open, and
+    as many Tang servers as it needs were there."""
+    if not emergency(host):
+        return True
+    from . import tangkeys
+    u = host.cfg["unlock"]
+    mine = {str(r): why for (r, _m), why in failed.items() if str(r) in [str(x) for x in u["rings"]]}
+    return tangkeys.EMERGENCY_OPEN not in mine.values() and len(u["rings"]) - len(mine) >= int(u.get("threshold") or 1)
+
+
+def keep_boot_ssh(host, tgt, servers=None, images=None):
+    """Tang is to do, and has not been seen to: Boot SSH is kept up to date meanwhile, as with the switch on (the controllers' keys of now,
+    every kernel). That is no unfinished apply: a restart that Tang opened may be weeks away, and the apply after it takes Boot SSH out."""
+    if _boot_ssh_out(host):
+        return
+    try:
+        _ssh_network(host, tgt)
+        _initramfs_ssh(host, tgt, servers, images)
+    except KiwiError as e:
+        host.boot_ssh_pending = True
+        util.warn("%s: Boot SSH could not be brought up to date. Apply will try again. %s" % (host.name, str(e).splitlines()[-1][:160]))
+        return
+    util.say("%s: Boot SSH stays until Tang has unlocked the disk at a start" % host.name)
+
+
+def boot_ssh_off(host, tgt, images=None, proven=False):
+    """Remove Boot SSH and its tunnel key. An explicit switch needs no Tang proof."""
+    if tang_only(host) and not proven:
+        return False
     from . import bootrelay
     boot = systems.get(host.target).boot
     if host.cfg["unlock"].get("ssh") or not boot.SERVER or _way(host) == "not encrypted":
@@ -1313,23 +1400,24 @@ def boot_ssh_off(host, tgt, images=None):
         out, left = boot.remove(host, tgt, images)
         went = b"removed" in out.splitlines()
     except KiwiError as e:
+        host.boot_ssh_pending = True
         util.warn("%s: its Boot SSH is off, but still in its boot system: %s. The next apply tries again" % (host.name, str(e).splitlines()[-1][:160]))
         return False
     bootrelay.no_boot_ssh(host)
     if left:
+        host.boot_ssh_pending = True
         return False          # a failed purge or an old boot image can still let those controllers in
     with _recording(host.fleet):
         got = _json_at(host.fleet, CONTROLLER_KEYS_IN)      # (no controller's key is in its boot system any more)
-        if host.name in got:
-            del got[host.name]
-            _keep_json(host.fleet, CONTROLLER_KEYS_IN, got)
+        if got.get(host.name) is not False:
+            _keep_json(host.fleet, CONTROLLER_KEYS_IN, dict(got, **{host.name: False}))
     if went:
         util.say("%s: Boot SSH is out of its boot system%s" % (host.name, boot.removal_note(out)))
     return went
 
 
 class BootSSHFailed(KiwiError):
-    """The binding was made or checked before Boot SSH failed."""
+    """The boot system could not be updated."""
 
 
 def select_relays(host, area):
@@ -1363,8 +1451,21 @@ def bind(host, tgt, servers, force=False):
     said = set()        # the kernels whose boot system was not made, said once
     if hasattr(boot, "before_bind"):
         boot.before_bind(host, tgt, said)
-    changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers, singles=singles)
-    if hasattr(boot, "after_bind"):
+    # When a machine comes to need Boot SSH, put it in before replacing any existing binding.
+    first = getattr(host, "boot_ssh_reason", "") in ("control-node", "tunnel", "circle")
+    if first:
+        try:
+            _ssh_network(host, tgt)
+            if _initramfs_ssh(host, tgt, servers, said):
+                raise KiwiError("A boot image could not be updated.")
+        except KiwiError as e:
+            host.boot_ssh_pending = True
+            raise BootSSHFailed("The Tang binding stays. %s" % e) from e
+    # (asked only while there is a Boot SSH to take out, and before a new binding: that one has opened no start yet)
+    alone = tang_only(host)
+    proof = [] if alone and not _boot_ssh_out(host) and b"tang" in remote.run(tgt, OPENED_BY_TANG).split() else None
+    changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers, singles=singles, proof=proof)
+    if not first and hasattr(boot, "after_bind"):
         boot.after_bind(host, tgt)
     # (CoreOS too: one that stood alone first opened with its password only, and never rebooted for updates again once it
     # had Tang servers; the first-use walk, 16 December 2026)
@@ -1382,17 +1483,18 @@ def bind(host, tgt, servers, force=False):
         util.say("%s: the leash is on: when the Tang servers of its site are gone for a while it reboots locked" % host.name)
     elif b"removed" in remote.run(tgt, REMOVE_LEASH):
         util.say("%s: the leash is off" % host.name)
-    if not host.cfg["unlock"].get("ssh"):      # (first: on CoreOS its own boot system gives way before the time limits go in)
+    if not host.cfg["unlock"].get("ssh") and not alone:
         boot_ssh_off(host, tgt, said)
         if hasattr(boot, "timeouts"):
             boot.timeouts(host, tgt)
-    if host.cfg["unlock"].get("ssh"):
+    if host.cfg["unlock"].get("ssh") and not first:
         try:
             _initramfs_ssh(host, tgt, servers, said)
         except KiwiError as e:
+            host.boot_ssh_pending = True
             raise BootSSHFailed(str(e)) from e
-        if hasattr(boot, "ssh_installed"):
-            boot.ssh_installed(host)
+    if host.cfg["unlock"].get("ssh") and hasattr(boot, "ssh_installed"):
+        boot.ssh_installed(host)
     try:        # its data disks: bound to the same keys, its LUKS password in a second key slot
         got = data_disks(host, tgt, wanted_tree, servers=servers, anew=force, singles=singles)
     except KiwiError as e:
@@ -1411,6 +1513,13 @@ def bind(host, tgt, servers, force=False):
     if not left:
         from . import tangkeys
         tangkeys.applied_now(host.fleet, host.name, tangkeys.binding(host.cfg["unlock"]))
+    if alone:
+        if proof and not there and not images_left(host)[0]:
+            boot_ssh_off(host, tgt, said, proven=True)
+        elif not _boot_ssh_out(host):
+            keep_boot_ssh(host, tgt, servers, said)
+        if _boot_ssh_out(host) and hasattr(boot, "timeouts"):
+            boot.timeouts(host, tgt)
     return changed
 
 
@@ -1850,19 +1959,21 @@ def _listing(host, tgt, key):
     return listing
 
 
-def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=()):
+def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), proof=None):
+    """Return whether the binding changed. If asked, report only a matching slot opened here on this call."""
     listing = _listing(host, tgt, key)
     if not listing.startswith("device "):
         raise KiwiError("%s: no disk on the machine opens with the LUKS password on record" % host.name)
     dev = listing.split()[1]
-    if not force and _right(listing, wanted_tree):
+    verify = not force and _right(listing, wanted_tree)
+    if verify and proof is None:
         return False
     old = " ".join(b[0] for b in _bound(listing))
     from . import tangkeys
     # its Tang servers answer for it these minutes, where they can be asked from the machine now (not the controller's own)
-    lend = bool(old) and servers is not None
+    lend = (bool(old) or proof is not None) and servers is not None
     options = []
-    if lend:
+    if lend and proof is None:     # a forwarded answer cannot prove that the disk opens without Boot SSH
         for ring in _forwarded_rings(host):
             try:        # (one that is off brings nothing: whether the others open the disk says the proof)
                 options.extend(["-R", _forward(host, servers, ring)[1]])
@@ -1871,18 +1982,27 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=()):
     keep = bool(old) and not force and any(_right(listing, t) for t in singles)
     lines = [key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if lend else "",
              "keep" if keep else json.dumps(singles[0], separators=(",", ":")) if singles else ""]
-    if lend:
-        tangkeys.lend(host.fleet, servers, [host.name], 2)
+    failed = tangkeys.lend(host.fleet, servers, [host.name], 2) if lend else {}
+    stays = verify
     try:
-        said = remote.run(tgt, BIND_SCRIPT, ("\n".join(lines) + "\n").encode(), **({"options": options} if options else {}))
-    except KiwiError as e:
-        if not keep or getattr(e, "status", None) not in (3, 4):
-            raise
-        util.warn("%s: The second route to the Tang servers was not added. %s" % (host.name, str(e).splitlines()[-1][:160]))
-        return False
+        if not verify:
+            try:
+                said = remote.run(tgt, BIND_SCRIPT, ("\n".join(lines) + "\n").encode(), **({"options": options} if options else {}))
+            except KiwiError as e:
+                if not keep or getattr(e, "status", None) not in (3, 4):
+                    raise
+                util.warn("%s: The second route to the Tang servers was not added. %s" % (host.name, str(e).splitlines()[-1][:160]))
+                stays = True
+        if stays:
+            said = remote.run(tgt, VERIFY_SCRIPT, ("%s\n%s\n" % (dev, old)).encode()) if proof is not None else b""
     finally:
-        if lend:
-            tangkeys.unlend(host.fleet, servers, [host.name])
+        if lend:        # (an emergency key that either of the two calls saw open counts, whatever the other one says)
+            ended = tangkeys.unlend(host.fleet, servers, [host.name])
+            failed = {**ended, **failed, **{k: why for k, why in ended.items() if why == tangkeys.EMERGENCY_OPEN}}
+    if stays:
+        if proof is not None and old and _proven(host, failed) and ("proven " + old).encode() in said.splitlines():
+            proof.append(old)
+        return False
     if b"one way only" in said:
         wanted_tree = singles[0]
         util.warn("%s: The disk is bound through the first master only. Its LUKS header has no room for both routes." % host.name)
@@ -2175,7 +2295,7 @@ def waiting_place(host, runner=subprocess.run, tunnels=True):
     """(address, port, master) where this machine's initramfs waits for its key, or None; master None on its LAN. It is
     known by the key it shows, without logging in: a port that merely answers could be the system. Through a tunnel the
     key has to be proven (_proves_boot_key)."""
-    if not host.cfg["unlock"].get("ssh"):
+    if not takes_password(host):
         return None
     for a, port, via in ways_in(host, tunnels=tunnels):
         if via is None and remote._answers(a, port) and _known_boot_key(host, a, port, runner):
@@ -2203,7 +2323,7 @@ def boot_key_unknown(host, runner=subprocess.run):
     so it is not "waiting for unlock" as the network can help, and not unreachable either (kiwi2, 13 Dec 2026:
     crumble-b waited at boot for hours, the page said unreachable). Debian's boot system only: on CoreOS the port is
     the system's own SSH too."""
-    if not host.cfg["unlock"].get("ssh") or not systems.get(host.target).boot.SEPARATE_PORT:
+    if not takes_password(host) or not systems.get(host.target).boot.SEPARATE_PORT:
         return None
     port = ssh_port(host)
     for a in remote.addresses(host):
@@ -2462,7 +2582,8 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
     """The disk's key, handed to the initramfs over SSH, for when no ring can help. It goes
     on stdin without a line end: Debian passes stdin to cryptsetup as it is. `tunnels` False: never through a master.
     `ways`: only these (lan_ways); none of them: nothing is sent."""
-    if not takes_password(host):
+    # A reinstall can have both an old host key on record and new media. The usual host key checks below still apply.
+    if not takes_password(host) and not (tang_only(host) and any(luks.on_media(host))):
         raise KiwiError("%s: its boot system has no SSH (unlock.ssh): type the LUKS password at its console" % host.name)
     key = luks.shown_key(host) or luks.one_time_key(host)
     if not key:
@@ -2738,7 +2859,7 @@ def picture(fleet, roles, ms, new=()):
     rows = []
     for h in sorted(hosts.values(), key=lambda x: x.name):
         cfg = h.cfg.get("unlock") or {}
-        forwarded = set(_forwarded_rings(h)) if cfg.get("rings") else set()
+        via_ssh = set(_forwarded_rings(h)) if cfg.get("rings") else set()
         rings, who_opens = [], []
         for r in cfg.get("rings") or []:
             server = servers.get(r, (None, 0))[0]
@@ -2746,7 +2867,7 @@ def picture(fleet, roles, ms, new=()):
                 path = "nobody serves it"
             elif isinstance(server, OperatorRing):
                 path = "the controller with kiwi-server, by hand"
-            elif r in forwarded:
+            elif r in via_ssh:
                 own = any(op is server and ring == r for op, ring, _v, _p in openers(h, servers))
                 path = "a tunnel %s opens" % ("its own machine or the control node" if own and control is not None
                                               else "its own machine" if own else "the control node")
@@ -2778,14 +2899,15 @@ def picture(fleet, roles, ms, new=()):
                      "off": off, "by_control": sends, "minutes": int(cfg.get("minutes") or 5),
                      "internet": bool(sends) and over_the_internet(h, control),
                      "self_unlock": selfunlock.settings(h),
-                     "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
+                     "over_ssh": takes_password(h), "ssh_reason": getattr(h, "boot_ssh_reason", "set"),
                      "luks_kept": _password_on_record(h), "leash": bool(cfg.get("leash")),
                      # (what Disk unlock's controls set, as its Settings tab has them: unlockset.py)
-                     "target": h.target, "ssh": bool(cfg.get("ssh")), "ssh_from": [str(x) for x in cfg.get("ssh_from") or []],
+                     "target": h.target, "ssh": bool(systems.get(h.target).boot.SERVER and cfg.get("ssh")),
+                     "ssh_from": [str(x) for x in cfg.get("ssh_from") or []],
                      "ssh_nets": _ssh_nets(fleet, h), "leash_min": 10 if cfg.get("leash") is True else int(cfg.get("leash") or 0),
                      "leash_can": any(x["path"] == "the LAN" for x in rings),
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0, "emergency": bool(rings) and emergency(h),
-                     "tunnel": bool(forwarded),
+                     "tunnel": bool(via_ssh) and forwarded(h),
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),
                      "power_cut": after, "refill": control.name if control is not None else "",
                      "is_control": h is control})
@@ -3017,7 +3139,13 @@ def say_picture(rows, groups=(), out=print):
     """The rows in words: one line per machine with its chip, each VPN group with computers, and what a restart does."""
     width = max([len(r["name"]) for r in rows] + [6])
     for r in rows:
-        out("%-*s  %s%s" % (width, r["name"], r["line"], "  [%s]" % r["chip"] if r.get("chip") else ""))
+        ssh = ""
+        if "ssh" in r and systems.get(r.get("target")).boot.SERVER and r.get("way") not in ("in RAM", "not encrypted"):
+            ssh = "  [Boot SSH %s]" % ("on" if r["ssh"] else "off")
+        chip = r.get("chip")
+        if ssh and chip == SSH:
+            chip = ""
+        out("%-*s  %s%s%s" % (width, r["name"], r["line"], "  [%s]" % chip if chip else "", ssh))
     if groups:
         from . import ui
         out("")

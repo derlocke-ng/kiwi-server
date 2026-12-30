@@ -19,6 +19,7 @@ import os
 import sys
 import re
 import time
+import urllib.parse
 
 import yaml
 
@@ -132,7 +133,7 @@ DEFAULTS = {
         # under defaults: only: At boot of a VPN group's PCs and laptops, {secure-dev: on-demand}: after a PC's own, before the network's
         "groups": {},
         "via": {},        # ring -> URL, where the LAN is not the way to it
-        "ssh": None,      # Boot SSH, an SSH server in the initramfs for its LUKS password: None, on for every encrypted machine
+        "ssh": None,      # Boot SSH, an SSH server in the initramfs for its LUKS password: None lets the fleet decide
         "ssh_from": [],   # where it may be used from (CoreOS only: Dropbear has no from=)
         # a control node: the ring (on another machine) that opens its secret store by itself after a
         # restart, so that nobody has to log in after a power cut. Empty: the password, every time.
@@ -465,10 +466,10 @@ class Host:
         self.hostname = str(hn)
         self.target = str(c.get("target") or "")
         self.role = str(c.get("role") or "")
-        if isinstance(c.get("unlock"), dict) and c["unlock"].get("ssh") is None:
-            # Boot SSH on for every encrypted machine that can have it, unless it is turned off (unlock.ssh: false). A copy:
-            # the merged block may be the defaults' own
-            c["unlock"] = dict(c["unlock"], ssh=bool(systems.get(self.target).boot.SERVER) and self._disk_encrypted())
+        # Keep the disk check here, in the same order as the other settings. The choice needs the whole fleet.
+        c["unlock"] = dict(c["unlock"])
+        self.boot_ssh_disk = bool(systems.get(self.target).boot.SERVER) and self._disk_encrypted()
+        self.boot_ssh_pending = False       # (an apply: it stays in the boot system until Tang was seen to work, unlock.keep_boot_ssh)
         for where, block in (("defaults.%s" % self.role, fleet.defaults.get(self.role)),
                              ("hosts.%s.%s" % (name, self.role), overrides.get(self.role))):
             if self.role and block is not None and not isinstance(block, dict):      # (`node: cloud`: a Python error)
@@ -491,7 +492,7 @@ class Host:
         turned off in the settings it still opens the disk that is in the machine (as unlock._way)."""
         c, s = self.cfg, systems.get(self.target)
         return bool((c.get("unlock") or {}).get("rings")) or bool(s.boot.SERVER) and s.encrypted(c) \
-            or s.disk.saved_key(self)
+            or (hasattr(self.fleet, "resolve_path") and s.disk.saved_key(self))
 
     # ---- derived values -------------------------------------------------
     @property
@@ -814,6 +815,91 @@ VPN_UNUSED = {"wg_easy", "wg_password", "wg_hostname", "ui_traffic_stats"}
 VPN_WARNING = "wg-easy is gone. The VPN server is plain WireGuard."
 
 
+def configured_modules(host):
+    """The apps named in the merged role, before resolving roles or reading their secrets."""
+    raw = getattr(host, "role_settings_raw", None) or {}
+    mods = raw.get("modules") if isinstance(raw, dict) else None
+    return mods.split() if isinstance(mods, str) else mods if isinstance(mods, list) else []
+
+
+def serves_rings(host):
+    if "tang" not in configured_modules(host):
+        return []
+    tang = host.role_settings_raw.get("tang")
+    rings = tang.get("rings") if isinstance(tang, dict) else None
+    return [str(r) for r in (rings if isinstance(rings, dict) and rings else {"infra": "7500"})]
+
+
+def _opens_after(h, ring, holders, masters):
+    """The machines that must be up before this Tang server can answer `h` at its boot; None: never without Boot SSH. The way is the one
+    unlock.url and unlock.relays give it: the LAN, a Tang server on a master, else the first master's port forward."""
+    from . import unlock
+    via, server = str(h.cfg["unlock"]["via"].get(ring) or ""), holders.get(ring)
+    if via.startswith("http://127.0.0.1:"):
+        return None
+    need = {server.name} if server else set()       # (none of this network's: it is up, or the disk was never bound to it)
+    if via:
+        try:
+            there = (urllib.parse.urlsplit(via).hostname or "").lower()
+        except ValueError:
+            there = ""
+        need |= {m.name for m, public in masters if public == there}
+    elif server and masters and "vpn-server" not in configured_modules(server) and not unlock.one_lan(h, server):
+        need.add(masters[0][0].name)
+    return None if h.name in need else need
+
+
+def boot_ssh_reasons(fleet):
+    """Which machines need Boot SSH. Grow the set that can open first until no more can join it."""
+    from . import unlock
+    hosts = fleet.hosts.values()
+    holders, masters = {}, []
+    default = (fleet.defaults.get("master") or {}).get("mesh_subnet") if isinstance(fleet.defaults.get("master"), dict) else None
+    for h in hosts:
+        for r in serves_rings(h):
+            holders.setdefault(r, h)
+        vpn = h.role_settings_raw.get("vpn-server")
+        if h.role == "master" and not h.standby_of and isinstance(vpn, dict) and vpn.get("wg_host"):
+            masters.append((h, str(vpn["wg_host"]).lower()))
+    # (the first one is the one that forwards: Fleet.masters' order. A form's fleet is no Fleet)
+    masters.sort(key=lambda m: ((m[0].role_settings_raw.get("mesh_subnet") or default) != default, m[0].name))
+    reasons, opened, waiting = {}, set(), {}
+    for h in hosts:
+        u = h.cfg["unlock"]
+        reason = "set" if u.get("ssh") is not None else ""
+        # (malformed settings are left to validate(), in the usual order)
+        rings = u["rings"] if isinstance(u.get("rings"), list) and all(isinstance(r, str) for r in u["rings"]) else []
+        sound = bool(rings) and isinstance(u.get("threshold"), int) and isinstance(u.get("via"), dict)
+        ways = [_opens_after(h, r, holders, masters) for r in rings] if sound else []
+        if not reason and h.boot_ssh_disk:
+            if "control" in configured_modules(h):
+                reason = "control-node"
+            elif not u.get("rings"):
+                reason = "no-tang"
+            elif sound and (unlock._forwarded_rings(h) or len([w for w in ways if w is not None]) < u["threshold"]):
+                reason = "tunnel"           # (a spare way that somebody wrote down needs it as much as the only one)
+        reasons[h.name] = reason
+        if not h.boot_ssh_disk or (u.get("ssh") if reason == "set" else reason):
+            opened.add(h.name)
+        elif sound:
+            waiting[h.name] = (ways, u["threshold"])
+    fleet.__dict__.pop("_reported_sites", None)     # (read for the LANs above; whoever loaded this fleet may write it yet)
+    while waiting:
+        ready = {name for name, (ways, need) in waiting.items() if sum(w is not None and w <= opened for w in ways) >= need}
+        if not ready:
+            break
+        opened.update(ready)
+        for name in ready:
+            del waiting[name]
+    for h in hosts:
+        if reasons[h.name] != "set":
+            if h.boot_ssh_disk and h.name not in opened:
+                reasons[h.name] = "circle"
+            h.cfg["unlock"]["ssh"] = bool(reasons[h.name])
+        h.boot_ssh_reason = reasons[h.name]
+    return reasons
+
+
 class Fleet:
     def __init__(self, path, data):
         if not isinstance(data, dict):
@@ -842,6 +928,7 @@ class Fleet:
         for primary in list(self.hosts.values()):
             for sname, sover in (primary.overrides.get("standby") or {}).items():
                 self._add_standby(primary, str(sname), sover)
+        boot_ssh_reasons(self)
         self._assign_addresses()
         # fleet-wide findings: the domain choice, the backup block, the module sources
         self.errors, self.warnings = [], _unknown_in(self.defaults_raw, "defaults", _WARN_BLOCKS, 0)

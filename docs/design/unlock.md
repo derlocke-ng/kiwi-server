@@ -30,10 +30,29 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   the disk's LUKS key with each Tang server's public key; at boot Clevis asks the Tang server and gets the key back by the
   McCallum-Relyea exchange, and the Tang server never learns it ([Tang](https://github.com/latchset/tang)). The first two
   machines on site run one each.
-- **Boot SSH**: SSH in the initramfs, which takes the machine's LUKS password and nothing else. On for every encrypted
-  machine; `unlock.ssh: false` turns it off, and the next apply takes it out of the boot system: its SSH server, the keys
-  that may log in, its host key, and the unlock tunnel's key with its masters' lines (`unlock.boot_ssh_off`). On CoreOS and
-  uCore from its next boot on; its previous deployment, kept for a rollback, has it until the next OS update.
+- **Boot SSH** runs in the initramfs and takes only the machine's LUKS password. Tang normally opens the disk.
+  The switch sets `unlock.ssh: true` or `unlock.ssh: false`. A machine's choice takes precedence over one under
+  `defaults:`. Without either choice, an encrypted server uses Boot SSH if it is the control node, has no Tang
+  servers or reaches one of them through an SSH tunnel, also when that one is only the spare way.
+  To find machines that would wait for one another, Kiwi starts with machines that have Boot SSH, machines without
+  an encrypted disk and masters that run in RAM. It adds any machine that can get enough replies from that set to
+  meet `unlock.threshold`. The master whose port forward leads to a Tang server has to be in the set as well: two
+  rented masters that reach the one Tang server at home through each other would both wait. A ring outside the fleet
+  counts as a reply too. Kiwi repeats this until the set stops growing. It turns on Boot SSH for the encrypted
+  servers still waiting unless you turned it off.
+  A new machine keeps Boot SSH through its first boots. An apply takes it out by itself after Tang has unlocked the
+  disk at a start, with the binding that is still there. The boot system says so (`bootopen.py`); a check on the
+  running system alone would not do, as that one may reach over the VPN what the boot system cannot. The apply then
+  also uses Clevis to get the key from Tang and tests it against that same LUKS slot. One Tang server that is off
+  does not stop this as long as enough others answer. Where more than one has to answer, an open emergency key does.
+  Until then each apply keeps Boot SSH up to date, with the controllers' keys of now, and counts as done. A start
+  with Self-unlock on, or a new binding, waits for the next start. When a machine comes to need Boot SSH, Apply
+  installs it before removing the old Tang binding. Switching Boot SSH off yourself needs no Tang check.
+  `secrets/unlock_controllers.installed.json` has the controllers' keys in each boot system, and `false` for a
+  machine whose Boot SSH was taken out. A machine that is not in it counts as having it. New install media and the
+  first apply of a new machine take the `false` away.
+  `unlock.boot_ssh_off` removes the SSH server, its login keys, its host key and the tunnel key from the boot system.
+  On CoreOS and uCore this takes effect at the next boot. The previous deployment keeps it until the next OS update.
   On Debian and Armbian every kernel's boot system is made as set, on or off, not only the newest one's: each image carries
   a mark of what went into it, and an apply makes again the ones without the mark of now (`unlock.BOOT_IMAGES`). An image is
   right only when update-initramfs said so and lsinitramfs read it whole; on an Armbian board its uInitrd is that image too,
@@ -175,8 +194,8 @@ took 8299 and hung on one machine; it is gone.
 
 ## Automatic without Tang: the control node sends the LUKS password
 
-A machine that may unlock now and waits is sent its LUKS password over Boot SSH by the control node when no Tang server
-unlocks it. Two cases:
+If Boot SSH is on and the machine may unlock now, the control node can send it the LUKS password when Tang
+does not unlock it. Where it can do this depends on whether the machine has Tang servers.
 
 - **It has Tang servers, and they are silent**: only on the control node's own LAN (an address at home that is not its VPN
   one; where the control node's LAN is not known, an address at home), never through a tunnel, never to a public address.
@@ -284,7 +303,7 @@ damson      Manual                                    Boot SSH
 - While a machine waits its chip is *Waiting for unlock*, with the button.
 - *Planned restarts*: the line begins with it; while the pause is on, Automatic machines say so too.
 - Inside a machine, the ways in the order they are tried: *At boot* (the three values, one line each); 1 *Tang*
-  (`lychee or lime, 1 needed`); 2 *Boot SSH* (`If Tang is silent: LUKS password from papaya`, or `Not used: both Tang servers are
+  (`lychee or lime, 1 needed`); 2 *Boot SSH* (`Off: Tang unlocks it`, `If Tang is silent: LUKS password from papaya`, or `Not used: both Tang servers are
   required`); 3 *Self-unlock* (`Off. TPM: once, or for updates`, opening to *Self-unlock once* and *Self-unlock for
   updates*, `TPM. Not safe if the machine is stolen.` and the hours); 4 *LUKS password* (`Always works at its screen`, Show).
 - **A row that says how a thing is set is where it is set** (the owner, 25 December 2026: "where do I set it?"). Its

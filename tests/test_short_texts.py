@@ -247,6 +247,18 @@ class DocsWordsTest(unittest.TestCase):
         src = re.sub(cls.FENCE, blank, src, flags=re.S | re.M)
         return re.sub(cls.CODE, blank, src, flags=re.S)
 
+    def test_boot_ssh_upgrade_and_switch(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        notes = (root / "CHANGELOG.md").read_text().splitlines()
+        self.assertTrue(any(all(word in line for word in ("Boot SSH", "next apply", "Tang", "control node", "unlock.ssh: true", "defaults:"))
+                            for line in notes))
+        for page in ("security-reference.md", "design/unlock.md"):
+            text = " ".join((root / "docs" / page).read_text().lower().split())
+            self.assertNotIn("on for every encrypted machine", text)
+            self.assertNotIn("on by default for encrypted machines", text)
+            self.assertIn("unlock.ssh: true", text)
+
     def test_no_banned_phrasing_in_the_docs(self):
         import glob
         import re

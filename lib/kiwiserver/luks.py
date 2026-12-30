@@ -350,6 +350,8 @@ def _forget_install_boot(host):
 
 def install_key(host):
     """The installer may still be on the shelf when the old disk next answers. Keep its password separately."""
+    from . import unlock
+    unlock.boot_ssh_anew(host)
     with _lock(host):
         if systems.get(host.target).PASSWORD_ON_MEDIA and _set_key(host):
             key = _set_key(host)

@@ -217,8 +217,8 @@ group with another host's system ID is listed too): they exit 0 with no volume g
 one, with a foreign one and with another disk's damaged metadata (Debian 13, lvm2 2.03.31, and Fedora CoreOS 45, 2.03.43, on lab VMs,
 26 Dec 2026), so another exit stops the look. Two devices with a data disk's LUKS UUID, none of them open, are a copy of it or one disk on two paths
 (multipath): the look does not tell which, so neither is erased, and the words name both cases. One device alone can be a copy too, with the original in a drawer, and the machine opens
-it at its start: so an apply writes a sum of each encrypted data disk's WWN, else its serial number, and its partition's id into `/etc/kiwi-server/disks/devices`, and the look calls a disk
-with that LUKS UUID and another number a copy, mounted or not. It stays (decided 30 Dec 2026). The erase script gets that sum along and takes no other disk that stands at the same name by then. No line there, for a disk that says neither: as before. A data disk known only from `NAME.data` is shown before
+it at its start: so an apply writes a sum of each encrypted data disk's WWN, else its serial number, its partition's id and its LVM volume's name into `/etc/kiwi-server/disks/devices`, and the look calls a disk
+with that LUKS UUID and another number a copy, mounted or not. It stays (decided 30 Dec 2026). The erase script gets that sum along and takes no other disk that stands at the same name by then. A disk that cannot be asked keeps its keys, and the system disk with it. No line there, for a disk that says neither: as before. A data disk known only from `NAME.data` is shown before
 the erase too: attached, as a former data disk; away, by its LUKS UUID; on a machine that does not answer, by its LUKS UUID,
 "Not known: NAME does not answer".
 

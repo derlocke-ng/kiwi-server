@@ -64,9 +64,9 @@ slots() {
 #   data DEV UUID SLOTS WHERE    a data disk of its settings, by the LUKS id in the role's table of them (roles.mount_lines) or in the crypttab line that Kiwi wrote
 #   missing WHERE                one of those that is not attached
 #   twice WHERE                  two disks have its LUKS id (a copy of it is attached) and neither is mounted there
+#   sought UUID                  after each of those two: the LUKS id it was looked for by
 #   copy WHERE                   a disk has its LUKS id and is not the disk of the last apply (luks.DATA_DEVICES): a copy of it. Never erased
-#   sought UUID                  after each of those three: the LUKS id it was looked for by
-#   is UUID ID                   after a data disk: which disk it is (luks.DISK_ID). ERASE takes no other one
+#   is DEVICE ID                 after a data disk: which disk it is (luks.DISK_ID). ERASE takes no other one
 #   also WHERE                   another volume on the system's LUKS disk (LVM): it goes with it
 #   other DEV UUID SIZE WHERE    any other LUKS disk ("-": not mounted; UUID "-": its header does not say it)
 #   plain DEV SIZE WHERE         anything else that is not encrypted ("-": not mounted; "swap")
@@ -127,11 +127,14 @@ while IFS='	' read -r at spec before; do
             d=$(blkid -c /dev/null -t UUID="$id" -o device 2>/dev/null)
             [ "$(printf '%s\n' "$d" | wc -l)" = 1 ] || { echo "twice $at"; echo "sought $id"; continue; }
         fi
-        was=$(awk -v u="$id" '$2 == u { print $3; exit }' /etc/kiwi-server/disks/devices 2>/dev/null) || [ ! -e /etc/kiwi-server/disks/devices ] || echo "unread devices"
-        is=; [ -z "$d" ] || is=$(disk_id "$d")
+        # (its line, else the only one with its LUKS id: the mount point is another one since. "?": several, or one that does not read)
+        was=$(awk -v n="kiwi-data$(echo "$real" | tr / -)" -v u="$id" '$2 == u { c++; x = $3 ~ /^[0-9a-f,]+$/ ? $3 : "?"; if ($1 == n) m = x }
+            END { if (m == "") m = c == 1 ? x : c ? "?" : ""; print m }' /etc/kiwi-server/disks/devices 2>/dev/null) || [ ! -e /etc/kiwi-server/disks/devices ] || was='?'
+        [ "$was" != '?' ] || echo "unread devices"
+        is=; [ -z "$d" ] || is=$(disk_id "$d") || echo "unread lsblk"
         if [ -z "$d" ]; then echo "missing $at"; echo "sought $id"
-        elif [ -n "$was" ] && ! same_disk "$is" "$was"; then echo "copy $at"; echo "sought $id"        # (mounted or not: the machine opens a copy at its start as well)
-        elif ! known "$d"; then echo "data $d $(uuid "$d") $(slots "$d") $at"; [ -z "$is" ] || echo "is $(uuid "$d") $is"; fi
+        elif [ -n "$was" ] && ! same_disk "$is" "$was"; then known "$d"; echo "copy $at"        # (mounted or not: the machine opens a copy at its start as well)
+        elif ! known "$d"; then echo "data $d $(uuid "$d") $(slots "$d") $at"; [ -z "$is" ] || echo "is $d $is"; fi
         continue
     fi
     src=$(from --mountpoint "$real")
@@ -296,8 +299,15 @@ COPY_WORDS = ("gone", "none", "stays", "unsure", "unseen")
 ERASE = _WHOSE + BOOT_COPY + luks.DISK_ID + r'''
 trap '' HUP INT TERM PIPE
 list=$(cat)
-# the disk that was looked at: by its LUKS id, and a data disk by what it says of itself too (a copy of it can stand at that name by now)
-that() { [ "$(uuid "$d")" = "$u" ] && { [ -z "$i" ] || same_disk "$(disk_id "$d")" "$i"; }; }
+# the disk that was looked at: by its LUKS id, and a data disk by what it says of itself too (a copy of it can stand at that name by now).
+# One that does not answer now keeps its keys, and the system with it (`stays`): nobody knows what it is
+that() {
+    [ "$(uuid "$d")" = "$u" ] || return 1
+    [ -n "$i" ] || return 0
+    now=$(disk_id "$d") || { stays=1; return 1; }
+    same_disk "$now" "$i"
+}
+stays=
 while read -r _kind u d i; do
     [ -n "$d" ] || continue
     that && [ "$(slots "$d")" != '?' ] || { echo "absent $u"; exit 0; }
@@ -308,6 +318,7 @@ boot_copy
 while read -r kind u d i; do
     [ -n "$d" ] || continue
     # (the ones before it took their time: a disk that was unplugged leaves its name to another one)
+    [ "$kind" != system ] || [ -z "$stays" ] || { echo "left $u"; exit 0; }
     that || { echo "left $u"; [ "$kind" != system ] || exit 0; continue; }
     had=$(slots "$d"); now=$had
     if [ "$had" != 0 ]; then
@@ -854,7 +865,7 @@ def look(host, tgt, mark, was=None, options=()):
             out["boot"] += [] if w[1] in out["boot"] else [w[1]]
         elif kind == "is" and n == 3:
             for d in out["data"]:
-                d.update({"id": w[2]} if d["uuid"] == w[1] else {})
+                d.update({"id": w[2]} if d["dev"] == w[1] else {})
         elif kind == "sought" and n == 2:
             out["sought"] = out.get("sought", []) + [w[1]]
         elif kind in ("open", "plain", "other", "missing", "twice", "copy", "also", "boot", "sought", "is"):

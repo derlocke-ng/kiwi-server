@@ -1488,7 +1488,8 @@ nothing.
   A copy of a data disk is never erased, also when the original is not attached. Each full apply notes which disk a data disk is, by
   its WWN or serial number and the partition's own id. Another disk with the same LUKS id stays and is named. When you replaced a
   data disk with a copy of it yourself, apply once: from then on the new disk is the data disk. A disk that has neither number, or
-  that no apply has noted yet, cannot be told from its copy. A hosting provider formats every disk of a rented server, copies too:
+  that no apply has noted yet, cannot be told from its copy. When a data disk does not say which one it is (the machine's `lsblk`
+  fails), nothing on the machine is erased, and you can try again. A hosting provider formats every disk of a rented server, copies too:
   the list says so before you confirm.
 - **What no other place has:** apps without a fresh copy on another machine, files on data disks and on other volumes of the
   system's LUKS disk (also LVM volumes that are not active), the backups of other machines, backups that stayed when the

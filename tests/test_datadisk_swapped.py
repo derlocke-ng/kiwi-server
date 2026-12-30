@@ -73,7 +73,7 @@ class TestWhichDiskItWas(Machine):
     def hardware(self, **ids):
         """What lsblk says of each disk: its serial number, its WWN and its partition's id. The one that is open at the mount point stands on `opened`."""
         opened = ids.pop("opened", None)
-        rows = "".join("  %s) echo 'TYPE=\"part\" SERIAL=\"\" WWN=\"\" PARTUUID=\"%s\"'; echo 'TYPE=\"disk\" SERIAL=\"%s\" WWN=\"%s\" PARTUUID=\"\"' ;;\n" % (
+        rows = "".join("  %s) echo 'NAME=\"x1\" TYPE=\"part\" SERIAL=\"\" WWN=\"\" PARTUUID=\"%s\"'; echo 'NAME=\"x\" TYPE=\"disk\" SERIAL=\"%s\" WWN=\"%s\" PARTUUID=\"\"' ;;\n" % (
             "*/mapper/*" if n == "mapper" else self.dev(n), x[2] if len(x) > 2 else "p1", x[0], x[1]) for n, x in (dict(ids, mapper=ids[opened]) if opened else ids).items())
         write(os.path.join(self.t, "bin", "lsblk"), "#!/bin/bash\ncase ${!#} in\n%s  *) exit 1 ;;\nesac\n" % rows)
         os.chmod(os.path.join(self.t, "bin", "lsblk"), 0o755)
@@ -86,6 +86,8 @@ class TestWhichDiskItWas(Machine):
     def test_its_wwn_else_its_serial_number_and_its_partition(self):
         """No two of these are one disk, however alike what they say of themselves is."""
         self.put(a={})
+        self.hardware(a=("", ""), opened="a")                   # (one that never said a number has no line)
+        self.assertEqual((self.role("a").returncode, self.devices()), (0, None))
         seen = []
         for ids in (("WD 1/2", "0x5000c500"), ("WD 1/2", ""), ("WD_1_2", ""), ("0x5000c500", ""), ("WD 1/2", "0x5000c500", "p2")):
             self.hardware(a=ids, opened="a")
@@ -96,17 +98,16 @@ class TestWhichDiskItWas(Machine):
         self.hardware(a=("another serial number", "0x5000c500"), opened="a")
         self.assertEqual(self.role("a").returncode, 0)
         self.assertEqual(self.noted(), seen[0])                 # (its WWN says it)
-        self.hardware(a=("", ""), opened="a")
-        self.assertEqual((self.role("a").returncode, self.devices()), (0, None))
 
-    def test_a_disk_that_cannot_be_asked_now_keeps_its_line(self):
+    def test_a_disk_that_does_not_say_it_now_keeps_its_line(self):
         self.put(a={})
         self.hardware(a=("S1", ""), opened="a")
         self.assertEqual(self.role("a").returncode, 0)
         was = self.noted()
-        self.hardware()                                         # (lsblk fails)
-        r = self.role("a")
-        self.assertEqual((r.returncode, self.devices() and self.noted()), (0, was), r.stdout + r.stderr)
+        for now in ({}, {"a": ("", ""), "opened": "a"}):        # (lsblk fails; it answers without a number)
+            self.hardware(**now)
+            r = self.role("a")
+            self.assertEqual((r.returncode, self.devices() and self.noted()), (0, was), r.stdout + r.stderr)
         self.none()
         self.assertIsNone(self.devices())
 
@@ -120,7 +121,7 @@ class TestWhichDiskItWas(Machine):
         self.assertEqual(self.noted(), was)
 
     def test_a_disk_without_encryption_has_no_line(self):
-        self.put(a={}, b={"type": "ext4"})
+        self.put(a={}, b={"fs": "ext4"})
         self.hardware(a=("S1", ""), b=("S2", ""), opened="a")
         other = self.at + "-b"
         r = self.run_role([(self.dev("a"), self.at, "xfs", True), (self.dev("b"), other, "ext4", False)], {self.at: "tang"})

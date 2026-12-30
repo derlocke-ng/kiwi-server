@@ -10,7 +10,9 @@
 #                                              (control-job.py update): each master's DNS port once a second (a connection,
 #                                              no question: nothing in Pi-hole's log); how long each was away, and every
 #                                              span in which neither answered. Ends with 1 when both were away at once
+#   STOP=FILE before "both" or "client": it ends as soon as FILE is there, and prints what it saw
 #
+# On virtual machines made for it, every step below from beginning to end: rolling-masters-lab.sh
 # Run "both" throughout each test below. Use two lab masters only, both healthy to begin with.
 #   rolling-masters.sh backup SECONDS          as root on the first master, with a pending OS restart and kn-backup
 #       Start this during its role in Update network. It runs the configured backup and waits for a new hold.
@@ -24,24 +26,30 @@ case "${1:-}" in
 both)
     [[ ${2:-} =~ ^[0-9]+$ && -n ${4:-} ]] || { echo "both SECONDS DNS-A DNS-B"; exit 2; }
     there() { timeout 2 bash -c 'exec 6<>"/dev/tcp/$1/53"' _ "$1" 2>/dev/null; }
-    end=$(( $(date +%s) + $2 )); a=0; b=0; both=0; spans=0; since=
-    while (( $(date +%s) < end )); do
-        there "$3"; ra=$?; there "$4"; rb=$?
-        (( ra )) && a=$((a + 1)); (( rb )) && b=$((b + 1))
-        if (( ra && rb )); then
-            both=$((both + 1)); [[ -n $since ]] || { since=$(date +%T); spans=$((spans + 1)); }
-        elif [[ -n $since ]]; then echo "  both away from $since to $(date +%T)"; since=; fi
-        sleep 1
+    end=$(( $(date +%s) + $2 )); looks=0; declare -A since=() longest=() count=()
+    # one look a second at both, side by side: a look at one that is away takes two seconds itself
+    span() { # NAME AWAY: a span begins or ends
+        local now len; now=$(date +%s)
+        if [[ $2 = 1 ]]; then [[ -n ${since[$1]:-} ]] || { since[$1]=$now; count[$1]=$(( ${count[$1]:-0} + 1 )); }
+        elif [[ -n ${since[$1]:-} ]]; then
+            len=$((now - since[$1])); (( len > ${longest[$1]:-0} )) && longest[$1]=$len
+            echo "  $1 away from $(date -d "@${since[$1]}" +%T) to $(date -d "@$now" +%T), $len s"; unset "since[$1]"
+        fi; }
+    while (( $(date +%s) < end )) && [[ ! -e ${STOP:-/nonexistent} ]]; do
+        there "$3" & pa=$!; there "$4" & pb=$!; sleep 1 & ps=$!
+        ra=0; rb=0; wait $pa || ra=1; wait $pb || rb=1; wait $ps
+        span "$3" $ra; span "$4" $rb; span both $((ra & rb)); looks=$((looks + 1))
     done
-    [[ -z $since ]] || echo "  both away from $since, STILL at the end"
-    echo "$3 away in $a looks, $4 away in $b looks, both away in $both looks ($spans spans), one look a second"
-    (( both == 0 )) ;;
+    for x in "$3" "$4" both; do [[ -z ${since[$x]:-} ]] || { echo "  $x STILL away at the end:"; span "$x" 0; }; done
+    for x in "$3" "$4" both; do echo "$x away: ${count[$x]:-0} spans, the longest ${longest[$x]:-0} s"; done
+    echo "$looks looks"
+    [[ -z ${count[both]:-} ]] ;;
 client)
     secs=$2; shift 2; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
     one() { # NUMBER URL
         local end now last bad=0 tries=0 lost=0
         last=$(date +%s.%N); end=$(( $(date +%s) + secs ))
-        while (( $(date +%s) < end )); do
+        while (( $(date +%s) < end )) && [[ ! -e ${STOP:-/nonexistent} ]]; do
             tries=$((tries + 1))
             if curl -sk -o /dev/null -m 2 "$2"; then
                 now=$(date +%s.%N)

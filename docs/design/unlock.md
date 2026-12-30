@@ -401,6 +401,14 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   after 90 seconds, this one never.
 - The switch cannot be on: on a master, on a machine whose disk is not encrypted, and without a master that has a public address and
   reaches it. A PC that requires several Tang servers has no room for the binding in its LUKS header (11,674 of 12,288 bytes are taken).
+- **On the laptop** Kiwi Agent binds a second LUKS slot, the highest free one (31 with LUKS2, 7 with LUKS1): the home's is tried first and never
+  touched. A LUKS header without room keeps the home's slot; the row says *LUKS header full: LUKS password away from home*.
+- **In its boot system** (`awayboot.py`) a loop runs beside Clevis's own while the password is asked for. It tries only the slot for away, and nothing while a
+  Tang server at home answers. A typed LUKS password never waits for it. Debian: by the cable, and by a phone's USB tethering in a network
+  namespace of its own (`cdc_ether`, `cdc_ncm`, `rndis_host`). Fedora: both by NetworkManager, which the loop starts. rpm-ostree systems keep the boot system of
+  their image: both slots one after the other, by the cable only.
+- A laptop that waits On demand at home asks the public port too (Clevis tries every slot) and gets nothing there.
+- Whole starts of a laptop: `tests/drills/away-boot.py`; its slots with the real Clevis: `tests/drills/away-slot.sh`.
 - Who can do what: a stranger gets a public signing key and can slow a laptop behind his own address (a hotel's); from many addresses he
   can keep it out, then it asks for its LUKS password. Somebody who listens there learns the thumbprint: he can make the laptop seem to
   wait, no more.

@@ -295,6 +295,37 @@ class TestRemovedOrStolen(Base):
         self.assertIn(("infra-public", "gone", ["dev-1"]), self.asked)
 
 
+    def test_removed_while_the_switch_is_off(self):
+        """The public part's folder still has its keys then: they go before the part answers anybody again, and before a new laptop of that
+        name gets one there."""
+        f = self.public()
+        s = self.servers(f)
+        tangkeys.advs(f, s["infra"][0], "infra-public", ["dev-1", "dev-2"])
+        f = self.public(on=False)
+        s = self.servers(f)
+        self.asked.clear()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            cli.forget_tang_keys(f, self.roles, self.ms, "dev-1")
+            away.set_away(f, s, ["dev-2"], "off")
+        self.assertEqual([x for x in self.asked if x[0] == "infra-public"], [])         # (it does not run)
+        self.assertEqual(tangkeys.unlock_json(f, tangkeys.GONE), {"papaya/infra-public": ["dev-1", "dev-2"]})
+        f = self.public()
+        s = self.servers(f)
+        self.assertEqual(away.held(f, s), ["infra-public"])                              # (the masters keep its port closed until it has confirmed)
+        self.asked.clear()
+        tangkeys.advs(f, s["infra"][0], "infra-public", ["dev-1"])
+        self.assertEqual(self.asked, [("infra-public", "gone", ["dev-1"]), ("infra-public", "keys", ["dev-1"])])
+        tangkeys.settle(f, s)
+        self.assertEqual([x[1:3] for x in self.asked if x[0] == "infra-public"][2:], [("gone", ["dev-2"]), ("may", ["dev-2"])])
+        self.assertEqual(away.held(f, s), [])
+
+    def test_one_that_never_was_public_is_not_noted(self):
+        f = self.public(on=False)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            cli.forget_tang_keys(f, self.roles, self.ms, "dev-1")
+        self.assertEqual(tangkeys.unlock_json(f, tangkeys.GONE), {})
+
+
 class TestACopiedHeader(Base):
     def test_a_new_key_at_the_public_part_too(self):
         f = self.public()
@@ -412,6 +443,23 @@ class TestTheRows(Base):
             "Off", "On demand", "Automatic", "Automatic for 1 h", "Automatic for 4 h", "Automatic for 8 h", "Automatic for 24 h"])
         for x in r["expand"]:
             self.assertLessEqual(len(x.get("sub") or ""), 50, x)
+
+    def test_a_pc_that_travels_is_chosen_on_its_own_page(self):
+        """Only what its SMBIOS calls portable is offered under the switch. Any other computer has the same choice on its page, and is in that
+        list from then on."""
+        f = self.public()
+        _m, pcs = self.rows(f)
+        pc = dict(next(p for p in pcs if p["name"] == "dev-book"), kind="PC")
+        s = {"ring": "infra", "public": {"on": True, "why": "", "masters": ["sorbet"]}}
+        self.assertEqual([r["title"] for r in ui.public_rows({"name": "papaya"}, s, [pc])], ["Publicly available"])
+        report = {"name": "dev-book", "state": "on", "seen": 1000, "facts": {"crypt": 1, "clevis": 1}, "away": pc["away"]}
+        v = {"name": "dev-book", "row": {}, "report": report, "block": {"unlock": {"rings": ["infra"]}}, "orders": []}
+        got = [r for p in ui.desktop_place(v)["parts"] for r in p.get("rows") or [] if r["title"] == "Away from home"]
+        self.assertEqual([r["choice"]["do"] for r in got], ["away:%s:dev-book"])
+        pc["away"] = dict(pc["away"], set="on-demand", acts="on-demand")
+        rows = ui.public_rows({"name": "papaya"}, s, [pc])
+        self.assertEqual([r["title"] for r in rows], ["Publicly available", "dev-book"])
+        self.assertIn("A PC: on its own page", rows[0]["info"])
 
     def test_off_and_where_it_cannot_be_on(self):
         r = self.tang(self.public(on=False))

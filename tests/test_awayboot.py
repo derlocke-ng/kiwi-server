@@ -193,7 +193,7 @@ class TestTheScripts(unittest.TestCase):
 
 
 class TestTheAgent(test_agent_away.TestTheDisk):
-    """The files go to a computer with the second slot, and leave with it."""
+    """The files go to a computer whose disk is bound to a Tang server, away from home or not, and leave with that binding."""
     locals().update({k: None for k in dir(test_agent_away.TestTheDisk) if k.startswith("test_")})
 
     def setUp(self):
@@ -223,8 +223,28 @@ class TestTheAgent(test_agent_away.TestTheDisk):
         self.assertEqual(self.facts().get("away_boot"), "next")
         self.run_agent()
         self.assertEqual(self.read("made"), "-u -k all\n")      # once
+        self.profiled()                                         # (Away from home off: at home it needs it as before)
+        self.assertEqual((self.disk(), self.files(), self.read("made")), ({"0": "password", "1": "home"}, want, "-u -k all\n"))
+        self.profiled(home=None)
+        self.assertEqual((self.disk(), self.files(), self.read("made"), self.facts().get("away_boot")), ({"0": "password"}, [], "-u -k all\n" * 2, None))
+
+    def test_a_pc_that_never_leaves_home(self):
+        """Fedora's boot system has no network without a kernel argument: its disk never opened by itself (lab, 30 Dec 2026)."""
+        self.fedora()
         self.profiled()
-        self.assertEqual((self.files(), self.read("made"), self.facts().get("away_boot")), ([], "-u -k all\n" * 2, None))
+        self.run_agent()
+        self.assertEqual((self.disk(), self.read("made")), ({"0": "password", "1": "home"}, "-f --regenerate-all\n"))
+        self.assertIn("units/sysinit.target.wants/kiwi-away.service", self.files())
+        self.assertIn("its boot system brings the network for its Tang servers", self.read("logged"))
+
+    def test_one_bound_to_nothing_keeps_its_boot_system(self):
+        self.debian()
+        self.disk({"0": ["my-own", None]})
+        for f in ("unlock.json", "unlock.slot", "unlock.sum"):
+            os.remove(self.t + "/state/" + f)
+        self.profiled(home=None)
+        self.run_agent()
+        self.assertEqual((self.files(), self.read("made")), ([], ""))
 
     def test_a_boot_system_that_cannot_be_made_has_no_half_of_it(self):
         self.debian()
@@ -232,20 +252,23 @@ class TestTheAgent(test_agent_away.TestTheDisk):
         self.profiled(away=test_agent_away.AWAY)
         self.run_agent()
         self.assertEqual((self.files(), self.read("state/boot.sum")), ([], ""))
-        self.assertIn("could not be made for away from home: no space", self.read("logged"))
+        self.assertIn("could not be made with the network for its Tang servers: no space", self.read("logged"))
         self.run_agent()
         self.assertEqual(self.read("made").count("\n"), 2)      # (tried again a day later)
 
-    def test_fedora(self):
+    def fedora(self):
         os.makedirs(self.t + "/dracut/modules.d")
         for name in ("dracut", "nmcli"):
             self.w("bin/" + name, '#!/bin/sh\n[ %s != dracut ] || echo "$*" >> %s/made\n' % (name, self.t), 0o755)
+
+    def test_fedora(self):
+        self.fedora()
         self.profiled(away=test_agent_away.AWAY)
         self.run_agent()
         self.assertEqual(self.read("made"), "-f --regenerate-all\n")
         self.assertIn("units/sysinit.target.wants/kiwi-away.service", self.files())
         self.assertEqual(os.readlink(self.t + "/units/sysinit.target.wants/kiwi-away.service"), "../kiwi-away.service")
-        self.profiled()
+        self.profiled(home=None)
         self.assertEqual(self.files(), [])
 
     def test_an_os_image_keeps_its_boot_system(self):

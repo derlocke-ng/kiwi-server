@@ -43,6 +43,13 @@ def parts(servers):
     return out
 
 
+def resting(fleet, servers):
+    """{public part: its machine} of those that are switched off and still have their folder with keys: what is to go from there is noted, and
+    goes before the part answers anybody again (tangkeys._gone_on)."""
+    known = tangkeys.unlock_json(fleet, tangkeys.ADVS)
+    return {part(str(r)): s for r, s in tangkeys.servers_of(servers) if str(r) not in of(s) and "%s/%s" % (s.name, part(str(r))) in known}
+
+
 def port_of(name):
     """The masters' public port for this part: fixed by its name, as the laptops' disks keep the address."""
     from . import unlock
@@ -367,7 +374,7 @@ def forget(fleet, servers, names):
     (tangkeys.settle takes them out)."""
     with tangkeys._LOCK:
         known = tangkeys.unlock_json(fleet, tangkeys.GONE)
-        for part_, (s, _p) in parts(servers).items():
+        for part_, s in [(n, s) for n, (s, _p) in parts(servers).items()] + sorted(resting(fleet, servers).items(), key=lambda x: x[0]):
             where = "%s/%s" % (s.name, part_)
             known[where] = sorted(set(known.get(where) or []) | set(names))
         util.write_text(fleet.resolve_path(tangkeys.GONE), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)

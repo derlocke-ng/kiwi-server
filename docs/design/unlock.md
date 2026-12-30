@@ -421,6 +421,14 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   Tang server at home answers. A typed LUKS password never waits for it. Debian: by the cable, and by a phone's USB tethering in a network
   namespace of its own (`cdc_ether`, `cdc_ncm`, `rndis_host`). Fedora: both by NetworkManager, which the loop starts. rpm-ostree systems keep the boot system of
   their image: both slots one after the other, by the cable only.
+- **Every PC bound to a Tang server gets that part**, away from home or not: Fedora's boot system has no network of its own, so such a PC never
+  opened by itself at home. It goes with the binding.
+- **Which computers are offered** under the switch: those whose SMBIOS chassis type is portable. Any other has *Away from home* on its own
+  page, and is in the list once it is chosen.
+- **The switch goes off** while a laptop is away for weeks: the masters close the port at once and the public part answers nobody. Its folder keeps the keys, so
+  after the switch is on again the laptop's slot counts as before; if the laptop reported meanwhile, its slot is gone and is made anew. A
+  laptop that is removed, or set to Off, while the switch is off loses its key there before the part answers anybody again.
+- **A removed laptop** keeps its slots: nobody answers for them, only its LUKS password opens its disk. `sudo kiwi-client-agent leave` on it takes them out.
 - A laptop that waits On demand at home asks the public port too (Clevis tries every slot) and gets nothing there.
 - Whole starts of a laptop: `tests/drills/away-boot.py`; its slots with the real Clevis: `tests/drills/away-slot.sh`.
 - Who can do what: a stranger gets a public signing key and can slow a laptop behind his own address (a hotel's); from many addresses he

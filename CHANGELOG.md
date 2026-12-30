@@ -11,6 +11,7 @@
 - **Generated passwords** for LUKS, account exports and Jabber now have four groups of five characters separated by dots. Existing passwords stay the same.
 - Kiwi turns off **Boot SSH** on servers that can start with Tang alone: with the first apply after a start that Tang unlocked. The control node keeps Boot SSH. Your own settings still apply. To keep Boot SSH on, use the switch in **Disk unlock** or set `unlock.ssh: true` under `defaults:`.
 - **PCs and laptops** that wait for their disk unlock say so like machines, with **Unlock disk**. `rotate tang` gives one of them a new Tang key.
+- **Fedora PCs** whose disk is bound to a Tang server unlock by themselves at home: their boot system had no network. With the next reboot after the new Kiwi Agent.
 - **Laptops away from home** can unlock by a Tang server at home: **Publicly available** at the Tang server, then **Away from home** for each laptop, On demand, Automatic, or Automatic for some hours. Off by default. A master forwards the port and holds no key.
 - **After a master restarts, its devices are back at once.** With Podman some took up to two minutes (measured in a lab: 127 to 133 seconds before, 0 to 6 now). On a master with Docker the link to the other master comes back after a restart too.
 - **Add smartphone / Add PC**: *Controller* picks a group that opens the admin services and offers only those. Whom a device is for is asked only when there is somebody to choose.

@@ -5,7 +5,8 @@ make. The other side is one VM: the LAN at home with its Tang server, a hotel's 
 of the Tang server behind it, with the real Tang image and the key script of kiwi-server.
 
     away-boot.py [--host lemlab] [--modules KIWI-MODULES] up            the networks, that VM, the images
-    away-boot.py [--host lemlab] build debian|fedora [base] [away]      the laptop's disk: with the slot for home alone (base) and with both (away)
+    away-boot.py [--host lemlab] build debian|fedora [base] [home] [away]   the laptop's disk: with the slot for home alone, as Clevis has it (base) and
+                                                                        with Kiwi Agent's part of the boot system (home), and with both slots (away)
     away-boot.py [--host lemlab] run debian|fedora [CASE ...] [--runs 3]
     away-boot.py [--host lemlab] down                                   everything of lk461 gone, the images too
 
@@ -106,6 +107,8 @@ if [ "$1" = base ]; then
     in_there 'clevis luks bind -y -k /root/pw -d '$L' sss "$(cat /root/home.json)" && cp /root/home.json $st/unlock.json && sha256sum < $st/unlock.json | cut -d" " -f1 > $st/unlock.sum && echo 1 > $st/unlock.slot'
     if [ -e /mnt/r/usr/share/initramfs-tools/hook-functions ]; then chroot /mnt/r update-initramfs -u -k "$K" > /root/image.log 2>&1 || { tail -n 20 /root/image.log; exit 1; }
     else chroot /mnt/r dracut -f --no-hostonly --kver "$K" "/boot/initramfs-$K.img" > /root/image.log 2>&1 || { tail -n 20 /root/image.log; exit 1; }; echo 'hostonly="no"' > /mnt/r/etc/dracut.conf.d/lk461.conf; fi
+elif [ "$1" = home ]; then
+    in_there 'away_boot on; cat /root/said; cat $st/boot.sum'
 else
     in_there 'cp /root/pw $st/disk.key; away "$(cat /root/away.json)"; rm $st/disk.key; away_boot on; cat /root/said; cat $st/away.slot $st/boot.sum'
 fi
@@ -123,6 +126,13 @@ CASES = {
     "phone": ("away", "off", 1, 1, 1, "auto", None, "away by the phone's USB tethering: opens by itself"),
     "both": ("away", "hotel", 1, 1, 1, "auto", None, "a hotel's cable and the phone"),
     "home": ("away", "home", 0, 1, 1, "auto", None, "at home: the public port is not asked"),
+    "home-only": ("home", "home", 0, 1, 1, "auto", None, "a PC that never leaves home: by its LAN card"),
+    "home-only-base": ("base", "home", 0, 1, 1, "auto", None, "the same without Kiwi Agent's part: as it was"),
+    "home-only-usb": ("home", "home-usb", 1, 1, 1, "auto", None, "the same with a USB LAN adapter that has a phone's driver, and no other cable"),
+    "home-only-usb-base": ("base", "home-usb", 1, 1, 1, "auto", None, "the same without Kiwi Agent's part: as it was"),
+    "home-only-demand": ("home", "home", 0, 1, 1, "home:8", None, "the same PC On demand: 8 s after the prompt Unlock disk"),
+    "home-only-nonet": ("home", "off", 0, 1, 1, "auto", 0.5, "the same PC without a network"),
+    "home-usb": ("away", "home-usb", 1, 1, 1, "auto", None, "a laptop at home with that adapter: the public port is not asked"),
     "home-phone": ("away", "home", 1, 1, 1, "auto", None, "at home with the phone in: the same"),
     "home-demand": ("away", "home", 0, 1, 1, "home:8", None, "On demand at home: 8 s after the prompt Unlock disk opens the home's key"),
     "home-demand-base": ("base", "home", 0, 1, 1, "home:8", None, "the same, the slot for home alone: the measure"),
@@ -148,16 +158,16 @@ def wrong(case, res):
             out.append("it opened without the password")
         elif at["up"] - at["typed"] > 15:
             out.append("%.1f s after the password" % (at["up"] - at["typed"]))
-    if disk == "base" or cable == "off" and not phone:
+    if disk != "away" or cable == "off" and not phone:
         if asked["knocks"]:
             out.append("the public port was asked without a slot or a network")
-    elif cable != "home" and not asked["knocks"]:
+    elif not cable.startswith("home") and not asked["knocks"]:
         out.append("the public port was never asked: the case shows nothing")
     if who[:5] in ("open:", "home:") and at["up"] < at.get("allowed", 999):
         out.append("it opened before Unlock disk")
     if who.startswith("home:"):         # (Clevis's own loop tries every slot while nobody opens the home's: the public port is asked too)
         return out if asked["home"] else out + ["the Tang server at home was not asked"]
-    if cable == "home":
+    if cable.startswith("home"):
         if asked["public"] or asked["knocks"] or not asked["home"]:
             out.append("the public port was asked at home")
     elif asked["home"]:
@@ -254,7 +264,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
                 + cut("luks() {", 'if [ "${1:-}" = prove-disk ]') + cut("unlocked() {", "toml_list() {"))
 
     def build(self, system, parts):
-        self.sh("for v in lap bld-debian bld-fedora; do virsh -q -c qemu:///system destroy lk461-$v 2>/dev/null; done; cd %s; rm -f %s-away.qcow2" % (D, system))
+        self.sh("for v in lap bld-debian bld-fedora; do virsh -q -c qemu:///system destroy lk461-$v 2>/dev/null; done; cd %s; rm -f %s" % (D, " ".join("%s-%s.qcow2" % (system, p) for p in parts if p != "base")))
         if "base" in parts:
             self.sh("cd %s; rm -f %s-base.qcow2; qemu-img create -q -f qcow2 %s-base.qcow2 5G" % (D, system, system))
         self.world("back now")
@@ -262,8 +272,8 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         policy = {"home": '{"t":1,"pins":{"tang":[{"url":"http://192.168.50.30:7500","adv":%s}]}}' % adv["home"],
                   "away": '{"t":1,"pins":{"tang":[{"url":"http://vpn.example.org:%d","adv":%s}]}}' % (PORT, adv["public"])}
         for what in parts:
-            if what == "away":
-                self.sh("cd %s; qemu-img create -q -f qcow2 -b %s-base.qcow2 -F qcow2 %s-away.qcow2" % (D, system, system))
+            if what != "base":
+                self.sh("cd %s; qemu-img create -q -f qcow2 -b %s-base.qcow2 -F qcow2 %s-%s.qcow2" % (D, system, system, what))
             self.start("bld-" + system, IMAGES[system], "52:54:00:46:1c:0%d" % (3 if system == "debian" else 4),
                        "--disk path=%s/%s-%s.qcow2,cache=unsafe,bus=virtio,serial=lk461lap" % (D, system, what), mem=2048, cpus=2, size="7G")
             for n, text in (("pw", "a-drills-password"), ("agent.sh", self.agent()), ("home.json", policy["home"]), ("away.json", policy["away"]),
@@ -278,8 +288,8 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
 
     def one(self, system, case, number, timeout=100):
         disk, cable, phone, home, public, who, typed, _what = CASES[case]
-        self.world("cable %s" % ("home" if cable == "off" else cable))
-        self.world("phone %s" % ("on" if phone else "off"))
+        self.world("cable %s" % ("home" if cable in ("off", "home-usb") else cable))
+        self.world("phone %s" % ("on" if phone and cable != "home-usb" else "off"))
         self.world("home %s" % ("on" if home else "off"))
         self.world("public on")
         self.world("back now")              # (after a run that was cut off)
@@ -295,14 +305,14 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
             self.world("public off")
         uuid = self.sh("cat %s/boot-%s/uuid" % (D, system)).strip()
         more = "" if system == "debian" else " rd.luks.uuid=%s rd.luks.name=%s=lap enforcing=0" % (uuid, uuid)
-        usb = "<interface type='network'><mac address='52:54:00:46:1a:01'/><source network='lk461-usb'/><model type='usb-net'/></interface>" if phone else ""
+        usb = "<interface type='network'><mac address='52:54:00:46:1a:01'/><source network='%s'/><model type='usb-net'/></interface>" % ("lk461-cable" if cable == "home-usb" else "lk461-usb") if phone else ""
         xml = """<domain type='kvm'><name>lk461-lap</name><memory unit='MiB'>2048</memory><vcpu>2</vcpu><cpu mode='host-passthrough'/>
 <os><type arch='x86_64' machine='q35'>hvm</type><kernel>%s/boot-%s/vmlinuz</kernel><initrd>%s/boot-%s/initrd-%s</initrd><cmdline>root=/dev/mapper/lap ro console=ttyS0,115200%s</cmdline></os>
 <features><acpi/></features><on_reboot>destroy</on_reboot><devices><controller type='usb' model='qemu-xhci'/>
 <disk type='file' device='disk'><driver name='qemu' type='qcow2' cache='unsafe'/><source file='%s/run.qcow2'/><target dev='vda' bus='virtio'/><serial>lk461lap</serial></disk>
 <interface type='network'><mac address='52:54:00:46:1b:01'/><source network='lk461-cable'/><model type='e1000e'/><link state='%s'/></interface>%s
 <serial type='unix'><source mode='bind' path='/run/lk461-lap.sock'/></serial><rng model='virtio'><backend model='random'>/dev/urandom</backend></rng></devices></domain>""" % (
-            D, system, D, system, disk, more, D, "down" if cable == "off" else "up", usb)
+            D, system, D, system, disk, more, D, "down" if cable in ("off", "home-usb") else "up", usb)
         before, knocks = {n: int(self.world("asked " + n) or 0) for n in ("home", "public")}, int(self.world("knocks"))
         self.sh("cd %s; virsh -q -c qemu:///system destroy lk461-lap >/dev/null 2>&1; rm -f run.qcow2; qemu-img create -q -f qcow2 -b %s-%s.qcow2 -F qcow2 run.qcow2; cat > run.xml"
                 % (D, system, disk), xml.encode())
@@ -368,7 +378,7 @@ if __name__ == "__main__":
     if a.what in ("up", "down"):
         getattr(lab, a.what)()
     elif a.what == "build":
-        lab.build(a.system, a.cases or ["base", "away"])
+        lab.build(a.system, a.cases or ["base", "home", "away"])
     else:
         bad = [r for c in a.cases or list(CASES) for r in (lab.one(a.system, c, i) for i in range(1, a.runs + 1)) if r["wrong"]]
         print("%d wrong" % len(bad))

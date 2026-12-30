@@ -704,7 +704,7 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
         elif [ -n "$slot" ] && [ -n "$dev" ] && ! can_unbind "$dev" "$slot"; then      # (its number stays: unbound once there is another way in)
             disksay "its disk keeps its binding to the network's Tang servers: it has no other way in"; return 0
         fi
-        rm -f "$st/unlock.json" "$st/unlock.slot" "$st/unlock.sum" "$st/unlock.uuid"; return 0
+        rm -f "$st/unlock.json" "$st/unlock.slot" "$st/unlock.sum" "$st/unlock.uuid"; away_boot off; return 0
     fi
     printf '%%s' "$cfg" > "$st/unlock.json"
     sum=$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)
@@ -753,7 +753,7 @@ away() {        # POLICY or nothing: its disk bound to its key behind the master
             away_gone "$dev" || { disksay "its disk keeps its binding for away from home: it has no other way in"; return 0; }
             say "its disk no longer unlocks away from home"
         fi
-        rm -f "$st"/away.*; away_boot off; return 0
+        rm -f "$st"/away.*; return 0
     fi
     printf '%%s' "$cfg" > "$st/away.json"
     sum=$(sha256sum < "$st/away.json" | cut -d' ' -f1)
@@ -3177,8 +3177,6 @@ if [ "$out" = 200 ]; then
             && ! { [ -s "$st/away.slot" ] && [ "$(sha256sum < "$st/away.json" | cut -d' ' -f1)" = "$(cat "$st/away.sum" 2>/dev/null)" ]; } \
             && [ "$(sha256sum < "$st/away.json" | cut -d' ' -f1)" != "$(cat "$st/away.full" 2>/dev/null)" ]; then
         away "$(cat "$st/away.json")"            # the same, for away from home
-    elif [ -s "$st/away.slot" ] && [ "$(cat "$st/boot.sum" 2>/dev/null)" != "$AWAY_BOOT" ] && [ -z "$(find "$st/boot.tried" -mmin -1440 2>/dev/null)" ]; then
-        away_boot on                            # what its boot system needs for it, once the slot is there
     elif [ -e /etc/default/grub.d/kiwi-clevis.cfg ] && [ -z "$(find "$st/grub.tried" -mmin -1440 2>/dev/null)" ]; then
         # bound before agent 74: its kernel argument for the network made a laptop away from home wait more than five minutes for DHCP
         # after its typed LUKS password too. clevis-initramfs asks for an address by itself
@@ -3188,6 +3186,8 @@ if [ "$out" = 200 ]; then
         else
             mv -f "$st/kiwi-clevis.cfg" /etc/default/grub.d/kiwi-clevis.cfg; say "its boot still waits for a network without one: $(tail -n 1 "$err" | cut -c1-120)"
         fi
+    elif [ -s "$st/unlock.slot" ] && [ "$(cat "$st/boot.sum" 2>/dev/null)" != "$AWAY_BOOT" ] && [ -z "$(find "$st/boot.tried" -mmin -1440 2>/dev/null)" ]; then
+        away_boot on                            # what its boot system needs for its Tang servers, once a slot is there
     elif [ -s "$st/agent.want" ] && [ "$(tr -cd '0-9' < "$st/agent.want")" -gt "$VERSION" ] 2>/dev/null; then
         renew "$(tr -cd '0-9' < "$st/agent.want")"
     elif [ -s "$st/disk.key" ] && [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] \

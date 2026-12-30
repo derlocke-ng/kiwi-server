@@ -3588,7 +3588,7 @@ def inspect_place(name, show, said, now=None):
 
 
 AWAY_INFO = ("Its Tang server at home unlocks it through a master's public port. On demand: only after Unlock disk.")
-PUBLIC_INFO = "A master passes a public port on to it. Only the laptops you choose have a key there, never a machine."
+TANG_PUBLIC_INFO = "A master passes a public port on to it. Only the laptops you choose have a key there, never a machine. A PC: on its own page."
 
 
 def away_row(p, title="Away from home"):
@@ -3618,12 +3618,12 @@ def public_rows(m, s, pcs):
     if not p or not pcs and not p["on"]:
         return []
     if not p["on"] and p["why"]:
-        return [row("Publicly available", p["why"], lines=0, off=True, info=PUBLIC_INFO)]
+        return [row("Publicly available", p["why"], lines=0, off=True, info=TANG_PUBLIC_INFO)]
     mine = [x for x in pcs if (x.get("away") or {}).get("part") == s["ring"] + "-public"]
     chosen = [x["name"] for x in mine if x["away"]["set"] != "off" and not x["away"]["why"]]
     from .unlock import _either
     through = _either(p["masters"], "and")
-    r = row("Publicly available", "For laptops away from home, through %s" % through if p["on"] and through else "For laptops away from home", lines=0, info=PUBLIC_INFO,
+    r = row("Publicly available", "For laptops away from home, through %s" % through if p["on"] and through else "For laptops away from home", lines=0, info=TANG_PUBLIC_INFO,
             switch={"on": p["on"], "do": "ring:%s:%s" % ("private" if p["on"] else "public", s["ring"]), "tip": "Publicly available",
                     "ask": ["Turn off Publicly available?", "Its public port closes now.%s" % (
                         " %s then need%s the LUKS password away from home." % (_either(chosen, "and"), "" if len(chosen) > 1 else "s") if chosen else ""), "Turn off"] if p["on"] else

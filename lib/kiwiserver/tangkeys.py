@@ -576,7 +576,7 @@ def forget_machine(fleet, servers, name):
     every = servers_of(servers) + [(r, s) for r, (s, _p) in away.parts(servers).items()]
     with _LOCK:
         known = _gone(fleet)
-        for r, s in every:
+        for r, s in every + sorted(away.resting(fleet, servers).items(), key=lambda x: x[0]):       # (a public part that is off is told when it is on again)
             if s.name != name:
                 where = "%s/%s" % (s.name, r)
                 known[where] = sorted(set(known.get(where) or []) | {name})

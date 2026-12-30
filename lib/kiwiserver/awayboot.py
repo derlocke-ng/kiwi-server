@@ -1,5 +1,7 @@
-"""The part of a laptop's boot system that unlocks its disk away from home (away.py; docs/design/unlock.md, "Away from home"). Kiwi Agent puts it
-there with the disk's second LUKS slot and takes it out with it.
+"""The part of a PC's boot system that brings the network for its Tang servers and unlocks a laptop's disk away from home (away.py;
+docs/design/unlock.md, "Away from home"). Kiwi Agent puts it into every PC whose disk is bound to a Tang server and takes it out with that
+binding. A PC that never leaves home needs it too: Fedora's boot system has no network of its own without a kernel argument, so its disk never
+opened by itself (lab, Fedora 45, 30 Dec 2026).
 
 Clevis tries one slot after the other, and away from home the one for home first: its LAN address leads nowhere there, which takes minutes. So a loop
 beside Clevis's own asks for the second slot alone, each second, from the moment the disk's password is asked for. It answers the prompt as Clevis
@@ -18,7 +20,8 @@ DRIVERS = ("rndis_host", "cdc_ether", "cdc_ncm")
 PORTS = "7[67][0-9][0-9]"           # the public parts' ports on the masters (unlock.relay_port)
 
 LOOP = r'''#!/bin/bash
-# Kiwi Agent: in the boot system. While this disk's password is asked for, its Tang server away from home is asked too (kiwi-server's awayboot.py).
+# Kiwi Agent: in the boot system. While this disk's password is asked for: the network for its Tang servers, and the one away from home is asked too
+# (kiwi-server's awayboot.py).
 #   loop lan      Debian: by the cable       loop phone    Debian: by a phone's USB tethering, in a network namespace of its own
 #   loop nm       Fedora: by either, through NetworkManager       loop stop     that network is taken down
 # shellcheck disable=SC1091
@@ -192,7 +195,7 @@ exit 0
 '''
 
 SERVICE = '''[Unit]
-Description=Unlock this disk away from home (Kiwi Agent)
+Description=The network for this disk's Tang servers (Kiwi Agent)
 DefaultDependencies=no
 ConditionPathExists=/etc/initrd-release
 After=systemd-journald.socket systemd-udevd.service
@@ -276,7 +279,7 @@ away_files_gone() {
     rm -f @FILES@
     rmdir @DIR@ 2>/dev/null; return 0
 }
-away_boot() {   # on|off: the part of the boot system that asks its Tang server away from home (awayboot.py), from the next start on
+away_boot() {   # on|off: the part of the boot system that brings the network for its Tang servers and asks away from home (awayboot.py), from the next start on
     local make
     [ "$1" = off ] || : > "$st/boot.tried"
     # (an OS image of its own, as Bluefin's, keeps the boot system it came with: Clevis asks for both slots there, one after the other)
@@ -290,9 +293,9 @@ away_boot() {   # on|off: the part of the boot system that asks its Tang server 
         rm -f "$st/boot.sum" "$st/boot.tried"; return 0
     fi
     if { if [ "${make%% *}" = dracut ]; then away_fedora; else away_debian; fi; } && $make >/dev/null 2>"$err"; then
-        echo "$AWAY_BOOT" > "$st/boot.sum"; rm -f "$st/boot.tried"; say "it unlocks away from home from its next start"
+        echo "$AWAY_BOOT" > "$st/boot.sum"; rm -f "$st/boot.tried"; say "its boot system brings the network for its Tang servers from its next start"
     else        # (never a boot system with half of it)
-        say "its boot system could not be made for away from home: $(tail -n 1 "$err" | cut -c1-120)"
+        say "its boot system could not be made with the network for its Tang servers: $(tail -n 1 "$err" | cut -c1-120)"
         away_files_gone; $make >/dev/null 2>&1; rm -f "$st/boot.sum"
     fi
 }

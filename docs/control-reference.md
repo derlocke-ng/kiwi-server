@@ -1620,7 +1620,8 @@ page's address. The desktop asks at a new one first and keeps the one before unt
 
 A desktop can be off for months while the name changes. The control node therefore goes on serving its former names, with DNS
 records, certificate and access rules, until every desktop has reported at another one, and every controller (Kiwi Server, a phone
-with Kiwi) that logged in there has logged in at another one. The former name goes with the next
+with Kiwi) that logged in there has logged in at another one. A controller without a login on record counts as one that
+still uses it. The former name goes with the next
 apply of the whole network after that. *Controllers*, *Former address* names who still uses it, and *End* stops
 serving it; the control node's next apply does that. A desktop that still used it then needs a new enrolment code, a controller
 joins again. While somebody uses a former name, no machine and no app can take it.
@@ -1636,7 +1637,9 @@ kiwi-server control former ~/kiwi/fleet.yaml --remove control.old.example     # 
 A computer with Kiwi Server takes the new address without a person: the control node says it at each login, and the controller goes there
 once the control page answers there with a certificate of the network's CA. Until then it stays with the one before, and asks at
 the new one when that is silent, so a change of the domain reaches each controller that synced between the change and the apply
-of the control node. One that was off for all of that time joins again. Kiwi on a phone keeps the address it joined with.
+of the control node. One that was off for all of that time joins again. Kiwi on a phone does the same,
+also while it is closed, and looks for the page at `control.` of the network's domain when the address it has is gone (Kiwi after 0.1.747;
+0.1.747 follows a new address at a login only).
 
 ## Jobs for the machine agent
 

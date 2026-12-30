@@ -674,7 +674,7 @@ def debian_iso(tc, host, preseed_path, files_dir, out_iso, base_iso, workdir):
         raise KiwiError("%s: disk: is required to build its install media" % host.name)
     if os.path.isdir(workdir):
         shutil.rmtree(workdir)
-    os.makedirs(workdir, mode=0o700)
+    util.make_folder(workdir, 0o700)
     # this media's own id (a new one each time it is made): the installer leaves it on the installed
     # system, and its guard looks for it before anything is erased
     mid = media_id()

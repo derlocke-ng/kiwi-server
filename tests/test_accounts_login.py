@@ -236,6 +236,26 @@ class AccountsLogin(locks.LockBase):
         self.assertEqual(headers["cache-control"], "no-store")
         c.accounts.assert_called_once_with("link", "mira", user="emergency (jonas)")
 
+    def test_a_store_that_is_stuck_is_no_wrong_key(self):
+        c, stuck = self.c, mock.patch.object(store.Store, "_open", side_effect=util.KiwiError("no room in memory for /secret/path"))
+        key, public = store.keygen(c.store.pq())
+        with c.lock:
+            c.store.add("tablet", public)
+        c.set_person("tablet", "mira")
+        c.lock_store()
+        for _n in range(6):
+            with stuck:
+                status, _body, headers = self.send("/login/recovery", form={"recovery": self.key})
+                self.assertEqual((status, headers["location"]), (303, "/login/recovery?wrong=store"))
+                body = self.send(headers["location"])[1]
+                self.assertIn("It is not the key", body)
+                self.assertNotIn("/secret/path", body)
+                opening = storeopen.unwrap(self.send("/api/store/open", who="tablet")[1], key, c.store.store_id())
+                self.assertEqual(self.send("/api/store/open", opening, "tablet")[0], 403)
+        self.assertFalse(c.failures.get("127.0.0.1"))
+        self.assertTrue(c.locked())
+        self.assertEqual(self.send("/api/store/open", opening, "tablet")[0], 200)
+
     def test_recovery_limit_and_another_name(self):
         for key in ["wrong"] * 5 + [self.key]:
             status, body, headers = self.send("/login/recovery", form={"recovery": key})

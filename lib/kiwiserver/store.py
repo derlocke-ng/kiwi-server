@@ -2053,7 +2053,15 @@ class Store:
     def _leftover_aside(self, ram):
         """Such a folder out of the way of the opening. Rendered files go; anything else somebody wrote stays in memory, and is named."""
         gone = tempfile.mkdtemp(prefix=".left-", dir=os.path.dirname(ram))
-        os.rename(ram, gone)
+        try:
+            os.rename(ram, gone)
+            if os.path.lexists(os.path.join(gone, "fleet-dir")):        # (another copy of this network opened in between: its open store)
+                os.rename(gone, ram)
+                raise util.NamedError("store-in-use", "%s is in use. Close the other copy of the secret store first" % ram)
+        except FileNotFoundError:           # (another copy put it aside at the same moment)
+            with contextlib.suppress(OSError):
+                os.rmdir(gone)
+            return
         shutil.rmtree(os.path.join(gone, "output"), ignore_errors=True)
         with contextlib.suppress(OSError):
             if not os.path.getsize(os.path.join(gone, ".kiwi-lock")):

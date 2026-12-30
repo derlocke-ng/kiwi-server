@@ -1361,7 +1361,7 @@ class Renderer:
     def write_stack(self, o, bundle, host, role):
         if os.path.isdir(o.stack):
             shutil.rmtree(o.stack)
-        os.makedirs(o.stack, mode=0o700)
+        util.make_folder(o.stack, 0o700)
         for rel, (content, mode) in bundle.files.items():
             p = os.path.join(o.stack, rel)
             if isinstance(content, bytes):
@@ -1401,7 +1401,7 @@ class Renderer:
 
     def _render(self, host):
         o = Outputs(self.out_dir, host, self.media_dir)
-        os.makedirs(o.dir, exist_ok=True)
+        util.make_folder(o.dir, 0o777)
         if o.media != o.dir:
             retire_rendered(o.media, host.name)
         script, bundle = self.script(host)

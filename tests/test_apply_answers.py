@@ -406,6 +406,19 @@ cat %(t)s/question; exit 1
         subprocess.run(["bash", "-c", over_ssh])                                # an apply over SSH while nothing failed: as before
         self.assertEqual(self.tick(self.want(self.A)), [])
 
+    def test_a_change_back_after_an_apply_over_ssh_brings_the_whole_role(self):
+        """`current` is what ran before that apply: the same role as there is another one than the machine has now."""
+        for folder in ("engine/%s-%s" % (self.A, self.A), "new"):
+            self.w(folder + "/role.sum", "the same")
+        self.w("new/role.sh", "[ \"$1\" = --window ] || echo whole >> %s/applied\n" % self.t)
+        subprocess.run(["tar", "-czf", self.t + "/new.tgz", "-C", self.t + "/new", "."], check=True)
+        self.w("no-kiwi-stack", "#!/bin/bash\n[ \"$1\" != apply ] || echo stack >> %s/applied\n" % self.t, 0o755)
+        self.assertEqual(self.tick(self.want()), ["stack"])
+        self.w("engine/by-ssh", "")
+        self.assertEqual(self.tick(self.want("c" * 64)), ["whole"])
+        self.assertFalse(self.there("by-ssh"))
+        self.assertEqual(self.tick(self.want("d" * 64)), ["stack"])
+
     def test_never_for_other_pieces(self):
         self.tick(self.want())
         self.assertEqual(self.tick(self.order("n-1", "answer", "without-backup:immich"), self.want("c" * 64)), [self.NONE, self.OLD])

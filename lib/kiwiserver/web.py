@@ -5392,7 +5392,7 @@ def make_app(control: Control):
             r = who_view(mark)
             r.delete_cookie(RECOVERY_MARK, path="/login/recovery")
             return r
-        r = page("login-recovery.html", wrong=wrong == "1")
+        r = page("login-recovery.html", wrong=wrong == "1", stuck=wrong == "store")
         r.headers["Cache-Control"] = "no-store"
         return r
 
@@ -5405,6 +5405,8 @@ def make_app(control: Control):
             mark = control.open_with_recovery(recovery, address(request), login=True)
         except storeopen.Damaged:
             raise
+        except control.StoreStuck:
+            return RedirectResponse("/login/recovery?wrong=store", status_code=303, headers={"Cache-Control": "no-store"})
         except KiwiError:               # (files are missing: the login page says which)
             return RedirectResponse("/login", status_code=303)
         r = RedirectResponse("/login/recovery" if mark else "/login/recovery?wrong=1", status_code=303, headers={"Cache-Control": "no-store"})
@@ -8936,7 +8938,7 @@ def make_app(control: Control):
     async def api_store_open(request: Request):
         """{password, person?}: the secret store opened with the network password by a controller (Kiwi, when the control node
         restarted and its store is closed), with the login's checks: five wrong ones from one address in ten
-        minutes wait. {open: true}; 403 for a wrong password or while it waits. The audit log names the controller. With
+        minutes wait. {open: true}; 403 for a wrong password or while it waits, 409 when it did not open for another reason. The audit log names the controller. With
         Emergency only on it is an emergency login (emergencylogin.py) of the controller's person: {open, emergency: {id, name, known}}.
         A controller without a person, or a shared one, says who it is in `person`; without it the store opens all the same, and
         `emergency` has reason: person-missing (then POST /api/emergency-logins/{id}/name)."""
@@ -8953,7 +8955,9 @@ def make_app(control: Control):
         password = str((body or {}).get("password") or "")
         if not password:
             return JSONResponse({"error": "a JSON object: {password}"}, status_code=400)
-        done, row = await run_in_threadpool(control.open_store_as, password, who, address(request), str((body or {}).get("person") or ""))
+        done, row, why = await run_in_threadpool(control.opening_said, password, who, address(request), str((body or {}).get("person") or ""))
+        if not done and why:
+            return JSONResponse({"error": why}, status_code=409)
         if not done:
             return JSONResponse({"error": "the password did not open it (or too many tries: wait ten minutes)"},
                                 status_code=403)

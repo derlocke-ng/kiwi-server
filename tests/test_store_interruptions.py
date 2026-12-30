@@ -259,6 +259,36 @@ class Open(moves.Moves, tk.StoreBase):
             self.assertEqual(e.exception.name, "store-locked")
             self.assertFalse(os.path.lexists(home))
 
+    def test_another_copy_that_opened_in_between_keeps_its_store(self):
+        """Two copies of the network find the same leftover, and one of them has opened when the other puts it aside."""
+        st, home, real = self.st, self.st.runtime(), os.rename
+        st.lock()
+        os.makedirs(os.path.join(home, "output"))
+
+        def rename(a, b):
+            if a == home and not os.path.exists(os.path.join(home, "fleet-dir")):
+                tk.write(os.path.join(home, "fleet-dir"), self.tmp + "/another")
+                tk.write(os.path.join(home, "secrets/mine"), "theirs")
+            return real(a, b)
+        with mock.patch.object(store.os, "rename", rename), self.assertRaises(util.NamedError) as e:
+            st.unlock(self.key)
+        self.assertEqual(e.exception.name, "store-in-use")
+        self.assertEqual(util.read_text(os.path.join(home, "secrets/mine")), "theirs")
+        self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith((".left-", ".opening-"))], [])
+        shutil.rmtree(home)
+        st.unlock(self.key)
+
+    def test_no_rendering_makes_the_folder_of_a_closed_store(self):
+        home = self.st.runtime()
+        self.st.lock()
+        r = types.SimpleNamespace(out_dir=os.path.join(home, "output"), media_dir=None)
+        o = types.SimpleNamespace(stack=os.path.join(home, "output/fig/fig.stack"))
+        for what in (lambda: cli.Renderer._render(r, types.SimpleNamespace(name="fig", target="debian")), lambda: cli.Renderer.write_stack(r, o, None, None, None)):
+            with self.assertRaises(util.NamedError) as e:
+                what()
+            self.assertEqual(e.exception.name, "store-locked")
+            self.assertFalse(os.path.lexists(home))
+
     def test_a_folder_left_in_memory_keeps_no_key_out(self):
         """kiwi2, 30 Dec 2026: a file written right after the close made this folder anew, with no owner in it."""
         st, home = self.st, self.st.runtime()

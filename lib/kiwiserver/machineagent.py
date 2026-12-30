@@ -30,7 +30,7 @@ ENGINE = "/var/lib/kiwi-server/engine"  # the pieces the agent ran, and what bec
 # after an apply over SSH that went through: pieces of the agent's that had failed are tried anew, and `current` is what ran before that
 # apply, so pieces of that name count as others too (by-ssh). Without this a person's answer over SSH left the agent with its question,
 # and a change back to what it had run before was never made (29 Dec 2026)
-OVER_SSH = "if [ -s %(e)s/failed ]; then : > %(e)s/by-ssh; rm -f %(e)s/failed %(e)s/asks %(e)s/answer; fi" % {"e": ENGINE}
+OVER_SSH = "if [ -s %(e)s/failed ]; then : > %(e)s/by-ssh && rm -f %(e)s/failed %(e)s/asks %(e)s/answer; fi" % {"e": ENGINE}
 ORDERS = ("restart", "start", "stop", "update", "held", "again", "answer")   # what the agent takes; nothing else, never a command
 ORDER_AGE = 900     # seconds an order counts; older ones are answered "too old" and not run
 
@@ -506,7 +506,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         apply_lock || { logger -t kiwi-agent "an apply over SSH runs: its pieces wait for the next report"; return 0; }
         new="$eng/$plain-$secret"
         rm -rf "$new.new"; mkdir -m 0700 "$new.new" || return 0
-        prev=""; [ -s "$eng/current" ] && prev=$(tr ' ' '-' < "$eng/current")
+        # (after an apply over SSH the folder of `current` is not what runs: these pieces bring their whole role, and there is no way back to it)
+        prev=""; [ -s "$eng/current" ] && [ ! -e "$eng/by-ssh" ] && prev=$(tr ' ' '-' < "$eng/current")
         engine_said=""; rc=1
         if fetch plain "$plain" "$eng/plain.tgz" && fetch secret "$secret" "$eng/secret.tgz"; then
             if tar -xzf "$eng/plain.tgz" -C "$new.new" --no-same-owner 2>/dev/null \

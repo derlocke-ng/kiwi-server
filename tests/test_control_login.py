@@ -942,6 +942,21 @@ class LoginTest(WebBase):
             self.assertEqual(self.send("/api/store/open", {"password": pw}, "phone")[0], status)
         self.c.look.assert_called_once()
 
+    def test_a_store_that_is_stuck_is_no_wrong_password(self):
+        """kiwi2, 30 Dec 2026: the store opened with no key. The right password was "wrong", and after five it was refused for ten minutes."""
+        self.c.lock_store()
+        stuck = mock.patch.object(store.Store, "_open", side_effect=util.KiwiError("no room in memory for /secret/path"))
+        with stuck:
+            for _n in range(6):
+                status, said, _h = self.send("/api/store/open", {"password": self.PW}, "phone")
+                self.assertEqual((status, said), (409, {"error": self.c.NOT_THE_KEY}))
+            self.assertIsNone(self.c.login(self.PW, "127.0.0.1"))
+            self.assertEqual(self.c.login_why, self.c.NOT_THE_KEY)
+            self.assertFalse(self.c.failures.get("127.0.0.1"))
+            self.assertEqual(self.send("/api/store/open", {"password": "bad"}, "phone")[0], 403)       # (a wrong one is a wrong one)
+            self.assertEqual(len(self.c.failures["127.0.0.1"]), 1)
+        self.assertEqual(self.send("/api/store/open", {"password": self.PW}, "phone")[0], 200)
+
     def test_open_does_not_wait_for_the_look(self):
         from concurrent.futures import ThreadPoolExecutor
         self.c.lock_store()

@@ -1706,7 +1706,24 @@ class Control:
         except (KiwiError, OSError) as e:       # (unlock says it then, or opens)
             util.warn("the folder in the secret store's place: %s" % e)
 
+    class StoreStuck(KiwiError):
+        """The store did not open, and not for its key. What is wrong is in the log: who asks here is not logged in."""
+
+    class NotThisDevice(KiwiError):
+        """The store's own list does not have the device whose key opened it."""
+
     def _open(self, identity, kept=None, device=None):
+        """_open_ram, and an error that says nothing about the key says so (`of_the_store`: a folder in the way, no room in memory): it is
+        no wrong try. Until 30 December 2026 five of them kept the right password out for ten minutes."""
+        try:
+            return self._open_ram(identity, kept, device)
+        except (storemod.WrongKey, storemod.NotAKey, storemod.KindError, self.NotThisDevice):
+            raise
+        except KiwiError as e:
+            e.of_the_store = True
+            raise
+
+    def _open_ram(self, identity, kept=None, device=None):
         """The store into RAM, then the fleet files beside it; fleet.yaml becomes a link there. Both or none: a change of the
         password cut off between the two leaves files that this key does not open, and the recovery key opens both."""
         if not identity:                     # a push replaced the control key
@@ -1727,7 +1744,7 @@ class Control:
             except FileNotFoundError:
                 sent = None
             if not sent or sent.get("mode") != "accounts" or device not in self._open_devices(sent) or self._lost_device([device], sent):
-                raise KiwiError("This device cannot open the store.")
+                raise self.NotThisDevice("This device cannot open the store.")
 
         if was_locked:
             self._stray_aside(identity)
@@ -4149,6 +4166,8 @@ class Control:
         result = self._login(password, address, who, look)
         return result[0] if result else None
 
+    NOT_THE_KEY = "The secret store did not open. It is not the password: the control node's log says why."
+
     def _login(self, password, address, who, look, controller=False):
         """(token, opened in this call, emergency mode) on success. Only the check under the store lock decides who opened it."""
         self._login_why.set("")
@@ -4196,6 +4215,10 @@ class Control:
                 return None
             if util.named(e, "age-failed"):         # (nor does this)
                 self._login_why.set(str(e))
+                return None
+            if getattr(e, "of_the_store", False):
+                util.warn("login: the secret store did not open: %s" % e)
+                self._login_why.set(self.NOT_THE_KEY)
                 return None
             self._failed(address)
             self.audit(who, "login failed", address=address)
@@ -4367,7 +4390,10 @@ class Control:
                 self._open(identity, device=who)
             except storeopen.Damaged:
                 raise
-            except KiwiError:
+            except KiwiError as e:
+                if getattr(e, "of_the_store", False):
+                    util.warn("%s: the secret store did not open: %s" % (who, e))
+                    return False
                 self._failed(address)
                 self.audit(who, "login failed", address=address)
                 return False
@@ -4475,8 +4501,11 @@ class Control:
             except storeopen.Damaged:
                 raise
             except KiwiError as e:
-                if util.error_name(e) == "not-complete":        # (says nothing about the key)
+                if util.error_name(e) == "not-complete":        # (says nothing about the key, nor does an error of the store's own)
                     raise
+                if getattr(e, "of_the_store", False):
+                    util.warn("recovery: the secret store did not open: %s" % e)
+                    raise self.StoreStuck("The secret store did not open. It is not the key: the control node's log says why.") from e
                 self._failed(address)
                 self.audit("recovery", "recovery failed", address=address)
                 return False
@@ -4499,6 +4528,10 @@ class Control:
                     self._note_copy_login(password)
             finally:
                 self.lock.release()
+
+    def opening_said(self, *args):
+        """open_store_as, with why the password was refused (login_why belongs to the thread that asked)."""
+        return self.open_store_as(*args) + (self.login_why,)
 
     def _open_store(self, password, who, address):
         if not self.locked():

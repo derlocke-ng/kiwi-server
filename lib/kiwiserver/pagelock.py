@@ -219,6 +219,7 @@ RECOVERY = """{% extends "base.html" %}{% set bar = {"title": " ", "back": "/log
 <form method="post" action="/login/recovery" autocomplete="off" class="card">
 <label for="rk">Recovery key</label><input id="rk" type="password" name="recovery" autocomplete="off" spellcheck="false" autofocus required>
 {% if wrong %}<p role="alert" class="bad">The key did not open the store. After five wrong tries, wait ten minutes.</p>{% endif %}
+{% if stuck %}<p role="alert" class="bad">The secret store did not open. It is not the key: the control node's log says why.</p>{% endif %}
 <div class="actions"><button class="primary">Continue</button></div></form></div>
 <script>(function(){var key=document.getElementById('rk');function clear(){key.value=''}
 key.form.addEventListener('formdata',clear);addEventListener('pagehide',clear);addEventListener('pageshow',clear)})()</script>{% endblock %}"""

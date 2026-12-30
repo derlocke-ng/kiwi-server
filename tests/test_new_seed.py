@@ -61,15 +61,12 @@ class Desktop:
             "nmcli": "exit 1\n", "update-ca-trust": "exit 0\n", "systemd-run": "exit 0\n", "rpm-ostree": "exit 0\n", "timedatectl": "exit 1\n",
             "logger": 'shift 2; echo "$*" >> %(t)s/logged\n', "flock": "exit 0\n", "flatpak": "exit 1\n", "firefox": "exit 1\n",
             "id": '[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n',
-            "lsblk": "echo '/dev/vda3 crypto_LUKS'\n",
             "sync": "exit 0\n",
-            "cryptsetup": self.CUT + 'case "$1" in open) grep -qxF "$(cat "$4")" %(t)s/keys ;;\n'
-                          '  luksAddKey) grep -qxF "$(cat "$4")" %(t)s/keys || exit 2; { cat "$6"; echo; } >> %(t)s/keys ;;\n'
-                          '  luksRemoveKey) grep -vxF "$(cat "$4")" %(t)s/keys > %(t)s/keys.new; /usr/bin/mv %(t)s/keys.new %(t)s/keys ;; esac\n',
             "mv": self.CUT + 'exec /usr/bin/mv "$@"\n', "rm": self.CUT + 'exec /usr/bin/rm "$@"\n',
             "curl": self.CUT + '/usr/bin/curl "$@"; rc=$?\n' + self.CUT + "exit $rc\n"}
         for name, body in stubs.items():
             self.w("bin/" + name, "#!/bin/bash\n" + body.replace("%(t)s", self.t), 0o755)
+        desktop_keys.encrypted_disk(self.w, self.t, self.CUT)
         script = clientagent.SCRIPT % {"dir": self.t + "/agent", "version": clientagent.VERSION, "cil": clientagent.CIL}
         for path, to in (("/var/lib/kiwi-client", "state"), ("/etc/pki/ca-trust/source/anchors", "anchors"),
                          ("/usr/local/share/ca-certificates", "no-certificates"), ("/run/kiwi-client", "run/kiwi-client"),
@@ -256,6 +253,68 @@ class TestDesktop(StoreBase):
         self.assertEqual(self.desk.read("state/disk.old"), "", when)
 
     # ---- a desktop that is on ----------------------------------------------------------------------------------
+    def test_only_a_signed_reply_can_retire_the_old_password_on_a_personal_disk(self):
+        from kiwiserver import fleettext
+        self.minute()
+        password = self.desk.keys()[0]
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {NAME: {"install": {"disk_key": "own"}}}), 0o600)
+        self.rotate()
+        other = os.path.join(self.tmp, "other.pem")
+        self.desk.w(other, desktop_keys.pair("other")[0])
+        self.assertEqual(self.asks(other, "disk")[0], 403)
+        sign = self.c._signed_for
+
+        def wrong(key, what, name, body, nonce=""):
+            return sign(key, what, name, body, "earlier" if what == "disk" else nonce)
+
+        with mock.patch.object(self.c, "_signed_for", wrong):
+            self.minute()
+            self.assertEqual(self.desk.keys(), [password])
+        self.assertIn(NAME, self.c.rotation()["disk_waits"])
+        self.assertNotIn(password.encode(), self.c._client_profile(NAME)[0])
+        self.minute()
+        self.assertEqual(self.desk.keys(), [])
+        self.assertNotIn(NAME, self.c.rotation().get("disk_waits", {}))
+        self.assertNotIn(clientagent.HAD_DISK % NAME, self.fleet_now().pins())
+        self.assertFalse(any(k.startswith(NAME + "/client-disk/") for k in self.fleet_now().pins()))
+        for f in ("logged", "cryptsetup", "state/disk.old", "state/disk.key", "run/kiwi-client/status"):
+            self.assertNotIn(password, self.desk.read(f), f)
+
+    def test_the_new_password_must_be_recorded_before_an_old_one_can_go(self):
+        self.minute()
+        f = self.fleet_now()
+        clientagent.disk_renew(f, NAME)
+        key = self.desk.t + "/agent/sign.pem"
+        body = ("agent %d\ndisk %s\n" % (clientagent.VERSION, clientagent.disk_sum(clientagent.disk_password(f, NAME)))).encode()
+        with mock.patch.object(self.c, "_has_new", lambda *args: None):
+            self.assertEqual(self.asks(key, body=body)[0], 200)
+            self.assertEqual(self.asks(key, "disk")[0], 403)
+        self.assertEqual(self.asks(key, body=body)[0], 200)
+        self.assertEqual(self.asks(key, "disk")[0], 200)
+
+    def test_only_the_done_report_for_this_rotation_retires_the_pins(self):
+        self.minute()
+        f = self.fleet_now()
+        clientagent.disk_renew(f, NAME)
+        self.desk.w("busy", "yes")
+        self.minute()
+        shown, _ = self.c.desk_luks(NAME)
+        self.assertIn(shown, self.desk.keys())
+        self.assertEqual(self.c.desks_behind([NAME]), [NAME])
+        self.assertEqual(len(self.desk.keys()), 2)
+        report = self.c._desk_facts(NAME)
+        self.assertTrue(report["retired"].endswith(" busy"))
+        stale = report["retired"].split()[0]
+        clientagent.disk_renew(f, NAME)
+        sent = ("agent %d\ndisk %s\nretired %s done\n" % (clientagent.VERSION, report["disk"], stale)).encode()
+        self.assertEqual(self.asks(self.desk.t + "/agent/sign.pem", body=sent)[0], 200)
+        self.assertEqual(len([k for k in f.pins() if k.startswith(NAME + "/client-disk/")]), 2)
+        os.remove(self.desk.t + "/busy")
+        for _ in range(3):
+            self.minute()
+        self.settled()
+
     def test_a_desktop_that_is_on_takes_its_new_password_within_one_report(self):
         self.minute()
         self.settled("before")

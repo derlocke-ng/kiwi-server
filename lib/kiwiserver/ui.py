@@ -4569,6 +4569,8 @@ def desktop_overview(v, said, now):
             row("VM host", (rep or {}).get("box_of") or ("bare metal" if f.get("box") else "–"), property=True, lines=0),
             row("VPN", ", ".join("%s %s" % (x.get("link"), x.get("address") or "") for x in f.get("vpn") or []).strip()
                 or ("none" if rep else "–"), property=True, lines=0)]
+    if (rep or {}).get("disk_wait"):
+        rows.append(row("Disk password", rep["disk_wait"], property=True, lines=0))
     if v.get("exit"):
         rows.append(row("Exit", "through %s" % v["exit"], property=True, lines=0, info=DESK_EXIT_INFO))
     if enrol:
@@ -5728,7 +5730,9 @@ def _offboard_state(name, rec):
                 sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
             elif rest and waits:
                 sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
-        if s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
+        if s["state"] == "begun" and s.get("disk_waits") and (kindof == "luks" or not waits):
+            sub = "Waiting for the old disk password to be removed."
+        elif s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
             sub = "Waits for a report of: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 23)
             rest = "" if sub.endswith(": " + ", ".join(waits)) else info_of("%s that wait: %s" % ("Desktops" if kindof == "luks" else "Machines",
                                                                                              ", ".join(waits)))
@@ -5756,7 +5760,12 @@ def _offboard_state(name, rec):
         return first + [button("Done", "offboard-done:%s:%s" % (name, h["key"]))]
     going = {s["key"] for s in rec["steps"] if s["state"] != "skipped"}
     ends = [s for s in rec["steps"] if s["key"].partition(":")[0] in ("account", "controller", "device")]
-    parts = [group("Access", [line(s) for s in ends]), group("Rotate", [line(s) for s in rec["steps"] if s not in ends], info=OFFBOARD_INFO)]
+    rotations = []
+    for step in rec["steps"]:
+        if step not in ends:
+            rotations.append(line(step))
+            rotations.extend(row(desk, why, lines=0) for desk, why in (step.get("disk_waits") or {}).items())
+    parts = [group("Access", [line(s) for s in ends]), group("Rotate", rotations, info=OFFBOARD_INFO)]
     if rec["hand"]:
         parts.append(group("By hand", [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h),
                                            info=info_of(h.get("info"))) for h in rec["hand"]]))
@@ -6563,12 +6572,13 @@ def rotate_keys(net, rot):
                                         "stop working.", "Rotate"],
         "It takes the new secrets at its next update.")]
         + ([row("Desktops", "Keys from before: %s" % facts.listed(rot["seed_desktops"], 36),
-                info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else [])
+                lines=0)] if rot.get("seed_desktops") else [])
+        + [row(name, why, lines=0) for name, why in (rot.get("disk_waits") or {}).items()]
         + ([row("Old secrets", facts.listed(rot["seed_left"], TEXT_LIMITS["sub"]), buttons=[button("Retry", "rotate:seed:again")],
                 info="They kept their value when the service secrets were rotated: an app did not answer, or its machine was off.")]
            if rot.get("seed_left") else [])
         + ([row("Not reached", facts.listed(rot["seed_off"], TEXT_LIMITS["sub"]),
-                info="Passwords from before. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.")]
+                info="Switch the app on and press Retry.")]
            if rot.get("seed_off") else []),
         info="Inter-app passwords, Pi-hole's admin password. Some apps restart. A password you gave an app admin stays."))
     parts.append(group("Machine WireGuard keys", [_rotation_row(

@@ -8754,6 +8754,8 @@ def cmd_control(args):
         if rec:
             for s in rec["steps"]:
                 print("%-28s %-10s %s" % (s["key"], s["state"], s.get("error") or s.get("why") or ""))
+                for desk, why in (s.get("disk_waits") or {}).items():
+                    print("  %-26s %s" % (desk, why))
             for h in rec["hand"]:
                 print("%-28s %-10s %s: %s" % (h["key"], "done" if h["done"] else "by hand", h["title"], h["why"]))
             return
@@ -12083,7 +12085,12 @@ def cmd_rotate(args):
         return
     if not args.action:
         ways = [n for n, _k in store.Store.for_fleet(args.fleet).ways()] if store.Store.for_fleet(args.fleet).exists() else []
-        for what, state, how in rotate.plan(fleet, ways, ms, unknown):
+        from . import controlsync
+        disks = None
+        if not os.environ.get("KIWI_AGENT_REPORTS") and controlsync.remote_of(fleet.dir):
+            with contextlib.suppress(KiwiError, OSError):
+                disks = controlsync.rotation_api(fleet.dir).get("disk_waits")
+        for what, state, how in rotate.plan(fleet, ways, ms, unknown, disk_waits=disks):
             print("%-48s %s" % (what, "  ".join(x for x in (state, how) if x)))
         return
     if args.action == "ring":

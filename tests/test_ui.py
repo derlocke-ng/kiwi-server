@@ -1780,6 +1780,11 @@ class PlacesTest(unittest.TestCase):
         self.assertIsNone(ui.menu_lines(place["menu"])[-2])                  # (a line before Remove…)
         new = next(e for e in place["menu"] if e["label"] == "New LUKS password…")
         self.assertEqual((new["do"], new["ask"][2]), ("desk-luks-new:" + place["title"], "New LUKS password"))
+        self.assertIn("another way", new["ask"][1])
+        self.assertNotIn("next report", new["line"])
+        waiting = made_up_desktop()
+        waiting["report"]["disk_wait"] = "The computer is offline."
+        self.assertEqual(str(ui.desktop_place(waiting)["parts"]).count("The computer is offline."), 1)
         # its person keeps its LUKS password: nothing to make new here
         own = made_up_desktop()
         own["block"] = dict(own.get("block") or {}, install={"disk_key": "own"})

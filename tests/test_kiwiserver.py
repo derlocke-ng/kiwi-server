@@ -21958,6 +21958,16 @@ class TestWeb(WebBase):
         self.assertEqual((self.c._noted, self.c._reported_at), ({}, {}))
         self.assertEqual(self.c.gone(), [])                                                  # no "has not answered" for it
 
+    def test_the_rotation_page_says_why_a_disk_is_waiting_once(self):
+        from kiwiserver import clientagent
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        why = clientagent.DISK_RESULT["proof"]
+        with mock.patch.object(self.c, "disk_waits", return_value={"desk": why}):
+            for look in ("shared", "classic"):
+                status, page = self.ask("/controllers/lost?look=" + look)
+                self.assertEqual(status, 200)
+                self.assertEqual(page.count(why), 1, look)
+
     def test_the_page_changes_its_password_and_replaces_the_keys(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         code, body = self.ask("/controllers")
@@ -22996,7 +23006,7 @@ class TestWeb(WebBase):
                 mock.patch.object(self.c, "remove", lambda name, user="admin", own=False: removed.append((name, user)) or ways.remove(
                     next(w for w in ways if w[0] == name))):
             rot = {"pending": ["fig"], "last": 1765000000, "seed_pending": [], "seed_last": None, "machine_pending": [], "machine_last": None, "seed_desktops": [],
-                   "seed_left": ["fig immich"], "seed_off": ["fig paperless (switched off)"],
+                   "seed_left": ["fig immich"], "seed_off": ["fig paperless (switched off)"], "disk_waits": {"desk": "The computer is offline."},
                    "rings": [{"name": "infra", "pending": ["fig"], "under_way": True, "last": None}]}
             with mock.patch.object(self.c, "rotation", lambda: rot):
                 status, got = ask("GET", "/api/controllers", "tok")
@@ -34318,6 +34328,27 @@ class TestDesktopLuksPassword(Base):
         self.assertEqual(clientagent.disk_step(config.Fleet.load(f.path), "own"), 0)
         rc, out, err = self.run_cli("rotate", f.path, "luks", "nobody")
         self.assertNotEqual(rc, 0)
+
+    def test_only_the_enrolled_agent_can_confirm_these_old_passwords(self):
+        import hashlib
+        from kiwiserver import clientagent
+        f = self.desk_fleet()
+        old = clientagent.disk_password(f, "desk")
+        clientagent.disk_renew(f, "desk")
+        current = clientagent.disk_sum(clientagent.disk_password(f, "desk"))
+        signing = clientagent.SIGNING % "desk"
+        f.change_pins(lambda p: p.update({clientagent.HAD_DISK % "desk": current, signing: "first"}))
+        report = {"name": "desk", "state": "on", "facts": {"agent": str(clientagent.RETIRE_AGENT - 1), "disk": current}}
+        self.assertEqual(clientagent.disk_retirement(f, "desk", report["facts"]), ({}, b""))
+        self.assertIn("update", clientagent.disk_waits(f, reports=[report])["desk"])
+        report["facts"]["agent"] = str(clientagent.RETIRE_AGENT)
+        _, body = clientagent.disk_retirement(f, "desk", report["facts"])
+        self.assertEqual(body.decode().split()[1:], [current, old])
+        report["facts"]["retired"] = hashlib.sha256(body).hexdigest() + " busy"
+        self.assertEqual(clientagent.disk_waits(f, reports=[report])["desk"], clientagent.DISK_RESULT["busy"])
+        f.change_pins(lambda p: p.update({signing: "next"}))
+        self.assertNotEqual(clientagent.disk_waits(f, reports=[report])["desk"], clientagent.DISK_RESULT["busy"])
+        self.assertNotEqual(clientagent.disk_retirement(f, "desk", report["facts"])[1], body)
 
     def test_the_report_says_which_password_its_disk_takes(self):
         from kiwiserver import clientagent

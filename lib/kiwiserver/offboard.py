@@ -26,6 +26,7 @@ AGAIN = 2                       # a rotation whose job ended well and that still
 REPORT_WAIT = 3600              # seconds the machines have after a new seed to report with their new key: then it says who did not
 WAIT = 3                        # seconds a click waits for what follows it: in the usual case all of it is done by then
 DESK_DAYS = 7                   # a desktop's disk takes its new LUKS password with its agent's next report: so long waited for
+DISK_PIN = " (LUKS password)"   # rotate.left_behind, including in existing offboard.json records
 SETTLED = ("ok", "skipped")
 ACCESS = ("account", "controller", "device")
 # each rotation: the job that does it. `of`: what a key's second half goes in as
@@ -224,6 +225,14 @@ class Offboarding:
             raise KiwiError("the secret store is closed: log in")
         rec = self.under_way(name)
         if rec:
+            disks = self.c.disk_waits()
+            for step in rec["steps"]:
+                if step["state"] in ("failed", "begun") and step["key"] in ("luks", "seed"):
+                    names = step.get("waits") or []
+                    if step["key"] == "seed":
+                        names = [p.removesuffix(DISK_PIN) for p in step.get("pins") or [] if p.endswith(DISK_PIN)]
+                    if any(n in disks for n in names):
+                        step["disk_waits"] = {n: disks[n] for n in names if n in disks}
             return {"name": name, "display": rec.get("display") or name, "record": rec}
         person = self._person(name)
         persons, kinds = self.c.controller_persons(), self.c.controller_kinds()
@@ -572,6 +581,11 @@ class Offboarding:
                         s.update(state="failed", at=int(self.c.clock()), error="Cut off %d times" % TRIES)
                 elif s["state"] == "begun":
                     self._settle(rec, s)
+                elif s["state"] == "failed" and (
+                        (s["key"] == "seed" and s.get("error", "").startswith("Still the old value")
+                         and any(p.endswith(DISK_PIN) for p in s.get("pins") or []))
+                        or (s["key"] == "luks" and s.get("error", "").startswith("No report in ") and s.get("made"))):
+                    self._settle(rec, s)  # including steps left failed by an earlier release
                 elif s["state"] == "failed" and s["key"] == "seed" and s.get("pins") and s.get("waits"):   # (which ones reported since)
                     away = self._unreported()
                     if away is not None:
@@ -605,7 +619,7 @@ class Offboarding:
             if not left:
                 s.update(state="ok", at=now, error="", waits=[])
             elif now - made > DESK_DAYS * 86400:
-                s.update(state="failed", at=now, waits=left, error="No report in %d days: %s. The old LUKS password still opens"
+                s.update(state="failed", at=s.get("at", now), waits=left, error="No report in %d days: %s. The old LUKS password still opens"
                          % (DESK_DAYS, ", ".join(left)))
             else:
                 s.update(state="begun", older=False, waits=left, error="")
@@ -622,7 +636,11 @@ class Offboarding:
             if left is None or away is None:
                 s.update(state="begun", older=False)
             elif left:
-                s.update(state="failed", at=now, older=False, pins=left, waits=away, error=self._old_words(left, away))
+                apps = [p for p in left if not p.endswith(DISK_PIN)]
+                if apps and s["state"] != "failed":
+                    s["at"] = now
+                s.update(state="failed" if apps else "begun", older=False, pins=left, waits=away,
+                         error=self._old_words(apps, away) if apps else "")
             elif away and now - made < REPORT_WAIT:
                 s.update(state="begun", older=False, pins=[], waits=away, error="")
             elif away:
@@ -659,6 +677,10 @@ class Offboarding:
                 if new and kind == "seed":      # (the seed is new; what kept its value is tried again, without another seed)
                     left, away = self._stuck(), self._unreported()
                     if left is None or away is None:
+                        continue
+                    if left and all(p.endswith(DISK_PIN) for p in left) and not away:
+                        self._settle(rec, s)
+                        self._write(rec)
                         continue
                     if away and not left and not s.get("waits"):        # (made by somebody else: their reports are waited for)
                         s.update(state="begun", older=False, pins=[], waits=away, made=int(self.c.clock()), error="")

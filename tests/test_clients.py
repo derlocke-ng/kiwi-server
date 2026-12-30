@@ -69,7 +69,9 @@ class TestClientProfileAndOrders(unittest.TestCase):
             "curl": 'o=; h=; b=; u=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift ;; -D) h=$2; shift ;; --data-binary) b=${2#@}; shift ;;'
                     ' https://*) u=$1 ;; esac; shift; done\n'
                     'case $u in */api/client/profile) cp %(t)s/profile "$o"; printf "HTTP/2 200\\r\\nX-Kiwi-Sign: %%s\\r\\n" "$(cat %(t)s/profile.sign)" > "$h"; printf 200 ;;\n'
-                    '  *) n=$(ls %(t)s/run | grep -c sent); cp "$b" %(t)s/run/sent.$n; cp %(t)s/answer "$o" 2>/dev/null || : > "$o"; printf 200 ;; esac\n',
+                    ' */api/client/disk) o=%(t)s/disk; echo "X-Kiwi-Sign: $(cat %(t)s/disk.sign)" > "$h"; cat "$o" ;;\n'
+                    '  *) n=$(ls %(t)s/run | grep -c sent); cp "$b" %(t)s/run/sent.$n; cp %(t)s/answer "$o" 2>/dev/null || : > "$o";'
+                    ' if [ -f %(t)s/retire ] && grep -qx "disk $(cat %(t)s/new.sum)" "$b"; then cat %(t)s/retire >> "$o"; fi; printf 200 ;; esac\n',
             "nmcli": '[ -s %(t)s/dns ] && [ "${*:1:2}" = "-g ipv4.dns" ] && exec sed -n "s/^${*: -1} //p" %(t)s/dns\n'
                      'echo "nmcli $*" >> %(t)s/nm\ncase "$*" in "-t -f NAME connection show") cat %(t)s/conns 2>/dev/null ;;'
                      ' "connection import type wireguard file "*) cp "${@: -1}" %(t)s/imported; echo kiwi-home >> %(t)s/conns ;; esac\n',
@@ -116,14 +118,15 @@ class TestClientProfileAndOrders(unittest.TestCase):
     def answer(self, *lines):
         self.w("answer", "".join(line + "\n" for line in lines))
 
-    def run_agent(self, *args):
+    def run_agent(self, *args, typed=None):
         path = os.path.join(self.t, "bin", "kiwi-client-agent")
         with open(path, "w") as f:
             f.write(self.script)
         os.chmod(path, 0o755)
         r = subprocess.run([path, *args], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]),
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, input=typed, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
 
     def read(self, p):
         try:
@@ -592,7 +595,7 @@ luksDump)
     if [ "$2" = --dump-json-metadata ]; then
         echo '{"keyslots":{},"tokens":{}}'
         [ ! -e %(t)s/full ] || head -c 12000 /dev/zero | tr '\\0' x
-    else echo "Metadata area: 16384 [bytes]"; fi ;;
+    else echo "Metadata area: 16384 [bytes]"; printf 'Version: 2\\nKeyslots:\\n  0: luks2\\n  2: luks2\\nTokens:\\nDigests:\\n'; fi ;;
 open) [ ! -e %(t)s/no-proof ] && [ "$4" = 2 ] && [ "$(cat)" = the-old-key ] ;;
 *) exit 1 ;;
 esac
@@ -656,28 +659,63 @@ esac
     def cryptsetup_stub(self, *keys):
         """cryptsetup on /dev/vda3: the passphrases its disk takes, one a line in the file `keys`; `cryptsetup` says what ran."""
         self.w("keys", "".join(k + "\n" for k in keys))
-        self.w("bin/cryptsetup", 'echo "$1" >> %(t)s/cryptsetup\n'
-               'case "$1" in open) grep -qxF "$(cat "$4")" %(t)s/keys ;;\n'
-               '  luksAddKey) [ -e %(t)s/add-fails ] && { echo "No space left" >&2; exit 1; }; grep -qxF "$(cat "$4")" %(t)s/keys || exit 2;'
-               ' { cat "$6"; echo; } >> %(t)s/keys ;;\n'
-               '  luksRemoveKey) grep -vxF "$(cat "$4")" %(t)s/keys > %(t)s/keys.new; mv %(t)s/keys.new %(t)s/keys ;; esac\n'
-               % {"t": self.t}, 0o755)
+        desktop_keys.encrypted_disk(self.w, self.t)
 
-    def with_disk_password(self, key):
+    def with_disk_password(self, key, own=False):
         import hashlib
         self.w("agent/facts.sh", 'echo os Test\n[ -s %(t)s/state/disk.sum ] && echo "disk $(cut -c1-16 %(t)s/state/disk.sum)"\n' % {"t": self.t})
         body = self.profile.decode().replace("ca ", "disk_password %s\nca " % key, 1).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
+        if key == "new-password-45":
+            private = ("f" * 64 + " " + ("own" if own else clientagent.disk_sum(key)) + " pabcdefgh2345678").encode()
+            self.w("disk", private.decode())
+            self.w("disk.sign", desktop_keys.answer("disk", "desk", private))
+            self.w("new.sum", clientagent.disk_sum(key))
+            self.w("retire", "retire " + hashlib.sha256(private).hexdigest() + "\n")
+
+    def test_without_tang_the_networks_new_password_is_the_other_way_in(self):
+        """A desktop whose LUKS password the network keeps, away from its Tang servers: the old password goes as it did."""
+        self.clevis_stub()
+        self.cryptsetup_stub("pabcdefgh2345678", "clevis-key")
+        self.w("offline", "yes")
+        self.w("state/disk.key", "pabcdefgh2345678")
+        self.with_disk_password("new-password-45")
+        self.run_agent()
+        self.run_agent()
+        self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "new-password-45"])
+
+    def test_it_says_why_once_and_a_local_password_finishes_the_change(self):
+        self.clevis_stub()
+        old, own = "pabcdefgh2345678", " one of my own "
+        self.cryptsetup_stub(old, "clevis-key", own)
+        self.w("offline", "yes")
+        self.w("state/disk.key", old)
+        self.with_disk_password("new-password-45", own=True)
+        self.run_agent()
+        before = self.read("keys")
+        self.assertIn(old, before)
+        self.run_agent()
+        self.assertEqual(self.read("keys"), before)
+        self.assertNotIn("luksKillSlot", self.read("cryptsetup"))
+        why = clientagent.DISK_RESULT["proof"]
+        self.assertIn(why, self.run_agent("prove-disk", typed="wrong\n"))
+        self.assertEqual(self.read("logged").count(why), 1)
+        self.assertIn(clientagent.DISK_RESULT["done"], self.run_agent("prove-disk", typed=own + "\n"))
+        self.assertNotIn(old, self.read("keys"))
+        self.assertIn(own, self.read("keys"))
+        for key in (old, own):
+            for f in ("logged", "cryptsetup", "state/disk.old", "run/kiwi-client/status", "state/disk.result"):
+                self.assertNotIn(key, self.read(f))
 
     def test_a_new_luks_password_is_given_to_the_disk_with_the_one_it_has(self):
         """New LUKS password, or a desktop under a removed one's name (17 Dec 2026): the agent adds the new one with the one
         its disk has, checks it, and takes the old one off once a report that names the new one was taken; its Clevis key
         stays."""
         self.clevis_stub()
-        self.cryptsetup_stub("old-password-23", "clevis-key")
-        self.w("state/disk.key", "old-password-23")
+        self.cryptsetup_stub("pabcdefgh2345678", "clevis-key")
+        self.w("state/disk.key", "pabcdefgh2345678")
         self.with_disk_password("new-password-45")
         self.run_agent()
         self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "new-password-45"])
@@ -685,6 +723,7 @@ esac
         self.assertEqual(self.read("state/disk.sum").strip(), clientagent.disk_sum("new-password-45"))
         self.assertIn("its disk has its new LUKS password", self.read("logged"))
         self.assertFalse([f for f in os.listdir(os.path.join(self.t, "run")) if f.startswith("kiwi-disk.")])    # no copy left
+        self.w("retire", "")
         ran = self.read("cryptsetup")
         self.run_agent()                                                    # the same again: nothing more is done
         self.assertEqual(self.read("cryptsetup"), ran)
@@ -709,20 +748,20 @@ esac
 
     def test_a_disk_that_does_not_take_the_new_password_keeps_the_old_one(self):
         self.clevis_stub()
-        self.cryptsetup_stub("old-password-23", "clevis-key")
-        self.w("state/disk.key", "old-password-23")
+        self.cryptsetup_stub("pabcdefgh2345678", "clevis-key")
+        self.w("state/disk.key", "pabcdefgh2345678")
         self.w("add-fails", "")
         self.with_disk_password("new-password-45")
         self.run_agent()
-        self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "old-password-23"])
-        self.assertEqual(self.read("state/disk.key"), "old-password-23")            # tried again with the next report
+        self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "pabcdefgh2345678"])
+        self.assertEqual(self.read("state/disk.key"), "pabcdefgh2345678")            # tried again with the next report
         self.assertIn("did not take its new LUKS password: No space left", self.read("logged"))
         self.assertEqual(self.read("state/profile.sum"), "")                    # its profile is fetched again with the next report
         self.run_agent()
         self.assertEqual(self.read("logged").count("did not take"), 1)           # and said once
         self.assertEqual(self.read("cryptsetup").count("luksAddKey"), 2)
         os.remove(os.path.join(self.t, "add-fails"))                        # cut off after adding it: it has both
-        self.w("keys", "old-password-23\nnew-password-45\nclevis-key\n")
+        self.w("keys", "pabcdefgh2345678\nnew-password-45\nclevis-key\n")
         self.run_agent()
         self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "new-password-45"])
         self.assertEqual(self.read("state/disk.key"), "new-password-45")

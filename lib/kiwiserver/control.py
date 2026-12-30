@@ -3377,11 +3377,12 @@ class Control:
                                      "cut_off": bool(e.get("put")), "devices": devices,
                                      "phones": [d for d in devices if d in sure] if e.get("switched") else []},
                                     **((steps.get("wireguard") or {}).get(m) or {})))
+        disks = self.disk_waits()
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
                 "machine_pending": [n for n in names if n in ((state.get("machine_key") or {}).get("pending") or {})],
                 "machine_last": last.get("machine-key"),
                 "seed_desktops": self._seed_desktops(), "seed_left": self._seed_left_or_none(), "seed_off": self._seed_off(),
-                "rings": rings, "ca": ca, "wireguard": masters}
+                "rings": rings, "ca": ca, "wireguard": masters, **({"disk_waits": disks} if disks else {})}
 
     def with_apps(self):
         """(the network's data with each machine's apps worked out, the modules, the machines whose settings do not resolve)."""
@@ -3410,7 +3411,7 @@ class Control:
         if self.locked():
             return []
         try:
-            return self._read_once("seed-off", lambda: rotatemod.left_behind(*self.with_apps()))
+            return self._read_once("seed-off", lambda: rotatemod.left_behind(*self.with_apps(), disks=False))
         except (KiwiError, OSError, ValueError, KeyError):
             return []
 
@@ -10757,14 +10758,22 @@ class Control:
         return clientagent.disk_password_now(fleet, name, dict(self._desk_facts(name), disk=disk or "unknown"))
 
     def desks_behind(self, names):
-        """The desktops among `names` whose disk has not taken the LUKS password the network wants on it: a new one waits
-        for its agent, which gives it to the disk with its next report and says which one the disk takes
-        (clientagent.disk_renew). Not the ones whose person keeps it. One that never reported is behind."""
+        """Desktops waiting for a replacement password or for confirmation that the old one is gone."""
         from . import clientagent, config
         fleet = config.Fleet.load(self.fleet_path)
         desks = clientagent.names(fleet)
-        return [n for n in names if n in desks and clientagent.disk_by_network(desks[n])
-                and self._desk_facts(n).get("disk") != clientagent.disk_sum(clientagent.disk_password(fleet, n))]
+        waiting = clientagent.disk_waits(fleet, self.reports_dir, self.clock())
+        return [n for n in names if n in waiting or (n in desks and clientagent.disk_by_network(desks[n])
+                and self._desk_facts(n).get("disk") != clientagent.disk_sum(clientagent.disk_password(fleet, n)))]
+
+    def disk_waits(self):
+        from . import clientagent, config
+        if self.locked():
+            return {}
+        try:
+            return clientagent.disk_waits(config.Fleet.load(self.fleet_path), self.reports_dir, self.clock())
+        except (KiwiError, OSError, ValueError):
+            return {}
 
     def _desk_facts(self, name):
         """The facts of a desktop's last report ({} without one)."""
@@ -13258,16 +13267,15 @@ class Control:
             return out
         return self._read_once("from-before", read)
 
-    def _has_new(self, kind, name, key, disk=""):
-        """A machine ("machine", its host name) reported with `key`, or a desktop ("desktop", its name) that checks its answers
-        with it: the older ones the secret store kept for it go. A desktop whose disk has a LUKS password that is newer than the
-        oldest one kept (`disk`: its sum, in its signed report): the ones from before that one are set aside, so the oldest one
-        kept always opens its disk. An old key goes from the disk with the store's next change: until then a power cut brings
-        it back, and the next report drops it again."""
+    def _has_new(self, kind, name, key, facts=None):
+        """Retire old answer keys on first use of the new one. Disk pins wait
+        for a signed confirmation covering those exact passwords and enrolment."""
         from . import clientagent, config
         kept = self._from_before()
         old = ".old-key/%s/%s" % (kind, name)
-        if old not in kept and not (disk and name + "/client-disk" in kept):
+        disk = (facts or {}).get("disk", "")
+        result = (facts or {}).get("retired", "")
+        if old not in kept and not ((disk or result) and name + "/client-disk" in kept):
             return
         try:
             fleet = config.Fleet.load(self.fleet_path)
@@ -13275,13 +13283,21 @@ class Control:
             aside = []
 
             def drop(pins):
-                # (never the one it just used: in the moment between the pins and the new seed that is the old one)
                 for k in [k for k, v in pins.items() if k.startswith(old + "/") and v != key]:
                     del pins[k]
-                aside.extend(k for k in before if k in pins)
-                clientagent.disk_aside(pins, aside)
+                if any(k in pins for k in before):
+                    # On restart the page must name the newer password even
+                    # if the desktop has already removed its predecessor.
+                    pins[clientagent.HAD_DISK % name] = disk
+                if result.endswith(" done"):
+                    candidates, body = clientagent.disk_retirement(fleet, name, facts)
+                    if body and result == hashlib.sha256(body).hexdigest() + " done":
+                        aside.extend(candidates)
+                        clientagent.disk_aside(pins, aside)
+                        if not clientagent.disk_by_network(clientagent.names(fleet)[name]):
+                            pins.pop(clientagent.HAD_DISK % name, None)
             fleet.change_pins(drop)
-            if aside:           # on the disk before the agent hears that its report was taken: it takes the old one off then
+            if aside:
                 self._sync_store()
         except (KiwiError, OSError, ValueError) as e:       # (its next report drops them)
             util.warn("control: the old keys of %s: %s" % (name, e))
@@ -13343,10 +13359,10 @@ class Control:
                 os.remove(path)
         says = clientagent.parse(body.decode("utf-8", "replace"))
         disk = says.get("disk") or ""
-        self._has_new("desktop", name, key, disk)
         if disk and disk != "unknown":
             self._had_disk(name)
-        # (not one that names another LUKS password than the last: its agent takes the one from before off the disk now; nor one from
+        self._has_new("desktop", name, key, says)
+        # (not one that names another LUKS password or a result of a slot change; nor one from
         # another LAN: it is named the nodes there with the answer)
         if self.clock() - self._reported_at.get("client:" + name, 0) < 10:
             from . import machineagent
@@ -13355,7 +13371,7 @@ class Control:
             except OSError:
                 last = ""
             had = clientagent.parse(last)
-            keys = ("disk", "place", "near", "home", "profile", "killswitch", "network_mode", "agent")
+            keys = ("disk", "retired", "place", "near", "home", "profile", "killswitch", "network_mode", "agent")
             if all((says.get(k) or "") == (had.get(k) or "") for k in keys) and machineagent.done_lines(body) == machineagent.done_lines(last.encode()):
                 return None
         self._reported_at["client:" + name] = self.clock()
@@ -13464,6 +13480,19 @@ class Control:
             return None, "its profile cannot be given out now"
         return self._signed_for(key, "profile", name, body)
 
+    def client_disk(self, name, when, held, sign):
+        """Old passwords for this desktop only, under a separate request signature."""
+        from . import clientagent, config
+        key, why = self._client_asks("disk", name, when, held, sign)
+        if key is None:
+            return None, why
+        fleet = config.Fleet.load(self.fleet_path)
+        _, body = clientagent.disk_retirement(fleet, name, self._desk_facts(name))
+        if not body:
+            return None, "There is no old disk password to remove."
+        self._sync_store()  # The newer password must survive a power cut before the old slot goes.
+        return self._signed_for(key, "disk", name, body)
+
     def client_agent(self, name, when, held, sign):
         """(the newest agent's installer, its signature) for a client that asks with its own key
         (its profile names a newer version); else (None, why not). No key is in it: the computer keeps the ones it has."""
@@ -13494,6 +13523,12 @@ class Control:
         from . import clientagent
         try:
             lines = ["profile %s" % self._client_profile(name)[1]]
+            if name + "/client-disk" in self._from_before():
+                from . import config
+                _, private = clientagent.disk_retirement(config.Fleet.load(self.fleet_path), name,
+                                                         clientagent.parse(body.decode("utf-8", "replace")))
+                if private:
+                    lines.append("retire " + hashlib.sha256(private).hexdigest())
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the profile of %s: %s" % (name, e))
             lines = []
@@ -13769,7 +13804,13 @@ class Control:
         """The fleet's clients with their last report, and the machine whose box each one runs on."""
         from . import clientagent, config
         fleet = config.Fleet.load(self.fleet_path)
-        return clientagent.rows(self.reports_dir, clientagent.names(fleet), boxes=self._boxes(fleet), now=self.clock())
+        rows = clientagent.rows(self.reports_dir, clientagent.names(fleet), boxes=self._boxes(fleet), now=self.clock())
+        if not self.locked():
+            waits = clientagent.disk_waits(fleet, reports=rows)
+            for row in rows:
+                if row["name"] in waits:
+                    row["disk_wait"] = waits[row["name"]]
+        return rows
 
     def _boxes(self, fleet):
         """{the sum of a box: the machine of the fleet that runs on it}, from each machine's last report,

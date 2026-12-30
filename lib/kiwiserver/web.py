@@ -1099,6 +1099,7 @@ and is enrolled at its first start, once, within 14 days.</p>
 <p>{% if luks_password is true %}<a class="btn" href="/desktops/{{ d.name }}?show=luks">Show</a>{% else %}<code class="jc">{{ luks_password }}</code>{% endif %}</p></details>{% endif %}
 <div class="card"><dl>
 <dt>State</dt><dd>{{ deskword(d.state) }}{% if seen %} <span class="muted">(last report {{ age(seen) }} ago)</span>{% endif %}</dd>
+{% if disk_wait %}<dt>Disk password</dt><dd>{{ disk_wait }}</dd>{% endif %}
 <dt>Site</dt><dd>{{ d.site }}</dd><dt>Operating system</dt><dd>{{ f.os or "-" }}</dd>
 <dt>VM host</dt><dd>{{ box_of or ("bare metal" if f.box else "-") }}</dd>
 <dt>VPN</dt><dd>{% if f.vpn %}{{ f.vpn | map(attribute="link") | join(", ") }}{% else %}none{% endif %}</dd>
@@ -1862,10 +1863,11 @@ reached: it needs the new SSH key.</p></div></details>
 machine is updated; some apps restart for a moment and may ask you to log in again. The generated database and
 admin passwords change too where the app has a way for it. A password you gave an app's admin yourself stays. Desktop
 enrolment codes that are out stop working.{% if rot.seed_desktops %}
-Desktops with keys from before: {{ rot.seed_desktops|join(", ") }}. Each takes the new ones while it is on.{% endif %}</p>
+Desktops with keys from before: {{ rot.seed_desktops|join(", ") }}.{% endif %}</p>
+{% for name, why in (rot.disk_waits or {}).items() %}<p class="muted small"><b>{{ name }}</b> {{ why }}</p>{% endfor %}
 {% if rot.seed_left %}<form method="post" action="/run">{{ tok }}<p class="muted small">Still the old value: {{ rot.seed_left|join(", ") }}</p>
 <input type="hidden" name="action" value="rotate-seed"><input type="hidden" name="at" value="again"><button>Retry</button></form>{% endif %}
-{% if rot.seed_off %}<p class="muted small">From before, and no rotation reaches them: {{ rot.seed_off|join(", ") }}. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.</p>{% endif %}
+{% if rot.seed_off %}<p class="muted small">From before, and no rotation reaches them: {{ rot.seed_off|join(", ") }}. Switch the app on and press Retry.</p>{% endif %}
 <form method="post" action="/run" onsubmit="return confirm('Rotate the service secrets on every machine now? Some apps restart.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-seed"><button class="primary">Rotate service secrets</button></form>
 {% for n in rot.seed_pending %}<form class="inline" method="post" action="/run"
@@ -3526,7 +3528,7 @@ def make_app(control: Control):
                 "/api/client/join/{code}", "/api/desktops/enrol/{code}", "/api/client/code/{code_id}")
     LAN_SIGNED = ("/api/report", "/api/machines/report", "/api/client-report", "/api/client/report", "/api/desktops/report",
                   "/api/agent/first-key", "/api/device/near", "/api/pieces/{kind}", "/api/bundle/{kind}", "/api/netboot/{mac}",
-                  "/api/client/first-key", "/api/client/agent", "/api/client/profile", "/api/client/near")
+                  "/api/client/first-key", "/api/client/agent", "/api/client/profile", "/api/client/disk", "/api/client/near")
 
     def from_lan(request):
         """Does this request come from a controller LAN (not the VPN, not this node)?"""
@@ -6753,6 +6755,7 @@ def make_app(control: Control):
                 got.headers["Cache-Control"] = "no-store"
             return got
         return page("desktop.html", request, "/machines", d=d, f=f, tab=tab, orders=orders,
+                    disk_wait=(report or {}).get("disk_wait"),
                     exit_master=machtable.desk_exit(f, machtable.masters_in_use(_info)),
                     desk_systems=clientiso.LABELS, inst=inst, inst_words=inst_words,
                     luks_password=desk_shown(request, name, control.desk_password(name)) if tab == "overview" and allowed(request, "secrets") else None,
@@ -8765,6 +8768,15 @@ def make_app(control: Control):
             return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
         return desktop_reply(h, "profile", body, sig)
 
+    @app.get("/api/client/disk", dependencies=[Depends(desktop_check)])
+    def client_disk(request: Request):
+        h = request.headers
+        body, sig = control.client_disk(h.get("x-kiwi-client") or "", h.get("x-kiwi-time") or "",
+                                        h.get("x-kiwi-answers") or "", h.get("x-kiwi-sign") or "")
+        if body is None:
+            return JSONResponse({"error": sig}, status_code=503 if "locked" in sig else 403)
+        return desktop_reply(h, "disk", body, sig)
+
     @app.get("/api/client/near", dependencies=[Depends(desktop_check)])
     def client_near(request: Request):
         """The nodes at the site a desktop is at (near.desk_lines), asked for with its own key, no login; signed with the key of
@@ -10185,6 +10197,7 @@ def make_app(control: Control):
                              "machine_pending": list(rot.get("machine_pending") or []), "machine_last": rot.get("machine_last"),
                              "seed_desktops": list(rot.get("seed_desktops") or []), "seed_left": list(rot.get("seed_left") or []),
                              "seed_off": list(rot.get("seed_off") or []),
+                             **({"disk_waits": rot["disk_waits"]} if rot.get("disk_waits") else {}),
                              "rings": [{"name": r.get("name"), "pending": list(r.get("pending") or []),
                                         "under_way": bool(r.get("under_way")), "last": r.get("last")}
                                        for r in rot.get("rings") or []],

@@ -740,7 +740,7 @@ def setting(r, ctx):
         tail = pill("set here", "dim") + tail
     error = ('<span class="subtitle error">%s</span>' % esc(f["error"])) if f.get("error") else ""
     if r.get("sub") and f["kind"] in ("switch", "choice"):        # (AdwSwitchRow's and AdwComboRow's subtitle)
-        error = '<span class="subtitle">%s</span>' % esc(r["sub"]) + error
+        error = '<span class="subtitle">%s</span>' % esc(r["sub"]).replace("\n", "<br>") + error
     mark = ' id="f-%s"' % esc(f["name"])
     if f["kind"] in ("entry", "password"):
         extra = ' type="password" autocomplete="new-password"' if f["kind"] == "password" else (

@@ -642,6 +642,14 @@ MENUS = """{% macro item(name, line="", pic="") %}{% if pic %}{{ icon(pic) }}{% 
 
 TEMPLATES = {
     **pagelock.TEMPLATES, **joinlogin.TEMPLATES,
+    "second-factor.html": """{% extends "base.html" %}{% block title %}Add a second factor · Kiwi{% endblock %}
+{% block main %}<div class="lk"><div class="lk-h">""" + pagelock.PERSON_ICON + """<h1>Add a second factor</h1>
+<p class="muted">Kiwi{% if domain %} · .{{ domain }}{% endif %}</p></div>
+<div class="card"><strong>Logged in as {{ person }}</strong><p>Your network requires a second factor.</p>
+{% if error %}<p class="bad" role="alert">{{ error }}</p>{% endif %}
+<div class="actions ends"><a class="btn" href="{{ profile }}" target="_blank" rel="noopener noreferrer">My account</a>
+<form method="post" action="/second-factor">{{ tok }}<button class="primary">Done</button></form></div></div>
+<form class="lk-h" method="post" action="/logout">{{ tok }}<button class="link">Log out</button></form></div>{% endblock %}""",
     "base.html": BASE,
     "menus.html": MENUS,
     "step.html": STEP,
@@ -1353,6 +1361,7 @@ else {"title": "Network settings", "sub": "What every machine takes unless it se
 {% else %}{% set long = f.help and f.help|length > 100 %}{#- a long help behind its ⓘ, as Kiwi Server's ? beside a setting -#}
 <label for="{{ id }}">{% if under %}{{ under }}: {% endif %}{{ f.label }}{% if long %}{{ info(f.help) }}{% endif %}{% if host and f.set and not f.secret %} <span class="chip">set here</span>{% endif %}</label>
 {% if f.help and not long %}<p class="muted" style="margin:0 0 4px">{{ f.help }}</p>{% endif %}
+{% if f.preview %}<p class="warn" style="white-space:pre-line">{{ f.preview }}</p>{% endif %}
 {% if host and f.name == "mounts" %}<p style="margin:0 0 6px"><a class="btn small" href="/hosts/{{ host }}/disks">Disks</a></p>{% endif %}
 {% if f.secret %}<input id="{{ id }}" type="password" name="f:{{ f.name }}" autocomplete="new-password"
 placeholder="{{ "set; leave empty to keep it" if f.set else "set in Network settings; leave empty to keep it" if f.inherited_set else "" }}">
@@ -2021,7 +2030,7 @@ it: for one that is lost, or seen by someone.</p>
 <nav class="tabs small">{% for k, label in show_filters %}<a href="?show={{ k }}"{% if k == show %} class="on"{% endif %}>{{ label }}</a>{% endfor %}</nav>
 {{ waiting }}
 {% for day, items in days %}<h2>{{ day }}</h2><div class="list">{% for i in items[:150] %}<div class="row"><span class="rt">
-{% if i.job %}<a href="/jobs/{{ i.job }}">{{ i.what }}</a>{% else %}{{ i.what }}{% endif %} {{ i.hosts|join(", ") }}{% if badge(i) %} <span class="state {{ i.state }}">{{ badge(i) }}</span>{% endif %}</span>
+{% if i.job %}<a href="/jobs/{{ i.job }}">{{ i.what }}</a>{% elif i.info == i.action ~ "." %}{{ i.info }}{% else %}{{ i.what }}{% endif %} {{ i.hosts|join(", ") }}{% if badge(i) %} <span class="state {{ i.state }}">{{ badge(i) }}</span>{% endif %}</span>
 <span class="ra muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}</div>
 {% else %}<p class="muted">Nothing of this kind since the secret store was last opened.</p>{% endfor %}
 <div class="actions"><form class="inline" method="post" action="/lock"
@@ -2146,7 +2155,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <div><label for="acc-name">New account</label><input id="acc-name" name="name" pattern="[a-z][a-z0-9_-]{1,31}" placeholder="lowercase letters and digits" required></div>
 <button>Create account</button></form>
 {% if people %}<div class="scroll"><table class="tbl"><thead><tr><th>Name</th><th class="wide">Shown as</th><th class="wide">XMPP</th>{% if play_group %}<th>Game page</th>{% endif %}<th title="May log in to the network's managed desktops with this account">Desktop login</th><th title="An admin of Forgejo, Nextcloud, Immich and Paperless, from the next login there; sudo on the managed desktops">Admin</th><th></th></tr></thead><tbody>
-{% for p in people %}<tr><td><b>{{ p.name }}</b></td><td class="wide">{{ p.display }}</td><td class="wide">{{ "yes" if p.jabber else "–" }}</td>
+{% for p in people %}<tr><td><b>{{ p.name }}</b>{% if p.missing_factor %}<br><span class="warn">No second factor</span>{% endif %}</td><td class="wide">{{ p.display }}</td><td class="wide">{{ "yes" if p.jabber else "–" }}</td>
 {% if play_group %}<td><form class="inline" method="post" action="/accounts/games">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}">
 <input type="hidden" name="note" value="{{ 'off' if p.games else 'on' }}"><button title="Members of {{ play_group }} start and stop the game servers at the game page">{{ "In · Revoke" if p.games else "Grant" }}</button></form></td>{% endif %}
 <td><form class="inline" method="post" action="/accounts/computers">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}">
@@ -3615,6 +3624,22 @@ def make_app(control: Control):
             if site in ("cross-site", "same-site") or (came and here and came != here) \
                     or (unknown and not own and route_of(request.method, request.url.path)[0] in PAGE_WRITES):
                 return JSONResponse({"error": "from this page only"}, status_code=403)
+        return await call_next(request)
+
+    def factor_required():
+        return JSONResponse({"error": "Your network requires a second factor. Add it on the control page.", "name": "second-factor-required"},
+                            status_code=403, headers={"Cache-Control": "no-store"})
+
+    @app.middleware("http")
+    async def second_factor_only(request: Request, call_next):
+        """Before the route, including public pages, API aliases and form submissions."""
+        token, path = request.cookies.get(COOKIE), request.scope["path"]
+        # Only account cookies have this signed prefix (Control._token). needs_factor verifies the whole login.
+        if token and token.startswith("account:") and path not in ("/logout", "/second-factor", "/favicon.ico") \
+                and not path.startswith("/static/") and not (LANS and from_lan(request)) and await run_in_threadpool(control.needs_factor, token):
+            if path.startswith(("/api/", "/scim/")) or wants_json(request) or "authorization" in request.headers:
+                return factor_required()
+            return RedirectResponse("/second-factor", status_code=303, headers={"Cache-Control": "no-store"})
         return await call_next(request)
 
     @app.exception_handler(413)
@@ -5307,9 +5332,9 @@ def make_app(control: Control):
         return page("recovery.html", recovery=key, restored=restored == "1", alone=alone == "1", csrf=csrf,
                     error="Those are not its last 8 characters. Compare what you wrote down.")
 
-    def accounts_out():
+    def accounts_ui(place):
         at = urllib.parse.urlsplit((control.admin_client() or {}).get("issuer") or "")
-        return "https://%s/ui/logout" % at.netloc if at.scheme == "https" and at.netloc else ""
+        return "https://%s/ui/%s" % (at.netloc, place) if at.scheme == "https" and at.netloc else ""
 
     def names_here(request):
         """Who logged in with this browser before, its own word alone: nothing here says which names there are (outside review, 29 Dec 2026)."""
@@ -5330,7 +5355,7 @@ def make_app(control: Control):
         names = names_here(request) if accounts and not control.locked() else []
         if account is None:
             account = accounts or control.account_login()
-        here, there = (request.url.hostname or "").split("."), accounts_out()
+        here, there = (request.url.hostname or "").split("."), accounts_ui("logout")
         r = page("login.html", joining=unfinished(request), locked=control.locked(), auto=control.auto_state(), damaged=damage or control.damaged(), account_login=account,
                     error=error, out=out, accounts_out=there, keys_wait=control.OPENING_DUE if control._opening_due() else "", names=names,
                     accounts=accounts, password=not account or not accounts and control.password_shown(),
@@ -5362,7 +5387,7 @@ def make_app(control: Control):
         if not accounts and not shown:
             rows.append(uimod.row("Network password", "For an emergency only"))
         return page("login-help.html", parts=uihtml.draw([uimod.group(rows=rows)], PageCtx(request, {"machines": []})), recover=recover,
-                    domain=(control.fleet_info() or {}).get("domain"), password=shown and (account or control.locked() or bool(control.admin_accounts())), accounts_out=accounts_out())
+                    domain=(control.fleet_info() or {}).get("domain"), password=shown and (account or control.locked() or bool(control.admin_accounts())), accounts_out=accounts_ui("logout"))
 
     @app.get("/login")
     def login_form(request: Request, out: str = ""):
@@ -5571,9 +5596,12 @@ def make_app(control: Control):
             if verifier:
                 r.delete_cookie(ACCOUNT_STATE)
             return r
-        r = page("unlocked.html") if login and not place else page(
-            "arrived.html", to=own_place(base64.urlsafe_b64decode(place).decode()) if place else "/",
-            resume=not login and not place and control.network_mode() == "accounts")
+        if control.needs_factor(token):
+            r = page("arrived.html", to="/second-factor")
+        else:
+            r = page("unlocked.html") if login and not place else page(
+                "arrived.html", to=own_place(base64.urlsafe_b64decode(place).decode()) if place else "/",
+                resume=not login and not place and control.network_mode() == "accounts")
         logged_in(r, token, True)
         # (lax: the accounts' page sends the browser here, and a strict one would not come along with the names of before)
         r.set_cookie(BEEN, ".".join([person] + [n for n in names_here(request) if n != person][:4]), path="/login", httponly=True, samesite="lax",
@@ -5657,6 +5685,35 @@ def make_app(control: Control):
         logged_in(r, token, secure)
         control.audit("admin", "login", address=address(request))
         return r
+
+    @app.get("/second-factor")
+    def second_factor(request: Request):
+        who = account_session(request)
+        if not who:
+            return login_page()
+        if not control.needs_factor(request.cookies.get(COOKIE)):
+            return RedirectResponse("/", status_code=303)
+        return factor_page(request, who)
+
+    def factor_page(request, who, error=""):
+        if wants_json(request):
+            return factor_required()
+        r = page("second-factor.html", request, lock={}, person=who[8:], profile=accounts_ui("profile"),
+                 domain=(control.fleet_info() or {}).get("domain"), error=error)
+        r.headers["Cache-Control"] = "no-store"
+        return r
+
+    @app.post("/second-factor")
+    def second_factor_done(request: Request, csrf: str = Form("")):
+        who, controller = posted_login(request, csrf)
+        if not who or controller or not who.startswith("account:"):
+            return login_page()
+        try:
+            if control.needs_factor(request.cookies.get(COOKIE), done=True):
+                return factor_page(request, who, error="Your account still needs a second factor.")
+        except KiwiError as e:
+            return factor_page(request, who, error=str(e))
+        return went(request, "/", "You are logged in.")
 
     @app.post("/logout")
     def logout(request: Request, csrf: str = Form("")):
@@ -9407,7 +9464,7 @@ def make_app(control: Control):
         waits = control.accounts_wait() if available else ""
         if available and not waits:
             try:
-                people = uimod.account_people(control.accounts_read("list") or [], PLAY_GROUP if PLAY_HOST else "")
+                people = uimod.account_people(control.accounts_read("list") or [], PLAY_GROUP if PLAY_HOST else "", control.missing_factors())
                 invites = control.accounts_read("invites") or []
                 requests = control.accounts_read("requests") or []
             except KiwiError as e:

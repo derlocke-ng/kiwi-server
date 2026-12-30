@@ -171,7 +171,7 @@ ROUTES.update(_routes(
     "GET:/scim/v2 POST:/scim/v2 PUT:/scim/v2 PATCH:/scim/v2 DELETE:/scim/v2",
     "GET:/scim/v2/{rest:path} POST:/scim/v2/{rest:path} PUT:/scim/v2/{rest:path} PATCH:/scim/v2/{rest:path}",
     "DELETE:/scim/v2/{rest:path}"))
-ROUTES.update(_routes(SELF, "POST:/logout GET:/api/me"))
+ROUTES.update(_routes(SELF, "POST:/logout GET:/api/me GET:/second-factor POST:/second-factor"))
 # devices that wait for a yes, or that joined by a login: their person and the admins, each what is theirs (JoinLogins._can)
 ROUTES.update(_routes(SELF, "GET:/api/controllers/waiting POST:/api/controllers/waiting/{name} POST:/api/controllers/joined/{name} POST:/join-request/{what}"))
 # emergency logins: the person one names and the other admins, each what is theirs (EmergencyLogins.seen_by)

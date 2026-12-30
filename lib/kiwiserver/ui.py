@@ -59,6 +59,7 @@ import calendar
 import datetime
 import json
 import re
+import textwrap
 import time
 import urllib.parse
 from collections import Counter
@@ -4951,8 +4952,11 @@ def audit_log(items, show="all", missing=(), host=None, queue=()):
             said = " · ".join(x for x in (timeline.clock(i), i.get("who")) if x)
             both = "\n".join(x for x in (said, line) if x)
             fits = len(both) <= TEXT_LIMITS["sub"]
-            rows.append(row(title, both if fits else said, info=info_of("" if whole else ", ".join(hosts), "" if fits else line, i.get("info"),
-                                                                       "With %s" % i["device"] if i.get("device") else ""),
+            # A complete audit sentence can start with a login name. Keep its spelling.
+            info = i.get("info")
+            if not info or info != (i.get("action") or "") + ".":
+                info = info_of("" if whole else ", ".join(hosts), "" if fits else line, info, "With %s" % i["device"] if i.get("device") else "")
+            rows.append(row(title, both if fits else said, info=info,
                             lines=3, go="/jobs/%s" % i["job"] if i.get("job") else None, needs=False,      # (by time, whatever failed)
                             pills=[(word, "bad" if i.get("state") == "failed" else "dim")] if word else []))
         parts.append(group(day, rows, list="activity", few=STEP))
@@ -5411,7 +5415,13 @@ PUBLIC_SSO = ("git", "cloud")       # what keeps the public accounts' people apa
 SSO_MODULE = {"control-page": "control"}       # (a sign-in that is no module of its own: the module it comes with)
 
 
-def account_people(raw, play_group=""):
+def factor_preview(names):
+    """The consequence of switching on Require 2FA, beside that setting."""
+    sentence = "%s %s one at their next login." % (_either_and(names), "adds" if len(names) == 1 else "add")
+    return "If you turn this on,\n" + textwrap.fill(sentence, width=50, break_on_hyphens=False)
+
+
+def account_people(raw, play_group="", missing=()):
     """`accounts FLEET list` (Kanidm's people) as both sides show them: [{name, display, jabber, games, admin, computers}]."""
     out = []
     for p in raw or []:
@@ -5422,6 +5432,8 @@ def account_people(raw, play_group=""):
                     "admin": any(g.startswith("admins@") for g in groups), "computers": any(g.startswith("computers@") for g in groups),
                      "tech": any(g.startswith("tech@") for g in groups), "role": may.role_of_groups(groups),
                      "off": not scim.active(p, time.time())})
+        if name in missing and out[-1]["role"] and not out[-1]["off"]:
+            out[-1]["missing_factor"] = True
     return sorted(out, key=lambda p: p["name"])
 
 
@@ -6070,8 +6082,13 @@ def accounts(v, now=None):
         if v.get("play"):
             inside.append(row("Game page", "Starts and stops the game servers at the game page",
                               switch={"on": bool(p.get("games")), "do": "account-group:games:%s:%s" % ("off" if p.get("games") else "on", p["name"])}))
-        rows.append(row(p["name"], " · ".join(x for x in (p["display"] if p["display"] != p["name"] else "", "XMPP" if p["jabber"] else "") if x),
-                        pills=([("disabled", "warn")] if p.get("off") else []) + [(x, "dim") for x in rights], expand=inside, mark=("account", p["name"]), needs=False,
+        sub = " · ".join(x for x in (p["display"] if p["display"] != p["name"] else "", "XMPP" if p["jabber"] else "") if x)
+        missing = p.get("missing_factor")
+        if missing:
+            sub = "\n".join(filter(None, (sub, "No second factor")))
+        rows.append(row(p["name"], sub, **({"dot": "warn"} if missing else {}),
+                        pills=([("disabled", "warn")] if p.get("off") else []) + [(x, "dim") for x in rights],
+                        expand=inside, mark=("account", p["name"]), needs=bool(missing),
                         buttons=[button("Enable", "account-enable:" + p["name"]) if p.get("off") else
                                  button("Reset link", "account-link:" + p["name"])] + (
                                  [button("Download their data", "account-export:" + p["name"])] if v.get("export") else []),
@@ -6985,7 +7002,7 @@ def setting(f, host=None, typed=None, wrong=None):
     elif kind in ("entry", "text") and inh:
         hint = inh.replace("\n", " · ")
     more = [button("Disks it has…", "disks:" + host, "flat")] if host and f["name"] == "mounts" else []
-    return row(f["label"], mark=("setting", f["name"]), buttons=more, field={
+    return row(f["label"], f.get("preview", ""), mark=("setting", f["name"]), buttons=more, field={
         "name": f["name"], "kind": kind, "type": t, "value": value, "hint": hint, "help": f.get("help") or "",
         "options": options, "choices": [o["value"] for o in f.get("options") or []], "set": bool(f.get("set")), "secret": bool(f.get("secret")), "error": wrong.get(f["name"], ""),
         "path": list(f["path"]), "default": f.get("default"), "placeholder": f.get("placeholder") or "",

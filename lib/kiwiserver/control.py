@@ -720,7 +720,8 @@ class Control:
         self._last_unlock = {}      # login id -> earliest last use of a cookie that still counts
         self._signed_in = {}        # login id -> when its person last signed in at the accounts
         self._page_locked = set()   # login ids that are locked until somebody unlocks them (pagelock.py)
-        self._lock_after_kept = (None, pagelock.DEFAULT)
+        self._page_settings = (None, pagelock.DEFAULT, ("", False), None)
+        self._login_factors = {}    # login id -> adminlogin.LoginFactor
         self._why_kept, self._why_lock = (0, ""), threading.Lock()     # why the network password is taken, as asked last (password_now)
         self._logged_out = set()              # as long as this process can check the cookie, even after a clock correction
         self._logout_lock = threading.Lock()
@@ -782,7 +783,7 @@ class Control:
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (roles_tick looks at these)
         self._roles_lock = threading.RLock()   # roles.json and the note of what has not reached it yet
-        self._people_kept = (None, {})        # the state file's mark, and what it has of people's rights (ended_since)
+        self._people_kept = (None, {}, {})    # state file's mark, people's rights and last applies (ended_since)
         self._people_looked = 0               # people_tick: the last look at who may do what in the apps
         self._people_again = False
         self.people_work = threading.Lock()
@@ -4660,6 +4661,7 @@ class Control:
                 self._page_locked.discard(k)
                 self._last_unlock.pop(k, None)
                 self._signed_in.pop(k, None)
+                self._login_factors.pop(k, None)
         self._logins[got[3]] = got
         body = "|".join(map(str, (urllib.parse.quote(user, safe=":"), *got[1:])))       # (an emergency login's name is what somebody typed)
         return "%s|%s" % (body, hmac.new(self._session_key, body.encode(), hashlib.sha256).hexdigest())
@@ -4682,16 +4684,39 @@ class Control:
     # nobody's (session) until its password or its account's login was given again, and then goes on as it was. ----
     def lock_after(self):
         """Minutes without use after which the page locks: the network's setting security.lock_after. 0: never."""
+        return self.page_settings()[1]
+
+    def page_settings(self):
+        """Read the local login settings together, only when the file changes."""
         try:
             st = os.stat(self.fleet_path)
             mark = (st.st_mtime_ns, st.st_size, st.st_ino)
-            if self._lock_after_kept[0] != mark:
+            if self._page_settings[0] != mark:
+                from . import adminlogin
                 data = yaml.safe_load(util.read_text(self.fleet_path))
                 if isinstance(data, dict):
-                    self._lock_after_kept = (mark, pagelock.minutes(data.get("defaults", {})))
-        except (OSError, ValueError, yaml.YAMLError):
+                    last, _, old, changed_at = self._page_settings
+                    setting = adminlogin.factor_setting(data)
+                    if last and setting != old:
+                        changed_at = self._people_kept[2].get(setting[0], 0)
+                    self._page_settings = (mark, pagelock.minutes(data.get("defaults", {})), setting, changed_at)
+        except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
             pass                    # (as it was read last)
-        return self._lock_after_kept[1]
+        return self._page_settings
+
+    def factor_policy(self):
+        # _state has just checked the marks of both files.
+        _, _, setting, changed_at = self._page_settings
+        applied = self._people_kept[2].get(setting[0], 0)
+        return setting, applied, changed_at == applied
+
+    def needs_factor(self, token, *, done=False, signing_in=False):
+        """Check at sign-in and request entry. A setting change does not interrupt work already admitted."""
+        got = self._parts(token)
+        if not got or not got[0].startswith("account:") or self._state(got)[0] != "open":
+            return False
+        factor = self._login_factors.get(got[3])
+        return factor is not None and factor.check(self, got[0][8:], done, signing_in)
 
     def _state(self, got):
         """(open, locked or "" for ended; seconds until it locks or ends) of a login by its token's parts. The time of its last
@@ -4777,6 +4802,7 @@ class Control:
         token = self._login_goes_on(login, address)
         if token:
             self._signed_in[login] = self.clock()
+            self.needs_factor(token, signing_in=True)
         return token
 
     def account_fresh(self, token):
@@ -4827,7 +4853,7 @@ class Control:
             if self._people_kept[0] != mark:
                 state = json.loads(util.read_text(path))
                 if isinstance(state, dict):
-                    self._people_kept = (mark, state.get("people") or {})
+                    self._people_kept = (mark, state.get("people") or {}, state.get("applied") or {})
         except (OSError, ValueError):
             pass                # keep the last answer and try again: the same file coming back ends no new login
         at = (self._people_kept[1].get(key) or {}).get(name)
@@ -4936,7 +4962,7 @@ class Control:
         if not used or (not now and self._roles_looked > self.clock() - (600 if busy or not self._roles_read else 3600)):
             return
         self._roles_looked = self.clock()
-        for who in live if self.roles_read() else []:
+        for who in live if self.roles_read(preview=not now and bool(self.admin_client()) and self.has_accounts()) else []:
             if not self.account_role(who[8:]):
                 self.sessions_end(who[8:], "no role any more, or disabled")
 
@@ -6653,11 +6679,18 @@ class Control:
         for n in sorted(had - set(groups) - {said}):        # (every login of theirs, also one a shared computer has not fetched yet)
             self.sessions_end(n, "no role any more, or disabled")
 
-    def roles_read(self):
+    def roles_read(self, preview=False):
         """The roles asked of the accounts and kept. KiwiError when they do not answer; an empty list is no answer
         either (the accounts' script gives one when Kanidm says nothing): what was read last stays. True: read."""
         from . import may, scim
         self.accounts_anew("list")
+        if preview:
+            # The scheduled read can bring the same list with credentials checked for the settings preview.
+            # A failed check must never interfere with reading roles.
+            kept = self._accounts_kept
+            with contextlib.suppress(KiwiError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                people, _ = self.admin_login.report()
+                kept[("list",)] = (self.clock() + 30, people)
         people = self.accounts_read("list") or []
         if not people:
             return False
@@ -9571,6 +9604,11 @@ class Control:
     def has_accounts(self):
         return any("accounts" in (h.get("modules") or []) for h in (self.fleet_info() or {}).get("hosts") or [])
 
+    def missing_factors(self):
+        """The warning on Accounts, from the last role refresh and subsequent logins."""
+        _, _, (_, required), _ = self.page_settings()
+        return set(self.admin_login.without or []) if required else set()
+
     def has_public_accounts(self):
         """The accounts for people from outside (the module accounts-public, docs/design/two-accounts.md)."""
         return any("accounts-public" in (h.get("modules") or []) for h in (self.fleet_info() or {}).get("hosts") or [])
@@ -10248,7 +10286,7 @@ class Control:
             return dict(more, state="waits", host=self.accounts_wait())
         from . import ui as uimod
         try:
-            people = uimod.account_people(self.accounts_read("list"))
+            people = uimod.account_people(self.accounts_read("list"), missing=self.missing_factors())
         except KiwiError as e:
             known = [{"name": n, "admin": True} for n in self.admin_accounts()]
             return dict(more, state="down", why=str(e).splitlines()[-1], **self.recovery_warnings(known))
@@ -10400,6 +10438,7 @@ class Control:
 
     def person_session(self, person, address="?", on=""):
         """The session of a person who may log in here (_person_may looked just now). `on`: the shared computer it is for."""
+        from . import adminlogin
         who = "account:" + person
         self.audit(who, "login on %s" % on if on else "login", address=address)
         if person not in (self._password_kept().get("been") or []):
@@ -10408,7 +10447,10 @@ class Control:
         if first and first["name"] == person:           # its password is set: the link goes
             os.remove(os.path.join(self.dir, "first-admin.json"))
         token = self._token(who, int(self.clock()))
-        self._signed_in[self._parts(token)[3]] = self.clock()
+        login = self._parts(token)[3]
+        self._signed_in[login] = self.clock()
+        self._login_factors[login] = adminlogin.LoginFactor()
+        self.needs_factor(token, signing_in=True)
         return token
 
     def play_ca(self):
@@ -11131,6 +11173,14 @@ class Control:
         kept = self._kept(host)
         for g in groups:            # a password kept in the secret store (`secrets keep`) is set too
             for f in g["fields"]:
+                if f["path"][1:] == ["accounts", "second_factor"] and not g.get("off") and not (
+                        f["value"] if f["set"] else f["inherited"]):
+                    from . import ui
+                    names = self.admin_login.without
+                    if names:
+                        f["preview"] = ui.factor_preview(names)
+                    elif names is None and self.admin_client():
+                        f["preview"] = "Accounts has not reported second factors yet."
                 if f.get("secret") and self._pin_key(host, f["path"], kept) in kept["pins"]:
                     f["set"] = True
         return {"host": host, "groups": groups}

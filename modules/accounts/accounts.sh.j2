@@ -12,7 +12,7 @@
 #   accounts.sh update NAME DISPLAY [MAIL]   its display name and email address ("": as it is)
 #   accounts.sh disable|enable NAME          whether it may log in at all (Kanidm's expiry: 1970, or none)
 {% if internal %}
-#   accounts.sh factors                      second factor policy, enrolled admins and people, as JSON
+#   accounts.sh factors                      second factor policy, enrollment for control page roles and people, as JSON
 #   accounts.sh login NAME                   did its login take the second factor that the rule asks for? And which password it has
 #   accounts.sh groups                       the groups with their members, as JSON (Kanidm's own too)
 #   accounts.sh group GROUP make|delete      a group made or deleted (never Kanidm's own: idm_*, system_*, domain_*)
@@ -353,31 +353,51 @@ case "${1:-}" in
             required=true
         fi
         k person list -o json 2>/dev/null | grep -E '^\[ *(\]|\{.*\]) *$' > "$work/all" || exit 4       # (nobody yet: [])
+        # The preview also needs operators and viewers. Keep the existing admins check usable if a group is absent.
+        cp "$work/admins" "$work/roles"
+        complete=yes
+        for g in operators viewers; do
+            in_group "$g" >> "$work/roles" || complete=
+        done
+        sort -u "$work/roles" > "$work/names"
         : > "$work/enrolled"
+        : > "$work/password_factors"
         while read -r n; do
-            name_ok "$n"
-            k person credential status "$n" > "$work/status" 2>/dev/null || exit 4      # (with only a passkey: nothing, and it ends well)
-            if grep -Eq "$factors" "$work/status"; then
+            if ! (name_ok "$n") || ! k person credential status "$n" > "$work/status" 2>/dev/null; then
+                grep -Fxq "$n" "$work/admins" && exit 4
+                complete=
+                continue
+            fi
+            if grep -Fxq "$n" "$work/admins" && grep -Eq "$factors" "$work/status"; then
                 printf '"%s"\n' "$n" >> "$work/enrolled"
             fi
-        done < "$work/admins"
-        printf '{"required":%s,"kinds":"%s","enrolled":[%s],"people":%s}\n' "$required" "$kinds" "$(paste -sd, "$work/enrolled")" "$(cat "$work/all")" ;;
+            # A password can be used even beside a passkey. No password: look at the person's passkeys instead.
+            if grep -Eq '^(totp|security keys):$' "$work/status"; then
+                printf '"%s":true\n' "$n" >> "$work/password_factors"
+            elif grep -q '^uuid: ' "$work/status"; then
+                printf '"%s":false\n' "$n" >> "$work/password_factors"
+            fi
+        done < "$work/names"
+        printf '{"required":%s,"kinds":"%s","enrolled":[%s],' "$required" "$kinds" "$(paste -sd, "$work/enrolled")"
+        if [ -n "$complete" ]; then printf '"password_factors":{ %s },' "$(paste -sd, "$work/password_factors")"; fi
+        printf '"people":%s}\n' "$(cat "$work/all")" ;;
     login)      # did a login of this account take a second factor, and does the rule ask for one (the rule for everyone, or of a group that
                 # gives it a role)? The rule alone does not say it: Kanidm 1.12.4 goes on letting in an account that has a password alone
                 # after the rule was switched on (tried on 29 Dec 2026). An account with a password beside a passkey can take the
                 # password. `credential`: which password it has, a new one has another id. Without an answer it fails: never "true"
         name_ok "$2"
         k person get "$2" > "$work/who" 2>/dev/null && grep -qx "name: $2" "$work/who" || exit 4
-        second=false
+        required=false
         for g in idm_all_persons admins operators viewers; do
             [ "$g" = idm_all_persons ] || grep -q "^memberof: $g@" "$work/who" || continue
             in_group "$g" > /dev/null || exit 4
-            if grep -Eq '^credential_type_minimum: (mfa|passkey|attested_passkey|attested_residentkey)$' "$work/group"; then second=true; fi
+            if grep -Eq '^credential_type_minimum: (mfa|passkey|attested_passkey|attested_residentkey)$' "$work/group"; then required=true; fi
         done
+        second=$required
         k person credential status "$2" > "$work/status" 2>/dev/null || exit 4      # (with only a passkey: nothing, and it ends well)
         if grep -q '^uuid: ' "$work/status"; then grep -Eq '^(totp|security keys):$' "$work/status" || second=false
         else grep -Eq '^(attested_)?passkeys: ' "$work/who" || second=false; fi
-        printf '{"name": "%s", "second_factor": %s, "credential": "%s"}\n' "$2" "$second" "$(sed -n 's/^uuid: *\([0-9a-f-]*\)$/\1/p' "$work/status" | head -n 1)" ;;
+        printf '{"name": "%s", "required": %s, "second_factor": %s, "credential": "%s"}\n' "$2" "$required" "$second" "$(sed -n 's/^uuid: *\([0-9a-f-]*\)$/\1/p' "$work/status" | head -n 1)" ;;
     groups)     # a JSON list of the groups as Kanidm says them (their members as name@domain)
         k group list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
     group)

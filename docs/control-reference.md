@@ -451,6 +451,12 @@ kiwi-server script ~/kiwi/fleet.yaml papaya --masked --compose
 ### Log in with an account
 
 On an accounts network each admin signs in with their own account and second factor. **Lock** locks the page.
+
+An account that has only a password can still log in after *Require 2FA* was switched on. It then sees one page, *Add a
+second factor*, and nothing else: **My account** opens its own page at the accounts, **Done** looks again and lets it in.
+The setting names these accounts before you save it, and Accounts marks them *No second factor*. A program with such a login
+gets 403 with `"name": "second-factor-required"`. When the accounts do not answer, the login works as without the rule.
+
 **Close store** closes the store for everyone. If it stays closed, use **Open secret store** on an admin's own phone or computer,
 or **Use recovery key**. The waiting tab returns to its page.
 

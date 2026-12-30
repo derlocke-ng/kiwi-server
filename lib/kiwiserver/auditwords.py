@@ -25,6 +25,9 @@ WORDS = (
     (r"login refused: network password is for emergencies", "Login refused", "The network password is for emergencies"),
     (r"unlocked the control page", "Page unlocked", ""),
     (r"login on (.+)", "Login", "On {0}"),
+    (r"(.+) logged in without a second factor and has to add one", "Second factor required", "Logged in without a second factor",
+     "{0} logged in without a second factor and has to add one."),
+    (r"(.+) added a second factor", "Second factor added", "", "{0} added a second factor."),
     # an emergency login, by whom and why the network password was taken (emergencylogin.py)
     (r"the recovery key was right: asked for a name", "Emergency login begun", "The recovery key was accepted."),
     (r"the network password was right: asked for a name", "Emergency login begun", "Asked for a name"),

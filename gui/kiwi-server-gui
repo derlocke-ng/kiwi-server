@@ -3524,6 +3524,7 @@ class AccountsDialog(Area):
             rc, out, _err = run_cli(self.win.cli, ["control", "admins", path, "--porcelain"], timeout=60)
             try:
                 admins = (json.loads(out).get("admins") or {}) if rc == 0 else {}
+                got["admins"] = admins
                 got["emergency_only"] = bool(admins.get("emergency_only"))
                 got["remove_admin"] = admins.get("remove_admin", {})
             except (ValueError, AttributeError):
@@ -3556,6 +3557,11 @@ class AccountsDialog(Area):
         self.win.toast(done_text)
         self.load()
 
+    @staticmethod
+    def account_rows(people, play_group, admins):
+        missing = {p["name"] for p in admins.get("all", []) if p.get("missing_factor")}
+        return uimod.account_people(people, play_group, missing)
+
     def build(self, got):
         self.remove_admin = got.get("remove_admin", {})
         if CLASSIC_UI:
@@ -3567,7 +3573,7 @@ class AccountsDialog(Area):
         has = any("accounts" in (h.get("modules") or []) for h in hosts)
         jr, ji = got["jrequests"][0], got["jinvites"][0]
         titles, secrets_dir = self.win.part_titles(), os.path.join(self.win.doc.dir, "secrets", "accounts")
-        view = {"available": people is not None or has, "people": uimod.account_people(people or [], self.play_group),
+        view = {"available": people is not None or has, "people": self.account_rows(people or [], self.play_group, got.get("admins", {})),
                 "invites": got["invites"][0] or [], "waiting": [r for r in got["requests"][0] or [] if r.get("state") == "waiting"],
                 "jabber": None if jr is None and ji is None else {"waiting": [r for r in jr or [] if r.get("state") == "waiting"],
                                                                  "invites": ji or []},

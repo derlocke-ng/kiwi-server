@@ -8081,8 +8081,9 @@ def offboard_lines(got):
     out = ["%-28s %-10s %s" % ("account", "ends", "disabled" + (", no admin any more" if got.get("admin") else ""))]
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "ends", "removed") for c in got.get("controllers") or []]
     out += ["%-28s %-10s %s" % ("device:" + d, "ends", "removed") for d in got.get("devices") or []]
-    if not got.get("controllers"):
-        out.append("%-28s %-10s %s" % ("controllers", "none", uimod.OFFBOARD_NONE))
+    whose = uimod.offboard_whose(got)
+    if whose or not got.get("controllers"):
+        out.append("%-28s %-10s %s" % (("controllers", "unknown", uimod.OFFBOARD_WHOSE) if whose else ("controllers", "none", uimod.OFFBOARD_NONE)))
     out += ["%-28s %-10s %s" % ("controller:" + c, "stays", "without a person") for c in got.get("unset") or []]
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "stays", uimod.offboard_named(c)) for c in got.get("named") or []]
     if got.get("mode") == "accounts" and got.get("warning"):

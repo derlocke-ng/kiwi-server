@@ -5660,6 +5660,7 @@ OFFBOARD_ACCESS_INFO = ("At once: no login with this account anywhere, their log
 OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting": ("waiting", "dim"), "failed": ("failed", "bad"),
                    "skipped": ("not rotated", "dim"), "begun": ("under way", "dim")}
 OFFBOARD_NONE = "None is set as theirs: Controllers, Person…"
+OFFBOARD_WHOSE = "First say whose these are: one may be theirs"
 OFFBOARD_LAST = "Network password is emergency only: no page login is left"
 LAST_ADMIN = "The last admin: only the network password logs in then"
 
@@ -5715,6 +5716,12 @@ def recovery_warnings(admins, own, tried, enrolled=None):
     return {"remove_admin": people, "remove_device": devices}
 
 
+def offboard_whose(v):
+    """May a controller nobody was asked about be theirs? Then nothing says yet what they knew (offboard.UNKNOWN)."""
+    from . import offboard
+    return bool(v.get("unset")) and any(s["why"] == offboard.UNKNOWN for s in v.get("steps") or [])
+
+
 def offboard_named(c):
     """A controller the audit log names them at, and that is somebody else's now ({name, person, day})."""
     return "%s's now. They used it on %s" % (c["person"], c["day"])
@@ -5744,13 +5751,12 @@ def offboard_place(v):
     access.append(row("Apps", "Sessions, API keys and SSH keys end. Files stay", info=LOSES))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
-    from . import offboard
-    whose = bool(v.get("unset")) and any(s["why"] == offboard.UNKNOWN for s in v["steps"])
+    whose = offboard_whose(v)
     if not v["controllers"] and not whose:
         access.append(row("No controllers", OFFBOARD_NONE, lines=0, go="/controllers"))
     # (a controller nobody was asked about may be theirs: it stays, unless a person says whose it is first)
     if whose:
-        access.append(row("Whose controllers?", "First say whose these are: one may be theirs", dot="warn", go="/controllers"))
+        access.append(row("Whose controllers?", OFFBOARD_WHOSE, dot="warn", go="/controllers"))
     access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
     access += [row(c["name"], offboard_named(c), lines=0, go="/controllers") for c in v.get("named") or []]
     go = button("Offboard…", "account-offboard-go:" + name, "destructive", [

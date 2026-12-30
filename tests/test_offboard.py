@@ -1561,8 +1561,12 @@ class OffboardTest(WebBase):
         self.c.set_person("carlas-pc", "-", "annas-pixel")
         v = offboard.Offboarding(self.c).view("carla")
         lines = "\n".join(cli.offboard_lines(v))
-        row = next(r for p in ui.offboard_place(v)["parts"] for r in p.get("rows") or [] if r["title"] == "No controllers")
+        row = next(r for p in ui.offboard_place(v)["parts"] for r in p.get("rows") or [] if r["title"] == "Whose controllers?")
         self.assertIn(row["sub"], lines)
+        self.assertNotIn(ui.OFFBOARD_NONE, lines + json.dumps(ui.offboard_place(v), ensure_ascii=False))
+        v = dict(v, unset=[])                               # (every controller's person is known, and none is theirs)
+        self.assertIn(ui.OFFBOARD_NONE, "\n".join(cli.offboard_lines(v)))
+        self.assertIn(ui.OFFBOARD_NONE, json.dumps(ui.offboard_place(v), ensure_ascii=False))
         self.assertIn("carlas-pc", lines)                   # (and the one without a person, as the page lists it)
 
     def test_10_the_command_explains_a_waiting_disk(self):

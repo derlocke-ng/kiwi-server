@@ -520,8 +520,9 @@ class Offboarding:
     # ---- doing it -------------------------------------------------------------------------
     def _gives(self, v, over):
         """The hand-overs as steps, from `over`: {"APP@MACHINE": who takes over, "-" for nobody}. With accounts the account's end is the end in the
-        app too; without them their user there is a step of its own ("off:"), before any of the hand-overs. An app that is not named keeps its line
-        By hand in a network without accounts. One that did not answer stays a step, for a person to try again or to skip."""
+        app too; without them their user there is a step of its own ("off:"), before any of the hand-overs. An app that is not named (it did not answer
+        when it was asked about, and does now) is a step that asks who takes over; in a network without accounts it keeps its line By hand. One that
+        does not answer stays a step, for a person to try again or to skip."""
         rows, out, left = {x["key"]: x for x in v.get("take") or [] if x["app"] in handover.GIVES}, [], []
         for key, to in (over or {}).items():
             if key in rows and rows[key]["error"] and to not in ("", "-"):
@@ -540,6 +541,9 @@ class Offboarding:
                              "do": "https://" + x["at"] if x["at"] else "logins:" + x["machine"], "open": "Open %s" % handover.APPS[x["app"]] if x["at"] else "Open"})
             elif to:
                 out += self._over(x, to, v["account"])
+            elif x["user"] and x["has"]:
+                out.append({"key": "over:" + key, "title": x["title"], "to": "", "hosts": [x["machine"]]})
+                self._asked(out[-1], x, True)
         out.sort(key=lambda s: not s["key"].startswith("off:"))
         return out, left
 

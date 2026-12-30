@@ -1411,7 +1411,8 @@ have logged in to that app before can be chosen.
 
 If an app has not ended the access, nothing is handed over there, and the row says why. If a hand-over fails, **Retry** goes on with what is
 left. Nothing is deleted. After a restart the control node goes on with the open steps. An app that does not answer when you begin has a row
-of its own: choose **Retry** once it runs, then who takes over there.
+of its own: choose **Retry** once it runs, then who takes over there. The same goes for an app that you did not name with `--over`: its
+row stays until you choose somebody or *Nobody*.
 
 *Nobody* leaves everything with the disabled user. Colleagues then lose what that person shared with them. You can hand it over later:
 choose **Offboard…** again.

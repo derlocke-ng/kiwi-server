@@ -1042,6 +1042,24 @@ class StepsTest(Base):
             self.call("annas-pixel", {"key": key, "what": "retry"})
         self.assertEqual({k: s for k, s in self.states().items() if k.startswith("over")}, {"over:cloud@fig": "ok", "over:git@fig": "ok"})
 
+    def test_an_app_nobody_was_asked_about_asks(self):
+        """In the lab, 30 Dec: Nextcloud did not answer the page, so there was no choice; it did when the offboarding began, and 204 files
+        stayed with nobody, without a word."""
+        code, v = self.call("annas-pixel", {"rotate": [], "over": {"git@fig": "-"}})
+        self.assertEqual((code, self.jobs), (200, {}))
+        s, = [s for s in v["record"]["steps"] if s["key"].startswith("over:")]
+        self.assertEqual((s["key"], s["state"], s["to"], s["why"], s["people"]), ("over:cloud@fig", "failed", "", "212 files", [["anna", "anna"], ["ben", "ben"]]))
+        page = self.ask("/accounts/offboard/carla")[1]
+        for words in ("not handed over yet", "212 files", ">Hand over<"):
+            self.assertIn(words, page)
+        out = io.StringIO()
+        with mock.patch.object(controlsync, "offboard_api", lambda *a: v), contextlib.redirect_stdout(out):
+            cli.main(["control", "offboard", self.c.fleet_path, "carla"])
+        self.assertRegex(out.getvalue(), r"over:cloud@fig +open +212 files\. Who takes over\? --mark give=over:cloud@fig --over cloud@fig=anna, or =nobody\n")
+        self.assertEqual(self.call("annas-pixel", {"key": "over:cloud@fig", "what": "give", "to": "-"})[0], 200)
+        self.assertEqual(self.jobs, {})
+        self.assertEqual([r for r in offboard.Offboarding(self.c).under_way() if any(s["state"] == "failed" for s in r["steps"])], [])
+
     def test_a_choice_for_a_silent_app_begins_nothing(self):
         self.look[1].update(user="", has="", people=[], error="Forgejo does not run")
         self.assertIn("No answer: look there first", self.ask("/accounts/offboard/carla")[1])

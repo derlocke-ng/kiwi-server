@@ -8816,7 +8816,9 @@ def cmd_control(args):
         rec = got.get("record")
         if rec:
             for s in rec["steps"]:
-                print("%-28s %-10s %s" % (s["key"], s["state"], s.get("error") or s.get("why") or ""))
+                asks = s["state"] == "failed" and s.get("people") is not None
+                print("%-28s %-10s %s" % (s["key"], "open" if asks else s["state"], "%s. Who takes over? --mark give=%s --over %s=%s, or =nobody" % (
+                    s["why"], s["key"], s["key"].partition(":")[2], (s["people"] or [["PERSON"]])[0][0]) if asks else s.get("error") or s.get("why") or ""))
                 for desk, why in (s.get("disk_waits") or {}).items():
                     print("  %-26s %s" % (desk, why))
             for h in rec["hand"]:

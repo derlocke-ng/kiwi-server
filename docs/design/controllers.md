@@ -150,6 +150,12 @@ store beside the controllers' keys (`secrets/controllers.json`: names, and the s
   reads that for a shared controller only, and believes it as it believes the controller itself;
 - `-`, nobody: its own name, as before. Not set: the same, and its row offers **Set person…**.
 
+Since 30 December 2026 (backlog 742) also in a network without accounts, where the person is a typed name, and for devices:
+`"devices": {NAME: {"person", "id"}}` in the same record (persons.py). A device's person gives no right; it is what Offboard goes
+by, and it goes with its device. A controller's own device is its controller's person's. **Add controller…** asks for the person and the
+invite carries it: that account's role counts for the new controller at once (`login` in its record), and *Controller roles* stay as they
+were for the others. A network with one admin and no accounts is asked nothing until somebody was named.
+
 An audit entry and a job keep both, `user` (the controller) and `person`; entries from before are not
 changed. `GET /api/controllers` has `person` for each, `POST /api/controllers/NAME/person` {"person"} sets
 it, `GET /api/jobs` has `person`, and `by` of a planned restart is the person where there is one. A
@@ -223,7 +229,8 @@ order without a rule, and for a rule without a route.
   whatever happens to the controllers with a person: `"roles": true` in the same record. **Controller roles** under
   Admins turns them off and on (`POST /api/controllers/roles` {"on"}, `kiwi-server control admins NETWORK --roles
   on|off`), an admin's, in the audit log. Off, or never on: every controller is an admin. A controller cannot turn
-  them on when it would be no admin itself then (it would lock itself out): that is done on the control page. A
+  them on when it would be no admin itself then (it would lock itself out): that is done on the control page. The first person a
+  controller names is recorded and turns nothing on, so it is not refused either; the only controller may name itself once. A
   network without the accounts app has nothing that gives a role: a person set there is for the audit log only.
 - The accounts do not answer: the roles as last read count (`control/roles.json`: names and roles), also after a
   restart; a viewer's and an operator's for twelve hours, an admin's for seven days. Read anew every ten minutes

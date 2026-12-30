@@ -770,11 +770,18 @@ do](security.md#what-each-role-may-do)); a place it reads has null in `acts` for
 **Whose a controller is.** With the accounts app, each controller has a person: ⋮,
 **Person…**, or **Set person…** in its row until it is set. Choose an account, *Shared*
 (a computer several people use: it names the account that is logged in there) or *Nobody*.
+Without the accounts app you type a name.
 Nobody sets whose their own controller is: another admin does it, from another controller
-or from the control page.
+or from the control page. The network's only controller may name itself once.
+A first person set from a controller is recorded and leaves *Controller roles* off; set on the control page, it turns them on.
+*Add controller…* asks for the person, and the new controller then has that account's role.
 The audit log, jobs and planned restarts then name the person, and the controller is
 behind the ⓘ. Entries from before keep the controller's name. On the command line:
-`kiwi-server control controllers <fleet> --person NAME=ACCOUNT` (or `shared`, `nobody`).
+`kiwi-server control controllers <fleet> --person NAME=ACCOUNT` (or `shared`, `nobody`), `control invite <fleet> --person ACCOUNT`.
+
+**Whose a device is.** The same for a device on the VPN and a desktop: **Person…** in its ⋮, or *Person* at *Add device*. A name
+there gives no rights; [Offboard](#offboard-a-person) goes by it. `kiwi-server control device <fleet> NAME --person WHO` (or
+`nobody`), `control add … --person WHO`; `control persons <fleet>` lists who has what.
 
 **Waiting devices.** A device can also join by the login of its person, without a code
 ([how it goes](design/controllers.md#joining-is-logging-in-29-december-2026-the-control-nodes-half-is-built-kiwis-is-not)).
@@ -894,13 +901,14 @@ and its next proved login clears any earlier capabilities.
 | `GET /api/devices/{name}` | a device's WireGuard config: `{name, config, split, sum, vpn_next, address, vpn_subnet, masters, vpn_dns, may_split}`. `may_split`: whoever asks may change its tunnel. `config` holds its private key; `sum` changes with the config, so Kiwi sees when to fetch it again. `address`: the device's one VPN address, the same on every master; `vpn_subnet`: the network's. `masters`: the config's peers in its order (the first carries the Internet when the device sends everything), each `{name, public_key, endpoint, address, dns, range, translated}`: the master's own VPN address, where the device asks it for names, and what the config sends to it. `range` is the VPN subnet for the first master; for a second one its own range, which it translates to the VPN subnet (`translated`). Every master takes the device at its one address, so an app may give the VPN subnet and the Internet to the peer that answers ([design](design/one-address.md)). `vpn_dns`: an address in the VPN subnet at which every master answers names itself (10.8.254.53), so an app that moves between the masters keeps its name server; null when a master has no DNS server on its VPN, or the VPN subnet is smaller than a /19. `vpn_next`: while a master's WireGuard key is being rotated and the config's peer names it, `[{address, old, new}]` (where the config reaches that master, as its `dns` in `masters`, and both public keys): when that master stays silent through the tunnel for 150 s, Kiwi takes the other key, as the agents do; `[]` otherwise |
 | `GET /api/devices/{name}/seen` | when the device last shook hands with each master's VPN server: `{name, seen, masters}`, seconds since the epoch, `0` not yet (`null` for a master that did not answer); asked again at most every 10 s. The last step of adding a smartphone shows it live |
 | `GET /api/device/near` | for a phone at home, no login: the gateway nodes and the tickets with which its site's gateway node carries it (docs/design/pc-at-home.md, *A phone at home*). Signed with a pre-shared key of the phone's own WireGuard config: the headers `X-Kiwi-Key` (its WireGuard public key), `X-Kiwi-Time` (Unix time, five minutes either way), `X-Kiwi-Nonce` (32 hex digits) and `X-Kiwi-Sign`. Plain text, a line for each gateway node and each ticket, empty when there is nothing for this phone; the answer's `X-Kiwi-Sign` signs it. No key is in it. 403, always the same, for a key nobody knows, a wrong signature, a wrong time or a removed device; 503 while the secret store is closed; 429 after 30 questions in a minute from one address |
-| `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; `{groups}`: a list of its VPN groups, as *VPN groups…* (`[]`: none, it reaches nothing). Its address and config stay, and it counts after the next apply. Older clients may send `{group: "family"}` for one group. Send only one of `group` and `groups`. With `split`, the groups change first. `{tunnel_choice: true\|false}`: the person of a phone that is a controller may change its tunnel. An admin's, but for `split` of one's own phone where `tunnel_choice` is on. Gives the same as `GET`; a device that is not there gives 404, anything else wrong 400 |
+| `PUT /api/devices/{name}` | `{split}`: a split tunnel (only the network through the device's VPN) or a full tunnel (everything), as *Change* in the Devices area; `{groups}`: a list of its VPN groups, as *VPN groups…* (`[]`: none, it reaches nothing). Its address and config stay, and it counts after the next apply. Older clients may send `{group: "family"}` for one group. `{person}`: whose it is, a name or empty. Send only one of `group` and `groups`. With `split`, the groups change first. `{tunnel_choice: true\|false}`: the person of a phone that is a controller may change its tunnel. An admin's, but for `split` of one's own phone where `tunnel_choice` is on. Gives the same as `GET`; a device that is not there gives 404, anything else wrong 400 |
 | `DELETE /api/devices/{name}` | takes a device off the VPN (a lost phone); the master forgets its public key at once. `{removed}`, and `warning` when a machine did not answer (a standby master, say) and takes the device until its next update. It also names the machines that are away and whose boot system still has its SSH key, once its controller is removed |
-| `POST /api/invite` | makes a controller invite: `{link, id}`, `id` as `GET /api/invites` lists it |
+| `POST /api/invite` | makes a controller invite: `{link, id}`, `id` as `GET /api/invites` lists it. `{person}` in the request: whose the new controller is, an account with a role, `*` or `-`; without the accounts app a name |
+| `GET /api/persons` | whose the controllers and devices are: `{persons: [{name, account, display, controllers, devices}], accounts, choices: {device, controller}}`; `choices` is whom *Add* offers, null where it does not ask |
 | `GET /api/invites` | the controller invites that are out: `{invites: [{id, for, by, made, expires, phone}]}`, never a code; `phone`: a phone's QR code with its one-time VPN key |
 | `DELETE /api/invites/{id}` | revokes one, as *Revoke* on Controllers |
 | `GET /api/add` | what *Add device* offers: `kinds` (phone, pc), `pc_ways` (desktop, managed, vpn), `groups` (`name`, `says`: what the group may reach in the words of *Access rules*, `admin`: it reaches the admin services, `default`), `default_group`, and `vpn` (the network has a master) |
-| `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn, tunnel_choice}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel); for `managed` it is the tunnel the network sets. `tunnel_choice: true`: the person of a `managed` desktop, or of a phone with `manage`, may change its tunnel; an admin always may on their own phone. A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once) and `said` if a master could not be told, as for `POST /api/devices`. `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. An answer with an invite has its `id`, as `GET /api/invites` lists it. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |
+| `POST /api/add` | adds a phone or computer, as the page's flow: `{kind, name, group, manage, traffic, vpn, tunnel_choice, person}` with `kind` one of `phone`, `vpn` (a PC with only its VPN), `desktop`, `managed`; `manage: true` makes it a controller; `traffic` is `everything` (full tunnel) or `network` (split tunnel), and left out each kind's own (a desktop a split tunnel, the others a full tunnel); for `managed` it is the tunnel the network sets. `tunnel_choice: true`: the person of a `managed` desktop, or of a phone with `manage`, may change its tunnel; an admin always may on their own phone. A phone with `manage: true` gives `{link, app_link, qr, until, vpn}`: its one QR code, and the same as a `kiwi://` link ([phone-vpn.md](design/phone-vpn.md#one-qr-code)). The first one can answer 400 with the reason that the masters take the group `kiwi-join` first. `phone` and `vpn` give `{config, qr, dns_search}` (the private key inside, shown this once) and `said` if a master could not be told, as for `POST /api/devices`. `desktop` and `managed` give `{join_code}`, the enrolment code; `manage: true` on `vpn` or `desktop` adds `{invite, invite_qr}`, the controller invite. An answer with an invite has its `id`, as `GET /api/invites` lists it. `manage` needs a group that reaches the admin services (400 with the reason); a name that is taken gives 409 |
 | `GET /api/settings?host=NAME` | the settings form of a machine, or without `host` of *Network settings*: its groups and fields as the page shows them (`name`, `type`, `label`, `value`, `inherited`, `set`, `options`, `help`); a secret field says only whether it is set. A setting of the kind `object` (*Tagged VLANs*, a proxy's sites …) also has `text` and `inherited_text`: its `value` and `inherited` as the YAML the page's form shows, which `POST /api/settings` takes as that field's value. A field with buttons of its own on the page has `buttons`, each `{label, do, style, ask, icon, act}` with `act` as a place's `acts` gives it (`{href, type}`, `{post, fields, type}` …): *mounts* has *Disks it has…*, its machine's Disks. A button the page has no way for is not in it; one the role may not use has a null `act` |
 | `POST /api/settings` | `{host, values: {field: value}, clear: [secret fields], apply}` gives `{saved, job, error, said}` (`said`: the sentence the page shows after Save, such as *The machines take it within a minute*, or `null`): the same checks as the page, only what changed is written, `""` puts a field back to the defaults, a module list is a list of names; with `apply: true` the machines the change reaches are applied as a job. A wrong value gives 400 with `wrong: {field: why}` |
 | `POST /api/watch` | a watch token for the controller asking (`{token}`, shown once): it reads `GET /api/watch` and nothing else, so an app can keep it outside its lock. One per controller; it ends when the controller is removed or its key changes, and with `DELETE /api/watch` |
@@ -1305,7 +1313,10 @@ while it is open.
 
 For somebody who managed the network and leaves. In Accounts, at the person: ⋮,
 **Offboard…** (Kiwi Server has the same page). It lists what ends, what is rotated and
-what is left to do by hand; nothing happens before **Offboard…** at its end.
+what is left to do by hand; nothing happens before the button at its end.
+
+Somebody without an account is the name at their devices and controllers: open **Person…** there and choose **Offboard…**. The page is the
+same without the account's lines. *Users in the apps* lists the apps where they may have a user, each with its address. While it is under way, *Controllers* has its row.
 
 1. **Access** ends at once: the account's logins at the control page end and it cannot log
    in there again, and the control node refuses its controllers from that moment, also
@@ -1315,7 +1326,7 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    **Skip** at a VPN device puts it back: it stays on the VPN. Then the account is disabled, in
    the apps too ([Disable an account](#disable-an-account)), and no longer an admin, and the controllers and their VPN devices are removed from the
    network's data. That removal waits for the job that runs; until then the row says
-   *waiting*. A controller counts as theirs when it was set under Controllers, *Person…*.
+   *waiting*. A controller or a device counts as theirs when its *Person…* says so.
    The page lists the controllers without a person, and the ones the audit log names the
    person at that are somebody else's now, so that you can set whose they are first. It
    also says when the person is the last admin while the network password is for
@@ -1361,14 +1372,14 @@ what is left to do by hand; nothing happens before **Offboard…** at its end.
    key. After an hour it fails with the names, and **Retry** applies those machines.
 3. **By hand** lists what the control node cannot change: SSH keys added to the settings,
    the network password, the apps' own admin logins, VPN devices the person added (with
-   **Remove…**), the other VPN devices, one of which may be theirs, the machines' own WireGuard
+   **Remove…**), the VPN devices without a person, one of which may be theirs, their desktops, the machines' own WireGuard
    keys and the login of an offsite copy for who held the network's data, desktops they added, install media and a rescue password they fetched, a login that was shown
    to them, the hosting provider's API token, and shared controllers, which keep their
    data. **Done** ticks one off. No rotation changes these either:
    - API keys that somebody made in Forgejo, Immich or Paperless while logged in as the app's shared admin.
      They keep working. Log in as that admin and delete the ones nobody knows.
    - An admin password that somebody set in the app itself. A rotation that finds one adds a line for it.
-   - Users that were made in an app itself, apart from the accounts.
+   - Users that were made in an app itself, apart from the accounts. *Users in the apps* names those apps.
 
 While it is under way, Accounts has a row for it with how much is done. A rotation that
 failed, or whose job you stopped, has **Retry** and **Job**. The audit log records the

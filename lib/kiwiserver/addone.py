@@ -78,16 +78,36 @@ NEXT = {"desktop": "Next: its enrolment code.", "managed": "Next: its enrolment 
 ROUTES = {"phone": "/add/phone", "vpn": "/add/vpn", "desktop": "/devices/computer-add", "managed": "/devices/computer-add"}
 
 
-def fields(way, groups=(), pick="", name="", alone=False):
+PERSON = "Person"
+PERSON_INFO = "Offboard… removes the device with this person."
+PERSON_INFO_CONTROLLER = "Activity names this person. Offboard… removes the controller with them."
+PERSON_RULE = "[a-z0-9][a-z0-9._-]{0,63}"           # (control.PERSON)
+
+
+def person_field(people, controller=False):
+    """Whose a new device or controller is (persons.Persons.choices): one of the accounts, or a name that is typed once and offered
+    again. A device may stay without; at a controller it is asked. A list of dicts, empty where nobody is asked (`people` None)."""
+    if not people:
+        return []
+    f = {"name": "person", "label": PERSON, "help": PERSON_INFO_CONTROLLER if controller else PERSON_INFO, "required": controller and people["accounts"],
+         "default": people.get("mine") or "" if controller else ""}
+    if not people["accounts"]:
+        return [dict(f, type="text", pattern=PERSON_RULE, most=64, suggestions=[n for n, _l in people["names"]])]
+    first = [("", "Choose…")] * (not f["default"]) if controller else [("", "Nobody")]
+    last = [("*", "Shared: whoever is logged in"), ("-", "Nobody: its own name")] if controller else []
+    return [dict(f, type="choice", choices=[{"value": v, "label": label} for v, label in first + list(people["names"]) + last])]
+
+
+def fields(way, groups=(), pick="", name="", alone=False, people=None):
     """The fields of a way's form (`phone`, or one of PC_WAYS), as addflow.fields has a machine's: the control page
     (ui.add_device_place), Kiwi Server (DeviceDialog) and Kiwi draw these. `groups`: groups(); `pick`: the group chosen
-    first; `alone`: the network has no master, so a desktop is asked nothing about a VPN."""
+    first; `alone`: the network has no master, so a desktop is asked nothing about a VPN; `people`: whose it may be (person_field)."""
     f = lambda n, label, kind, help="", default=None, **more: dict(    # noqa: E731
         {"name": n, "label": label, "type": kind, "help": help, "required": False, "default": default}, **more)
     phone, agent = way == "phone", way in ("desktop", "managed")
     out = [f("name", "Name", "text", default=name, required=True, pattern="[a-z0-9][a-z0-9-]*",
              placeholder="annas-phone" if phone else "work-laptop" if way == "vpn" else "annas-laptop",
-             **({"most": 28} if phone else {}))]
+             **({"most": 28} if phone else {}))] + person_field(people)
     if agent and not alone:
         out.append(f("vpn", "On the VPN", "check", ON_VPN_INFO, True))
     if groups:

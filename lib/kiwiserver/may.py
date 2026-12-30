@@ -243,6 +243,7 @@ ROUTES.update(_routes(
     "POST:/api/desktops/{name}/media POST:/unlock/pause POST:/unlock/at-boot POST:/unlock/set",
     # devices and desktops (a new one's VPN configuration or enrolment code is shown once to who made it)
     "GET:/add POST:/add/{what} GET:/api/add POST:/api/add POST:/devices/{what} GET:/devices/{name}/group POST:/devices/{name}/group",
+    "GET:/devices/{name}/person",
     "POST:/api/devices PUT:/api/devices/{name} DELETE:/api/devices/{name} DELETE:/api/desktops/{name}",
     "PUT:/api/desktops/{name}/install PUT:/api/desktops/{name}/settings POST:/api/client/invite",
     # access rules, hidden services, linked networks
@@ -269,7 +270,7 @@ ROUTES.update(_routes(
     "GET:/hosts/{name}/new-address",
     "POST:/recovery-kept GET:/recovery/try POST:/recovery/try POST:/api/recovery/try",
     "GET:/hosts/{name}/luks-new POST:/hosts/{name}/luks-new",
-    "GET:/controllers/{name}/person POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
+    "GET:/controllers/{name}/person GET:/controllers/add GET:/api/persons POST:/controllers/{what} POST:/controllers/password-mode GET:/api/controllers",
     "POST:/controllers/roles POST:/api/controllers/roles",
     "POST:/api/controllers/password POST:/api/controllers/stopped/{person}",
     "DELETE:/api/controllers/{name} POST:/api/controllers/{name}/person POST:/api/controllers/{name}/admin-here",

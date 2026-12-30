@@ -1243,7 +1243,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(sorted(rows), ["annas-phone", "laptop", "tablet"])
         self.assertEqual(rows["laptop"]["cells"]["traffic"]["text"], "Split tunnel")
         self.assertEqual(rows["annas-phone"]["cells"]["group"]["text"], "family")
-        self.assertEqual([e["label"] for e in rows["laptop"]["menu"]], ["Show QR code", "Full tunnel…", "VPN groups…", "Remove…"])
+        self.assertEqual([e["label"] for e in rows["laptop"]["menu"]], ["Show QR code", "Person…", "Full tunnel…", "VPN groups…", "Remove…"])
         self.assertEqual(next(e["do"] for e in rows["laptop"]["menu"] if e["label"] == "VPN groups…"), "device-group:laptop")
         bare = ui.devices(dict(net, info=dict(net["info"], groups={})))           # (a network without VPN groups: none to move to)
         self.assertNotIn("VPN groups…", [e["label"] for t in bare["parts"] if t["kind"] == "table" for g in t["groups"]
@@ -2057,6 +2057,7 @@ class PlacesTest(unittest.TestCase):
         # (what an area gives ui_draw as its own: `local={"show": …}`)
         app += "".join(m.group(0) for m in re.finditer(r'local=\{[^}]*\}', whole_app))
         app += "".join(m.group(0) for m in re.finditer(r'self\.handlers = \{[^}]*\}', whole_app))      # (Accounts' own)
+        app += whole_app[whole_app.index("    def offboard_ways(self"):whole_app.index("    def offboard(self, name")]
         with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as fh:
             page = fh.read()
         page = page[page.index("    def page_act(net"):page.index("    class PageCtx")]
@@ -2359,7 +2360,7 @@ class SharedPageTest(unittest.TestCase):
         self.assertNotIn('<h2 class="heading">Rotate keys</h2>', body)     # (only while a rotation waits)
         self.assertNotIn(">Sync now<", body)                    # Kiwi Server's own
         self.assertIn('href="/controllers/lost"', body)         # a controller's ⋮, Lost or stolen…: Rotate keys as a page
-        self.assertIn("Add controller…</button>", body.split("Controllers</h2>")[1].split('<div class="boxed-list">')[0])     # in the heading
+        self.assertIn("Add controller…</a>", body.split("Controllers</h2>")[1].split('<div class="boxed-list">')[0])     # in the heading; accounts: whose it is first
         status, body = case.ask("/controllers/lost")            # Rotate keys, from kiwiserver.ui as Kiwi Server's dialog
         self.assertEqual(status, 200)
         for title in ("SSH keys", "Service secrets", "Network password"):

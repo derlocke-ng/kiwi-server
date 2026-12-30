@@ -115,6 +115,7 @@ as soon as each app receives the change. The other apps have an admin login that
 ## When someone leaves
 
 - To revoke access to the network and rotate keys, open the person's ⋮ and choose [**Offboard…**](control-reference.md#offboard-a-person).
+  Somebody without an account has it too: under **Person…** of their device or controller.
 - **Disable…** ends the login and what is open in the apps: sessions, API keys, SSH keys. **Enable** undoes it.
   [What ends in each app](control-reference.md#disable-an-account).
 - **Delete…** removes the account, and ends the same. Their files, photos and documents stay in the services.

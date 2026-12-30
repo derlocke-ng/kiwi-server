@@ -8074,10 +8074,17 @@ def activity_lines(out):
     return lines
 
 
+def whose_said(word):
+    """--person's word as the control node keeps it: an account's name, "*" for shared, "-" for nobody."""
+    word = str(word or "").strip().lower()
+    return {"shared": "*", "nobody": "-"}.get(word, word)
+
+
 def offboard_lines(got):
     """What offboarding a person would do (Offboarding.view), a line each: what the control page's place says."""
     from . import ui as uimod
-    out = ["%-28s %-10s %s" % ("account", "ends", "disabled" + (", no admin any more" if got.get("admin") else ""))]
+    out = ["%-28s %-10s %s" % (("account", "ends", "disabled" + (", no admin any more" if got.get("admin") else ""))
+                               if got.get("account", True) else ("account", "none", "no account of that name"))]
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "ends", "removed") for c in got.get("controllers") or []]
     out += ["%-28s %-10s %s" % ("device:" + d, "ends", "removed") for d in got.get("devices") or []]
     whose = uimod.offboard_whose(got)
@@ -8749,7 +8756,7 @@ def cmd_control(args):
             for r in got.get("open") or []:
                 print("%-20s %s" % (r["name"], " ".join("%s=%s" % (s["key"], s["state"]) for s in r["steps"])))
             if not got.get("open"):
-                util.say("nobody is being offboarded: kiwi-server control offboard NETWORK ACCOUNT lists what it would do")
+                util.say("nobody is being offboarded: kiwi-server control offboard NETWORK PERSON lists what it would do")
             return
         if args.mark:
             what, _is, what_key = args.mark.partition("=")
@@ -8799,7 +8806,7 @@ def cmd_control(args):
         person = None
         if args.person is not None:     # --person NAME=ACCOUNT, NAME=shared, NAME=nobody
             name, _is, whose = args.person.partition("=")
-            person = (name.strip().lower(), {"shared": "*", "nobody": "-"}.get(whose.strip().lower(), whose.strip().lower()))
+            person = (name.strip().lower(), whose_said(whose))
         admin_here = None
         if args.admin_here is not None:     # --admin-here NAME=on|off: a shared controller's switch
             name, _is, on = args.admin_here.partition("=")
@@ -8820,14 +8827,31 @@ def cmd_control(args):
                 c.get("person") or "", ", %s's" % c.get("person")), ", admin here" if c.get("admin_here") else "",
                 "  (this controller)" if c.get("me") else ""))
         return
-    if args.action == "device":         # a device's tunnel, and whether its person may change it
-        if not args.link or not (args.traffic or args.tunnel_choice):
-            raise KiwiError("control device NETWORK NAME [--traffic everything|network] [--tunnel-choice on|off]")
+    if args.action == "persons":        # who has what (persons.py)
+        got = controlsync.persons_api(fleet_dir, key)
+        if args.porcelain:
+            print(json.dumps(got))
+            return
+        if not got["persons"]:
+            util.say("nobody is named at a controller or a device: kiwi-server control device NETWORK NAME --person WHO")
+        for p in got["persons"]:
+            print("%-20s %-10s %s" % (p["name"], "account" if p["account"] else "no account" if got["accounts"] else "", ", ".join(
+                ["%s (controller)" % n for n in p["controllers"]] + [n for n in p["devices"] if n not in p["controllers"]]) or "no device"))
+        return
+    if args.action == "device":         # a device's tunnel, whether its person may change it, and whose it is
+        if not args.link or not (args.traffic or args.tunnel_choice or args.person is not None):
+            raise KiwiError("control device NETWORK NAME [--traffic everything|network] [--tunnel-choice on|off] [--person WHO|nobody]")
+        whose = args.person.strip().lower() if args.person is not None else None
         out = controlsync.device_change_api(fleet_dir, args.link.strip().lower(), key, **dict(
-            {"split": args.traffic == "network"} if args.traffic else {}, **({"tunnel_choice": args.tunnel_choice == "on"} if args.tunnel_choice else {})))
+            {"split": args.traffic == "network"} if args.traffic else {}, **({"tunnel_choice": args.tunnel_choice == "on"} if args.tunnel_choice else {}),
+            **({"person": "" if whose == "nobody" else whose} if whose is not None else {})))
         if args.porcelain:
             print(json.dumps({k: out.get(k) for k in ("name", "split")}))       # (its config holds a key: never printed here)
             return
+        if whose is not None:
+            util.say("%s: %s" % (out["name"], "%s's from now on" % whose if whose not in ("", "nobody") else "nobody's"))
+            if not (args.traffic or args.tunnel_choice):
+                return
         util.say("%s: %s tunnel%s" % (out["name"], "split" if out.get("split") else "full", "" if not args.tunnel_choice else
                                       ", the person may change it" if args.tunnel_choice == "on" else ", only an admin changes it"))
         return
@@ -8836,7 +8860,7 @@ def cmd_control(args):
         if kind not in ("phone", "vpn", "desktop", "managed") or not name:
             raise KiwiError("control add NETWORK phone|vpn|desktop|managed NAME [--group G] [--manage] [--traffic network] [--tunnel-choice on]")
         out = controlsync.add_api(fleet_dir, kind, name, args.group or "", args.manage, args.traffic, key,
-                                  tunnel_choice=args.tunnel_choice == "on" if args.tunnel_choice else None)
+                                  tunnel_choice=args.tunnel_choice == "on" if args.tunnel_choice else None, person=whose_said(args.person))
         if args.porcelain:
             print(json.dumps(out))
             return
@@ -8855,7 +8879,7 @@ def cmd_control(args):
         return
     if args.action == "invite":
         from . import qr
-        link = controlsync.invite_api(fleet_dir, key)
+        link = controlsync.invite_api(fleet_dir, key, whose_said(args.person))
         if args.porcelain:
             try:
                 picture = qr.svg(link)
@@ -11260,6 +11284,9 @@ def cmd_client(args):
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
         forget_tang_keys(fleet, roles, ms, name)
+        from . import control
+        with contextlib.suppress(KiwiError):        # (whose it was: the next desktop of its name is asked about anew)
+            control.Control.device_removed(fleet, name)
         store.Store.for_fleet(fleet.path).sync()
         # (it may still run: a new one of its name gets keys of its own)
         leaving.take_out(fleet, "desktop/" + name, {"kept": clientagent.disk_kept(fleet, name) if fleet.has_seed() else {}}, text)
@@ -17857,7 +17884,7 @@ def build_parser():
     s = sub("control", cmd_control)
     s.add_argument("action", choices=["push", "pull", "diff", "join", "invite", "requests", "accept", "deny", "ring", "activity", "run",
                                       "events", "watch", "ack", "order", "orders", "add", "device", "invites", "controllers", "admins", "settings",
-                                       "me", "open-store", "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "emergency-logins", "joins", "offboard"],
+                                       "me", "open-store", "scim", "spare", "former", "publish", "spare-send", "charge", "take-over", "new-password", "credential-reset", "emergency-logins", "joins", "offboard", "persons"],
                    help="events: the control node's events as they come (old name: watch); activity: the audit log; "
                         "ring: its Tang servers; order, orders: a job for a machine agent, and its jobs; add: a device or "
                         "desktop through the control node; device: its tunnel; invites: the controller invites that are out; controllers: the "
@@ -17871,7 +17898,8 @@ def build_parser():
                         "credential-reset: that password and the recovery key both lost: a controller asks for new ones; "
                         "emergency-logins: emergency logins that nobody confirmed; "
                         "joins: the devices that ask to join by a login, and those that did lately; "
-                        "offboard: an account's access ends and what it could know is rotated (without --yes: only listed)")
+                        "offboard: a person's access ends and what they could know is rotated (without --yes: only listed); "
+                        "persons: who has which controllers and devices")
     s.add_argument("fleet", metavar="network")
     s.add_argument("link", nargs="?", help="join: the controller invite from the control page; accept, deny: the controller's name; "
                                            "run: the job (apply, update, status, plan, check, backup …); ack: the incident; "
@@ -17894,8 +17922,8 @@ def build_parser():
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")
     s.add_argument("--only", metavar="KEYS", help="offboard: rotate only these, as listed (ssh,seed,luks …); empty: none")
     s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line")
-    s.add_argument("--person", metavar="NAME=ACCOUNT", help="controllers: whose this controller is, for the audit log: an account's "
-                                                            "name, shared (whoever is logged in there) or nobody")
+    s.add_argument("--person", metavar="WHO", help="controllers: NAME=WHO, whose it is: an account, shared or nobody; add, invite, device: "
+                                                   "WHO the device or new controller belongs to")
     s.add_argument("--admin-here", metavar="NAME=on|off", help="controllers: an account at this shared controller keeps its own role "
                                                                "(on) or is operator at most (off); set from another one")
     s.add_argument("--after", metavar="JOB", help="With control run, wait for this job to succeed and its machines to come back unlocked.")

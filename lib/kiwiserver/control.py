@@ -38,7 +38,7 @@ import urllib.parse
 import yaml
 
 from . import targets as systems
-from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
+from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, pagelock, partmove, persons as personsmod, selfupdate, spare, store as storemod, storeopen, thin, util
 from . import applyask, fleetstate, ownapply, shape as shapemod, updateskip
 from .util import KiwiError
 
@@ -5166,7 +5166,8 @@ class Control:
         code after the #, which a browser never sends anywhere. The code's last part names the
         CA (32 hex digits, util.CA_MARK_DIGITS), so the computer knows it talks to this fleet before it
         sends anything. Several can be out at once (a phone's and a laptop's); `meta`: what the invite
-        was made for (a phone's name, its group, its one-time place on the VPN: phone_code)."""
+        was made for (a phone's name, its group, its one-time place on the VPN: phone_code), and `whose` the controller will be: a
+        person, SHARED or NOBODY (persons.py checked it). An account's has that account's role from its join on."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if str(user).startswith("account:"):        # a controller stays when its maker's login ends: looked at now
@@ -5197,6 +5198,11 @@ class Control:
         self.audit(user, "made a controller invite" + (" for %s" % meta["as"] if (meta or {}).get("as") else ""))
         return "%s/#join=%s" % (base_url.rstrip("/"), code)
 
+    def invite_for(self, base_url, person="", user="admin"):
+        """new_invite for this person's controller (persons.Persons.checked): SHARED, NOBODY or "" (nobody was asked) as well."""
+        person = self.persons().checked(person, controller=True)
+        return self.new_invite(base_url, user, meta={"whose": person} if person else None)
+
     def invites_out(self):
         """The invites that are out, newest first: [{id, for, by, made, expires}]. Never a code: only its sum is kept."""
         now = self.clock()
@@ -5225,7 +5231,7 @@ class Control:
         return {"id": j["id"], "for": (j.get("meta") or {}).get("as") or ""}
 
     def withdraw_invites_of(self, who, person=""):
-        """The invites this user or controller made that are still out, and the ones `person` made wherever: void. So are the
+        """The invites this user or controller made that are still out, and the ones `person` made wherever or that are for them: void. So are the
         requests that wait with one of them (join_approval): no yes lets them in, and their code makes no request beside them.
         Under the join lock: an Allow or a join in the same moment comes before or after it, never in between. (So never
         called under self.lock, which comes after it.)"""
@@ -5233,10 +5239,10 @@ class Control:
             self._withdraw_invites_of(who, person)
 
     def _withdraw_invites_of(self, who, person):
-        for j in [j for j in list(self._joins.values()) if j.get("by") == who or (person and j.get("person") == person)]:
+        for j in [j for j in list(self._joins.values()) if j.get("by") == who or (person and person in (j.get("person"), (j.get("meta") or {}).get("whose")))]:
             with contextlib.suppress(util.NamedError):      # (used or withdrawn in this moment)
                 self.withdraw_invite(j["id"], "control")
-        for w in [w for w in list(self._waiting.values()) if w.get("by") == who or (person and w.get("person") == person)]:
+        for w in [w for w in list(self._waiting.values()) if w.get("by") == who or (person and person in (w.get("person"), (w.get("meta") or {}).get("whose")))]:
             if self._waiting.pop(w["name"], None) is None:  # (answered in this moment)
                 continue
             self._refused[w["name"]] = self.clock() + 900
@@ -5645,6 +5651,10 @@ class Control:
         from . import offboard
         return offboard.Offboarding(self)
 
+    def persons(self):
+        """Whose the devices are, and who a form offers (persons.py)."""
+        return personsmod.Persons(self)
+
     def set_person(self, controller, person, user="admin", by_controller=False):
         """Whose a controller is, from now on: what the audit log has of it before stays as it was. `by_controller`:
         `user` is a controller (whatever it is called), not the page's login."""
@@ -5669,10 +5679,16 @@ class Control:
             # nobody says whose their own controller is: one that made itself somebody else's was no longer its
             # person's when that person was offboarded, and the audit log named the other one (22 Dec 2026)
             mine = "" if whose is None else self.controller_persons(whose).get(controller) or ""
-            if user == controller or (mine not in ("", self.SHARED, self.NOBODY) and mine in (who, str(user)[8:] if str(user).startswith("account:") else "")):
-                raise KiwiError("This is your own controller: another admin sets whose it is.")
+            # (never said yet, and no other controller to say it: nothing is taken from anybody)
+            alone = by_controller and not mine and not any(n != controller and n not in storemod.OWN_WAYS for n, _k in self.controllers())
+            if (user == controller and not alone) or (mine not in ("", self.SHARED, self.NOBODY)
+                                                      and mine in (who, str(user)[8:] if str(user).startswith("account:") else "")):
+                raise KiwiError("This is your own controller: say whose it is on another controller or on the control page.")
             if first and by_controller and user not in storemod.OWN_WAYS:
-                self._stays_admin(user, None)
+                # the one who asks would have no admin role once roles count (two controllers, neither with a person: each refused the
+                # other, 30 Dec 2026): the person is kept, and the roles come on with the first one set by an admin's
+                asks = person if user == controller else self.controller_persons(whose).get(user)
+                first = asks not in (None, "", self.NOBODY, self.SHARED) and self.account_role(asks) == "admin"
             if whose is not None and mine == person and not first:
                 return
 
@@ -5726,11 +5742,16 @@ class Control:
     def _let_in(self, name, key, meta=None, person="", asked=""):
         """A new controller's key, under self.lock. Once roles count it has no person yet, so its key proves it and opens
         nothing until an admin sets one; before that it is an admin's, a recipient of the network's data. `meta`: its
-        invite's; a phone's code names the phone's own place on the VPN, kept from here on (_own_new). `person`: whose login let
-        it in (joinlogin.py). It has that person's role from here on, also where roles do not count for the others. `asked`: the
+        invite's; a phone's code names the phone's own place on the VPN, kept from here on (_own_new), and `whose` it is, which the
+        admin who made it said. `person`: whose login let it in (joinlogin.py), or that one. It has that person's role from here on, also where roles do not count for the others. `asked`: the
         name it asked with, kept where it got another one."""
         from . import may
         entry = {"keys": [self._key_sum(key)]}
+        whose = "" if person else str((meta or {}).get("whose") or "")
+        if whose and whose not in (self.SHARED, self.NOBODY) and self.has_accounts():
+            person = whose
+        elif whose:                             # (without accounts a name for the audit log and Offboard: it gives no role)
+            entry["person"] = whose
         if person:
             entry.update(person=person, login=True, **({"id": self._ids[person]} if self._ids.get(person) else {}),
                          **({"asked": asked} if asked and asked != name else {}))
@@ -5746,6 +5767,11 @@ class Control:
             entry["device"] = self._own_new(meta)
         if len(entry) > 1:
             self._whose_put(lambda got: got["controllers"].update({name: entry}))
+
+    def _whose_said(self, name, meta, by):
+        """The invite said whose this controller is: in the audit log under who made it."""
+        if (meta or {}).get("whose"):
+            self._person_said(by or "admin", name, meta["whose"])
 
     # ---- a phone's own place on the VPN (docs/design/phone-vpn.md) -----------------------------------------------------
     # The phone's code is an admin's yes to one place on the VPN: the name, the group, the tunnel and whether the person may
@@ -5783,6 +5809,7 @@ class Control:
                     device.pop("key", None)
                     device["until"] = 0
                     changed = True
+            changed = personsmod.forget(got, name) or changed       # (the next one of that name has no person yet)
             if changed:
                 util.write_text(path, json.dumps(got, sort_keys=True) + "\n", 0o600)
 
@@ -5973,9 +6000,14 @@ class Control:
         kept = {c: (p, e.get("id")) for c, (p, e) in self._persons_kept().items() if p in ids}
         self._nobodys(c for c, (p, i) in kept.items() if i and i != ids[p])
         self._nobodys_put(wait=0)
-        if any(not i for _p, i in kept.values()) and not self.locked() and self.lock.acquire(timeout=0):
+        devices = {n for n, e in personsmod.record(self._whose()).items() if e["person"] in ids and not e.get("id")}
+        if (devices or any(not i for _p, i in kept.values())) and not self.locked() and self.lock.acquire(timeout=0):
             try:
                 def change(got):
+                    for n in devices & set(personsmod.record(got)):
+                        e = got["devices"][n]
+                        if e["person"] in ids and not e.get("id"):
+                            e["id"] = ids[e["person"]]
                     for c, (p, i) in kept.items():
                         e = got["controllers"].get(c) or {}
                         if not i and e.get("person") == p and not e.get("id"):
@@ -6073,6 +6105,7 @@ class Control:
         try:
             with self.lock:
                 self._let_in(name, key, meta)
+                self._whose_said(name, meta, invite.get("by"))
                 # what it is, where that is known: a phone's QR code or the Kiwi app says so, Kiwi Server says so
                 self.note_kind(name, "phone" if meta.get("bootstrap") or client == "kiwi-app" else
                                "computer" if client == "kiwi-server" else "")
@@ -6186,6 +6219,7 @@ class Control:
         try:
             with self.lock:
                 self._let_in(name, w["key"], w["meta"])
+                self._whose_said(name, w["meta"], w.get("by"))
                 self.note_kind(name, "phone" if w["meta"].get("bootstrap") or w["client"] == "kiwi-app" else
                                "computer" if w["client"] == "kiwi-server" else "")
         except (KiwiError, OSError):
@@ -15867,10 +15901,12 @@ class Control:
             said = os.stat(self._whose_file()).st_mtime_ns
         except OSError:
             said = 0
-        return self._read_once("devices", read, also=(tuple(names), changed, said, tuple(sorted(groups.items())),
+        persons = self.persons().of_devices()
+        rows = self._read_once("devices", read, also=(tuple(names), changed, said, tuple(sorted(groups.items())),
                                                       tuple(sorted(masters.items())), json.dumps(two, sort_keys=True),
                                                       json.dumps([info.get(k) for k in ("exits", "group_exits", "member_of", "no_group", "groups_wait", "admin_groups",
                                                                                         "admin_blocked")], sort_keys=True)))
+        return [dict(r, person=persons.get(r["name"], "")) for r in rows]
 
     def device_config(self, name):
         """A device's WireGuard config (from the open store), or None."""
@@ -16461,7 +16497,7 @@ class Control:
 
     PLACE_LIFE = 3600       # a joined phone's one-time place, at most: the master ends it too, at the code's end + this
 
-    def phone_code(self, base_url, name, group="", user="admin", split=False, tunnel_choice=False):
+    def phone_code(self, base_url, name, group="", user="admin", split=False, tunnel_choice=False, person=""):
         """The one QR code of a phone that may be a controller (addone.phone_link): an invite for the name, and
         where the network has a VPN a one-time place on it (NAME-join, only the network through it, in the group
         access.JOIN_GROUP that reaches only this control page) whose config rides in the code, so the Kiwi app
@@ -16470,6 +16506,7 @@ class Control:
         unused, two minutes after the phone made its own place, an hour after the join at the latest
         (sweep_phone_codes), and each master ends it by itself as well (backup.end_key_at), also while this
         page is locked. `split`: the tunnel of the phone's own place; `tunnel_choice`: its person may change that (_own_new).
+        `person`: whose it is (new_invite's `whose`).
         Returns {name, link, until, vpn, tunnel, tunnel_choice}."""
         from . import access as accessmod, addone
         if self.locked():
@@ -16507,7 +16544,8 @@ class Control:
                 raise util.failed(r.stderr or r.stdout, "the master made no VPN config for %s" % place)
             self.audit(user, "made the one-time VPN key %s, for the phone %s" % (place, name))
         link = self.new_invite(base_url, user, meta={"as": name, "group": group, "bootstrap": place if config else "",
-                                                     "tunnel": "split" if split else "full", "tunnel_choice": bool(tunnel_choice)})
+                                                     "tunnel": "split" if split else "full", "tunnel_choice": bool(tunnel_choice),
+                                                     **({"whose": person} if person else {})})
         until = self._joins_until(link)
         if config:          # the place's time is the invite's, set now that both are made
             self._phone_code_put(place, until=until)
@@ -16594,7 +16632,7 @@ class Control:
                 self._sweeping.release()
         threading.Thread(target=run, daemon=True).start()
 
-    def add_one(self, kind, name, group="", manage=False, traffic=None, user="admin", base_url="", vpn=True, tunnel_choice=False):
+    def add_one(self, kind, name, group="", manage=False, traffic=None, user="admin", base_url="", vpn=True, tunnel_choice=False, person=""):
         """Add a phone or computer (addone.py), the page's, the app's and the API's one way:
         phone   with `manage` (a controller): phone_code; without: its VPN config.
         vpn     a PC or laptop with only its VPN config; with `manage` also an invite link for Kiwi Server.
@@ -16605,7 +16643,7 @@ class Control:
         `traffic`: everything or network; not given, each kind's own (addone.traffic_default): a managed desktop, a phone
         and only its VPN everything, a desktop only the network, as before. A controller needs a group that opens the admin
         pages, and whether it does must be known (fail closed). `tunnel_choice` with a phone that is a controller: its
-        person may change its tunnel (an admin always may).
+        person may change its tunnel (an admin always may). `person`: whose it is, "" for nobody said (persons.py).
         Returns {kind, name, ...}: link and until (a controller phone), config (phone, vpn), join_code
         (desktop, managed), invite (manage on vpn and desktop). KiwiError says why not."""
         from . import addone
@@ -16613,6 +16651,7 @@ class Control:
         if kind not in ("phone", "vpn", "desktop", "managed"):
             raise KiwiError("which kind: phone, vpn, desktop or managed")
         manage = bool(manage) and kind != "managed"
+        person = self.persons().checked(person, controller=manage)
         if manage:
             why = addone.manage_refused(self.group_choices(), group)
             if why:
@@ -16624,7 +16663,7 @@ class Control:
                                       % name)
         if kind == "phone" and manage:
             return dict(self.phone_code(base_url, name, group, user, split=addone.traffic_split(traffic or addone.traffic_default(kind)),
-                                        tunnel_choice=tunnel_choice), kind=kind)
+                                        tunnel_choice=tunnel_choice, person=person), kind=kind)
         split = addone.traffic_split(traffic or addone.traffic_default(kind))
         if kind in ("phone", "vpn"):
             out = {"kind": kind, "name": name, "config": self.add_device(name, group, user, split=split), "split": split}
@@ -16635,8 +16674,10 @@ class Control:
             _command, _link, code = self.add_computer(name, vpn=vpn, group=group, full=not split, user=user,
                                                       managed=kind == "managed", tunnel_choice=tunnel_choice)
             out = {"kind": kind, "name": name, "join_code": code}
+        if person:
+            self.persons().set(name, person, user)
         if manage:
-            out["invite"] = self.new_invite(base_url, user, meta={"as": name})
+            out["invite"] = self.new_invite(base_url, user, meta=dict({"as": name}, **({"whose": person} if person else {})))
         return out
 
     @staticmethod

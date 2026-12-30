@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import control as controlmod, luks, offboard, remote, rotate, store as storemod, ui, util  # noqa: E402
+from kiwiserver import cli, control as controlmod, luks, offboard, remote, rotate, store as storemod, ui, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 ROT = {"rings": [{"name": "home"}], "ca": {"kind": "rsa4096"}, "wireguard": [{"name": "papaya"}]}
@@ -32,6 +32,11 @@ ROT = {"rings": [{"name": "home"}], "ca": {"kind": "rsa4096"}, "wireguard": [{"n
 
 def person(name, *groups):
     return {"name": [name], "displayname": [name.title()], "memberof": ["%s@id.papaya.example" % g for g in groups]}
+
+
+def flat(place):
+    """A place's groups, those of its form too."""
+    return [p for q in place["parts"] for p in (q["parts"] if q["kind"] == "sheet" else [q])]
 
 
 class WordsTest(unittest.TestCase):
@@ -69,12 +74,16 @@ class WordsTest(unittest.TestCase):
         steps = {s["key"]: s for s in offboard.rotations(False, seen, ROT, ["fig"])}
         self.assertEqual([k for k, s in steps.items() if s["on"]], ["seed"])
         self.assertEqual(steps["seed"]["why"], "Logins shown to them: fig. Some apps restart")
-        hand = {h["key"]: h for h in offboard.by_hand(False, seen, False, [], False, False, own=[("fig", "paperless")], api=[("fig", "git")], users=["Portainer"])}
-        self.assertEqual(sorted(hand), ["api:fig/git", "console:fig", "logins:fig", "own:fig/paperless", "users"])
-        self.assertEqual((hand["users"]["why"], hand["api:fig/git"]["title"]), ("Is one theirs? Portainer", "API keys: Forgejo"))
-        many = offboard.by_hand(False, offboard.knew("carla", [], []), False, [], False, False, own=[("fig", "paperless")], api=[("fig", "git")],
-                                users=sorted(offboard.OWN_USERS.values()))
-        self.assertEqual([h["key"] for h in many], ["users"])                      # (no admin login was shown to them)
+        hand = {h["key"]: h for h in offboard.by_hand(False, seen, False, [], False, False, own=[("fig", "paperless")], api=[("fig", "git", "git.fig.home")], users=[("fig", "portainer", "")])}
+        self.assertEqual(sorted(hand), ["api:fig/git", "console:fig", "logins:fig", "own:fig/paperless", "user:fig/portainer"])
+        self.assertEqual((hand["user:fig/portainer"]["why"], hand["user:fig/portainer"]["do"]), ("fig", "logins:fig"))      # (no address of its own is known)
+        self.assertEqual([hand["api:fig/git"][k] for k in ("title", "why", "do", "open")],
+                         ["Git (Forgejo)", "Delete API keys made as its admin", "https://git.fig.home", "Open Forgejo"])
+        many = offboard.by_hand(False, offboard.knew("carla", [], []), False, [], False, False, own=[("fig", "paperless")], api=[("fig", "git", "")],
+                                users=[("fig", m, "") for m in offboard.OWN_USERS])
+        self.assertEqual([h["key"] for h in many], ["user:fig/%s" % m for m in offboard.OWN_USERS])       # (no admin login was shown to them)
+        both = offboard.by_hand(True, seen, False, [], False, False, api=[("fig", "git", "")], users=[("fig", "git", "")])
+        self.assertEqual([h["key"] for h in both if "git" in h["key"]], ["user:fig/git"])       # (one line an app: it says the API keys too)
         for h in list(hand.values()) + many + list(steps.values()):
             self.assertLessEqual(len(h["title"]), ui.TEXT_LIMITS["title"], h)
             self.assertLessEqual(len(h["why"]), ui.TEXT_LIMITS["sub"], h)
@@ -157,8 +166,8 @@ class WordsTest(unittest.TestCase):
                {"time": "2026-12-20T09:00:00+0100", "user": "account:carla", "what": "added the desktop desk-1"}]
         seen = offboard.knew("carla", [], log)
         self.assertEqual(seen["desktops"], {"desk-1": "2026-12-20", "desk-2": "2026-12-21"})
-        hand = offboard.by_hand(False, seen, False, [], False, False, desks={"desk-1": "2026-12-20"})
-        self.assertEqual([(h["key"], h["do"]) for h in hand], [("desk:desk-1", "/desktops/desk-1")])
+        hand = offboard.by_hand(False, seen, False, [], False, False, desks={"desk-1": "Their desktop"})
+        self.assertEqual([(h["key"], h["why"], h["do"]) for h in hand], [("desk:desk-1", "Their desktop", "/desktops/desk-1")])
 
     def test_the_place_keeps_to_the_short_texts(self):
         seen = dict(offboard.knew("carla", ["carlas-pc"], self.LOG), signed="2026-12-02", recovery="2026-12-02", onion="2026-12-02", scim="2026-12-02",
@@ -170,10 +179,10 @@ class WordsTest(unittest.TestCase):
         for x in v["steps"] + hand:
             self.assertLessEqual(len(x["title"]), ui.TEXT_LIMITS["title"], x)
             self.assertLessEqual(len(x["why"]), ui.TEXT_LIMITS["sub"], x)
-        parts = ui.offboard_place(v)["parts"]
-        self.assertIn("Their public links close", json.dumps(parts))
+        parts = flat(ui.offboard_place(v))
+        self.assertIn("Their public links close", json.dumps(ui.offboard_place(v)))
         self.assertNotIn("stay open", json.dumps(parts))
-        self.assertEqual([p["title"] for p in parts], ["Access", "By hand", "Rotate"])
+        self.assertEqual([p["title"] for p in parts], ["Access", "Rotate", "By hand"])
         self.assertIn("thinkpad", [r["title"] for r in parts[0]["rows"]])      # (2): a controller without a person, to judge
         rec = {"name": "carla", "steps": [{"key": "ca", "title": "CA certificate", "state": "begun", "job": "j1"},
                                           {"key": "ssh", "title": "SSH keys", "state": "failed", "job": "j2", "error": "See its job"}],
@@ -452,6 +461,79 @@ class OffboardTest(WebBase):
         said = [(e["what"], e.get("person")) for e in self.c.audit_tail(60) if e["what"].startswith("offboarding")]
         self.assertEqual((said[0], said[-1]), (("offboarding finished", None), ("offboarding begun", "anna")))
         self.assertEqual(self.get("/api/fleet", "annas-pixel"), 200)        # and who offboarded is still in
+
+    # ---- a person without an account (backlog 742) ----
+    def without_accounts(self):
+        """The network without the accounts app: who somebody is, is the name at their controllers and devices."""
+        self.c.has_accounts, self.c.accounts_read = (lambda: False), mock.Mock(side_effect=KiwiError("nobody to ask"))
+        d = os.path.join(self.c.fleet_dir, "secrets", "devices")
+        os.makedirs(d, exist_ok=True)
+        for name in ("berts-ipad", "carlas-pc", "carlas-ipad", "tablet"):
+            util.write_text(os.path.join(d, name + ".conf"), "[Interface]\nAddress = 10.8.0.9/32\n")
+        self.c.remove_device = lambda name, user="admin": os.remove(os.path.join(d, name + ".conf"))
+        self.c.persons().set("carlas-ipad", "carla")
+        self.c.persons().set("berts-ipad", "bert.l")
+        self.asked.clear()
+        return d
+
+    def test_somebody_without_an_account_leaves(self):
+        d = self.without_accounts()
+        page = self.ask("/accounts/offboard/carla")[1]
+        for words in ("Offboard carla", "No account", "carlas-pc", "carlas-ipad", "Rotate", "New password…", 'href="/controllers"'):
+            self.assertIn(words, page)
+        for words in ("Disabled", "Whose controllers", "Sessions, API keys"):
+            self.assertNotIn(words, page)
+        code, v = self.call("annas-pixel", {})
+        self.assertEqual((code, v["account"], v["admin"], v["last_admin"], v["mode"]), (200, False, False, False, "password"))
+        self.assertEqual(([c["name"] for c in v["controllers"]], v["devices"]), (["carlas-pc"], ["carlas-ipad", "carlas-pc"]))
+        self.assertTrue(all(s["on"] for s in v["steps"]))           # (their controller held the network's data)
+        hand = {h["key"]: h for h in v["hand"]}
+        self.assertEqual((hand["password"]["do"], hand["devices"]["why"]), ("network-password", "Is one theirs? tablet"))      # (bert's is known)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+        self.assertEqual(self.ask("/accounts/offboard/carla", {"rotate:ssh": "yes", "csrf": csrf})[0], 303)
+        rec = offboard.Offboarding(self.c).under_way("carla")
+        self.assertEqual({s["key"]: s["state"] for s in rec["steps"] if not s["key"].startswith(("ring", "wire"))},
+                         {"controller:carlas-pc": "ok", "device:carlas-pc": "ok", "device:carlas-ipad": "ok", "ssh": "running", "seed": "skipped", "ca": "skipped"})
+        self.assertEqual((self.asked, sorted(os.listdir(d))), ([], ["berts-ipad.conf", "tablet.conf"]))      # no account was asked for
+        self.assertNotIn("carlas-pc", dict(self.c.controllers()))
+        self.assertEqual(self.get("/api/fleet", "annas-pixel"), 200)
+        page = self.ask("/accounts/offboard/carla")[1]              # (nothing is theirs any more: the record goes on)
+        self.assertIn("Offboarding carla", page)
+        del self.c.rotation
+        self.assertIn('href="/accounts/offboard/carla"', self.ask("/controllers?look=shared")[1])           # Controllers lists it
+        self.c.rotation = lambda: ROT
+        o = offboard.Offboarding(self.c)
+        self.done("j1")
+        o.tick()
+        for h in list(o.under_way("carla")["hand"]):
+            code, where = self.ask("/accounts/offboard/carla/done", {"key": h["key"], "csrf": csrf})
+        self.assertEqual((code, where.partition("?")[0], o.under_way()), (303, "/controllers", []))
+
+    def test_who_may_be_offboarded_without_an_account(self):
+        self.without_accounts()
+        o = offboard.Offboarding(self.c)
+        with self.assertRaisesRegex(KiwiError, "nothing here belongs to dora"):
+            o.view("dora")
+        self.assertEqual(self.call("annas-pixel", {}, "dora")[0], 404)
+        with self.assertRaisesRegex(KiwiError, "This is you"):      # never oneself
+            o.begin("anna", [], "annas-pixel")
+        v = o.view("bert.l")                                        # a device alone held nothing: nothing to rotate for it
+        self.assertEqual((v["controllers"], v["devices"], [s["key"] for s in v["steps"] if s["on"]]), ([], ["berts-ipad"], []))
+        self.assertIn("no account of that name", "\n".join(cli.offboard_lines(v)))
+
+    def test_with_accounts_a_name_without_one_leaves_the_same_way(self):
+        """The account was deleted, or never made: the name at the devices is what is left. Accounts that do not answer stop it: they may have one."""
+        d = self.without_accounts()
+        self.c.has_accounts, self.c.accounts_read = (lambda: True), (lambda *a: self.people if a == ("list",) else [])
+        o = offboard.Offboarding(self.c)
+        self.assertEqual((o.view("bert.l")["account"], o.view("bert.l")["devices"], o.view("carla")["account"]), (False, ["berts-ipad"], True))
+        self.assertEqual(o.view("carla")["devices"], ["carlas-ipad", "carlas-pc"])       # (hers without being asked: it stands at the device)
+        self.assertEqual(self.call("annas-pixel", {"rotate": []}, "bert.l")[0], 200)
+        self.assertNotIn("berts-ipad.conf", os.listdir(d))
+        self.assertEqual(self.asked, [])
+        self.c.accounts_read = mock.Mock(side_effect=KiwiError("the accounts machine did not answer"))
+        with self.assertRaisesRegex(KiwiError, "did not answer"):
+            o.view("carla")
 
     def test_an_account_cannot_begin_its_own_offboarding(self):
         o = offboard.Offboarding(self.c)
@@ -1019,11 +1101,11 @@ class OffboardTest(WebBase):
         seed = next(s for s in v["steps"] if s["key"] == "seed")
         self.assertEqual((seed["with"], seed["why"]), ("luks", "Desktops' LUKS passwords derive from it. Some apps restart"))
         self.assertLessEqual(len(seed["why"]), ui.TEXT_LIMITS["sub"])
-        fields = {f["name"]: f for p in ui.offboard_place(v)["parts"] for f in p.get("fields") or []}
-        self.assertEqual(fields["rotate:seed"]["with"], "rotate:luks")
+        fields = {r["field"]["name"]: r["field"] for p in flat(ui.offboard_place(v)) for r in p["rows"] if r.get("field")}
+        self.assertEqual((fields["rotate:seed"]["with"], fields["rotate:luks"]["ties"]), ("rotate:luks", "rotate:seed"))
         body = self.ask("/accounts/offboard/carla")[1]
-        self.assertRegex(body, r'name="rotate:seed" value="1" checked onchange="[^"]*rotate:luks')      # the page keeps it on,
-        self.assertRegex(body, r'name="rotate:luks" value="1" checked onchange="[^"]*rotate:seed')      # and ticks it
+        self.assertRegex(body, r'name="rotate:seed" value="yes" checked onchange="[^"]*rotate:luks')      # the page keeps it on,
+        self.assertRegex(body, r'name="rotate:luks" value="yes" checked onchange="[^"]*rotate:seed')      # and ticks it
         # asked for without them (the API, the command line): put right, and said
         code, v = self.call("annas-pixel", {"rotate": ["luks"]})
         self.assertEqual((code, v["record"]["also"], self.states()["seed"]), (200, ["seed"], "running"))
@@ -1380,7 +1462,7 @@ class OffboardTest(WebBase):
     def test_a5_the_masters_drop_the_key(self):
         """Off the interface now, and on the list of what the VPN server never loads (its wg0.conf names the key until the device is
         removed): on every master in use with the key the device has there, and on their standbys, which are not in the answer."""
-        from kiwiserver import cli, wgconf, wgplain
+        from kiwiserver import wgconf, wgplain
         d = os.path.join(self.tmp, "cut")
         os.makedirs(os.path.join(d, "secrets", "devices"))
         keys = {}
@@ -1529,7 +1611,6 @@ class OffboardTest(WebBase):
     def test_c_the_last_admin_while_the_password_is_for_emergencies(self):
         self.people = [person("anna"), person("carla", "admins")]
         self.c.password_emergency = lambda: True
-        from kiwiserver import cli
         v = offboard.Offboarding(self.c).view("carla")
         self.assertTrue(v["last_admin"])
         self.assertIn("Last admin", json.dumps(ui.offboard_place(v)))
@@ -1555,13 +1636,12 @@ class OffboardTest(WebBase):
         self.assertEqual(self.call("annas-pixel", {"rotate": [], "last": True})[0], 200)
 
     def test_10_the_command_says_what_the_page_says(self):
-        from kiwiserver import cli
         v = offboard.Offboarding(self.c).view("carla")
         self.assertIn("controller:carlas-pc", "\n".join(cli.offboard_lines(v)))
         self.c.set_person("carlas-pc", "-", "annas-pixel")
         v = offboard.Offboarding(self.c).view("carla")
         lines = "\n".join(cli.offboard_lines(v))
-        row = next(r for p in ui.offboard_place(v)["parts"] for r in p.get("rows") or [] if r["title"] == "Whose controllers?")
+        row = next(r for p in flat(ui.offboard_place(v)) for r in p["rows"] if r["title"] == "Whose controllers?")
         self.assertIn(row["sub"], lines)
         self.assertNotIn(ui.OFFBOARD_NONE, lines + json.dumps(ui.offboard_place(v), ensure_ascii=False))
         v = dict(v, unset=[])                               # (every controller's person is known, and none is theirs)

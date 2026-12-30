@@ -4012,6 +4012,12 @@ def vpn_group_place(name, d, choices, exits=None):
                  "desc": "Access rules makes them.", "buttons": [button("Access rules", "/access", "suggested")]}])}
 
 
+def device_person_menu(d):
+    """Person… under a device's or a desktop's ⋮."""
+    return [] if d["name"].endswith("-join") or "person" not in d else [
+        {"label": "Person…", "line": "Whose it is: %s" % d["person"] if d.get("person") else "Say whose it is", "do": "device-person:%s" % d["name"]}]
+
+
 def device_row(d, groups=False):
     """A device's row of the Devices table (machtable.device_rows): its group, its VPN address and the masters it is on, its traffic;
     under ⋮ its QR code again, the other traffic, its VPN group (`groups`: the network has VPN groups), and Remove."""
@@ -4023,14 +4029,15 @@ def device_row(d, groups=False):
     said = groups_words(d) or d.get("group")
     if d.get("waits"):
         said = "%s · %s" % (said, groups_wait(d))
-    return {"name": d["name"], "sub": "Waits for Apply" if d.get("waits") else "", "tags": [], "go": None, "mark": ("device", d["name"]),
+    return {"name": d["name"], "sub": "Waits for Apply" if d.get("waits") else d.get("person") or "", "tags": [], "go": None, "mark": ("device", d["name"]),
             "cells": {"group": cell(said, tip=groups_wait(d), dim=not machtable.device_groups(d)), "address": cell(address, mono=True),
                       "traffic": cell(("Split tunnel" if d.get("split") else "Full tunnel")
                                       + (" · exit %s" % d["internet"] if d.get("internet") else ""),
                                       tip=("Exit through %s: " % d["internet"] + ("by its group %s" % d["exit_from"] if d.get("exit_from")
                                                                                    else "the first master in its WireGuard config"))
                                       if d.get("internet") else "")},
-            "menu": [{"label": "Show QR code", "line": "Its WireGuard config again, to scan or save", "do": "device-qr:%s" % d["name"]},
+            "menu": [{"label": "Show QR code", "line": "Its WireGuard config again, to scan or save", "do": "device-qr:%s" % d["name"]}]
+            + device_person_menu(d) + [
                      {"label": "%s tunnel…" % change.capitalize(),
                       "line": "Everything, the Internet too, goes through the VPN" if change == "full" else "Only the network goes through the VPN",
                       "do": "device-tunnel:%s" % d["name"],
@@ -4096,10 +4103,10 @@ def desktop_row(d, masters=(), now=None):
     enforce = desk_enforce(d["name"], f, kind == "managed")
     if enforce:
         menu.insert(0, {"label": "Enforce again", "line": enforce["line"], "do": "desk-order:enforce:%s" % d["name"], "ask": enforce["ask"]})
-    menu += [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:%s" % d["name"]},
+    menu += device_person_menu(d) + [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:%s" % d["name"]},
              {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:%s" % d["name"], "apart": True,
               "ask": ["Remove %s?" % d["name"], "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}]
-    return {"name": d["name"], "sub": " · ".join(x for x in ("managed desktop" if kind == "managed" else "", host) if x), "tags": [],
+    return {"name": d["name"], "sub": " · ".join(x for x in ("managed desktop" if kind == "managed" else "", d.get("person") or "", host) if x), "tags": [],
             "go": "/desktops/%s" % d["name"], "mark": ("desktop", d["name"]), "cells": cells, "menu": menu}
 
 
@@ -5021,10 +5028,18 @@ def field(title, name, kind, value="", sub="", hint="", options=(), info="", but
         "options": [{"value": v, "label": label} for v, label in options], "set": False, "secret": False, "error": ""})
 
 
-def sheet(parts, do, label="Save", note="Only what you change is saved."):
+def tied(rows, pairs):
+    """A sheet's switches, of which some go with another one (`pairs`: {its name: the other's}): on whenever that one is."""
+    back = {other: name for name, other in pairs.items()}
+    return [dict(r, field=dict(r["field"], **dict({"with": pairs[r["field"]["name"]]} if r["field"]["name"] in pairs else {},
+                                                 **({"ties": back[r["field"]["name"]]} if r["field"]["name"] in back else {})))) for r in rows]
+
+
+def sheet(parts, do, label="Save", note="Only what you change is saved.", own=False, style="suggested", ask=None):
     """Groups of setting rows saved together, with one Save at their foot (the page: Enter in a field is Save; Kiwi
-    Server: the window's bar for changes and Ctrl+S, as the area is staged). A button inside does its own thing."""
-    return {"kind": "sheet", "do": do, "parts": list(parts), "buttons": [button(label, do, "suggested")], "note": note}
+    Server: the window's bar for changes and Ctrl+S, as the area is staged). A button inside does its own thing. `own`: Kiwi Server
+    draws the button at its foot too (a page of its own); `ask`: its question before it."""
+    return dict({"kind": "sheet", "do": do, "parts": list(parts), "buttons": [button(label, do, style, ask)], "note": note}, **({"own": True} if own else {}))
 
 
 def with_typed(parts, typed):
@@ -5561,9 +5576,9 @@ def add_machine_place(kind="", way=None, alone=False, master="", fields=(), cata
               "" if providers.takes_no_iso(way["key"]) else addflow.NEXT.get(form, ""))])
 
 
-def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", alone=False):
+def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", alone=False, people=None):
     """A step of Add device: smartphone or PC, how a PC is managed, or the form (addone.fields). `missing`: what the network
-    lacks for it (addone.missing), `alone`: it has no master yet."""
+    lacks for it (addone.missing), `alone`: it has no master yet, `people`: whose it may be (addone.person_field)."""
     title = next((t for k, t, _x in addone.KINDS if k == kind), "")
     place = {"key": "add-device", "title": "Add device", "sub": title, "back": {"to": "/devices", "label": "Devices"}}
     if not title:
@@ -5574,7 +5589,7 @@ def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", a
         return dict(place, back={"to": "/add", "label": addone.ASK["kind"]}, parts=[
             group(addone.ASK["way"], add_choice([w for w in addone.PC_WAYS if w[0] != "vpn" or not alone], "/add?kind=pc&way="))])
     what, title = way or kind, next((t for k, t, _x in addone.PC_WAYS if k == way), title)
-    parts = [group(title, [add_rows(f) for f in addone.fields(what, groups, pick, name, alone)])]
+    parts = [group(title, [add_rows(f) for f in addone.fields(what, groups, pick, name, alone, people)])]
     if missing:
         lacks, _dot, then = missing.partition(". ")
         parts.insert(0, group("", [row(lacks, then.rstrip("."), icon=["dialog-warning-symbolic", "warn", ""], go="/machines")]))
@@ -5655,6 +5670,8 @@ OFFBOARD_ACCESS_INFO = ("At once: no login with this account anywhere, their log
                         "Their files stay.")
 OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting": ("waiting", "dim"), "failed": ("failed", "bad"),
                    "skipped": ("not rotated", "dim"), "begun": ("under way", "dim")}
+USERS_DESC = "Hand over the files, then disable the user"
+USERS_INFO = "Delete API keys made with the shared login too: they work on after its password is rotated."
 OFFBOARD_NONE = "None is set as theirs: Controllers, Person…"
 OFFBOARD_WHOSE = "First say whose these are: one may be theirs"
 OFFBOARD_LAST = "Network password is emergency only: no page login is left"
@@ -5737,14 +5754,17 @@ def offboard_place(v):
     """Offboard NAME (offboard.py, backlog 184): what ends and what is made new, with one button; once it is under way the
     same lists with how far each is. `v`: Offboarding.view."""
     name, rec = v["name"], v.get("record")
-    head = {"key": "account-offboard", "back": BACK_TO_ACCOUNTS, "sub": v["display"] if v.get("display") not in (None, "", name) else ""}
+    alone = not v.get("account", True)      # (nobody's account: the name that stands at a controller or a device)
+    head = {"key": "account-offboard", "back": {"to": "/controllers", "label": "Controllers"} if alone else BACK_TO_ACCOUNTS,
+            "sub": "No account" if alone else v["display"] if v.get("display") not in (None, "", name) else ""}
     if rec:
         return dict(head, title="Offboarding %s" % name, parts=_offboard_state(name, rec))
-    access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
+    access = [] if alone else [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
     if v.get("last_admin") and v.get("mode") != "accounts":
         gone = v.get("emergency_only")
         access.insert(0, row("Last admin", last_admin(v), lines=0, dot="bad" if gone else "warn", go="/controllers"))
-    access.append(row("Apps", "Sessions, API keys and SSH keys end. Files stay", info=LOSES))
+    if not alone:
+        access.append(row("Apps", "Sessions, API keys and SSH keys end. Files stay", info=LOSES))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
     whose = offboard_whose(v)
@@ -5755,16 +5775,21 @@ def offboard_place(v):
         access.append(row("Whose controllers?", OFFBOARD_WHOSE, dot="warn", go="/controllers"))
     access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
     access += [row(c["name"], offboard_named(c), lines=0, go="/controllers") for c in v.get("named") or []]
-    go = button("Offboard…", "account-offboard-go:" + name, "destructive", [
-        "Offboard %s?" % name, "Their access ends now, in the apps too. " + LOSES + " Then the control node rotates what is switched on." + v.get("warning", ""), "Offboard"])
-    parts = [group("Access", access, info=OFFBOARD_ACCESS_INFO)]
-    if v["hand"]:
-        parts.append(group("By hand", [row(h["title"], h["why"], lines=0, info=info_of(h.get("info"))) for h in v["hand"]],
-                           desc="What only you can change. Listed until done."))
-    parts.append({"kind": "form", "title": "Rotate", "do": "account-offboard-go:" + name, "info": OFFBOARD_INFO, "submit": go,
-                  "fields": [dict({"name": "rotate:" + s["key"], "label": s["title"], "kind": "check", "value": s["on"], "hint": s["why"]},
-                                  **({"with": "rotate:" + s["with"]} if s.get("with") else {})) for s in v["steps"]]})
-    return dict(head, title="Offboard %s" % name, parts=parts)
+    hands = [(h, row(h["title"], h["why"], lines=0, info=info_of(h.get("info")), buttons=[button(h.get("open") or "Open", h["do"])] if h.get("do") else []))
+             for h in v["hand"]]
+    users = [r for h, r in hands if h.get("group") == "users"]
+    hands = [r for h, r in hands if h.get("group") != "users"]
+    parts = [group("Access", access, info="" if alone else OFFBOARD_ACCESS_INFO)]
+    if users:
+        parts.append(group("Users in the apps", users, desc=USERS_DESC, info=USERS_INFO))
+    if v["steps"]:
+        parts.append(group("Rotate", tied([field(s["title"], "rotate:" + s["key"], "switch", s["on"], sub=s["why"]) for s in v["steps"]],
+                                          {"rotate:" + s["key"]: "rotate:" + s["with"] for s in v["steps"] if s.get("with")}), info=OFFBOARD_INFO))
+    if hands:
+        parts.append(group("By hand", hands, desc="What only you can change. Listed until done."))
+    return dict(head, title="Offboard %s" % name, parts=[sheet(parts, "account-offboard-go:" + name, "Offboard %s" % name, "", own=True, style="destructive", ask=[
+        "Offboard %s?" % name, "Their access ends now%s Then the control node rotates what is switched on.%s" % (
+            "." if alone else ", in the apps too. " + LOSES, v.get("warning", "")), "Offboard"])])
 
 
 def _offboard_state(name, rec):
@@ -5811,7 +5836,7 @@ def _offboard_state(name, rec):
             d = h["key"][len("added:"):]
             first = [button("Remove…", "device-remove:" + d, "flat", ["Take %s off the VPN?" % d, "Its connection stops working at once.", "Remove"])]
         else:
-            first = [button("Open", h["do"], "flat")] if h.get("do") else []
+            first = [button(h.get("open") or "Open", h["do"], "flat")] if h.get("do") else []
         return first + [button("Done", "offboard-done:%s:%s" % (name, h["key"]))]
     going = {s["key"] for s in rec["steps"] if s["state"] != "skipped"}
     ends = [s for s in rec["steps"] if s["key"].partition(":")[0] in ("account", "controller", "device")]
@@ -5821,10 +5846,12 @@ def _offboard_state(name, rec):
             rotations.append(line(step))
             rotations.extend(row(desk, why, lines=0) for desk, why in (step.get("disk_waits") or {}).items())
     parts = [group("Access", [line(s) for s in ends]), group("Rotate", rotations, info=OFFBOARD_INFO)]
-    if rec["hand"]:
-        parts.append(group("By hand", [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h),
-                                           info=info_of(h.get("info"))) for h in rec["hand"]]))
-    return parts
+    for title, which, more in (("Users in the apps", "users", {"desc": USERS_DESC, "info": USERS_INFO}), ("By hand", None, {})):
+        rows = [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h), info=info_of(h.get("info")))
+                for h in rec["hand"] if h.get("group") == which]
+        if rows:
+            parts.insert(1 if which else len(parts), group(title, rows, **more))
+    return [p for p in parts if p["rows"]]
 
 
 def offboard_rows(recs):
@@ -6281,19 +6308,51 @@ def admin_here_row(name, on, mine=False):
                                                    "An admin logged in there then acts as admin.", "Allow"]})
 
 
-def controller_person_place(name, now, people, phone=False, admin_here=None, mine=False):
+def add_controller_place(people):
+    """Add controller, asked whose it is (`people`: addone.person_field): then its invite."""
+    return {"key": "add-controller", "title": "Add controller", "sub": "", "back": {"to": "/controllers", "label": "Controllers"}, "parts": [
+        sheet([group("Controller invite", [add_rows(f) for f in addone.person_field(people, controller=True)])], "add-controller-make", "Make invite",
+              "Works once, for 15 minutes.", own=True)]}
+
+
+def persons_things(name, things, account=False):
+    """What belongs to a person, under Person…, with the way to Offboard… for somebody who has no account to do it at.
+    `things`: persons.Persons.theirs."""
+    rows = [row(n, "Controller", gap=True) for n in things.get("controllers") or []] + \
+        [row(n, "Device", gap=True) for n in things.get("devices") or [] if n not in (things.get("controllers") or [])]
+    return [group(name, rows, buttons=[button("Offboard %s…" % name, "account-offboard:" + name, "flat")])] if name and rows else []
+
+
+def device_person_place(name, now, people, things=None):
+    """Whose a device or a desktop is, a page of its own (its ⋮): an account, or a name typed here; empty for nobody."""
+    fields = addone.person_field(people or {"accounts": False, "names": []})
+    if people and people["accounts"] and now and now not in [c["value"] for c in fields[0]["choices"]]:
+        fields[0]["choices"].append({"value": now, "label": now})
+    return {"key": "device-person", "title": name, "sub": "Person", "back": {"to": "/devices", "label": "Devices"},
+            "parts": [sheet([group("Person", [add_rows(dict(fields[0], label="Used by"), now)])], "device-person-set:%s" % name, "Save", "", own=True)]
+            + persons_things(now, things or {})}
+
+
+def controller_person_place(name, now, people, phone=False, admin_here=None, mine=False, names=None, things=None):
     """Whose a controller is, a page of its own (its ⋮, or Set person… while nobody was asked): the network's accounts, for a
     computer also "shared" (who is logged in there), or nobody. The audit log and what others see then name the person.
-    A shared one has its "Admin here" under it (`admin_here`: on or off; None: not known here)."""
-    opts = [(p["name"], "%s (%s)" % (p["name"], p["display"]) if p.get("display") not in (None, "", p["name"]) else p["name"])
-            for p in people or []]
-    if now and now not in ("*", "-") and now not in [v for v, _l in opts]:
-        opts.append((now, now))
-    opts = [("", "Choose…")] * (not now) + opts + ([] if phone else [("*", "Shared: whoever is logged in")]) + [("-", "Nobody: its own name")]
-    return {"key": "controller-person", "title": name, "sub": "Person", "back": {"to": "/controllers", "label": "Controllers"},
-            "parts": [{"kind": "form", "title": "Person", "do": "controller-person-set:%s" % name, "info": PERSON_INFO,
-                       "fields": [{"name": "person", "label": "Used by", "kind": "choice", "value": now or "", "options": opts}],
-                       "submit": button("Save", "controller-person-set:%s" % name, "suggested")}]
+    A shared one has its "Admin here" under it (`admin_here`: on or off; None: not known here). `names`: the ones in use in a network
+    without accounts, where a name is typed (None: it has accounts); `things`: what else is this person's (persons_things)."""
+    back = {"to": "/controllers", "label": "Controllers"}
+    person = "" if now in ("*", "-") else now
+    if names is not None:
+        f = dict(addone.person_field({"accounts": False, "names": [(n, n) for n in names]})[0], label="Used by")
+        rows = [add_rows(dict(f, help=""), person)]
+    else:
+        opts = [(p["name"], "%s (%s)" % (p["name"], p["display"]) if p.get("display") not in (None, "", p["name"]) else p["name"])
+                for p in people or []]
+        if person and person not in [v for v, _l in opts]:
+            opts.append((person, person))
+        opts = [("", "Choose…")] * (not now) + opts + ([] if phone else [("*", "Shared: whoever is logged in")]) + [("-", "Nobody: its own name")]
+        rows = [field("Used by", "person", "choice", now or "", options=opts)]
+    return {"key": "controller-person", "title": name, "sub": "Person", "back": back,
+            "parts": [sheet([group("Person", rows, info=PERSON_INFO)], "controller-person-set:%s" % name, "Save", "", own=True)]
+            + persons_things(person, things or {})
             + ([group("", [admin_here_row(name, admin_here, mine)])] if now == "*" and admin_here is not None else [])}
 
 
@@ -6378,14 +6437,16 @@ def controllers(net):
         rows.append(row("No list of controllers here", "The control node keeps it, and this network has none yet."))
     accounts = "accounts" in (net.get("mode"), (net.get("admins") or {}).get("mode"))
     people = (net.get("admins") or {}).get("state") in ("on", "off")        # (the network has accounts, and they answer)
+    named = people or (net.get("admins") or {}).get("state") == "none"      # (without accounts a name is typed, and nobody is asked for one)
+    alone = sum("person" in x for x in c) == 1 if isinstance(c, list) else False
     for x in c if isinstance(c, list) else []:
-        # (not for the controller asking: nobody sets whose their own controller is, Control.set_person)
+        # (not for the controller asking: nobody sets whose their own controller is, but for the only one: Control.set_person)
         whose = [{"label": "Person…", "line": "Who the audit log names", "do": "controller-person:%s" % x["name"]}] \
-            if people and "person" in x and not x.get("me") else []
+            if named and "person" in x and (not x.get("me") or alone and not x["person"]) else []
         words = "Control node" if accounts and x["name"] == "control" else x.get("words") or areas.controller_words(x["name"], x.get("kind"))
         rows.append(row(x["name"], " · ".join(w for w in (words, of_person(x.get("person")), "admin here" if x.get("admin_here") else "") if w),
                         tag="this controller" if x.get("me") else "", mark=("controller", x["name"]), gap=True,
-                        buttons=[button("Set person…", "controller-person:%s" % x["name"])] if whose and not x["person"] else [],
+                        buttons=[button("Set person…", "controller-person:%s" % x["name"])] if whose and people and not x["person"] else [],
                         menu=whose + ([{"label": "Lost or stolen…", "line": "Rotate keys: what it knew; Remove… takes it off", "do": "lost"},
                               {"label": "Remove…", "line": "It can no longer open the secret store", "apart": True,
                                "do": "remove-controller:%s" % x["name"],
@@ -6405,6 +6466,8 @@ def controllers(net):
     if not accounts and (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
     parts += waiting_devices(net.get("joining"))        # (what waits for a person first)
+    if net.get("leaving"):                              # (somebody without an account: they stand in no list of Accounts)
+        parts.append(group("Offboarding", offboard_rows(net["leaving"])))
     if "admins" in net:
         parts.append(admins_group(net["admins"] or {}))
     parts.append(group("Controllers", rows, info=CONTROLLERS_INFO,
@@ -6731,7 +6794,7 @@ def rotate_keys(net, rot):
         parts.append(group("Master WireGuard keys", rows,
                            info="Announce, switch (maintenance window), finish a day later. WireGuard-only devices need a new config."))
     if side_page and net.get("mode") != "accounts":
-        parts.append({"kind": "form", "title": "Network password", "do": "page-password", "where": "page",
+        parts.append({"kind": "form", "title": "Network password", "do": "page-password", "where": "page", "key": "network-password",
                       "info": "The new one has 12 characters or more.",
                       "submit": button("Change password", "page-password"),
                       "fields": [{"kind": "password", "name": "old", "label": "Current password", "required": True,

@@ -40,10 +40,11 @@ class WordsTest(unittest.TestCase):
         self.assertEqual([[b["do"] for b in r.get("buttons") or []] for r in rows], [["controller-person:pixel"], [], [], [], []])
         self.assertEqual([[m["label"] for m in r.get("menu") or []] for r in rows],
                          [["Person…", "Lost or stolen…", "Remove…"], [], ["Person…"], ["Person…"], []])     # (not one's own)
-        net["admins"] = {"state": "none"}                           # no accounts in this network: nothing to choose from
+        net["admins"] = {"state": "none"}                           # no accounts in this network: a name can be typed, nobody asks for one
         rows = next(p for p in ui.controllers(net)["parts"] if p.get("title") == "Controllers")["rows"]
-        self.assertEqual([m["label"] for m in rows[0]["menu"]], ["Lost or stolen…", "Remove…"])
-        opts = lambda *a, **k: [v for v, _l in ui.controller_person_place(*a, **k)["parts"][0]["fields"][0]["options"]]     # noqa: E731
+        self.assertEqual([m["label"] for m in rows[0]["menu"]], ["Person…", "Lost or stolen…", "Remove…"])
+        self.assertEqual([r.get("buttons") for r in rows if r.get("buttons")], [])
+        opts = lambda *a, **k: [o["value"] for o in ui.controller_person_place(*a, **k)["parts"][0]["parts"][0]["rows"][0]["field"]["options"]]     # noqa: E731
         people = ui.account_people(PEOPLE)
         self.assertEqual(opts("lime", "", people), ["", "anna", "bert", "*", "-"])
         self.assertEqual(opts("pixel", "gone", people, phone=True), ["anna", "bert", "gone", "-"])      # (its account was removed)

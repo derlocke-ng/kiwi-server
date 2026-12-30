@@ -175,13 +175,14 @@ def board_context(hosts, said, data, control=""):
             "dns": str(gw["address"]).split("/")[0] if gw else ""}
 
 
-def fields(form, router="", presets=(), groups=(), default_group="", provider=None, board=None):
+def fields(form, router="", presets=(), groups=(), default_group="", provider=None, board=None, people=None):
     """The fields of a way's form (ways()[i]["form"]): [{name, label, type, help, required,
     default, ...}]. `type`: text, password, choice (`choices`: [{value, label}]), check (true or false), apps (the
     module names ticked, from GET /api/machines/add's `apps`), sign-in and server (a hosting provider's login
     and the server picked from its list). `router`: the default gateway the network knows ("" asks for it,
     as the page does); `presets`: starts(); `groups`: the control node's group_choices() for a desktop;
-    `provider`: (id, name) of the hosting provider of the master's `netcup` way; `board`: board_context(), for a board's."""
+    `provider`: (id, name) of the hosting provider of the master's `netcup` way; `board`: board_context(), for a board's;
+    `people`: whose a desktop may be (addone.person_field)."""
     def picker():
         return [_f("preset", "Preset", "choice", "Where the ticks start; then tick what else it runs.", default="cloud",
                    choices=[{"value": k, "label": t, "apps": ms} for k, t, ms in presets]),
@@ -229,7 +230,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
         # (a choice as one text: "family: every app")
         return [dict(f, help="", info=f["help"], **({"choices": [{"value": c["value"], "label": ": ".join(x for x in (c["label"], c.get("sub")) if x)}
                                                                  for c in f["choices"]]} if f.get("choices") else {}))
-                for f in addone.fields("desktop", groups, default_group) if f["name"] != "manage"]
+                for f in addone.fields("desktop", groups, default_group, people=people) if f["name"] != "manage"]
     if form == "bare":
         return [name, os_pick, at_boot_field()]
     return []

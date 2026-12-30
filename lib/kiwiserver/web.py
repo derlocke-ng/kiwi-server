@@ -6169,9 +6169,9 @@ def make_app(control: Control):
         p = providersmod.PROVIDERS.get(w["key"])
         return (p.id, p.name) if p else None
 
-    def way_fields(kind, w, router, presets, groups, default_group):
+    def way_fields(kind, w, router, presets, groups, default_group, people=None):
         return addflow.fields(w["form"], router, presets, groups if kind == "desktop" else (), default_group, provider_of(w),
-                              board=control.board_context() if w["form"] == "board" else None)
+                              board=control.board_context() if w["form"] == "board" else None, people=people if kind == "desktop" else None)
 
     def media_json(name, busy=None, sha=False, desktop=False):
         """{state, size, kind, file, sha256, url}: a machine's or desktop's install media for the API."""
@@ -6269,7 +6269,7 @@ def make_app(control: Control):
             return {"kind": "device", "name": name, "job": jid, "next": None}
         elif form == "desktop":
             made = control.add_one("desktop", text("name"), text("group"), False, text("traffic") or None, who, base,
-                                   vpn=v.get("vpn") is not False)
+                                   vpn=v.get("vpn") is not False, person=text("person"))
             return {"kind": "desktop", "name": made["name"], "join_code": made["join_code"], "job": None, "next": None}
         else:
             raise KiwiError("no such way")
@@ -6294,7 +6294,8 @@ def make_app(control: Control):
             why = "%s: the install methods here are %s." % (next(t for k, t, _x in addflow.KINDS if k == kind), ", ".join(keys))
             return JSONResponse({"error": why, "wrong": {"way": why}}, status_code=400)
         groups = await run_in_threadpool(control.group_choices) if kind == "desktop" else []
-        flds = way_fields(kind, w, router, addflow.starts(schema.get("roles")), groups, info.get("default_group") or "")
+        people = await run_in_threadpool(control.persons().choices) if kind == "desktop" else None
+        flds = way_fields(kind, w, router, addflow.starts(schema.get("roles")), groups, info.get("default_group") or "", people)
         values, wrong = checked(body, flds, schema.get("modules"))
         if wrong:
             return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
@@ -6317,12 +6318,12 @@ def make_app(control: Control):
         from . import config as configmod
         info, master, schema, router = add_context()
         presets = addflow.starts(schema.get("roles"))
-        groups = control.group_choices()
+        groups, people = control.group_choices(), control.persons().choices()
         default_group = info.get("default_group") or ""
         kinds = [{"kind": k, "title": t, "text": x,
                   "ways": [{"way": w["key"], "title": w["title"], "text": ("Untested. " if w.get("untested") else "") + w["text"],
                             "untested": bool(w.get("untested")), "form": w["form"],
-                            "fields": way_fields(k, w, router, presets, groups, default_group)}
+                            "fields": way_fields(k, w, router, presets, groups, default_group, people)}
                            for w in addflow.ways(k, not master, master)]} for k, t, x in addflow.KINDS]
         sites = sorted({str(m.get("site") or "home") for m in placed([])[0] if m.get("role") and m["role"] != "master"})
         return {"steps": addflow.ASK, "kinds": kinds,

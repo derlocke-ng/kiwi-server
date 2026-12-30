@@ -419,6 +419,19 @@ class TestProvisionApi(StoreBase):
                                 "job": None, "next": None})
         self.assertEqual(headers.get("Cache-Control"), "no-store")
         self.assertEqual(self.audit(1)[0]["user"], "phone")
+        # whose it is, as on the page's form: one of the accounts
+        from kiwiserver import persons
+        with mock.patch.object(controlmod.Control, "add_computer", added), \
+                mock.patch.object(persons.Persons, "accounts", lambda _s: [{"name": "anna", "display": "Anna Example"}]):
+            got = self.call("GET", "/api/machines/add")[1]
+            person = [f for k in got["kinds"] if k["kind"] == "desktop" for f in k["ways"][0]["fields"] if f["name"] == "person"]
+            self.assertEqual([c["value"] for c in person[0]["choices"]], ["", "anna"], person)
+            st, made, _h = self.call("POST", "/api/machines/add", {"kind": "desktop", "way": "desktop", "name": "lap", "person": "anna"})
+            self.assertEqual((st, made.get("name")), (200, "lap"), made)
+            st, out, _h = self.call("POST", "/api/machines/add", {"kind": "desktop", "way": "desktop", "name": "lap2", "person": "bob"})
+            self.assertEqual((st, list(out["wrong"])), (400, ["person"]), out)
+            whose = self.c.persons()
+            self.assertEqual((whose.of_devices(), "lap2" in whose.there()), ({"lap": "anna"}, False))
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "desktop", "way": "desktop"})
         self.assertEqual((st, list(out["wrong"])), (400, ["name"]), out)
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "desktop", "way": "desktop", "name": "x", "vpn": "yes"})

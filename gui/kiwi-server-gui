@@ -6724,10 +6724,8 @@ class DeviceDialog(Area):
         if locked and not why:
             why = "the secret store is closed: open it and its state shows"
         have = self.clients()
-        if not hasattr(self, "whose"):      # (asked once a window; Person… draws it anew)
-            self.whose = {}
-            self.persons_anew()
-        desks = [{"name": n, "kind": have[n].get("kind") or "", "person": self.whose.get(n, ""),
+        persons = machtable.persons_of(machtable.whose_of(folder))
+        desks = [{"name": n, "kind": have[n].get("kind") or "", "person": persons.get(n, ""),
                   "report": None if reports is None or why else reports.get(n),
                   "why": why or ("no report of it yet" if reports is not None and n not in reports else "")} for n in sorted(have)]
         try:
@@ -6736,13 +6734,6 @@ class DeviceDialog(Area):
             return self.col.show([Adw.StatusPage(title="Devices unavailable", description=GLib.markup_escape_text(str(e)))])
         net = {"devices": devices, "info": info, "locked": locked, "desktops_seen": desks}
         self.col.show(self.win.ui_long(self, uimod.devices(net, self.q.get_text()), "/devices", self.draw_shared, entry=self.q))
-
-    def persons_anew(self):
-        """Whose each device is, from the control node (`control persons`), into the lists."""
-        def got(answer):
-            self.whose = {d: p["name"] for p in (answer or {}).get("persons") or [] for d in p["devices"]}
-            self.draw_shared()
-        self.win.with_persons(got)
 
     def use_network(self):
         from kiwiserver import qr, util

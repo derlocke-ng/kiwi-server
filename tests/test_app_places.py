@@ -612,16 +612,17 @@ class AppPlaces(unittest.TestCase):
             self.assertEqual(did, ["sync", ("pixel", "carla")], own)
 
     def test_a_desktop_in_devices_has_its_person(self):
-        self.w.with_persons.side_effect = lambda then: then({"persons": [{"name": "carla", "devices": ["carlas-pc"]}]})
+        os.makedirs(os.path.join(self.w.doc.dir, "secrets"))
+        with open(os.path.join(self.w.doc.dir, "secrets", "controllers.json"), "w") as fh:
+            json.dump({"controllers": {}, "devices": {"carlas-pc": {"person": "carla"}}}, fh)
         d = types.SimpleNamespace(win=self.w, col=mock.Mock(), q=mock.Mock(get_text=lambda: ""), clients=lambda: {"carlas-pc": {"kind": ""}, "office-pc": {}})
-        self.env.update(accessmod=mock.Mock(DeviceError=KeyError), machtable=mock.Mock(device_rows=lambda *a: [], device_names=lambda *a: []))
-        bind(d, self.env, "DeviceDialog", "draw_shared", "persons_anew")
+        self.env.update(accessmod=mock.Mock(DeviceError=KeyError))
+        bind(d, self.env, "DeviceDialog", "draw_shared")
         d.draw_shared()
         drawn = json.dumps(self.w.ui_long.call_args.args[1], default=str)
         self.assertIn("device-person:carlas-pc", drawn)
         self.assertIn("Whose it is: carla", drawn)
         self.assertIn("device-person:office-pc", drawn)
-        self.w.with_persons.assert_called_once()
 
     def test_what_the_takeover_of_users_says(self):
         for got, words in (({"job": "j7"}, "The control node hands over on fig now: Activity shows it"), ({"users": [{"user": "carla", "account": "carla", "done": True}]}, "Handed over on fig"),

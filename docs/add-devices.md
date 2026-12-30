@@ -12,7 +12,7 @@ the same steps under *Devices*.
 
 1. Install Kiwi on the phone: [how](https://kiwi-network.eu/docs/server/kiwi/install/).
 2. On the control page, give the phone a name and choose its group. The page says what each group may reach.
-3. If the network has groups, *Controller* requires one with *Admin services* and is ticked by default for that group.
+3. If the network has groups, *Controller* picks one with *Admin services* and offers only such groups.
    Untick it if the phone should only use the VPN.
 4. Scan the QR code with Kiwi. A controller invite works once, within 15 minutes. [Put a phone on the network](https://kiwi-network.eu/docs/server/kiwi/join/) shows where to press.
 

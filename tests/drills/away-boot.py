@@ -31,7 +31,7 @@ NETS = {"lk461-nat": "<forward mode='nat'/><bridge name='lk461n' stp='off' delay
 IMAGES = {"debian": D + "/img/debian-13-generic-amd64.qcow2", "fedora": os.path.dirname(D) + "/kiwi-lab/fedora-45.qcow2"}
 
 WORLD = r'''#!/bin/bash
-# world knocks: the connections to the public port so far. world internet on|off. world cable home|hotel|none|off (none: a cable in, and no DHCP), world phone on|off, world home|public on|off, world t home|public ARGS (the key script), world asked home|public
+# world knocks: the connections to the public port so far. world internet on|off|nomaster (the master's packets are dropped, names are answered). world cable home|hotel|none|off (none: a cable in, and no DHCP), world phone on|off, world home|public on|off, world t home|public ARGS (the key script), world asked home|public
 C=$(ip -br link | awk '$3 == "52:54:00:46:1c:01" {print $1}'); U=$(ip -br link | awk '$3 == "52:54:00:46:1c:02" {print $1}')
 serve() { # NAME CARD ADDRESS
     pkill -f "[d]nsmasq.*$1.pid"; sleep .2
@@ -47,7 +47,8 @@ nft list table inet knocks >/dev/null 2>&1 || { nft 'table inet knocks { chain p
     nft add rule inet knocks pre iifname "{ $C, $U }" ip daddr 203.0.113.1 'tcp flags & (syn | ack) == syn' counter; }
 case "$1 $2" in
 "internet "*) nft 'table inet outside; flush table inet outside; table inet outside { chain pre { type filter hook prerouting priority -300; }; }'
-    [ "$2" = on ] || { nft add rule inet outside pre iifname "{ $C, $U }" ip daddr 203.0.113.1 counter drop; nft add rule inet outside pre iifname "{ $C, $U }" meta l4proto "{ tcp, udp }" th dport 53 counter drop; } ;;
+    [ "$2" = on ] || nft add rule inet outside pre iifname "{ $C, $U }" ip daddr 203.0.113.1 counter drop
+    [ "$2" != off ] || nft add rule inet outside pre iifname "{ $C, $U }" meta l4proto "{ tcp, udp }" th dport 53 counter drop ;;
 "cable "*) pkill -f "[d]nsmasq.*cable.pid"; ip addr flush dev "$C"; ip route del blackhole 192.168.50.0/24 2>/dev/null; ip link set "$C" up
     case $2 in home) ip addr add 192.168.50.1/24 dev "$C"; ip addr add 192.168.50.30/24 dev "$C"; serve cable "$C" 192.168.50.1 ;;
     hotel) ip addr add 10.20.30.1/24 dev "$C"; ip route add blackhole 192.168.50.0/24; serve cable "$C" 10.20.30.1 ;; esac ;;
@@ -143,7 +144,15 @@ CASES = {
     "docked-pw": ("away", "none", 0, 1, 1, "auto", 0.5, "that cable alone, the password typed at once"),
     "docked-phone-pw": ("away", "none", 1, 1, 1, "auto", 0.5, "that cable and the phone, the password typed at once"),
     "docked-base-pw": ("base", "none", 0, 1, 1, "auto", 0.5, "that cable alone, the slot for home alone: the measure"),
+    "home-no-master": ("away", "home", 0, 1, "dead", "auto", None, "at home, only the master does not answer"),
+    "home-no-master-demand": ("away", "home", 0, 1, "dead", "home:12", None, "the same On demand: 12 s after the prompt Unlock disk"),
     "home-no-internet-demand": ("away", "home", 0, 1, "cut", "home:12", None, "the same On demand: 12 s after the prompt Unlock disk"),
+    # (Bluefin, Silverblue: their image's boot system, without Kiwi Agent's part, both slots and the kernel argument for the network. Fedora only)
+    "image-home": ("image", "home", 0, 1, 1, "auto", None, "an image's boot system at home"),
+    "image-home-away-demand": ("image", "home", 0, 1, 1, "never", None, "the same, away On demand, and nobody presses anything"),
+    "image-home-no-internet": ("image", "home", 0, 1, "cut", "auto", None, "the same, the master and every name server away"),
+    "image-home-no-master": ("image", "home", 0, 1, "dead", "auto", None, "the same, only the master does not answer"),
+    "image-cable": ("image", "hotel", 0, 1, 1, "auto", None, "the same away by cable"),
     "home-phone": ("away", "home", 1, 1, 1, "auto", None, "at home with the phone in: the same"),
     "home-demand": ("away", "home", 0, 1, 1, "home:8", None, "On demand at home: 8 s after the prompt Unlock disk opens the home's key"),
     "home-demand-base": ("base", "home", 0, 1, 1, "home:8", None, "the same, the slot for home alone: the measure"),
@@ -169,7 +178,7 @@ def wrong(case, res):
             out.append("it opened without the password")
         elif at["up"] - at["typed"] > 15:
             out.append("%.1f s after the password" % (at["up"] - at["typed"]))
-    if disk != "away" or cable in ("off", "none") and not phone:
+    if disk not in ("away", "image") or cable in ("off", "none") and not phone:
         if asked["knocks"]:
             out.append("the public port was asked without a slot or a network")
     elif not cable.startswith("home") and not asked["knocks"] and typed != 0.5:
@@ -299,9 +308,12 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
 
     def one(self, system, case, number, timeout=100):
         disk, cable, phone, home, public, who, typed, _what = CASES[case]
+        boot, net = disk, ""
+        if disk == "image":
+            disk, boot, net = "away", "base", " rd.neednet=1 ip=dhcp"
         self.world("cable %s" % ("home" if cable in ("off", "home-usb") else cable))
         self.world("phone %s" % ("on" if phone and cable != "home-usb" else "off"))
-        self.world("internet %s" % ("off" if public == "cut" else "on"))
+        self.world("internet %s" % {"cut": "off", "dead": "nomaster"}.get(public, "on"))
         self.world("home %s" % ("on" if home else "off"))
         self.world("public on")
         self.world("back now")              # (after a run that was cut off)
@@ -316,7 +328,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         if not public:
             self.world("public off")
         uuid = self.sh("cat %s/boot-%s/uuid" % (D, system)).strip()
-        more = "" if system == "debian" else " rd.luks.uuid=%s rd.luks.name=%s=lap enforcing=0" % (uuid, uuid)
+        more = "" if system == "debian" else " rd.luks.uuid=%s rd.luks.name=%s=lap enforcing=0" % (uuid, uuid) + net
         usb = "<interface type='network'><mac address='52:54:00:46:1a:01'/><source network='%s'/><model type='usb-net'/></interface>" % ("lk461-cable" if cable == "home-usb" else "lk461-usb") if phone else ""
         xml = """<domain type='kvm'><name>lk461-lap</name><memory unit='MiB'>2048</memory><vcpu>2</vcpu><cpu mode='host-passthrough'/>
 <os><type arch='x86_64' machine='q35'>hvm</type><kernel>%s/boot-%s/vmlinuz</kernel><initrd>%s/boot-%s/initrd-%s</initrd><cmdline>root=/dev/mapper/lap ro console=ttyS0,115200%s</cmdline></os>
@@ -324,7 +336,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
 <disk type='file' device='disk'><driver name='qemu' type='qcow2' cache='unsafe'/><source file='%s/run.qcow2'/><target dev='vda' bus='virtio'/><serial>lk461lap</serial></disk>
 <interface type='network'><mac address='52:54:00:46:1b:01'/><source network='lk461-cable'/><model type='e1000e'/><link state='%s'/></interface>%s
 <serial type='unix'><source mode='bind' path='/run/lk461-lap.sock'/></serial><rng model='virtio'><backend model='random'>/dev/urandom</backend></rng></devices></domain>""" % (
-            D, system, D, system, disk, more, D, "down" if cable in ("off", "home-usb") else "up", usb)
+            D, system, D, system, boot, more, D, "down" if cable in ("off", "home-usb") else "up", usb)
         before, knocks = {n: int(self.world("asked " + n) or 0) for n in ("home", "public")}, int(self.world("knocks"))
         self.sh("cd %s; virsh -q -c qemu:///system destroy lk461-lap >/dev/null 2>&1; rm -f run.qcow2; qemu-img create -q -f qcow2 -b %s-%s.qcow2 -F qcow2 run.qcow2; cat > run.xml"
                 % (D, system, disk), xml.encode())

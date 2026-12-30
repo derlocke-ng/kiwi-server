@@ -421,6 +421,10 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   Tang server at home answers. A typed LUKS password never waits for it. Debian: by the cable, and by a phone's USB tethering in a network
   namespace of its own (`cdc_ether`, `cdc_ncm`, `rndis_host`). Fedora: both by NetworkManager, which the loop starts. rpm-ostree systems keep the boot system of
   their image: both slots one after the other, by the cable only.
+- **At home nothing depends on a master or the Internet.** The slot for away is left alone while the LAN may still come: 6 s for a card without a
+  link, 15 s for a cable without an address (Debian 20 s). After that a phone's turn comes, so a dock or a cable to a NAS ends there too.
+  Clevis's own loop tries both slots in turn and has no time limit, so it can stand still at a master that does not answer: the loop tries the
+  slot for home itself (Debian: from 15 s after the prompt). On Fedora, Clevis's own loop waits until the LAN has an address (45 s at most).
 - **Every PC bound to a Tang server gets that part**, away from home or not: Fedora's boot system has no network of its own, so such a PC never
   opened by itself at home. It goes with the binding.
 - **Which computers are offered** under the switch: those whose SMBIOS chassis type is portable. Any other has *Away from home* on its own

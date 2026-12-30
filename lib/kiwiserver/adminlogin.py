@@ -14,7 +14,7 @@ def factor_setting(data):
     """The local setting tells us when to ask again. Only Accounts knows which rules apply to this person."""
     defaults = data.get("defaults") or {}
     for name, host in (data.get("hosts") or {}).items():
-        role = (host or {}).get("role", defaults.get("role"))
+        role = (host or {}).get("role") or defaults.get("role")
         settings = config.deep_merge(defaults.get(role) or {}, (host or {}).get(role) or {})
         if "accounts" in (settings.get("modules") or []):
             return name, bool((settings.get("accounts") or {}).get("second_factor"))
@@ -23,15 +23,19 @@ def factor_setting(data):
 
 class LoginFactor:
     """One answer per login, shared by its tabs and every refresh of its cookie."""
+    AGAIN = 300                 # seconds until Accounts that did not answer are asked again (they start again with the apply that brings the rule)
+
     def __init__(self):
         self.lock = threading.Lock()
         self.setting = self.pending = None
         self.limited = self.announced = False
+        self.again = 0
 
     def check(self, control, name, done, signing_in):
         with self.lock:
             setting, applied, changed = control.factor_policy()
-            if not signing_in and self.setting == setting and self.pending in (None, applied) and not (done and self.limited):
+            if not signing_in and self.setting == setting and self.pending in (None, applied) and not (done and self.limited) \
+                    and not (self.again and control.clock() >= self.again):
                 return self.limited
             try:
                 answer = control.accounts("login", name) if control.has_accounts() else dict(required=False, second_factor=False)
@@ -41,23 +45,23 @@ class LoginFactor:
             except (util.KiwiError, OSError, ValueError, TypeError, AttributeError) as e:
                 joinlogin.factor_warning(name, e)
                 # An unanswered login goes on. An existing limit needs confirmation before it can be lifted.
-                self.setting, self.pending = setting, None
+                self.setting, self.pending, self.again = setting, None, control.clock() + self.AGAIN
                 if done and self.limited:
                     raise util.KiwiError("Accounts did not answer. Try again.")
                 return self.limited
-            limited = answer["required"] and not answer["second_factor"]
-            if limited and not self.announced:
-                control.audit("account:" + name, "%s logged in without a second factor and has to add one" % name)
-                self.announced = True
-            elif self.limited and answer["second_factor"]:
-                control.audit("account:" + name, "%s added a second factor" % name)
-            self.limited = limited
+            before, self.limited, self.again = self.limited, answer["required"] and not answer["second_factor"], 0
             if answer["required"]:
                 control.admin_login.note_factor(name, self.limited)
             # Save can precede Apply. If Accounts still has the old rule, ask once when its machine takes the change.
             waiting = changed or (setting[1] and self.setting != setting)
             self.pending = applied if waiting and answer["required"] != setting[1] else None
             self.setting = setting
+            # (last: a full disk that takes no line leaves what was found out as it is)
+            if self.limited and not self.announced:
+                self.announced = True
+                control.audit("account:" + name, "%s logged in without a second factor and has to add one" % name)
+            elif before and answer["second_factor"]:
+                control.audit("account:" + name, "%s added a second factor" % name)
             return self.limited
 
 
@@ -146,7 +150,9 @@ class Switch:
 
     def note_factor(self, name, missing):
         with self.reading:
-            names = self.without or []
+            names = self.without
+            if names is None:           # (nobody has said yet who else has none: one name alone would read as all of them)
+                return
             if missing and name not in names:
                 self.without = names + [name]
             elif not missing and name in names:

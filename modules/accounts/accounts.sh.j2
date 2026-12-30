@@ -364,11 +364,11 @@ case "${1:-}" in
         : > "$work/password_factors"
         while read -r n; do
             if ! (name_ok "$n") || ! k person credential status "$n" > "$work/status" 2>/dev/null; then
-                grep -Fxq "$n" "$work/admins" && exit 4
+                grep -Fxq -- "$n" "$work/admins" && exit 4
                 complete=
                 continue
             fi
-            if grep -Fxq "$n" "$work/admins" && grep -Eq "$factors" "$work/status"; then
+            if grep -Fxq -- "$n" "$work/admins" && grep -Eq "$factors" "$work/status"; then
                 printf '"%s"\n' "$n" >> "$work/enrolled"
             fi
             # A password can be used even beside a passkey. No password: look at the person's passkeys instead.

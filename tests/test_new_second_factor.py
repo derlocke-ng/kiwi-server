@@ -2,6 +2,7 @@
 import os
 import sys
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
@@ -37,12 +38,12 @@ class SecondFactor(locks.LockBase):
             self.assertEqual(self.c.session(self.token), "account:mira")
             self.assertNotIn("factor", self.token)
             self.later(0.1)
-            for path in ("/", "/machines", "/login", "/accounts", "/healthz"):
+            for path in ("/", "/machines", "/accounts", "/settings"):
                 code, _, headers = self.send(path, cookie=self.cookie, Accept="text/html")
                 self.assertEqual((code, headers["location"]), (303, "/second-factor"))
                 self.took(headers)
             self.assertEqual(self.get("/second-factor")[0], 200)
-            for path in ("/api/me", "/api/v1/me", "/api/v1/events", "/api/charge", "/controllers?format=json"):
+            for path in ("/api/me", "/api/v1/me", "/api/v1/events", "/controllers?format=json"):
                 self.assertEqual(self.get(path), (403, REFUSED))
             self.assertEqual(self.form("/api/jobs/x/stop"), (403, REFUSED))
             self.assertEqual(self.send("/lock", cookie=self.cookie, form={"csrf": self.c.csrf(self.token)})[2]["location"], "/second-factor")
@@ -51,6 +52,77 @@ class SecondFactor(locks.LockBase):
             self.assertEqual(self.form("/logout")[0], 303)
             self.assertFalse(self.c.session(self.token))
         self.assertEqual(self.c.accounts.call_args_list, [mock.call("login", "mira")] * 3)
+
+    def test_the_ways_in_and_a_controllers_key_stay_open(self):
+        c = self.c
+        c.store.add("phone", locks.store.keygen(c.store.pq())[1])
+        self.assertEqual(self.by_account(), (303, "/second-factor"))
+        for path in ("/healthz", "/login", "/login/help", "/recover"):
+            code, _, headers = self.send(path, cookie=self.cookie, Accept="text/html")
+            self.assertNotEqual(headers.get("location"), "/second-factor", path)
+            self.assertIn(code, (200, 303), path)
+        status, body, _ = self.send("/api/me", who="phone", cookie=self.cookie)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.get("/api/me"), (403, REFUSED))
+
+    def test_accounts_that_are_away_during_the_apply_are_asked_again(self):
+        self.setting(False)
+        self.answer.update(required=False)
+        self.by_account()
+        self.setting(True)
+        self.answer.update(required=True)
+        self.c.accounts.side_effect = util.KiwiError("starting")
+        with mock.patch.object(util, "warn"):
+            for _ in range(2):
+                self.assertEqual(self.get("/api/me")[0], 200)
+        self.assertEqual(self.c.accounts.call_count, 2)         # (the login, and once since: no page waits for them each time)
+        self.c.accounts.side_effect = None
+        self.assertEqual(self.get("/api/me")[0], 200)
+        factor = next(iter(self.c._login_factors.values()))
+        factor.again -= factor.AGAIN
+        self.assertEqual(self.get("/api/me"), (403, REFUSED))
+        self.assertEqual(self.c.accounts.call_count, 3)
+
+    def test_a_full_disk_takes_no_line_and_keeps_nobody(self):
+        self.by_account()
+        self.answer.update(second_factor=True)
+        audit = self.c.audit
+
+        def full(who, what, **more):
+            if "second factor" in what:
+                raise OSError(28, "No space left on device")
+            return audit(who, what, **more)
+        with mock.patch.object(self.c, "audit", side_effect=full):
+            with self.assertRaises(OSError):
+                self.c.needs_factor(self.token, done=True)
+        self.assertEqual(self.get("/api/me")[0], 200)
+
+    def test_the_event_stream_ends_with_the_rule(self):
+        self.setting(False)
+        self.answer.update(required=False)
+        self.by_account()
+        mark = ["1"]
+        self.enterContext(mock.patch.object(self.c, "changes", lambda: mark[0]))
+        req = urllib.request.Request(self.url + "/api/v1/events", headers={"Cookie": self.cookie})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            self.assertEqual(r.readline(), b"event: change\n")
+            self.answer.update(required=True)
+            self.setting(True)
+            mark[0] = "2"               # (something the page would be told of)
+            told = []
+            while b"event: gone\n" not in told and len(told) < 40:
+                told.append(r.readline())
+        self.assertNotIn(b"event: change\n", told)
+        self.assertIn(b"event: gone\n", told)
+
+    def test_one_login_is_not_the_whole_list(self):
+        login = self.c.admin_login
+        self.assertIsNone(login.without)
+        login.note_factor("mira", True)
+        self.assertIsNone(login.without)
+        login.without = ["jonas"]
+        login.note_factor("mira", True)
+        self.assertEqual(login.without, ["jonas", "mira"])
 
     def test_setting_change_and_simultaneous_requests(self):
         self.setting(False)

@@ -4698,7 +4698,7 @@ class Control:
                     last, _, old, changed_at = self._page_settings
                     setting = adminlogin.factor_setting(data)
                     if last and setting != old:
-                        changed_at = self._people_kept[2].get(setting[0], 0)
+                        changed_at = self._people_now()[2].get(setting[0], 0)
                     self._page_settings = (mark, pagelock.minutes(data.get("defaults", {})), setting, changed_at)
         except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
             pass                    # (as it was read last)
@@ -4843,9 +4843,8 @@ class Control:
             self.end_login(got[3])         # it stays ended if that line ages out or the file goes away
         return got[3] in self._logged_out or got[4:6] != ends[:2]
 
-    def ended_since(self, name, key="ended", raw=False):
-        """When the rights of this account ended last, as the network's state has it (people.over): a computer's command
-        line writes it there too. 0: never. Read again only when the file is another one."""
+    def _people_now(self):
+        """What the network's state has of people's rights and of the last applies. Read again only when the file is another one."""
         path = os.path.join(self.fleet_dir, ".kiwi-state.json")
         try:
             st = os.stat(path)
@@ -4856,7 +4855,12 @@ class Control:
                     self._people_kept = (mark, state.get("people") or {}, state.get("applied") or {})
         except (OSError, ValueError):
             pass                # keep the last answer and try again: the same file coming back ends no new login
-        at = (self._people_kept[1].get(key) or {}).get(name)
+        return self._people_kept
+
+    def ended_since(self, name, key="ended", raw=False):
+        """When the rights of this account ended last, as the network's state has it (people.over): a computer's command
+        line writes it there too. 0: never."""
+        at = (self._people_now()[1].get(key) or {}).get(name)
         at = int(at) if isinstance(at, (int, float)) else 0
         return at if raw else min(at, int(self.clock()))
 

@@ -3634,9 +3634,14 @@ def make_app(control: Control):
     async def second_factor_only(request: Request, call_next):
         """Before the route, including public pages, API aliases and form submissions."""
         token, path = request.cookies.get(COOKIE), request.scope["path"]
-        # Only account cookies have this signed prefix (Control._token). needs_factor verifies the whole login.
+        # Only account cookies have this signed prefix (Control._token). needs_factor verifies the whole login. A controller's own
+        # key and the pages for everybody (another login, the recovery key) are as on a locked page.
         if token and token.startswith("account:") and path not in ("/logout", "/second-factor", "/favicon.ico") \
-                and not path.startswith("/static/") and not (LANS and from_lan(request)) and await run_in_threadpool(control.needs_factor, token):
+                and not path.startswith("/static/") and not (LANS and from_lan(request)) and await run_in_threadpool(control.needs_factor, token) \
+                and not ("authorization" in request.headers and bearer(request)):
+            route, params = route_of(request.method, request.url.path)
+            if route and maymod.route_rule(request.method, route, params) == maymod.OPEN:
+                return await call_next(request)
             if path.startswith(("/api/", "/scim/")) or wants_json(request) or "authorization" in request.headers:
                 return factor_required()
             return RedirectResponse("/second-factor", status_code=303, headers={"Cache-Control": "no-store"})
@@ -13673,8 +13678,8 @@ def make_app(control: Control):
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
 
-        def in_still():             # (the login ended, or the role that may read went)
-            return bool(user(request) or bearer(request)) and allowed(request, "read")
+        def in_still():             # (the login ended, the role that may read went, or the login needs a second factor now)
+            return bool(bearer(request) or user(request) and not control.needs_factor(request.cookies.get(COOKIE))) and allowed(request, "read")
 
         async def stream():
             last, quiet, waited, told, said = None, 0, [], [], None

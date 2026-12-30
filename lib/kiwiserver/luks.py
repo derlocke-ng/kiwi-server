@@ -63,7 +63,7 @@ tang_fits() (
     # LUKS1 has no JSON token area. Clevis uses LUKSMeta there.
     printf '%s\n' "$head" | grep -Eq '^Version:[[:space:]]+1[[:space:]]*$' && exit 0
     area=$(printf '%s\n' "$head" | metadata_size)
-    [ -n "$area" ] || exit 1
+    [ "${area:-0}" -ge 8192 ] || exit 1
     json=$(cryptsetup luksDump --dump-json-metadata "$1" </dev/null 2>/dev/null) || exit 1
     case $json in *'"keyslots"'*'"tokens"'*|*'"tokens"'*'"keyslots"'*) ;; *) exit 1 ;; esac
     used=$(printf '%s' "$json" | sed 's/^ *//' | tr -d '\n' | wc -c)

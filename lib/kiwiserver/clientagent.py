@@ -247,8 +247,8 @@ if [ "${1:-}" = bind ]; then
     fi
     cfg=$(cat "$st/unlock.json")
     tang_fits "$dev" "$cfg" || {
-        if [ "$?" = 4 ]; then echo "$no_room" >&2; else echo "$unknown_room" >&2; fi
-        exit 4
+        [ "$?" = 4 ] || { echo "$unknown_room" >&2; exit 1; }
+        echo "$no_room" >&2; exit 4
     }
     before=$(slots "$dev")
     if [ "${2:-}" = --stdin ]; then      # the app: the passphrase on stdin, from its own field

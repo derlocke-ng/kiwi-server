@@ -879,8 +879,9 @@ class Renderer:
         if reports:
             for c in self.fleet.hosts.values():
                 if getattr(c, "extra_relays", None):
-                    report = agentmod.fresh_report(reports, c.name)
-                    unlock.select_relays(c, facts.parse(report or "").get("luks_metadata_size"))
+                    # (its last report, however old: a header keeps its size, and a machine that is off for a while keeps both routes)
+                    path = os.path.join(reports, c.name + ".txt")
+                    unlock.select_relays(c, facts.parse(util.read_text(path) if os.path.isfile(path) else "").get("luks_metadata_size"))
 
     def dns_records(self):
         self.scan()

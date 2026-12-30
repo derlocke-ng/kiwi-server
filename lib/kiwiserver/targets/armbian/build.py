@@ -283,7 +283,7 @@ def compile_args(cfg):
     return " ".join("%s=%s" % (k, shlex.quote(str(v))) for k, v in (
         ("BOARD", cfg["board"]), ("BRANCH", cfg.get("branch") or "current"), ("RELEASE", cfg.get("release") or "trixie"),
         ("BUILD_MINIMAL", "yes" if (cfg.get("variant") or "minimal") == "minimal" else "no"), ("BUILD_DESKTOP", "no"),
-        ("KERNEL_CONFIGURE", "no"), ("CRYPTROOT_ENABLE", "yes"), ("CRYPTROOT_PARAMETERS", luks.FORMAT_OPTIONS), ("CRYPTROOT_SSH_UNLOCK", "yes"),
+        ("KERNEL_CONFIGURE", "no"), ("CRYPTROOT_ENABLE", "yes"), ("CRYPTROOT_PARAMETERS", "--pbkdf pbkdf2 " + luks.FORMAT_OPTIONS), ("CRYPTROOT_SSH_UNLOCK", "yes"),
         # an .img.xz with its SHA-256 beside it: what image writers take (balenaEtcher, Raspberry Pi Imager, GNOME Disks,
         # xzcat | dd), a third of the size to download to a phone or PC (backlog 539)
         ("CRYPTROOT_SSH_UNLOCK_PORT", "2222"), ("PREFER_DOCKER", "no"), ("COMPRESS_OUTPUTIMAGE", "sha,xz")))

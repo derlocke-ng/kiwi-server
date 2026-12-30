@@ -336,6 +336,7 @@ class LanUnlockTest(Base):
         with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.tmp):
             for size in ("16384", "bogus", "65536"):
                 util.write_text(self.tmp + "/lime.txt", "luks=1\nluks_metadata_size=%s\n" % size)
+                os.utime(self.tmp + "/lime.txt", (1, 1))        # (a machine that is off for a while keeps both routes)
                 h, tree = self.binding(both=True)
                 normal, emergency = tree["pins"]["sss"]
                 self.assertEqual((normal["t"], emergency["t"]), (2, 1))

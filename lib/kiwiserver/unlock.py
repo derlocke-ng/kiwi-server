@@ -337,37 +337,44 @@ else
     [ -n "$next" ] || no "$unknown_room" 1
     cryptsetup token export --token-id "$next" "$d/header" > "$d/token" || no "$unknown_room" 1
 
-    # Install exactly the key and token that passed. Replace the token in one
-    # metadata update, with both slots usable even if power goes out here.
-    [ "$dump" = "$(LC_ALL=C cryptsetup luksDump "$dev")" ] || no "The disk changed during the check." 1
-    add() { cryptsetup luksAddKey --batch-mode --key-file="$d/key" --key-slot "$new" --pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$dev" "$d/new"; }
-    alone() { echo "The disk opens only with its LUKS password now. Run Apply again." >&2; exit 1; }
-    gone=
-    out() { # the old ones before the new one: seconds in which the LUKS password opens the disk. All of it has worked on the copy
-        gone=1; trap '' HUP PIPE        # (a lost connection does not end it between the two)
-        for one in $ids; do cryptsetup token remove --token-id "$one" "$dev" || return 1; done
-        for s in $old; do cryptsetup luksKillSlot --batch-mode --key-file="$d/key" "$dev" "$s" || return 1; done
+    rm -f "$d/header"
+
+    # Install exactly the key and token that passed. The first old one opens the disk until the new token takes its
+    # place in one metadata update. Tried on a second copy first: only a header without room for that goes the other way.
+    others=; for s in $old; do [ "$s" = "$first" ] || others="$others $s"; done
+    add() { cryptsetup luksAddKey --batch-mode --key-file="$d/key" --key-slot "$new" --pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$1" "$d/new" &&
+        cryptsetup open --test-passphrase --key-slot "$new" --key-file="$d/new" "$1" >/dev/null 2>&1; }
+    kill_slots() { local at=$1 s; shift; for s; do cryptsetup luksKillSlot --batch-mode --key-file="$d/key" "$at" "$s" || return 1; done; }
+    drop_tokens() { local at=$1 t; shift; for t; do cryptsetup token remove --token-id "$t" "$at" || return 1; done; }
+    swap() {
+        for one in $ids; do [ "$one" = "$id" ] || drop_tokens "$1" "$one" || return 1; done
+        kill_slots "$1" $others && add "$1" && cryptsetup token import --token-id "$id" --token-replace "$1" < "$d/token"
     }
-    if [ -n "$whole" ] || ! add 2>/dev/null; then out && add || alone; fi
-    if ! cryptsetup open --test-passphrase --key-slot "$new" --key-file="$d/new" "$dev" >/dev/null 2>&1 ||
-       ! cryptsetup token import --token-id "$id" --token-replace "$dev" < "$d/token"; then
-        [ -z "$gone" ] || alone
+    if [ -z "$whole" ]; then
+        { cryptsetup luksHeaderBackup "$dev" --header-backup-file "$d/try" && chmod u+w "$d/try"; } >/dev/null 2>&1 || no "$unknown_room" 1
+        swap "$d/try" 2>/dev/null || whole=1
+        rm -f "$d/try"
+    fi
+    [ "$dump" = "$(LC_ALL=C cryptsetup luksDump "$dev")" ] || no "The disk changed during the check." 1
+    alone() { echo "The disk opens only with its LUKS password now. Run Apply again." >&2; exit 1; }
+    if [ -n "$whole" ]; then
+        # The old ones before the new one: seconds in which the LUKS password opens the disk. All of it has worked on the copy.
+        trap '' HUP PIPE        # (a lost connection does not end it between the two)
+        drop_tokens "$dev" $ids && kill_slots "$dev" $old && add "$dev" && cryptsetup token import --token-id "$id" "$dev" < "$d/token" || alone
+    elif ! swap "$dev"; then
         if [ "$(token_for "$(LC_ALL=C cryptsetup luksDump "$dev")" "$first")" = "$id" ]; then
-            cryptsetup luksKillSlot --batch-mode --key-file="$d/key" "$dev" "$new"
+            kill_slots "$dev" "$new" 2>/dev/null
             no "The new binding could not be added." 1
         fi
         echo "The disk could not confirm the new binding. Both key slots were kept." >&2
         exit 1
     fi
     if ! cryptsetup token export --token-id "$id" "$dev" > "$d/check" || [ "$(cat "$d/token")" != "$(cat "$d/check")" ]; then
-        [ -z "$gone" ] || alone
+        [ -z "$whole" ] || alone
         echo "The disk could not confirm the new binding. Both key slots were kept." >&2
         exit 1
     fi
-    if [ -z "$gone" ]; then
-        for one in $ids; do [ "$one" = "$id" ] || cryptsetup token remove --token-id "$one" "$dev" || exit 1; done
-        for s in $old; do cryptsetup luksKillSlot --batch-mode --key-file="$d/key" "$dev" "$s" || exit 1; done
-    fi
+    [ -n "$whole" ] || kill_slots "$dev" "$first" || exit 1
 fi
 [ "$took" = "$tree" ] || echo "one way only"
 '''
@@ -2342,7 +2349,7 @@ while read -r at way key <&3; do
             [ -n "$stale" ] || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
         fi
         if [ -n "$stale" ]; then
-            take=$tree
+            take=$tree; short=
             tang_fits "$dev" "$tree" || {
                 [ "$?" = 4 ] || { echo "data $at failed $unknown_room"; continue; }
                 if [ "$key" = plain ]; then stale=
@@ -2354,11 +2361,12 @@ while read -r at way key <&3; do
                         continue
                     }
                 fi
-                echo "data $at one way only"
+                short=1
             }
             if [ -n "$stale" ] && ! clevis luks bind -y -k "$auth" -d "$dev" sss "$take" >/dev/null 2>"$d/err"; then
                 echo "data $at failed it was not bound to the Tang servers: $(tail -n 1 "$d/err" | cut -c1-120)"; continue
             fi
+            [ -z "$short" ] || echo "data $at one way only"
         fi
         if [ -n "$stale" ]; then
             # the bindings it had go only when the new one gave the key; else the new one goes, and the next run tries again

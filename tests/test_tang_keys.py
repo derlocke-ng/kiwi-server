@@ -1245,8 +1245,8 @@ luksDump)
         echo 'Digests:'
     fi ;;
 luksHeaderBackup) cp -r "$live" "$last" ;;
-token) case $2 in remove) rm "$at/1" ;; export) echo token ;; import) case %s in uncertain) touch "$live.uncertain"; exit 1 ;; True) exit 1 ;; esac ;; esac ;;
-luksAddKey) touch "$live/2" ;;
+token) case $2 in remove) rm "$at/1" ;; export) echo token ;; import) [ "$last" = /dev/vda3 ] || exit 0; case %s in uncertain) touch "$live.uncertain"; exit 1 ;; True) exit 1 ;; esac ;; esac ;;
+luksAddKey) if [ "$dev" = /dev/vda3 ]; then touch "$live/2"; else touch "$dev/2"; fi ;;
 luksKillSlot) if [ "$dev" = /dev/vda3 ]; then rm "$live/$last"; else rm -f "$dev/$last"; fi ;;     # (the copy's went with its token)
 open) for a; do case $a in --key-file=*) grep -Eq "^(real|k)$" "${a#*=}"; exit ;; esac; done; exit 1 ;;
 *) exit 1 ;;

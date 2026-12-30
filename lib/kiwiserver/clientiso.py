@@ -120,7 +120,7 @@ def _disk_post(password, policy):
         return ""
     import json
     # (the disk just installed to, by what / is on; not seen from in here: the only LUKS disk there is, never one of several)
-    return ((atrest.OWN_DISKS + luks.TANG_ROOM).replace("%", "%%") +
+    return (atrest.OWN_DISKS + luks.TANG_ROOM +       # (the % below is for the last text alone)
             "dev=$(own_disks); [ -n \"$dev\" ] || dev=$(blkid -t TYPE=crypto_LUKS -o device)\n"
             "if [ \"$(printf '%%s\\n' \"$dev\" | grep -c .)\" = 1 ] && command -v clevis >/dev/null 2>&1; then\n"
             "    install -d -m 0700 /var/lib/kiwi-client\n"

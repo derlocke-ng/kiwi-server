@@ -28,7 +28,7 @@ class TestBoardBuild(unittest.TestCase):
 
     def test_new_root_header(self):
         args = shlex.split(armbian_build.compile_args(self.cfg))
-        self.assertIn("CRYPTROOT_PARAMETERS=--luks2-metadata-size 64k --luks2-keyslots-size 16646144", args)
+        self.assertIn("CRYPTROOT_PARAMETERS=--pbkdf pbkdf2 --luks2-metadata-size 64k --luks2-keyslots-size 16646144", args)
 
     def test_build_settings(self):
         self.assertEqual(self.cfg["build_ref"], "release")

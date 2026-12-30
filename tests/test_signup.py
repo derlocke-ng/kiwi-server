@@ -129,6 +129,7 @@ class TestSignup(unittest.TestCase):
         import urllib.error
         with tempfile.NamedTemporaryFile() as token:
             s = signupmod.Signup(self.s.dir, kanidm="https://accounts.example.org", token_file=token.name)
+            self.enterContext(mock.patch.object(s, "_kanidm_tls"))
             for status, body, why in ((409, b"", "taken"), (400, b"Duplicate name", "taken"),
                                       (400, b"already exists", "taken"), (503, b"busy", "did not take it")):
                 error = urllib.error.HTTPError(s.kanidm_url, status, "", {}, io.BytesIO(body))
@@ -156,6 +157,82 @@ class TestSignup(unittest.TestCase):
             r = c.getresponse()
             return r.status, r.headers, r.read().decode()
         return ask
+
+    def test_missing_chain_stops_account_requests_and_sign_in(self):
+        token = self.enterContext(tempfile.NamedTemporaryFile())
+        token.write(b"service-token")
+        token.flush()
+        missing = os.path.join(self.s.dir, "missing.pem")
+        for cert in ("", missing):
+            s = signupmod.Signup(self.s.dir, kanidm="https://accounts", token_file=token.name, kanidm_cert=cert)
+            for call, args in ((s.link, ("anna",)), (s.signed_in, ("code", "verifier"))):
+                with self.subTest(cert=cert, call=call.__name__), mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"{}")) as send:
+                    with self.assertRaises(KiwiError) as caught:
+                        call(*args)
+                    send.assert_not_called()
+                    self.assertIn(cert or "/certs/kanidm.pem", str(caught.exception))
+                    self.assertIn("apply", str(caught.exception).lower())
+                    self.assertIn("machine", str(caught.exception))
+
+    def test_chain_removed_while_loading_it(self):
+        cert = self.enterContext(tempfile.NamedTemporaryFile())
+        s = signupmod.Signup(self.s.dir, kanidm="https://accounts", kanidm_cert=cert.name)
+        with mock.patch("ssl.create_default_context", side_effect=FileNotFoundError), mock.patch("urllib.request.urlopen") as send:
+            with self.assertRaises(KiwiError) as caught:
+                s.link("anna")
+            send.assert_not_called()
+        self.assertIn(cert.name, str(caught.exception))
+
+    def test_missing_chain_is_named_in_the_log_only(self):
+        self.s.opener = None
+        self.s.kanidm_url = "https://accounts"
+        self.s.kanidm_cert = os.path.join(self.s.dir, "missing.pem")
+        self.s.token_file = self.enterContext(tempfile.NamedTemporaryFile()).name
+        self.s.name_client = "kiwi-display-name"
+        ask = self.serve()
+        _, headers, _ = ask("/display-name/signin")
+        state = re.search(r"[?&]state=([^&]+)", headers["Location"]).group(1)
+        tok = signupmod.play.token(self.s.key, "anna")
+        cookie = signupmod.NAME_COOKIE + "=" + tok
+        form = {"display": "Anna", "csrf": signupmod.play.csrf(self.s.key, tok)}
+        for path, data, cookies in (("/join/invite", {"code": self.s.invite(), "name": "anna"}, ""),
+                                    ("/display-name/back?code=c&state=" + state, None, headers["Set-Cookie"].split(";")[0]),
+                                    ("/display-name", None, cookie), ("/display-name", form, cookie)):
+            with self.subTest(path=path, post=bool(data)), contextlib.redirect_stderr(io.StringIO()) as log:
+                with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"{}")) as send:
+                    status, _, body = ask(path, data, cookies)
+                send.assert_not_called()
+                self.assertEqual(status, 200)
+                self.assertIn("The certificate file for the accounts server is missing.", body)
+                self.assertNotIn("missing.pem", body)
+                self.assertIn(self.s.kanidm_cert, log.getvalue())
+        self.assertEqual(self.s.invites()[0]["used"], 0)
+
+    def test_signup_commands_reuse_the_pages_chain_unless_overridden(self):
+        if not _have_web():
+            self.skipTest("fastapi or uvicorn not installed")
+        from kiwiserver import cli
+        token = self.enterContext(tempfile.NamedTemporaryFile())
+        cert = self.enterContext(tempfile.NamedTemporaryFile())
+        account = ["--kanidm", "https://accounts", "--token-file", token.name, "--id-host", self.s.id_host]
+        state = ["--state", self.s.dir]
+        with mock.patch("uvicorn.run"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["signup", "serve", *state, *account, "--kanidm-cert", cert.name]), 0)
+        code = self.s.ask("anna", "Anna from the club")
+        with mock.patch("ssl.create_default_context") as tls, contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch("urllib.request.urlopen", side_effect=[io.BytesIO(b"{}"), io.BytesIO(b'{"token":"link"}')]):
+                self.assertEqual(cli.main(["signup", "accept", code[-4:], *state]), 0)
+            self.assertEqual(tls.call_args_list, [mock.call(cafile=cert.name)] * 2)
+            with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b'{"token":"link"}')):
+                self.assertEqual(cli.main(["signup", "link", "anna", *state, *account]), 0)
+            self.assertEqual(tls.call_count, 3)
+            missing = os.path.join(self.s.dir, "override.pem")
+            for options, path in ((["--kanidm-cert", missing], missing),
+                                  (["--kanidm", "https://other", "--token-file", token.name], "/certs/kanidm.pem")):
+                with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"{}")) as send, contextlib.redirect_stderr(io.StringIO()) as log:
+                    self.assertEqual(cli.main(["signup", "link", "anna", *state, *options]), 1)
+                send.assert_not_called()
+                self.assertIn(path, log.getvalue())
 
     def test_closed_signup_routes_do_not_take_forms(self):
         self.s.ways.update(invites=False, requests=False)

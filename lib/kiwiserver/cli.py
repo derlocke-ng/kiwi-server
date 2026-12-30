@@ -9597,19 +9597,24 @@ def cmd_signup(args):
     # the page remembers where Kanidm is, so that the control node's calls need only the folder
     conf = os.path.join(args.state, "config.json")
     ejabberd = json.loads(args.ejabberd) if args.ejabberd else None
+    cert = getattr(args, "kanidm_cert", "") or ""
     ways = [w for w in (args.ways or "invites,requests").split(",") if w]
     if what == "serve":
         os.makedirs(args.state, mode=0o700, exist_ok=True)
         util.write_text(conf, json.dumps({"kanidm": args.kanidm, "token_file": args.token_file, "id_host": args.id_host,
-                                          "ejabberd": ejabberd, "ways": ways, "id_onion": args.id_onion}) + "\n", 0o600)
-    elif not args.kanidm and not ejabberd and os.path.isfile(conf):
+                                          "kanidm_cert": cert, "ejabberd": ejabberd, "ways": ways, "id_onion": args.id_onion}) + "\n", 0o600)
+    elif not ejabberd and (not args.kanidm or (not cert and what in ("accept", "link"))) and os.path.isfile(conf):
         c = json.loads(util.read_text(conf))
-        args.kanidm, args.token_file, args.id_host = c.get("kanidm", ""), c.get("token_file", ""), c.get("id_host", "")
-        ejabberd, ways = c.get("ejabberd"), c.get("ways") or ways
-        args.id_onion = args.id_onion or c.get("id_onion", "")
+        # A caller may repeat the page's address. Never take its certificate for a different server.
+        if not args.kanidm or args.kanidm.rstrip("/") == (c.get("kanidm") or "").rstrip("/"):
+            cert = cert or c.get("kanidm_cert", "")
+        if not args.kanidm:
+            args.kanidm, args.token_file, args.id_host = c.get("kanidm", ""), c.get("token_file", ""), c.get("id_host", "")
+            ejabberd, ways = c.get("ejabberd"), c.get("ways") or ways
+            args.id_onion = args.id_onion or c.get("id_onion", "")
     s = signupmod.Signup(args.state, kanidm=args.kanidm or "", token_file=args.token_file or "", id_host=args.id_host or "",
                          ejabberd=ejabberd, invites="invites" in ways, requests="requests" in ways, captcha="captcha" in ways,
-                         id_onion=args.id_onion or "", kanidm_cert=getattr(args, "kanidm_cert", "") or "",
+                         id_onion=args.id_onion or "", kanidm_cert=cert,
                          name_client=os.environ.get("KIWI_NAME_CLIENT", "") if not ejabberd else "")
     if what == "serve":
         import uvicorn

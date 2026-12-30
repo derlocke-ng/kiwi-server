@@ -919,8 +919,19 @@ class TestErase(unittest.TestCase):
 
     def test_paperless_requires_a_numeric_user_reference(self):
         ms, _acc = self.machines()
-        with self.assertRaises((ValueError, KiwiError)):
-            erasemod.erase_script("paperless", ms[0], "dora", "dora")
+        for ref in ("dora", "", None):
+            with self.subTest(ref=ref):
+                with self.assertRaises(KiwiError) as caught:
+                    erasemod.erase_script("paperless", ms[0], "dora", ref)
+                self.assertEqual(str(caught.exception), "%r is not a Paperless user ID." % ref)
+        for ref in (7, "  +007 "):
+            self.assertIn("KIWI_REF=7 ", erasemod.erase_script("paperless", ms[0], "dora", ref))
+
+    def test_paperless_reports_a_bad_reference_during_lookup(self):
+        self.parts["paperless"][0]["id"] = "bad-id"
+        self.save()
+        row = self.rows()["paperless@lychee"]
+        self.assertEqual(row["error"], "'bad-id' is not a Paperless user ID.")
 
     def test_the_scripts_take_the_trash_too_and_check_what_they_get(self):
         ms, acc = self.machines()

@@ -747,7 +747,7 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
         except OSError:
             return None
 
-    def run_window(self, job, until, begin=BEGIN):
+    def run_window(self, job, until, begin=BEGIN, firmware=False):
         """`job` (list-units' line) runs until `until` seconds after the window's beginning (`begin`); the restart is
         asked two minutes in. What it said, and whether it restarted."""
         t = self.tmp
@@ -756,7 +756,7 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
         self.fake("date", 'case "$*" in *-d*) echo %d ;; *) cat %s/now ;; esac' % (begin, t))
         self.fake("sleep", 'n=$(cat %s/now); echo $((n + $1)) > %s/now' % (t, t))
         self.fake("flock", "exit 0")
-        self.fake("busctl", "")
+        self.fake("busctl", """echo 'a(ssssuu) 1 "shutdown" "fwupd" "writing" "block" 0 1'""" if firmware else "")
         self.fake("rpm-ostree", "echo '{}'")
         self.fake("systemctl", 'case "$1" in\nshow) echo "{ OnCalendar=Sun *-*-* 04:15:00 ; next_elapse=x }" ;;\n'
                                'list-units) [ "$(cat %s/now)" -lt %d ] && echo "%s" ;;\nesac\nexit 0' % (t, begin + until, job))
@@ -777,7 +777,23 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
         self.assertTrue(restarted, said)
         self.assertEqual(self.now(), self.BEGIN + 120)              # not a second waited
 
-    def test_a_backup_that_runs_through_a_window_is_said_and_waited_for_in_the_next(self):
+    def test_only_backups_can_be_ignored_after_a_skipped_window(self):
+        for unit in ("kiwi-self-apply.service", "kiwi-apply-123.service", "kiwi-stack-update.service",
+                     "kiwi-order-42.service", "firmware", "retry"):
+            with self.subTest(unit):
+                with open(os.path.join(self.tmp, "lib", "window-skipped"), "w") as f:
+                    f.write("%d kn-backup.service\n" % (self.BEGIN - 86400))
+                job = "kn-backup.service loaded active running"
+                if unit == "retry":
+                    job += "\nkiwi-order-42.service loaded activating auto-restart"
+                elif unit != "firmware":
+                    job += "\n%s loaded activating start" % unit
+                said, restarted = self.run_window(job, 7200, firmware=unit == "firmware")
+                self.assertEqual(restarted, unit == "retry", said)
+                if unit != "retry":
+                    self.assertIn("fwupd" if unit == "firmware" else unit, said)
+
+    def test_a_backup_that_runs_through_a_window_does_not_hold_the_next(self):
         offsite = "kn-backup-offsite.service loaded activating start Offsite copy"
         said, restarted = self.run_window(offsite, 3 * 3600)
         self.assertFalse(restarted)
@@ -793,10 +809,10 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
         # the same window asked again: it still waits
         said, restarted = self.run_window(offsite, 3 * 3600)
         self.assertFalse(restarted)
-        # A second backup is protected too.
+        self.assertIn("next window", p["hint"])
         said, restarted = self.run_window(offsite, 600, begin=self.BEGIN + 7 * 86400)
         self.assertTrue(restarted, said)
-        self.assertGreaterEqual(self.now(), self.BEGIN + 7 * 86400 + 600)
+        self.assertEqual(self.now(), self.BEGIN + 7 * 86400 + 120)
         self.assertEqual((self.file("lib", "window-skipped"), self.file("run", "kiwi-server", "restart-held")), (None, None))
         # and the week after it waits for its backups again
         said, restarted = self.run_window("kn-backup.service loaded activating start Backup", 600, begin=self.BEGIN + 14 * 86400)

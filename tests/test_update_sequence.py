@@ -137,24 +137,39 @@ class CarefulApply(Sequence):
         self.disarm.assert_called_once()
         self.close.assert_called_once()
 
-    def test_restart_error_disarms_self_unlock(self):
+    def test_timeout_keeps_both_unlock_windows(self):
         self.plan()
         self.restart.side_effect = util.KiwiError("not back")
-        rc, _, err = self.apply()
+        with mock.patch.object(careful, "unclaim") as release:
+            rc, _, err = self.apply()
+        release.assert_not_called()
         self.assertEqual(rc, 1)
         self.assertIn("not back", err)
-        self.disarm.assert_called_once()
-        self.close.assert_called_once()
+        self.disarm.assert_not_called()
+        self.close.assert_not_called()
         self.assertNotIn("role gate-b", self.net.events)
 
-    def test_success_and_interruption_end_both_windows(self):
+    def test_only_a_refusal_closes_the_windows_on_connection_failure(self):
+        self.plan()
+        for status, unopened, closes in ((255, False, False), (255, True, True), (1, False, True)):
+            error = util.KiwiError("SSH stopped")
+            error.status, error.unopened = status, unopened
+            self.restart.side_effect = error
+            self.close.reset_mock()
+            self.disarm.reset_mock()
+            with self.subTest(status=status, unopened=unopened):
+                self.assertEqual(self.apply("gate")[0], 1)
+                self.assertEqual(self.close.called, closes)
+                self.assertEqual(self.disarm.called, closes)
+
+    def test_success_ends_both_windows_but_interruption_does_not(self):
         self.plan()
         rc, _, err = self.apply("gate")
         self.assertEqual(rc, 0, err)
         self.restart.side_effect = KeyboardInterrupt
         self.assertEqual(self.apply("gate")[0], 130)
-        self.assertEqual(self.close.call_count, 2)
-        self.assertEqual(self.disarm.call_count, 2)
+        self.close.assert_called_once()
+        self.disarm.assert_called_once()
 
     def test_cancellation_while_opening_tang_disarms_self_unlock(self):
         self.plan()
@@ -261,6 +276,37 @@ class CarefulApply(Sequence):
 class RamApply(Sequence):
     def setUp(self):
         self.net = self.network(images.TestUpdateNetwork())
+
+    def test_watch_keeps_the_turn_until_the_booted_image_is_well(self):
+        for phase, bad in (("boot", ["dns:down"]), ("boot", []), ("return", ["dns:down"]), ("return", [])):
+            with self.subTest(phase=phase, bad=bad):
+                net = self.network(images.TestUpdateNetwork())
+                net.broken_off()
+                if phase == "boot":
+                    net.look(1)
+                else:
+                    net.w["gate"].power_on, net.w["gate"].role = True, False
+                    cli.change_state(net.f, lambda st: st[renew.KEY]["gate"].update(phase="return"))
+                with mock.patch.object(careful, "unwell", return_value=bad) as well, mock.patch.object(careful, "unclaim") as release:
+                    said = net.look(1)
+                self.assertIn("gate: role", net.log, said)
+                self.assertTrue(well.called)
+                self.assertEqual(release.called, not bad)
+
+    def test_interrupted_image_change_keeps_its_turn(self):
+        for watch in (True, False):
+            with self.subTest(watch=watch), mock.patch.object(careful, "unclaim") as release:
+                net = self.net if watch else self.network(images.TestUpdateNetwork())
+                net.broken_off()
+                net.w["gate"].power_on = True
+                with mock.patch.object(net.w["gate"], "power", side_effect=KeyboardInterrupt) as off:
+                    if watch:
+                        with self.assertRaises(KeyboardInterrupt):
+                            net.look(1)
+                    else:
+                        self.assertEqual(net.update()[0], 130)
+                off.assert_called_once()
+                release.assert_not_called()
 
     def test_failed_role_on_new_image_reaches_the_image_updater(self):
         def switch(args, fleet, roles, modules, renderer, host, send, well, ready):

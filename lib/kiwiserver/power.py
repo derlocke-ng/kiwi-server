@@ -99,12 +99,11 @@ def run(host, action, ssh=None, runner=None, why=None):
     script = GOING_DOWN % shlex.quote(why) + DO[action] if why else SCRIPT[action]
     from . import careful, targets
     if action == "restart":
-        script = targets.restart_now(host, manual=True) + script
-    try:
-        out = go(tgt, script + RESULT)        # (refused: nobody is told it goes)
-    except KiwiError as e:
-        if "255" not in str(e) and "closed" not in str(e).lower():
-            raise
+        careful.send_restart(go, tgt, targets.restart_now(host, manual=True) + script + RESULT)
     else:
-        careful.check_restart(out)
+        try:
+            go(tgt, script + RESULT)
+        except KiwiError as e:
+            if "255" not in str(e) and "closed" not in str(e).lower():
+                raise
     util.say("%s: %s" % (host.name, "switching off" if action == "off" else "restarting"))

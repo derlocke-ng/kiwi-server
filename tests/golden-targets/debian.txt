@@ -163,7 +163,7 @@ PasswordAuthentication no
 core ALL=(ALL) NOPASSWD: ALL
 ======== file debian/debian.kiwi-server/window-restart.sh 0755
 #!/bin/sh
-# kiwi-server: the update window's restart (kiwi-window-restart 7; targets/__init__.py). Its timer starts it at the window's
+# kiwi-server: the update window's restart (kiwi-window-restart 8; targets/__init__.py). Its timer starts it at the window's
 # beginning. Never after the window's end; while fwupd writes a firmware update, or one of its backup jobs runs, it
 # waits, until that end at most. With Self-unlock for updates it has that turned on first (selfunlock.py).
 # The rings condition or this script may have asked for planned minutes. On the same boot
@@ -236,9 +236,14 @@ END {
 }
 busy() {
     units=$(systemctl list-units --no-legend --plain --state=activating,active,deactivating kn-backup.service kn-backup-test.service '*-backup-offsite.service' \
-        kiwi-self-apply.service 'kiwi-apply-*.service' kiwi-stack-update.service 2>/dev/null) ||
+        kiwi-self-apply.service 'kiwi-apply-*.service' kiwi-stack-update.service 'kiwi-order-*.service' 2>/dev/null) ||
         { echo "the backup check failed"; return; }
-    echo "$units" | awk '$4 != "auto-restart" && $4 != "exited" { print $1; exit }'
+    echo "$units" | awk -v jobs="${jobs:-1}" '
+        $4 == "auto-restart" || $4 == "exited" { next }
+        $1 ~ /-backup.*[.]service$/ { if (jobs && !backup) backup = $1; next }
+        NF { print $1; backup = ""; exit }
+        END { if (backup) print backup }
+    '
 }
 record() {
     mkdir -p /run/kiwi-server && echo "$(date +%s) $1" > /run/kiwi-server/restart-held.$$ && mv -f /run/kiwi-server/restart-held.$$ /run/kiwi-server/restart-held
@@ -259,14 +264,16 @@ ask() {
 }
 # No wait for the control node or for the apply lock after this point.
 last_check() {
-    if [ -x /usr/local/sbin/kiwi-rings-answer ] && ! /usr/local/sbin/kiwi-rings-answer >/dev/null; then stop_restart "the rings that open its disk do not answer"; fi
-    if [ "$1" = automatic ] && [ -x /usr/local/sbin/kiwi-key-only ] && ! /usr/local/sbin/kiwi-key-only >/dev/null; then stop_restart "nobody would unlock its disk"; fi
-    ask; r=$?
-    [ "$r" = 0 ] || left_out "$r"
+    if [ "$1" = automatic ]; then
+        if [ -x /usr/local/sbin/kiwi-rings-answer ] && ! /usr/local/sbin/kiwi-rings-answer >/dev/null; then stop_restart "the rings that open its disk do not answer"; fi
+        if [ -x /usr/local/sbin/kiwi-key-only ] && ! /usr/local/sbin/kiwi-key-only >/dev/null; then stop_restart "nobody would unlock its disk"; fi
+        ask; r=$?
+        [ "$r" = 0 ] || left_out "$r"
+    fi
     job=$(busy)
     [ "$job" != "the backup check failed" ] || stop_restart "$job"
     case "$job" in
-        kiwi-stack-update.service) stop_restart "an image update runs there" ;;
+        kiwi-stack-update.service|kiwi-order-*.service) stop_restart "an image update runs there" ;;
         kiwi-*apply*.service) stop_restart "an apply runs there" ;;
         ?*) stop_restart "its backup runs ($job)" "$job" ;;
     esac
@@ -275,6 +282,11 @@ last_check() {
     [ -z "$who" ] || stop_restart "a firmware update runs ($who)" "$who"
 }
 
+# Another invocation in the same window must still wait. Only backups can skip a window.
+jobs=1
+if [ -f /var/lib/kiwi-server/window-skipped ] && read -r previous job < /var/lib/kiwi-server/window-skipped && [ "$previous" -lt "$begin" ] 2>/dev/null; then
+    case $job in *-backup*.service) jobs=0 ;; esac
+fi
 # Self-unlock for updates: this machine's report asks, and the control node turns it on. It answers within minutes or not at
 # all (it is away, no TPM, no room): then its Tang servers and its LUKS password count, as without it. Not before a firmware
 # update, which its TPM may take for another machine

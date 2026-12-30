@@ -1115,9 +1115,11 @@ class TestAMastersRestartFromAComputer(Base):
         self.assertEqual((rc, self.done), (1, []))                                  # nothing done on gate-b
         self.assertIn("gate-b is not restarted: gate is not back (its VPN server is not up), and gate-b carries the network alone. "
                       "Try again when gate is back", said)
-        rc, _said = self.power("gate-b", "restart", "--yes", forward=False)
-        self.assertEqual((rc, self.done), (1, []))    # the peer is still down
-        self.back = []
+        rc, said = self.power("gate-b", "restart", "--yes", "--no-unlock", forward=False)
+        self.assertEqual((rc, self.done), (0, [("gate-b", "restart")]))
+        self.assertIn("gate is not well", said)
+        self.assertIn("VPN", said)
+        self.back, self.done = [], []
         rc, _said = self.power("gate-b", "restart", "--yes", forward=False)
         self.assertEqual((rc, self.done), (0, [("gate-b", "restart")]))
 

@@ -22,15 +22,20 @@ class RebootHeld(unittest.TestCase):
         (d / "run").mkdir()
         (d / "sbin").mkdir()
         for name, body in {
-            "flock": '[ "$B" != apply ] && touch locked',
+            "flock": 'echo "$*" > wait; [ "$B" != apply ] && touch locked',
             "systemctl": '''test -e locked || exit 7
 case "$1" in
-list-units) case "$B" in
-  job) echo "kn-backup.service loaded active running" ;;
-  kiwi-*) case "$*" in *"kiwi-apply-"*) echo "$B loaded activating start" ;; esac ;;
-  error) exit 1 ;;
-  retry) echo "kn-backup.service loaded activating auto-restart" ;;
-esac ;;
+list-units)
+    unit=$B state=start
+    case "$B" in
+      job) unit=kn-backup.service ;;
+      error) exit 1 ;;
+      retry) unit=kiwi-order-42.service state=auto-restart ;;
+    esac
+    shift
+    for pattern do
+        case "$unit" in $pattern) echo "$unit loaded activating $state"; break ;; esac
+    done ;;
 reboot) echo reboot >> log; [ "$B" != refused ] ;;
 esac''',
             "busctl": '''case "$B" in
@@ -54,6 +59,14 @@ esac''',
             raise util.KiwiError("refused")
         return p.stdout
 
+    def test_careful_restart_waits_before_the_local_checks(self):
+        self.block = "rings"
+        with self.assertRaisesRegex(careful.RestartHeld, "rings"):
+            careful.restart_and_wait(self.host, lambda: "lime", "eb9b11cf-e322-4bbd-8171-123456789abc",
+                                     run=self.run_script, wait=0, sleep=lambda _: self.fail("no reboot"))
+        self.assertEqual((self.d / "wait").read_text().strip(), "-w 300 8")
+        self.assertEqual((self.d / "log").read_text().splitlines(), ["rings"])
+
     def test_restart_under_lock(self):
         for self.block, why in [("apply", "apply"), ("job", "backup"), ("firmware", "firmware"), ("standby", "standby"),
                                 ("rings", "rings"), ("key", "unlock"), ("error", "backup"), ("bus", "firmware")]:
@@ -64,19 +77,32 @@ esac''',
             self.held.unlink()
         self.assertNotIn("reboot", (self.d / "log").read_text())
 
+    def test_only_the_requested_unit_answers(self):
+        for self.block in ("kiwi-self-apply.service", "kiwi-order-42.service", "kiwi-stack-update.service"):
+            with self.subTest(self.block):
+                self.assertEqual(self.run_script("lime", "touch locked; systemctl list-units 'kiwi-apply-*.service'"), b"")
+
+    def test_all_backup_units_hold_an_automatic_restart(self):
+        for self.block in ("kn-backup.service", "kn-backup-test.service", "km-backup-offsite.service"):
+            with self.subTest(self.block), self.assertRaisesRegex(careful.RestartHeld, self.block):
+                careful.check_restart(self.run_script("lime", targets.restart_now(self.host)))
+
     def test_an_apply_still_updating_images_also_holds_the_restart(self):
-        for self.block in ("kiwi-self-apply.service", "kiwi-apply-123.service", "kiwi-stack-update.service"):
-            with self.subTest(self.block), mock.patch.object(power.remote, "reach", return_value="lime"), \
-                    self.assertRaisesRegex(util.KiwiError, "apply|image update"):
-                power.run(self.host, "restart", runner=self.run_script)
-            self.assertNotIn("backup", self.held.read_text())
+        for self.block in ("kiwi-self-apply.service", "kiwi-apply-123.service", "kiwi-stack-update.service", "kiwi-order-42.service"):
+            with self.subTest(self.block), mock.patch.object(power.remote, "reach", return_value="lime"):
+                with self.assertRaisesRegex(careful.RestartHeld, "apply|image update"):
+                    power.run(self.host, "restart", runner=self.run_script)
+                self.assertNotIn("backup", self.held.read_text())
 
     def test_a_missing_guard_on_a_machine_with_rings_is_not_an_answer(self):
         (self.d / "sbin/kiwi-rings-answer").unlink()
         host = SimpleNamespace(name="lime", modules=[], cfg={"unlock": {"rings": ["home"]}}, target="debian")
         self.block = ""
-        with mock.patch.object(power.remote, "reach", return_value="lime"), self.assertRaisesRegex(util.KiwiError, "Apply"):
+        with mock.patch.object(power.remote, "reach", return_value="lime"):
             power.run(host, "restart", runner=self.run_script)
+        self.assertIn("reboot", (self.d / "log").read_text())
+        with self.assertRaisesRegex(careful.RestartHeld, "Apply"):
+            careful.check_restart(self.run_script("lime", targets.restart_now(host)))
         self.assertIn("rings", self.held.read_text())
 
     def test_the_page_shows_a_hold_even_for_a_manual_restart(self):
@@ -84,14 +110,26 @@ esac''',
         f = facts.parse("now=1000\napplied=x\nclock=yes\nuptime=99999\nrestart_held=900 now: its backup runs", local_now=1000)
         self.assertIn("backup", next(p["text"] for p in facts.assess(f, now=1000)[1] if p["key"] == "restart-held"))
 
+    def test_a_past_hold_is_shown_for_a_day_or_while_a_restart_is_wanted(self):
+        from kiwiserver import facts
+        f = facts.parse("now=100000\napplied=x\nclock=yes\nuptime=99999", local_now=100000)
+        for reboot, age, show in ((False, 0, True), (False, 86399, True), (False, 86400, False),
+                                  (False, None, False), (True, 90000, True), (True, None, True)):
+            with self.subTest(reboot=reboot, age=age):
+                f.update(reboot=reboot, restart_held={"who": "now: an apply runs there", "age": age})
+                texts = [p["text"] for p in facts.assess(f, now=100000)[1] if p["key"] == "restart-held"]
+                self.assertEqual(texts, ["It did not restart because an apply runs there."] if show else [])
+        f.update(reboot=True, restart_held={"age": 60})
+        self.assertIn("a lock", next(p["text"] for p in facts.assess(f, now=100000)[1] if p["key"] == "restart-held"))
+
     def test_several_stop_even_when_nobody_would_wait_for_the_first(self):
         from test_reboot_several import Machines, host
         for person in (False, True):
             m = Machines(host("lime", person=person), host("pear", person=person))
             usual = m.run
-            self.block = "job"
+            self.block = "firmware"
             m.run = lambda tgt, script: self.run_script(tgt, script) if "systemctl reboot" in script else usual(tgt, script)
-            self.assertIn("backup", m.go()[1])
+            self.assertIn("firmware", m.go()[1])
             self.assertFalse(m.rebooted)
 
     def test_ram_refusal_never_falls_through_to_power_off(self):
@@ -109,10 +147,36 @@ esac''',
             r.step()
         self.assertNotIn("off", w.log)
 
+    def test_personal_restart(self):
+        with mock.patch.object(power.remote, "reach", return_value="lime"):
+            for self.block in ("job", "rings", "key", "standby"):
+                with self.subTest(self.block):
+                    power.run(self.host, "restart", runner=self.run_script)
+                    self.assertEqual((self.d / "wait").read_text().strip(), "-w 300 8")
+            self.assertEqual((self.d / "log").read_text().splitlines(), ["reboot"] * 4)
+
+    def test_several_manual_restarts(self):
+        from test_reboot_several import Machines, host
+        m = Machines(host("lime", person=True), host("pear", person=True))
+        usual = m.run
+        self.block = "job"
+        m.run = lambda tgt, script: self.run_script(tgt, script) if "systemctl reboot" in script else usual(tgt, script)
+        self.assertEqual(m.go()[1], "")
+        self.assertEqual((self.d / "log").read_text().splitlines(), ["reboot"] * 2)
+
+    def test_power_distinguishes_a_cut_reply_from_no_connection(self):
+        error = util.KiwiError("SSH stopped")
+        error.status = 255
+        with mock.patch.object(power.remote, "reach", return_value="lime"):
+            power.run(self.host, "restart", runner=mock.Mock(side_effect=error))
+            error.unopened = True
+            with self.assertRaises(util.KiwiError):
+                power.run(self.host, "restart", runner=mock.Mock(side_effect=error))
+
     def test_power(self):
         with mock.patch.object(power.remote, "reach", return_value="lime"):
-            self.block = "job"
-            with self.assertRaisesRegex(util.KiwiError, "backup"):
+            self.block = "apply"
+            with self.assertRaisesRegex(util.KiwiError, "apply"):
                 power.run(self.host, "restart", runner=self.run_script)
             self.assertFalse((self.d / "run/kiwi-server/going-down").exists())
             self.block = "refused"
@@ -121,7 +185,7 @@ esac''',
             self.assertFalse((self.d / "run/kiwi-server/going-down").exists())
             self.block = "retry"
             power.run(self.host, "restart", runner=self.run_script)
-            self.assertEqual((self.d / "log").read_text().splitlines()[-3:], ["rings", "heard standby", "reboot"])
+            self.assertEqual((self.d / "log").read_text().splitlines()[-1:], ["reboot"])
             self.assertFalse(self.held.exists())
 
 

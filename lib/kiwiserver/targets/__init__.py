@@ -202,8 +202,8 @@ ROLE_MARKER = ROLE_DIR + "/role.done"
 # the machine's own backup jobs while they run (the nightly backup, its restore test, a backup server's offsite
 # copy: BACKUP_JOBS): how long they take nobody knows beforehand, so the window cannot be placed around them, and a
 # window moved after its Tang servers' machines' (windows.py) may land on them; at the window's end the restart
-# waits for the next one, says who held it (HELD_FILE), and keeps waiting in later windows too. Never interrupt a backup.
-WINDOW_MARK = "kiwi-window-restart 7"
+# waits for the next one, says who held it (HELD_FILE), and skips the wait for backups in the next window.
+WINDOW_MARK = "kiwi-window-restart 8"
 WINDOW_SCRIPT = ROLE_DIR + "/window-restart.sh"
 HELD_FILE = "/run/kiwi-server/restart-held"
 SKIPPED_FILE = ROLE_DIR + "/window-skipped"
@@ -246,9 +246,14 @@ RESTART_GUARDS = r'''held() {
 }
 busy() {
     units=$(systemctl list-units --no-legend --plain --state=activating,active,deactivating %(jobs)s \
-        kiwi-self-apply.service 'kiwi-apply-*.service' kiwi-stack-update.service 2>/dev/null) ||
+        kiwi-self-apply.service 'kiwi-apply-*.service' kiwi-stack-update.service 'kiwi-order-*.service' 2>/dev/null) ||
         { echo "the backup check failed"; return; }
-    echo "$units" | awk '$4 != "auto-restart" && $4 != "exited" { print $1; exit }'
+    echo "$units" | awk -v jobs="${jobs:-1}" '
+        $4 == "auto-restart" || $4 == "exited" { next }
+        $1 ~ /-backup.*[.]service$/ { if (jobs && !backup) backup = $1; next }
+        NF { print $1; backup = ""; exit }
+        END { if (backup) print backup }
+    '
 }
 record() {
     mkdir -p /run/kiwi-server && echo "$(date +%%s) $1" > %(held)s.$$ && mv -f %(held)s.$$ %(held)s
@@ -269,14 +274,16 @@ ask() {
 }
 # No wait for the control node or for the apply lock after this point.
 last_check() {
-%(required)s    if [ -x %(rings)s ] && ! %(rings)s >/dev/null; then stop_restart "the rings that open its disk do not answer"; fi
-    if [ "$1" = automatic ] && [ -x %(key)s ] && ! %(key)s >/dev/null; then stop_restart "nobody would unlock its disk"; fi
-    ask; r=$?
-    [ "$r" = 0 ] || left_out "$r"
+    if [ "$1" = automatic ]; then
+%(required)s        if [ -x %(rings)s ] && ! %(rings)s >/dev/null; then stop_restart "the rings that open its disk do not answer"; fi
+        if [ -x %(key)s ] && ! %(key)s >/dev/null; then stop_restart "nobody would unlock its disk"; fi
+        ask; r=$?
+        [ "$r" = 0 ] || left_out "$r"
+    fi
     job=$(busy)
     [ "$job" != "the backup check failed" ] || stop_restart "$job"
     case "$job" in
-        kiwi-stack-update.service) stop_restart "an image update runs there" ;;
+        kiwi-stack-update.service|kiwi-order-*.service) stop_restart "an image update runs there" ;;
         kiwi-*apply*.service) stop_restart "an apply runs there" ;;
         ?*) stop_restart "its backup runs ($job)" "$job" ;;
     esac
@@ -287,25 +294,25 @@ last_check() {
 '''
 
 
-def restart_guards(host):
+def restart_guards(host, manual=False):
     required = ""
     if ((getattr(host, "cfg", {}) or {}).get("unlock") or {}).get("rings") and not get(getattr(host, "target", "")).IN_RAM:
-        required = '    [ -x %s ] || stop_restart "the rings check is missing. Apply the settings again"\n' % RINGS_ANSWER
-    return RESTART_GUARDS % {"required": required, "awk": FWUPD_LOCK_AWK, "jobs": BACKUP_JOBS, "held": HELD_FILE, "gate": GATE,
+        required = '        [ -x %s ] || stop_restart "the rings check is missing. Apply the settings again"\n' % RINGS_ANSWER
+    return RESTART_GUARDS % {"required": required, "awk": FWUPD_LOCK_AWK, "jobs": "" if manual else BACKUP_JOBS, "held": HELD_FILE, "gate": GATE,
                              "only": " standby" if "control" in (getattr(host, "modules", None) or ()) else "",
                              "asks": GATE_ASKS, "key": KEY_ONLY, "rings": RINGS_ANSWER}
 
 
 def restart_now(host, manual=False):
-    # A person may have arranged to type the password at the console. Always check the rings of every disk.
-    return restart_guards(host) + r'''stop_restart() {
+    # A person may have arranged to type the password at the console. Leave the disk, standby and backups to them.
+    return restart_guards(host, manual) + r'''stop_restart() {
     record "now: $1"
     echo "held $1"
     exit 0
 }
 left_out() { stop_restart "the warm standby did not confirm that it is ready ($told)"; }
 exec 8>>%(lock)s
-flock -n 8 || stop_restart "an apply runs there or the apply lock is unavailable"
+flock -w 300 8 || stop_restart "an apply runs there or the apply lock is unavailable"
 last_check %(mode)s
 rm -f %(held)s
 ''' % {"lock": APPLY_LOCK, "held": HELD_FILE, "mode": "manual" if manual else "automatic"}
@@ -347,6 +354,11 @@ begin=$(date -d "today ${at:-%(time)s}" +%%s) || exit 0
 [ "$begin" -le "$(date +%%s)" ] || begin=$((begin - 86400))
 end=$((begin + %(minutes)d * 60))
 %(guards)s
+# Another invocation in the same window must still wait. Only backups can skip a window.
+jobs=1
+if [ -f %(skipped)s ] && read -r previous job < %(skipped)s && [ "$previous" -lt "$begin" ] 2>/dev/null; then
+    case $job in *-backup*.service) jobs=0 ;; esac
+fi
 # Self-unlock for updates: this machine's report asks, and the control node turns it on. It answers within minutes or not at
 # all (it is away, no TPM, no room): then its Tang servers and its LUKS password count, as without it. Not before a firmware
 # update, which its TPM may take for another machine

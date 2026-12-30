@@ -483,11 +483,16 @@ the reboot of its window and before its image update. No control node is needed.
   like that for two days, it goes at the end of the window. `masters.sh` notes since when the link is down. For
   a trouble other than that, the same trouble must have been there at every look since an earlier window, and the link not
   down in between. So a master never follows the other one into an update that broke it in the same night.
+- **A lost turn timer.** Each renewal changes the address of `_kiwi-turn-id.DOMAIN`. If the other master keeps
+  announcing the same turn for two days and the link has stayed up, this master may go at its own last moment in
+  the window. It announces its turn and checks again first. A new turn or a recent change of the link makes it wait.
+  A controller check or a new window on the machine itself clears a two-day-old turn if its timer is gone and no
+  apply or image update is running.
 - **Blind.** With the link broken for two days, both go without asking. The first master goes 2 minutes before its window ends, the second
   22, or at another moment that is 20 minutes away from the first one's when their windows differ.
 - **The control node's jobs.** Update network and *Reboot* for several machines say the same word for the master they work on
-  (`master-turn.sh claim`, for 90 minutes at most), and count the other one's word as "not well". A restart of one master by a
-  person does not say it. Its `kiwi-leave.service` does, 35 seconds before it stops.
+  (`master-turn.sh claim`, with a 90-minute timer), and count the other one's word as "not well". A person restarting a
+  single master gets a warning if it cannot claim its turn or its peer is unwell. A successful claim stays until boot or expiry.
 - **A standby master** has no link and carries nobody: it neither asks nor is asked. While it stands in for a master that is gone,
   the other master finds that one away and waits as above. The standby reboots at the beginning of its window.
 - **Fedora CoreOS.** Zincati reboots a machine without asking anybody, so one of two masters takes the way of a machine with Tang

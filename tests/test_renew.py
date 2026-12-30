@@ -184,6 +184,58 @@ class Base(unittest.TestCase):
 
 
 class TestTheChange(Base):
+    def test_a_refused_first_power_request_keeps_only_a_turn_already_in_use(self):
+        for earlier in (True, False):
+            with self.subTest(earlier=earlier):
+                w = World(self.tmp)
+                r = w.begin()
+                r.turn = types.SimpleNamespace(pending=earlier)
+                r.reach = mock.Mock(side_effect=remote.Unreachable("no address answers"))
+                refused = KiwiError("provider refused")
+                refused.kind = "refused"
+                with mock.patch.object(r.provider, "power", side_effect=refused), self.assertRaisesRegex(KiwiError, "provider refused"):
+                    r._switch_off(r.rec(), w.attached)
+                self.assertEqual(r.turn.pending, earlier)
+
+    def test_only_a_known_refusal_can_give_back_a_resumed_turn(self):
+        refused = KiwiError("refused")
+        refused.status = 1
+        for error, pending in ((refused, False), (OSError("lost the reply"), True)):
+            with self.subTest(error=error):
+                w = World(self.tmp)
+                r = w.begin()
+                r.turn = types.SimpleNamespace(pending=False)
+                r.run = mock.Mock(side_effect=error)
+                with self.assertRaises(renew.NotNow):
+                    r._down(True, False)
+                self.assertEqual(r.turn.pending, pending)
+                self.assertNotIn("off", w.log)
+
+    def test_only_a_reboot_that_cut_its_own_connection_continues(self):
+        for unopened in (True, False):
+            w = World(self.tmp)
+            r = w.begin()
+
+            def run(tgt, script):
+                if "systemctl reboot" not in script:
+                    return w.run(tgt, script)
+                if not unopened:
+                    w.run(tgt, script)
+                error = KiwiError("SSH stopped")
+                error.status, error.unopened = 255, unopened
+                raise error
+
+            r.run = run
+            if unopened:
+                with self.assertRaises(renew.NotNow):
+                    r.step()
+                self.assertNotIn("off", w.log)
+                self.assertFalse(r.rec()["down"])
+            else:
+                r.step()
+                self.assertIn("off", w.log)
+                self.assertEqual(r.rec()["phase"], "boot")
+
     def test_only_the_recorded_release_counts_as_back(self):
         for version in ("45.20261215.3.0", "", NEW):
             with self.subTest(version=version):

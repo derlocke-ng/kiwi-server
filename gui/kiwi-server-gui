@@ -3491,6 +3491,7 @@ class OffboardPages:
             "offboard-retry": lambda rest, *_t: self.offboard_mark("retry", rest),
             "offboard-skip": lambda rest, *_t: self.offboard_mark("skip", rest),
             "offboard-done": lambda rest, *_t: self.offboard_mark("done", rest),
+            "offboard-give": lambda rest, typed=None: self.offboard_mark("give", rest, (typed or {}).get("to") or ""),
             "offboard-job": lambda rest, *_t: self.offboard_job(rest)}
 
     def offboard(self, name, then=()):
@@ -3508,9 +3509,9 @@ class OffboardPages:
             GLib.idle_add(lambda: self.offboard_shown(got, said, bool(then)) and False)
         threading.Thread(target=work, daemon=True).start()
 
-    def offboard_mark(self, what, rest):
+    def offboard_mark(self, what, rest, to=""):
         name, _c, key = rest.partition(":")
-        self.offboard(name, ["--mark", "%s=%s" % (what, key)])
+        self.offboard(name, ["--mark", "%s=%s" % (what, key)] + (["--over", "%s=%s" % (key.partition(":")[2], to)] if to else []))
 
     def offboard_job(self, job):
         """A rotation's job (Job in its row): the control node ran it, so its log is on the control page."""

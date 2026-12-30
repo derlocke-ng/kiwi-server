@@ -9626,8 +9626,9 @@ def make_app(control: Control):
         with control.accounts_alone():
             if control.has_accounts() and not control.accounts_wait():
                 last_admin_first(name.strip().lower(), who, last, came)
-            control.offboarding().begin(name, chosen, who, over)
+            rec = control.offboarding().begin(name, chosen, who, over)
         control.offboarding().soon()
+        return rec
 
     def sign_on_view(host, app):
         """The users an app has of its own beside the accounts' (handover.users), for the question at Enable single sign-on."""
@@ -9723,29 +9724,33 @@ def make_app(control: Control):
         over = {k[5:]: str(v) for k, v in form.items() if k.startswith("take:")}
         place = "/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe="")
         try:
-            await run_in_threadpool(offboard_begin, name, chosen, u, form.get("last") == "1", over)
+            rec = await run_in_threadpool(offboard_begin, name, chosen, u, form.get("last") == "1", over)
         except KiwiError as e:
             return went(request, place, error=str(e))
-        return went(request, place, "%s is being offboarded: their access ends now." % name.strip().lower())
+        return offboard_went(request, rec["name"], rec, "%s is being offboarded: their access ends now." % rec["name"])
 
     @app.post("/accounts/offboard/{name}/{what}")
-    def offboard_mark(request: Request, name: str, what: str, key: str = Form(""), csrf: str = Form("")):
-        """Retry or Skip of one rotation, Done of what only a person changes."""
+    def offboard_mark(request: Request, name: str, what: str, key: str = Form(""), to: str = Form(""), csrf: str = Form("")):
+        """Retry or Skip of one rotation, Done of what only a person changes, Hand over (`to`) for an app that did not answer before."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         who = name.strip().lower()
         place = "/accounts/offboard/%s" % urllib.parse.quote(who, safe="")
         try:
-            rec = control.offboarding().mark(name, key, what, u)
+            rec = control.offboarding().mark(name, key, what, u, to)
             control.offboarding().soon()
         except KiwiError as e:
             return went(request, place, error=str(e))
         title = next((x["title"] for x in rec["steps"] + rec["hand"] if x["key"] == key), "")
-        said = "%s: %s." % (title, {"retry": "tried again now", "skip": "skipped"}.get(what, "done"))
-        if not control.offboarding().under_way(who):        # the last line of it: back to the list
-            return went(request, "/accounts" if any(s["key"] == "account" for s in rec["steps"]) else "/controllers", "%s Nothing is left: %s is offboarded." % (said, who))
-        return went(request, place, said)
+        said = "%s: %s." % (title, {"retry": "tried again now", "skip": "skipped", "give": "goes over"}.get(what, "done"))
+        return offboard_went(request, who, rec, said)
+
+    def offboard_went(request, who, rec, said):
+        """Its place again; back to the list when that was the last line of it."""
+        if control.offboarding().under_way(who):
+            return went(request, "/accounts/offboard/%s" % urllib.parse.quote(who, safe=""), said)
+        return went(request, "/accounts" if any(s["key"] == "account" for s in rec["steps"]) else "/controllers", "%s Nothing is left: %s is offboarded." % (said, who))
 
     @app.get("/api/accounts/offboard")
     def api_offboarding(request: Request):
@@ -9757,24 +9762,25 @@ def make_app(control: Control):
     @app.post("/api/accounts/offboard/{name}")
     async def api_offboard(request: Request, name: str):
         """{} -> what offboarding this person does, or how far it is (Offboarding.view); {"rotate": [keys], "over": {"APP@MACHINE": who takes over}} begins it;
-        {"key", "what": "retry"|"skip"|"done"} is a person's word on one line. The answer is the view after it."""
+        {"key", "what": "retry"|"skip"|"done"} is a person's word on one line; {"key", "what": "give", "to"}: who takes over in an app that did not answer
+        before. The answer is the view after it, or `ended` when nothing of it is left."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
         if body is None or ("rotate" in body and not isinstance(body["rotate"], list)) or not (
-                isinstance(body.get("over") or {}, dict) and all(isinstance(x, str) for x in (body.get("over") or {}).values())):
+                isinstance(body.get("over") or {}, dict) and all(isinstance(x, str) for x in (body.get("over") or {}).values()) and isinstance(body.get("to", ""), str)):
             return JSONResponse({"error": 'a JSON object: {}, {"rotate": [...], "over": {...}} or {"key", "what"}'}, status_code=400)
 
         def do():
-            o = control.offboarding()
+            o, rec = control.offboarding(), None
             if "rotate" in body:
-                offboard_begin(name, body["rotate"], who, body.get("last") is True, body.get("over") or {})
+                rec = offboard_begin(name, body["rotate"], who, body.get("last") is True, body.get("over") or {})
             elif body.get("what"):
-                rec = o.mark(name, str(body.get("key") or ""), str(body["what"]), who)
+                rec = o.mark(name, str(body.get("key") or ""), str(body["what"]), who, body.get("to") or "")
                 o.soon()
-                if not o.under_way(rec["name"]):
-                    return {"name": rec["name"], "record": None, "ended": True}
+            if rec and not o.under_way(rec["name"]):
+                return {"name": rec["name"], "record": None, "ended": True}
             return o.view(name)
         try:
             return JSONResponse(await run_in_threadpool(do), headers={"Cache-Control": "no-store"})
@@ -12012,7 +12018,7 @@ def make_app(control: Control):
                 "account-delete": {"post": "/accounts/%sdelete" % kind, "fields": dict({"name": host}, **last)},
                 "account-offboard": {"href": "/accounts/offboard/%s" % host},
                 "account-offboard-go": dict({"post": "/accounts/offboard/%s" % host}, **({"fields": last} if last else {})),
-                "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"),
+                "offboard-retry": offboard("retry"), "offboard-skip": offboard("skip"), "offboard-done": offboard("done"), "offboard-give": offboard("give"),
                 "offboard-job": {"href": "/jobs/%s" % rest},
                 "account-export": {"post": "/run", "fields": {"action": "export", "at": host}},
                 "account-erase": {"post": "/accounts/erase/list", "fields": {"name": host} if host else {}},

@@ -27,8 +27,9 @@ import hashlib
 import json
 import re
 import shlex
+import time
 
-from . import remote, titles, util
+from . import people as peoplemod, remote, titles, util
 from .util import KiwiError
 
 NAME = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")                          # accounts.sh's rule for a name
@@ -201,10 +202,10 @@ def ids_script(m, name):
     return find_script("accounts", m, name) + 'e=$(sh "$S" earlier "$name") || exit 1\nprintf "KIWI-EARLIER %s\\n" "$e"\n'
 
 
-def ids(accounts, name, run, reach, ssh=None):
+def ids(accounts, name, run, reach, ssh=None, off=None):
     """The ids of the accounts that have or had this name: [{id, until}], the one that is there now first (until ""), and
     who has an account now: {id: name}. An id that an account has now is no deleted one's, whatever is noted: a deletion
-    that was refused or cut off leaves its note."""
+    that was refused or cut off leaves its note. `off`: a set, which gets the ids of the disabled accounts."""
     out = run(reach(accounts["host"], ssh), ids_script(accounts, name), timeout=240).decode(errors="replace")
     people, before = _payload(out, "KIWI-LIST "), _payload(out, "KIWI-EARLIER ")
     if people == []:                            # (accounts.sh says so when Kanidm's list fails too)
@@ -215,6 +216,8 @@ def ids(accounts, name, run, reach, ssh=None):
     for p in people:
         p = p.get("attrs") if isinstance(p.get("attrs"), dict) else p
         now.update({str(x): str((p.get("name") or [""])[0]) for x in p.get("uuid") or []})
+        if off is not None and peoplemod.expired(p, time.time()):
+            off.update(str(x) for x in p.get("uuid") or [])
         if name in (p.get("name") or []) and not p.get("uuid"):
             raise KiwiError("the accounts did not say the person's id")
     got = [{"id": i, "until": ""} for i, n in now.items() if n == name]

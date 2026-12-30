@@ -1,14 +1,22 @@
-"""Who takes over (backlog 742): what somebody who leaves owns in Nextcloud, Forgejo and Paperless goes to somebody else there before their
-access ends (lib/kiwiserver/handover.py), as steps of an offboarding (offboard.py)."""
+"""Who takes over (backlog 742): what somebody who leaves owns in Nextcloud, Forgejo and Paperless goes to somebody else there, after their
+access there has ended (lib/kiwiserver/handover.py), as steps of an offboarding (offboard.py)."""
 import argparse
+import atexit
+import collections
 import contextlib
+import hashlib
 import io
 import json
 import os
 import re
-import shlex
+import shutil
+import socketserver
+import sqlite3
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -19,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_offboard import OffboardTest as Base, flat, person  # noqa: E402
-from test_people import ANNA, BEN, CARLA, NOW, Network, answer, fleet_people, host, person as account  # noqa: E402
+from test_people import ANNA, BEN, CARLA, fleet_people  # noqa: E402
 from kiwi_test import own_network  # noqa: E402
 from kiwiserver import cli, fleetstate, handover, offboard, people, remote, ui  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
@@ -27,112 +35,244 @@ from kiwiserver.util import KiwiError  # noqa: E402
 IDS = {"anna": ANNA, "ben": BEN, "carla": CARLA}
 
 
+# The scripts run as they are, in a shell; podman, systemctl and systemd-run are these, and podman asks the stand-in below (over a socket)
+PODMAN = '''#!%s -S
+import json, os, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(os.environ["APPS_SOCKET"])
+s.sendall(json.dumps([os.environ["APPS_ID"], sys.argv[1:], sys.stdin.read() if "-i" in sys.argv else ""]).encode()); s.shutdown(socket.SHUT_WR)
+code, out, err = json.loads(b"".join(iter(lambda: s.recv(65536), b"")))
+sys.stdout.write(out); sys.stderr.write(err); sys.exit(code)
+'''
+UNIT = '''#!/bin/bash
+while :; do case $1 in --unit) u=$APPS_UNITS/$2; shift 2 ;; -*) shift ;; *) break ;; esac; done
+: > "$u"; "$@"; rc=$?; rm -f "$u"; exit $rc
+'''
+CTL = '''#!/bin/bash
+[ "$1" != is-active ] || [ -e "$APPS_UNITS/$3" ]
+'''
+
+
+class Asked(socketserver.StreamRequestHandler):
+    def handle(self):
+        which, argv, said = json.loads(self.rfile.read())
+        try:
+            got = [0, Apps.all[which].podman(argv, said), ""]
+        except KiwiError as e:
+            got = [1, "", "%s\n" % e]
+        self.wfile.write(json.dumps(got).encode())
+
+
 class Apps:
-    """The three apps of a machine, as far as handover.py talks to them: what it sends is read as the app reads it."""
+    """The three apps of a machine as far as handover.py talks to them. Everything in them has a number, by which its place is looked up."""
+    all, home = {}, None
+
+    @classmethod
+    def begin(cls):
+        cls.home = tempfile.mkdtemp()
+        atexit.register(shutil.rmtree, cls.home, True)
+        for name, text in (("podman", PODMAN % sys.executable), ("systemd-run", UNIT), ("systemctl", CTL)):
+            with open(os.path.join(cls.home, name), "w") as fh:
+                fh.write(text)
+            os.chmod(fh.name, 0o755)
+        server = type("Server", (socketserver.ThreadingUnixStreamServer,), {"daemon_threads": True})(os.path.join(cls.home, "s"), Asked)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def __init__(self, own=False):
+        if not Apps.home:
+            Apps.begin()
+        self.dir = tempfile.mkdtemp(dir=Apps.home)
+        Apps.all[self.dir] = self
         ident = lambda n: "" if own else IDS[n]                                     # noqa: E731 (own: the apps' own users, no accounts)
-        self.cloud = {(n if own else IDS[n]): {"id": ident(n), "name": n, "on": True, "files": 0, "calendars": 0, "books": 0} for n in IDS}
-        self.cloud[next(iter(k for k, u in self.cloud.items() if u["name"] == "carla"))].update(files=212, calendars=1)
-        self.papers = {n: {"id": ident(n), "on": True, "documents": 38 if n == "carla" else 0} for n in IDS}
+        self.cloud = {(n if own else IDS[n]): {"id": ident(n), "name": n, "on": True, "files": set(), "calendars": set(), "books": {}} for n in IDS}
+        self.uid = {u["name"]: k for k, u in self.cloud.items()}
+        self.cloud[self.uid["carla"]].update(files=set(range(1000, 1212)), calendars={5})
+        self.books = []                                                             # [(uid, uri)]: a book's number is its place here
+        self.papers = {n: {"id": ident(n), "on": True} for n in IDS}
+        self.docs = {i: "carla" for i in range(1, 39)}
         self.git = {n: {"id": ident(n), "off": False} for n in IDS}
         self.git["boss"] = {"id": "", "off": False}
-        self.repos = {("carla", "wiki"), ("carla", "tools"), ("ben", "tools")}
+        self.repos = {1: ("carla", "wiki"), 2: ("carla", "tools"), 3: ("ben", "tools")}
         self.orgs = {"office": ["carla"], "club": ["anna", "carla"]}
         self.tokens = {"carla": [7]}
         self.connected = not own
-        self.dead, self.sent, self.stuck = set(), [], 0
+        self.dead, self.sent, self.did, self.stuck, self.cards, self.refuses = set(), [], [], 0, 10 ** 6, {}
+        self.slow = lambda app: None
+
+    def on(self, app):
+        return {"cloud": self.cloud, "paperless": self.papers}[app][self.uid["carla"] if app == "cloud" else "carla"]["on"] if app != "git" else not self.git["carla"]["off"]
+
+    def has(self, name):
+        u = self.cloud[self.uid[name]]
+        return len(u["files"]), len(u["calendars"]), sorted(u["books"])
+
+    def docs_of(self, name):
+        return sum(who == name for who in self.docs.values())
 
     def run(self, tgt, script, data=None, timeout=None):
         self.sent.append(script)
-        app = "cloud" if "nextcloud-aio-nextcloud" in script else "paperless" if "$p-paperless" in script else "git" if "$p-git" in script else "immich"
-        if app in self.dead:
-            raise KiwiError("%s does not run" % handover.APPS[app])
-        said = re.search(r"KIWI_IN=('[^']*'|\S+)", script)
-        op, a, b = (shlex.split(said.group(1))[0].split("\n") + ["", "", ""])[:3] if said else ("", "", "")
-        return (getattr(self, "at_" + app)(op, a, b, script)).encode()
+        people_ = re.search(r"kiwi-people (\w+)$", script)
+        if people_:                 # (the app's own script that ends an account's access there, test_people has it)
+            if people_.group(1) in self.dead:
+                return b"KIWI-APP %s\nKIWI-RC 1\nKIWI-ERR It does not run\n" % people_.group(1).encode()
+            for pid in [x.split()[1] for x in data.decode().splitlines() if x.startswith("end ")]:
+                self.off(people_.group(1), pid)
+            return b"KIWI-APP %s\nKIWI-RC 0\n" % people_.group(1).encode()
+        os.makedirs(os.path.join(self.dir, "units"), exist_ok=True)
+        r = subprocess.run(["bash", "-c", script], input=data or b"", capture_output=True, timeout=60, env={
+            "PATH": Apps.home + ":" + os.environ["PATH"], "KIWI_HAND_OVER": os.path.join(self.dir, "over"), "APPS_ID": self.dir,
+            "APPS_SOCKET": os.path.join(Apps.home, "s"), "APPS_UNITS": os.path.join(self.dir, "units")})
+        if r.returncode:
+            raise KiwiError((r.stderr.decode().strip().splitlines() or ["exit %d" % r.returncode])[-1])
+        return r.stdout
 
-    def at_cloud(self, op, a, b, script):
+    def off(self, app, pid):
+        for n, u in (self.cloud if app == "cloud" else self.papers if app == "paperless" else self.git).items():
+            if u["id"] == pid:
+                u.update({"off": True} if app == "git" else {"on": False})
+                self.did.append("off " + app)
+
+    def podman(self, argv, said):
+        app = {"nextcloud-aio-nextcloud": "cloud", "kn-paperless": "paperless", "kn-git": "git", "kn-immich-db": "immich"}
+        app = next(app[a] for a in argv if a in app)
+        if argv[0] == "container":
+            return "false" if app in self.dead else "true"
+        if "files:transfer-ownership" in argv:
+            old, new = argv[-2:]
+            self.did.append("give cloud" + " while on" * self.cloud[old]["on"])
+            self.slow(app)
+            stay = set(sorted(self.cloud[old]["files"])[:self.stuck])
+            self.cloud[new]["files"] |= self.cloud[old]["files"] - stay
+            self.cloud[old]["files"] = stay
+            return ""
+        op, a, b = (next((x[8:] for x in argv if x.startswith("KIWI_IN=")), "").split("\n") + ["", "", ""])[:3]
+        got = getattr(self, "at_" + app)(op, a, b, said)
+        return got if isinstance(got, str) else "KIWI %s\n" % json.dumps(got) if isinstance(got, dict) else "".join(x + "\n" for x in list(got) + ["end"])
+
+    def book(self, uid, uri):
+        if (uid, uri) not in self.books:
+            self.books.append((uid, uri))
+        return self.books.index((uid, uri))
+
+    def whole(self, uid, uri, to=None):
+        """Has somebody, or `to`, every card of this book, as it is or newer?"""
+        cards = self.cloud[uid]["books"][uri]
+        return any(all(c in copy and (copy[c][0] == x[0] or copy[c][1] >= x[1]) for c, x in cards.items())
+                   for copy in [u["books"].get("kiwi-%s-%s" % (uid, uri)) for k, u in self.cloud.items() if to in (None, k)] if copy is not None)
+
+    def at_cloud(self, op, a, b, said):
+        old, new = self.cloud.get(a), self.cloud.get(b)
+
+        def there(to):
+            return [] if old is None else ["f %d" % i for i in sorted(old["files"])] + ["c %d" % i for i in sorted(old["calendars"])] + [
+                "b %d" % self.book(a, uri) for uri, cards in old["books"].items() if cards and not self.whole(a, uri, to)]
         if op == "look":
-            return "KIWI " + json.dumps({"users": [{"user": k, "id": u["id"], "name": u["name"], "on": u["on"]} for k, u in self.cloud.items()],
-                                         "connected": self.connected,
-                                         "has": {k: {x: u[x] for x in ("files", "calendars", "books")} for k, u in self.cloud.items() if k in a.split() or b == "own" and not u["id"]}})
+            return {"users": [{"user": k, "id": u["id"], "name": u["name"], "on": u["on"]} for k, u in self.cloud.items()], "connected": self.connected,
+                    "has": {k: {"files": len(u["files"]), "calendars": len(u["calendars"]), "books": sum(not self.whole(k, uri) for uri, c in u["books"].items() if c)}
+                            for k, u in self.cloud.items() if k in a.split() or b == "own" and not u["id"]}}
         if op == "make":
-            self.cloud.setdefault(a, {"id": a, "name": b, "on": True, "files": 0, "calendars": 0, "books": 0})
-            return "KIWI " + json.dumps({"user": a})
+            self.cloud.setdefault(a, {"id": a, "name": b, "on": True, "files": set(), "calendars": set(), "books": {}})
+            return {"user": a}
         if op == "off":
-            self.cloud[a]["on"] = False
-            return "KIWI " + json.dumps({"on": False})
-        if op == "calendars":
-            self.cloud[b]["calendars"] += self.cloud[a]["calendars"]
-            self.cloud[a]["calendars"] = 0
-            return "KIWI " + json.dumps({"left": [], "files": self.cloud[a]["files"], "calendars": 0})
-        old, new = shlex.split(re.search(r"--no-interaction (\S+ \S+)", script).group(1))
-        self.cloud[new]["files"] += self.cloud[old]["files"] - self.stuck
-        self.cloud[old]["files"] = self.stuck
-        return ""
+            old["on"] = False
+            self.did.append("off cloud")
+            return {"on": False}
+        if op == "list":
+            return there(b)
+        if op == "judge":
+            left, out = there(b), []
+            for x in said.splitlines():
+                kind, i = x[0], int(x[2:])
+                here = i in new["files"] if kind == "f" else i in new["calendars"] if kind == "c" else self.whole(*self.books[i], b)
+                out += [] if x in left else ["%s %s" % ("came" if here else "gone", x)]
+            return ["left " + x for x in left] + out
+        new["calendars"] |= old["calendars"]
+        old["calendars"] = set()
+        for uri, cards in old["books"].items():
+            copy = new["books"].setdefault("kiwi-%s-%s" % (a, uri), {})
+            for c, x in cards.items():
+                if c not in copy or copy[c][0] != x[0] and copy[c][1] < x[1]:
+                    self.cards -= 1
+                    if self.cards < 0:
+                        self.cards = 10 ** 6
+                        raise KiwiError("cut off")
+                    copy[c] = x
+        return {}
 
-    def at_paperless(self, op, a, b, _script):
+    def at_paperless(self, op, a, b, said):
         if op == "look":
-            return "KIWI " + json.dumps({"admin": "boss", "users": [{"user": k, "id": u["id"], "name": k.title(), "on": u["on"]} for k, u in self.papers.items()],
-                                         "connected": self.connected,
-                                         "has": {k: {"documents": u["documents"]} for k, u in self.papers.items() if k in a.split() or u["id"] in a.split() or b == "own" and not u["id"]}})
+            return {"admin": "boss", "users": [{"user": k, "id": u["id"], "name": k.title(), "on": u["on"]} for k, u in self.papers.items()], "connected": self.connected,
+                    "has": {k: {"documents": self.docs_of(k)} for k, u in self.papers.items() if k in a.split() or u["id"] in a.split() or b == "own" and not u["id"]}}
         if op == "tie":
             self.papers[a]["id"] = b
-            return "KIWI " + json.dumps({"user": a})
+            return {"user": a}
         if op == "off":
             self.papers[a]["on"] = False
-            return "KIWI " + json.dumps({"on": False})
-        n, self.papers[a]["documents"] = self.papers[a]["documents"], 0
-        self.papers[b]["documents"] += n
-        return "KIWI " + json.dumps({"left": 0, "came": n, "moved": n})
+            self.did.append("off paperless")
+            return {"on": False}
+        mine = [i for i, who in self.docs.items() if who == a]
+        if op == "list":
+            return ["d %d" % i for i in mine]
+        if op == "judge":
+            return ["%s d %d" % ("left" if i in mine else "came" if self.docs.get(i) == b else "gone", i) for i in sorted({int(x[2:]) for x in said.splitlines()} | set(mine))]
+        self.did.append("give paperless" + " while on" * self.papers[a]["on"])
+        self.docs.update({i: b for i in mine})
+        return {}
 
-    def at_git(self, _op, _a, _b, script):
+    def at_git(self, _op, _a, _b, said):
         out = ["KIWI-ADMIN boss"]
-        for line in script.split("<<'KIWIAPI'\n")[1].split("KIWIAPI")[0].splitlines():
+        for line in said.splitlines():
             method, path, body = (line.split(" ", 2) + [""])[:3]
-            out.append("KIWI %d %s" % self.api(method, path.split("?")[0], json.loads(body or "{}")))
-        return "\n".join(out)
+            out.append("KIWI %d %s" % self.api(method, path, json.loads(body or "{}")))
+        return "\n".join(out) + "\n"
 
     def user(self, n):
         return {"login": n, "login_name": self.git[n]["id"], "source_id": 1 if self.git[n]["id"] else 0, "full_name": n.title(), "prohibit_login": self.git[n]["off"]}
 
     def api(self, method, path, body):
-        p, repo = path.split("/"), lambda o, r: json.dumps({"name": r, "owner": {"login": o}})
+        path, _q, query = path.partition("?")
+        page = int((re.search(r"page=(\d+)", query) or [0, 1])[1])
+        some = lambda all_: (200, json.dumps(all_[page * 50 - 50:page * 50]))        # noqa: E731 (a list, a page of 50 at a time)
+        p, repo = path.split("/"), lambda i: {"id": i, "name": self.repos[i][1], "owner": {"login": self.repos[i][0]}}
         if path == "admin/users":
-            return 200, json.dumps([self.user(n) for n in self.git])
+            return some([self.user(n) for n in self.git])
         if p[0] == "admin":
             self.git[p[2]]["off"] = body["prohibit_login"]
+            self.did.append("off git")
             return 200, "{}"
         if p[0] == "users" and len(p) == 2:
             return 200, json.dumps(self.user(p[1]))
         if p[0] == "users" and p[2] == "repos":
-            return 200, "[%s]" % ", ".join(repo(o, r) for o, r in sorted(self.repos) if o == p[1])
+            return some([repo(i) for i, x in sorted(self.repos.items()) if x[0] == p[1]])
         if p[0] == "users" and p[2] == "orgs":
-            return 200, json.dumps([{"name": o} for o, who in self.orgs.items() if p[1] in who])
+            return some([{"name": o} for o, who in self.orgs.items() if p[1] in who])
         if p[0] == "users" and p[2] == "tokens":
             if method == "DELETE":
                 self.tokens[p[1]].remove(int(p[3]))
                 return 204, ""
-            return 200, json.dumps([{"id": i} for i in self.tokens.get(p[1], [])])
+            return some([{"id": i} for i in self.tokens.get(p[1], [])])
         orgs = list(self.orgs)
         if p[0] == "orgs":
-            return 200, json.dumps([{"name": "Owners", "id": orgs.index(p[1]) + 1}])
+            return some([{"name": "Owners", "id": orgs.index(p[1]) + 1}])
         if p[0] == "teams" and method == "PUT":
             self.orgs[orgs[int(p[1]) - 1]].append(p[3])
             return 204, ""
         if p[0] == "teams":
-            return 200, json.dumps([{"login": n} for n in self.orgs[orgs[int(p[1]) - 1]]])
-        old = (p[1], p[2])
-        if method == "PATCH":
-            self.repos = self.repos - {old} | {(p[1], body["name"])}
-            return 200, "{}"
+            return some([{"login": n} for n in self.orgs[orgs[int(p[1]) - 1]]])
+        if p[0] == "repositories":
+            return (200, json.dumps(repo(int(p[1])))) if int(p[1]) in self.repos else (404, "{}")
+        i = next((i for i, x in self.repos.items() if x == (p[1], p[2])), None)
+        if i is None:
+            return 404, "{}"
+        if (method, p[2]) in self.refuses:
+            return self.refuses[method, p[2]]
+        to = (p[1], body.get("name")) if method == "PATCH" else (body.get("new_owner"), p[2])
+        if method != "GET" and to in self.repos.values():
+            return 422, '{"message": "it exists"}'
         if method == "POST":
-            if (body["new_owner"], p[2]) in self.repos:
-                return 422, '{"message": "it exists"}'
-            self.repos = self.repos - {old} | {(body["new_owner"], p[2])}
-            return 202, "{}"
-        return (200, repo(*old)) if old in self.repos else (404, "{}")
+            self.did.append("give git" + " while on" * (not self.git[p[1]]["off"]))
+        if method != "GET":
+            self.repos[i] = to
+        return (200, json.dumps(repo(i))) if method != "POST" else (202, "{}")
 
 
 def machine():
@@ -143,6 +283,7 @@ def machine():
 class HandOver(unittest.TestCase):
     def setUp(self):
         self.apps, self.m = Apps(), machine()
+        self.apps.cloud[self.apps.uid["carla"]]["books"] = {"contacts": {"alice.vcf": ("Alice", 1), "bert.vcf": ("Bert", 1)}}
         self.kw = {"run": lambda *a, **k: self.apps.run(*a, **k), "reach": lambda h, s: h, "say": lambda x: None}
 
     def look(self, name="carla", ids=(CARLA,), names=None):
@@ -156,14 +297,14 @@ class HandOver(unittest.TestCase):
     def test_what_is_theirs_is_said_by_their_accounts_id(self):
         got = self.look()
         self.assertEqual({k: (x["key"], x["has"], x["error"]) for k, x in got.items()}, {
-            "cloud": ("cloud@fig", "212 files, 1 calendar", ""), "git": ("git@fig", "2 repositories, 1 organisation", ""),
+            "cloud": ("cloud@fig", "212 files, 1 calendar, 1 address book", ""), "git": ("git@fig", "2 repositories, 1 organisation", ""),
             "paperless": ("paperless@fig", "38 documents", "")})
         self.assertEqual([p[0] for p in got["cloud"]["people"]], ["anna", "ben"])       # (accounts that have a user there)
         self.apps.git["ben"]["off"], self.apps.papers["anna"]["on"] = True, False
         got = self.look()
         self.assertEqual(([p[0] for p in got["git"]["people"]], [p[0] for p in got["paperless"]["people"]]), (["anna"], ["ben"]))
         self.apps.dead.add("git")
-        self.assertEqual((self.look()["git"]["error"], self.look()["cloud"]["has"]), ("Forgejo does not run", "212 files, 1 calendar"))
+        self.assertEqual((self.look()["git"]["error"], self.look()["cloud"]["has"]), ("Forgejo does not run", "212 files, 1 calendar, 1 address book"))
 
     def test_without_accounts_the_user_of_that_name_is_theirs_and_the_shared_admin_nobodys(self):
         self.apps = Apps(own=True)
@@ -179,35 +320,203 @@ class HandOver(unittest.TestCase):
         self.apps.git["carla"]["off"] = True                            # (one that is off already needs nobody)
         self.assertNotIn("git", self.look())
 
-    def test_everything_goes_over_and_the_person_stays_on(self):
-        self.assertEqual(self.give("cloud"), "212 files, 1 calendar")
-        self.assertEqual((self.apps.cloud[BEN]["files"], self.apps.cloud[BEN]["calendars"], self.apps.cloud[CARLA]["on"]), (212, 1, True))
+    def test_a_person_without_an_account_owns_no_user_of_a_living_one(self):
+        """`names` only (a network with accounts, a person who stands at a controller): a colleague's user who is called like them is the colleague's."""
+        names = {BEN: "ben", ANNA: "anna"}
+        self.apps.papers["carla"]["id"] = BEN           # (Ben was called Carla once: his Paperless user still is)
+        self.apps.git["carla"]["id"] = CARLA            # (an account that is gone)
+        got = self.look(ids=(), names=names)
+        self.assertEqual({k: x["user"] for k, x in got.items()}, {"git": "carla"})
+        with self.assertRaisesRegex(KiwiError, "Paperless has no such user any more"):
+            handover.hand_over(self.m, "paperless", "carla", "anna", (), [ANNA], off=True, names=names, **self.kw)
+        self.assertEqual((self.apps.papers["carla"]["on"], self.apps.docs_of("carla")), (True, 38))
+
+    def test_everything_goes_over(self):
+        self.assertEqual(self.give("cloud"), "212 files, 1 calendar, 1 address book")
+        self.assertEqual((self.apps.has("ben"), self.apps.has("carla")[:2]), ((212, 1, ["kiwi-%s-contacts" % CARLA]), (0, 0)))
+        self.assertEqual(self.apps.cloud[BEN]["books"]["kiwi-%s-contacts" % CARLA], {"alice.vcf": ("Alice", 1), "bert.vcf": ("Bert", 1)})
         self.assertEqual(self.give("paperless"), "38 documents")
         self.assertEqual(self.give("git"), "2 repositories, 1 organisation")
-        self.assertEqual(self.apps.repos, {("ben", "wiki"), ("ben", "tools"), ("ben", "tools-carla")})      # (he had one of that name)
+        self.assertEqual(self.apps.repos, {1: ("ben", "wiki"), 2: ("ben", "tools-carla"), 3: ("ben", "tools")})      # (he had one of that name)
         self.assertEqual(self.apps.orgs, {"office": ["carla", "ben"], "club": ["anna", "carla"]})           # (club has another owner)
-        self.assertEqual([self.give(a) for a in handover.GIVES], ["", "", ""])      # once more: nothing is left, nothing is doubled
+        # once more, as after a cut right at its end: what it says is what arrived, and nothing is doubled
+        self.assertEqual([self.give(a) for a in handover.GIVES], ["212 files, 1 calendar, 1 address book", "2 repositories, 1 organisation", "38 documents"])
+        self.assertEqual((self.apps.did, len(self.apps.repos), self.apps.has("ben")[0]), (["give cloud while on", "give paperless while on", "give git while on", "give git while on"], 3, 212))
 
-    def test_without_accounts_their_user_is_off_after_it(self):
+    def test_without_accounts_their_user_is_off_before_anything_moves(self):
         self.apps = Apps(own=True)
         for app in handover.GIVES:
             handover.hand_over(self.m, app, "carla", "ben", off=True, **self.kw)
-        self.assertEqual((self.apps.cloud["carla"]["on"], self.apps.papers["carla"]["on"], self.apps.git["carla"]["off"], self.apps.tokens["carla"]),
-                         (False, False, True, []))
-        self.assertEqual((self.apps.cloud["ben"]["files"], self.apps.papers["ben"]["documents"]), (212, 38))
+        self.assertEqual(self.apps.did, ["off cloud", "give cloud", "off git", "give git", "give git", "off paperless", "give paperless"])
+        self.assertEqual((self.apps.on("cloud"), self.apps.on("paperless"), self.apps.on("git"), self.apps.tokens["carla"]), (False, False, False, []))
+        self.assertEqual((self.apps.has("ben")[0], self.apps.docs_of("ben")), (212, 38))
         self.apps = Apps(own=True)                          # nobody takes over: the user is off, what is theirs stays
         handover.hand_over(self.m, "cloud", "carla", "", off=True, **self.kw)
-        self.assertEqual((self.apps.cloud["carla"]["on"], self.apps.cloud["carla"]["files"]), (False, 212))
+        self.assertEqual((self.apps.on("cloud"), self.apps.has("carla")[0]), (False, 212))
 
-    def test_what_is_left_behind_stops_it_and_the_user_stays_on(self):
-        self.apps = Apps(own=True)
+    def test_what_is_left_behind_is_no_success(self):
         self.apps.stuck = 3
-        with self.assertRaisesRegex(KiwiError, "3 files of theirs are still there"):
-            handover.hand_over(self.m, "cloud", "carla", "ben", off=True, **self.kw)
-        self.assertTrue(self.apps.cloud["carla"]["on"])
+        with self.assertRaisesRegex(KiwiError, "still there: 3 files"):
+            self.give("cloud")
         self.apps.stuck = 0
-        handover.hand_over(self.m, "cloud", "carla", "ben", off=True, **self.kw)
-        self.assertEqual((self.apps.cloud["carla"]["on"], self.apps.cloud["ben"]["files"]), (False, 212))
+        self.assertEqual(self.give("cloud"), "212 files, 1 calendar, 1 address book")       # (all of it, not only the last three)
+
+    def test_a_cut_anywhere_is_made_up_for(self):
+        """After every step of it (Forgejo's many: every fourth) the connection is cut once; the next try ends with everything there, and says all of it."""
+        for app, all_ in (("cloud", "212 files, 1 calendar, 1 address book"), ("git", "2 repositories, 1 organisation"), ("paperless", "38 documents")):
+            at, done = 0, False
+            while not done:
+                self.setUp()
+                at, n, run = at + (4 if app == "git" else 1), [0], self.kw["run"]
+
+                def cut(*a, **k):
+                    out = run(*a, **k)
+                    n[0] += 1
+                    if n[0] == at:
+                        raise KiwiError("the connection was cut")
+                    return out
+                try:
+                    self.kw["run"] = cut
+                    done = self.give(app) == all_ and n[0] < at
+                except KiwiError:
+                    pass
+                self.kw["run"] = run
+                self.assertEqual(self.give(app), all_, (app, at))
+            self.assertGreater(at, 5)
+            self.assertEqual((self.apps.has("ben")[0] or self.apps.docs_of("ben") or len([x for x in self.apps.repos.values() if x[0] == "ben"])), {"cloud": 212, "git": 3, "paperless": 38}[app])
+
+    def test_two_people_one_after_the_other(self):
+        self.assertEqual(self.give("cloud", "anna"), "212 files, 1 calendar, 1 address book")
+        # Carla goes on for a while; then her things go to Ben: what is there now, and her address book
+        self.apps.cloud[CARLA]["files"] = {7, 8}
+        self.assertEqual(self.give("cloud", "ben"), "2 files, 1 address book")
+        self.assertEqual((self.apps.has("anna")[0], self.apps.has("ben")), (212, (2, 0, ["kiwi-%s-contacts" % CARLA])))
+        self.assertEqual(self.give("paperless", "anna"), "38 documents")
+        with self.assertRaisesRegex(KiwiError, "nothing is left there: anna has it"):
+            self.give("paperless", "ben")
+        self.assertEqual((self.apps.docs_of("anna"), self.apps.docs_of("ben")), (38, 0))
+
+    def test_two_at_the_same_time(self):
+        """Carla to Anna while Carla to Ben begins: Ben's waits, reads anew and says that Anna has it."""
+        self.apps.cloud[CARLA]["books"] = {}
+        begun, go, got = threading.Event(), threading.Event(), {}
+
+        def slow(_app):
+            begun.set()
+            go.wait(20)
+        self.apps.slow = slow
+
+        def run(to):
+            try:
+                got[to] = self.give("cloud", to)
+            except KiwiError as e:
+                got[to] = str(e)
+        a = threading.Thread(target=run, args=("anna",))
+        a.start()
+        begun.wait(20)
+        b = threading.Thread(target=run, args=("ben",))
+        b.start()
+        b.join(3)
+        self.assertEqual((b.is_alive(), self.apps.has("ben")[0]), (True, 0))
+        go.set()
+        a.join(30)
+        b.join(30)
+        self.assertEqual(got, {"anna": "212 files, 1 calendar", "ben": "nothing is left there: anna has it"})
+        self.assertEqual((self.apps.has("anna")[:2], self.apps.has("ben")[:2], self.apps.did), ((212, 1), (0, 0), ["give cloud while on"]))
+
+    def test_the_turn_of_one_that_was_cut_off_ends(self):
+        over = os.path.join(self.apps.dir, "over")
+        os.makedirs(over)
+        now = os.path.join(over, "paperless.now")
+        with open(now, "w") as fh:
+            fh.write("somebody-else\n")
+        os.utime(now, (time.time() - 600,) * 2)
+        self.assertEqual(self.give("paperless"), "38 documents")
+        self.assertFalse(os.path.exists(now))
+
+    def test_an_address_book_is_compared_card_by_card(self):
+        """Cut after Alice, then Ben writes a card of his own into the copy: two and two, but Bert is not there."""
+        self.apps.cards = 1
+        with self.assertRaisesRegex(KiwiError, "cut off"):
+            self.give("cloud")
+        copy = self.apps.cloud[BEN]["books"]["kiwi-%s-contacts" % CARLA]
+        copy["chris.vcf"] = ("Chris", 5)
+        self.assertEqual((sorted(copy), self.look()["cloud"]["has"]), (["alice.vcf", "chris.vcf"], "1 address book"))
+        self.assertEqual(self.give("cloud"), "212 files, 1 calendar, 1 address book")
+        self.assertEqual(sorted(copy), ["alice.vcf", "bert.vcf", "chris.vcf"])
+        copy["alice.vcf"] = ("Alice, changed by Ben", 9)                # (a later one stays)
+        self.apps.cloud[CARLA]["books"]["contacts"]["bert.vcf"] = ("Bert, changed by Carla", 8)
+        self.assertEqual(self.give("cloud"), "1 address book")
+        self.assertEqual((copy["alice.vcf"][0], copy["bert.vcf"][0]), ("Alice, changed by Ben", "Bert, changed by Carla"))
+
+    def test_whole_as_nextclouds_database_sees_it(self):
+        """The query itself, which the stand-in only plays: SQLite takes it as Nextcloud's own databases do."""
+        said = re.search(r"\$whole = fn\(\$id, \$new\) => \(int\)\$one\((.*?), \[\(int\)\$id", handover.CLOUD_PHP, re.S).group(1)
+        sql = "".join(re.findall(r'"([^"]*)"', said)).replace("*PREFIX*", "oc_")
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE oc_cards (addressbookid, uri, etag, lastmodified)")
+        whole = lambda: db.execute(sql, (1, 2)).fetchone()[0] == 0                                  # noqa: E731
+        db.executemany("INSERT INTO oc_cards VALUES (?, ?, ?, ?)", [(1, "alice", "a", 1), (1, "bert", "b", 1), (2, "alice", "a", 5), (2, "chris", "c", 5)])
+        self.assertFalse(whole())
+        db.execute("INSERT INTO oc_cards VALUES (2, 'bert', 'b', 5)")
+        self.assertTrue(whole())
+        db.execute("UPDATE oc_cards SET etag = 'b2', lastmodified = 9 WHERE addressbookid = 1 AND uri = 'bert'")
+        self.assertFalse(whole())
+
+    def test_a_user_who_is_gone_is_an_error_unless_it_arrived(self):
+        for app, gone in (("cloud", lambda: self.apps.cloud.pop(CARLA)), ("paperless", lambda: self.apps.papers.pop("carla")), ("git", lambda: self.apps.git.pop("carla"))):
+            self.setUp()
+            gone()
+            with self.assertRaisesRegex(KiwiError, "%s has no such user any more, and nothing went to ben" % handover.APPS[app]):
+                self.give(app)
+            self.setUp()
+            came = self.give(app)
+            gone()
+            self.assertEqual(self.give(app), came)
+
+    def test_a_refused_transfer_renames_nothing(self):
+        self.apps.refuses["POST", "wiki"] = (422, '{"message": "ben has reached his limit"}')
+        with self.assertRaisesRegex(KiwiError, "wiki did not move: ben has reached his limit"):
+            self.give("git")
+        self.assertEqual(self.apps.repos[1], ("carla", "wiki"))
+        # one of that name is there, and the rename does not take: said, and no transfer under a name it does not have
+        self.setUp()
+        self.apps.refuses["PATCH", "tools"] = (422, '{"message": "no"}')
+        with self.assertRaisesRegex(KiwiError, "ben has a repository tools already, and this one took no other name: no"):
+            self.give("git")
+        self.assertEqual((self.apps.repos[2], self.apps.repos[3]), (("carla", "tools"), ("ben", "tools")))
+        # renamed, and then refused: it has its own name again, and the next try begins with that
+        self.setUp()
+        self.apps.refuses["POST", "tools-carla"] = (403, '{"message": "not now"}')
+        with self.assertRaisesRegex(KiwiError, "tools did not move: not now"):
+            self.give("git")
+        self.assertEqual(self.apps.repos[2], ("carla", "tools"))
+        self.apps.refuses.clear()
+        self.assertEqual((self.give("git"), self.apps.repos[2]), ("2 repositories, 1 organisation", ("ben", "tools-carla")))
+
+    def test_what_somebody_deleted_meanwhile_is_said_once(self):
+        run = self.kw["run"]
+
+        def deleted(tgt, script, *a, **k):
+            if "KIWI_IN='judge" in script:
+                self.apps.docs.pop(3, None)
+            return run(tgt, script, *a, **k)
+        self.kw["run"] = deleted
+        with self.assertRaisesRegex(KiwiError, "not there any more: 1 document. Look for them in Paperless"):
+            self.give("paperless")
+        self.assertEqual(self.give("paperless"), "37 documents")
+
+    def test_long_lists_are_read_to_their_end(self):
+        self.apps.repos = {i: ("carla", "r%d" % i) for i in range(1, 603)}
+        self.assertEqual(self.look()["git"]["has"], "602 repositories, 1 organisation")
+        self.apps.git.update({"u%d" % i: {"id": "", "off": False} for i in range(120)})
+        with mock.patch.object(handover, "MOST", 100):
+            row = self.look(ids=())["git"]
+            self.assertEqual((len(row["people"]), row["more"]), (100, 23))
+            got = handover.users(self.m, "git", {}, run=self.kw["run"], reach=self.kw["reach"])
+            self.assertEqual((len(got["users"]), got["more"]), (100, 20))
+        for script in (handover.CLOUD_PHP, handover.PAPERLESS_PY):      # (no app cuts its own list short)
+            self.assertNotRegex(script, r"5000|200\b")
 
     def test_who_has_no_user_there_takes_nothing(self):
         del self.apps.papers["ben"]
@@ -218,7 +527,7 @@ class HandOver(unittest.TestCase):
             self.give("git")
         with self.assertRaisesRegex(KiwiError, "cannot take over from themselves"):
             self.give("cloud", "carla")
-        self.assertEqual((self.apps.papers["carla"]["documents"], ("carla", "wiki") in self.apps.repos), (38, True))
+        self.assertEqual((self.apps.docs_of("carla"), self.apps.repos[1]), (38, ("carla", "wiki")))
 
     def test_no_login_reaches_the_machines_command_line(self):
         for app in handover.GIVES:
@@ -233,7 +542,8 @@ class JoinTest(HandOver):
     def setUp(self):
         super().setUp()
         self.apps = Apps(own=True)
-        self.apps.papers["boss"] = {"id": "", "on": True, "documents": 5}
+        self.apps.papers["boss"] = {"id": "", "on": True}
+        self.apps.docs.update({i: "boss" for i in range(101, 106)})
         self.names = {v: k for k, v in IDS.items()}
         self.ask = {k: self.kw[k] for k in ("run", "reach")}
 
@@ -252,14 +562,16 @@ class JoinTest(HandOver):
 
     def test_before_single_sign_on_nothing_is_done(self):
         self.assertEqual([self.join("cloud"), self.join("paperless")], [False, False])
-        self.assertEqual((self.apps.cloud["carla"]["files"], self.apps.papers["carla"]["id"]), (212, ""))
+        self.assertEqual((self.apps.has("carla")[0], self.apps.papers["carla"]["id"]), (212, ""))
 
     def test_the_account_has_the_old_things_after_it(self):
         self.apps.connected = True
         self.assertTrue(self.join("paperless"))         # (the same user: nothing moves)
-        self.assertEqual((self.apps.papers["carla"]["id"], self.apps.papers["carla"]["documents"], self.apps.papers["carla"]["on"]), (CARLA, 38, True))
-        self.assertTrue(self.join("cloud"))
-        self.assertEqual((self.apps.cloud[CARLA]["files"], self.apps.cloud[CARLA]["calendars"], self.apps.cloud["carla"]["on"]), (212, 1, False))
+        self.assertEqual((self.apps.papers["carla"]["id"], self.apps.docs_of("carla"), self.apps.papers["carla"]["on"]), (CARLA, 38, True))
+        self.assertTrue(self.join("paperless"))         # (cut off after that, before its note was gone: it is done, not "no user carla")
+        for _once_more in range(2):
+            self.assertTrue(self.join("cloud"))
+            self.assertEqual((len(self.apps.cloud[CARLA]["files"]), self.apps.cloud[CARLA]["calendars"], self.apps.cloud["carla"]["on"]), (212, {5}, False))
 
     def test_right_after_an_apply_the_app_gets_its_time(self):
         slept = []
@@ -277,9 +589,10 @@ class JoinTest(HandOver):
 
     def test_somebody_who_logged_in_before_has_both(self):
         self.apps.connected = True
-        self.apps.papers["carla2"] = {"id": CARLA, "on": True, "documents": 2}
+        self.apps.papers["carla2"] = {"id": CARLA, "on": True}
+        self.apps.docs.update({201: "carla2", 202: "carla2"})
         self.join("paperless")
-        self.assertEqual((self.apps.papers["carla2"]["documents"], self.apps.papers["carla"]["on"]), (40, False))
+        self.assertEqual((self.apps.docs_of("carla2"), self.apps.papers["carla"]["on"]), (40, False))
 
     def test_what_is_refused(self):
         self.apps.connected = True
@@ -301,15 +614,19 @@ class CommandTest(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         own_network(self)
+        self.earlier = []
         self.path, self.dir = os.path.join(t.name, "fleet.yaml"), t.name
         with open(self.path, "w") as f:
             yaml.safe_dump({"defaults": {"admin": {"user": "core", "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ made@up"]}, "domain": "home"},
                             "hosts": {"fig": {"role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"},
                                               "node": {"modules": ["reverse-proxy", *modules], "vpn": False}}}}, f)
 
+    names, away = IDS, ()                   # who has an account: {name: id}, and whose is disabled
+
     def run_(self, tgt, script, data=None, timeout=None, **_kw):
         if "KIWI-EARLIER" in script:
-            return ("KIWI-LIST %s\nKIWI-EARLIER %s\n" % (json.dumps([{"name": [n], "uuid": [i]} for n, i in IDS.items()]), '{"earlier": []}')).encode()
+            return ("KIWI-LIST %s\nKIWI-EARLIER %s\n" % (json.dumps([dict({"name": [n], "uuid": [i]}, **({"account_expire": ["1970-01-01T00:00:00+00:00"]} if n in self.away else {}))
+                                                                     for n, i in self.names.items()]), json.dumps({"earlier": [{"id": i, "until": "2026-12-30"} for i in self.earlier]}))).encode()
         return self.apps.run(tgt, script, data, timeout)
 
     def kiwi(self, *words, rc=0, then=None):
@@ -327,21 +644,49 @@ class CommandTest(unittest.TestCase):
         self.assertEqual([(x["key"], x["user"], x["has"]) for x in got["apps"]], [
             ("cloud@fig", "carla", "212 files, 1 calendar"), ("git@fig", "carla", "2 repositories, 1 organisation"), ("paperless@fig", "carla", "38 documents")])
         got = self.kiwi("handover", "carla", "cloud@fig", "ben")
-        self.assertEqual((got["came"], self.apps.cloud["ben"]["files"], self.apps.cloud["carla"]["on"]), ("212 files, 1 calendar", 212, False))
+        self.assertEqual((got["came"], self.apps.did), ("212 files, 1 calendar", ["off cloud", "give cloud"]))
         self.kiwi("handover", "carla", "paperless@fig", "-")
-        self.assertEqual((self.apps.papers["carla"]["on"], self.apps.papers["carla"]["documents"]), (False, 38))
+        self.assertEqual((self.apps.papers["carla"]["on"], self.apps.docs_of("carla")), (False, 38))
         self.kiwi("handover", "carla", "immich@fig", "ben", rc=1)
         self.kiwi("handover", "carla", "git@fig", "ben", "--dry-run")
-        self.assertIn(("carla", "wiki"), self.apps.repos)
+        self.assertIn(("carla", "wiki"), self.apps.repos.values())
 
-    def test_with_accounts_the_user_stays_on(self):
+    def test_a_disabled_accounts_access_ends_before_anything_moves(self):
+        self.apps, self.away = Apps(), ["carla"]
+        self.network("accounts", "cloud", "git", "paperless")
+        for app in handover.GIVES:
+            self.kiwi("handover", "carla", app + "@fig", "ben")
+        self.assertEqual(self.apps.did, ["off cloud", "give cloud", "off git", "give git", "give git", "off paperless", "give paperless"])
+        self.apps, self.away, self.names, self.earlier = Apps(), [], {n: i for n, i in IDS.items() if n != "carla"}, [CARLA]
+        self.kiwi("handover", "carla", "paperless@fig", "ben")          # (deleted: known by its id still)
+        self.assertEqual(self.apps.did, ["off paperless", "give paperless"])
+        self.apps, self.names, self.away = Apps(), IDS, ["carla"]
+        self.apps.dead.add("git")                                       # an app that did not end it moves nothing
+        run = self.apps.run
+        self.apps.run = lambda tgt, script, *a: (self.apps.dead.discard("git") if "kiwi-people" not in script else self.apps.dead.add("git")) or run(tgt, script, *a)
+        self.kiwi("handover", "carla", "git@fig", "ben", rc=1)
+        self.assertIn("Forgejo has not ended their access: It does not run", self.err)
+        self.assertEqual(self.apps.did, [])
+
+    def test_with_an_account_that_goes_on_only_the_things_go(self):
+        self.apps, self.away = Apps(), ["anna"]
+        self.network("accounts", "cloud", "git", "paperless")
+        self.assertEqual([p[0] for p in self.kiwi("handover", "carla")["apps"][0]["people"]], ["ben"])        # (Anna's account is disabled)
+        self.kiwi("handover", "carla", "git@fig", "ben")
+        self.assertEqual((("ben", "wiki") in self.apps.repos.values(), self.apps.git["carla"]["off"]), (True, False))
+        for to, why in (("dora", "no account called dora"), ("anna", "the account anna is disabled")):
+            self.kiwi("handover", "carla", "git@fig", to, rc=1)
+            self.assertIn(why, self.err)
+
+    def test_an_option_it_does_not_know_is_refused(self):
         self.apps = Apps()
         self.network("accounts", "cloud", "git", "paperless")
-        self.assertEqual([p[0] for p in self.kiwi("handover", "carla")["apps"][0]["people"]], ["anna", "ben"])
-        self.kiwi("handover", "carla", "git@fig", "ben")
-        self.assertEqual((("ben", "wiki") in self.apps.repos, self.apps.git["carla"]["off"]), (True, False))       # (people.py ends the account there)
-        self.kiwi("handover", "carla", "git@fig", "dora", rc=1)
-        self.assertIn("no account called dora", self.err)
+        for more in (["--public"], ["--jabber"], ["--to", "nowhere"]):
+            self.kiwi("handover", "carla", "cloud@fig", "ben", *more, rc=1)
+            self.kiwi("handover", "carla", *more, rc=1)
+        self.assertEqual(self.apps.did, [])
+        self.kiwi("handover", "carla", "cloud@fig", "ben", "--to", "fig")
+        self.assertEqual(self.apps.did, ["give cloud while on"])
 
     def test_users_that_accounts_take_over_with_the_next_apply(self):
         self.apps = Apps(own=True)
@@ -349,15 +694,16 @@ class CommandTest(unittest.TestCase):
         self.assertEqual([u["account"] for u in self.kiwi("users", "paperless@fig")["users"]], ["anna", "ben", "carla"])
         got = self.kiwi("join", "paperless@fig", "carla=carla", "ben=-")
         self.assertEqual(got["users"], [{"user": "carla", "account": "carla", "done": False}, {"user": "ben", "account": "", "done": False}])
-        self.assertEqual(people.joins(fleet_people(self.dir)), [("paperless@fig", "carla", "carla")])
+        self.assertEqual(people.joins(fleet_people(self.dir)), [("paperless@fig", "carla", "carla", CARLA)])
         self.assertEqual({u["user"]: u["noted"] for u in self.kiwi("users", "paperless@fig")["users"]}["carla"], "carla")
 
         def applied():
             args = argparse.Namespace(fleet=self.path, ssh=None)
             cli.joins_now(args, *cli.load(args), {"fig"})
             return 0
-        self.kiwi(then=applied)                 # (applied, but its single sign-on is not there yet: it goes on waiting)
+        self.kiwi(then=applied)                 # (applied, but its single sign-on is not there: said, and it goes on waiting)
         self.assertEqual((self.apps.papers["carla"]["id"], len(people.joins(fleet_people(self.dir)))), ("", 1))
+        self.assertIn("carla does not have the user carla yet: its single sign-on is not there. The next apply tries again", self.err)
         self.apps.connected = True
         self.apps.dead.add("paperless")
         self.kiwi(then=applied)
@@ -368,36 +714,52 @@ class CommandTest(unittest.TestCase):
         for word in ("carla", "carla=dora", "carla=anna carla"):
             self.kiwi("join", "paperless@fig", word, rc=1)
         # an apply that restarted the control node cut that command: a job does the rest, by the same words without a pair
-        fleetstate.change(self.dir, lambda s: people.join(s.setdefault("people", {}), "paperless@fig", "ben", "ben"))
+        fleetstate.change(self.dir, lambda s: people.join(s.setdefault("people", {}), "paperless@fig", "ben", "ben", BEN))
         self.assertEqual(self.kiwi("join", "paperless@fig")["users"], [{"user": "ben", "account": "ben", "done": True}])
         self.assertEqual(self.apps.papers["ben"]["id"], IDS["ben"])
         self.assertEqual(self.kiwi("join", "paperless@fig")["users"], [])
         self.assertEqual(people.joins(fleet_people(self.dir)), [])
 
 
-class HoldTest(unittest.TestCase):
-    """An app where something is handed over ends the account no earlier (people.hold); the others at once."""
+    def noted(self, *modules):
+        """Carla's account is to take over Paperless' own user `carla` with the next apply."""
+        self.apps, self.names = Apps(own=True), IDS
+        self.network("accounts", "cloud", "git", "paperless")
+        self.kiwi("join", "paperless@fig", "carla=carla")
 
-    def test_only_that_app_waits(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            n = Network(tmp, [host("fig", "cloud", "git")])
-            for app in ("cloud", "git"):
-                n.put("fig", app, {ANNA: "on", BEN: "on"})
-            n.accounts = answer(account(ANNA, "anna"), account(BEN, "ben"))
-            n.settle(NOW)
-            people.hold(n.kept, "fig/cloud", BEN, "ben")
-            n.accounts = answer(account(ANNA, "anna"), account(BEN, "ben", off=True))
-            n.settle(NOW + 60)
-            self.assertEqual((n.users("fig", "cloud")[BEN], n.users("fig", "git")[BEN]), ("on", "off"))
-            n.settle(NOW + 90000)                       # (a day later they are all told again)
-            self.assertEqual((n.users("fig", "cloud")[BEN], n.users("fig", "cloud")[ANNA]), ("on", "on"))
-            people.hold_end(n.kept, "fig/cloud", BEN)
-            n.settle(NOW + 90001)
-            self.assertEqual((n.users("fig", "cloud")[BEN], n.kept["hold"]), ("off", {}))
+    def applied(self, waits=None):
+        def then():
+            args = argparse.Namespace(fleet=self.path, ssh=None)
+            with mock.patch.object(handover, "join", side_effect=lambda *a, **k: (waits.append(k["wait"]), real(*a, **dict(k, wait=0)))[1]) if waits is not None else contextlib.nullcontext():
+                cli.joins_now(args, *cli.load(args), {"fig"})
+            return 0
+        real = handover.join
+        self.kiwi(then=then)
+
+    def test_the_app_gets_its_time_after_the_apply_that_connects_it(self):
+        """What `accounts connect` kept is in a file until the settings are made: resolving them anew forgot it, and nobody waited."""
+        self.noted()
+        os.makedirs(os.path.join(self.dir, "secrets", "accounts"), exist_ok=True)
+        with open(os.path.join(self.dir, "secrets", "accounts", "fig-paperless.json"), "w") as fh:
+            fh.write("{}")
+        waits = []
+        self.applied(waits)
+        self.assertEqual(waits, [cli.JOIN_WAIT])
+
+    def test_an_account_that_was_renamed_takes_over_all_the_same(self):
+        self.noted()
+        self.apps.connected, self.names = True, {"carla-cook": CARLA, "ben": BEN}
+        self.applied()
+        self.assertEqual((self.apps.papers["carla"]["id"], people.joins(fleet_people(self.dir))), (CARLA, []))
+        self.noted()                            # (deleted meanwhile: nobody else of that name gets it)
+        self.apps.connected, self.names = True, {"carla": ANNA, "ben": BEN}
+        self.applied()
+        self.assertIn("there is no account called carla any more", self.err)
+        self.assertEqual((self.apps.papers["carla"]["id"], len(people.joins(fleet_people(self.dir)))), ("", 1))
 
 
 class StepsTest(Base):
-    """The hand-overs of an offboarding: first of all its jobs, and that app ends the person only after its own."""
+    """The hand-overs of an offboarding: first of all its jobs, after their access has ended."""
 
     def setUp(self):
         super().setUp()
@@ -408,11 +770,18 @@ class StepsTest(Base):
         self.c.handover_look = lambda name: [dict(x) for x in self.look]
         info = {"hosts": [{"name": "fig", "hostname": "fig.home", "role": "bare", "phase": "applied", "modules": ["cloud", "git", "immich"]}]}
         self.c.fleet_info = lambda fresh=False: info
-        self.told = mock.Mock()
-        self.c.people_soon = self.told
+        self.log = ""
+        self.c.log = lambda jid, offset=0: (self.log, 0)
 
-    def holds(self):
-        return (fleet_people(self.c.fleet_dir) if fleetstate.read(self.c.fleet_dir).get("people") else {}).get("hold") or {}
+    def over(self, key="cloud@fig"):
+        o = offboard.Offboarding(self.c)
+        o.tick()
+        return next(s for s in next(r for r in o.all() if r["name"] == "carla")["steps"] if s["key"] == "over:" + key)
+
+    def came(self, words):
+        """The end of the job that runs: what its command printed."""
+        self.log = ':: x\n{"name": "carla", "app": "cloud@fig", "to": "anna", "came": %s}\n' % json.dumps(words)
+        self.jobs[list(self.jobs)[-1]]["state"] = "ok"
 
     def test_the_view_the_steps_and_the_end(self):
         code, v = self.call("annas-pixel", {})
@@ -425,40 +794,48 @@ class StepsTest(Base):
         rec = v["record"]
         self.assertEqual([(s["key"], s["to"], s["why"]) for s in rec["steps"] if s["key"].startswith("over")], [("over:cloud@fig", "anna", "To anna: 212 files")])
         self.assertEqual([(j["action"], j["hosts"], j["module"], j["at"]) for j in self.jobs.values()], [("handover", ["fig"], "cloud", "carla>anna")])
-        self.assertEqual(self.holds(), {"fig/cloud": {CARLA: "carla"}})            # Nextcloud waits, Forgejo does not
         self.assertEqual(self.states()["account"], "ok")
-        o = offboard.Offboarding(self.c)
-        self.jobs["j1"]["state"] = "failed"
-        self.c.log = lambda jid, offset=0: (":: x\nerror: core@192.168.1.30: 3 files of theirs are still there\n", 0)
-        o.tick()
-        s = next(s for s in o.under_way("carla")["steps"] if s["key"] == "over:cloud@fig")
-        self.assertEqual((s["state"], s["error"]), ("failed", "3 files of theirs are still there"))
-        self.assertEqual((self.holds(), self.jobs["j2"]["action"]), ({"fig/cloud": {CARLA: "carla"}}, "rotate"))        # (it holds up nothing else)
+        self.jobs["j1"]["state"], self.log = "failed", ":: x\nerror: core@192.168.1.30: still there: 3 files\n"
+        s = self.over()
+        self.assertEqual((s["state"], s["error"], self.jobs["j2"]["action"]), ("failed", "still there: 3 files", "rotate"))        # (it holds up nothing else)
         page = self.ask("/accounts/offboard/carla")[1]
-        for words in ("3 files of theirs are still there", "carla can still use this app until it is handed over or skipped."):
-            self.assertIn(words, page)
+        self.assertIn("still there: 3 files", page)
+        self.assertNotIn("can still use this app", page)
         self.assertEqual(self.call("annas-pixel", {"key": "over:cloud@fig", "what": "retry"})[0], 200)
         self.jobs["j2"]["state"] = "failed"
-        o.tick()
+        self.over()
         self.assertEqual((self.jobs["j3"]["action"], self.jobs["j3"]["at"]), ("handover", "carla>anna"))
         self.jobs.pop("j3")                         # the control node restarted in the middle of it: once more, it goes on with what is left
-        offboard.Offboarding(self.c).tick()
+        self.over()
         self.assertEqual([j["action"] for j in self.jobs.values()], ["handover", "rotate", "handover"])
-        self.assertEqual(self.holds(), {"fig/cloud": {CARLA: "carla"}})
-        self.told.reset_mock()
-        self.jobs[list(self.jobs)[-1]]["state"] = "ok"
-        o.tick()
-        self.assertEqual((self.states()["over:cloud@fig"], self.holds(), self.told.called), ("ok", {}, True))
-        self.assertIn("anna has it: 212 files", self.ask("/accounts/offboard/carla")[1])
+        self.came("214 files, 1 calendar")
+        self.assertEqual(self.over()["state"], "ok")
+        page = self.ask("/accounts/offboard/carla")[1]      # (what was found there, not what was to go there)
+        self.assertIn("anna has it: 214 files, 1 calendar", page)
+        self.assertNotIn("212 files", page)
 
-    def test_skip_ends_the_wait(self):
+    def test_no_word_of_a_success_that_brought_nothing(self):
+        self.call("annas-pixel", {"rotate": [], "over": {"cloud@fig": "anna"}})
+        self.came("")
+        self.assertEqual(self.over()["state"], "ok")
+        self.look = []
+        rec = next(r for r in offboard.Offboarding(self.c).all() if r["name"] == "carla")
+        self.assertIn("Nothing was left to hand over", json.dumps(ui.offboard_place({"name": "carla", "record": rec})))
+        self.assertNotIn("anna has it", json.dumps(ui.offboard_place({"name": "carla", "record": rec})))
+
+    def test_nothing_moves_while_the_account_is_on(self):
+        self.dead.add("disable")
+        code, v = self.call("annas-pixel", {"rotate": [], "over": {"cloud@fig": "anna"}})
+        self.assertEqual((code, self.states()["account"], self.jobs), (200, "failed", {}))
+        self.dead.clear()
+        self.assertEqual(self.call("annas-pixel", {"key": "account", "what": "retry"})[0], 200)
+        self.assertEqual((self.states()["account"], [j["at"] for j in self.jobs.values()]), ("ok", ["carla>anna"]))
+
+    def test_skip(self):
         self.assertEqual(self.call("annas-pixel", {"rotate": [], "over": {"cloud@fig": "anna"}})[0], 200)
         self.jobs["j1"]["state"] = "failed"
-        self.c.log = lambda jid, offset=0: ("", 0)
-        offboard.Offboarding(self.c).tick()
-        self.assertEqual(self.holds(), {"fig/cloud": {CARLA: "carla"}})
+        self.over()
         self.assertEqual(self.call("annas-pixel", {"key": "over:cloud@fig", "what": "skip"})[0], 200)
-        self.assertEqual(self.holds(), {})
         self.assertIn("not handed over", self.ask("/accounts/offboard/carla")[1])
 
     def test_what_is_refused(self):
@@ -472,22 +849,51 @@ class StepsTest(Base):
                 self.c.argv("handover", hosts, at=at, module=module)
         self.assertEqual(self.c.argv("handover", ["fig"], at="carla>anna", module="cloud")[-4:], ["handover", "carla", "cloud@fig", "anna"])
 
-    def test_apps_that_do_not_answer_hold_up_nothing(self):
+    def test_apps_that_do_not_answer_stay_in_the_record(self):
         def dead(name):
             raise KiwiError("the apps did not answer in time")
         self.c.handover_look = dead
         code, v = self.call("annas-pixel", {})
-        self.assertEqual((code, v["take"], v["take_error"]), (200, [], "the apps did not answer in time"))
-        self.assertIn("They could not be asked now", self.ask("/accounts/offboard/carla")[1])
-        self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
-
-        # one of them is away: it is said, a choice for it is refused with that, and the others go on
-        self.look[1].update(user="", has="", people=[], error="Forgejo does not run")
+        self.assertEqual((code, [(x["key"], x["error"]) for x in v["take"]], v["take_error"]),
+                         (200, [("cloud@fig", "the apps did not answer in time"), ("git@fig", "the apps did not answer in time")], "the apps did not answer in time"))
+        self.assertIn("No answer: look there first", self.ask("/accounts/offboard/carla")[1])
+        code, v = self.call("annas-pixel", {"rotate": ["ssh"], "over": {"git@fig": "-"}})       # (Nobody was said for Forgejo: that is an answer)
+        self.assertEqual([(s["key"], s["state"], s["error"]) for s in v["record"]["steps"] if s["key"].startswith("over")],
+                         [("over:cloud@fig", "failed", "It did not answer: the apps did not answer in time")])
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate"])                 # (the others go on)
+        page = self.ask("/accounts/offboard/carla")[1]
+        for words in ("Files (Nextcloud)", "It did not answer: the apps did not answer in time", ">Retry<", ">Skip"):
+            self.assertIn(words, page)
+        # Retry asks it again: silent still, then it says what is there, and a person says who takes over
+        code, v = self.call("annas-pixel", {"key": "over:cloud@fig", "what": "retry"})
+        self.assertEqual((code, self.states()["over:cloud@fig"], len(self.jobs)), (200, "failed", 1))
         self.c.handover_look = lambda name: [dict(x) for x in self.look]
-        self.assertIn("No answer: look there first", self.ask("/accounts/offboard/anna")[1])
+        self.assertEqual(self.call("annas-pixel", {"key": "over:cloud@fig", "what": "retry"})[0], 200)
+        page = self.ask("/accounts/offboard/carla")[1]
+        for words in ("not handed over yet", "212 files", 'name="to"', ">Hand over<", '/accounts/offboard/carla/give'):
+            self.assertIn(words, page)
+        self.assertEqual(self.call("annas-pixel", {"key": "over:cloud@fig", "what": "give", "to": "dora"})[0], 400)
+        self.jobs["j1"]["state"] = "failed"
+        code, v = self.call("annas-pixel", {"key": "over:cloud@fig", "what": "give", "to": "anna"})
+        s = next(s for s in v["record"]["steps"] if s["key"] == "over:cloud@fig")
+        self.assertEqual((s["state"], s["to"], s["why"], "people" in s, self.jobs["j2"]["at"]), ("running", "anna", "To anna: 212 files", False, "carla>anna"))
+        self.assertEqual(self.call("annas-pixel", {"key": "over:cloud@fig", "what": "give", "to": "ben"})[0], 400)
+
+    def test_an_app_that_was_silent_and_has_nothing_is_done(self):
+        for x in self.look:
+            x.update(user="", has="", people=[], error="Nextcloud does not run")
+        self.assertEqual(self.call("annas-pixel", {"rotate": [], "over": {}})[0], 200)
+        self.look = [dict(self.look[1], user=CARLA, has="", error="")]          # (Nextcloud has no user of hers, Forgejo one without anything)
+        for key in ("over:cloud@fig", "over:git@fig"):
+            self.call("annas-pixel", {"key": key, "what": "retry"})
+        self.assertEqual({k: s for k, s in self.states().items() if k.startswith("over")}, {"over:cloud@fig": "ok", "over:git@fig": "ok"})
+
+    def test_a_choice_for_a_silent_app_begins_nothing(self):
+        self.look[1].update(user="", has="", people=[], error="Forgejo does not run")
+        self.assertIn("No answer: look there first", self.ask("/accounts/offboard/carla")[1])
         self.asked.clear()
         with self.assertRaisesRegex(KiwiError, "does not answer now: Forgejo does not run. Nothing was begun"):
-            offboard.Offboarding(self.c).begin("anna", [], over={"git@fig": "ben"})
+            offboard.Offboarding(self.c).begin("carla", [], over={"git@fig": "ben"})
         self.assertEqual(self.asked, [])
 
     def test_without_accounts_the_apps_own_user_goes(self):
@@ -501,13 +907,49 @@ class StepsTest(Base):
             self.assertIn(words, page)
         code, v = self.call("annas-pixel", {"rotate": [], "over": {"cloud@fig": "ben", "git@fig": "-"}})
         self.assertEqual(code, 200, v)
-        self.assertEqual([(s["key"], s["to"], s["why"]) for s in v["record"]["steps"] if s["key"].startswith("over")],
-                         [("over:cloud@fig", "ben", "To ben: 212 files"), ("over:git@fig", "-", "Disables the user carla")])
-        self.assertEqual(self.jobs["j1"]["at"], "carla>ben")
-        self.assertEqual(self.holds(), {})              # (no account: the job itself disables the user, after its look)
-        self.jobs["j1"]["state"] = "ok"
-        offboard.Offboarding(self.c).tick()
-        self.assertEqual(self.jobs["j2"]["at"], "carla>-")
+        # every app's user is off before the first of them hands over, however long that takes
+        self.assertEqual([(s["key"], s["to"], s["why"]) for s in v["record"]["steps"] if s["key"].startswith(("over", "off"))],
+                         [("off:cloud@fig", "-", "User carla: disabled"), ("off:git@fig", "-", "User carla: disabled"), ("over:cloud@fig", "ben", "To ben: 212 files")])
+        self.assertEqual(self.jobs["j1"]["at"], "carla>-")
+        self.jobs["j1"]["state"] = "failed"             # Nextcloud's was not: nothing is handed over there, and that cannot be left out alone
+        o = offboard.Offboarding(self.c)
+        o.tick()
+        self.assertEqual([(j["at"], j["module"]) for j in self.jobs.values()], [("carla>-", "cloud"), ("carla>-", "git")])
+        self.jobs["j2"]["state"] = "ok"
+        o.tick()
+        self.assertEqual((len(self.jobs), self.states()["over:cloud@fig"]), (2, "waiting"))
+        code, said = self.call("annas-pixel", {"key": "off:cloud@fig", "what": "skip"})
+        self.assertEqual((code, said["error"]), (400, "Nothing is handed over while the user can still log in. Skip that first"))
+        self.call("annas-pixel", {"key": "off:cloud@fig", "what": "retry"})
+        self.jobs["j3"]["state"] = "ok"
+        o.tick()
+        self.assertEqual(self.jobs["j4"]["at"], "carla>ben")
+
+    def test_without_accounts_a_silent_app_has_all_three_answers_later(self):
+        for to, steps in (("ben", {"off:cloud@fig": "running", "over:cloud@fig": "waiting"}), ("-", {"off:cloud@fig": "running"}), ("", {"over:cloud@fig": "skipped"})):
+            with self.subTest(to=to):
+                self.setUp()
+                self.without_accounts()
+                self.look = [dict(self.look[0], user="", has="", people=[], error="Nextcloud does not run")]
+                self.call("annas-pixel", {"rotate": [], "over": {}})
+                self.look[0].update(user="carla", has="212 files", people=[["ben", "ben"]], error="")
+                self.call("annas-pixel", {"key": "over:cloud@fig", "what": "retry"})
+                self.assertIn(">Not theirs<", self.ask("/accounts/offboard/carla")[1])
+                self.call("annas-pixel", {"key": "over:cloud@fig", "what": "give", "to": to})
+                self.assertEqual({k: s for k, s in self.all_states().items() if k.startswith("o")}, steps)
+
+    def all_states(self):
+        return {s["key"]: s["state"] for s in next(r for r in offboard.Offboarding(self.c).all() if r["name"] == "carla")["steps"]}
+
+    def test_what_is_over_at_once_says_so(self):
+        """One VPN device and no account: nothing is left before the answer goes out, and the view of somebody who is nobody is no answer."""
+        self.without_accounts()
+        self.look = []
+        for n in ("carlas-pc",):
+            self.c.set_person(n, "ben")
+        with mock.patch.object(offboard.Offboarding, "begin", lambda o, name, *a, **k: {"name": name, "steps": [], "hand": []}):
+            code, v = self.call("annas-pixel", {"rotate": []})
+        self.assertEqual((code, v), (200, {"name": "carla", "record": None, "ended": True}))
 
     def test_not_theirs_leaves_a_line_by_hand(self):
         self.without_accounts()

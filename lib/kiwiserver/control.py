@@ -11823,15 +11823,15 @@ class Control:
             util.warn("control: the users that an account takes over wait for the next apply: %s" % e)
 
     def _joins_of(self, app="", host=""):
-        """The accounts that wait to take over a user of this app there; without an app all [(APP@MACHINE, user, account)]."""
+        """The accounts that wait to take over a user of this app there; without an app all [(APP@MACHINE, user, account, its id)]."""
         from . import people
         got = people.joins(fleetstate.read(self.fleet_dir).get("people") or {})
-        return [a for k, _u, a in got if k == "%s@%s" % (app, host)] if app else got
+        return [a for k, _u, a, _i in got if k == "%s@%s" % (app, host)] if app else got
 
     def _joins_start(self, applied, meta):
         """The end of an apply that restarted this node, which cut the command that does it otherwise (cli.joins_now): what Enable single
         sign-on was told of the users the apps of these machines have already, as a job for each app."""
-        for key in sorted({k for k, _u, _a in self._joins_of()}):
+        for key in sorted({k for k, _u, _a, _i in self._joins_of()}):
             app, _at, host = key.partition("@")
             if host in applied:
                 self.start("handover", [host], meta.get("user") or "admin", module=app, at="=")

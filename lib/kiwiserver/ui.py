@@ -5674,7 +5674,7 @@ OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting
                    "skipped": ("not rotated", "dim"), "begun": ("under way", "dim")}
 TAKES_INFO = "Nobody: it stays with the disabled account, and colleagues lose what that account shared with them."
 TAKES_INFO_ALONE = "The user of that name is disabled. Nobody: what is theirs stays there. Not theirs: the user is left as it is."
-GIVES_INFO = "Their user in an app is disabled once everything arrived there. Until then, or until Skip, it stays on."
+GIVES_INFO = "Their access in the apps ended first. Nothing is deleted: what is not handed over stays with the disabled user."
 TAKES_NOBODY = "What nobody takes over stays with the disabled account, and its shares and public links end."
 USERS_DESC = "Hand over the files, then disable the user"
 USERS_INFO = "Delete API keys made with the shared login too: they work on after its password is rotated."
@@ -5796,6 +5796,14 @@ def take_words(x):
     return has if x.get("account", True) else "User %s: %s" % (x["user"], has)
 
 
+def take_field(x, name, alone):
+    """The choice who takes over in one app (`x`: its row, with who has a user there). A list that is cut says so."""
+    people = [tuple(p) for p in x["people"]]
+    more = "The first %d of %d people with a user there. Another one: kiwi-server accounts NETWORK handover" % (len(people), len(people) + x["more"]) if x.get("more") else ""
+    return dict(field(x["title"], name, "choice", "-", sub=beside(take_words(dict(x, account=not alone)))[0] or x["has"],
+                      options=people + [("-", "Nobody"), ("", "Not theirs")] if alone else [("-", "Nobody")] + people), **({"info": info_of(more)} if more else {}))
+
+
 def takes_over(v):
     """Who takes over? (backlog 742): a row for each app with something of theirs and a choice of who has a user there; one without
     such a way has its line By hand in this group. Without accounts it goes by the user's name, and that user is off then: "Not theirs" leaves it."""
@@ -5804,11 +5812,9 @@ def takes_over(v):
         if x["error"]:
             rows.append(row(x["title"], take_words(x), info=info_of(x["error"]), buttons=[button("Open", "https://" + x["at"])] if x.get("at") else []))
         elif x["user"] and x["app"] in ("cloud", "git", "paperless") and (x["has"] or alone):
-            opts = [tuple(p) for p in x["people"]] + ([("-", "Nobody"), ("", "Not theirs")] if alone else [])
-            rows.append(field(x["title"], "take:" + x["key"], "choice", "-", sub=beside(take_words(dict(x, account=not alone)))[0] or x["has"],
-                              options=opts if alone else [("-", "Nobody")] + opts))
+            rows.append(take_field(x, "take:" + x["key"], alone))
     rows += [hand_row(h) for h in v.get("hand") or [] if h.get("group") == "take"]
-    if v.get("take_error"):
+    if v.get("take_error") and not v.get("take"):
         rows.append(row("Apps", "They could not be asked now", info=info_of(v["take_error"])))
     return [group("Who takes over?", rows, info=TAKES_INFO_ALONE if alone else TAKES_INFO)] if rows else []
 
@@ -5868,8 +5874,9 @@ def _offboard_state(name, rec):
             sub = "It stays on the VPN" if s.get("back") is not False else "Still off the VPN: a master did not answer"
         elif kindof == "device" and s["state"] != "ok" and "cut" in s:     # (what the last look found on the masters)
             sub = "Off the VPN. Removed after the job that runs" if s["cut"] else "Still on the VPN: a master did not answer"
-        elif kindof == "over" and s["state"] == "ok" and s.get("to") not in ("", "-"):
-            sub = sub.replace("To %s: " % s["to"], "%s has it: " % s["to"], 1)
+        elif kindof == "over" and s["state"] == "ok":     # (what was found there afterwards, not what was to go there)
+            sub = "Nothing of theirs is there" if not s["to"] else "Nothing was left to hand over" if s.get("came") == "" else beside(
+                "%s has it%s" % (s["to"], ": " + s["came"] if s.get("came") else ""))[0] or "%s has it" % s["to"]
         elif kindof == "controller" and s["state"] == "waiting":
             sub = "Refused. Removed after the job that runs"
         waits, error = s.get("waits") or [], str(s.get("error") or "")
@@ -5879,8 +5886,6 @@ def _offboard_state(name, rec):
                 sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
             elif rest and waits:
                 sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
-            elif kindof == "over":
-                rest = " ".join(x for x in ("%s can still use this app until it is handed over or skipped." % name, rest) if x)
         if s["state"] == "begun" and s.get("disk_waits") and (kindof == "luks" or not waits):
             sub = "Waiting for the old disk password to be removed."
         elif s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
@@ -5890,15 +5895,17 @@ def _offboard_state(name, rec):
         elif s["state"] == "begun":         # its job is over, the rotation is not: Rotate keys says who it waits for
             sub = "A rotation from before ends first, then a new one" if s.get("older") else "Done once every machine has the new one"
             buttons.append(button("Rotate keys", "lost", "flat"))
-        if s["state"] == "failed":
+        if s["state"] == "failed" and s.get("people") is not None:      # (it answers now: its choice stands below)
+            said, kind, sub = "not handed over yet", "warn", s["why"]
+        elif s["state"] == "failed":
             buttons.append(button("Retry", "offboard-retry:" + tag))
         elif s["state"] == "skipped":
-            buttons.append(button("Retry" if kindof in ("device", "controller") else "Hand over" if kindof == "over" else "Rotate", "offboard-retry:" + tag))
+            buttons.append(button("Retry" if kindof in ("device", "controller", "off") else "Hand over" if kindof == "over" else "Rotate", "offboard-retry:" + tag))
             said = "not handed over" if kindof == "over" else said
         if s.get("job") and s["state"] in ("running", "failed"):
             buttons.append(button("Job", "offboard-job:" + s["job"], "flat"))
         if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and (s.get("with") not in going or s.get("pins") or waits):
-            menu.append({"label": "Skip", "line": "It stays with the disabled user" if kindof == "over" else "Left as before the offboarding", "do": "offboard-skip:" + tag})
+            menu.append({"label": "Skip", "line": {"over": "It stays with the disabled user", "off": "The user stays on"}.get(kindof, "Left as before the offboarding"), "do": "offboard-skip:" + tag})
         return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=rest)
 
     def hand(h):
@@ -5911,7 +5918,8 @@ def _offboard_state(name, rec):
             first = [button(h.get("open") or "Open", h["do"], "flat")] if h.get("do") else []
         return first + [button("Done", "offboard-done:%s:%s" % (name, h["key"]))]
     going = {s["key"] for s in rec["steps"] if s["state"] != "skipped"}
-    ends = [s for s in rec["steps"] if s["key"].partition(":")[0] in ("account", "controller", "device")]
+    ends = [s for s in rec["steps"] if s["key"].partition(":")[0] in ("account", "off", "controller", "device")]
+    alone = not any(s["key"] == "account" for s in rec["steps"])
     gives = [s for s in rec["steps"] if s["key"].startswith("over:")]
     rotations = []
     for step in rec["steps"]:
@@ -5924,7 +5932,11 @@ def _offboard_state(name, rec):
                 for h in rec["hand"] if h.get("group") == which]
         if rows:
             parts.insert(1 if which else len(parts), group(title, rows, **more))
-    return [p for p in parts if p["rows"]]
+        if which == "take":         # (an app that did not answer before: who takes over there is said now)
+            parts[2:2] = [sheet([group("", [take_field({"title": s["title"], "app": s["key"][5:].partition("@")[0], "user": s["user"], "has": s["has"], "people": s["people"]},
+                                                       "to", alone)])], "offboard-give:%s:%s" % (name, s["key"]), "Hand over", "", own=True)
+                          for s in gives if s["state"] == "failed" and s.get("people") is not None]
+    return [p for p in parts if p.get("rows") or p["kind"] == "sheet"]
 
 
 def offboard_rows(recs):

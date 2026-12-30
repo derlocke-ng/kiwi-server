@@ -938,6 +938,8 @@ class Offboarding:
         # (one that did not answer when it began: Retry asks it again, outside the lock)
         asks = what == "retry" and any(s["key"] == key and key.startswith("over:") and not s["to"] and s["state"] in ("failed", "skipped")
                                        for s in (self.under_way(name) or {}).get("steps") or [])
+        if asks and self.c.fleet_info() is None:       # (no machine to ask is no answer that there is nothing)
+            raise KiwiError("the secret store is closed: log in" if self.c.locked() else "the network's data could not be read: try again")
         x = next((x for x in self._take(name)[0] if x["key"] == key.partition(":")[2]), None) if asks else None
         with self.c.offboard_lock:
             rec = self.under_way(name)

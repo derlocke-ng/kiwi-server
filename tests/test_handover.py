@@ -421,6 +421,19 @@ class HandOver(unittest.TestCase):
                 with self.assertRaisesRegex(KiwiError, "^nothing is left there: anna got it$"):
                     self.give(app, "ben")
 
+    def test_who_got_it_last_is_named(self):
+        at = iter((1e9, 1.1e9, 1.2e9))
+        with mock.patch.object(handover, "time", mock.Mock(time=lambda: next(at))):
+            self.give("paperless", "ben")
+            self.apps.docs[39] = "carla"
+            self.assertEqual(self.give("paperless", "anna"), "1 document")
+            self.apps.docs[39] = "ben"
+            with self.assertRaisesRegex(KiwiError, "there: anna got it on 09 Nov .*, and some of it is elsewhere now$"):
+                self.give("paperless", "anna")
+            self.apps.docs[1] = "anna"
+            with self.assertRaisesRegex(KiwiError, "there: anna got it$"):
+                self.give("paperless", "ben")
+
     def test_two_at_the_same_time(self):
         """Carla to Anna while Carla to Ben begins: Ben's waits, reads anew and says that Anna has it."""
         self.apps.cloud[CARLA]["books"] = {}
@@ -530,6 +543,20 @@ class HandOver(unittest.TestCase):
         with self.assertRaisesRegex(KiwiError, "not there any more: 1 document. Look for them in Paperless"):
             self.give("paperless")
         self.assertEqual(self.give("paperless"), "37 documents")
+
+    def test_the_machine_is_looked_for_once(self):
+        """In the lab, 30 Dec: 30 repositories took a quarter of an hour, since every question looked for the machine first and its firewall
+        takes 20 new connections a minute from one address."""
+        self.apps.repos = {i: ("carla", "r%d" % i) for i in range(1, 41)}
+        looked, run = [], self.kw["run"]
+        self.kw["reach"] = lambda h, s: looked.append(h.name) or h
+        self.assertEqual(self.give("git"), "40 repositories, 1 organisation")
+        self.assertEqual(looked, ["fig"])
+        # one that went away is looked for again
+        a = handover.Asker(self.m, lambda *x, **k: (_ for _ in ()).throw(KiwiError("cut off")), self.kw["reach"])
+        for _ in range(2):
+            self.assertRaises(KiwiError, a.said, "true")
+        self.assertEqual((looked, run is self.kw["run"]), (["fig"] * 3, True))
 
     def test_long_lists_are_read_to_their_end(self):
         self.apps.repos = {i: ("carla", "r%d" % i) for i in range(1, 603)}
@@ -1055,6 +1082,10 @@ class StepsTest(Base):
         for x in self.look:
             x.update(user="", has="", people=[], error="Nextcloud does not run")
         self.assertEqual(self.call("annas-pixel", {"rotate": [], "over": {}})[0], 200)
+        read, self.c.fleet_info = self.c.fleet_info, lambda fresh=False: None    # (a closed secret store: nobody can be asked, which is no "nothing")
+        code, said = self.call("annas-pixel", {"key": "over:cloud@fig", "what": "retry"})
+        self.assertEqual((code, said["error"], self.states()["over:cloud@fig"]), (400, "the network's data could not be read: try again", "failed"))
+        self.c.fleet_info = read
         self.look = [dict(self.look[1], user=CARLA, has="", error="")]          # (Nextcloud has no user of hers, Forgejo one without anything)
         for key in ("over:cloud@fig", "over:git@fig"):
             self.call("annas-pixel", {"key": key, "what": "retry"})

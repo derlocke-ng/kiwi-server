@@ -332,10 +332,17 @@ class Asker:
     account's id, else the name of the app's user."""
 
     def __init__(self, m, run=None, reach=None, pair=("", "")):
-        self.m, self.run, self.reach, self.pair = m, run or remote.run, reach or remote.reach, pair
+        self.m, self.run, self.reach, self.pair, self.at = m, run or remote.run, reach or remote.reach, pair, ""
 
     def said(self, script, timeout=300):
-        return self.run(self.reach(self.m["host"], None), erase._head(self.m, "") + script, timeout=timeout).decode(errors="replace")
+        # (where it answers is looked for once, and again after an error: every look is a new connection, a repository takes five questions, and the
+        # machine's firewall takes 20 new ones a minute)
+        self.at = self.at or self.reach(self.m["host"], None)
+        try:
+            return self.run(self.at, erase._head(self.m, "") + script, timeout=timeout).decode(errors="replace")
+        except (KiwiError, OSError):
+            self.at = ""
+            raise
 
     def json(self, script, app, timeout=300):
         got = erase._payload(self.said(script, timeout))
@@ -435,8 +442,9 @@ class Asker:
             # (this command again, or its second half after a cut: said once more when all of it is there still. Else it went on since, to who is asked for now)
             if done and set(self._judge(app, old, new, "went", "counted")) <= {"came"}:
                 return done[0]["came"]
-            if other:
-                raise KiwiError("nothing is left there: %s got it" % facts.listed([x["to"] for x in sorted(other, key=lambda x: x["at"], reverse=True)], 60))
+            other = [x for x in sorted(other, key=lambda x: x["at"], reverse=True) if not done or x["at"] > done[0]["at"]]
+            if other:                           # (who got something after this one did)
+                raise KiwiError("nothing is left there: %s got it" % facts.listed([x["to"] for x in other], 60))
             if done:
                 raise KiwiError("nothing is left there: %s got it on %s, and some of it is elsewhere now" % (to, util.at(done[0]["at"], "%d %b %H:%M")))
             if not old:

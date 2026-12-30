@@ -135,6 +135,12 @@ fill() {        # the keys of the list in the memory, and out every one that is 
     done
     over; sweep
 }
+# An emergency key can also open a slot with a higher threshold. Report it on either side of the proof.
+emergency() {
+    for name in "$@"; do
+        if answers "$name.now" || answers "$name.now.old"; then echo "emergency $name"; fi
+    done
+}
 case $cmd in
 keys)
     for n in "$@"; do
@@ -202,12 +208,14 @@ lend)   # MINUTES NAME...: it answers for them while a new binding is proven (un
         # (the review of 26 Dec 2026: an apply's proof closed the minutes of an Unlock disk pressed before a restart)
     m=${1:-}; case $m in ""|*[!0-9]*) echo "lend: its minutes first" >&2; exit 2 ;; esac; shift
     end=$(( $(up) + m * 60 ))
+    emergency "$@"
     for n in "$@"; do for x in $(mine "$n"); do
         if answers "$x"; then echo "answers $x"; continue; fi
         rm -f "/dev/shm/kiwi/${x%.old}.owner"
         echo "$end" > "/dev/shm/kiwi/$x.min"; : > "/dev/shm/kiwi/$x.lent"; into "$x"; echo "lent $x"
     done; done ;;
 unlend) # NAME...: what `lend` opened, and nothing that was opened otherwise meanwhile
+    emergency "$@"
     for n in "$@"; do for x in $(every "$n"); do
         [ -e "/dev/shm/kiwi/$x.lent" ] || continue
         rm -f "/dev/shm/kiwi/$x.min" "/dev/shm/kiwi/$x.lent"; if ! always "$x"; then out "$x"; fi
@@ -891,9 +899,15 @@ def shut(fleet, servers, names, until=None):
 def lend(fleet, servers, names, minutes):
     """These machines are answered for while a new binding of theirs is proven (unlock._rebind), without the emergency key,
     by every Tang server of theirs that can be reached; one that is answered for already keeps its minutes as they are."""
-    _each(_theirs(fleet, servers, names), lambda r, s, who: ask(s, r, "lend", who, max(1, min(int(minutes), 60))))
+    return _each(_theirs(fleet, servers, names), lambda r, s, who: _loan(s, r, "lend", who, max(1, min(int(minutes), 60))))
 
 
 def unlend(fleet, servers, names):
     """...and the proof's minutes end; what Unlock disk or a planned restart gave meanwhile stays."""
-    return _each(_theirs(fleet, servers, names), lambda r, s, who: ask(s, r, "unlend", who))
+    return _each(_theirs(fleet, servers, names), lambda r, s, who: _loan(s, r, "unlend", who))
+
+
+def _loan(server, ring, command, names, *minutes):
+    said = ask(server, ring, command, names, *minutes)
+    if any(line.startswith("emergency ") for line in (said or "").splitlines()):
+        raise KiwiError("An emergency key could answer during the check.")

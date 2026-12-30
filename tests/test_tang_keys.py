@@ -1207,7 +1207,7 @@ class TestTheNewBindingFirst(unittest.TestCase):
     """The outside review of 25 Dec 2026 (3.4): BIND_SCRIPT took the old binding out without trying the new one, and where
     the header had no room it took it out first without a word."""
 
-    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n", fail_import=False):
+    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n", fail_import=False, script=None):
         """`room`: True, "swap" (for one binding only, as CoreOS' headers) or False (the new one fits nowhere)."""
         from kiwiserver import unlock
         d = tempfile.mkdtemp(prefix="bind-")
@@ -1224,10 +1224,10 @@ case "$1 $2" in
 "encrypt sss") echo "$3" ;;
 "luks bind") touch "$at/2" ;;
 "luks list") for s in $(ls "$at"); do echo "$s: sss '{}'"; done ;;
-"luks pass") printf %s ;;
+"luks pass") %s ;;
 "luks unbind") rm "$at/$last" ;;
 esac
-""" % (slots, "real" if passes else "wrong"),
+""" % (slots, "exit 1" if passes is None else "printf real" if passes else "printf wrong"),
             "cryptsetup": stub + r"""for last; do dev=$before; before=$last; done
 live=%s; at=$last; [ "$at" != /dev/vda3 ] || at=$live
 case "$1" in
@@ -1257,7 +1257,7 @@ esac
             with open(os.path.join(d, n), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(d, n), 0o755)
-        got = subprocess.run(["bash", "-c", unlock.BIND_SCRIPT], input=data, capture_output=True,
+        got = subprocess.run(["bash", "-c", script or unlock.BIND_SCRIPT], input=data, capture_output=True,
                              env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
         self.at, self.slots = slots, sorted(os.listdir(slots))
         return got, util.read_text(log) if os.path.exists(log) else ""

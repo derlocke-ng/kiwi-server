@@ -44,13 +44,13 @@ wrong codes, restart from the stick to try again.
   less than 4 GB of memory is installed without encryption only when you type
   `PLAIN` or confirm on the page. By default Kiwi refuses to send secrets
   to an unencrypted disk, so setup can stop.
-- A machine alone on its site is unlocked with its LUKS password after a reboot
-  (open its ⋮ menu and choose *Show LUKS password…* to write it down).
-  Type it at the machine's screen or use *Unlock disk* in Kiwi on the same
-  network. *Boot SSH* works from the first reboot after the first apply.
-  The machine rebuilds its initramfs at each OS update.
-  Such a machine never reboots automatically for updates; they start when you
-  reboot it. *Boot SSH* in the machine's settings switches it off.
+- Without a Tang server, the machine needs its LUKS password after a reboot.
+  Choose *Show LUKS password…* in its ⋮ menu to write it down. Type it at the
+  machine's screen or use *Unlock disk* in Kiwi on the same network if *Boot SSH*
+  is on. Updates on a machine that needs its password take effect when you reboot it.
+- Kiwi keeps *Boot SSH* on for the control node and for machines that need it
+  to unlock. Where Tang can unlock the disk on its own, Apply turns Boot SSH off
+  once it has seen Tang work. To keep it on, use the switch in *Disk unlock*.
 - When an install stops, the page says why, with what the installer said.
 - A machine that is installed already: it starts that system and says to take
   the starter stick out.

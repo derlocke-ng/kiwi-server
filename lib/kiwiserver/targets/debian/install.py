@@ -19,7 +19,7 @@ KERNEL_ARGS = "auto=true priority=critical"
 def _ssh_at_boot(host):
     """SSH in the initramfs from the first boot on, for a disk nobody can type a key at."""
     d = host.cfg["debian"]
-    return bool(host.cfg["unlock"].get("ssh")) and bool(d.get("encrypt") or d.get("partitioning") == "crypto")
+    return unlock.install_ssh(host) and bool(d.get("encrypt") or d.get("partitioning") == "crypto")
 
 
 def _netmask(cidr):

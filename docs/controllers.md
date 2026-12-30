@@ -16,7 +16,8 @@ data. The key stays in that computer's keyring.
 
 A phone becomes a controller when you add it: press **+**, choose **Smartphone**, and tick **Controller**. Kiwi on the phone
 scans one QR code, which puts the phone on the VPN and joins it as a controller. With admin access the phone can
-download the stored LUKS passwords for machines with **Boot SSH** and use them offline.
+download the stored LUKS passwords for machines with **Boot SSH** on and use them offline.
+If you want to unlock a server this way even when it uses Tang, turn on **Boot SSH** in **Disk unlock** and apply.
 
 Without an invite, a computer joins by its person's login: in **Join as controller…**, type the control page's address and press
 **Join**. The browser opens the login. The computer must trust the network's CA certificate already.

@@ -336,7 +336,7 @@ class TargetBoot(unittest.TestCase):
             self.assertEqual(windows._facts(h)["rings"], ["home"])
             with mock.patch.object(targets.get(name).disk, "window_disk", return_value=False):
                 self.assertEqual(windows._facts(h)["rings"], [])
-            h = self.host(name, encryption=False, unlock={"rings": ["home"]},
+            h = self.host(name, encryption=False, unlock={"ssh": True, "rings": ["home"]},
                           debian={"partitioning": "crypto"}, armbian={"encrypt": True})
             self.assertEqual(atrest.written(h), name in DROPBEAR)
             self.assertEqual(unlock._way(h), "by itself")

@@ -227,7 +227,7 @@ class TestTheControlNode(t.Base):
 
     def test_its_own_unlock_beside_other_jobs_opens_no_emergency_key_and_sends_no_password(self):
         """Finding 21: the control node's own Unlock disk beside a running job took a person's way: emergency key, password."""
-        f = us.network(self)
+        f = us.network(self, lychee={"ssh": True})
         let = mock.Mock(return_value={"lychee": ["papaya"]})
         typed = mock.Mock()
         with mock.patch.object(tangkeys, "let", let), mock.patch.object(unlock, "wanted", lambda h: True), \
@@ -252,7 +252,7 @@ class TestTheControlNode(t.Base):
 
     def test_its_password_goes_only_to_its_address_on_the_control_nodes_lan(self):
         """Finding 25: on_control_lan checked one address, type_key then tried every one (its name, a public one)."""
-        f = us.network(self)
+        f = us.network(self, lychee={"ssh": True})
         h = f.hosts["lychee"]
         with mock.patch.object(unlock.remote, "addresses", lambda host: ["lychee", "192.168.2.61", "203.0.113.7", "10.8.0.9"]), \
                 mock.patch.object(unlock.remote, "_mesh_address", lambda host: "10.8.0.9"), \

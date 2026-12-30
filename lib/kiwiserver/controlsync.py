@@ -55,8 +55,8 @@ def _update_it():
     """Where an old control node is updated: the page's button in an app, the command in a terminal."""
     return util.do("Update network on its page", "update it (kiwi-server apply <network> <its machine> --update)")
 
-def control_host(fleet, name=None):
-    hosts = [h for h in fleet.hosts.values() if "control" in (h.modules or [])]
+def control_host(fleet, name=None, modules=lambda h: h.modules):
+    hosts = [h for h in fleet.hosts.values() if "control" in (modules(h) or [])]
     if name:
         hosts = [h for h in hosts if h.name == name]
     if len(hosts) != 1:

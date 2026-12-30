@@ -1079,12 +1079,12 @@ def boot_keys_left(fleet, names):
     """{machine: {"go": [who], "come": [who]}} of `names`: the boot systems that do not have the controllers' SSH keys of now, by the
     record of what each has (_initramfs_ssh writes it with every set-up of a boot system, so a machine installed anew or restored is
     judged by its new one). go: a key that went is still in it, by the controllers and devices it was of ("?": not known). One that was
-    being made may have keys that are not on record yet, also of the last controller that went."""
+    being made is looked at again: it may have keys that are not on record yet, and only that look says that Boot SSH is there."""
     now = {key_print(k): n for n, k in controller_keys(fleet).items()}
     has, gone, out = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), {}
     for m in names:
         there = set(has.get(m) or [])
-        if there != set(now) or not now and boot_ssh_word(fleet, m)[0] in ("try", "install", "keys"):
+        if there != set(now) or boot_ssh_word(fleet, m)[0] in ("try", "install", "keys"):
             whose = [gone.get(p) or {"name": "?"} for p in there - set(now)]
             out[m] = {"go": sorted({w[k] for w in whose for k in ("name", "device") if w.get(k)}), "come": sorted(now[p] for p in set(now) - there)}
     return out
@@ -1244,9 +1244,9 @@ NEXT_START_WORDS = {
     "install": ("Boot SSH", "Starts with its next reboot", ""),
     "keys": ("Boot SSH", "Updated with its next reboot", ""),
     "out": ("Boot SSH", "Goes with its next reboot", ""),
-    "replace": ("Old Tang binding", "Stays until its next reboot", "Boot SSH has to start once first. Then Apply binds its disk anew."),
-    "tpm": ("TPM binding", "Stays until its next reboot", "Boot SSH has to start once first. Then Apply removes the TPM binding."),
-    "remove": ("Old Tang binding", "Stays until its next reboot", "Boot SSH has to start once first. Then Apply removes the binding.")}
+    "replace": ("Old Tang binding", "Stays until its next reboot", "Boot SSH has to start once first. Its disk is bound anew after that."),
+    "tpm": ("TPM binding", "Stays until its next reboot", "Boot SSH has to start once first. The TPM binding is removed after that."),
+    "remove": ("Old Tang binding", "Stays until its next reboot", "Boot SSH has to start once first. The binding is removed after that.")}
 NEXT_START_APPLY = ("out", "replace", "tpm", "remove")
 OLD_WAY_STAYS = ("replace", "tpm", "remove")
 _SAID = re.compile(r"(%s) (\d+)" % "|".join((THERE, GONE, "try", "off") + tuple(NEXT_START_WORDS)))
@@ -1602,7 +1602,12 @@ class BootSSHWaits(KiwiError):
     """Its boot system with Boot SSH is there from its next start on: what would replace the way in of now waits for that."""
 
 
-WAITS = "The %s stays until it has started with Boot SSH. Reboot it, then apply again."
+def waits(binding):
+    """What a person does about it: the control node finishes it by itself after that start (Control.bind_tick)."""
+    return "The %s stays until it has started with Boot SSH. %s" % (
+        binding, "Reboot it." if os.environ.get("KIWI_CONTROL_HOST") else "Reboot it, then apply again.")
+
+
 TPM_STAYS = "The TPM binding stays. "
 
 
@@ -2202,7 +2207,7 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
             raise BootSSHFailed("%s%s" % ("" if not go else TPM_STAYS if tpm else "The old Tang binding stays. ", failed)) from failed
         if go and not boot_ssh_there(host):
             _boot_ssh_next(host, "tpm" if tpm else "replace")
-            raise BootSSHWaits(WAITS % ("TPM binding" if tpm else "old Tang binding"))
+            raise BootSSHWaits(waits("TPM binding" if tpm else "old Tang binding"))
     lines = [key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if lend else "",
              "keep" if keep else json.dumps(singles[0], separators=(",", ":")) if singles else ""]
     unasked = tangkeys.lend(host.fleet, servers, [host.name], 2, **({} if start is None else {"start": start})) if lend else {}

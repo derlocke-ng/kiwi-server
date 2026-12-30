@@ -8154,7 +8154,7 @@ def without_tang(h, tgt, control=False):
         if not unlock.boot_ssh_there(h):
             if disk.can_unbind(h) and unlock.tang_bound(h, tgt) is not False:
                 unlock._boot_ssh_next(h, "remove")
-                util.say("%s: %s" % (h.name, unlock.WAITS % "old Tang binding"))
+                util.say("%s: %s" % (h.name, unlock.waits("old Tang binding")))
             return
     else:
         disk.without_rings(h, tgt, control=control)

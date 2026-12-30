@@ -356,6 +356,15 @@ class TestWhatIsSaid(Node):
 class TestTheCommand(Net):
     """`unlock NETWORK [MACHINE…] --boot-keys`: who does not answer is left out, and only a boot system that was not made is a failure."""
 
+    def test_one_that_was_being_made_is_looked_at_again(self):
+        """Its keys on record are the ones of now, and only a look says that its Boot SSH is there: an update restarts it from then on."""
+        key = unlock.CONTROLLER_KEYS
+        util.write_text(self.f.resolve_path(key), json.dumps({"pixel": KEYS[0]}))
+        self.has(*self.HOSTS, keys=KEYS[:1])
+        for word, due in (("there", False), ("gone", False), ("try", True), ("install", True), ("keys", True), ("replace", False)):
+            unlock._boot_ssh_is(self.f.hosts["lime"], word)
+            self.assertEqual(unlock.boot_keys_left(self.f, self.HOSTS), {"lime": {"go": [], "come": []}} if due else {}, word)
+
     def run_it(self, *names, waits=(), **why):
         wrote, out = [], io.StringIO()
 

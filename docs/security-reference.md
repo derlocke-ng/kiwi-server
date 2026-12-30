@@ -363,7 +363,7 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
   When you remove the last Tang server, Apply sets up Boot SSH first unless you switched it off.
   If setup fails, the disk keeps its Tang binding. Fedora CoreOS and uCore start with the new Boot SSH only after a
   reboot. Until then the old Tang binding stays, also when a machine without Boot SSH moves to other Tang servers.
-  Its page says what waits. Reboot it, then apply again.
+  Its page says what waits. Reboot it: the control node then finishes it by itself. Without a control node, apply again.
 - **Network unlock on and off for one machine**: its *At boot* (`unlock.at_boot`): *Automatic* (after every restart),
   *Planned restarts* (the restarts Kiwi makes; after a power cut it waits) or *On demand* (it always waits). Each machine
   has a Tang key of its own on each Tang server, and that key is in the Tang server's memory only while its At boot lets it

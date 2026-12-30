@@ -75,7 +75,7 @@ def drop_standin(host, tgt, servers=None):
         if unlock.install_ssh(host) and not unlock.boot_ssh_there(host):
             if not host.boot_ssh_failed:
                 unlock._boot_ssh_next(host, "tpm")
-                util.say("%s: %s" % (host.name, unlock.WAITS % "TPM binding"))
+                util.say("%s: %s" % (host.name, unlock.waits("TPM binding")))
             return False
         out = remote.run(tgt, DROP_TPM_SCRIPT).decode(errors="replace")
         if "dropped" in out:

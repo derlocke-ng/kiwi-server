@@ -144,10 +144,11 @@ class TestJoinedCommands(NodeBase):
         self.accounts()
         for public in (False, True):
             path = os.path.join(os.path.dirname(self.path), "secrets", "accounts", "papaya-cloud%s.json" % ("-public" if public else ""))
+            issuer = "https://id.id1.home/oauth2/openid/cloud-papaya"
 
             def pull(*args, **kw):
                 self.steps.append("pull")
-                write(path, json.dumps({"client": "cloud-papaya", "issuer": "https://id", "secret": "sensitive"}))
+                write(path, json.dumps({"client": "cloud-papaya", "issuer": issuer, "secret": "sensitive"}))
 
             self.steps.clear()
             with self.subTest(public=public), mock.patch.object(controlsync, "pull_api", pull), mock.patch.object(cli.remote, "reach") as ssh, \
@@ -158,7 +159,7 @@ class TestJoinedCommands(NodeBase):
                 self.assertEqual(self.calls[-1], dict(op="public-connect" if public else "connect", name="papaya", note="cloud"))
                 ssh.assert_not_called()
                 self.assertNotIn("sensitive", out + err)
-                self.assertEqual(json.loads(out.splitlines()[-1]), dict(host="papaya", module="cloud", client="cloud-papaya", issuer="https://id"))
+                self.assertEqual(json.loads(out.splitlines()[-1]), dict(host="papaya", module="cloud", client="cloud-papaya", issuer=issuer))
 
     def test_no_accounts_change_after_a_refusal(self):
         self.accounts()
@@ -182,7 +183,7 @@ class TestJoinedCommands(NodeBase):
             self.run_cli("apply", self.path, "gate", "--at-once", "2")
             here.assert_called_once()
         with mock.patch.object(cli.remote, "reach", return_value="id1"), \
-                mock.patch.object(cli.remote, "run", return_value=b'{"client": "cloud-papaya", "issuer": "https://id.home", "secret": "s"}\n'), \
+                mock.patch.object(cli.remote, "run", return_value=b'{"client": "cloud-papaya", "issuer": "https://id.id1.home/oauth2/openid/cloud-papaya", "secret": "s"}\n'), \
                 mock.patch("kiwiserver.masters.stand_by", return_value={"standby": True}):
             for words in (connect, standby):
                 with self.subTest(done=words):

@@ -295,6 +295,15 @@ class TestCredentialReset(WebBase):
         self.assertEqual(self.finish()[0], 200)
         self.all_new()
 
+    def test_nobody_is_offered_it_where_admins_have_accounts(self):
+        self.assertEqual((self.api("GET", "/api/credential-reset", "laptop")[1]["can"]), ["ask"])
+        with mock.patch.object(self.c, "network_mode", return_value="accounts"):
+            status, got = self.api("GET", "/api/credential-reset", "laptop")
+            self.assertEqual((status, got["state"], got["can"], got["why"]), (200, "none", [], "no-password"))
+            self.assertEqual(self.do("ask", "laptop")[0], 409)
+        with mock.patch.object(self.c, "network_mode", side_effect=KiwiError("damaged")):       # (a look fails for nothing)
+            self.assertEqual(self.api("GET", "/api/credential-reset", "laptop")[1]["can"], ["ask"])
+
     def test_a_controller_let_in_yesterday_confirms_nothing(self):
         secret, public = store.keygen(self.c.store.pq())
         self.c.store.add("second", public)
@@ -860,6 +869,8 @@ class TestCredentialReset(WebBase):
         self.assertEqual([(b["do"], b["ask"]) for b in ui.reset_rows(own)[0]["buttons"]], [("/credential-reset", None)])
         own["reset"]["can"] = []                    # (somebody who may not ask is offered nothing)
         self.assertFalse(ui.reset_rows(own)[0].get("buttons"))
+        for side in ("page", "app"):                # (nor is anybody where no network password is)
+            self.assertEqual(ui.reset_rows({"reset": {"state": "none", "can": [], "why": "no-password"}, "side": side}), [])
 
     def test_words(self):
         r = {"state": "waiting", "by": "laptop", "person": "anna", "at": 5, "left": 3 * HOUR, "can": ["confirm", "stop"]}

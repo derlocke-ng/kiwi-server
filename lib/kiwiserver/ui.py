@@ -6356,7 +6356,7 @@ def reset_rows(net):
     """This controller's row for both lost: asked with its own key, so the page itself only says where. A Kiwi that has the
     screen for it (`viewer_own`: `reset`) gets the button, to /credential-reset."""
     r = net.get("reset") or {}
-    if r.get("state") in ("waiting", "ready"):
+    if r.get("state") in ("waiting", "ready") or r.get("why") == "no-password":
         return []
     if "ask" in (r.get("can") or ()) and net.get("side") != "page":
         ask = ["Ask for a credential reset?", "Every controller and admin is told and can stop it for 24 hours. Then this controller sets both anew.", "Ask"]

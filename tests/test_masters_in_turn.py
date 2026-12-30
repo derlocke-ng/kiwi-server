@@ -681,6 +681,24 @@ class TestUpdateTakesThemInTurn(Base):
                 self.assertEqual(unlock.minutes_until(cli.fleet_state(self.f), "gate"), had)
                 self.assertFalse(cli.fleet_state(self.f).get("unlock_planned"))
 
+    def test_no_restart_while_its_boot_ssh_could_not_be_installed(self):
+        """The update went on and rebooted a machine whose Boot SSH had just failed: it waited at boot, and Unlock disk did not reach it
+        (Codex, 30 Dec 2026). One that has Boot SSH switched off never needed it there."""
+        gate = self.f.hosts["gate"]
+        for bad, ssh, restarts in ((True, True, 0), (False, True, 1), (True, False, 1)):
+            def install(h, *_a, bad=bad, **_k):
+                if bad:
+                    raise KiwiError("no room")
+                unlock._boot_ssh_is(h, "there")
+                return []
+            f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": dict(gate.overrides, unlock={"ssh": ssh})}})
+            with self.subTest(bad=bad, ssh=ssh), mock.patch.object(careful, "needs_restart", side_effect=[(True, BOOT), (True, BOOT)]), \
+                    mock.patch.object(careful, "kept_from_restart", return_value=""), mock.patch.object(unlock, "_initramfs_ssh", install), \
+                    mock.patch.object(careful, "restart_and_wait") as restart, mock.patch.object(careful, "unwell", return_value=[]):
+                _rc, out, err = self.run_cli("apply", f.path, "--update", "--careful", "--reboot", "gate")
+            self.assertEqual(restart.call_count, restarts, out + err)
+            self.assertEqual("its Boot SSH could not be installed: not rebooted" in out + err, not restarts, out + err)
+
     def test_a_new_boot_needs_its_own_unlock_checks(self):
         second = "721b3293-7abf-4dc7-b836-133ad2ac431d"
         with mock.patch.object(careful, "needs_restart", side_effect=[(True, BOOT), (True, second)]), \

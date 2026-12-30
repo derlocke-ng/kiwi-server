@@ -456,6 +456,21 @@ class TestSafeApply(t.Base):
                 self.assertEqual(util.read_text(bad), before[:-9])
             util.write_text(bad, before)
 
+    def test_a_network_backup_brings_no_word_of_boot_ssh_back(self):
+        """Restored from last month's copy, where it was there: the agent may move no disk by that."""
+        from kiwiserver import fleetstate
+        h = self.host()
+        util.write_bytes(h.fleet.resolve_path(fleetstate.FILE), fleetstate.restored(util.read_bytes(h.fleet.resolve_path(fleetstate.FILE))))
+        self.assertEqual(self.word(h), "")
+        self.assertFalse(unlock.agent_may_move(self.host_as_it_is(ssh=True)))
+
+    def test_the_last_controllers_key_goes_out_of_a_boot_system_that_was_being_made(self):
+        """Its only controller went while its new boot system waited for a start: nothing on record named that key, and no job wrote it out."""
+        h = self.host(ssh=True)
+        for word, due in (("there", False), ("gone", False), ("", False), ("install", True), ("keys", True), ("try", True)):
+            unlock._boot_ssh_is(h, word)
+            self.assertEqual("client" in unlock.boot_keys_left(h.fleet, ["client"]), due, word)
+
     def test_an_apply_whose_boot_ssh_is_not_known_puts_it_in_before_anything_goes(self):
         """The network's record names nothing for it (its last apply was cut off, or it is a network from 2.452.0): the new Tang servers were
         bound and the old binding removed, and its Boot SSH was taken out by the word of Tang alone."""

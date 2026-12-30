@@ -11987,6 +11987,12 @@ class TestUnlock(Base):
             cli.main(["unlock", f.path, "lychee", "--bind"])
         self.assertIn("The old Tang binding stays.", say.call_args_list[-1].args[0])
         self.assertEqual(unlock.next_start(f, "lychee")[0], "replace")
+        # bound, and its boot system could not be made: the job said it went well, and the control node's page showed nothing to try again
+        for failed in ({"boot_ssh_failed": True}, {"_boot_left": (["6.12"], True)}):
+            with mock.patch.object(unlock, "bind", lambda h, *a, failed=failed: vars(h).update(failed)), \
+                    mock.patch.object(remote, "reach", lambda h: "t"), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertTrue(cli.main(["unlock", f.path, "lychee", "--bind"]))
+            self.assertIn("lychee: not all of its boot system is as set", err.getvalue())
         away = mock.Mock(side_effect=remote.Unreachable("lychee does not answer"))
         with mock.patch.object(unlock, "bind", away), mock.patch.object(remote, "reach", lambda h: "t"), \
                 contextlib.redirect_stderr(io.StringIO()):

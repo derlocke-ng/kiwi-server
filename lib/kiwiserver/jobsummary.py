@@ -37,8 +37,9 @@ _WOKE_NOT = re.compile(r"^([a-z0-9-]+): ((?:not woken|did not come up)\b.*)$")
 # (the book of waiting applies reads these: control._note_applied)
 _APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|update complete\s*$|applying itself, detached\b|it is applying itself already\b)")
 
-# its role is in, and a kernel's boot system or its Boot SSH was not made (cli.cmd_apply, twice): whatever answers there later, Retry has it
-_BOOT_LEFT = re.compile(r"^([a-z0-9-]+): applied, but not all its boot systems are as set\b")
+# its role is in, and a kernel's boot system or its Boot SSH was not made (cli.cmd_apply, its own line and the job's last one): whatever
+# answers there later, Retry has it
+_BOOT_LEFT = re.compile(r"^(?:([a-z0-9-]+): applied, but not all its boot systems are as set\b|not all boot systems are as set on ([a-z0-9, -]+): )")
 
 _DONE = re.compile(r"^([a-z0-9-]+): applied\s*$")
 
@@ -160,8 +161,7 @@ def summarize(hosts, lines, state="running", update=None):
             continue
         m = _BOOT_LEFT.match(line)
         if m:
-            at(m.group(1))
-            boot_left.add(m.group(1))
+            boot_left.update(x.strip() for x in (m.group(1) or m.group(2)).split(","))
             continue
         m = _COMPLETE.match(line)
         if m:
@@ -275,12 +275,12 @@ def summarize(hosts, lines, state="running", update=None):
         named = {}
         if state == "failed" and not stopped:
             m = _FAILED_LIST.search(" ".join(lines[-20:]))
-            named = {x.strip() for x in m.group(1).split(",")} if m else {}
+            named = ({x.strip() for x in m.group(1).split(",")} if m else set()) | boot_left
         for h in plain if state != "ok" and not named and not left else ():      # (it failed and names nobody: one of these, after all)
             if steps[h]["state"] == "ok":
                 steps[h]["state"] = "running"
-        for h in boot_left:
-            if steps[h]["state"] != "failed":
+        for h in sorted(boot_left):
+            if at(h)["state"] != "failed":
                 steps[h].update(state="failed", step="", error="Not all its boot systems are as set.")
         for h in order:
             s = steps[h]

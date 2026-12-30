@@ -293,7 +293,10 @@ class LanUnlockTest(Base):
                 mock.patch.object(tangkeys, "_known", return_value=keys), mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.tmp):
             h.unlock_pins = unlock.pins(h, servers)
             tree = unlock.tree(h, servers)
-            self.assertEqual(json.loads(cli.ring_tree_files(f, roles, ms, h)[cli.RING_TREE][0]), tree)
+            unlock._boot_ssh_is(h, "there")
+            files = cli.ring_tree_files(f, roles, ms, h)
+            self.assertEqual(json.loads(files[cli.RING_TREE][0]), tree)
+            self.assertEqual(files[cli.RING_WAY][0].decode().strip(), unlock.way_print(tree))
         return h, tree
 
     def test_rotation_and_direct_binding_use_the_same_relays_as_apply(self):

@@ -48,6 +48,31 @@ class TestRoleFailed(StoreBase):
         self.assertEqual(self.told(), two)
         self.assertEqual(fleetstate.read(self.c.fleet_dir).get("role_failed"), {})
 
+    def test_what_its_agent_reports_does_not_make_a_boot_system_whole(self):
+        """Its role is in, and a kernel's boot system was not made: noted as "failed" in the same place as the role's fingerprint, its agent's
+        next report wrote that one back, and the machine counted as done with Boot SSH missing (Codex, 30 Dec 2026)."""
+        from unittest import mock
+        from kiwiserver import pieces
+        roles, ms = cli.load(cli.argparse.Namespace(fleet=self.f.path, roles_dir=None))[1:]
+
+        def changed():
+            fleet = config.Fleet.load(self.f.path)
+            return "a" in cli.since_apply(fleet, roles, cli.Renderer(fleet, roles, os.path.join(self.tmp, "o"), None, ms))[0]
+        script = cli.Renderer(self.fleet, roles, os.path.join(self.tmp, "o"), None, ms).script(self.fleet.hosts["a"])[0]
+        cli.record_rendered(self.fleet, "a", script)
+        self.assertFalse(changed())
+        cli.record_rendered(self.fleet, "a", script, whole=False)
+        sums = {"plain": "p", "secret": "s", "print": cli._fingerprint(script), "data": cli._data_note(script)}
+        with mock.patch.object(pieces, "read_sums", lambda *a: sums):
+            self.c._note_runs("a", {"runs": ("p", "s"), "agent": pieces.WHOLE_AGENT})
+        self.c._note_role_failed("a", BAD)
+        self.c._note_role_failed("a", GOOD)
+        self.assertEqual(self.told(), cli._fingerprint(script))
+        self.assertTrue(changed())
+        self.assertFalse(cli.stack_only(self.fleet, "a", script + "# another\n"))
+        cli.record_rendered(self.fleet, "a", script)                            # the next apply made it
+        self.assertFalse(changed())
+
     def test_one_never_applied_is_left_alone(self):
         self.c._note_role_failed("b", BAD)
         self.assertNotIn("b", fleetstate.read(self.c.fleet_dir).get("rendered", {}))

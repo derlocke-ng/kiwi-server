@@ -3490,8 +3490,8 @@ def stack_only(fleet, name, script):
         return False
     st = fleet_state(fleet)
     told, system = (st.get("rendered") or {}).get(name), (st.get("rendered_system") or {}).get(name)
-    # ("failed": its last apply stopped half-way, Control._note_role_failed: the whole role again)
-    return bool(told and system) and told != "failed" and system == _system_print(script) and not _same_as_told(script, told)
+    # ("failed": its last apply stopped half-way, Control._note_role_failed: the whole role again. The same where a boot system was left)
+    return bool(told and system) and told != "failed" and (st.get(BOOT_LEFT) or {}).get(name) != "apply" and system == _system_print(script) and not _same_as_told(script, told)
 
 
 def record_rendered(fleet, name, script, whole=True):

@@ -3486,7 +3486,8 @@ class OffboardPages:
         return {
             "account-offboard": lambda name, *_t: self.offboard(name),
             "account-offboard-go": lambda name, typed=None: self.offboard(name, ["--yes", "--only", ",".join(
-                k[7:] for k, v in (typed or dict()).items() if k.startswith("rotate:") and v)]),
+                k[7:] for k, v in (typed or dict()).items() if k.startswith("rotate:") and v), "--over", ",".join(
+                "%s=%s" % (k[5:], v) for k, v in (typed or dict()).items() if k.startswith("take:"))]),
             "offboard-retry": lambda rest, *_t: self.offboard_mark("retry", rest),
             "offboard-skip": lambda rest, *_t: self.offboard_mark("skip", rest),
             "offboard-done": lambda rest, *_t: self.offboard_mark("done", rest),

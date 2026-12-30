@@ -93,6 +93,7 @@ JOBS = {
     "self-unlock-on": "settings", "self-unlock-off": "settings",       # (its TPM: Restart with self-unlock above is the same)
     "ring-off": "settings", "ring-on": "settings",
     "erase": "accounts", "export": "accounts",
+    "handover": "accounts",
     "rotate": "controllers", "rotate-seed": "controllers", "rotate-machine-key": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
     "rotate-ca": "controllers", "rotate-wireguard": "controllers", "boot-keys": "controllers", "boot-key-accept": "controllers",
     "address-allow": "controllers",     # past the gate that keeps a stolen machine out

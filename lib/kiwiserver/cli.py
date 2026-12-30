@@ -8087,6 +8087,10 @@ def offboard_lines(got):
                                if got.get("account", True) else ("account", "none", "no account of that name"))]
     out += ["%-28s %-10s %s" % ("controller:" + c["name"], "ends", "removed") for c in got.get("controllers") or []]
     out += ["%-28s %-10s %s" % ("device:" + d, "ends", "removed") for d in got.get("devices") or []]
+    for x in got.get("take") or []:
+        who = ["%s=%s" % (x["key"], n) for n, _l in x["people"]]
+        out.append("%-28s %-10s %s" % ("over:" + x["key"], "stays" if x["user"] and not x["error"] else "by hand", "; ".join([
+            x["title"], uimod.take_words(dict(x, account=got.get("account", True)))] + (["hand over with --over " + ", ".join(who[:3])] if who else []))))
     whose = uimod.offboard_whose(got)
     if whose or not got.get("controllers"):
         out.append("%-28s %-10s %s" % (("controllers", "unknown", uimod.OFFBOARD_WHOSE) if whose else ("controllers", "none", uimod.OFFBOARD_NONE)))
@@ -8764,7 +8768,13 @@ def cmd_control(args):
         got = controlsync.offboard_api(fleet_dir, name, body, key)
         if args.yes and not args.mark and not got.get("record"):
             chosen = [k for k in args.only.split(",") if k] if args.only is not None else [s["key"] for s in got.get("steps") or [] if s["on"]]
-            got = controlsync.offboard_api(fleet_dir, name, {"rotate": chosen}, key)
+            over = {}
+            for pair in [p for p in (args.over or "").split(",") if p.strip()]:
+                app, is_, who = pair.partition("=")
+                if not is_:
+                    raise KiwiError("--over APP=WHO: %s names nobody" % pair)
+                over[app.strip()] = {"nobody": "-"}.get(who.strip().lower(), who.strip())
+            got = controlsync.offboard_api(fleet_dir, name, {"rotate": chosen, "over": over}, key)
             for s in [s for s in (got.get("record") or {}).get("steps") or [] if s["key"] in ((got.get("record") or {}).get("also") or [])]:
                 if not args.porcelain:      # (what the control node added to what was asked for, and why)
                     util.say("%s rotated too: %s" % (s["title"], s.get("why") or ""))
@@ -9180,7 +9190,7 @@ ACCOUNT_PAGE_OPS = ("invite", "invites", "revoke", "requests", "accept", "deny")
 ACCOUNT_OPS = ("factors", "login", "create", "link", "list", "delete", "jabber", "desktop", "member", "members", "role",
                # (the SCIM API's, scim.py: accounts module 1.4.1)
                "update", "disable", "enable", "groups", "group")
-ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access")
+ACCOUNT_KNOWN = ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access", "handover")
 # what changes who may use the apps: they are told right after it (people.py)
 ACCOUNT_ACCESS = ("disable", "enable", "delete", "member", "group", "role", "update")
 # the ones that only read: with --dry-run they run as they are (erase: its own look), every other one only says what
@@ -9229,6 +9239,8 @@ def cmd_accounts(args):
     public = bool(args.public)
     if public and args.jabber:
         raise KiwiError("accounts: --public or --jabber, not both")
+    if args.what == "handover":         # (also in a network without the accounts app)
+        return accounts_handover(args, fleet, roles, ms)
     module = "xmpp" if args.jabber else "accounts-public" if public else "accounts"
     for h in fleet.hosts.values():
         if h.role in roles and not h.validate(roles):
@@ -9364,7 +9376,7 @@ def cmd_accounts(args):
             words += [""] * (4 - len(words)) + ["--no-link"] + ["--disabled"] * args.disabled
         cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in words)
     else:
-        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access")))
+        raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access", "handover")))
     got = {}
     if what == "role":
         got = accounts_role(h, args.ssh, rest)
@@ -9647,6 +9659,48 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
     print(json.dumps(done))
     if done["failed"]:
         raise KiwiError("not erased everywhere: %s" % ", ".join(done["failed"]))
+
+
+def accounts_handover(args, fleet, roles, ms):
+    """accounts handover NAME: what they own in Nextcloud, Forgejo, Paperless and Immich, and who could take it over (JSON).
+    accounts handover NAME MACHINE/APP PERSON: done there (handover.py). A network without the accounts app goes by the names of the apps'
+    own users, and theirs is off then; PERSON - only does that."""
+    from . import erase as erasemod, handover, people as peoplemod
+    rest = [a.strip() for a in args.arg or []]
+    if len(rest) not in (1, 3) or not rest[0]:
+        raise KiwiError("accounts handover NAME, or accounts handover NAME MACHINE/APP PERSON")
+    name = rest[0].lower()
+    hosts = [h for h in fleet.hosts.values() if h.role in roles and not h.validate(roles) and not h.standby_of]
+    for h in hosts:
+        rolesmod.resolve_settings(roles[h.role], h, ms)
+    peoplemod.connected(fleet, hosts)
+    acc = next((h for h in sorted(hosts, key=lambda h: h.name) if "accounts" in (h.modules or [])), None)
+    machines = [erasemod.machine(h, modmod.PREFIX[roles[h.role].node_type], acc) for h in sorted(hosts, key=lambda h: h.name)]
+    there = next((m for m in machines if acc is not None and m["host"] is acc), None)
+
+    def ids(who):
+        """({the ids of an account of this name}, {id: name} of the accounts there are)."""
+        got, now = erasemod.ids(there, who, remote.run, remote.reach, args.ssh)
+        return ([erasemod.meant({"ids": got})] if erasemod.meant({"ids": got}) else []), now
+    mine, names = ids(name) if there else ([], None)
+    if len(rest) == 1:
+        print(json.dumps({"name": name, "apps": handover.look(machines, name, mine, names)}))
+        return
+    key, to = rest[1], "" if rest[2] == "-" else rest[2]
+    m = next((m for m in machines if m["name"] == key.partition("/")[0]), None)
+    if not handover.KEY.fullmatch(key) or m is None or key.partition("/")[2] not in (m["host"].modules or []):
+        raise KiwiError("no such app: %s (MACHINE/APP, as accounts handover NAME lists them)" % key)
+    new = []
+    if to and there:
+        to = to.lower()
+        new = ids(to)[0]
+        if not new or to not in names.values():
+            raise util.NamedError("no-such-account", "there is no account called %s" % to)
+    if getattr(args, "dry_run", False):
+        util.say("%s of %s would go to %s. Nothing done" % (key, name, to or "nobody"))
+        return
+    # (with accounts the app's own script ends their access, people.py; a user of the app's own is ended here)
+    print(json.dumps({"name": name, "app": key, "to": to, "came": handover.hand_over(m, key.partition("/")[2], name, to, mine, new, off=not mine)}))
 
 
 def accounts_export(args, fleet, roles, acc, rest):
@@ -17921,6 +17975,7 @@ def build_parser():
     s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed); former, run setup: do not ask")
     s.add_argument("--dry-run", action="store_true", help="offboard: only listed, also with --yes")
     s.add_argument("--only", metavar="KEYS", help="offboard: rotate only these, as listed (ssh,seed,luks …); empty: none")
+    s.add_argument("--over", metavar="APP=WHO,…", help="offboard: who takes over in an app, as listed (papaya/cloud=carla); nobody: it stays there")
     s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line")
     s.add_argument("--person", metavar="WHO", help="controllers: NAME=WHO, whose it is: an account, shared or nobody; add, invite, device: "
                                                    "WHO the device or new controller belongs to")

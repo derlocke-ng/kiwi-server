@@ -8305,7 +8305,7 @@ def make_app(control: Control):
                              "the lines below say why.")
         back = ("/" if j["action"] in ("remove", "remove-erase") else "/backups" if j["action"] in ("save", "backup", "restore", "start-new", "start-anyway", "prune", "backup-to") else "/controllers" if j["action"] in ("rotate", "rotate-seed", "rotate-ring", "rotate-machine-key", "rotate-ca", "rotate-wireguard")
                 else "/help" if j["action"] == "doctor"
-                else "/accounts" if j["action"] in ("erase", "export")
+                else "/accounts" if j["action"] in ("erase", "export", "handover")
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
         asked = ""
@@ -9620,13 +9620,13 @@ def make_app(control: Control):
         return shared_place(request, "/accounts" if v["account"] else "/controllers",
                             dict(uimod.offboard_place(v), confirmed=name.strip().lower() if v.get("last_admin") else ""), error=error)
 
-    def offboard_begin(name, chosen, who, last=False):
+    def offboard_begin(name, chosen, who, last=False, over=None):
         """Their access now; the keys out of the store and the first rotation with the look right after it (offboard.py)."""
         came = control.clock()
         with control.accounts_alone():
             if control.has_accounts() and not control.accounts_wait():
                 last_admin_first(name.strip().lower(), who, last, came)
-            control.offboarding().begin(name, chosen, who)
+            control.offboarding().begin(name, chosen, who, over)
         control.offboarding().soon()
 
     @app.get("/accounts/offboard/{name}")
@@ -9644,9 +9644,10 @@ def make_app(control: Control):
             return login_page()
         form = await request.form()
         chosen = [k[7:] for k in form if k.startswith("rotate:")]
+        over = {k[5:]: str(v) for k, v in form.items() if k.startswith("take:")}
         place = "/accounts/offboard/%s" % urllib.parse.quote(name.strip().lower(), safe="")
         try:
-            await run_in_threadpool(offboard_begin, name, chosen, u, form.get("last") == "1")
+            await run_in_threadpool(offboard_begin, name, chosen, u, form.get("last") == "1", over)
         except KiwiError as e:
             return went(request, place, error=str(e))
         return went(request, place, "%s is being offboarded: their access ends now." % name.strip().lower())
@@ -9679,19 +9680,20 @@ def make_app(control: Control):
 
     @app.post("/api/accounts/offboard/{name}")
     async def api_offboard(request: Request, name: str):
-        """{} -> what offboarding this person does, or how far it is (Offboarding.view); {"rotate": [keys]} begins it;
+        """{} -> what offboarding this person does, or how far it is (Offboarding.view); {"rotate": [keys], "over": {"MACHINE/APP": who takes over}} begins it;
         {"key", "what": "retry"|"skip"|"done"} is a person's word on one line. The answer is the view after it."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
-        if body is None or ("rotate" in body and not isinstance(body["rotate"], list)):
-            return JSONResponse({"error": 'a JSON object: {}, {"rotate": [...]} or {"key", "what"}'}, status_code=400)
+        if body is None or ("rotate" in body and not isinstance(body["rotate"], list)) or not (
+                isinstance(body.get("over") or {}, dict) and all(isinstance(x, str) for x in (body.get("over") or {}).values())):
+            return JSONResponse({"error": 'a JSON object: {}, {"rotate": [...], "over": {...}} or {"key", "what"}'}, status_code=400)
 
         def do():
             o = control.offboarding()
             if "rotate" in body:
-                offboard_begin(name, body["rotate"], who, body.get("last") is True)
+                offboard_begin(name, body["rotate"], who, body.get("last") is True, body.get("over") or {})
             elif body.get("what"):
                 rec = o.mark(name, str(body.get("key") or ""), str(body["what"]), who)
                 o.soon()

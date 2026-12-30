@@ -5670,6 +5670,10 @@ OFFBOARD_ACCESS_INFO = ("At once: no login with this account anywhere, their log
                         "Their files stay.")
 OFFBOARD_STATES = {"ok": ("done", "ok"), "running": ("running", "dim"), "waiting": ("waiting", "dim"), "failed": ("failed", "bad"),
                    "skipped": ("not rotated", "dim"), "begun": ("under way", "dim")}
+TAKES_INFO = "Nobody: it stays with the disabled account, and colleagues lose what that account shared with them."
+TAKES_INFO_ALONE = "The user of that name is disabled. Nobody: what is theirs stays there. Not theirs: the user is left as it is."
+GIVES_INFO = "Their user in an app is disabled once everything arrived there. Until then, or until Skip, it stays on."
+TAKES_NOBODY = "What nobody takes over stays with the disabled account, and its shares and public links end."
 USERS_DESC = "Hand over the files, then disable the user"
 USERS_INFO = "Delete API keys made with the shared login too: they work on after its password is rotated."
 OFFBOARD_NONE = "None is set as theirs: Controllers, Person…"
@@ -5750,6 +5754,36 @@ def only_admin(people, leaving=()):
     return names[0] if len(names) == 1 else ""
 
 
+def take_words(x):
+    """What of a person an app has, as its line in Who takes over? says it (`x`: handover.look)."""
+    if x.get("error"):
+        return "No answer: look there first"
+    has = x["has"] or "nothing yet"
+    return has if x.get("account", True) else "User %s: %s" % (x["user"], has)
+
+
+def takes_over(v):
+    """Who takes over? (backlog 742): a row for each app with something of theirs and a choice of who has a user there; one without
+    such a way has its line By hand in this group. Without accounts it goes by the user's name, and that user is off then: "Not theirs" leaves it."""
+    alone, rows = not v.get("account", True), []
+    for x in v.get("take") or []:
+        if x["error"]:
+            rows.append(row(x["title"], take_words(x), info=info_of(x["error"]), buttons=[button("Open", "https://" + x["at"])] if x.get("at") else []))
+        elif x["user"] and x["app"] in ("cloud", "git", "paperless") and (x["has"] or alone):
+            opts = [tuple(p) for p in x["people"]] + ([("-", "Nobody"), ("", "Not theirs")] if alone else [])
+            rows.append(field(x["title"], "take:" + x["key"], "choice", "-", sub=beside(take_words(dict(x, account=not alone)))[0] or x["has"],
+                              options=opts if alone else [("-", "Nobody")] + opts))
+    rows += [hand_row(h) for h in v.get("hand") or [] if h.get("group") == "take"]
+    if v.get("take_error"):
+        rows.append(row("Apps", "They could not be asked now", info=info_of(v["take_error"])))
+    return [group("Who takes over?", rows, info=TAKES_INFO_ALONE if alone else TAKES_INFO)] if rows else []
+
+
+def hand_row(h):
+    """A line only a person can do, before the offboarding begins."""
+    return row(h["title"], h["why"], lines=0, info=info_of(h.get("info")), buttons=[button(h.get("open") or "Open", h["do"])] if h.get("do") else [])
+
+
 def offboard_place(v):
     """Offboard NAME (offboard.py, backlog 184): what ends and what is made new, with one button; once it is under way the
     same lists with how far each is. `v`: Offboarding.view."""
@@ -5764,7 +5798,7 @@ def offboard_place(v):
         gone = v.get("emergency_only")
         access.insert(0, row("Last admin", last_admin(v), lines=0, dot="bad" if gone else "warn", go="/controllers"))
     if not alone:
-        access.append(row("Apps", "Sessions, API keys and SSH keys end. Files stay", info=LOSES))
+        access.append(row("Apps", "Sessions, API keys and SSH keys end", info=LOSES))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
     whose = offboard_whose(v)
@@ -5775,11 +5809,10 @@ def offboard_place(v):
         access.append(row("Whose controllers?", OFFBOARD_WHOSE, dot="warn", go="/controllers"))
     access += [row(c, "Controller without a person: it stays", lines=0, go="/controllers") for c in v.get("unset") or []]
     access += [row(c["name"], offboard_named(c), lines=0, go="/controllers") for c in v.get("named") or []]
-    hands = [(h, row(h["title"], h["why"], lines=0, info=info_of(h.get("info")), buttons=[button(h.get("open") or "Open", h["do"])] if h.get("do") else []))
-             for h in v["hand"]]
-    users = [r for h, r in hands if h.get("group") == "users"]
-    hands = [r for h, r in hands if h.get("group") != "users"]
-    parts = [group("Access", access, info="" if alone else OFFBOARD_ACCESS_INFO)]
+    users = [hand_row(h) for h in v["hand"] if h.get("group") == "users"]
+    hands = [hand_row(h) for h in v["hand"] if not h.get("group")]
+    takes = takes_over(v)
+    parts = [group("Access", access, info="" if alone else OFFBOARD_ACCESS_INFO)] + takes
     if users:
         parts.append(group("Users in the apps", users, desc=USERS_DESC, info=USERS_INFO))
     if v["steps"]:
@@ -5789,7 +5822,7 @@ def offboard_place(v):
         parts.append(group("By hand", hands, desc="What only you can change. Listed until done."))
     return dict(head, title="Offboard %s" % name, parts=[sheet(parts, "account-offboard-go:" + name, "Offboard %s" % name, "", own=True, style="destructive", ask=[
         "Offboard %s?" % name, "Their access ends now%s Then the control node rotates what is switched on.%s" % (
-            "." if alone else ", in the apps too. " + LOSES, v.get("warning", "")), "Offboard"])])
+            "." if alone else ", in the apps too. " + (TAKES_NOBODY if any(r.get("field") for p in takes for r in p["rows"]) else LOSES), v.get("warning", "")), "Offboard"])])
 
 
 def _offboard_state(name, rec):
@@ -5801,6 +5834,8 @@ def _offboard_state(name, rec):
             sub = "It stays on the VPN" if s.get("back") is not False else "Still off the VPN: a master did not answer"
         elif kindof == "device" and s["state"] != "ok" and "cut" in s:     # (what the last look found on the masters)
             sub = "Off the VPN. Removed after the job that runs" if s["cut"] else "Still on the VPN: a master did not answer"
+        elif kindof == "over" and s["state"] == "ok" and s.get("to") not in ("", "-"):
+            sub = sub.replace("To %s: " % s["to"], "%s has it: " % s["to"], 1)
         elif kindof == "controller" and s["state"] == "waiting":
             sub = "Refused. Removed after the job that runs"
         waits, error = s.get("waits") or [], str(s.get("error") or "")
@@ -5810,6 +5845,8 @@ def _offboard_state(name, rec):
                 sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
             elif rest and waits:
                 sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
+            elif kindof == "over":
+                rest = " ".join(x for x in ("%s can still use this app until it is handed over or skipped." % name, rest) if x)
         if s["state"] == "begun" and s.get("disk_waits") and (kindof == "luks" or not waits):
             sub = "Waiting for the old disk password to be removed."
         elif s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
@@ -5822,11 +5859,12 @@ def _offboard_state(name, rec):
         if s["state"] == "failed":
             buttons.append(button("Retry", "offboard-retry:" + tag))
         elif s["state"] == "skipped":
-            buttons.append(button("Retry" if kindof in ("device", "controller") else "Rotate", "offboard-retry:" + tag))
+            buttons.append(button("Retry" if kindof in ("device", "controller") else "Hand over" if kindof == "over" else "Rotate", "offboard-retry:" + tag))
+            said = "not handed over" if kindof == "over" else said
         if s.get("job") and s["state"] in ("running", "failed"):
             buttons.append(button("Job", "offboard-job:" + s["job"], "flat"))
         if s["state"] in ("failed", "waiting", "begun") and kindof != "account" and (s.get("with") not in going or s.get("pins") or waits):
-            menu.append({"label": "Skip", "line": "Left as before the offboarding", "do": "offboard-skip:" + tag})
+            menu.append({"label": "Skip", "line": "It stays with the disabled user" if kindof == "over" else "Left as before the offboarding", "do": "offboard-skip:" + tag})
         return row(s["title"], sub, pills=[(said, kind)], buttons=buttons, menu=menu, info=rest)
 
     def hand(h):
@@ -5840,14 +5878,15 @@ def _offboard_state(name, rec):
         return first + [button("Done", "offboard-done:%s:%s" % (name, h["key"]))]
     going = {s["key"] for s in rec["steps"] if s["state"] != "skipped"}
     ends = [s for s in rec["steps"] if s["key"].partition(":")[0] in ("account", "controller", "device")]
+    gives = [s for s in rec["steps"] if s["key"].startswith("over:")]
     rotations = []
     for step in rec["steps"]:
-        if step not in ends:
+        if step not in ends and step not in gives:
             rotations.append(line(step))
             rotations.extend(row(desk, why, lines=0) for desk, why in (step.get("disk_waits") or {}).items())
     parts = [group("Access", [line(s) for s in ends]), group("Rotate", rotations, info=OFFBOARD_INFO)]
-    for title, which, more in (("Users in the apps", "users", {"desc": USERS_DESC, "info": USERS_INFO}), ("By hand", None, {})):
-        rows = [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h), info=info_of(h.get("info")))
+    for title, which, more in (("Users in the apps", "users", {"desc": USERS_DESC, "info": USERS_INFO}), ("Who takes over?", "take", {"info": GIVES_INFO}), ("By hand", None, {})):
+        rows = [line(s) for s in gives if which == "take"] + [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h), info=info_of(h.get("info")))
                 for h in rec["hand"] if h.get("group") == which]
         if rows:
             parts.insert(1 if which else len(parts), group(title, rows, **more))

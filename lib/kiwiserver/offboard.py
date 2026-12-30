@@ -1,6 +1,7 @@
 """Offboarding (backlog 184; the owner, 18 Dec 2026: remove an admin's account and controllers and rotate what they could
 know). A person who managed the network leaves: their account, controllers and VPN devices end at once, then the control
-node makes new what they could know, one job after the other. Somebody without an account (backlog 742) is the name that
+node makes new what they could know, one job after the other. What they own in Nextcloud, Forgejo and Paperless goes to somebody else first,
+when the admin names one (handover.py): that app ends their access only once it arrived there. Somebody without an account (backlog 742) is the name that
 stands at their controllers and devices (persons.py); there is then no account to disable, the rest is the same.
 
 What they could know is worked out, not asked. A controller holds the network's data, so whoever had one knows all of it; the
@@ -16,7 +17,7 @@ import re
 import threading
 import time
 
-from . import emergencylogin, health, persons as personsmod, providers, store as storemod, titles, util
+from . import emergencylogin, fleetstate, handover, health, people as peoplemod, persons as personsmod, providers, store as storemod, titles, util
 from .util import KiwiError
 
 PERSON = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")       # (an account's name is one too; control.PERSON)
@@ -32,7 +33,8 @@ SETTLED = ("ok", "skipped")
 ACCESS = ("account", "controller", "device")
 # each rotation: the job that does it. `of`: what a key's second half goes in as
 JOBS = {"ssh": ("rotate", ""), "seed": ("rotate-seed", ""), "ring": ("rotate-ring", "module"), "luks": ("rotate-luks", "hosts"),
-        "ca": ("rotate-ca", ""), "wireguard": ("rotate-wireguard", "module")}
+        "ca": ("rotate-ca", ""), "wireguard": ("rotate-wireguard", "module"), "over": ("handover", "app")}
+PLAIN = ("luks", "over")        # no rotation of Rotate keys: nothing of it stood anywhere before
 LONG = ("ca", "wireguard")      # a job only begins these: every machine takes the new one, then the control node finishes it
 TIED = "Desktops' LUKS passwords derive from it"
 UNKNOWN = "Not known yet"       # what they knew, while a controller has no person: it may be theirs, with all of the network's data
@@ -296,6 +298,8 @@ class Offboarding:
         with contextlib.suppress(KiwiError, OSError, ValueError):
             desktops = {d["name"] for d in self.c.clients()}
         said = whose.of_devices()
+        take, take_error = self._take(name)
+        asked = {x["key"] for x in take if x["user"] and not x["error"]}        # (what there is of theirs in it is known)
         desks_theirs = {d: "Desktop they added on %s" % day for d, day in seen["desktops"].items() if d in desktops and d not in said}
         desks_theirs.update({d: "Their desktop" for d in things["devices"] if d in desktops})
         return {"name": name, "display": person.get("display") or name, "account": account is not None, "record": None, "admin": bool(person.get("admin")),
@@ -310,22 +314,63 @@ class Offboarding:
                 "mode": self.c.network_mode(), "emergency_only": bool(self.c.password_emergency()),
                 "warning": self.c.recovery_warnings(people).get("remove_admin", {}).get(name, ""),
                 "devices": [d for d in devices if d in theirs or d in things["devices"]],
+                "take": take, "take_error": take_error,
                 "steps": rotations(all_data, seen, self.c.rotation(), machines + desks, desks, bool([n for n in unset if persons.get(n) != self.c.NOBODY])),
-                "hand": by_hand(all_data, seen, bool(person.get("admin")), shared, bool(person.get("jabber")),
+                "hand": self._own_there(take, account is None) + by_hand(all_data, seen, bool(person.get("admin")), shared, bool(person.get("jabber")),
                                 any(os.path.isfile(os.path.join(self.c.fleet_dir, p.token_file())) for p in providers.PROVIDERS.values()), self._keys(), apps, kept,
                                 {d: day for d, day in seen["devices"].items() if d in devices and d not in theirs and d not in said},
                                 desks_theirs,
                                 [d for d in devices if d not in seen["devices"] and d not in have and d not in desktops and d not in said
                                  and not d.endswith("-join")],
-                                self._offsite() if all_data else (), self.c.network_mode() == "password", own, api, users)}
+                                self._offsite() if all_data else (), self.c.network_mode() == "password", own, api,
+                                [x for x in users if "%s/%s" % x[:2] not in asked])}
+
+    def _take(self, name):
+        """(what is theirs in the apps and who could take it over, the apps that did not answer among them; "" or why nobody could be
+        asked). Each row (handover.look) with its web address."""
+        machines = (self.c.fleet_info() or {}).get("hosts") or []
+        if not any(m in handover.PARTS for h in machines for m in h.get("modules") or []):
+            return [], ""
+        at = self._addresses()
+        try:
+            rows = self.c.handover_look(name)
+        except (KiwiError, OSError) as e:
+            return [], (str(e).splitlines() or ["the apps did not answer"])[0][:200]
+        leaves = self.barred()[1]           # (nobody who is leaving takes over)
+        return [dict(x, at=at.get(tuple(x["key"].split("/")), ""), people=[list(p) for p in x["people"] if p[0] not in leaves]) for x in rows], ""
+
+    def _own_there(self, take, alone):
+        """By hand, of what the apps said: what an app cannot hand over, and a second user of their name with a password of its own."""
+        out = []
+        for x in take:
+            app = handover.APPS[x["app"]]
+            line = {"title": x["title"], "do": "https://" + x["at"] if x["at"] else "logins:%s" % x["key"].split("/")[0], "open": "Open %s" % app if x["at"] else "Open"}
+            if x["user"] and x["app"] not in handover.GIVES:
+                out.append(dict(line, key="give:" + x["key"], group="take", why=short("%s: %s" % (x["has"], handover.BY_HAND[x["app"]]), handover.BY_HAND[x["app"]])))
+            if x["own"]:
+                out.append(dict(line, key="local:" + x["key"], title="%s user %s" % (app, x["own"]), why="Disable it: this user has its own password"))
+        if not alone:
+            at = self._addresses()
+            for (h, m), site in sorted(at.items()):
+                if m == "vault" and self._signs_in(h, m):
+                    out.append({"key": "give:%s/%s" % (h, m), "group": "take", "title": titles.title(m), "why": handover.BY_HAND[m], "do": "https://" + site, "open": "Open Vaultwarden"})
+        return out
+
+    def _signs_in(self, host, app):
+        """Does this app sign people in with the network's accounts?"""
+        with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
+            fleet = self.c.with_apps()[0]
+            peoplemod.connected(fleet, fleet.hosts.values())
+            return bool((fleet.hosts[host].module_settings.get(app) or {}).get("accounts_client"))
+        return False
 
     def _apps(self):
         """([(machine, app)] whose admin password somebody set in the app, [(machine, app, address)] that hold API keys of their admin,
         [(machine, app, address)] with users of their own)."""
-        from . import people, rotate
+        from . import rotate
         with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
             fleet = self.c.with_apps()[0]
-            people.connected(fleet, fleet.hosts.values())
+            peoplemod.connected(fleet, fleet.hosts.values())
             here = [(h, m) for h in sorted(fleet.hosts.values(), key=lambda h: h.name) if not h.standby_of for m in h.modules or []]
             at = self._addresses()
             return ([(n, m) for n, m, _key in rotate.theirs(fleet)], [(h.name, m, at.get((h.name, m), "")) for h, m in here if m in API_KEYS],
@@ -468,8 +513,29 @@ class Offboarding:
             raise util.NamedError("not-in-charge", why)
 
     # ---- doing it -------------------------------------------------------------------------
-    def begin(self, name, chosen, user="admin"):
-        """Ends the person's access now, and keeps what is to be rotated (`chosen`: the steps' keys) for tick. From the
+    def _gives(self, v, over):
+        """The hand-overs as steps, from `over`: {"MACHINE/APP": who takes over, "-" for nobody}. Nobody: with accounts nothing is to be
+        done (the account's end is the end in the app too); without them their user there is off all the same. An app that is not named keeps
+        its line By hand in a network without accounts."""
+        rows, out, left = {x["key"]: x for x in v.get("take") or [] if x["app"] in handover.GIVES}, [], []
+        for key, to in (over or {}).items():
+            if key not in rows or rows[key]["error"] or not rows[key]["user"]:
+                raise KiwiError("%s has nothing of %s to hand over" % (str(key)[:80], v["name"]))
+            if to not in ("", "-") and to not in [p[0] for p in rows[key]["people"]]:
+                raise KiwiError("%s cannot take over in %s: they log in there once first" % (str(to)[:64], rows[key]["title"]))
+        for key, x in rows.items():
+            to = (over or {}).get(key) or ""
+            if to in ("", "-") and (v["account"] or not to):
+                if not v["account"] and x["user"]:
+                    left.append({"key": "user:" + key, "group": "users", "title": x["title"], "why": short("User %s: %s" % (x["user"], x["has"] or "nothing yet"), "User " + x["user"]),
+                                 "do": "https://" + x["at"] if x["at"] else "logins:%s" % key.split("/")[0], "open": "Open %s" % handover.APPS[x["app"]] if x["at"] else "Open"})
+                continue
+            out.append({"key": "over:" + key, "title": x["title"], "state": "waiting", "to": to, "hosts": [key.split("/")[0]],
+                        "why": short("To %s: %s" % (to, x["has"] or "nothing yet"), "To " + to) if to != "-" else short("Disables the user " + x["user"], "Disables their user")})
+        return out, left
+
+    def begin(self, name, chosen, user="admin", over=None):
+        """Ends the person's access now, and keeps what is to be rotated (`chosen`: the steps' keys) and who takes over what (`over`, _gives) for tick. From the
         record's write on their controllers and their account are refused here (Control.barred) and their logins are
         over; the keys leave the store and the accounts disable them with the next tick (soon)."""
         self._in_charge()
@@ -489,11 +555,13 @@ class Offboarding:
         steps = [{"key": "account", "title": "Account", "state": "waiting"}] if v["account"] else []
         steps += [{"key": "controller:%s" % c["name"], "title": c["name"], "state": "waiting"} for c in v["controllers"]]
         steps += [{"key": "device:%s" % d, "title": d, "state": "waiting"} for d in v["devices"]]
+        gives, left = self._gives(v, over)
+        steps += gives                  # (before the rotations: one of them may restart the app)
         steps += [dict({"key": s["key"], "title": s["title"], "why": s["why"], "state": "waiting" if s["key"] in chosen else "skipped"},
                        **{k: s[k] for k in ("hosts", "with") if s.get(k)}) for s in v["steps"]]
         rec = {"name": name, "display": v["display"], "begun": int(self.c.clock()), "by": user, "person": self.c.person_of(user),
-               "ended": None, "steps": steps, "hand": [dict(h, done=False) for h in v["hand"]], "also": also,
-               "rotated": None}         # (how each rotation stands when they are out: _snapshot, after the write)
+               "ended": None, "steps": steps, "hand": [dict(h, done=False) for h in v["hand"] + left], "also": also,
+               "id": self._id(name) if gives and v["account"] else "", "rotated": None}         # (how each rotation stands when they are out: _snapshot, after the write)
         with self.c.offboard_lock:
             if self.under_way(name):
                 raise KiwiError("%s is being offboarded already" % name)
@@ -518,7 +586,7 @@ class Offboarding:
             if not rec or rec.get("rotated") is not None:
                 return
             rec["rotated"] = {s["key"]: list(self._marks(s["key"])) for s in rec["steps"]
-                              if s["key"].partition(":")[0] in JOBS and s["key"] != "luks"}
+                              if s["key"].partition(":")[0] in JOBS and s["key"].partition(":")[0] not in PLAIN}
             for s in rec["steps"]:
                 if s["key"] == "luks":
                     s["anew"] = [h for h in s.get("hosts") or []
@@ -573,8 +641,10 @@ class Offboarding:
                 self._snapshot(rec["name"])
             before = self._access_left()
             for rec in self.under_way():
+                self._holds(rec)        # (before the account is disabled)
                 self._access(rec, asked)
                 self._looked(rec["name"])
+                self._holds(self.under_way(rec["name"]) or dict(rec, steps=[]))
             if self._access_left() != before:   # their access ended just now: the spare has that before a rotation begins
                 self.c.spare_first()            # (one that takes over in the middle of it goes on with it, and lets nobody in)
             if self._held(asked):       # (a removal may have waited for a long job: another machine took over meanwhile)
@@ -603,6 +673,36 @@ class Offboarding:
         """What is still to be removed of anybody's access."""
         return [(r["name"], s["key"]) for r in self.under_way() for s in r["steps"]
                 if s["key"].partition(":")[0] in ACCESS and s["state"] == "waiting"]
+
+    def _id(self, name):
+        """The id of their account, which the apps know them by."""
+        raw = next((p for p in self.c.accounts_read("list") or [] if (p.get("name") or [""])[0] == name), {})
+        pid = str((raw.get("uuid") or [""])[0])
+        if not peoplemod.ID.match(pid):
+            raise KiwiError("the accounts did not say the id of %s: nothing can be handed over" % name)
+        return pid
+
+    def _holds(self, rec):
+        """The apps with a hand-over that is not over: they do not end this account yet (people.hold), however often they are told. One that
+        failed is one of them until somebody says Skip or it worked: nothing of theirs is behind a user that is off."""
+        pid = rec.get("id")
+        if not pid:
+            return
+        want = {s["key"][5:] for s in rec["steps"] if s["key"].startswith("over:") and s["state"] not in SETTLED}
+        kept = (fleetstate.read(self.c.fleet_dir).get("people") or {}).get("hold") or {}
+        have = {k for k, ids in kept.items() if pid in ids}
+        if want == have:
+            return
+
+        def change(state):
+            people = state.setdefault("people", {})
+            for key in want - have:
+                peoplemod.hold(people, key, pid, rec["name"])
+            for key in have - want:
+                peoplemod.hold_end(people, key, pid)
+        fleetstate.change(self.c.fleet_dir, change)
+        if have - want:
+            self.c.people_soon()                # (that app ends them now)
 
     def _access(self, rec, asked=False):
         """The account, the controllers and their VPN devices; each on its own, so that one that fails holds up no other.
@@ -666,7 +766,8 @@ class Offboarding:
                     elif job.get("state") == "failed" and s.get("pins") and self._stuck():    # (tried again: which ones are left)
                         self._settle(rec, s)
                     elif job.get("state") in ("failed", "stopped"):         # (stopped by a person: not started again unasked)
-                        s.update(state="failed", at=int(self.c.clock()), error="Stopped" if job["state"] == "stopped" else "See its job")
+                        s.update(state="failed", at=int(self.c.clock()), error="Stopped" if job["state"] == "stopped" else
+                                 self._job_said(s["job"]) if s["key"].startswith("over:") else "See its job")
                     elif s.get("tries", 1) < TRIES:             # cut by this node's restart (an update): again
                         s.update(state="waiting")
                     else:
@@ -691,6 +792,14 @@ class Offboarding:
             if json.dumps(rec, sort_keys=True) != before:
                 self._write(rec)
 
+    def _job_said(self, jid):
+        """What a hand-over ended with, from its log: which file or user it was, a person has to know."""
+        with contextlib.suppress(KiwiError, OSError, ValueError, TypeError, AttributeError):
+            lines = [x[len("error: "):].strip() for x in self.c.log(jid)[0].splitlines() if x.startswith("error: ")]
+            if lines:
+                return lines[-1][:300]
+        return "See its job"
+
     @staticmethod
     def _old_words(left, away):
         return "Still the old value: %s%s" % (", ".join(left), ". No report since: %s" % ", ".join(away) if away else "")
@@ -701,6 +810,9 @@ class Offboarding:
         one, whose keys were made while the person still read the network's data; a CA and a WireGuard key it only
         begins (rotate.py)."""
         now, kind = int(self.c.clock()), s["key"].partition(":")[0]
+        if kind == "over":              # (its command looked itself whether it arrived)
+            s.update(state="ok", at=now, error="")
+            return
         if kind == "luks":
             # a machine's disk has its new one when the job ends well. A desktop's only got it made: its agent gives it to
             # the disk with its next report, and says which one the disk takes. Until then the old one opens it
@@ -766,8 +878,10 @@ class Offboarding:
                     s.update(state="begun", made=int(self.c.clock()), error="")
                     self._write(rec)
                     continue
-                under, older, new = self._since(rec, s["key"]) if kind != "luks" else (False, False, False)
-                again, hosts = "", s.get("hosts") or [] if goes == "hosts" else []
+                under, older, new = self._since(rec, s["key"]) if kind not in PLAIN else (False, False, False)
+                again, hosts = "", s.get("hosts") or [] if goes in ("hosts", "app") else []
+                if kind == "over":
+                    what, again = what.partition("/")[2], "%s>%s" % (rec["name"], s["to"])
                 if new and kind == "seed":      # (the seed is new; what kept its value is tried again, without another seed)
                     left, away = self._stuck(), self._unreported()
                     if left is None or away is None:
@@ -796,7 +910,7 @@ class Offboarding:
                     with self.c.done_for(rec["by"], rec.get("person")):
                         # (luks: the machines whose new one waited when they left: not gone on with, luks.renew)
                         jid = self.c.start(action, hosts, user=rec["by"],
-                                           module=what if goes == "module" else "", at=again or ",".join(s.get("anew") or []), step=True)
+                                           module=what if goes in ("module", "app") else "", at=again or ",".join(s.get("anew") or []), step=True)
                 except (KiwiError, OSError, ValueError) as e:
                     s.update(state="failed", at=int(self.c.clock()), error=str(e)[:300])
                     self._write(rec)
@@ -858,7 +972,13 @@ class Offboarding:
                 raise KiwiError("retry, skip or done")
             self._write(rec)
             self.c.audit(user, "offboarding: %s %s" % (what, title), name=rec["name"])
+        self._holds(rec)
         return rec
+
+
+def short(text, else_):
+    """`text`, or what stands in its place where a row has no room for it: no line is cut."""
+    return text if len(text) <= 60 else else_
 
 
 def ui_people(raw):

@@ -16,7 +16,8 @@ What is kept (the network's state, "people"; no secret): `gone` {id: {name, day,
 {id: {name, day}} until every app has it (dicts: a list is sent to the control node item by item, and kept there sorted), `unread`
 {why, since}: the accounts did not answer the last look, `admins` [ids], `asked` {on|noadmin: [names]}: a person's word not worked out yet,
 `ended` {name: when}: the logins at the control page and the game page that began before then are over (Control), `play_ended` the
-same for the game page alone ("*": everybody's), `players` {id: name}: who was in its group at the last look, `apps` {"MACHINE/APP": {told: {sum: when}, state, why, open}}. Written before any app is asked: a cut in between is made up for by
+same for the game page alone ("*": everybody's), `players` {id: name}: who was in its group at the last look, `apps` {"MACHINE/APP": {told: {sum: when}, state, why, open}}, `hold` {"MACHINE/APP": {id: name}}:
+who is not ended in that app yet, because what is theirs there is still handed over (offboard.py, handover.py). Written before any app is asked: a cut in between is made up for by
 the next look. Erasing data is a step of its own (erase.py); nothing here deletes any."""
 import hashlib
 import json
@@ -150,8 +151,27 @@ def orders(kept):
     return {"begin": sorted(kept.get("back") or {}), "noadmin": sorted(kept.get("lost") or {}), "end": sorted(kept.get("gone") or {})}
 
 
-def _sum(kept):
-    return hashlib.sha256(json.dumps(orders(kept), sort_keys=True).encode()).hexdigest()[:16]
+def held(kept, key):
+    """The ids that this app ("MACHINE/APP") does not end yet: of those named to be ended, the ones `hold` keeps back."""
+    return sorted(set((kept.get("hold") or {}).get(key) or {}) & set(kept.get("gone") or {}))
+
+
+def hold(kept, key, pid, name=""):
+    """This app ends `pid` no earlier than hold_end: what is theirs there is handed over first."""
+    kept.setdefault("hold", {}).setdefault(key, {})[pid] = name
+
+
+def hold_end(kept, key, pid):
+    """...and now it does, with the next look."""
+    if pid in (kept.get("hold") or {}).get(key, {}):
+        del kept["hold"][key][pid]
+        kept["hold"] = {k: v for k, v in kept["hold"].items() if v}
+
+
+def _sum(kept, key=""):
+    """What an app has to know, as one number; with whom it keeps back (`key`: the app), which goes when that one is ended too."""
+    back = held(kept, key) if key else []
+    return hashlib.sha256(json.dumps([orders(kept), back] if back else orders(kept), sort_keys=True).encode()).hexdigest()[:16]
 
 
 def apps(hosts, public=False):
@@ -186,9 +206,10 @@ def _note(a, told, now):
 
 def due(kept, found, now):
     """The ones of `found` to ask now: never asked, another answer since, not done, or a day ago."""
-    want, out = _sum(kept), []
+    out = []
     for h, app in found:
-        a = (kept.get("apps") or {}).get("%s/%s" % (h.name, app)) or {}
+        key = "%s/%s" % (h.name, app)
+        want, a = _sum(kept, key), (kept.get("apps") or {}).get(key) or {}
         if a.get("state") != "ok" or _told(a) != want or now - a["told"][want] > AGAIN:
             out.append((h, app))
     return out if any(orders(kept).values()) else []
@@ -196,7 +217,7 @@ def due(kept, found, now):
 
 # On the machine, as root. On its input: "OP ID" lines. APP.ended keeps the ids that Kiwi ended in the app, so that `begin` opens
 # none that somebody disabled in the app itself. An id is written there first; one that was ended before Kiwi came goes out of it
-# again. Without the file (a new one, or an app moved here with its data) nothing is known of that: then all of them count as Kiwi's.
+# again. "hold APP ID": that app does not end this one yet. Without the file (a new one, or an app moved here with its data) nothing is known of that: then all of them count as Kiwi's.
 SCRIPT = r'''
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; cat > "$t/in"
 d=$(ls -d /home/*/docker/kiwi/people /var/home/*/docker/kiwi/people 2>/dev/null | head -n 1)
@@ -205,6 +226,7 @@ one() { # APP
     e=$d/$1.ended; old=; [ -e "$e" ] && old=1 || : > "$t/none"
     for op in begin noadmin end; do
         sed -n "s/^$op //p" "$t/in" > "$t/ids"
+        [ $op != end ] || { sed -n "s/^hold $1 //p" "$t/in" > "$t/hold"; [ ! -s "$t/hold" ] || { grep -vxFf "$t/hold" "$t/ids" > "$t/some" || :; mv "$t/some" "$t/ids"; }; }
         [ $op != begin ] || { [ -z "$old" ] || grep -xFf "$e" "$t/ids" > "$t/some"; [ -z "$old" ] || mv "$t/some" "$t/ids"; }
         [ -s "$t/ids" ] || continue
         if [ $op = end ]; then
@@ -254,8 +276,8 @@ def answers(out):
     return got
 
 
-def ask_apps(found, want, ssh=None, run=None, reach=None):
-    """Every machine at the same time, its apps one after the other: {"MACHINE/APP": answer}."""
+def ask_apps(found, want, ssh=None, run=None, reach=None, kept=None):
+    """Every machine at the same time, its apps one after the other: {"MACHINE/APP": answer}. `kept`: whom an app does not end yet."""
     run, reach = run or remote.run, reach or remote.reach
     lines = "".join("%s %s\n" % (op, pid) for op, ids in want.items() for pid in ids).encode()
     by = {}
@@ -263,8 +285,9 @@ def ask_apps(found, want, ssh=None, run=None, reach=None):
         by.setdefault(h.name, (h, []))[1].append(app)
 
     def one(h, names):
+        back = "".join("hold %s %s\n" % (a, pid) for a in names for pid in held(kept or {}, "%s/%s" % (h.name, a))).encode()
         try:
-            got = answers(run(reach(h, ssh), "sudo bash -c %s kiwi-people %s" % (shlex.quote(SCRIPT), " ".join(shlex.quote(a) for a in names)), data=lines,
+            got = answers(run(reach(h, ssh), "sudo bash -c %s kiwi-people %s" % (shlex.quote(SCRIPT), " ".join(shlex.quote(a) for a in names)), data=lines + back,
                               timeout=120 + 60 * len(names)).decode(errors="replace"))
         except KiwiError as e:
             got = {a: {"state": "waiting", "why": str(e).splitlines()[0][:200] if str(e) else "It does not answer", "open": {},
@@ -279,26 +302,26 @@ def ask_apps(found, want, ssh=None, run=None, reach=None):
 
 
 def took(kept, found, asked_sum, got, now):
-    """The apps' answers into `kept`. What was only to be passed on once (back, lost) goes when every app has it. An app whose
+    """The apps' answers into `kept`. `asked_sum`: what they were asked, a sum for all or {"MACHINE/APP": its own}. What was only to be passed on once (back, lost) goes when every app has it. An app whose
     script is not there ("none") has not: nobody was ended there either, so only `back` does not wait for it."""
-    kept_apps = kept.setdefault("apps", {})
+    kept_apps, sums = kept.setdefault("apps", {}), asked_sum if isinstance(asked_sum, dict) else {}
+    asked = lambda name: sums.get(name) or (_sum(kept, name) if sums else asked_sum)        # noqa: E731
     for name in [n for n in kept_apps if n not in {"%s/%s" % (h.name, a) for h, a in found}]:
         del kept_apps[name]
     for name, a in got.items():
-        kept_apps[name] = {"told": _note(kept_apps.get(name) or {}, asked_sum, now), "state": a["state"], "why": a["why"], "open": a["open"],
+        kept_apps[name] = {"told": _note(kept_apps.get(name) or {}, asked(name), now), "state": a["state"], "why": a["why"], "open": a["open"],
                            "since": (kept_apps.get(name) or {}).get("since") if (kept_apps.get(name) or {}).get("state") in ("waiting", "none")
                            and a["state"] != "ok" else int(now)}
-    mine = [kept_apps.get("%s/%s" % (h.name, a)) or {} for h, a in found]
-    if asked_sum == _sum(kept) and all(_told(a) == asked_sum and a["state"] != "waiting" for a in mine):
+    mine = [("%s/%s" % (h.name, a), kept_apps.get("%s/%s" % (h.name, a)) or {}) for h, a in found]
+    if all(_told(a) == asked(n) == _sum(kept, n) and a["state"] != "waiting" for n, a in mine):
         # (`back` stays some days: a control node that did not hear of an Enable at once had ended the person again by then, and
         # opens the apps as soon as it hears. An app opens only who was ended here, so asking again changes nothing)
         stay = {p: x for p, x in (kept.get("back") or {}).items() if x["day"] > _day(now - BACK * 86400)}
-        lost = {} if all(a["state"] == "ok" for a in mine) else kept.get("lost") or {}
+        lost = {} if all(a["state"] == "ok" for _n, a in mine) else kept.get("lost") or {}
         if stay != (kept.get("back") or {}) or lost != (kept.get("lost") or {}):
             kept["back"], kept["lost"] = stay, lost
-            new = _sum(kept)                        # (the same people are ended as before: no app is asked again for that)
-            for h, a in found:
-                kept_apps["%s/%s" % (h.name, a)]["told"] = _note(kept_apps["%s/%s" % (h.name, a)], new, now)
+            for n, a in mine:                       # (the same people are ended as before: no app is asked again for that)
+                a["told"] = _note(a, _sum(kept, n), now)
 
 
 def owed(kept, now):
@@ -352,8 +375,8 @@ def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=N
     kept = state().get(key) or {}
     ask_now = found if every and any(orders(kept).values()) else due(kept, found, now)
     if ask_now:
-        want = _sum(kept)
-        got = ask_apps(ask_now, orders(kept), ssh, run, reach)
+        want = {"%s/%s" % (h.name, a): _sum(kept, "%s/%s" % (h.name, a)) for h, a in ask_now}
+        got = ask_apps(ask_now, orders(kept), ssh, run, reach, kept)
         change(lambda s: took(s.setdefault(key, {}), found, want, got, now))
         kept = state().get(key) or {}
     return dict(status(kept, found), unknown=unknown)

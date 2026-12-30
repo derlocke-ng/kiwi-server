@@ -39,7 +39,7 @@ import yaml
 
 from . import targets as systems
 from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, pagelock, partmove, persons as personsmod, selfupdate, spare, store as storemod, storeopen, thin, util
-from . import applyask, fleetstate, ownapply, shape as shapemod, updateskip
+from . import applyask, fleetstate, handover, ownapply, shape as shapemod, updateskip
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -57,6 +57,7 @@ ACTIONS = {
     "rotate-seed": ("rotate", False), "setup": ("next", True), "build": ("build", True),
     "rotate-machine-key": ("rotate", False),   # the machines' own WireGuard keys (machinekey.py); at: skip leaves the named ones out
     "rotate-ring": ("rotate", False),   # new keys for an unlock ring (module: its name), every disk bound again
+    "handover": ("accounts", True),     # what somebody who leaves owns in an app, to somebody else (offboard.py): hosts [it], module: the app, at: WHO>TO
     "rotate-luks": ("rotate", True),    # a new LUKS password for a machine's disk, the old one out (luks.renew)
     "rotate-ca": ("rotate", False),     # the network's CA (docs/design/rotate-ca-vpn.md); at: "" begin, finish, undo
     "rotate-wireguard": ("rotate", False),  # a master's WireGuard key (module: the master); at: "" announce, switch, finish, back, cancel
@@ -125,9 +126,9 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
 WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
-           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "peer-remove", "remove-left", "ai-load", "remove-erase", "card", "erase", "export"}
+           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "peer-remove", "remove-left", "ai-load", "remove-erase", "card", "erase", "export", "handover"}
 WITH_MODULE = {"apply", "at-boot", "remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
-               "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export"}
+               "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export", "handover"}
 WHOLE = {"backup", "check", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
          "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
 # Unlock disk's ways that only the control node takes, around a planned restart (_tang_ask_seen, _tang_planned_over, recover):
@@ -139,7 +140,7 @@ AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", 
          "mtu", "mtu-write", "prune", "doctor", "firmware", "firmware-now", "service", "build", "tell-test", "vps-snapshot"}
 AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "unlock", "wake", "reboot", "mtu", "prune", "doctor",
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
-CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock",
+CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "handover", "setup", "build", "desk-build", "desk-joined", "restore", "unlock",
            "ring-off", "ring-on", "at-boot", "unlock-pause", "nbde-bind", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "switch-gone", "erase",
            "old-data", "remove-left",
@@ -5646,6 +5647,26 @@ class Control:
         """The network password and the recovery key both lost (credreset.py)."""
         return self._cred_reset
 
+    def handover_look(self, name):
+        """What `name` owns in the apps and who could take it over (handover.look): [rows]. Asked on the machines, kept two minutes: a
+        page that is opened and its button both ask."""
+        kept = getattr(self, "_handover_kept", None)
+        if kept and kept[0] == name and self.clock() - kept[1] < 120:
+            return kept[2]
+        try:
+            r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path, "handover", name], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=150)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("the apps did not answer in time")
+        try:
+            got = json.loads(r.stdout.strip().splitlines()[-1])["apps"] if r.returncode == 0 else None
+        except (ValueError, IndexError, KeyError, TypeError):
+            got = None
+        if got is None:
+            raise util.failed(r.stderr, "the apps did not answer")
+        self._handover_kept = (name, self.clock(), got)
+        return got
+
     def offboarding(self):
         """A person who managed the network leaves (offboard.py)."""
         from . import offboard
@@ -7089,6 +7110,11 @@ class Control:
             if len(hosts) != 1 or not MODULE.match(module or ""):
                 raise KiwiError("which app, on which machine?")
             return list(self.kiwi) + ["old-data", self.fleet_path, hosts[0], module]
+        if action == "handover":            # module: the app; hosts: its machine; at: WHO>TO, TO "-" for nobody
+            who, _gt, to = at.partition(">")
+            if len(hosts) != 1 or not MODULE.match(module or "") or not PERSON.fullmatch(who) or not (to == "-" or handover.USER.fullmatch(to)):
+                raise KiwiError("whose, in which app on which machine, and to whom?")
+            return list(self.kiwi) + ["accounts", self.fleet_path, "handover", who, "%s/%s" % (hosts[0], module), to]
         if action == "rotate-ring":         # module: the ring; hosts: left out (gone for good)
             if not MODULE.match(module or ""):
                 raise KiwiError("which Tang server?")
@@ -7565,6 +7591,8 @@ class Control:
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
             if action in ("move", "move-gone", "switch", "switch-gone", "old-data"):
                 more = {"part": module.strip()}
+            if action == "handover":
+                more = {"part": module.strip(), "name": at.partition(">")[0], "to": at.partition(">")[2]}
             if action == "self-update":     # from which release to which
                 more = {"part": "%s to %s" % (VERSION, at.strip())}
             if action in ("erase", "export"):   # the account's name and the parts chosen: nothing more of the person

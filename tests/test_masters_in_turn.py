@@ -684,7 +684,10 @@ class TestUpdateTakesThemInTurn(Base):
     def test_no_restart_while_its_boot_ssh_could_not_be_installed(self):
         """The update went on and rebooted a machine whose Boot SSH had just failed: it waited at boot, and Unlock disk did not reach it
         (Codex, 30 Dec 2026). One that has Boot SSH switched off never needed it there."""
+        from kiwiserver import luks
         gate = self.f.hosts["gate"]
+        util.make_folder(os.path.dirname(luks.key_file(gate)))
+        util.write_text(luks.key_file(gate), "password", 0o600)
         for bad, ssh, restarts in ((True, True, 0), (False, True, 1), (True, False, 1)):
             def install(h, *_a, bad=bad, **_k):
                 if bad:

@@ -13284,13 +13284,14 @@ class Control:
         """A machine whose disk is not bound to all its Tang servers yet: the master of a new network, set up before the first
         machine on site ran one, and both when a second machine on site gets one. As soon as they answer, unlock --bind
         binds the disk without an apply. Where the machine agent can replace a binding itself (cli.ring_tree_files),
-        this leaves it alone; without Boot SSH the agent does not (unlock.agent_may_move). The job, or None."""
+        this leaves it alone; without Boot SSH the agent does not (unlock.agent_may_move). And what an apply left waiting for a start of the
+        machine is finished after it (unlock.NEXT_START_APPLY), with Tang servers or without. The job, or None."""
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
         tried = self.__dict__.setdefault("_bind_tried", {})
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
-        for name, (urls, places, by_itself, since) in sorted(self._binds().items()):
+        for name, (urls, places, by_itself, since, finish) in sorted(self._binds().items()):
             row = rows.get(name) or {}
             seen = row.get("facts") or {}
             # (Boot SSH has to start once first: not asked before that start, and at once after it)
@@ -13298,7 +13299,7 @@ class Control:
                 tried.pop(name, None)
                 continue
             disk, have = seen.get("encryption"), seen.get("tang_urls")
-            unbound = disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
+            unbound = finish or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
             # password (unlock.data_disks; the binding of the system disk does both)
             unbound = unbound or (disk == "bound" and any(d.get("way") == "tang-file" and d.get("state") == "ok"
@@ -13374,8 +13375,8 @@ class Control:
 
     def _binds(self):
         """{machine: ([the Tang URLs its disk is to be bound to], [where each answers: [(address, port)]], does its own agent
-        bind it again, since when it waits for its next start or 0)} for the machines that open with Tang servers; kept while the
-        fleet's files stay."""
+        bind it again, since when it waits for its next start or 0, does an apply's step wait for that start)} for the machines that open
+        with Tang servers, and those with such a step; kept while the fleet's files stay."""
         from . import cli, config, luks, remote, roles as rolesmod, unlock
 
         def read():
@@ -13387,6 +13388,10 @@ class Control:
                 cfg = h.cfg.get("unlock") or {}
                 if not luks.current_key(h):     # (binding needs its LUKS password on record)
                     continue
+                waits, since = unlock.next_start(fleet, h.name)
+                finish = waits in unlock.NEXT_START_APPLY
+                if finish:
+                    out[h.name] = ([], [], False, since, True)
                 rings = [str(r) for r in cfg.get("rings") or []]
                 if not unlock.wanted(h) or any(r not in servers or servers[r][0] is h or isinstance(servers[r][0], unlock.OperatorRing)
                                                for r in rings):
@@ -13396,7 +13401,7 @@ class Control:
                 except KiwiError:           # (no way to one at boot: its settings say so)
                     continue
                 out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
-                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), unlock.next_start(fleet, h.name)[1])
+                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), since, finish)
             return out
         return self._read_once("binds", read)
 

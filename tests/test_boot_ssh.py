@@ -971,14 +971,16 @@ class TestSafeApply(t.Base):
                 apply(proven, 400)
             at(7000)
             apply(True, 450)                            # (it started after that look)
-            # opened, opened by, and taken out of the memory by that timer; then a start, and nobody looked before it
-            boxes["two"].t("open", "60", "client.now")
+            # its five minutes are over, no timer ran, and it answers still: a start then, and only later it goes, unseen. The end of its
+            # minutes was taken for the end of its answers (Codex, 30 Dec 2026)
+            boxes["two"].t("open", "5", "client.now")
+            at(8100)
             os.remove(os.path.join(boxes["two"].ram(), "client.now.jwk"))
-            at(7400)
+            at(8400)
+            apply(False, 400)                           # (this look is the first that finds it closed)
+            at(8500)
             apply(False, 300)
-            at(7500)
-            apply(False, 300)
-            at(7900)
+            at(8900)
             apply(True, 300)
             at(20)                                      # the Tang servers' machine started since: what was before is not known
             for ring in boxes:

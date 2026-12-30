@@ -248,8 +248,9 @@ password at the console or sent by Kiwi if Boot SSH is on. A disk that is not en
 (under *Problems*), on the machine's page and in `status`.
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
-when they answer at build time, else the TPM until the first apply. A uCore machine that needs Boot SSH to reach its Tang servers
-uses the TPM for two restarts. The first apply sets up Boot SSH and replaces the TPM binding with Tang. First-run setup picks the
+when they answer at build time, else the TPM at first. The first apply sets up Boot SSH, which needs a restart. After that
+restart the control node replaces the TPM binding with Tang by itself. Until then the machine's page shows **TPM binding: Stays
+until its next reboot**, and whoever has the whole machine can start it. First-run setup picks the
 Tang servers: the first machine on site with a static IP address runs the Tang server `home`,
 and the others are unlocked by it at boot; that first machine is unlocked with its LUKS
 password (a Tang server cannot unlock the machine it runs on). After a power cut someone types

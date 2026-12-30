@@ -88,9 +88,10 @@ starts its apps from what is on its disk, so it starts without the control node.
   advertisement and checks it against the thumbprint), then removes the old one. No LUKS
   password travels in a bundle. When the old Tang servers no longer answer, or the header has no
   room for a second binding, its report says so, and an apply from the control node binds it with
-  the LUKS password on record, as before. While the machine's Boot SSH is out, or comes with its next start only, the
-  bundle has `kiwi/unlock/stays` too: its agent then binds new keys, but other URLs or another threshold only the control
-  node does, which puts Boot SSH back first ([Disk unlock](unlock.md)). Not covered: forwarded Tang servers, SSH in the
+  the LUKS password on record, as before. While the machine's Boot SSH is not known to be there, the bundle names them in
+  `kiwi/unlock/keys.json` instead: its agent then binds new keys, and only when the disk is bound the same way
+  (`kiwi/unlock/way`: servers, addresses, threshold, emergency key). Everything else the control node does, which puts Boot SSH
+  back first ([Disk unlock](unlock.md)). Not covered: forwarded Tang servers, SSH in the
   initramfs, the first binding (there is nothing to open with yet), and new keys of a Tang server
   at the same URL (`rotate ring`).
 - **Backup servers:** a backup server's bundle changes when it gets a backup client, and it

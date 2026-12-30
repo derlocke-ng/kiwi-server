@@ -4,8 +4,8 @@
 
 - **Delete network** shows which disks each machine will erase and which will stay, including copies of data disks.
 - On **Fedora CoreOS and uCore**, Kiwi confirms that a Boot SSH key is gone only after the new deployment starts.
-- **Tang servers:** a disk keeps its old Tang binding until Boot SSH is in the boot system that runs. On Fedora CoreOS and uCore that takes a reboot, and the machine's page says what waits.
-- An apply whose **Boot SSH** installation failed no longer says "update complete". The next apply tries again.
+- **Tang servers:** a disk keeps its old Tang binding, or the TPM binding of a new machine, until Boot SSH is in the boot system that runs. On Fedora CoreOS and uCore that takes a reboot. The machine's page says what waits, and the control node finishes it after the reboot.
+- An apply whose **Boot SSH** installation failed no longer says "update complete". Its machine shows as failed, *Retry* takes it again, and no update restarts it before that.
 - **Single sign-on** remembers Nobody and shows which email Immich needs. Each machine shows pending account takeovers.
 - **SSH** reports when a machine refuses a connection on the local network or the connection times out, even if its VPN name is unknown.
 - **Generated passwords** for LUKS, account exports and Jabber now have four groups of five characters separated by dots. Existing passwords stay the same.

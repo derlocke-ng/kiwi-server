@@ -47,27 +47,36 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   does not stop this as long as enough others answer. Where more than one has to answer, the emergency key may have
   opened that start, and Clevis does not say which part of the binding it was. So each of its Tang servers says for how
   long its emergency key has surely not answered (`quiet` in `tangkeys.SCRIPT`); all of them have to cover the time since
-  that start. One that cannot be asked, or that started since, cannot say it, and Boot SSH stays.
+  that start. One that cannot be asked, or that started since, cannot say it, and Boot SSH stays. Neither can one that opened
+  its emergency key and did not see it closed: that counts from the first look that finds it closed.
   Until then each apply keeps Boot SSH up to date, with the controllers' keys of now, and counts as done. A start
   with Self-unlock on, or a new binding, waits for the next start.
-  As long as the new way into a disk has opened no start, the old way stays, Boot SSH or the old Tang binding. When a
-  machine comes to need Boot SSH, whether you switched it on or not, Apply installs it before the old Tang binding goes. So
-  it does for a machine whose Boot SSH is out already when its Tang servers get another address, route or threshold: no start
-  has shown that its boot system reaches them there. If the installation fails, the old binding stays, the apply fails and the
-  next one tries again. New Tang keys at the same address bring nothing back. On CoreOS and uCore the installation is only
-  staged: the deployment that runs has no Boot SSH, and a power cut can lose the staged one. There the old binding, or the last
-  one of a machine that has no Tang server any more, stays until a start had Boot SSH. The apply is done all the same;
-  `secrets/unlock_next_start.json` has what waits and since when, the machine's page and `kiwi-server status` say it, and
-  after that start the machine counts as changed until an apply has finished it.
-  The machine's own agent, which binds its disk to other Tang servers by itself, does not while its Boot SSH is out or waits
-  for a start (`unlock.agent_may_move`): the control node does it then, Boot SSH first. On Debian and Armbian a new boot image
-  is on the disk (`sync`) before an apply goes on.
+  As long as the new way into a disk has opened no start, the old ways stay: Boot SSH, each old Tang binding, and the TPM's
+  slot of a machine from the starter stick. When a machine comes to need Boot SSH, whether you switched it on or not, Apply
+  installs it before any of them goes. So it does for a machine whose Boot SSH is out already when its Tang servers get another
+  address, route or threshold: no start has shown that its boot system reaches them there. If the installation fails, the old
+  binding stays, the apply fails, no update restarts the machine, and the next apply tries again. New Tang keys at the same
+  address bring nothing back. On CoreOS and uCore the installation is only staged: the deployment that runs has no Boot SSH, and
+  a power cut can lose the staged one. There the old ways stay until a start had Boot SSH, also those of a machine that has no
+  Tang server any more. The apply is done all the same. The machine's page and `kiwi-server status` say what waits, and after
+  that start the control node finishes it by itself (`Control.bind_tick`). Without one the machine counts as changed until an
+  apply has finished it.
+  Whether Boot SSH is in the boot system that a machine starts now is one word for each machine in what the network remembers
+  (`unlock.BOOT_SSH`). It is there only when the running boot system was looked at and had it, and out only when it was seen out.
+  Everything else means "not sure": being installed or taken out, staged, failed, cut off, no word, a file that cannot be read.
+  Then nothing that opens the disk goes. The word for "not sure" is written before an attempt begins, and only a look that
+  confirms it changes that. On CoreOS and uCore the deployment itself names what went into its boot system, as its files in
+  `/etc` outlive a power cut that loses it. A restored network backup brings none of these words back, and a machine that was
+  installed anew loses its word when it reports.
+  The machine's own agent, which binds its disk to other Tang servers by itself, does not unless Boot SSH is there
+  (`unlock.agent_may_move`): the control node does it then, Boot SSH first. It still binds new Tang keys, for exactly the way the
+  disk is bound now: servers, addresses, threshold and emergency key. On Debian and Armbian a new boot image is on the disk
+  (`sync`) before an apply goes on.
   A machine without Boot SSH that does not answer is shown as unreachable with "it may wait for its Tang servers, or its
   LUKS password at its screen". Switching Boot SSH off yourself needs no Tang check. Add and the first questions never write
-  `unlock.ssh`: it is a person's word alone.
-  `secrets/unlock_controllers.installed.json` has the controllers' keys in each boot system, and `false` for a
-  machine whose Boot SSH was taken out. A machine that is not in it counts as having it. New install media and the
-  first apply of a new machine take the `false` away.
+  `unlock.ssh`: it is a person's word alone. The one exception is a rented master in a network whose `defaults:` switch Boot SSH
+  off: it gets `ssh: true`, as nobody is at its screen.
+  `secrets/unlock_controllers.installed.json` has the controllers' keys in each boot system.
   `unlock.boot_ssh_off` removes the SSH server, its login keys, its host key and the tunnel key from the boot system.
   On CoreOS and uCore this takes effect at the next boot. The previous deployment keeps it until the next OS update. Every
   apply looks again, so a deployment of before that is back (a rollback, a power cut before the change was written) is cleaned.

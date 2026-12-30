@@ -634,14 +634,12 @@ except util.KiwiError as e:
     cli.tang_away(m, tgt('$MC'), servers, e)
 print('done' if not m.boot_ssh_failed and not unlock.images_left(m)[0] else 'NOT DONE')" 2>&1 | sed 's/^/    /' | tee "$L/apply-$MC.txt"; tail -n 1 "$L/apply-$MC.txt" | grep -qx ' *done'; }
 rings_both() { setm "{'ssh': $1, 'rings': ['t1', 't2']}"; kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet; }     # either one opens it
-recorded() { kpy "
-got = unlock._json_at(fleet, unlock.CONTROLLER_KEYS_IN).get(P + '-$MC')
-print('out' if got is False else 'not known' if got is None else 'in', unlock.takes_password(h('$MC')))"; }
+recorded() { kpy "print(unlock.boot_ssh_word(fleet, P + '-$MC')[0] or 'unknown', unlock.takes_password(h('$MC')))"; }     # (its word: unlock.BOOT_SSH)
 images_ssh() {  # how many of its kernels' boot systems have the SSH server, of how many; and whether its package is there
     on $M 'n=0 all=0; for f in /boot/initrd.img-*; do all=$((all + 1)); if lsinitramfs "$f" | grep -x usr/sbin/dropbear >/dev/null; then n=$((n + 1)); fi; done
         echo "$n of $all, dropbear-initramfs: $(dpkg-query -W -f="\${db:Status-Status}" dropbear-initramfs 2>/dev/null || echo none)"'; }
-there() { local r i; r=$(recorded) i=$(images_ssh); echo "$i; on record: $r"; [[ $i != "0 of"* && $i == *": installed" && $r != out* && $r == *True ]]; }
-gone() { local r i; r=$(recorded) i=$(images_ssh); echo "$i; on record: $r"; [[ $i == "0 of"* && $i != *": installed" && $r == "out False" ]]; }
+there() { local r i; r=$(recorded) i=$(images_ssh); echo "$i; on record: $r"; [[ $i != "0 of"* && $i == *": installed" && $r == "there True" ]]; }
+gone() { local r i; r=$(recorded) i=$(images_ssh); echo "$i; on record: $r"; [[ $i == "0 of"* && $i != *": installed" && $r == "gone False" ]]; }
 by_tang() { [ "$(kpy "print(remote.run(tgt('$MC'), unlock.OPENED_BY_TANG).decode().split()[:1] or 'no')")" = "['tang']" ]; }
 watch_cut() {   # its power cut; whether an SSH server answered at port 2222 before its system came: "SSH at boot" or "no SSH at boot"
     cut m
@@ -658,7 +656,7 @@ first_bound() { # as a machine that was never bound: no Clevis binding, nothing 
     kpy "
 from kiwiserver import luks
 remote.run(tgt('m'), unlock.UNBIND_SCRIPT, data=luks.current_key(h('m')).encode())
-unlock._keep_json(fleet, unlock.CONTROLLER_KEYS_IN, {})
+unlock._boot_ssh_is(h('m'), '')
 print('bound to', unlock.rings_bound(h('m'), tgt('m')))" | sed 's/^/    /'; }
 
 runs() { up_now || { kiwi unlock "$L/fleet.yaml" $P-m --quiet >/dev/null 2>&1; opens 120 >/dev/null; }; }      # (unlocked waits for the end of its minutes too)
@@ -805,16 +803,19 @@ step_core() {
     say "== Fedora CoreOS: Boot SSH until Tang opened the disk at a start, then out; a rollback brings it back, the next apply takes it out"
     local MC=core s
     core_up || { check 1 "the machine $P-core"; return 1; }
-    if [[ $(recorded) == "not known"* ]]; then
+    if [[ $(recorded) == "unknown"* ]]; then
         apply_disk; check $? "its first apply is done"
-        s=$(recorded); [ "$s" = "in True" ] && [ "$(core_ssh next)" = ssh ]; check $? "Boot SSH is in the boot system of its next start (on record: $s)"
+        s=$(recorded); [ "$s" = "install True" ] && [ "$(core_ssh next)" = ssh ]; check $? "Boot SSH is in the boot system of its next start (on record: $s)"
+        cut core; answers $C 300; [ "$(core_ssh booted)" = none ]; check $? "a power cut: it started with the deployment of before"
+        s=$(recorded); apply_disk; [ "$s $(recorded)" = "install True install True" ] && [ "$(core_ssh next)" = ssh ]; check $? "...and the next apply does not take Boot SSH for there"
         core_restart; check $? "a restart: Tang unlocked it"
     fi
     [ "$(core_ssh booted)" = ssh ] && by_tang; check $? "...started with Boot SSH there, and its journal says that Clevis opened it"
-    apply_disk; s=$(recorded); [ "$s" = "out False" ] && [ "$(core_ssh next)" = none ]; check $? "the next apply takes it out of its next start (on record: $s)"
+    apply_disk; s=$(recorded); [ "$s" = "there True" ]; check $? "the next apply confirms it (on record: $s)"
+    apply_disk; s=$(recorded); [ "$s" = "out True" ] && [ "$(core_ssh next)" = none ]; check $? "one more takes it out of its next start (on record: $s)"
     core_restart; check $? "a restart: Tang unlocked it"
     [ "$(core_ssh booted)" = none ] && by_tang; check $? "...without an SSH server in its boot system"
-    apply_disk; s=$(recorded); [ "$s" = "out False" ] && [ "$(core_ssh next)" = none ]; check $? "one more apply changes nothing (on record: $s)"
+    apply_disk; s=$(recorded); [ "$s" = "gone False" ] && [ "$(core_ssh next)" = none ]; check $? "one more apply changes nothing (on record: $s)"
     say "-- the deployment of before, back after a rollback"
     on $C "rpm-ostree status | grep -E '^ *(●|ostree|Initramfs|LayeredP|Version)'" | sed 's/^/    /'
     on $C "rpm-ostree rollback" >/dev/null 2>&1; core_restart; check $? "rolled back, a restart: Tang unlocked it"

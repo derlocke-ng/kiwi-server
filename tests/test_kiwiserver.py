@@ -11974,6 +11974,40 @@ class TestUnlock(Base):
                 c.bind_tick()
                 self.assertEqual(jobs, [("nbde-bind", ["lychee"])] * job)
 
+    def test_the_control_node_finishes_what_waited_for_a_start(self):
+        """Boot SSH, or its removal, was staged, and an old binding waited for it: the start came, and a person had to press Apply on each such
+        machine, every new CoreOS machine among them. A machine without Tang servers too."""
+        f = self.unlock_fleet()
+        h = f.hosts["lychee"]
+        c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: 10.0 ** 6, run_dir=os.path.join(self.tmp, "ram"))
+        urls = [unlock.url(h, r, *s) for r, s in unlock.ring_servers(
+            f, lambda x: rolesmod.resolve_settings(self.roles[x.role], x, self.ms)).items() if r == "infra"]
+        row, jobs = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "uptime": 600, "tang_urls": urls}}, []
+        for rings in (["infra"], []):
+            text = yaml.safe_load(util.read_text(f.path))
+            text["hosts"]["lychee"]["unlock"]["rings"] = rings
+            util.write_text(f.path, yaml.safe_dump(text))
+            for word, at, job in (("there", 5, 0), ("gone", 5, 0), ("install", 5, 0), ("out", 5, 1), ("remove", 5, 1), ("tpm", 5, 1), ("replace", 5, 1),
+                                  ("out", 10 ** 6 - 60, 0), ("tpm", 10 ** 6 - 60, 0)):
+                cli.change_state(f, lambda state, w=word, t=at: state.update(boot_ssh={"lychee": "%s %d" % (w, t)}))
+                c.__dict__.pop("_bind_tried", None)
+                c._reads.clear()
+                jobs.clear()
+                with self.subTest(rings=rings, word=word, at=at), mock.patch.object(controlmod.Control, "locked", lambda _self: False), \
+                        mock.patch.object(c, "status", lambda: {"hosts": [row]}), mock.patch.object(c, "_tang_there", lambda p: True), \
+                        mock.patch.object(c, "start", lambda action, hosts, user="": jobs.append((action, hosts)) or "job"):
+                    c.bind_tick()
+                    self.assertEqual(jobs, [("nbde-bind", ["lychee"])] * job)
+        done = []
+        with mock.patch.object(remote, "reach", lambda h: "t"), mock.patch.object(unlock, "bind", side_effect=AssertionError("no Tang server")), \
+                mock.patch.object(cli, "without_tang", lambda h, tgt, control=False: done.append((h.name, control))), \
+                mock.patch.object(cli, "data_disk_keys", lambda h, tgt: done.append("data")):
+            for name, own in (("papaya", False), ("lychee", True)):
+                with mock.patch.dict(os.environ, KIWI_CONTROL_HOST=name):
+                    self.assertFalse(cli.main(["unlock", f.path, "lychee", "--bind"]))
+                self.assertEqual(done, [("lychee", own), "data"])
+                done.clear()
+
     def test_what_waits_for_a_restart_is_noted_by_the_binding_alone_too(self):
         """Control.bind_tick's job: Boot SSH is only in the next boot system, and the old binding stays. No failure, and it is on record at
         once: without that the agent, or an apply, would take Boot SSH for there."""

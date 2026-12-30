@@ -8201,7 +8201,7 @@ def tang_away(h, tgt, servers, e):
         util.warn("%s: %s (%s): its disk's Clevis binding stays as it was; the next "
                   "apply checks it again" % (h.name, why, str(e).splitlines()[-1][:120]))
     else:
-        util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks with its LUKS password until an apply "
+        util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks as before until an apply "
                   "after they answer" % (h.name, e))
     data_disk_keys(h, tgt, away=True)
     renew_boot_ssh(h, tgt, servers)
@@ -16431,8 +16431,13 @@ def cmd_unlock(args):
     if getattr(args, "bind", False):    # its disk bound to its Tang servers now, nothing else applied (Control.bind_tick)
         h = fleet.select(names[:1])[0]
         Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
+        tgt = remote.reach(h)
         try:
-            unlock.bind(h, remote.reach(h), servers)
+            if unlock.wanted(h):
+                unlock.bind(h, tgt, servers)
+            else:                           # (it started with Boot SSH: the binding that waited for that goes now)
+                without_tang(h, tgt, control=os.environ.get("KIWI_CONTROL_HOST") == h.name)
+                data_disk_keys(h, tgt)
         except unlock.BootSSHWaits as e:    # (no failure: its page says so, and the control node tries again)
             util.say("%s: %s" % (h.name, e))
         if unlock.not_as_set(h):

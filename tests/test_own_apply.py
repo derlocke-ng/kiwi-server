@@ -267,6 +267,26 @@ class TestTheJob(Unit, WebBase):
         self.c._own_applied()
         self.assertEqual((self.job()["state"], self.states()), ("ok", {"fig": "ok"}))
 
+    def test_the_network_knows_what_it_got_though_the_restart_ended_the_command(self):
+        """Its own machine stood as "changes not applied yet" for good."""
+        from kiwiserver import fleetstate, ownapply
+        folder = self.c.fleet_dir
+
+        def noted():
+            fleetstate.change(folder, lambda s: (s.setdefault("rendered", {}).update(fig="new"), s.setdefault("apply_waiting", {}).pop("fig", None)))
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        for end, job, rendered, waits in (("role 0\nexit 0\n", JOB, "new", {}), ("role 7\nexit 7\n", JOB, "old", {"fig": 1}),
+                                          ("role 0\nexit 0\n", "another", "old", {"fig": 1})):
+            with self.subTest(end=end, job=job):
+                fleetstate.change(folder, lambda s: s.update(rendered={"fig": "old"}, apply_waiting={"fig": 1}))
+                steps = fleetstate.planned(folder, noted)
+                self.assertEqual(fleetstate.read(folder)["rendered"], {"fig": "old"})       # (nothing written yet)
+                ownapply.keep(self.c.dir, job, steps)
+                self.ended(":: fig: applying itself, detached (this page may drop for a moment)\n", "apply", ("fig",), end)
+                state = fleetstate.read(folder)
+                self.assertEqual((state["rendered"], state.get("apply_waiting") or {}), ({"fig": rendered}, waits))
+                self.assertEqual(os.path.exists(os.path.join(self.c.dir, ownapply.STEPS)), job != JOB)
+
     def ended(self, *a, **k):
         """(state, error or what it said, {machine: its state}, its lines in the audit log) of a job that a restart did not cut."""
         self.cut(*a, **k)

@@ -3339,7 +3339,8 @@ def make_app(control: Control):
                 # an admin's own device whose role is over, since the accounts are silent: the route checks its key (Control.stand_in)
                 if bearer(request) and await run_in_threadpool(control.may_try_open, bearer(request)):
                     return
-                control._failed(address(request))
+                if not await run_in_threadpool(control.whose_unknown):     # (whose it is cannot be read now: no wrong try of anybody)
+                    control._failed(address(request))
         if rule == maymod.WATCH:            # its watch token is no login: the controller it belongs to may read
             auth = request.headers.get("authorization") or ""
             who = control.watch_of(auth[7:]) if auth.startswith("Bearer ") else None
@@ -5537,8 +5538,9 @@ def make_app(control: Control):
             time.sleep(1)
             if not control.page_login(tok)[1]:          # (ended meanwhile)
                 return JSONResponse({"error": "log in"}, status_code=401) if wants_json(request) else login_page()
-            error = "Wrong password. After five tries, wait ten minutes."
-            return JSONResponse({"error": error}, status_code=403) if wants_json(request) else locked_page(request, own_place(back), error)
+            why = control.login_why
+            error = why or "Wrong password. After five tries, wait ten minutes."
+            return JSONResponse({"error": error}, status_code=503 if why else 403) if wants_json(request) else locked_page(request, own_place(back), error)
         r = JSONResponse({"left": math.floor(control.page_state(new)[1])}) if wants_json(request) else RedirectResponse(own_place(back), status_code=303)
         logged_in(r, new, request.url.scheme == "https")
         return r

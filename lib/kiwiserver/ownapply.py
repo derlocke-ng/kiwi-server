@@ -7,6 +7,7 @@ how it ended. The page reads it when it is back (Control._own_applied), also whi
 machine's agent is refused. While the unit runs it touches the file. One that ended without a word (a power cut, killed) is known by
 another start of the machine, or by a file that nobody touches any more.
 """
+import json
 import os
 import re
 import shlex
@@ -15,6 +16,7 @@ import time
 from . import jobsummary, util
 
 NOTE = "own-apply"          # in the control node's folder (control/)
+STEPS = "own-apply.json"    # beside it: what the network notes of this machine when that went well (keep)
 JOB = "KIWI_JOB_ID"         # in the environment of a job's command: the job
 BEAT, SILENT = 30, 300      # seconds between two touches; without one for this long the unit runs no more
 MOST = 4 * 3600             # seconds it is said to run
@@ -63,6 +65,26 @@ def job():
     """The control node's job this command runs in, or ""."""
     jid = os.environ.get(JOB) or ""
     return jid if re.fullmatch(r"[0-9a-z-]{1,64}", jid) else ""
+
+
+def keep(folder, jid, steps):
+    """What the job's command notes once the role is in (fleetstate steps). The restart can end that command first: the page takes
+    them then (took)."""
+    util.write_text(os.path.join(folder, STEPS), json.dumps({"job": jid, "steps": steps}), 0o600)
+
+
+def took(folder, jid):
+    """The steps kept for this job, once: [] without any, or for another job (those stay)."""
+    path = os.path.join(folder, STEPS)
+    try:
+        got = json.loads(util.read_text(path))
+        if got["job"] != jid:
+            return []
+        steps = list(got["steps"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    os.remove(path)
+    return steps
 
 
 def begins(jid):

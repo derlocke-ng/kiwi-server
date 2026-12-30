@@ -906,7 +906,8 @@ class Store:
         """Is `typed` this store's recovery key (its public half is on the list)? Opens nothing. KiwiError: age cannot say."""
         key = "".join(str(typed or "").split()).upper()
         try:
-            return is_identity(key) and public_of(key) == dict(self.ways()).get("recovery")
+            mine = dict(self.ways()).get("recovery")        # (its kind first: an older age cannot read a hybrid key, and would not say)
+            return bool(mine) and is_identity(key) and is_pq(key) == is_pq(mine) and public_of(key) == mine
         except NotAKey:                     # (a typo: its checksum does not match)
             return False
 

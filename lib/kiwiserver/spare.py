@@ -46,6 +46,7 @@ STAYS = {
     "queue.json": "Only the control node that accepted these jobs may start them.",
     "boots.json": "only this control node compares the boots its machines reported to it",
     "handed-over.json": "an update that waits for this machine's own restart", "own-update.said": "what happened to this machine's own update",
+    "own-apply.json": "what is noted once this machine's own apply is through",
     "exports": "personal data for one download", "netboot": "install media, made again when asked for",
     "netboot-said.json": "about the install media here",
     "synced": "a controller's", "synced-folder": "a controller's", "folder": "a controller's", "remote": "a controller's", "person": "a controller's",

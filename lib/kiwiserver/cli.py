@@ -7389,12 +7389,24 @@ def cmd_apply(args):
                     util.say("%s: it is applying itself already: nothing started a second time%s"
                              % (h.name, util.do("", "; on the machine: journalctl -u kiwi-self-apply -f")))
                     return
+
+                def noted(waits=False):
+                    left = unlock.images_left(h)[0]
+                    record_applied(fleet, h.name, update_left=waits)
+                    record_backup_clients(fleet, h)
+                    record_rendered(fleet, h.name, script, whole=not left)
+                    record_control_url(fleet, ms, h.name)
+                    return left
+                own_dir = os.path.join(_state_dir(fleet), "control")
                 if update or job:
                     lines = []
                     if update:
                         util.say("%s: applying itself and updating its container images" % h.name)
+                    if job:         # (the role may restart the page, and this command with it: the page notes it then)
+                        with book:
+                            ownapply.keep(own_dir, job, statemod.planned(_state_dir(fleet), lambda: noted(h.name in missed)))
                     rc, tgt = remote.run_apart(tgt, self_apply(update, role=own_role, address=address, follow=True, job=job), prefix=prefix,
-                                               again=lambda: remote.reach(h), images=lines, unit="kiwi-self-apply")
+                                               again=lambda: remote.reach(h, args.ssh), images=lines, unit="kiwi-self-apply")
                     if update:
                         image_result(h.name, rc, lines, after_boot)
                         if rc not in (0, 75):
@@ -7409,12 +7421,10 @@ def cmd_apply(args):
                 # what it was sent, noted now: the apply goes on without this process, and a machine whose
                 # role was sent counts as having it (22 Nov 2026: the control node's machine stayed
                 # "changes not applied yet" after every switch)
-                left = unlock.images_left(h)[0]
                 with book:
-                    record_applied(fleet, h.name, update_left=h.name in missed or h.name in waiting)
-                    record_backup_clients(fleet, h)
-                    record_rendered(fleet, h.name, script, whole=not left)
-                    record_control_url(fleet, ms, h.name)
+                    left = noted(h.name in missed or h.name in waiting)
+                    if job:
+                        ownapply.took(own_dir, job)
                     if left:
                         images[h.name] = left
                 if update and not left and h.name not in waiting:

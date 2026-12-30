@@ -15,6 +15,7 @@ import copy
 import json
 import os
 import tempfile
+import threading
 import time
 
 from . import providers, util
@@ -287,10 +288,26 @@ def _set_times(fleet_dir, stamps, now):
     util.write_text(os.path.join(fleet_dir, TIMES), json.dumps(stamps, sort_keys=True) + "\n", 0o644)
 
 
+_PLANNED = threading.local()       # .state: planned() asks this thread's changes for their steps
+
+
+def planned(fleet_dir, notes):
+    """The steps that `notes()` would write with change(), and nothing written: for what may end before it can write them."""
+    before = read(fleet_dir)
+    _PLANNED.state = copy.deepcopy(before)
+    try:
+        notes()
+        return diff(before, _PLANNED.state)
+    finally:
+        _PLANNED.state = None
+
+
 def change(fleet_dir, mutate, strict=False):
     """Change what is remembered: `mutate(state)` changes the map it is given (and may return
     something, which is returned). Written here at once; on a computer with a control node the
     steps also wait in the outbox for the next sync, which sends them, each with its time."""
+    if getattr(_PLANNED, "state", None) is not None:
+        return mutate(_PLANNED.state)
     with lock(fleet_dir):
         before = read(fleet_dir, strict=True)
         after = copy.deepcopy(before)

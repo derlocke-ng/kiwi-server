@@ -38,7 +38,7 @@ import yaml
 
 from . import targets as systems
 from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, pagelock, partmove, selfupdate, spare, store as storemod, storeopen, thin, util
-from . import applyask, ownapply, shape as shapemod, updateskip
+from . import applyask, fleetstate, ownapply, shape as shapemod, updateskip
 from .util import KiwiError
 
 HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -4201,6 +4201,7 @@ class Control:
         return result[0] if result else None
 
     NOT_THE_KEY = "The secret store did not open. It is not the password: the control node's log says why."
+    NOT_CHECKED = "The control node could not check the password. Its log says why."
 
     def _login(self, password, address, who, look, controller=False):
         """(token, opened in this call, emergency mode) on success. Only the check under the store lock decides who opened it."""
@@ -4714,6 +4715,7 @@ class Control:
             raise
         except (KiwiError, OSError, ValueError) as e:
             util.warn("The control node could not check the password (%s)." % e)
+            self._login_why.set(self.NOT_CHECKED)
             return None
         if not right:
             self._failed(address)
@@ -11580,6 +11582,13 @@ class Control:
 
     def _say_own(self, meta):
         """What _run_job does when a job ends, for one that ended while it was this node's own machine that worked (_own_ended)."""
+        with contextlib.suppress(OSError, ValueError, KiwiError):       # (what its command would have noted, had the restart not ended it)
+            kept, me = ownapply.took(self.dir, meta["id"]), os.environ.get("KIWI_CONTROL_HOST") or ""
+            went = next((s["state"] for s in meta["summary"]["steps"] if s["name"] == me), "")
+            if went == "waiting":       # (its role is in; its images still wait)
+                kept = [s for s in kept if s[1][:1] != ["apply_waiting"]]
+            if kept and went in ("ok", "waiting"):
+                fleetstate.receive(self.fleet_dir, kept)
         with self._ending, contextlib.suppress(OSError, ValueError):
             if meta["action"] in ("apply", "update"):
                 self._note_applied(meta)

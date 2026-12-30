@@ -2248,8 +2248,8 @@ class Store:
                 self.close_kept(kept)
             elif self.is_open() and self.changed():
                 raise KiwiError("the open secret store changed while it was being opened again. Try again")
-            # one copy of the network at a time looks whose the place is and takes it. The lock lies beside it: the place itself moves
-            with util.dir_lock(os.path.join(base, ".place-" + os.path.basename(home)), None):
+            # one copy of the network at a time looks whose the place is and takes it. The place itself moves: the folder it is in is locked
+            with util.dir_lock(base, None):
                 if self._nobodys(home):
                     self._leftover_aside(home)
                 elif os.path.lexists(home):

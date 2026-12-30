@@ -268,7 +268,7 @@ class Open(moves.Moves, tk.StoreBase):
         os.mkdir(other)
 
         def opens():
-            with util.dir_lock(os.path.join(self.run_dir, ".place-" + os.path.basename(home)), None):
+            with util.dir_lock(self.run_dir, None):
                 held.set()
                 time.sleep(0.3)
                 shutil.rmtree(home)

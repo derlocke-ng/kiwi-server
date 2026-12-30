@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- On the next apply, Kiwi turns off **Boot SSH** on servers that can start with Tang alone once it sees Tang unlock the disk. The control node keeps Boot SSH. Your own settings still apply. To keep Boot SSH on, use the switch in **Disk unlock** or set `unlock.ssh: true` under `defaults:`.
+- Kiwi turns off **Boot SSH** on servers that can start with Tang alone: with the first apply after a start that Tang unlocked. The control node keeps Boot SSH. Your own settings still apply. To keep Boot SSH on, use the switch in **Disk unlock** or set `unlock.ssh: true` under `defaults:`.
 
 ## 2.451.0 — admins log in as themselves everywhere, disk unlock for a VPN group, long lists
 

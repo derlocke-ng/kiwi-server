@@ -43,8 +43,8 @@ On the control page or in Kiwi Server:
 The first apply replaces the one-time LUKS password and grows the encrypted
 volume to the card's size. If the board has Tang servers, it also binds the
 disk to them with Clevis. The board keeps Boot SSH through setup. Where Tang
-can unlock it on its own, Apply turns Boot SSH off once the board has proved it
-can open the disk that way. To keep it on, use the switch in **Disk unlock**.
+can unlock it on its own, the first Apply after a start that Tang unlocked turns
+Boot SSH off. To keep it on, use the switch in **Disk unlock**.
 The board's settings under **Armbian** include *LUKS encryption*,
 *Built on*, *Build version* and *Build kernel*.
 
@@ -229,8 +229,8 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
   `secrets/luks/NAME.once`) over Boot SSH, as `kiwi-server unlock <fleet> NAME --manual`
   does, then adopts the board as root with the network's SSH key, which the image has for
   root, and applies. With Tang servers set up, the disk then unlocks at boot when
-  enough of them answer (NBDE, Network-bound disk encryption). If Apply cannot
-  confirm that Tang works, it leaves Boot SSH in place and tries again next time.
+  enough of them answer (NBDE, Network-bound disk encryption). Boot SSH stays until
+  Tang has unlocked the disk at a start. The next Apply then takes it out.
 
 For a board encrypted by hand, set `encrypt: true` and leave out the builder.
 Kiwi Server uses the LUKS password in `secrets/luks/NAME.key`. If that file

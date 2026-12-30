@@ -854,12 +854,15 @@ def boot_ssh_reasons(fleet):
     from . import unlock
     hosts = fleet.hosts.values()
     holders, masters = {}, []
+    default = (fleet.defaults.get("master") or {}).get("mesh_subnet") if isinstance(fleet.defaults.get("master"), dict) else None
     for h in hosts:
         for r in serves_rings(h):
             holders.setdefault(r, h)
         vpn = h.role_settings_raw.get("vpn-server")
         if h.role == "master" and not h.standby_of and isinstance(vpn, dict) and vpn.get("wg_host"):
             masters.append((h, str(vpn["wg_host"]).lower()))
+    # (the first one is the one that forwards: Fleet.masters' order. A form's fleet is no Fleet)
+    masters.sort(key=lambda m: ((m[0].role_settings_raw.get("mesh_subnet") or default) != default, m[0].name))
     reasons, opened, waiting = {}, set(), {}
     for h in hosts:
         u = h.cfg["unlock"]

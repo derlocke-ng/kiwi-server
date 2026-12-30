@@ -562,7 +562,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                   "etc/initramfs-tools/scripts/init-bottom/kiwi-relay", "etc/initramfs-tools/conf.d/kiwi-relay",
                   bootrelay.POST_UPDATE_PATH[1:], "var/lib/kiwi-server/boot-ssh-off.due"):
             self.assertFalse(m.exists(*p.split("/")), p)
-        self.assertNotIn("quince", unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN))
+        self.assertIs(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN).get("quince"), False)
         # the next apply: nothing there, nothing made
         built = open(m.path("state", "built")).read()
         self.assertEqual(self.off(m, h), (False, ["quince"]))
@@ -594,7 +594,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                     os.unlink(m.path("state", failure))
                 # With no Boot SSH to start with there is no "removed" line, and no reason to keep the note either.
                 self.assertEqual(self.off(m, h)[0], bool(failure))
-                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), {"lime": ["abc"]})
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), {"lime": ["abc"], "quince": False})
 
     def test_coreos_and_ucore(self):
         m = BootSystem(self, COREOS_TOOLS)

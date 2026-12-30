@@ -338,9 +338,9 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
   the machines that would unlock it, or the master on the way to them, have to wait for it to start. PCs have no Boot SSH.
   Use the switch in **Disk unlock** or set `unlock.ssh: true` or `unlock.ssh: false` for a machine.
   A choice under `defaults:` applies to every machine that has no choice of its own.
-  Unless you switch it off yourself, Boot SSH stays through the first boots. Apply removes it
-  only after the machine has used enough Tang replies to open the disk with its current binding.
-  If that fails, the next apply tries again. The key `secrets/unlock_ed25519` works only at boot.
+  Unless you switch it off yourself, Boot SSH stays until Tang has unlocked the disk at a start with
+  the binding it has now. The next apply then tries that binding once more and takes Boot SSH out.
+  Until then each apply keeps it up to date. The key `secrets/unlock_ed25519` works only at boot.
   On CoreOS, *Allowed networks* (`unlock.ssh_from`) limits where connections can come from.
   With Boot SSH and *Automatic* on, the control node can send the LUKS password over the LAN if Tang is silent.
   Without Tang it can also send the password over the Internet. **Disk unlock** shows which machines use this method.

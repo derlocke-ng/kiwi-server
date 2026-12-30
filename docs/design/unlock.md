@@ -40,13 +40,17 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   rented masters that reach the one Tang server at home through each other would both wait. A ring outside the fleet
   counts as a reply too. Kiwi repeats this until the set stops growing. It turns on Boot SSH for the encrypted
   servers still waiting unless you turned it off.
-  A new machine keeps Boot SSH through its first boots. Before removing it automatically, Apply checks the binding
-  on the machine and uses Clevis to get the key from Tang and test it against that same LUKS slot. One Tang server
-  that is off does not stop this as long as enough others answer. While an emergency key is open the check counts
-  only where one Tang server is enough. If the check fails, Boot SSH stays, with the controllers' keys of now, and
-  the next apply tries again. Once Boot SSH is gone, no apply asks for the proof any more. When a machine comes to
-  need Boot SSH, Apply installs it before removing the old Tang binding. Switching Boot SSH off yourself needs no
-  Tang check.
+  A new machine keeps Boot SSH through its first boots. An apply takes it out by itself after Tang has unlocked the
+  disk at a start, with the binding that is still there. The boot system says so (`bootopen.py`); a check on the
+  running system alone would not do, as that one may reach over the VPN what the boot system cannot. The apply then
+  also uses Clevis to get the key from Tang and tests it against that same LUKS slot. One Tang server that is off
+  does not stop this as long as enough others answer. Where more than one has to answer, an open emergency key does.
+  Until then each apply keeps Boot SSH up to date, with the controllers' keys of now, and counts as done. A start
+  with Self-unlock on, or a new binding, waits for the next start. When a machine comes to need Boot SSH, Apply
+  installs it before removing the old Tang binding. Switching Boot SSH off yourself needs no Tang check.
+  `secrets/unlock_controllers.installed.json` has the controllers' keys in each boot system, and `false` for a
+  machine whose Boot SSH was taken out. A machine that is not in it counts as having it. New install media and the
+  first apply of a new machine take the `false` away.
   `unlock.boot_ssh_off` removes the SSH server, its login keys, its host key and the tunnel key from the boot system.
   On CoreOS and uCore this takes effect at the next boot. The previous deployment keeps it until the next OS update.
   On Debian and Armbian every kernel's boot system is made as set, on or off, not only the newest one's: each image carries

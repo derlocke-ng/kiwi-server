@@ -7250,7 +7250,8 @@ def cmd_apply(args):
             if not args.no_run:
                 st = store.Store.for_fleet(args.fleet)
                 # before the role script: its secrets must not land on a disk the old key opens
-                h.boot_ssh_first = first_boot_ssh(h, args, remembered)
+                if new_machine(h, args, remembered):
+                    unlock.boot_ssh_anew(h)
                 luks.swap(h, tgt, keep=lambda: st.exists() and st.sync())
                 reinstallmod.finish(h, tgt)
                 if hasattr(system.disk, "before_role"):
@@ -7898,13 +7899,10 @@ def self_unlock_over(h, run=remote.run, reach=remote.reach):
         util.warn(str(e).splitlines()[-1])
 
 
-def first_boot_ssh(h, args, remembered):
-    """Check before swapping the install password. A missing apply history alone does not undo a known boot key."""
-    if not unlock.tang_only(h):
-        return False
-    if getattr(args, "as", None) or getattr(args, "new_host_key", False) or luks.at_first_boot(h) or reinstallmod.record(h):
-        return True
-    return h.name not in (remembered.get("applied") or {}) and not unlock.takes_password(h)
+def new_machine(h, args, remembered):
+    """Is this the first apply of the machine that is there now? Asked before the install password is swapped."""
+    return bool(getattr(args, "as", None) or getattr(args, "new_host_key", False) or luks.at_first_boot(h) or reinstallmod.record(h)
+                or h.name not in (remembered.get("applied") or {}))
 
 
 def without_tang(h, tgt, control=False):
@@ -15877,9 +15875,10 @@ def cmd_unlock(args):
         return
     if getattr(args, "all", False):     # Unlock all: every machine that waits at boot now, in the order they need each other
         from concurrent.futures import ThreadPoolExecutor
-        can = [h for h in fleet.hosts.values() if unlock.takes_password(h)]
+        asks = waits_for_tang(fleet)
+        can = [h for h in fleet.hosts.values() if unlock.takes_password(h) or h.name in asks]
         with ThreadPoolExecutor(max_workers=8) as pool:
-            waits = [h.name for h, place in zip(can, pool.map(lambda h: unlock.waiting_place(h, tunnels=not args.no_tunnel), can)) if place]
+            waits = [h.name for h, place in zip(can, pool.map(lambda h: h.name in asks or unlock.waiting_place(h, tunnels=not args.no_tunnel), can)) if place]
         if not waits:
             util.say("no machine waits for unlock")
             return
@@ -15999,6 +15998,22 @@ def set_group_at_boot(fleet, servers, group, value):
 
 
 FIRST_MINUTE = "its Tang servers get a minute first"
+
+
+def waits_for_tang(fleet):
+    """The machines that wait by the word of their Tang servers: one without Boot SSH shows nothing itself. On the control node from its
+    machines' reports, on a controller that has joined it from its last look."""
+    from . import controlsync
+    folder = os.environ.get("KIWI_AGENT_REPORTS")
+    if folder or not controlsync.remote_of(fleet.dir):
+        return tang_asking(folder)
+    try:
+        seen = controlsync.status_api(fleet.dir)
+    except (KiwiError, OSError, ValueError):        # (it may be the one that waits)
+        return set()
+    when = seen.get("time")
+    now = isinstance(when, (int, float)) and time.time() - when <= CONTROL_LOOK_AGE
+    return {h["host"] for h in seen.get("hosts") or [] if now and h.get("locked") and h.get("host") in fleet.hosts}
 
 
 def tang_asking(folder):

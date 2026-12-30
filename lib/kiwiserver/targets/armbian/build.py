@@ -28,6 +28,7 @@ import shlex
 import subprocess
 import time
 
+from . import wired
 from ... import bootrelay, config, luks, util
 from ...util import KiwiError
 
@@ -78,8 +79,8 @@ export DEBIAN_FRONTEND=noninteractive
 # The device nodes here are the builder's. This rule file of systemd's packages gives them to groups by the container's own
 # numbers, and while a build ran no virtual machine started on the builder (sh3, 28 Dec 2026). An empty one of its name wins.
 mkdir -p /etc/tmpfiles.d && ln -sf /dev/null /etc/tmpfiles.d/static-nodes-permissions.conf
-command -v update-binfmts >/dev/null && command -v qemu-aarch64-static >/dev/null && command -v git >/dev/null || {
-    apt-get update -q >/dev/null && apt-get install -y -q git sudo curl ca-certificates locales qemu-user-static binfmt-support >/dev/null; }
+command -v update-binfmts >/dev/null && command -v qemu-aarch64-static >/dev/null && command -v git >/dev/null && command -v ssh-keygen >/dev/null || {
+    apt-get update -q >/dev/null && apt-get install -y -q git openssh-client sudo curl ca-certificates locales qemu-user-static binfmt-support >/dev/null; }
 # Ubuntu 24.04's QEMU has systemd's handler files only; the framework wants binfmt-support's
 for a in arm aarch64; do
     [ "$(uname -m)" = "$a" ] && continue
@@ -99,17 +100,34 @@ as() { HOME=/tmp setpriv --reuid="$(stat -c %%u .)" --regid="$(stat -c %%g .)" -
 [ -d .git ] || { as git init -q . && as git remote add origin https://github.com/armbian/build; }
 # `release`: the newest release branch (v26.11). Armbian's own images come from there, and its cache has the kernels. Its `main` is
 # the development version: a board built from it on 27 Dec 2026 did not come up again after some restarts.
+release=
 if [ "$KIWI_REF" = release ]; then
     KIWI_REF=$(as git -c safe.directory=/armbian ls-remote --heads origin 'refs/heads/v[0-9][0-9].[0-9][0-9]' | sed -n 's|.*refs/heads/||p' | sort | tail -n 1)
+    release=$KIWI_REF
     [ -n "$KIWI_REF" ] || { echo "armbian.builder: found no release branch at github.com/armbian/build" >&2; exit 1; }
 fi
 echo "armbian.builder: builds from $KIWI_REF of Armbian's build framework"
 # FETCH_HEAD is what this fetch got, also for a full commit id with no branch or tag of its own.
+if [ -n "$release" ]; then KIWI_REF="refs/heads/$release"; fi
 as git -c safe.directory=/armbian fetch -q --depth 1 origin "$KIWI_REF"
 as git -c safe.directory=/armbian -c advice.detachedHead=false checkout -q FETCH_HEAD
-as mkdir -p userpatches
+as mkdir -p userpatches/overlay
+# Only the automatic choice can move. Remember the tip we fetched even if the branch advances.
+if [ -n "$release" ]; then
+    tip=$(as git -c safe.directory=/armbian rev-parse HEAD)
+    echo "$release $tip" > /secret/release
+fi
+# The new board has no agent yet. Give its SSH server a key we can check
+# before adoption. The private half only goes into RAM and the encrypted image.
+mkdir /tmp/kiwi-overlay
+mount -t tmpfs -o mode=0700 tmpfs /tmp/kiwi-overlay
+cp -a userpatches/overlay/. /tmp/kiwi-overlay/
+mount --bind /tmp/kiwi-overlay userpatches/overlay
+mkdir userpatches/overlay/kiwi-setup
+ssh-keygen -q -t ecdsa -b 256 -N "" -C kiwi-setup -f userpatches/overlay/kiwi-setup/host
 IN
 ) >&2
+docker exec "$c" cat /tmp/kiwi-overlay/kiwi-setup/host.pub
 echo ready
 '''
 
@@ -148,26 +166,53 @@ colour+="\[[0-9;:]*m"
 # hours of compiling, so the build stops there unless armbian.kernel_build allows it. Ending ssh or docker exec would leave it
 # running: compile.sh and its children are a process group of their own, given TERM and time to clean up (its traps), and the
 # builder gets its device nodes back after (dev_back).
-exec 3< <(CRYPTROOT_PASSPHRASE="$pass" exec setsid nice -n 15 ./compile.sh build "$@" 2>&1)
-pid=$!
-while IFS= read -r line <&3 || [[ -n $line ]]; do
-    # A build can print its environment, even with a colour change in the middle of the password.
-    shown=${line//"$pass"/********}
-    while [[ $line =~ $colour ]]; do line=${line/"${BASH_REMATCH[0]}"/}; done
-    if [[ $line == *"$pass"* ]]; then shown=${line//"$pass"/********}; fi
-    printf "%%s\n" "$shown"
-    [[ %(kernel_build)s == no && $line == *Artifact* ]] || continue
-    if [[ $line == *"Artifact is not available in remote cache"*"ghcr.io/armbian/os/kernel-"* ]]; then
-        kill -TERM -- "-$pid" 2>/dev/null
-        for i in {1..600}; do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.1; done
-        kill -KILL -- "-$pid" 2>/dev/null
-        wait "$pid"
-        exit 42
+attempt() {
+    exec 3< <(CRYPTROOT_PASSPHRASE="$pass" exec setsid nice -n 15 ./compile.sh build "$@" 2>&1)
+    pid=$!
+    while IFS= read -r line <&3 || [[ -n $line ]]; do
+        # A build can print its environment, even with a colour change in the middle of the password.
+        shown=${line//"$pass"/********}
+        while [[ $line =~ $colour ]]; do line=${line/"${BASH_REMATCH[0]}"/}; done
+        if [[ $line == *"$pass"* ]]; then shown=${line//"$pass"/********}; fi
+        printf "%%s\n" "$shown"
+        [[ %(kernel_build)s == no && $line == *Artifact* ]] || continue
+        if [[ $line == *"Artifact is not available in remote cache"*"ghcr.io/armbian/os/kernel-"* ]]; then
+            kill -TERM -- "-$pid" 2>/dev/null
+            for i in {1..600}; do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.1; done
+            kill -KILL -- "-$pid" 2>/dev/null
+            wait "$pid"
+            return 42
+        fi
+    done
+    wait "$pid"
+    rc=$?
+    [[ $rc == 42 ]] && rc=1         # (42 is the kernel not in the cache, KERNEL_MISSING, never an exit code of the framework)
+    return "$rc"
+}
+framework() {
+    HOME=/tmp setpriv --reuid="$(stat -c %%u .)" --regid="$(stat -c %%g .)" --clear-groups -- \
+        git -c safe.directory=/armbian -c advice.detachedHead=false "$@"
+}
+release= commit= tried=1
+if [[ -s /secret/release ]]; then read -r release commit < /secret/release || exit 1; fi
+while :; do
+    attempt "$@"
+    rc=$?
+    # (a kernel is missing for hours, not for weeks: 32 commits are enough)
+    [[ $rc == 42 && -n $release && $((tried++)) -lt 32 ]] || break
+    # Stay on this release. Deepen the shallow checkout in batches, never
+    # following the side of a merge or refetching a moving branch name.
+    if ! parent=$(framework rev-parse --verify -q "$commit^1"); then
+        framework fetch -q --depth 32 origin "$commit" || exit 1
+        parent=$(framework rev-parse --verify -q "$commit^1") || exit 42
     fi
+    framework checkout -q --detach "$parent" || exit 1
+    commit=$parent
+    echo "Armbian has no kernel ready for that commit. The builder will try $commit on $release."
 done
-wait "$pid"
-rc=$?
-[[ $rc == 42 ]] && rc=1         # (42 is the kernel not in the cache, KERNEL_MISSING, never an exit code of the framework)
+if [[ $rc == 0 && -n $release ]]; then
+    echo "The image uses commit $commit from Armbian release branch $release."
+fi
 exit $rc
 ' build %(args)s
 rc=$?
@@ -254,6 +299,19 @@ def customize(host):
     and Armbian's first-login questions are skipped (adopt locks root's password). Nothing secret."""
     net = host.cfg.get("network") or {}
     lines = ["#!/bin/bash", "# kiwi-server: for %s" % host.name, "set -e", bootrelay.DEBIAN_PRIVATE]
+    for path, (text, mode) in wired.files(host).items():
+        lines.append("mkdir -p %s\nrelay_put %s %04o <<'KIWI_EOF'\n%sKIWI_EOF" % (os.path.dirname(path), path, mode, text))
+    if host.cfg["armbian"].get("builder"):
+        # Armbian regenerates /etc/ssh/ssh_host_* at first boot. Keep its Ed25519
+        # key (also used for certificates) and RSA key alongside the image key.
+        lines.append("""install -d /etc/kiwi-server /etc/ssh/sshd_config.d
+install -m 0600 /tmp/overlay/kiwi-setup/host /etc/kiwi-server/setup_host_key
+grep -qi '^Include /etc/ssh/sshd_config.d/' /etc/ssh/sshd_config || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+cat > /etc/ssh/sshd_config.d/05-kiwi-host.conf <<'KEYS'
+HostKey /etc/kiwi-server/setup_host_key
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+KEYS""")
     pub = host.fleet.resolve_path("secrets/admin_ed25519.pub")
     if os.path.isfile(pub):
         key = " ".join(util.read_text(pub).split()[:2])
@@ -276,6 +334,8 @@ def customize(host):
                 % (dev or "e*\\nDriver=!rndis_host ipheth", iface, gw, dns))
         lines.append("install -d /etc/systemd/network")
         lines.append("printf '%s' > /etc/systemd/network/05-kiwi-static.network" % unit)
+    # Some releases already made the boot image. Later builds also run the installed hook.
+    lines.append("if compgen -G '/boot/initrd.img-*' >/dev/null; then update-initramfs -u -k all; fi")
     return "\n".join(lines) + "\n"
 
 
@@ -311,7 +371,12 @@ def image(host, out_img):
     util.say("%s: preparing Armbian's build framework on %s (%s)" % (host.name, builder.name, wdir))
     script = RUNTIME + PREPARE % q + UPLOAD + FETCH % dict(q, build=BUILD % q)
     with subprocess.Popen(builder.run("bash -c " + shlex.quote(script)), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
-        if p.stdout.readline() != b"ready\n":
+        ready = p.stdout.readline()
+        public = ""
+        if ready.startswith(b"ecdsa-sha2-nistp256 "):
+            public = " ".join(ready.decode().split()[:2])
+            ready = p.stdout.readline()
+        if ready != b"ready\n":
             p.stdin.close()
             if p.wait() == 75:
                 raise KiwiError("%s: a build is already running on %s" % (host.name, builder.name))
@@ -325,15 +390,15 @@ def image(host, out_img):
         except BrokenPipeError:
             raise KiwiError("%s: the one-time LUKS password did not reach the build container on %s" % (host.name, builder.name))
         util.say("%s: building its encrypted disk image on %s (%s)" % (host.name, builder.name, "minutes, or hours where Armbian has no "
-                 "kernel ready" if kernel else "minutes; it stops where Armbian has no kernel ready"))
+                 "kernel ready" if kernel else "minutes"))
         src = p.stdout.readline().decode(errors="replace").strip()
         if src == "failed":
             raise KiwiError("%s: the one-time LUKS password did not reach the build container on %s" % (host.name, builder.name))
         if not src:
             rc = p.wait()
             if rc == KERNEL_MISSING:
-                raise KiwiError("%s: Armbian has no kernel ready for this build: choose an older Build version in its Settings, Armbian, "
-                                "or turn on Build kernel there (hours on %s)" % (host.name, builder.name))
+                raise KiwiError("%s: Armbian has no kernel ready for this build, so choose an older Build version under Armbian "
+                                "in Settings or turn on Build kernel (this can take hours on %s)." % (host.name, builder.name))
             if rc == 0:
                 raise KiwiError("%s: no encrypted disk image of %s in %s/output/images" % (host.name, board, wdir))
             raise KiwiError("%s: Armbian's build failed on %s (its log: %s/output/logs)" % (host.name, builder.name, wdir))
@@ -364,6 +429,8 @@ def image(host, out_img):
         raise KiwiError("%s: the disk image could not be fetched from %s%s" % (
             host.name, builder.name, "" if rc else ": its SHA-256 is not the one the build wrote"))
     os.chmod(part, 0o600)
+    if public:
+        util.write_text(luks._path(host.fleet, host.name, "host"), public + "\n", 0o600)
     os.replace(part, out_img)
     size = os.path.getsize(out_img)
     util.say("%s: its disk image is ready, %s (%d MB, SHA-256 %s)" % (host.name, os.path.basename(out_img), size >> 20, digest.hexdigest()))

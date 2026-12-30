@@ -2724,17 +2724,74 @@ def cmd_list(args):
 STARTS_IN = 300         # seconds a machine that was given its disk's key has to start its system
 
 
+def _running_keys(h):
+    """Only keys recorded for the machine itself. A lease, including the one given with --at, can belong to anyone."""
+    names = {n for a in remote.addresses(h) for n in (a, "[%s]:22" % a, "[%s]:%d" % (a, remote.ssh_port(h)))}
+    keys = []
+    if h.target == "armbian" and luks.one_time_key(h):
+        with contextlib.suppress(OSError):
+            keys.append(util.read_text(luks._path(h.fleet, h.name, "host")).strip())
+    path = h.fleet.resolve_path("secrets/known_hosts")
+    with contextlib.suppress(OSError):
+        lines = util.read_text(path).splitlines()
+        for line in lines:
+            fields = line.split()
+            if len(fields) >= 3 and names.intersection(fields[0].split(",")) and fields[1] in remote._KIND:
+                keys.append(" ".join(fields[1:3]))
+        if any(line.startswith("|1|") for line in lines):
+            for name in names:
+                keys.extend(remote._keys_at(name, path, hashed_only=True))
+    return keys
+
+
+def _first_contact(h):
+    """Where the control node took this machine's signed request for its first report key (Control.first_key)."""
+    try:
+        ids = json.loads(util.read_text(os.path.join(h.fleet.dir, "control", "media-keys.json")))["ids"]
+        latest = max((v for v in ids.values() if v.get("host") == h.name and not v.get("refused") and not v.get("waiting")),
+                     key=lambda v: v["at"])
+        if 0 <= time.time() - latest["at"] <= STARTS_IN:
+            return str(ipaddress.ip_address(latest["address"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return ""
+
+
 def _has_started(h, addr):
-    """A machine that was just given its LUKS password starts its system: wait until that answers, so that its set-up
-    follows in the same run. (A person had to press Set up again, at a card that still showed the first step: the
-    first-use walk, 15 Dec 2026.)"""
-    util.say("%s has its LUKS password and starts; its set-up follows by itself" % h.name)
+    """Find the running system without logging in. Only the machine's signed report or its own keys can vouch for it."""
+    util.say("%s has its LUKS password. Its setup will continue when the system starts." % h.name)
     end = time.monotonic() + STARTS_IN
+    reports = os.environ.get("KIWI_AGENT_REPORTS")
+    ports = list(dict.fromkeys([remote.ssh_port(h), 22]))
     while time.monotonic() < end:
         time.sleep(5)
-        if remote.speaks_ssh(addr, remote.ssh_port(h)) or remote.speaks_ssh(addr, 22):
-            return True
-    return False
+        report = agentmod.fresh_report(reports, h.name) if reports else None
+        key = sshca.reported_key(report)
+        keys = [key] if key else _running_keys(h)
+        if not keys:
+            continue
+        candidates = []
+        if report:
+            with contextlib.suppress(OSError, ValueError):
+                candidates.append(str(ipaddress.ip_address(util.read_text(os.path.join(reports, h.name + ".from")).strip())))
+            candidates.append(facts.parse(facts.directives(report)).get("lan"))
+        candidates.extend([_first_contact(h), addr, facts._private(lan_seen(h)), joinmod.joined_at(h.fleet, h)])
+        if not h.standby_of:
+            candidates.append(agentmod.vpn_address(h))
+        candidates.extend(remote.addresses(h))
+        for a in dict.fromkeys(filter(None, candidates)):
+            # ssh-keyscan also accepts lists and network prefixes. Only a single host here.
+            if not re.fullmatch(r"[a-zA-Z0-9_:][a-zA-Z0-9_.:-]*", a):
+                continue
+            for port in ports:
+                if time.monotonic() >= end:
+                    return None
+                if remote.speaks_ssh(a, port):
+                    for k in dict.fromkeys(keys):
+                        with remote.setup_key(a, [k]) as path:
+                            if remote.shows_key_from(a, port, path, names=["kiwi-setup"]):
+                                return a, port, [k]
+    return None
 
 
 def cmd_next(args):
@@ -2978,6 +3035,7 @@ def cmd_next(args):
 
     first = luks.at_first_boot(h)
     media = first or any(luks.on_media(h))
+    started = None
     if anew:
         pass                            # installed again as asked: what answers there now is erased, not set up
     elif addr and media and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
@@ -2985,20 +3043,32 @@ def cmd_next(args):
         # Either disk may be in the machine. Unlock checks which boot system answers.
         if go("%s waits for its LUKS password at %s. Unlock its disk?" % (h.name, addr)):
             run("unlock", path, h.name, "--manual", *(["--address", addr] if given else []))
-            if not _has_started(h, addr):
+            started = _has_started(h, addr)
+            if not started:
                 util.say("%s starts now. %s" % (h.name, in_a_minute()), "set-up-in-a-minute")
                 return
         else:
             return
-    if not anew and addr and (remote._answers(addr, 22) or remote._answers(addr, remote.ssh_port(h))):
+    if started:
+        addr, port, keys = started
+        tgt = remote.with_port("%s@%s" % (h.admin["user"], addr), port)
+    if started or (not anew and addr and (remote._answers(addr, 22) or remote._answers(addr, remote.ssh_port(h)))):
         if go("%s answers at %s. Set it up now (a few minutes; it downloads what it runs)?" % (h.name, addr)):
             adopt_login = getattr(installer, "adopt_login", None)
-            login = adopt_login(h, addr, tgt, first) if adopt_login and media else ""
-            if login:
-                run("adopt", path, h.name, "--as", login, "--new-host-key")
-            else:
-                # never set up from here: a key on record for its address is from an older install
-                run("apply", path, h.name, "--ssh", tgt, "--new-host-key")
+            # After an unlock its key is proven, and checked on every connection even if the lease changes again.
+            with remote.setup_key(addr, keys) if started else contextlib.nullcontext():
+                login = adopt_login(h, addr, tgt, first, port if started else None) if adopt_login and media else ""
+                new = [] if started else ["--new-host-key"]     # never set up from here: a key on record for its address is an older install's
+                if login:
+                    run("adopt", path, h.name, "--as", login, *new)
+                else:
+                    run("apply", path, h.name, "--ssh", tgt, *new)
+            if started and remote.KNOWN_HOSTS:
+                # A login with the proven key is a first contact too. What is on record already stays (a lease another machine had).
+                for name in dict.fromkeys([addr] if h.standby_of else [h.hostname, addr]):
+                    if not remote._on_record(name):
+                        with open(remote.KNOWN_HOSTS, "a", encoding="utf-8") as known_hosts:
+                            known_hosts.write("%s %s\n" % (name, keys[0]))
             util.say("%s is set up. Run this again for the next machine" % h.name)
         return
     if not where and installer.RECORDED and thin.find(o.iso) and not installmod.manual(h, o.iso):
@@ -16027,6 +16097,11 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                 raise KiwiError("its Tang servers did not open it: its LUKS password is not sent by itself")
             unlock.type_key(h, address=address, port=port, timeout=timeout, tunnels=tunnels)
             util.say("%s is unlocked. It boots." % name)
+        except unlock.NoPrompt as e:
+            if len(hosts) == 1:
+                raise
+            failed.append(name)
+            util.warn("%s: %s" % (name, e))
         except KiwiError as e:
             failed.append(name)
             util.warn("%s did not answer. Try again, or its screen (%s)" % (name, str(e).splitlines()[-1][:200]))

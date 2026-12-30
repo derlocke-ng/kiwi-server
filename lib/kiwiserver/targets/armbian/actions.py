@@ -23,12 +23,12 @@ BOARD_STEP_PLAIN = "It sets itself up at its first start. Then Set up."
 def board_build(builder, kernel_build=False):
     """(title, line, info) of a board's step before its image: built encrypted on `builder`, or Armbian's own made here."""
     if builder:
-        # minutes only where Armbian's cache has the kernel; else the build stops and says so, or with Build kernel (armbian.kernel_build)
-        # the builder compiles it for hours (26-27 Dec 2026: the page said "Some minutes", the builder began a kernel unasked)
+        # minutes only where Armbian's cache has the kernel: the build takes an earlier commit then, or with Build kernel
+        # (armbian.kernel_build) the builder compiles it for hours
         title = "Next: its encrypted disk image, built on %s." % builder
         if kernel_build:
             return title, "Minutes, or hours if Armbian has no kernel ready.", "Without a kernel from Armbian the builder builds it. The download follows here."
-        return title, "Some minutes if Armbian has the kernel ready.", "If not, the job stops and says why. The download follows here."
+        return title, "Some minutes.", "It takes the newest commit of Armbian's release that has a kernel ready. The download follows here."
     return "Next: its disk image, Armbian's own, not encrypted.", "A file of about 1 GB, made here.", ""
 
 

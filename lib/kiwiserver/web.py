@@ -8510,7 +8510,7 @@ def make_app(control: Control):
         why = await run_in_threadpool(control.report, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
                                       h.get("x-kiwi-boot") or "", h.get("x-kiwi-sign") or "", body, stale=False)
         if why is None:
-            control.reported_to(h.get("x-kiwi-host") or "", h.get("host"))
+            control.reported_to(h.get("x-kiwi-host") or "", h.get("host"), address(request))
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
         if control.charge.holds():

@@ -1505,6 +1505,39 @@ def _unlock_key(fleet):
     return util.ssh_key(fleet.resolve_path("secrets/unlock_ed25519"), "kiwi-unlock")
 
 
+# Dropbear runs one fixed command. Only after cryptroot-unlock failed, look
+# for its source in the initramfs itself. Never read the password here or
+# guess which disk failed from a list of several encrypted volumes.
+_DEVICE = "kiwi-unlock-device"
+_DISK_CHECK = r"""
+set -f; d=;
+while read -r name src rest; do
+    case $name in ''|'#'*) continue;; esac;
+    [ x$d = x ] || exit;
+    case $src in
+        UUID=?*) d=/dev/disk/by-uuid/${src#UUID=};;
+        PARTUUID=?*) d=/dev/disk/by-partuuid/${src#PARTUUID=};;
+        LABEL=?*) d=/dev/disk/by-label/${src#LABEL=};;
+        /dev/?*) d=$src;;
+        *) exit;;
+    esac;
+done < /cryptroot/crypttab;
+[ x$d != x ] || exit;
+if [ -e $d ]; then echo @DEVICE@ present; exit; fi;
+case $d in
+    /dev/mmcblk*) kind=mmc;;
+    /dev/disk/*) kind=unknown;;
+    *) kind=disk;;
+esac;
+echo @DEVICE@ missing $kind
+"""
+# Dropbear's command option is one double-quoted string. The probe runs
+# in a subshell so its exit status cannot hide a failed unlock.
+_DEBIAN_COMMAND = ("case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo %s; sleep 900; exit;; esac"
+                   " || { rc=$?; if [ -r /cryptroot/crypttab ]; then ( %s ); fi; exit $rc; }"
+                   % (_CONNECTED, " ".join(_DISK_CHECK.replace("@DEVICE@", _DEVICE).split())))
+
+
 def authorized_line(host):
     """That key's line in the initramfs: as tight as the server there can make it.
     Dropbear ignores a key with an option it does not know, so it gets only what it knows."""
@@ -1512,7 +1545,7 @@ def authorized_line(host):
     forwards = _forwarded_rings(host)
     if debian_like(host):
         options = ["no-agent-forwarding", "no-X11-forwarding", "no-pty"] + ([] if forwards else ["no-port-forwarding"])
-        options.append('command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo %s; sleep 900;; esac"' % _CONNECTED)
+        options.append('command="%s"' % _DEBIAN_COMMAND)
     else:
         options = ["restrict"]
         if forwards:
@@ -1670,8 +1703,7 @@ def controller_line(public, coreos=False, allowed=()):
         return 'restrict,%scommand="%s" %s' % ('from="%s",' % ",".join(str(a) for a in allowed) if allowed else "", _COREOS_COMMAND,
                                                " ".join(str(public).split()[:2]))
     return ('no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,'
-            'command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo %s; sleep 900;; esac" %s'
-            % (_CONNECTED, " ".join(str(public).split()[:2])))
+            'command="%s" %s' % (_DEBIAN_COMMAND, " ".join(str(public).split()[:2])))
 
 
 def password_over_ssh(host):
@@ -3074,6 +3106,42 @@ def _last_words(r, sent=""):
     return lines[-1] if lines else "no message"
 
 
+class NoPrompt(KiwiError):
+    """The boot system never reached the password prompt."""
+
+
+def _askpass_timeout(said):
+    return re.search(r"\btimeout\b.*\baskpass\b", said, re.I)
+
+
+def _timeout(r, sent):
+    said = _last_words(r, sent)
+    return "Timeout reached" in said or bool(_askpass_timeout(said))
+
+
+_NO_PROMPT = "The boot system did not ask for the disk password. No password was tried."
+
+
+def _device_reply(host, output):
+    """Only the boot system can tell whether the encrypted device exists."""
+    for line in (output or b"").splitlines():
+        if line == (_DEVICE + " present").encode():
+            raise NoPrompt(_NO_PROMPT)
+        if line == (_DEVICE + " missing unknown").encode():
+            # A UUID does not identify the medium. Armbian images go on SD cards by default.
+            disk = host.cfg.get("disk") or "auto"
+            card = disk.startswith("/dev/mmcblk") or (disk == "auto" and host.target == "armbian")
+        elif line == (_DEVICE + " missing mmc").encode():
+            card = True
+        elif line == (_DEVICE + " missing disk").encode():
+            card = False
+        else:
+            continue
+        if card:
+            raise NoPrompt("The board does not see its SD card. Take it out and put it back in, or try another card.")
+        raise NoPrompt("The board does not see its disk. Take it out and put it back in, or try another disk.")
+
+
 def _send_password(host, runner, argv, key):
     try:
         return runner(argv, input=key.encode(), capture_output=True, timeout=TYPED_TAKES)
@@ -3111,7 +3179,7 @@ def _as_new_installation(host, address, port, runner):
             r = send(key)
         # A person accepted this boot system. It can be the installed disk's own, whose SSH key was made anew, while an image waits.
         now = luks.current_key(host)
-        if accepted and now and now != key and r.returncode not in (0, 255) and "Timeout reached" not in _last_words(r, key):
+        if accepted and now and now != key and r.returncode not in (0, 255) and not _timeout(r, key):
             util.say("%s: its disk does not have the password of its install media: it gets the LUKS password on record" % host.name)
             again = send(now, pinned)
             # (Debian's script waits for its own end and may say so although the disk is open)
@@ -3257,12 +3325,17 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
         if r.returncode == 255:         # ssh's own failure: no session, so no try was counted
             last = said
             return None
+        no_prompt = _askpass_timeout(said) and debian_like(host)
+        if no_prompt:
+            _device_reply(host, r.stdout)
         # Debian 13's cryptroot-unlock can give up waiting for its own helper after the disk
         # opened (an Armbian board, 23 Nov 2026: "Timeout reached while waiting for PID"):
         # a boot system that goes away has opened the disk
         if "Timeout reached" in said and not _over(host, (a, sshport, via), clock(), clock, sleep):
             util.say("%s: the disk is open; the machine goes on booting" % host.name)
             return True
+        if no_prompt:
+            raise NoPrompt(_NO_PROMPT)
         raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again"
                         % (host.name, said))
     while clock() < _until(ways, wrong, doubts, deadline):
@@ -3300,7 +3373,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 if systems.get(host.target).PASSWORD_ON_MEDIA:
                     others += [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)] + luks.earlier_keys(host)[::-1]
                 for other in dict.fromkeys(others):
-                    if r.returncode in (0, 255) or "Timeout reached" in _last_words(r, sent):
+                    if r.returncode in (0, 255) or _timeout(r, sent):
                         break
                     if other and other != key:
                         sent = other

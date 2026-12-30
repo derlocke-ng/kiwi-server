@@ -14667,8 +14667,15 @@ class Control:
 
     OLD_ADDRESS = 900           # seconds a machine reports to the address before until that is said: longer than a run takes
 
-    def reported_to(self, name, address):
+    def reported_to(self, name, address, source=""):
         """A machine's report was taken at this name of the control page (the request's Host)."""
+        # Only a hint for next, never evidence of identity. The report has passed its signature check.
+        if source:
+            with contextlib.suppress(ValueError, OSError):
+                peer = str(ipaddress.ip_address(source))
+                path = os.path.join(self.reports_dir, name + ".from")
+                if not os.path.isfile(path) or util.read_text(path) != peer:
+                    util.write_text(path, peer, 0o600)
         address = (urllib.parse.urlsplit("//" + (address or "")).hostname or "")[:253]
         if (self._reported_to.get(name) or ("",))[0] != address:
             self._reported_to[name] = (address, self.clock())

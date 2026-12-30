@@ -139,7 +139,9 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
             for own in ("id_ed25519", "id_ecdsa", "id_rsa"):
                 if os.path.isfile(os.path.expanduser("~/.ssh/" + own)):
                     opts += ["-i", os.path.expanduser("~/.ssh/" + own)]
-        if remote.KNOWN_HOSTS:
+        if remote.setup_opts(login):
+            opts += remote.setup_opts(login)
+        elif remote.KNOWN_HOSTS:
             opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
         dest = "/tmp/kiwi-adopt"
         if password is not None:

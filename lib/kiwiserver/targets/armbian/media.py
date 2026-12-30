@@ -79,13 +79,14 @@ def card_image(status):
         return {"path": path, "file": os.path.basename(path), "size": os.path.getsize(path)}
 
 
-def adopt_login(h, addr, tgt, first):
+def adopt_login(h, addr, tgt, first, proven=None):
     """The builder's image starts with the network's key for root and no admin yet.
-    A known SSH host key or a working admin login identifies an installed board.
+    A known SSH host key or a working admin login identifies an installed board. `proven`: the port where it showed its key.
     """
     from ... import remote, unlock
     if not first:
-        port = remote.ssh_port(h)
-        if remote.shows_key_from(addr, port, remote.KNOWN_HOSTS, names=unlock.boot_names(h, addr, port)) or remote.run_ok(remote.target(h, tgt)):
+        port = proven or remote.ssh_port(h)
+        if remote.shows_key_from(addr, port, remote.KNOWN_HOSTS, names=unlock.boot_names(h, addr, port)) \
+                or remote.run_ok(tgt if proven else remote.target(h, tgt)):
             return ""
-    return "root@%s" % addr
+    return remote.with_port("root@%s" % addr, proven or 22)

@@ -5602,7 +5602,7 @@ class TestSetup(Base):
             with mock.patch.object(cli, "next_step", phases), mock.patch.object(remote, "_answers", lambda *a, **k: True), \
                     mock.patch.object(cli.luks, "at_first_boot", lambda h: waits), \
                     mock.patch.object(remote, "speaks_ssh", lambda addr, port: waits and next(asked)), \
-                    mock.patch.object(cli, "_has_started", lambda h, addr: started), \
+                    mock.patch.object(cli, "_has_started", lambda h, addr: (addr, 22, [KEY]) if started else None), \
                     mock.patch.object(cli, "main", lambda argv: calls.append(argv) or 0), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 rc = real_main(["next", dest, "mango", "--yes"] + list(argv))
@@ -5615,7 +5615,7 @@ class TestSetup(Base):
         # its system came up in time: the set-up follows in the same run
         self.assertEqual(run("--at", "192.168.2.77", waits=True, started=True)[0], 0)
         self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"],
-                                 ["apply", dest, "mango", "--ssh", "core@192.168.2.77", "--new-host-key"]])
+                                 ["apply", dest, "mango", "--ssh", "core@192.168.2.77"]])
         # its name on the local network, as apply --ssh takes one
         self.assertEqual(run("--at", "mango.fritz.box")[0], 0)
         self.assertEqual(calls, [["apply", dest, "mango", "--ssh", "core@mango.fritz.box", "--new-host-key"]])
@@ -5630,7 +5630,7 @@ class TestSetup(Base):
         write(dest, yaml.safe_dump(data, sort_keys=False))
         self.assertEqual(run("--at", "192.168.2.77", waits=True, started=True)[0], 0)
         self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"],
-                                 ["adopt", dest, "mango", "--as", "root@192.168.2.77", "--new-host-key"]])
+                                 ["adopt", dest, "mango", "--as", "root@192.168.2.77"]])
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_next_set_up_only_never_builds_or_installs(self):
@@ -30546,6 +30546,7 @@ class TestFirstRunPage(StoreBase):
         # the page has another name, and this machine goes on reporting to the one before (machineagent.py): said once it
         # lasts longer than the run that changes it, on its page and in the audit log, until it reports to the new one
         self.assertEqual(self.c._reported_to[b][0], "127.0.0.1")
+        self.assertEqual(util.read_text(os.path.join(self.c.reports_dir, b + ".from")), "127.0.0.1")
         notes = lambda: {h["host"]: h["notes"] for h in self.c.status()["hosts"]}        # noqa: E731
         still = [e for e in self.c.audit_tail(50) if "address before" in e["what"]]
         self.assertEqual(still, [])

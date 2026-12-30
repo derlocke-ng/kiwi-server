@@ -654,6 +654,7 @@ class TestProvisionApi(StoreBase):
         self.c.fleet_info(fresh=True)
         step = self.call("GET", "/api/steps?machine=loquat")[1]["steps"][0]
         self.assertEqual((step["phase"], step["title"]), ("build", "Next: its encrypted disk image, built on %s." % node), step)
+        self.assertIn("newest commit", step["info"])
         self.assertEqual([a.get("job") for a in step["actions"]], [{"action": "build", "hosts": ["loquat"]}])
         self.assertEqual(step["actions"][0]["label"], "Build image")
         self.assertIn("kernel", step["text"])

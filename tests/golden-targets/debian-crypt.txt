@@ -42,7 +42,7 @@ THE AGENT
 ======== file debian-crypt/debian-crypt.kiwi-server/authorized_keys 0600
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000 golden@kiwi
 ======== file debian-crypt/debian-crypt.kiwi-server/dropbear-authorized_keys 0600
-no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900;; esac" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
+no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo kiwi-unlock-connected; sleep 900; exit;; esac || { rc=$?; if [ -r /cryptroot/crypttab ]; then ( set -f; d=; while read -r name src rest; do case $name in ''|'#'*) continue;; esac; [ x$d = x ] || exit; case $src in UUID=?*) d=/dev/disk/by-uuid/${src#UUID=};; PARTUUID=?*) d=/dev/disk/by-partuuid/${src#PARTUUID=};; LABEL=?*) d=/dev/disk/by-label/${src#LABEL=};; /dev/?*) d=$src;; *) exit;; esac; done < /cryptroot/crypttab; [ x$d != x ] || exit; if [ -e $d ]; then echo kiwi-unlock-device present; exit; fi; case $d in /dev/mmcblk*) kind=mmc;; /dev/disk/*) kind=unknown;; *) kind=disk;; esac; echo kiwi-unlock-device missing $kind ); fi; exit $rc; }" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+golden+kiwi+server+key+00000000000000000000
 ======== file debian-crypt/debian-crypt.kiwi-server/dropbear.conf 0644
 DROPBEAR_OPTIONS="-p 2222 -s -j -k -T 3 -I 600"
 # who logs in here, for the audit log: in memory only, and the system that starts takes it over (kiwi-server)

@@ -8,7 +8,7 @@ field: {"default": "", "help": "Its name at Armbian, like orangepi4-lts", "label
 field: {"default": false, "help": "Its image built encrypted on the machine below; unlocked by its Tang servers (NBDE) or its LUKS password.", "label": "LUKS encryption", "path": ["armbian", "encrypt"], "type": "bool"}
 field: {"default": "", "help": "The machine of the network that builds its encrypted image: 4 GB RAM, 30 GB free. Needs LUKS encryption.", "label": "Built on", "path": ["armbian", "builder"], "type": "string"}
 field: {"default": "release", "help": "release is Armbian's newest release, main its development version. A branch, a tag or a full commit ID works too.", "label": "Build version", "path": ["armbian", "build_ref"], "type": "string"}
-field: {"default": false, "help": "If Armbian has no kernel ready, the job stops. Turn this on to build the kernel on the builder instead. This takes hours.", "label": "Build kernel", "path": ["armbian", "kernel_build"], "type": "bool"}
+field: {"default": false, "help": "The default build tries earlier commits on the same release branch. Turn this on to compile a missing kernel. This can take hours.", "label": "Build kernel", "path": ["armbian", "kernel_build"], "type": "bool"}
 field: {"default": "stable", "help": "Fedora CoreOS' update stream: stable, testing or next", "label": "Stream", "path": ["coreos", "stream"], "type": "string"}
 field: {"default": [], "help": "Added to the kernel command line, space separated, e.g. mitigations=auto", "label": "Kernel arguments", "path": ["coreos", "kernel_arguments"], "type": "list"}
 field: {"default": [], "help": "docker podman cockpit tailscale nfs samba libvirtd, or any systemd unit", "label": "Units to enable", "path": ["coreos", "services"], "type": "list"}

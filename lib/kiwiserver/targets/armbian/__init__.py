@@ -153,7 +153,7 @@ def fields():
         build_ref=dict(type="string", label="Build version",
                        help="release is Armbian's newest release, main its development version. A branch, a tag or a full commit ID works too."),
         kernel_build=dict(type="bool", label="Build kernel",
-                          help="If Armbian has no kernel ready, the job stops. Turn this on to build the kernel on the builder instead. This takes hours."),
+                          help="The default build tries earlier commits on the same release branch. Turn this on to compile a missing kernel. This can take hours."),
     )
 
 

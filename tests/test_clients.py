@@ -118,14 +118,14 @@ class TestClientProfileAndOrders(unittest.TestCase):
     def answer(self, *lines):
         self.w("answer", "".join(line + "\n" for line in lines))
 
-    def run_agent(self, *args, typed=None):
+    def run_agent(self, *args, typed=None, rc=0):
         path = os.path.join(self.t, "bin", "kiwi-client-agent")
         with open(path, "w") as f:
             f.write(self.script)
         os.chmod(path, 0o755)
         r = subprocess.run([path, *args], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]),
                            capture_output=True, input=typed, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, rc, r.stderr)
         return r.stdout
 
     def read(self, p):
@@ -700,7 +700,7 @@ esac
         self.assertEqual(self.read("keys"), before)
         self.assertNotIn("luksKillSlot", self.read("cryptsetup"))
         why = clientagent.DISK_RESULT["proof"]
-        self.assertIn(why, self.run_agent("prove-disk", typed="wrong\n"))
+        self.assertIn(why, self.run_agent("prove-disk", typed="wrong\n", rc=1))
         self.assertEqual(self.read("logged").count(why), 1)
         self.assertIn(clientagent.DISK_RESULT["done"], self.run_agent("prove-disk", typed=own + "\n"))
         self.assertNotIn(old, self.read("keys"))

@@ -642,8 +642,8 @@ class Offboarding:
                 elif s["state"] == "begun":
                     self._settle(rec, s)
                 elif s["state"] == "failed" and (
-                        (s["key"] == "seed" and s.get("error", "").startswith("Still the old value")
-                         and any(p.endswith(DISK_PIN) for p in s.get("pins") or []))
+                        (s["key"] == "seed" and (s.get("error", "").startswith("No report since: ")      # (it may report yet)
+                         or s.get("error", "").startswith("Still the old value") and any(p.endswith(DISK_PIN) for p in s.get("pins") or [])))
                         or (s["key"] == "luks" and s.get("error", "").startswith("No report in ") and s.get("made"))):
                     self._settle(rec, s)  # including steps left failed by an earlier release
                 elif s["state"] == "failed" and s["key"] == "seed" and s.get("pins") and s.get("waits"):   # (which ones reported since)
@@ -702,7 +702,9 @@ class Offboarding:
                     s["at"] = now
                 s.update(state="failed", older=False, pins=left, waits=away, error=self._old_words(apps, away))
             elif away and now - made >= REPORT_WAIT:
-                s.update(state="failed", at=now, older=False, pins=left, waits=away, error="No report since: %s" % ", ".join(away))
+                if s["state"] != "failed":
+                    s["at"] = now
+                s.update(state="failed", older=False, pins=left, waits=away, error="No report since: %s" % ", ".join(away))
             elif left or away:
                 s.update(state="begun", older=False, pins=left, waits=away, error="")
             else:

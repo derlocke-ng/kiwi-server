@@ -1538,6 +1538,24 @@ class TestAdopt(Base):
         self.assertIn("authorized_keys", names)
         self.assertNotIn("role.sh", names)                  # apply sends the role, not adopt
 
+    def test_a_phone_on_a_usb_cable_does_not_get_the_fixed_address(self):
+        """It is an Ethernet card to both network services, and a profile that names no card took it too (backlog 411)."""
+        from kiwiserver.targets.armbian import build as armbian_build
+
+        def files(**net):
+            h = self.host(network=dict({"dhcp": False, "address": "192.168.1.31/24", "gateway": "192.168.1.1"}, **net))
+            line = next(x for x in armbian_build.customize(h).splitlines() if x.endswith("> /etc/systemd/network/05-kiwi-static.network"))
+            unit = subprocess.run(["sh", "-c", line.split(" > ")[0]], capture_output=True, text=True, check=True).stdout
+            return coreos_t.nm_keyfile(h).split("\n\n"), unit.split("\n\n")
+        nm, unit = files()
+        self.assertEqual(nm[1], "[match]\ndriver=!rndis_host;!ipheth;")
+        # (one "!" negates the whole list, measured with networkd 255 and 257: a second one would be part of a name)
+        self.assertIn("[Match]\nName=e*\nDriver=!rndis_host ipheth cdc_ether cdc_ncm", unit[0])
+        nm, unit = files(interface="eth1")                      # the card a person named: whatever drives it
+        self.assertIn("interface-name=eth1", nm[0])
+        self.assertTrue(unit[0].endswith("[Match]\nName=eth1"), unit[0])
+        self.assertNotIn("driver", "".join(nm + unit).lower())
+
     def test_a_board_gets_its_fixed_address(self):
         """Seen on lime, 19 Nov 2026: flashed anew it came up on DHCP, since nothing wrote its address."""
         self.assertEqual(adoptmod.network_script(self.host(network={"dhcp": True})), "")

@@ -235,4 +235,6 @@ disk itself as well).
 - **Failing bundles:** a bundle whose apply ran and failed is tried three times, once per report, then the
   machine waits for other bundles; *Try again* (the order `again`) clears the count. A bundle that could not be
   fetched (the control node locked or away) does not count and is asked for again with the next report. After a
-  failed apply the machine goes back to the folder it ran before. (machineagent.SCRIPT: `engine`.)
+  failed apply the machine goes back to the folder it ran before. An apply over SSH that goes through ends all of this:
+  the count and the question of the bundle that failed are gone, and the machine runs what the control node has for it
+  once more, also when that is the bundle it ran before (`machineagent.OVER_SSH`). (machineagent.SCRIPT: `engine`.)

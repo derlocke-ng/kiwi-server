@@ -4287,7 +4287,8 @@ def run_role(flags=""):
             "else bash /var/lib/kiwi-server/role.sh --force%s; fi; rc=$?; "
             "[ \"$rc\" = 75 ] && echo 'kiwi-server: the machine agent applied something for 15 minutes: try again' >&2; "
             "[ \"$(stat -c %%i /var/lib/kiwi-server/role.sh 2>/dev/null)\" != \"$sent\" ] || rm -f /var/lib/kiwi-server/role.sh; "
-            "[ \"$rc\" = 0 ]" % (lock, flags, flags))
+            "case $rc in 0|%d) %s ;; esac; "
+            "[ \"$rc\" = 0 ]" % (lock, flags, flags, NOT_UP, agentmod.OVER_SSH))
 
 
 def host_cert_files(fleet, h, out):

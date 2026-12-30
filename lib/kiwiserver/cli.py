@@ -4300,8 +4300,9 @@ def ring_tree_files(fleet, roles, ms, h):
     """The Tang servers its disk opens with, for its pieces (docs/design/engine.md, "Tang servers"): how many must answer, each
     Tang URL and the machine's own key there (its advertisement, tangkeys.ADVS, as the binding of an apply made it), and its
     emergency key where more than one is required. Its machine agent binds the disk to them by itself when its disk is bound
-    otherwise; only an apply does while its Boot SSH is out (RING_STAYS, unlock.agent_may_move). {} where it does not: no Tang servers, a forwarded one or the controller's, or a Tang server that has not given
-    it its key yet (the binding at its first apply, or Control.bind_tick, does that)."""
+    otherwise; only an apply does while its Boot SSH is out (RING_STAYS, unlock.agent_may_move). {} where it does not: no Tang
+    servers, a forwarded one or the controller's, or a Tang server that has not given it its key yet (the binding at its first
+    apply, or Control.bind_tick, does that)."""
     from . import tangkeys
     if not os.environ.get("KIWI_AGENT_REPORTS") or not unlock.wanted(h) or unlock._forwarded_rings(h):
         return {}
@@ -4325,7 +4326,7 @@ def ring_tree_files(fleet, roles, ms, h):
     except (KeyError, KiwiError, ValueError, TypeError):
         return {}
     return dict({RING_TREE: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644)},
-                **({} if unlock.agent_may_move(h) else {RING_STAYS: (b"", 0o644)}))
+                **({} if unlock.agent_may_move(h) else {RING_STAYS: (b"Boot SSH first\n", 0o644)}))
 
 
 def cmd_pieces(args):
@@ -16407,8 +16408,7 @@ def cmd_unlock(args):
             unlock.bind(h, remote.reach(h), servers)
         except unlock.BootSSHWaits as e:    # (no failure: its page says so, and the control node tries again)
             util.say("%s: %s" % (h.name, e))
-        finally:
-            unlock.note_next_start(h)
+        unlock.note_next_start(h)
         return
     if getattr(args, "over", False):    # a planned restart is over (the control node saw the new boot): its minutes end now
         for h in fleet.select(names):

@@ -11960,6 +11960,12 @@ class TestUnlock(Base):
             cli.main(["unlock", f.path, "lychee", "--bind"])
         self.assertIn("The old Tang binding stays.", say.call_args_list[-1].args[0])
         self.assertEqual(unlock.next_start(f, "lychee")[0], "replace")
+        away = mock.Mock(side_effect=remote.Unreachable("lychee does not answer"))
+        with mock.patch.object(unlock, "bind", away), mock.patch.object(remote, "reach", lambda h: "t"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(cli.main(["unlock", f.path, "lychee", "--bind"]))
+        away.assert_called_once()
+        self.assertEqual(unlock.next_start(f, "lychee")[0], "replace")
 
     def test_after_a_restart_nothing_green_waits_for_a_person(self):
         """The owner, 12 Dec 2026, on kiwi2's NBDE page: "everything comes back unlocked", green, for crumble (a master

@@ -1219,8 +1219,10 @@ def _next_start_is(host, what):
 
 def note_next_start(host, only_keys=False):
     """After an apply's steps for its disk: what of them waits for its next start. `only_keys`: the SSH keys alone were written anew, and
-    what an apply left waiting still waits."""
+    what an apply left waiting still waits. So it does after steps that failed (their machine's agent asks here, agent_may_move)."""
     with _recording(host.fleet):
+        if host.boot_ssh_failed and not host.boot_ssh_next:
+            return
         had = next_start(host.fleet, host.name)[0] if only_keys else ""
         _next_start_is(host, had if had in ("replace", "remove") else host.boot_ssh_next)
 

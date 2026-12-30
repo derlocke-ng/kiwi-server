@@ -367,6 +367,26 @@ class TestSafeApply(t.Base):
         unlock.note_next_start(h)
         self.assertEqual(unlock.next_start(h.fleet, "client"), ("", 0))
 
+    def test_an_apply_that_failed_forgets_nothing_that_waits(self):
+        """Boot SSH is only in its next boot system, and the next apply could not look at it: without the word its agent took Boot SSH for
+        there and moved the disk to the new Tang servers by itself (unlock.agent_may_move)."""
+        h = self.host(ssh=True, target="ucore")
+        for what in ("install", "replace", "remove"):
+            unlock.forget_images(h)
+            h.boot_ssh_next = what
+            unlock.note_next_start(h)
+            before = unlock.next_start(h.fleet, "client")
+            with mock.patch.object(unlock.time, "time", lambda: before[1] + 900):
+                for only_keys in (False, True):
+                    unlock.forget_images(h)
+                    h.boot_ssh_failed = True
+                    unlock.note_next_start(h, only_keys=only_keys)
+                    self.assertEqual(unlock.next_start(h.fleet, "client"), before)
+            self.assertFalse(unlock.agent_may_move(h))
+        unlock.forget_images(h)
+        unlock.note_next_start(h)
+        self.assertTrue(unlock.agent_may_move(h))
+
     def test_the_way_over_one_master_alone_is_no_new_way(self):
         """No room for the second one: every apply tries again, and Boot SSH must not come and go with each."""
         both = {"t": 1, "pins": {"tang": [{"url": "http://one"}, {"url": "http://two"}, {"url": "http://three"}]}}

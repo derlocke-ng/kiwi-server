@@ -373,7 +373,7 @@ class TestTheCommand(Net):
         with mock.patch.object(unlock, "install_ssh", side_effect=lambda h: h.name != "lime"):
             with mock.patch.object(unlock, "_initramfs_ssh") as put, mock.patch.object(remote, "reach", return_value="t"), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
-                put.side_effect = lambda h, *a: setattr(h, "boot_ssh_pending", True)
+                put.side_effect = lambda h, *a: setattr(h, "boot_ssh_next", "keys")
                 cli.main(["unlock", self.f.path, "lime", "quince", "--boot-keys"])
             self.assertEqual([c.args[0].name for c in put.call_args_list], ["quince"])
             self.assertNotIn("has the SSH keys of now", out.getvalue())

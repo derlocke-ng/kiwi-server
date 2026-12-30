@@ -37,7 +37,6 @@ a new machine:
         disk: auto
         network: { dhcp: false, address: 192.0.2.20/24, gateway: 192.0.2.1 }
         debian: { encrypt: true }
-        unlock: { ssh: true }
 a new machine, as it runs:
     defaults:
       domain: home

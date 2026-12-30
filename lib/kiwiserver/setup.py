@@ -218,7 +218,8 @@ def add_standby(path, address, name=""):
     # required to build an ISO"), and once written in, media without Boot SSH, which waited at its console for a LUKS
     # password while Set up said nothing of it (the simulated network, 25 Dec 2026, backlog 523)
     in_ram = systems.get((hosts[master] or {}).get("target") or (data.get("defaults") or {}).get("target")).IN_RAM
-    have[name] = {"endpoint": ip} if in_ram else {"endpoint": ip, "disk": "auto", "unlock": master_unlock(list(rings_at_home(data)))}
+    opens = master_unlock(list(rings_at_home(data)))
+    have[name] = {"endpoint": ip} if in_ram else dict({"endpoint": ip, "disk": "auto"}, **({"unlock": opens} if opens else {}))
     text = fleettext.put(util.read_text(path), ["hosts", master, "standby"], have)
     if text is None:
         raise KiwiError("the fleet file could not be changed in place: add standby: {%s: {endpoint: %s}} to %s"
@@ -313,8 +314,9 @@ def rings_at_home(data):
 
 
 def master_unlock(rings):
-    """`unlock` of a master away from home: the Tang servers at home, one of them is enough."""
-    return {"ssh": True, "rings": list(rings), "via": {r: FORWARDED[r] for r in rings}} if rings else {"ssh": True}
+    """`unlock` of a master away from home: the Tang servers at home, one of them is enough. Boot SSH is on by itself, with them and
+    without (config.boot_ssh_reasons): `ssh` is a person's word alone (backlog 770)."""
+    return {"rings": list(rings), "via": {r: FORWARDED[r] for r in rings}} if rings else {}
 
 
 def second_tang(data, name):
@@ -511,8 +513,8 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
             rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
             if hasattr(system, "ENCRYPT_LINE"):
                 lines.append(system.ENCRYPT_LINE)
-            lines += ["    unlock: { ssh: true%s }" % (", rings: [%s], via: { %s }" % (
-                ", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)) if rings else "")]
+            if rings:
+                lines.append("    unlock: { rings: [%s], via: { %s } }" % (", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)))
         lines += ["" if target else "    target: %s" % system.NAME, "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
                   "      vpn-server: { wg_host: %s }" % json.dumps(address) if address else     # (empty: `validate` asks for it)
@@ -1355,15 +1357,11 @@ def make(answers, fleet_dir, run=None):
         if hasattr(system, "new_install"):
             system.new_install(h)
         hosts[name] = h
-    if ring_host and "unlock" in hosts.get(m, {}) and a.get("master_where") != "home":     # (one in RAM has no disk)
+    if ring_host and not alone and not systems.get(hosts[m]["target"]).IN_RAM and a.get("master_where") != "home":     # (one in RAM has no disk)
         # a rented master opens with the Tang server at home too, brought to it at boot: one way for every machine, and the
         # Tang server's own machine does it while the control node is away (the owner, 16 Dec 2026: "tang should be normal").
         # It is set up before that Tang server runs: the control node binds it as soon as it answers (Control.bind_tick)
-        hosts[m]["unlock"].update(master_unlock([r for r in AT_HOME if r in served]))
-    alone_there = hosts.get(ring_host) or {}
-    system = systems.get(alone_there.get("target"))
-    if hasattr(system, "first_on_site"):
-        system.first_on_site(alone_there)
+        hosts[m]["unlock"] = master_unlock([r for r in AT_HOME if r in served])
     if ring_host and master_ring:   # the ring `away` the first machine on site opens with (docs/design/encryption.md)
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]
         master["tang"] = {"rings": {"away": "7501"}}

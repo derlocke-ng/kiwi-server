@@ -112,13 +112,9 @@ def fields():
 
 
 def setup_fields(network, ring, *, accept_plain, **options):
-    # A starter is already installed. With no ring, send its password over the LAN.
-    lines = list(network)
-    if ring:
-        lines.append("    unlock: { rings: [%s] }" % ring)
-    elif network and not accept_plain:
-        lines.append("    unlock: { ssh: true }")
-    return lines, True
+    # A starter is already installed. With no ring, Boot SSH takes its password over the LAN (config.boot_ssh_reasons).
+    from .. import unlock_lines
+    return list(network) + unlock_lines(ring), True
 
 
 def add_fields(picker, name, asked_gateway):
@@ -129,14 +125,7 @@ def add_fields(picker, name, asked_gateway):
 
 
 def new_master(host):
-    """The provider reinstalls from its stock system. Boot SSH is available from the start."""
-    host["unlock"] = {"ssh": True}
-
-
-def first_on_site(host):
-    """Without a Tang server, send the disk password over SSH after a power cut."""
-    if not (host.get("unlock") or {}).get("rings"):
-        host["unlock"] = dict(host.get("unlock") or {}, ssh=True)
+    """The provider reinstalls from its stock system. Encrypted by itself, and Boot SSH is available from the start."""
 
 
 def adopt_files(host, role_script, root_encrypted=False):

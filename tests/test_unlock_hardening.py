@@ -209,7 +209,7 @@ class TestAProofNeverEndsWhatAPersonGave(unittest.TestCase):
 
     def test_rebind_proves_by_lending(self):
         src = util.read_text(os.path.join(ur.ROOT, "lib", "kiwiserver", "unlock.py"))
-        self.assertEqual(src.count("tangkeys.lend(host.fleet, servers, [host.name], 2)"), 2)       # _rebind and data_disks
+        self.assertEqual(src.count("tangkeys.lend(host.fleet, servers, [host.name], 2"), 2)       # _rebind and data_disks
         self.assertNotIn("person=False)", src)
 
 
@@ -432,6 +432,7 @@ done
     # (the lab of 26 Dec 2026: an image cut short lists what it reads, then "unmkinitramfs: zstd failed", exit 1)
     "lsinitramfs": 'echo "$1" >> "$R/state/listed"; cat "$1"\n'
                    'if [ -e "$R/state/unread-${1##*initrd.img-}" ]; then echo "unmkinitramfs: zstd failed" >&2; exit 1; fi\n',
+    "sync": 'tail -n 1 "$R/state/built" >> "$R/state/synced"\n',
     # u-boot's: a header of 64 bytes, then the image as it is (an Orange Pi 4 LTS: uInitrd 64 bytes bigger than its initrd.img)
     "mkimage": 'for a; do s=${d:-}; d=$a; done\n{ printf "%064d" 0; cat "$s"; } > "$d"\n'
                'if [ -e "$R/state/mkimage-cut" ]; then truncate -s 100 "$d"; echo "mkimage: write error" >&2; exit 1; fi\n',
@@ -1056,6 +1057,18 @@ class TestEachBootSystemIsAsSaid(Machine, unittest.TestCase):
         self.assertTrue(self.off(m, self.host("armbian"))[0])
         self.assertFalse(m.exists("etc", "initramfs-tools", "conf.d", "kiwi-relay"))
         self.assertFalse(m.exists(bootrelay.POST_UPDATE_PATH[1:]))
+
+    def test_an_image_is_on_the_disk_before_it_is_said_to_be_made(self):
+        """The lab, 30 Dec 2026: a machine whose power was cut a second after an apply had an older boot system. What an apply does next
+        (the old Tang binding goes) counts on Boot SSH being there."""
+        m, h = self.debian(), self.host("debian", ssh=True)
+        self.assertEqual(self.on(m, h), [])
+        made = [x for x in self.built(m) if "-k" in x]
+        self.assertTrue(made)
+        synced = open(m.path("state", "synced")).read().splitlines()
+        self.assertEqual(synced, made)
+        self.assertEqual(self.on(m, h), [])                 # nothing made, nothing to write
+        self.assertEqual(open(m.path("state", "synced")).read().splitlines(), synced)
 
     def test_a_rebuild_that_update_initramfs_says_failed_is_not_made(self):
         """update-initramfs made the image, then a post-update hook of it failed: its exit status was thrown away, the image had

@@ -138,7 +138,8 @@ boot_images() {
         else
             if update-initramfs -u -k "$v" > "$t/out" 2>&1 </dev/null; then
                 has; r=$?
-                case $r in 0) state=made ;; 1) why=unmarked ;; 2) why=unread ;; *) why=uinitrd ;; esac
+                # (on the disk before anything counts on it: the old Tang binding goes next, and a power cut may follow)
+                case $r in 0) sync; state=made ;; 1) why=unmarked ;; 2) why=unread ;; *) why=uinitrd ;; esac
             elif grep -q 'No space left on device' "$t/out"; then why=full
             else why="said $(grep -v '^update-initramfs: Generating\|^I: \|^W: ' "$t/out" | tail -n 1 | tr -cd '[:print:]' | cut -c1-120)"
             fi

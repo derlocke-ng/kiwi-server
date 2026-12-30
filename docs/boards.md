@@ -94,7 +94,6 @@ opi:
   target: armbian
   armbian: { board: orangepi4-lts, encrypt: true, builder: lime }
   network: { dhcp: false, address: 192.168.1.67/24, gateway: 192.168.1.1, dns: [192.168.1.20] }
-  unlock: { ssh: true }
 ```
 
 `--accept-plain-disk` in place of `--builder` writes `armbian: { board: … }`
@@ -240,7 +239,7 @@ has no password, it uses `armbian.passphrase` from the fleet file.
 lime:
   target: armbian
   armbian: { board: odroidn2, encrypt: true }
-  unlock: { rings: [infra, house], ssh: true }
+  unlock: { rings: [infra, house] }
 ```
 
 - `apply` binds the disk to the Tang servers, writes the board's static IP address into its

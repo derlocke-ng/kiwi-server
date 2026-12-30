@@ -8,6 +8,7 @@ request, so whether it answers for one machine is whether that machine's key is 
     /db/machines/may                    whom it may always answer for, as the control node said last; its time: when it confirmed it.
                                         NAME@UNTIL: a PC whose VPN group is Automatic until then (@0: until switched off)
     /db/.THUMBPRINT.jwk                 -> /dev/shm/kiwi/NAME.jwk, in the container's memory: there, it answers
+    /dev/shm/kiwi/NAME.now.last         when its emergency key went out of the memory last; `began`: since when the memory knows that
 
 A publicly available Tang server (away.py) has a second container with a folder of its own, for laptops away from home. The same script
 keeps its keys. It goes by the control node's word only: never by its own list or another Tang host's.
@@ -62,7 +63,11 @@ answers() { [ -e "/dev/shm/kiwi/$1.jwk" ]; }
 into() {        # it answers for this key
     cp "machines/$1.jwk" "/dev/shm/kiwi/$1.new"; chown "$own" "/dev/shm/kiwi/$1.new"; mv -f "/dev/shm/kiwi/$1.new" "/dev/shm/kiwi/$1.jwk"
 }
-out() { rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min" "/dev/shm/kiwi/$1.lent" "/dev/shm/kiwi/$1.had"; }
+out() {
+    # (when an emergency key answered last is noted first: a start that it opened proves nothing for the others, `quiet`)
+    case $1 in *.now|*.now.old) if answers "$1"; then up 2>/dev/null > "/dev/shm/kiwi/${1%.old}.last" || rm -f /dev/shm/kiwi/began; fi ;; esac
+    rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min" "/dev/shm/kiwi/$1.lent" "/dev/shm/kiwi/$1.had"
+}
 min_of() { local m; m=$(cat "/dev/shm/kiwi/$1.min" 2>/dev/null || true); case $m in ""|*[!0-9]*) m=0 ;; esac; echo "$m"; }     # the end of its minutes, 0: none
 make() {        # a key that has no advertisement yet was never given to anyone: made again
     [ ! -s "machines/$1.adv" ] || return 0
@@ -140,12 +145,17 @@ fill() {        # the keys of the list in the memory, and out every one that is 
     done
     over; sweep
 }
-# An emergency key can also open a slot with a higher threshold. Report it on either side of the proof.
+# An emergency key can also open a slot with a higher threshold. Report it on either side of the proof: that it answers, or for how many
+# seconds it surely has not (since this memory began, where nothing is noted: what was before a start of the container is not known)
+number() { local n; n=$(cat "$1" 2>/dev/null || true); case $n in ""|*[!0-9]*) n=0 ;; esac; echo "$n"; }
 emergency() {
     for name in "$@"; do
-        if answers "$name.now" || answers "$name.now.old"; then echo "emergency $name"; fi
+        if answers "$name.now" || answers "$name.now.old"; then echo "emergency $name"; continue; fi
+        s=$(number /dev/shm/kiwi/began) l=$(number "/dev/shm/kiwi/$name.now.last"); [ "$l" -le "$s" ] || s=$l
+        echo "quiet $name $(( $(up) - s ))"
     done
 }
+[ -s /dev/shm/kiwi/began ] || up > /dev/shm/kiwi/began
 case $cmd in
 keys)
     for n in "$@"; do
@@ -206,6 +216,8 @@ open|open:*)   # MINUTES NAME... (NAME.now: its emergency key): it answers for t
                 [ -z "$theirs" ] || echo "$had" > "/dev/shm/kiwi/$x.had"
                 echo "${cmd#open}" > "$o.owner"
             fi
+            # (an emergency key's end is noted right now: a timer from before, which sweeps it out, would note nothing)
+            case $x in *.now|*.now.old) echo "$e" > "/dev/shm/kiwi/${x%.old}.last" ;; esac
             echo "$e" > "/dev/shm/kiwi/$x.min"; rm -f "/dev/shm/kiwi/$x.lent"; into "$x"; echo "open $x"
         done
     done ;;
@@ -960,10 +972,17 @@ def shut(fleet, servers, names, until=None):
     return _each(_theirs(fleet, servers, names) + parts, lambda r, s, who: ask(s, r, "close" if until is None else "close:%s" % until, who))
 
 
-def lend(fleet, servers, names, minutes):
+def lend(fleet, servers, names, minutes, start=None):
     """These machines are answered for while a new binding of theirs is proven (unlock._rebind), without the emergency key,
-    by every Tang server of theirs that can be reached; one that is answered for already keeps its minutes as they are."""
-    return _each(_theirs(fleet, servers, names), lambda r, s, who: _loan(s, r, "lend", who, max(1, min(int(minutes), 60))))
+    by every Tang server of theirs that can be reached; one that is answered for already keeps its minutes as they are. `start`: when
+    the machine started (time.monotonic() here). Then a Tang server that cannot say that no emergency key answered since is one that
+    could not be asked, and so is one that nobody runs."""
+    asked = _theirs(fleet, servers, names)
+    out = _each(asked, lambda r, s, who: _loan(s, r, "lend", who, max(1, min(int(minutes), 60)), start=start))
+    if start is not None:
+        runs = {(str(r), n) for r, _s, who in asked for n in who}
+        out.update({(r, ""): "Nobody runs this Tang server." for n in names for r in fleet.hosts[n].cfg["unlock"]["rings"] if (str(r), n) not in runs})
+    return out
 
 
 def unlend(fleet, servers, names):
@@ -972,9 +991,15 @@ def unlend(fleet, servers, names):
 
 
 EMERGENCY_OPEN = "An emergency key could answer during the check."
+EMERGENCY_THEN = "An emergency key may have answered at its last start."
 
 
-def _loan(server, ring, command, names, *minutes):
-    said = ask(server, ring, command, names, *minutes)
-    if any(line.startswith("emergency ") for line in (said or "").splitlines()):
+def _loan(server, ring, command, names, *minutes, start=None):
+    said = [line.split() for line in (ask(server, ring, command, names, *minutes) or "").splitlines()]
+    if any(w[:1] == ["emergency"] for w in said):
         raise KiwiError(EMERGENCY_OPEN)
+    if start is not None:
+        quiet = {w[1]: int(w[2]) for w in said if w[:1] == ["quiet"] and len(w) == 3 and w[2].isdigit()}
+        # (whole seconds on both sides)
+        if any(n not in quiet or time.monotonic() - quiet[n] + 2 > start for n in names):
+            raise KiwiError(EMERGENCY_THEN)

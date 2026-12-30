@@ -90,6 +90,10 @@ remember() {
   else forget; fi
 }
 forget || exit 1
+# Docker starts the same container again after a restart, and its /run is as it was left. What an earlier start noted there says nothing
+# about this one: a number in kiwi-worker that another process has by now kept the link to the other master away. (Not above
+# cut-addresses: start.sh asks for those while the VPN server runs)
+rm -f /run/kiwi-*
 if command -v kiwi-iptables >/dev/null 2>&1; then kiwi-iptables || exit 1; fi
 bash /etc/wireguard/start.sh closed || { echo "vpn-server: The firewall could not close. The VPN will stay down." >&2; exit 1; }       # before wg0 is there
 before=$(look) || before=''

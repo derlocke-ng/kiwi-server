@@ -6,6 +6,7 @@ import functools
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -465,12 +466,18 @@ class TestUpdateTakesThemInTurn(Base):
         def fail_role(name):
             if name == "gate-b":
                 raise KiwiError("its role stopped")
-        for agent, back in ((fail_role, []), (None, ["its VPN server does not run"])):
+
+        def full_disk(name):
+            if name == "gate-b":
+                raise OSError(28, "No space left on device")
+        for agent, back, why in ((fail_role, [], "its role stopped"), (full_disk, [], "gate-b failed: No space left on device. Stopped here."),
+                                 (None, ["its VPN server does not run"], "its VPN server does not run")):
             self.agent, self.back, self.events = agent, {"gate-b": back}, []
             with self.subTest(back=back), mock.patch.object(cli, "own_keys_heard") as heard, mock.patch.object(cli, "accounts_again") as again, \
                     mock.patch.object(careful, "look", lambda *a, **k: ""):
                 rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
                 self.assertEqual(rc, 1, out + err)
+                self.assertIn(why, err)
                 self.assertIn("role gate-b", self.events)
                 heard.assert_called_once()
                 self.assertEqual((heard.call_args.args[-1], again.call_args.args[-1]), (["gate"], {"gate"}))
@@ -1190,6 +1197,34 @@ class TestUpdateTakesThemInTurn(Base):
                 state = cli.statemod.receive(f.dir, steps)
                 self.assertIn("lime", state["applied"])
                 self.assertEqual(state.get("apply_waiting", {}), {"lime": "update"} if waits else {})
+
+    def test_a_boot_ssh_that_failed_is_no_whole_update_and_one_that_waits_is(self):
+        """uCore, and its Boot SSH could not be installed: the update said "applied" and "update complete", and the control node had nothing
+        left to do there. Installed for its next start only, it is done: its page says what waits, and no apply tries again for that."""
+        from kiwiserver import luks, targets
+        gate = self.f.hosts["gate"]
+        util.make_folder(os.path.dirname(luks.key_file(gate)))
+        util.write_text(luks.key_file(gate), "password", 0o600)
+        key, own = b"ssh-ed25519 AAAAboot\n", dict(KIWI_CONTROL_HOST="gate", KIWI_CONTROL_JOB="1")
+        for bad, env, flags in [(b, e, f) for b in (True, False) for e in ({}, own) for f in (["--careful", "--update"], ["--update"], ["--careful"], [])]:
+            cli.change_state(self.f, lambda s: s.pop("rendered", None))
+            with mock.patch.dict(os.environ, env), mock.patch.object(targets.get("ucore").boot, "install_ssh", **(
+                    {"side_effect": KiwiError("no room")} if bad else {"return_value": (key + b"boot-pending\n", [])})):
+                rc, out, err = self.run_cli("apply", self.f.path, *flags, "gate")
+            with self.subTest(failed=bad, own=bool(env), flags=flags):
+                rendered, text = cli.fleet_state(self.f)["rendered"]["gate"], out + err
+                done = re.search(r"^:: gate: (applied|update complete|applying itself, detached.*)$", text, re.M)
+                if bad:
+                    self.assertEqual((rc, rendered), (1, "failed"), text)
+                    self.assertNotIn("update complete", text)
+                    self.assertTrue(done is None or env, text)              # (its own apply was started all the same)
+                    self.assertIn("not all boot systems are as set on gate: the next apply tries again", err)
+                else:
+                    self.assertEqual(rc or 0, 0, text)
+                    self.assertNotEqual(rendered, "failed")
+                    self.assertTrue(done, text)
+                    self.assertEqual("gate: update complete" in text, "--update" in flags and bool(env or "--careful" in flags), text)
+                self.assertEqual(unlock.next_start(self.f, "gate")[0], "" if bad else "install")
 
     def test_an_existing_self_apply_cannot_answer_for_an_update(self):
         self.prints = b"kiwi-self-apply: running"

@@ -11739,13 +11739,15 @@ class Control:
                         continue
                     # its own machine goes on applying itself, or is through: the job ends with that (_own_applied)
                     goes_on = bool(os.environ.get("KIWI_CONTROL_HOST")) and own.get("job") == meta["id"] and meta.get("action") in self.OWN_APPLIES and ("exit" in own or ownapply.runs(own))
-                    # this node's own update: it runs the newer release now, so that job is done (the network's update follows)
+                    # this node's own update: it runs the newer release now. Its machine's unit says how that job ended, which goes on
+                    # for a moment (_own_updated); without a unit the newer release says it
                     moved = meta["action"] == "self-update" and handed.get("self_job") == meta["id"] and selfupdate.newer(handed.get("from"), VERSION)
+                    later = moved and own.get("job") == meta["id"]
                     if goes_on:
                         meta.update(state="running", goes_on=True)
                         self._own_job = meta["id"]
-                    elif moved:
-                        meta.update(state="ok", rc=0, ended=time.time(), unsaid=True)
+                    elif moved and not later:
+                        self._updated(meta)
                     else:
                         meta.update(state="restarted", ended=time.time(), unsaid=True)
                         if meta.get("needs_input") or meta["action"] == "admin-login":
@@ -11757,14 +11759,40 @@ class Control:
                     with contextlib.suppress(OSError, ValueError, KeyError):
                         if self._summed(meta) and os.path.isfile(self._log_path(meta["id"])):
                             meta["summary"] = self.summary(meta)
-                    if moved:                   # (its log ends where the restart cut it: "applying")
-                        meta["summary"] = {"steps": [{"name": h, "state": "ok", "step": "", "error": ""} for h in meta["hosts"]], "stopped": "", "left": []}
+                    if moved and not later:
+                        self._updated(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
                     if meta.get("action") == "admin-login" or os.path.isfile(os.path.join(self.jobs_dir, f)):     # (job() reads that one first)
                         util.write_text(os.path.join(self.jobs_dir, f), json.dumps(meta), 0o600)
-                    if goes_on:
+                    if later:
+                        self._own_self = meta["id"]
+                    if goes_on or later:
                         continue
                     cut.append(meta)
+
+    @staticmethod
+    def _updated(meta):
+        """This node's own update went through. (Its log ends where the restart cut it: "applying")"""
+        meta.update(state="ok", rc=0, ended=meta.get("ended") or time.time(), unsaid=True, error=None, summary={
+            "steps": [{"name": h, "state": "ok", "step": "", "error": ""} for h in meta["hosts"]], "stopped": "", "left": []})
+
+    _own_self = None        # this node's own update, whose unit on the machine went on over the restart
+
+    def _own_updated(self):
+        """That update is done when its unit ended well. Until then, and after any other end, its restart cut it, as before. The network's
+        update does not wait for this (handed_tick)."""
+        if not self._own_self:
+            return
+        note, p = ownapply.read(self.dir), os.path.join(self.dir, "jobs", self._own_self + ".json")
+        if note.get("job") == self._own_self and "exit" not in note and ownapply.runs(note):
+            return
+        meta = json.loads(util.read_text(p))
+        if note.get("job") == self._own_self and "exit" in note and ownapply.said(os.environ.get("KIWI_CONTROL_HOST") or "", note)[1] == 0:
+            self._updated(meta)
+        util.write_text(p, json.dumps(meta), 0o600)
+        self._own_self = None               # (only now: with a full disk it is tried again)
+        self._write(meta)
+        self._cut.append(meta)
 
     OWN_APPLIES = ("apply", "update", "setup")      # (not self-update: the network's update follows its restart, handed_tick)
     _own_job = None         # a job that goes on over this node's restart: its own machine applies itself (ownapply.py)
@@ -13299,7 +13327,7 @@ class Control:
         """A machine whose disk is not bound to all its Tang servers yet: the master of a new network, set up before the first
         machine on site ran one, and both when a second machine on site gets one. As soon as they answer, unlock --bind
         binds the disk without an apply. Where the machine agent can replace a binding itself (cli.ring_tree_files),
-        this leaves it alone. The job, or None."""
+        this leaves it alone; without Boot SSH the agent does not (unlock.agent_may_move). The job, or None."""
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
@@ -13461,7 +13489,7 @@ class Control:
                 except KiwiError:           # (no way to one at boot: its settings say so)
                     continue
                 out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
-                               not unlock._forwarded_rings(h))
+                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h))
             return out
         return self._read_once("binds", read)
 
@@ -17052,6 +17080,7 @@ class Control:
                 util.warn("control: the installers that wait: %s" % e)
             try:
                 self._own_applied()         # its own machine's apply that outlived this node's restart: also while the store is closed
+                self._own_updated()
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                 util.warn("control: how its own machine's apply ended: %s" % e)
             try:                            # (first: until it is done nothing else can be changed)

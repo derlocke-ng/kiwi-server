@@ -2,6 +2,7 @@
 import contextlib
 import os
 import re
+import time
 
 STOCK_ROOM = 1300 << 20         # Fedora's live ISO (1.0 GB in December 2026)
 SPARE = 1 << 30                 # ...and what stays free on the disk
@@ -21,13 +22,23 @@ def look(host, reach, run):
     return version, said[-1] if said and said[-1] in ("ready", "busy", "blank") else "unknown"
 
 
-def latest(host):
-    """Use the machine's last daily check if the controller cannot reach the stream."""
+# The machine's own daily look: the newer release it found. It found none within two days: the one it runs
+DAILY_LOOK = """if [ -s %(newer)s ]; then head -n 1 %(newer)s
+elif [ -n "$(find %(newer)s -mmin -2880 2>/dev/null)" ]; then . /etc/os-release; echo "${OSTREE_VERSION:-}"; fi 2>/dev/null || true"""
+
+
+def latest(host, sleep=time.sleep, clock=time.monotonic):
+    """The stream's newest release. Asked again for a minute: right after its master's apply the control node's own way to the Internet
+    can still be on its way back (kiwi2, 30 Dec 2026, twice). Then what the machine's last daily check says."""
     from ... import osimage, remote
     stream = str(host.cfg["coreos"]["stream"])
+    end = clock() + 60
     newest = osimage.latest(stream)
+    while not newest and end - clock() > 1:
+        sleep(min(10, end - clock()))
+        newest = osimage.latest(stream, timeout=max(5, min(20, end - clock())))
     if not newest:
-        newest = remote.run(remote.reach(host), "head -n 1 %s 2>/dev/null || true" % osimage.NEWER).decode(errors="replace").strip()
+        newest = remote.run(remote.reach(host), DAILY_LOOK % {"newer": osimage.NEWER}).decode(errors="replace").strip()
     return stream, newest
 
 

@@ -540,6 +540,7 @@ backup() { # to each server in turn: one that fails costs only its own copy
     done
     # (some modules only: the day's run is still to come)
     (( rc == 0 )) && [[ -z ${some[*]:-} ]] && { date -u +%FT%TZ > "$DIR/last-success"; rm -rf "$DIR/emptied"; }
+    [[ -z ${nightly:-} ]] || expire_dumps 2>/dev/null
     return "$rc"
 }
 
@@ -1818,6 +1819,111 @@ test_yield() {
     return 1
 }
 
+# Has one snapshot of this machine that went through every file of this folder, with the size and the time it has here? An older copy of it is
+# none: the newest one may never have reached a server. A listing that broke off is no answer. By restic's words and not by its JSON: a
+# machine with CoreOS has no Python
+dump_files() { # FOLDER MODULE: its files, as dump_saved() reads them from a server
+    TZ=UTC find -P "$1" -xdev -type f -printf "%s %TY-%Tm-%Td %TT /source$DIR/dumps/$2/%P\n" | sed -E 's/^([0-9]+ [0-9-]+ [0-9:]{8})[.][0-9]+ /\1 /' | sort
+}
+
+dump_saved() { # FOLDER MODULE
+    local TARGET all id list want lost path=/source$DIR/dumps/$2
+    want=$(dump_files "$1" "$2") || return 1
+    [[ -n $want ]] || return 1
+    for TARGET in "${TARGETS[@]}"; do
+        (( SECONDS < EXPIRE_UNTIL )) || return 1        # (the next backup or restore waits behind this: the rest is for another night)
+        all=$(listed "$2" frozen) || continue
+        while read -r _ id; do
+            [[ $id =~ ^[0-9a-f]{8,64}$ ]] || continue
+            (( SECONDS < EXPIRE_UNTIL )) || return 1
+            list=$(LIMIT=$ASK_LIMIT restic -- --no-lock ls --long --recursive "$id" "$path") || break
+            list=$(sed -nE 's/^-[^ ]{9} +[0-9]+ +[0-9]+ +([0-9]+ [0-9-]{10} [0-9:]{8} )/\1/p' <<<"$list" | sort) || break
+            lost=$(comm -23 <(echo "$want") <(echo "$list")) && [[ -z $lost ]] && return 0
+        done < <(sort -rn <<<"$all")
+    done
+    return 1
+}
+
+# Is this app gone from here, with nothing under way for it? Asked before the look at the servers and once more right before anything is
+# deleted: a server takes minutes to answer, and what a power cut left may be of an app that came back meanwhile
+app_gone() { # MODULE
+    local m=$1 mark d
+    [[ ! -v "FROZEN[$m]" && ! -v "BULK[$m]" && " {{ modules | join(' ') }} " != *" $m "* ]] || return 1      # (also what is only kept ready here)
+    [[ -n $SCRIPT && $(stat -Lc '%i %.Y' "$DIR/../backup.sh" 2>/dev/null) == "$SCRIPT" ]] || return 1       # (an Apply wrote this script anew: another list)
+    for mark in "${restore_marks[@]}"; do
+        [[ $mark != "$DIR/not-back/$m" && $mark != "$DIR/not-back/.$m.unmask" ]] || return 1
+    done
+    for d in "$DIR"/{holds,to-import,not-back}; do
+        [[ ! -L $d ]] || return 1
+        for mark in "$d/$m" "$d/$m".* "$d/.$m" "$d/.$m".*; do
+            [[ ! -L $mark && ! -e $mark ]] || return 1
+        done
+    done
+{% if runtime == 'podman' %}
+    # An app that is gone names no units any more. So no copy goes while any unit of the stack is masked (a part held down, a restore
+    # that was cut off); no answer is no "none"
+    mark=$(timeout 20 systemctl list-unit-files --no-legend --plain --state=masked,masked-runtime 2>/dev/null) || return 1
+    ! grep -qE '^({{ container_prefix }}|nextcloud-aio)-' <<<"$mark" || return 1
+{% endif %}
+}
+
+# Work in dumps under lock 9. A link, a mount or an unreadable part leaves the whole copy alone.
+dump_date() { # FOLDER
+    local times limit
+    limit=$(date -u -d '90 days ago' +%s.%N) || return 1
+    times=$(find -P "$1" -xdev \
+        -type d ! -exec bash -c 'mountpoint -q "$1"; (( $? == 32 ))' _ {} \; -prune -printf 'keep\n' -o \
+        -type d -o -type f ! -newermt "@$limit" -printf '%T@\n' -o -printf 'keep\n' | sort -n) || return 1
+    [[ $times != *keep* ]] || return 1
+    [[ -n $times ]] || return 0             # empty is only allowed when finishing a deletion
+    date -u -d "@${times##*$'\n'}" +%F
+}
+
+finish_dump() { # RENAMED [FILES]: out of its app's way by a rename. It goes when its files are still those a server was found to have
+    # (FILES); one that a power cut left here is looked for on the servers once more, as far as it is still there
+    local path=$1 was=${2:-} app day inode
+    [[ $path =~ ^\.deleting\.([a-z0-9-]+)\.([0-9]{4}-[0-9]{2}-[0-9]{2})\.([0-9]+)$ ]] || return 1
+    app=${BASH_REMATCH[1]} day=${BASH_REMATCH[2]} inode=${BASH_REMATCH[3]}
+    [[ ! -L $DIR/dumps && . -ef $DIR/dumps && ! -L $path && -d $path && $(stat -c %i "$path") == "$inode" ]] || return 1
+    if (( $# < 2 )); then
+        was=$(dump_files "$path" "$app") || return 1
+        [[ -z $was ]] || dump_saved "$path" "$app" || return 1
+    fi
+    app_gone "$app" && dump_date "$path" >/dev/null || return 1
+    [[ $(dump_files "$path" "$app"; echo $?) == "${was:+$was$'\n'}0" ]] || return 1        # (last: nothing came to it since a server was asked)
+    sync . && rm -rf --one-file-system -- "${path:?}" || return 1
+    echo "backup: The local database copy of $app dated $day UTC was deleted."
+}
+
+unused_dump() { # MODULE
+    [[ ! -L $DIR/dumps && . -ef $DIR/dumps && ! -L $1 && -d $1 ]] && app_gone "$1" && dump_date "$1"
+}
+
+expire_dump() { # MODULE
+    local m=${1:-} day inode dest was
+    [[ $m =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || return 1
+    day=$(unused_dump "$m") && [[ -n $day ]] || return 1
+    inode=$(stat -c %i "$m") && was=$(dump_files "$m" "$m") && dump_saved "$m" "$m" || return 1
+    # A server can take minutes to answer. Check again before the rename.
+    dest=.deleting.$m.$day.$inode
+    [[ $(unused_dump "$m") == "$day" && $(stat -c %i "$m") == "$inode" ]] || return 1
+    [[ ! -L $dest && ! -e $dest ]] && mv -T -- "$m" "$dest" || return 1
+    finish_dump "$dest" "$was" && return 0
+    [[ -e $m || -L $m || ! -d $dest ]] || mv -T -- "$dest" "$m"         # something came to it meanwhile
+    return 1
+}
+
+expire_dumps() (
+    local f EXPIRE_UNTIL=$(( SECONDS + 600 ))
+    export LC_ALL=C
+    [[ $DIR == /* && ! -L $DIR && ! -L $DIR/dumps ]] && cd -P -- "$DIR/dumps" || exit 0
+    command -v mountpoint >/dev/null || exit 0
+    for f in .deleting.* *; do
+        (( SECONDS < EXPIRE_UNTIL )) || break
+        if [[ $f == .* ]]; then finish_dump "$f"; else expire_dump "$f"; fi
+    done
+)
+
 gone_apps() { # an app that left this machine while it was kept down: its name is free again
     local f
     for f in "$DIR"/not-back/*; do
@@ -1826,6 +1932,7 @@ gone_apps() { # an app that left this machine while it was kept down: its name i
 }
 
 exec 9>"$DIR/lock"
+SCRIPT=$(stat -Lc '%i %.Y' "$DIR/../backup.sh" 2>/dev/null) || SCRIPT=''        # (app_gone)
 case "${1:-}" in
     due)        due ;;
     set-secrets)
@@ -1838,6 +1945,12 @@ case "${1:-}" in
                 for m in "${MODULES[@]}"; do [[ -z ${ASIDE[$m]} ]] || take_in "$m" || true; done ;;
     thaw)       flock -w 120 9 || exit 0; thaw_left ;;
     backup)     test_yield || exit 1
+                nightly='' restore_marks=()
+                if (( $# == 1 )); then
+                    nightly=yes
+                    # unmask_left and gone_apps can clear these marks before the backup.
+                    [[ -L $DIR/not-back ]] || restore_marks=("$DIR"/not-back/* "$DIR"/not-back/.*.unmask)
+                fi
                 if [[ ${2:-} == --new ]]; then
                     if [[ ! -f $DIR/new-history ]]; then
                         touch "$DIR/new-history" && sync "$DIR/new-history" "$DIR" || { rm -f "$DIR/new-history"; exit 1; }
@@ -1851,6 +1964,7 @@ case "${1:-}" in
                 if held; then
                     [[ $AUTO_RESTORE == yes && -z ${WAITING:-} ]] || exit 1
                     echo "backup: this machine was rebuilt: restoring every module before its first backup"
+                    nightly=''
                     restore_all || { echo "backup: the restore did not finish: nothing is backed up until it has" >&2; exit 1; }
                     mine || exit 1                          # (some of it is still to come: held says what)
                 fi

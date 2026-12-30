@@ -1,7 +1,10 @@
 """What the running system needs from its target folder."""
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -204,12 +207,44 @@ class Runtime(unittest.TestCase):
         self.assertFalse(renew.can(h.fleet, h))
 
     def test_newest_image_falls_back_to_the_machines_last_answer(self):
-        h = self.host("coreos-ram", coreos={"stream": "testing"})
-        with mock.patch.object(cli.osimagemod, "latest", return_value="") as latest, \
-                mock.patch.object(cli.remote, "reach", return_value="ssh"), mock.patch.object(cli.remote, "run", return_value=b"new\n") as run:
-            self.assertEqual(targets.get(h.target).renewal.latest(h), ("testing", "new"))
-            latest.assert_called_once_with("testing")
-            run.assert_called_once_with("ssh", "head -n 1 /run/kiwi-server/os-image 2>/dev/null || true")
+        h, now = self.host("coreos-ram", coreos={"stream": "testing"}), [0.0]
+        renewal = targets.get(h.target).renewal
+
+        def sleep(s):
+            now[0] += s
+
+        def ask(stream, timeout=20):        # an answer from second 40 of the second try on; without one it waits its time out
+            now[0] += 0 if now[0] >= 1040 else timeout if slow else 0
+            return "new" if now[0] >= 1040 else ""
+        slow = False
+        with mock.patch.object(cli.osimagemod, "latest", side_effect=ask), \
+                mock.patch.object(cli.remote, "reach", return_value="ssh"), mock.patch.object(cli.remote, "run", return_value=b"daily\n") as run:
+            for slow in (False, True):
+                now[0], run.return_value = 0.0, b"daily\n"
+                self.assertEqual(renewal.latest(h, sleep=sleep, clock=lambda: now[0]), ("testing", "daily"))
+                self.assertTrue(59 <= now[0] <= 66, now[0])             # a minute, also when each question waits its time out
+            run.reset_mock()
+            now[0] = 1000.0
+            self.assertEqual(renewal.latest(h, sleep=sleep, clock=lambda: now[0]), ("testing", "new"))
+            run.assert_not_called()
+
+    def test_a_daily_look_that_found_nothing_newer_names_the_image_that_runs(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        f, release = os.path.join(d, "os-image"), os.path.join(d, "os-release")
+        util.write_text(release, 'OSTREE_VERSION="45.20261201.3.2"\n')
+        script = targets.get("coreos-ram").renewal.DAILY_LOOK.replace("/etc/os-release", release) % {"newer": f}
+
+        def said():
+            return subprocess.check_output(["sh", "-c", script], text=True).strip()
+        self.assertEqual(said(), "")                                    # no look yet
+        util.write_text(f, "")
+        self.assertEqual(said(), "45.20261201.3.2")
+        os.utime(f, (time.time() - 3 * 86400,) * 2)
+        self.assertEqual(said(), "")                                    # three days old: it says nothing
+        util.write_text(f, "45.20261215.3.0\n")
+        os.utime(f, (time.time() - 3 * 86400,) * 2)
+        self.assertEqual(said(), "45.20261215.3.0")                     # a newer one stays newer
 
     def test_only_a_restored_copy_is_announced(self):
         h = self.host("coreos-ram")

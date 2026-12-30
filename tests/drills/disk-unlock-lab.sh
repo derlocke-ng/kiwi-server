@@ -632,7 +632,7 @@ try:
     unlock.bind(m, tgt('$MC'), servers)
 except util.KiwiError as e:
     cli.tang_away(m, tgt('$MC'), servers, e)
-print('done' if not m.boot_ssh_pending and not unlock.images_left(m)[0] else 'NOT DONE')" 2>&1 | sed 's/^/    /' | tee "$L/apply-$MC.txt"; tail -n 1 "$L/apply-$MC.txt" | grep -qx ' *done'; }
+print('done' if not m.boot_ssh_failed and not unlock.images_left(m)[0] else 'NOT DONE')" 2>&1 | sed 's/^/    /' | tee "$L/apply-$MC.txt"; tail -n 1 "$L/apply-$MC.txt" | grep -qx ' *done'; }
 rings_both() { setm "{'ssh': $1, 'rings': ['t1', 't2']}"; kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet; }     # either one opens it
 recorded() { kpy "
 got = unlock._json_at(fleet, unlock.CONTROLLER_KEYS_IN).get(P + '-$MC')
@@ -642,7 +642,7 @@ images_ssh() {  # how many of its kernels' boot systems have the SSH server, of 
         echo "$n of $all, dropbear-initramfs: $(dpkg-query -W -f="\${db:Status-Status}" dropbear-initramfs 2>/dev/null || echo none)"'; }
 there() { local r i; r=$(recorded) i=$(images_ssh); echo "$i; on record: $r"; [[ $i != "0 of"* && $i == *": installed" && $r != out* && $r == *True ]]; }
 gone() { local r i; r=$(recorded) i=$(images_ssh); echo "$i; on record: $r"; [[ $i == "0 of"* && $i != *": installed" && $r == "out False" ]]; }
-by_tang() { [ "$(kpy "print(remote.run(tgt('$MC'), unlock.OPENED_BY_TANG).decode().strip() or 'no')")" = tang ]; }
+by_tang() { [ "$(kpy "print(remote.run(tgt('$MC'), unlock.OPENED_BY_TANG).decode().split()[:1] or 'no')")" = "['tang']" ]; }
 watch_cut() {   # its power cut; whether an SSH server answered at port 2222 before its system came: "SSH at boot" or "no SSH at boot"
     cut m
     host "s=; for i in \$(seq 600); do timeout 1 bash -c 'exec 3<>/dev/tcp/$M/2222; head -c 4 <&3' 2>/dev/null | grep -q SSH && s=1

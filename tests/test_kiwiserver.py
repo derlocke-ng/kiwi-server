@@ -850,12 +850,12 @@ class TestStarter(Base):
         # that first one opens with the key for its screen: a master holds no key to the home unless its
         # owner asks for that (the owner, 19 Nov and 2 Dec 2026; the first run gave every master the ring away)
         # it takes that password over the network at boot (Boot SSH): alone at home, after a power cut Kiwi sends it
-        self.assertEqual(mango["unlock"], {"ssh": True})
+        self.assertNotIn("unlock", mango)           # (on by itself: written down it would stay when a Tang server comes, backlog 770)
         masters = [h for h in data["hosts"].values() if h["role"] == "master"]
         self.assertTrue(all("tang" not in m["master"] and "tang" not in m["master"]["modules"] for m in masters))
         self.assertTrue(all(m["debian"] == {"encrypt": True} for m in masters))
         # opened by the Tang server at home, brought to it at boot (16 Dec 2026)
-        self.assertTrue(all(m["unlock"] == {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}} for m in masters))
+        self.assertTrue(all(m["unlock"] == {"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}} for m in masters))
         asked, _made = setupmod.make(dict(answers, master_ring=True), self.tmp)
         self.assertEqual(asked["hosts"]["mango"]["unlock"], {"rings": ["away"]})       # the master's ring opens it, from home only
         self.assertTrue(all(m["master"]["tang"] == {"rings": {"away": "7501"}} and "tang" in m["master"]["modules"]
@@ -5100,7 +5100,7 @@ class TestSetup(Base):
     def test_add_writes_what_add_a_machine_asks_for(self):
         """The app's Add a machine runs these: a node at home with its parts, a board, a standby."""
         path = os.path.join(self.tmp, "fleet.yaml")
-        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
+        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n    debian: { encrypt: true }\n"
                     "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n")
         rc, _o, err = self.run_cli("add", path, "node", "plum", "--home", "--preset", "cloud", "--modules", "git,backup",
                                    "--address", "192.168.1.31/16", "--gateway", "192.168.1.1")
@@ -5127,14 +5127,15 @@ class TestSetup(Base):
         self.assertEqual(hosts["lab"]["network"]["address"], "10.79.0.20/24")
         self.assertEqual((hosts["fig"]["target"], hosts["fig"]["armbian"]), ("armbian", {"board": "odroidm1", "encrypt": True,
                                                                                           "builder": "plum"}))
-        self.assertEqual(hosts["fig"]["unlock"], {"ssh": True})         # its first start: its LUKS password over Boot SSH
+        self.assertNotIn("unlock", hosts["fig"])
+        self.assertIs(config.Fleet.load(path).hosts["fig"].cfg["unlock"]["ssh"], True)       # its first start: its LUKS password over Boot SSH
         self.assertEqual(hosts["fig"]["network"], {"dhcp": False, "address": "192.168.1.33/16", "gateway": "192.168.1.1",
                                                    "dns": ["192.168.1.20"]})
         self.assertNotIn("disk", hosts["fig"])                                    # an image on its card, nothing erased
         self.assertNotIn("unlock", hosts["sloe"])                                 # (Armbian's own: nothing to bind)
         # its own disk and Boot SSH, as a master's block (the simulated network, 25 Dec 2026: none, so no install media; then
         # media without Boot SSH, which waited at its console for the LUKS password). No Tang server at home here: SSH alone
-        self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8", "disk": "auto", "unlock": {"ssh": True}}})
+        self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8", "disk": "auto"}})
         g = config.Fleet.load(path).hosts["gate-b"]
         self.assertEqual((g.standby_of, g.cfg.get("disk"), g.cfg["unlock"].get("ssh")), ("gate", "auto", True))
         from kiwiserver import unlock
@@ -5142,13 +5143,14 @@ class TestSetup(Base):
         rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.9")
         self.assertIn("already a machine called gate-b", err)
         # with Tang servers at home: they open it too, as the master's block has them (setup.master_unlock)
-        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
+        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n    debian: { encrypt: true }\n"
                     "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n"
                     "  m1:\n    role: node\n    network: { dhcp: false, address: 192.168.1.6/24, gateway: 192.168.1.1 }\n"
                     "    node: { preset: minimal, modules: [mesh, tang], tang: { rings: { home: \"7500\" } } }\n")
         self.assertIn(self.run_cli("add", path, "standby", "gate-c", "--address", "203.0.113.9")[0], (0, None))
         self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"]["gate"]["standby"]["gate-c"]["unlock"],
-                         {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}})
+                         {"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}})
+        self.assertEqual(config.Fleet.load(path).hosts["gate-c"].boot_ssh_reason, "tunnel")
 
     def test_a_take_over_gets_its_place_on_the_vpn_before_the_check(self):
         """Add a machine, It runs Debian already (the lab, 2 Dec 2026): adopt's check of the fleet
@@ -5212,13 +5214,15 @@ class TestSetup(Base):
                               {"name": "quince", "preset": "minimal", "address": "192.168.1.31", "target": "debian"}], {"rings": ["home"]}),
                 ("away", {"master_ring": True}, [{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}],
                  {"rings": ["away"]}),
-                ("first", {}, [{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}], {"ssh": True}),
+                ("first", {}, [{"name": "quince", "preset": "cloud", "address": "192.168.1.30", "target": "debian"}], None),
                 ("router", {}, [{"name": "mango", "preset": "cloud", "address": "192.168.1.30"},
-                                {"name": "quince", "preset": "minimal", "target": "debian"}], {"ssh": True})):
+                                {"name": "quince", "preset": "minimal", "target": "debian"}], None)):
             rc, err, path = made(dict(base, nodes=nodes, **more), "debian-" + name)
             self.assertEqual(rc, 0, err)
             quince = yaml.safe_load(util.read_text(path))["hosts"]["quince"]
-            self.assertEqual((quince["debian"], quince["unlock"]), ({"encrypt": True}, unlock), name)
+            self.assertEqual((quince["debian"], quince.get("unlock")), ({"encrypt": True}, unlock), name)
+            # (home: the two unlock each other, so both have it)
+            self.assertEqual(config.Fleet.load(path).hosts["quince"].boot_ssh_reason, {"home": "circle", "away": ""}.get(name, "no-tang"))
             self.assertEqual(errors(path), [], name)
         added = setupmod.add_home_machine(path, "minimal", "192.168.1.32", "fig", "debian")        # the page's Add a machine
         fig = yaml.safe_load(util.read_text(path))["hosts"][added]
@@ -5227,7 +5231,7 @@ class TestSetup(Base):
         self.assertEqual((fig["debian"], fig["unlock"]), ({"encrypt": True}, {"rings": third}))
         added = setupmod.add_home_machine(path, "minimal", "", "kiwi", "debian")                    # and one on the router's address
         kiwi = yaml.safe_load(util.read_text(path))["hosts"][added]
-        self.assertEqual((kiwi["debian"], kiwi["unlock"]), ({"encrypt": True}, {"ssh": True}))
+        self.assertEqual((kiwi["debian"], kiwi.get("unlock")), ({"encrypt": True}, None))
         self.assertEqual(errors(path), [])
         plain = setupmod.add_home_machine(path, "minimal", "192.168.1.33", "lime")                  # any other system: as before
         self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"][plain]["unlock"], {"rings": ["home", "house"]})
@@ -5557,7 +5561,7 @@ class TestSetup(Base):
         self.assertEqual(hosts["trifle"]["master"]["vpn-server"]["wg_host"], "203.0.113.7")
         # encrypted, as every machine: its first key given over SSH in its initramfs, then the Tang server at home opens it
         self.assertEqual((hosts["trifle"]["debian"], hosts["trifle"]["unlock"]),
-                         ({"encrypt": True}, {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}))
+                         ({"encrypt": True}, {"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}))
         for n in ("mango", "quince"):
             self.assertIs(hosts[n]["node"]["vpn"], True)
             self.assertNotIn("vpn-client", hosts[n]["node"])           # the mesh app; its config at the usual place
@@ -7027,6 +7031,21 @@ fi
             log = util.read_text(os.path.join(st, "log")).splitlines() if os.path.exists(os.path.join(st, "log")) else []
             return said, log
         a, b = "http://10.0.0.1:7500", "http://203.0.113.5:7612"
+        # its Boot SSH is out (cli.ring_tree_files): other Tang servers or another number are an apply's, new keys are not
+        stays = os.path.join(folder, "stays")
+        write(stays, "")
+        for listing, want in ((bound(1, b), tree(1, a)), (bound(1, a, b), tree(2, a, b)), (bound(1, a, b), tree(1, a))):
+            write(os.path.join(folder, "tree.json"), want + "\n")
+            said, log = go(listing)
+            self.assertEqual(log, [])
+            self.assertIn("Run Apply", said)
+        write(os.path.join(eng, "rings.sum"), "the keys before\n")
+        tree(1, a)
+        self.assertEqual(go(bound(1, a))[1][-1], "unbind 1")
+        self.assertEqual(go(bound(1, a))[1], [])
+        for x in (stays, os.path.join(eng, "rings.sum")):
+            os.unlink(x)
+        os.unlink(os.path.join(eng, "rings"))
         tree(1, a)
         self.assertEqual(go(bound(1, a)), ("ok", []))                           # bound as named: nothing to do
         new = tree(1, b)                                                        # its Tang server moved to the master
@@ -10399,8 +10418,10 @@ ks_main() {
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "fig": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": [], "ssh": False}},
             "kiwano": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": []}},
-            "plum": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": ["home"]}}}})
+            "plum": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": ["home"]}},
+            "damson": {"role": "bare", "target": "ucore", "unlock": {"rings": ["home"]}}}})
         unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {"plum": False})        # (an apply took Boot SSH out: Tang opens it)
+        unlock._keep_json(f, unlock.NEXT_START, {"damson": {"what": "replace", "at": 1}})      # (staged: a power cut loses it)
         with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
                 mock.patch.object(unlock, "waiting_place", lambda h, tunnels=True: None):
             rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
@@ -10408,7 +10429,8 @@ ks_main() {
         self.assertEqual(len(got["fig"]), 1, got)
         self.assertRegex(got["fig"][0], r"^unreachable: fig does not answer \(.*\); it may wait for its LUKS password at its screen$")
         self.assertNotIn("LUKS password", " ".join(got["kiwano"]))
-        self.assertRegex(got["plum"][0], r"; it may wait for its Tang servers, or its LUKS password at its screen$")
+        for name in ("plum", "damson"):
+            self.assertRegex(got[name][0], r"; it may wait for its Tang servers, or its LUKS password at its screen$")
 
     def test_asleep_in_its_window_is_no_problem_in_the_status(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
@@ -11898,6 +11920,52 @@ class TestUnlock(Base):
             self.assertEqual(files(), {})
         h.cfg["unlock"]["rings"] = ["infra"]
         self.assertEqual(files(), {})                                            # not on the control node: nothing
+
+    def test_without_boot_ssh_the_agent_moves_no_disk_to_other_tang_servers(self):
+        """Its Boot SSH is out, and its settings name a Tang server elsewhere: its agent bound the disk there by itself and removed the old
+        binding, before Boot SSH was back. No start had shown that its boot system reaches the new one. The control node does it."""
+        f = self.unlock_fleet()
+        h = f.hosts["lychee"]
+        self.assertTrue(unlock.tang_only(h))
+        util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"papaya/infra": {"lychee": json.dumps({"payload": "x"})}}))
+        c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: 10.0 ** 6, run_dir=os.path.join(self.tmp, "ram"))
+        row = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": ["http://192.168.2.99:7500"]}}
+        jobs, stays = [], os.path.join(os.path.dirname(cli.RING_TREE), "stays")
+        for out, waits, by_itself in ((None, "", True), (["a key"], "", True), (["a key"], "keys", True), (False, "", False),
+                                      (None, "install", False), (None, "replace", False)):
+            util.write_text(f.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps({} if out is None else {"lychee": out}))
+            util.write_text(f.resolve_path(unlock.NEXT_START), json.dumps({"lychee": {"what": waits, "at": 5}} if waits else {}))
+            c.__dict__.pop("_bind_tried", None)
+            c._reads.clear()            # (what an ended job does)
+            with self.subTest(record=out, waits=waits), mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": self.tmp}), \
+                    mock.patch.object(controlmod.Control, "locked", lambda _self: False), \
+                    mock.patch.object(c, "status", lambda: {"hosts": [row]}), mock.patch.object(c, "_tang_there", lambda p: True), \
+                    mock.patch.object(c, "start", lambda action, hosts, user="": jobs.append((action, hosts)) or "job"):
+                files = cli.ring_tree_files(f, self.roles, self.ms, h)
+                self.assertIn(cli.RING_TREE, files)                             # (new keys at the same address are bound all the same)
+                self.assertEqual(stays not in files, by_itself)
+                self.assertEqual(c.bind_tick(), None if by_itself else "job")
+        self.assertEqual(jobs, [("nbde-bind", ["lychee"])] * 3)
+
+    def test_what_waits_for_a_restart_is_noted_by_the_binding_alone_too(self):
+        """Control.bind_tick's job: Boot SSH is only in the next boot system, and the old binding stays. No failure, and it is on record at
+        once: without that the agent, or an apply, would take Boot SSH for there."""
+        f = self.unlock_fleet()
+        util.write_text(f.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps({"lychee": False}))
+
+        def bind(h, tgt, servers):
+            h.boot_ssh_next = "replace"
+            raise unlock.BootSSHWaits("The old Tang binding stays.")
+        with mock.patch.object(unlock, "bind", bind), mock.patch.object(remote, "reach", lambda h: "t"), mock.patch.object(util, "say") as say:
+            cli.main(["unlock", f.path, "lychee", "--bind"])
+        self.assertIn("The old Tang binding stays.", say.call_args_list[-1].args[0])
+        self.assertEqual(unlock.next_start(f, "lychee")[0], "replace")
+        away = mock.Mock(side_effect=remote.Unreachable("lychee does not answer"))
+        with mock.patch.object(unlock, "bind", away), mock.patch.object(remote, "reach", lambda h: "t"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(cli.main(["unlock", f.path, "lychee", "--bind"]))
+        away.assert_called_once()
+        self.assertEqual(unlock.next_start(f, "lychee")[0], "replace")
 
     def test_after_a_restart_nothing_green_waits_for_a_person(self):
         """The owner, 12 Dec 2026, on kiwi2's NBDE page: "everything comes back unlocked", green, for crumble (a master
@@ -31088,6 +31156,41 @@ class TestFirstRunPage(StoreBase):
                 again._say_cut()
                 self.assertEqual([e["result"] for e in again.audit_tail(20) if e.get("job") == meta["id"]], [state])     # said once
                 self.assertEqual(bool(controlmod.Control.retry(got)), state != "ok")
+
+    def test_the_nodes_own_update_ends_as_its_unit_does(self):
+        """A review: a newer page says nothing of the role that goes on under it, and may still fail."""
+        from kiwiserver import ownapply, selfupdate
+        self.made()
+        me, kept = sorted(self.data()["hosts"])[0], os.path.join(self.c.dir, "jobs")
+        os.makedirs(kept, exist_ok=True)
+        major, minor, _patch = selfupdate.version(VERSION)
+        boot = util.read_text(ownapply.BOOT).strip()
+        for n, (end, state) in enumerate((("role 0\nexit 0\nupdate \n", "ok"), ("role 1\nexit 1\nupdate \n", "restarted"),
+                                          ("role 0\nexit 75\nupdate \n", "restarted"), (None, "restarted"))):
+            jid = "20261230-000001-aaaaa%d" % n
+            with self.subTest(end=end), mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": me}):
+                write(os.path.join(kept, jid + ".json"), json.dumps({
+                    "id": jid, "action": "self-update", "hosts": [me], "user": "anna", "state": "running", "started": time.time(), "ended": None,
+                    "rc": None, "restarts_control": True, "ask": {}}))
+                selfupdate.hand_over(self.c.dir, "anna", "%d.%d.0" % (major, minor - 1), VERSION, time.time(), self_job=jid)
+                note = os.path.join(self.c.dir, ownapply.NOTE)
+                write(note, "job %s\nboot %s\n" % (jid, boot))
+                again = controlmod.Control(self.c.fleet_path, run_dir=self.c.run, kiwi_cmd=self.c.kiwi)
+                again.store = self.c.store
+                for _ in range(2):
+                    again._own_updated()
+                    again._say_cut()
+                self.assertEqual(again.job(jid)["state"], "restarted")          # it still runs: nothing is said yet
+                self.assertEqual([e for e in again.audit_tail(20) if e.get("job") == jid], [])
+                if end:
+                    write(note, "job %s\nboot %s\n%s" % (jid, boot, end))
+                else:                                                           # killed: nobody touches its word any more
+                    os.utime(note, (time.time() - 2 * ownapply.SILENT,) * 2)
+                for _ in range(2):
+                    again._own_updated()
+                    again._say_cut()
+                self.assertEqual(again.job(jid)["state"], state)
+                self.assertEqual([e["result"] for e in again.audit_tail(20) if e.get("job") == jid], [state])
 
     def test_the_control_node_prunes_the_backup_servers_once_a_week(self):
         """The research of 13 Dec 2026 (D4): only a timer on a PC pruned, so the control node never did, and its own

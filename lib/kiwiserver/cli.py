@@ -4304,14 +4304,16 @@ def host_cert_files(fleet, h, out):
 
 
 RING_TREE = "kiwi/unlock/tree.json"
+RING_STAYS = "kiwi/unlock/stays"        # its agent binds new keys only: Boot SSH is not there for a start with other Tang servers
 
 
 def ring_tree_files(fleet, roles, ms, h):
     """The Tang servers its disk opens with, for its pieces (docs/design/engine.md, "Tang servers"): how many must answer, each
     Tang URL and the machine's own key there (its advertisement, tangkeys.ADVS, as the binding of an apply made it), and its
     emergency key where more than one is required. Its machine agent binds the disk to them by itself when its disk is bound
-    otherwise. {} where it does not: no Tang servers, a forwarded one or the controller's, or a Tang server that has not given
-    it its key yet (the binding at its first apply, or Control.bind_tick, does that)."""
+    otherwise; only an apply does while its Boot SSH is out (RING_STAYS, unlock.agent_may_move). {} where it does not: no Tang
+    servers, a forwarded one or the controller's, or a Tang server that has not given it its key yet (the binding at its first
+    apply, or Control.bind_tick, does that)."""
     from . import tangkeys
     if not os.environ.get("KIWI_AGENT_REPORTS") or not unlock.wanted(h) or unlock._forwarded_rings(h):
         return {}
@@ -4334,7 +4336,8 @@ def ring_tree_files(fleet, roles, ms, h):
         tree = unlock.tree_of(pins(h.name), int(cfg.get("threshold") or 1), pins(h.name + ".now") if unlock.emergency(h) else None)
     except (KeyError, KiwiError, ValueError, TypeError):
         return {}
-    return {RING_TREE: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644)}
+    return dict({RING_TREE: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644)},
+                **({} if unlock.agent_may_move(h) else {RING_STAYS: (b"Boot SSH first\n", 0o644)}))
 
 
 def cmd_pieces(args):
@@ -7139,7 +7142,7 @@ def cmd_apply(args):
     # A setup over SSH and the watch that sends a blank master its role cannot do a careful update.
     catch_up = missed.intersection(h.name for h in hosts) if not (args.ssh or args.no_run or getattr(args, "watching", False)) else set()
     r.catch_up = catch_up
-    images = {}         # machine: the kernels whose boot system is not as set after its apply (unlock.images_left)
+    images = {}         # machine: what of its boot systems is not as set after its apply (unlock.not_as_set)
     r.updating = bool(getattr(args, "update", False))       # (the control node updating its own machine takes the newest control image)
     # every role script first, one after the other (the renderer is not shared between threads), and the
     # rings once: then the machines themselves, several at once
@@ -7411,11 +7414,14 @@ def cmd_apply(args):
                         # a machine that serves one of its rings is away: as for any other machine, the disk keeps
                         # what it opens with until an apply after they answer (22 Nov 2026: a switch's apply of the
                         # control node's own machine failed while the machine it switched away from was gone)
-                        util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks as before until an apply "
-                                  "after they answer" % (h.name, e))
-                        data_disk_keys(h, tgt, away=True)
-                        system.disk.without_rings(h, tgt, control=True, failed=True)
-                        renew_boot_ssh(h, tgt, servers)
+                        if isinstance(e, unlock.BootSSHWaits):
+                            tang_away(h, tgt, servers, e)
+                        else:
+                            util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks as before until an apply "
+                                      "after they answer" % (h.name, e))
+                            data_disk_keys(h, tgt, away=True)
+                            system.disk.without_rings(h, tgt, control=True, failed=True)
+                            renew_boot_ssh(h, tgt, servers)
                 else:
                     without_tang(h, tgt, control=True)
                 data_disk_keys(h, tgt)
@@ -7449,11 +7455,12 @@ def cmd_apply(args):
                     return
 
                 def noted(waits=False):
-                    left = unlock.images_left(h)[0]
+                    left = unlock.not_as_set(h)
                     update_left = h.name in missed and (not update or bool(left) or h.name in os_held)
                     record_applied(fleet, h.name, update_left=waits or update_left)
                     record_backup_clients(fleet, h)
-                    record_rendered(fleet, h.name, script, whole=not left and not h.boot_ssh_pending)
+                    record_rendered(fleet, h.name, script, whole=not left)
+                    unlock.note_next_start(h)
                     record_control_url(fleet, ms, h.name)
                     if follow:
                         oauth_applied(h)
@@ -7552,14 +7559,15 @@ def cmd_apply(args):
             tgt = addressmod.settle(h, tgt)     # last: the connection goes away with the old address
             # a kernel's boot system not as set (said by its kernel above): not counted as having all it was sent, so that the
             # next apply, `--changed` too, makes it again
-            left = unlock.images_left(h)[0]
+            left = unlock.not_as_set(h)
+            unlock.note_next_start(h)
             with book:
                 if not rc:
                     oauth_applied(h)
                 record_applied(fleet, h.name, update_left=image_rc != 0 or h.name in missed)
                 record_backup_clients(fleet, h)
                 if not args.no_run:
-                    record_rendered(fleet, h.name, script, whole=not left and not h.boot_ssh_pending)
+                    record_rendered(fleet, h.name, script, whole=not left)
                     record_control_url(fleet, ms, h.name)
                 if left:
                     images[h.name] = left
@@ -7656,13 +7664,16 @@ def cmd_apply(args):
                     raise
                 util.warn("%s. The VPN is down until it is back" % e)        # (a person named it: their word)
         @contextlib.contextmanager
-        def finish_the_others():
+        def finish_the_others(name, left):
             """This machine stops the apply, for whatever reason: the ones before it are done all the same (their keys, accounts, joins)."""
             try:
                 yield
             except KiwiError:
                 finish_applied(checked_hosts)
                 raise
+            except OSError as e:            # (a full disk here, in the middle of it)
+                finish_applied(checked_hosts)
+                raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (name, e.strerror or e, left)) from e
 
         def fell_back(h, left):
             """Only its container images wait: is it also back on the OS image before? The next master must not get the one that failed."""
@@ -7686,7 +7697,7 @@ def cmd_apply(args):
             mine = h.name in [m.name for m in in_use]
             reboot = getattr(args, "reboot", False)     # (a missed update that a plain apply brings restarts no machine: nobody asked for that)
 
-            with finish_the_others(), carefulmod.master_turn(h if mine else None, remote.run, remote.reach, alone_asked) as take:
+            with finish_the_others(h.name, left), carefulmod.master_turn(h if mine else None, remote.run, remote.reach, alone_asked) as take:
                 refusal = []
 
                 def check_back(before, since=None):
@@ -8117,24 +8128,30 @@ def new_machine(h, args, remembered):
 
 
 def without_tang(h, tgt, control=False):
-    """Both kinds of apply must put Boot SSH in before removing the last Tang binding."""
+    """Both kinds of apply must put Boot SSH in before removing the last Tang binding: into the boot system that runs, a power cut can
+    bring that one back."""
     disk = systems.get(h.target).disk
     disk.without_rings(h, tgt, control=control)
+    # (first: its Tang servers may go now, and that must not reboot a machine whose binding has to wait here)
+    if disk.can_unbind(h) and not control and b"removed" in remote.run(tgt, unlock.REMOVE_LEASH):
+        util.say("%s: the leash is off" % h.name)
     if unlock.ssh_only(h):
         try:
             unlock.boot_ssh(h, tgt)
             if unlock.images_left(h)[1]:        # (an older kernel's: only a person at its screen starts it)
                 raise KiwiError("A boot image could not be updated.")
         except KiwiError as e:
-            h.boot_ssh_pending = True
+            h.boot_ssh_failed = True
             util.warn("%s: Boot SSH could not be installed. Any Tang binding stays. %s" % (h.name, str(e).splitlines()[-1][:160]))
+            return
+        if h.boot_ssh_next == "install" and disk.can_unbind(h) and b"bound " in remote.run(tgt, unlock.BOUND_SCRIPT):
+            h.boot_ssh_next = "remove"
+            util.say("%s: The old Tang binding stays until it has started with Boot SSH. Reboot it, then apply again." % h.name)
             return
     else:
         unlock.boot_ssh_off(h, tgt)
     if disk.can_unbind(h):
         unlock.unbind_rings(h, tgt)
-        if not control and b"removed" in remote.run(tgt, unlock.REMOVE_LEASH):
-            util.say("%s: the leash is off" % h.name)
 
 
 def renew_boot_ssh(h, tgt, servers):
@@ -8151,12 +8168,17 @@ def renew_boot_ssh(h, tgt, servers):
         unlock._ssh_network(h, tgt)
         unlock._initramfs_ssh(h, tgt, servers)
     except KiwiError as e:
+        h.boot_ssh_failed = True
         util.warn("%s: its Boot SSH was not updated (%s): after a restart Unlock disk may not open it, its LUKS password at its "
                   "console does" % (h.name, str(e).splitlines()[-1][:160]))
 
 
 def tang_away(h, tgt, servers, e):
-    """An apply where binding the disk or updating Boot SSH failed."""
+    """An apply where binding the disk or updating Boot SSH failed, or where the binding waits for the next start."""
+    if isinstance(e, unlock.BootSSHWaits):      # (Boot SSH is in its next boot system: nothing here to bring up to date)
+        util.say("%s: %s" % (h.name, e))
+        data_disk_keys(h, tgt, away=True)
+        return
     # its rings are not there yet (the machine that serves them comes later): the disk
     # keeps the key for its screen until an apply after they answer
     try:
@@ -10484,6 +10506,22 @@ def name_masters_away(fleet, measured, now, answers):
         measured["masters_away"] = named
 
 
+def next_start_note(fleet, h, uptime, now):
+    """[what of its Boot SSH and its Tang binding waits for its next start (unlock.next_start), as a note]. After that start an apply
+    finishes it, so the machine counts as changed from then on; what the control node finds by itself is no word any more."""
+    what, since = unlock.next_start(fleet, h.name)
+    if not what:
+        return []
+    title, line, info = unlock.NEXT_START_WORDS[what]
+    if uptime and now - uptime > since:
+        if what not in unlock.NEXT_START_APPLY:
+            return []
+        line, info = "Apply finishes the change", ""
+        if (fleet_state(fleet).get("rendered") or {}).get(h.name, "failed") != "failed":
+            change_state(fleet, lambda state: state["rendered"].update({h.name: "failed"}))
+    return [facts.Note("%s: %s%s" % (title, line[0].lower() + line[1:], ". " + info if info else ""), title, line, info)]
+
+
 def cmd_status(args):
     """What a running machine says: when its role was applied, what its stack
     is doing, and what is wrong with it. Every host at once, so one that is
@@ -10583,8 +10621,9 @@ def cmd_status(args):
                 e = "%s: kiwi-server unlock %s %s --addresses" % (shown, args.fleet, h.name)
             if at or not (new or let):
                 key = "locked" if at else "boot-key" if stranger else "unreachable"
-            if key == "unreachable" and unlock._way(h) in ("by a person", "by itself") and not unlock.takes_password(h):
-                # (no Boot SSH to look at: a start nobody saw ends there, as wake.cause says it)
+            if key == "unreachable" and unlock._way(h) in ("by a person", "by itself") and (
+                    not unlock.takes_password(h) or unlock.next_start(fleet, h.name)[0] in ("install", "replace", "remove")):
+                # (no Boot SSH to look at, or a start without the one that was to come: it ends there, as wake.cause says it)
                 shown = "%s; it may wait for its %sLUKS password at its screen" % (shown, "Tang servers, or its " if unlock.wanted(h) else "")
             problems = [facts.problem("bad", ("%s" if at or stranger or new or let else "unreachable: %s") % shown, key)]
             if at and any(x["copied"] for x in new):
@@ -10633,6 +10672,7 @@ def cmd_status(args):
         if h.name == os.environ.get("KIWI_CONTROL_HOST") and "KIWI_ADMIN_DEVICE" in os.environ:       # (Control.lone_admin_device)
             measured["admin_device"] = os.environ["KIWI_ADMIN_DEVICE"]
         state, problems, notes = facts.assess(measured, quiet=h.cfg.get("quiet") or [])
+        notes += next_start_note(fleet, h, measured.get("uptime"), came or time.time())
         if measured.get("image"):       # it runs from RAM: whether Update brings it a newer image, or one did not work there
             if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [],
                              renewmod.can(fleet, h)):
@@ -14158,7 +14198,7 @@ def data_disk_keys(h, tgt, away=False):
     if unlock.wanted(h) and not away or not unlock.data_rows(h):
         return
     # If the last Tang binding had to stay on the system disk, keep the data disks' bindings too.
-    if not unlock.wanted(h) and getattr(h, "boot_ssh_pending", False):
+    if not unlock.wanted(h) and (getattr(h, "boot_ssh_failed", False) or getattr(h, "boot_ssh_next", "") == "remove"):
         away = True
     try:
         unlock.data_disks(h, tgt, **({"password_only": True} if away else {}))
@@ -16059,7 +16099,9 @@ def cmd_power(args):
             except KiwiError as e:
                 bad = ["%s does not answer (%s)" % (name, str(e).splitlines()[-1][:80])]
             if not bad:                     # its machines too: some are on it again only minutes after its start
-                carefulmod.heard_again(other, ("", None), remote.run, remote.reach)
+                missing = carefulmod.heard_again(other, ("", None), remote.run, remote.reach)
+                if missing:                 # (nobody knows who was on it before: names come only while its VPN server starts over and over)
+                    bad = ["its VPN server starts over and over, and %s has not reached it" % ", ".join(missing)]
             if bad:
                 raise KiwiError("%s is not %s: %s is not back (%s), and %s carries the network alone. Try again when %s is back."
                                 % (host.name, "switched off" if args.action == "off" else "restarted", name, "; ".join(bad), host.name, name))
@@ -16318,9 +16360,11 @@ def cmd_unlock(args):
                     continue
                 if unlock._initramfs_ssh(h, remote.reach(h), servers):     # (a kernel's boot system not made: said by its kernel)
                     failed.append(h.name)
-                elif h.boot_ssh_pending:
+                elif h.boot_ssh_next:
+                    unlock.note_next_start(h, only_keys=True)
                     util.say("%s needs to restart before Kiwi can confirm its Boot SSH keys." % h.name)
                 else:
+                    unlock.note_next_start(h, only_keys=True)       # (what was to come with a start has come)
                     util.say("%s: its boot system has the SSH keys of now" % h.name)
             except KiwiError as e:
                 if isinstance(e, remote.Unreachable) or unlock.waiting_place(h):    # (off, asleep, or it waits at boot: no failure)
@@ -16401,7 +16445,11 @@ def cmd_unlock(args):
     if getattr(args, "bind", False):    # its disk bound to its Tang servers now, nothing else applied (Control.bind_tick)
         h = fleet.select(names[:1])[0]
         Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
-        unlock.bind(h, remote.reach(h), servers)
+        try:
+            unlock.bind(h, remote.reach(h), servers)
+        except unlock.BootSSHWaits as e:    # (no failure: its page says so, and the control node tries again)
+            util.say("%s: %s" % (h.name, e))
+        unlock.note_next_start(h)
         return
     if getattr(args, "lend", False):    # Kiwi Agent binds a PC's disk anew: its Tang servers answer for it meanwhile (Control.pc_bind_tick)
         from . import rotate, tangkeys

@@ -150,20 +150,18 @@ ENCRYPT_LINE = "    debian: { encrypt: true }"
 
 
 def new_install(host):
-    # A one-time key for the first boot, handed to the boot system over SSH.
+    # A one-time key for the first boot, handed to the boot system over SSH, which its media bring (config.boot_ssh_reasons).
     host[BLOCK] = {"encrypt": True}
-    if not (host.get("unlock") or {}).get("rings"):
-        host["unlock"] = dict({"ssh": True}, **(host.get("unlock") or {}))
 
 
 new_master = new_install
 
 
 def setup_fields(network, ring, *, as_is, inherited_disk, arch, **options):
-    from .. import unlock_line
+    from .. import unlock_lines
     from ...util import KiwiError
     if not as_is:
-        return ["    disk: auto"] + network + [ENCRYPT_LINE, unlock_line(ring)], True
+        return ["    disk: auto"] + network + [ENCRYPT_LINE] + unlock_lines(ring), True
     # Taking over an installed system must clear any disk inherited from the fleet.
     lines = (['    disk: ""'] if inherited_disk else []) + network
     if arch:

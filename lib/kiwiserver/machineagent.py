@@ -415,7 +415,7 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
     logger -t kiwi-agent "its SSH host certificate from the control node is in sshd"
 }
 ''' + luks.TANG_ROOM + r'''# One sum and retry time per disk. Only a full header needs an Apply.
-ring_bind() {   # DEV FILE SUM
+ring_bind() {   # DEV FILE SUM [STAYS: a file, and while it is there an apply alone moves this disk to other Tang servers]
     local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u have_t have_u want_s have_s tmp fresh
     local tried=${3%.sum}.tried last delay why tree
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
@@ -433,6 +433,10 @@ ring_bind() {   # DEV FILE SUM
         [ -n "$have_s" ] || echo "$want_s" > "$sum"
         rm -f "$tried"
         return 0
+    fi
+    if [ -n "${4:-}" ] && [ -e "$4" ] && { [ "$have_t" != "$want_t" ] || [ "$have_u" != "$want_u" ]; }; then
+        ring_why="Its Tang servers changed, and its Boot SSH is out. Run Apply: it puts Boot SSH back first."
+        return 1
     fi
     read -r last delay why 2>/dev/null < "$tried" || delay=
     [ "$last" = "$want_s" ] || { delay=; why=; }
@@ -499,7 +503,7 @@ rings() {
         else echo "waits More than one system disk has a Tang binding." > "$eng/rings"; fi
         return 0
     fi
-    ring_bind "$1" "$f" "$eng/rings.sum" || { echo "waits $ring_why" > "$eng/rings"; return 0; }
+    ring_bind "$1" "$f" "$eng/rings.sum" "${f%/*}/stays" || { echo "waits $ring_why" > "$eng/rings"; return 0; }
     # its data disks follow the same tree. The Tang servers before keep answering while one of them still needs them
     want=$(tr -d '\n' < "$f" | sha256sum | cut -c1-32)
     if [ -s "$table" ]; then

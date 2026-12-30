@@ -1316,6 +1316,14 @@ class StepsTest(Base):
         with self.assertRaises(KiwiError):
             self.c.argv("handover", ["fig"], module="paperless", at="carla=carla,--yes")
 
+    def test_an_app_that_answers_late_has_its_choice_under_a_title(self):
+        """Its row above says "not handed over yet": the choice below it stood there without a word (seen on the phone, 30 Dec 2026)."""
+        step = lambda key, title: {"key": key, "title": title, "why": "3 repositories", "state": "failed", "error": "", "job": "", "user": "carla",
+                                   "has": "3 repositories", "people": [["anna", "Anna"]]}
+        rec = {"name": "carla", "steps": [step("over:git@fig", "Git (Forgejo)"), step("over:cloud@fig", "Files (Nextcloud)")], "hand": []}
+        sheets = [p for p in ui.offboard_place({"name": "carla", "display": "", "record": rec})["parts"] if p["kind"] == "sheet"]
+        self.assertEqual([[g["title"] for g in p["parts"]] for p in sheets], [["Hand over now"], [""]])
+
     def test_the_words_are_short(self):
         for rows in (self.look, [dict(x, user="a-rather-long-name-of-a-user-in-an-app", own="carla", has="123456 files, 12 calendars, 3 address books") for x in self.look]):
             self.look = rows

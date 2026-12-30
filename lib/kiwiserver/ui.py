@@ -5959,9 +5959,10 @@ def _offboard_state(name, rec):
         if rows:
             parts.insert(1 if which else len(parts), group(title, rows, **more))
         if which == "take":         # (an app that did not answer before: who takes over there is said now)
-            parts[2:2] = [sheet([group("", [take_field({"title": s["title"], "app": s["key"][5:].partition("@")[0], "user": s["user"], "has": s["has"], "people": s["people"]},
-                                                       "to", alone)])], "offboard-give:%s:%s" % (name, s["key"]), "Hand over", "", own=True)
-                          for s in gives if s["state"] == "failed" and s.get("people") is not None]
+            open_ = [s for s in gives if s["state"] == "failed" and s.get("people") is not None]
+            parts[2:2] = [sheet([group("Hand over now" if s is open_[0] else "", [
+                take_field({"title": s["title"], "app": s["key"][5:].partition("@")[0], "user": s["user"], "has": s["has"], "people": s["people"]}, "to", alone)])], "offboard-give:%s:%s" % (name, s["key"]), "Hand over", "", own=True)
+                          for s in open_]
     return [p for p in parts if p.get("rows") or p["kind"] == "sheet"]
 
 

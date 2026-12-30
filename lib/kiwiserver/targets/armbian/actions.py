@@ -28,7 +28,7 @@ def board_build(builder, kernel_build=False):
         title = "Next: its encrypted disk image, built on %s." % builder
         if kernel_build:
             return title, "Minutes, or hours if Armbian has no kernel ready.", "Without a kernel from Armbian the builder builds it. The download follows here."
-        return title, "Some minutes.", "It takes the newest commit of Armbian's release that has a kernel ready. The download follows here."
+        return title, "Some minutes.", "It takes the newest commit of Armbian's release with a kernel ready, and stops if none has one. The download follows here."
     return "Next: its disk image, Armbian's own, not encrypted.", "A file of about 1 GB, made here.", ""
 
 

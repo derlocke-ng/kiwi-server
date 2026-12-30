@@ -657,7 +657,7 @@ class TestProvisionApi(StoreBase):
         self.assertIn("newest commit", step["info"])
         self.assertEqual([a.get("job") for a in step["actions"]], [{"action": "build", "hosts": ["loquat"]}])
         self.assertEqual(step["actions"][0]["label"], "Build image")
-        self.assertIn("kernel", step["text"])
+        self.assertIn("minutes", step["text"])
         self.assertLessEqual(len(step["text"]), 50)
         self.assertIn("stops", step["info"])
         self.assertIn(step["info"], self.page("/hosts/loquat")[1])

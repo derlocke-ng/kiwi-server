@@ -393,12 +393,12 @@ esac
                 self.assertEqual(os.path.exists(path + ".sha"), case != "missing")
 
     def test_a_fresh_board_has_a_key_to_prove_before_adoption(self):
-        from kiwiserver import addflow, cli
+        from kiwiserver import cli
         self.builder()
         key = "ecdsa-sha2-nistp256 " + "A" * 140
         with mock.patch.dict(os.environ, IMAGE_KEY=key), mock.patch.object(util, "say") as say:
             armbian_build.image(self.host, self.d + "/opi.img.xz")
-        say.assert_any_call(" ".join(addflow.board_build("lime")))
+        say.assert_any_call("opi: building its encrypted disk image on lime (minutes)")
         self.assertIn(key, cli._running_keys(self.host))
         self.assertFalse(luks._met(self.host))
         self.assertIn("HostKey /etc/kiwi-server/", armbian_build.customize(self.host))

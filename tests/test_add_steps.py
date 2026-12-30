@@ -195,7 +195,7 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(none["parts"][0]["rows"][0]["buttons"][0]["do"], "run:build:opi")
         build = none["parts"][0]["rows"][0]
         self.assertEqual(build["sub"], "Encrypted, on quince")
-        self.assertTrue(build["info"].startswith("Some minutes. It takes the newest commit of Armbian's release that has a kernel ready."), build["info"])
+        self.assertTrue(build["info"].startswith("Some minutes. It takes the newest commit of Armbian's release with a kernel ready,"), build["info"])
         self.assertLessEqual(len(build["info"]), 140)
         self.assertIn("stops", build["buttons"][0]["ask"][1])
         _t, line, info = addflow.board_build("quince", kernel_build=True)

@@ -469,6 +469,47 @@ class TestSafeApply(t.Base):
             cli.without_tang(h, "t", control=True)
             self.assertEqual(calls, ["installed", "unbind"])
 
+    def test_switched_on_by_hand_it_is_there_before_the_binding_goes(self):
+        """Switched on and its Tang servers moved in one apply, and its boot system could not be made: the old binding was gone by then, and no
+        start had shown the new one. A machine that has no binding yet gets it all the same: that is one way more."""
+        key = "ssh-ed25519 AAAAboot\n"
+        for target, bad in (("ucore", util.KiwiError("full")), ("debian", util.KiwiError("full")),
+                            ("debian", (key + "image 6.12 failed 0 - full\nimage-boots 6.12").encode())):
+            boot = targets.get(target).boot
+            for old in (self.listing.replace("http://one", "http://old"), "device /dev/vda3\n"):
+                h = self.fleet({"hosts": {"client": {"target": target, "unlock": {"rings": ["one", "two"], "threshold": 2, "ssh": True}}}}).hosts["client"]
+                unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+                self.assertEqual(h.boot_ssh_reason, "set")
+                self.proofs, order = [], []
+
+                def install(host, tgt, script, keys, images, bad=bad, order=order):
+                    order.append(len(self.proofs))
+                    if isinstance(bad, Exception):
+                        raise bad
+                    return bad, unlock.images_said(host, bad, images)[0]
+                with mock.patch.object(boot, "install_ssh", side_effect=install), mock.patch.object(boot, "prepare", return_value=""), \
+                        mock.patch.object(boot, "before_bind", create=True), mock.patch.object(util, "warn"), \
+                        mock.patch.object(unlock, "_listing", side_effect=[old, self.listing.replace("1:", "2:")]), \
+                        self.assertRaises(unlock.BootSSHFailed) as failure:
+                    unlock.bind(h, "t", {})
+                with self.subTest(target=target, bound="old" in old, bad=bad):
+                    self.assertEqual(order[0], 0)
+                    self.assertTrue(h.boot_ssh_failed)
+                    self.assertEqual(len(self.proofs), 0 if "old" in old else 1)
+                    self.assertEqual("binding stays" in str(failure.exception), "old" in old)
+
+    def test_switched_on_by_hand_and_staged_the_binding_waits_too(self):
+        h = self.host(ssh=True)
+        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+        self.install.return_value = self.PENDING
+        with mock.patch.object(unlock, "_listing", return_value=self.listing.replace("http://one", "http://old")), \
+                self.assertRaises(unlock.BootSSHWaits):
+            unlock.bind(h, "t", {})
+        self.assertEqual((self.proofs, h.boot_ssh_next, h.boot_ssh_failed), ([], "replace", False))
+        unlock.forget_images(h)
+        self.assertFalse(unlock.bind(h, "t", {}))           # (the same servers as before: nothing to wait for but its start)
+        self.assertEqual((self.proofs, h.boot_ssh_next, h.boot_ssh_failed), ([], "install", False))
+
     def test_the_last_server_of_a_coreos_machine_stays_until_boot_ssh_has_started(self):
         """Boot SSH was only staged, and the binding went: a power cut then, and nothing but its screen opened the disk."""
         h = self.fleet({"hosts": {"client": {}}}).hosts["client"]

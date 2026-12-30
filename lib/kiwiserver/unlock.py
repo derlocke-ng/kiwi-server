@@ -1514,7 +1514,7 @@ def _boot_ssh_first(host, tgt, servers, images=None):
             raise KiwiError("A boot image could not be updated.")
     except KiwiError as e:
         host.boot_ssh_failed = True
-        raise BootSSHFailed("The Tang binding stays. %s" % e) from e
+        raise BootSSHFailed(str(e)) from e
 
 
 def bind(host, tgt, servers, force=False):
@@ -1535,15 +1535,20 @@ def bind(host, tgt, servers, force=False):
     said = set()        # the kernels whose boot system was not made, said once
     if hasattr(boot, "before_bind"):
         boot.before_bind(host, tgt, said)
-    # When a machine comes to need Boot SSH, put it in before replacing any existing binding.
-    first = getattr(host, "boot_ssh_reason", "") in ("control-node", "tunnel", "circle")
-    if first:
-        _boot_ssh_first(host, tgt, servers, said)
+    # Boot SSH first, whoever wants it: after another binding it is the only way in until that one has opened a start
+    ssh, failed = bool(host.cfg["unlock"].get("ssh")), None
+    if ssh:
+        try:
+            _boot_ssh_first(host, tgt, servers, said)
+        except BootSSHFailed as e:
+            if getattr(host, "boot_ssh_reason", "") != "set":
+                raise
+            failed = e          # (a first binding is one way more, and new keys are no new way: made all the same, and this said at the end)
     # (asked only while there is a Boot SSH to take out, and before a new binding: that one has opened no start yet)
     alone = tang_only(host)
     proof = [] if alone and not _boot_ssh_out(host) and b"tang" in remote.run(tgt, OPENED_BY_TANG).split() else None
-    changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers, singles=singles, proof=proof)
-    if not first and hasattr(boot, "after_bind"):
+    changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers, singles=singles, proof=proof, failed=failed)
+    if not ssh and hasattr(boot, "after_bind"):
         boot.after_bind(host, tgt)
     # (CoreOS too: one that stood alone first opened with its password only, and never rebooted for updates again once it
     # had Tang servers; the first-use walk, 16 December 2026)
@@ -1561,17 +1566,13 @@ def bind(host, tgt, servers, force=False):
         util.say("%s: the leash is on: when the Tang servers of its site are gone for a while it reboots locked" % host.name)
     elif b"removed" in remote.run(tgt, REMOVE_LEASH):
         util.say("%s: the leash is off" % host.name)
-    if not host.cfg["unlock"].get("ssh") and not alone:
+    if not ssh and not alone:
         boot_ssh_off(host, tgt, said)
         if hasattr(boot, "timeouts"):
             boot.timeouts(host, tgt)
-    if host.cfg["unlock"].get("ssh") and not first:
-        try:
-            _initramfs_ssh(host, tgt, servers, said)
-        except KiwiError as e:
-            host.boot_ssh_failed = True
-            raise BootSSHFailed(str(e)) from e
-    if host.cfg["unlock"].get("ssh") and hasattr(boot, "ssh_installed"):
+    if failed:
+        raise failed
+    if ssh and hasattr(boot, "ssh_installed"):
         boot.ssh_installed(host)
     try:        # its data disks: bound to the same keys, its LUKS password in a second key slot
         got = data_disks(host, tgt, wanted_tree, servers=servers, anew=force, singles=singles)
@@ -2039,8 +2040,9 @@ def _listing(host, tgt, key):
     return listing
 
 
-def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), proof=None):
-    """Return whether the binding changed. If asked, report only a matching slot opened here on this call."""
+def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), proof=None, failed=None):
+    """Return whether the binding changed. If asked, report only a matching slot opened here on this call. `failed`: why its Boot SSH is
+    not in its boot system."""
     listing = _listing(host, tgt, key)
     if not listing.startswith("device "):
         raise KiwiError("%s: no disk on the machine opens with the LUKS password on record" % host.name)
@@ -2061,19 +2063,25 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
                 util.warn("%s: %s" % (host.name, str(e).splitlines()[-1][:160]))
     keep = bool(old) and not force and any(_right(listing, t) for t in singles)
     tang = any(b[2] != ["tpm2"] for b in _bound(listing))
+    ssh = bool(host.cfg["unlock"].get("ssh"))
     if install_ssh(host) and (tang or _boot_ssh_out(host)) and not _same_way(listing, (wanted_tree,) + tuple(singles)):
         # no start has shown that its boot system reaches them there: until one has, Boot SSH is the way in. It has to be there before
         # the old binding goes, and in the boot system that runs too: a power cut brings that one back
-        if tang_only(host):
+        if not ssh:
             if _boot_ssh_out(host):
                 util.say("%s: Boot SSH is back until Tang has unlocked the disk at a start: the way to its Tang servers is a new one" % host.name)
-            _boot_ssh_first(host, tgt, servers)
+            try:
+                _boot_ssh_first(host, tgt, servers)
+            except BootSSHFailed as e:
+                failed = e
+        if failed and (tang or not ssh):        # (nothing to lose, and switched on: bound, and tried again by the next apply)
+            raise BootSSHFailed("%s%s" % ("The old Tang binding stays. " if tang else "", failed)) from failed
         if tang and host.boot_ssh_next == "install":
             host.boot_ssh_next = "replace"
             raise BootSSHWaits("The old Tang binding stays until it has started with Boot SSH. Reboot it, then apply again.")
     lines = [key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if lend else "",
              "keep" if keep else json.dumps(singles[0], separators=(",", ":")) if singles else ""]
-    failed = tangkeys.lend(host.fleet, servers, [host.name], 2) if lend else {}
+    unasked = tangkeys.lend(host.fleet, servers, [host.name], 2) if lend else {}
     stays = verify
     try:
         if not verify:
@@ -2089,9 +2097,9 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
     finally:
         if lend:        # (an emergency key that either of the two calls saw open counts, whatever the other one says)
             ended = tangkeys.unlend(host.fleet, servers, [host.name])
-            failed = {**ended, **failed, **{k: why for k, why in ended.items() if why == tangkeys.EMERGENCY_OPEN}}
+            unasked = {**ended, **unasked, **{k: why for k, why in ended.items() if why == tangkeys.EMERGENCY_OPEN}}
     if stays:
-        if proof is not None and old and _proven(host, failed) and ("proven " + old).encode() in said.splitlines():
+        if proof is not None and old and _proven(host, unasked) and ("proven " + old).encode() in said.splitlines():
             proof.append(old)
         return False
     if b"one way only" in said:

@@ -635,16 +635,15 @@ class Offboarding:
             made = s.setdefault("made", now)
             if left is None or away is None:
                 s.update(state="begun", older=False)
-            elif left:
+            elif [p for p in left if not p.endswith(DISK_PIN)]:
                 apps = [p for p in left if not p.endswith(DISK_PIN)]
-                if apps and s["state"] != "failed":
+                if s["state"] != "failed":
                     s["at"] = now
-                s.update(state="failed" if apps else "begun", older=False, pins=left, waits=away,
-                         error=self._old_words(apps, away) if apps else "")
-            elif away and now - made < REPORT_WAIT:
-                s.update(state="begun", older=False, pins=[], waits=away, error="")
-            elif away:
-                s.update(state="failed", at=now, older=False, pins=[], waits=away, error="No report since: %s" % ", ".join(away))
+                s.update(state="failed", older=False, pins=left, waits=away, error=self._old_words(apps, away))
+            elif away and now - made >= REPORT_WAIT:
+                s.update(state="failed", at=now, older=False, pins=left, waits=away, error="No report since: %s" % ", ".join(away))
+            elif left or away:
+                s.update(state="begun", older=False, pins=left, waits=away, error="")
             else:
                 s.update(state="ok", at=now, older=False, pins=[], waits=[], error="")
         elif new:

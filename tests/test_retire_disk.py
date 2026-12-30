@@ -144,6 +144,12 @@ retire_slots "$1"
         self.set_head()
         self.assertFalse(can_unbind())
 
+    def test_a_slot_that_opens_nothing_is_no_way_in(self):
+        """cryptsetup names a key slot of no segment `(unbound)`."""
+        dump = "Version: 2\nKeyslots:\n  1: luks2\n  2: luks2 (unbound)\n  3: luks2\nTokens:\n  0: clevis\nDigests:\n"
+        got = subprocess.run(["bash", "-c", clientagent.RETIRE + "\ndisk_slots"], input=dump, capture_output=True, text=True)
+        self.assertEqual((got.returncode, got.stdout.split()), (0, ["1", "3"]))
+
     def test_update_restart_several_disks_or_backup_failure(self):
         for file, value in (("jobs", "kiwi-order-42.service"), ("resp", "order a restart - 1 x"), ("scheduled", "later")):
             self.d.put(file, value)

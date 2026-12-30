@@ -73,6 +73,14 @@ class WholeFlowTest(test_new_seed.TestDesktop):
         self.assertEqual(out.getvalue().count(why), 1)
         os.utime(clientagent.report_path(self.c.reports_dir, "desk"), (1, 1))
         self.assertIn("offline", self.c.rotation()["disk_waits"]["desk"])
+        # one machine that never reports again ends the wait, whatever a personal disk still waits for
+        real, waits = self.c.clock, self.c.seed_waits
+        self.c.seed_waits, self.c.clock = lambda: ["papaya"], lambda: real() + offboard.REPORT_WAIT + 60
+        self.o.tick()
+        self.assertEqual((self.step("seed")["state"], self.step("seed")["error"]), ("failed", "No report since: papaya"))
+        self.c.seed_waits, self.c.clock = waits, real
+        self.o.tick()
+        self.assertEqual(self.step("seed")["state"], "begun")
         os.remove(self.desk.t + "/offline")
         self.minute()
         self.o.tick()

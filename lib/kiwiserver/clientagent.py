@@ -220,7 +220,7 @@ disk_slots() {   # Active slots only. A partial or unfamiliar dump gives no perm
     awk '/^Version:/ {v=$2}
         /^Key Slot [0-7]: ENABLED/ && v==1 {print substr($3,1,1)}
         /^Keyslots:/ {k=1} /^Tokens:/ {k=0;t=1} /^Digests:/ {d=1}
-        k && /^  [0-9]+: / {if ($2!="luks2") exit 1; sub(":","",$1); print $1}
+        k && /^  [0-9]+: / {if ($2!="luks2") exit 1; sub(":","",$1); if (NF==2) print $1}     # ("(unbound)": it opens nothing)
         END {if (v!=1 && !(v==2 && t && d)) exit 1}'
 }
 can_unbind() {  # With the network password gone, Tang might be the only slot.
@@ -228,8 +228,8 @@ can_unbind() {  # With the network password gone, Tang might be the only slot.
     head=$(LC_ALL=C cryptsetup luksDump "$1" 2>/dev/null) && active=$(printf '%s\n' "$head" | disk_slots) &&
         grep -qx "$2" <<< "$active" && [ "$(grep -c . <<< "$active")" -gt 1 ]
 }
-token_slot() {
-    grep -Eq "^[[:space:]]+Keyslot:[[:space:]]+$1[[:space:]]*$" <<< "$head"
+token_slot() {  # (LUKS1 has no tokens in its header: Clevis says which slots are its own)
+    grep -Eq "^[[:space:]]+Keyslot:[[:space:]]+$1[[:space:]]*$" <<< "$head" || clevis luks list -d "$dev" </dev/null 2>/dev/null | grep -q "^$1:"
 }
 disk_test() {   # SLOT, with the password on stdin
     cryptsetup open --test-passphrase --key-slot "$1" --key-file=- "$dev" >/dev/null 2>&1
@@ -289,6 +289,7 @@ disk_proof() {
 }
 retire_slots() (
     set +ax
+    ulimit -c 0
     export -n old password proof keys key    # even if the caller exported variables with these names
     umask 077
     export LC_ALL=C
@@ -559,7 +560,8 @@ if [ "${1:-}" = leave ]; then
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
     nft delete table ip kiwi_client_near 2>/dev/null; nft delete table ip kiwi_client_way 2>/dev/null; ip route flush proto 76 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
-    if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot"; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"; fi
+    if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot"; then clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"
+    elif [ -n "$slot" ] && [ -n "$dev" ]; then echo "The disk still unlocks through the network's Tang servers. It has no other way in."; fi
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
     if [ -n "$con" ] && [ -f "$st/vpn.sum" ] && nmcli connection delete "$con" >/dev/null 2>&1; then echo "its VPN connection $con is gone"; fi
     if [ -n "$con" ] && [ -f "$st/vpn-b.sum" ] && nmcli connection delete "$con-b" >/dev/null 2>&1; then echo "its VPN connection $con-b is gone"; fi
@@ -626,7 +628,9 @@ if [ "${1:-}" = watch ] || [ "${1:-}" = look ] || [ "${1:-}" = forget ]; then
     # Auto-connect's watch, beside the minute's report and never waiting for it (backlog 196, 18 Dec 2026)
     err=$(mktemp) || exit 1; trap 'rm -f "$err"' EXIT
 else
-    exec 9>/run/kiwi-client-agent.lock; flock -n 9 || exit 0
+    exec 9>/run/kiwi-client-agent.lock
+    if [ "${1:-}" = prove-disk ]; then flock -w 60 9 || { echo "The agent is busy. Try again in a minute."; exit 1; }
+    else flock -n 9 || exit 0; fi
     body=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; err=$(mktemp) || exit 0; trap 'rm -f "$body" "$resp" "$err"' EXIT
 fi
 held=$(cat "$d/answers.pub" 2>/dev/null)        # the public half of the key the control node signs its answers with; a new one comes with the profile
@@ -670,6 +674,8 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     if [ -z "$cfg" ]; then
         if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot" && clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1; then
             say "its disk no longer unlocks by the network's Tang servers: the profile has none"
+        elif [ -n "$slot" ] && [ -n "$dev" ] && ! can_unbind "$dev" "$slot"; then      # (its number stays: unbound once there is another way in)
+            disksay "its disk keeps its binding to the network's Tang servers: it has no other way in"; return 0
         fi
         rm -f "$st/unlock.json" "$st/unlock.slot" "$st/unlock.sum" "$st/unlock.uuid"; return 0
     fi
@@ -3083,7 +3089,7 @@ if [ "$out" = 200 ]; then
         words=$(disk_words "$result")
         if [ "$result" = done ]; then rm -f "$st/disk.old" "$st/disk.said"
         else disksay "$words"; fi
-        [ "${1:-}" != prove-disk ] || echo "$words"
+        [ "${1:-}" != prove-disk ] || { echo "$words"; [ "$result" = done ] || UNPROVED=1; }
         if ! grep -qx "retired $retire $result" "$body"; then
             echo "retired $retire $result" > "$st/disk.result.new" && put "$st/disk.result" && DISK_AGAIN=1
         fi
@@ -3113,6 +3119,7 @@ if [ "$out" = 200 ]; then
     # an order ran, or its disk has a new LUKS password: that goes at once, not with the next minute's report (once)
     # A replacement can take three reports: the old password, the new one,
     # then confirmation that the old slot is gone. Bound retries even on error.
+    [ -z "${UNPROVED:-}" ] || exit 1
     if [ -n "${DISK_AGAIN:-}" ] && [ "${KIWI_AGENT_AGAIN:-}" != disk ]; then
         case $0 in */kiwi-client-agent) exec 9>&-; KIWI_AGENT_AGAIN=disk exec "$0" ;; esac
     fi
@@ -4080,14 +4087,14 @@ def disk_waits(fleet, folder=None, now=None, reports=None):
     for name in sorted(pending):
         report = reports.get(name) or {}
         facts = report.get("facts") or {}
+        if facts and not facts.get("disk") and disk_by_network(desks[name]) and HAD_DISK % name not in pins:
+            continue        # (no encrypted disk: also while it is off)
         if report.get("enrol"):
             why = "The computer needs to be enrolled again."
         elif report.get("state") == "away":
             why = "The computer is offline."
         elif not facts:
             why = "The network is waiting for the computer to report."
-        elif not facts.get("disk") and disk_by_network(desks[name]) and HAD_DISK % name not in pins:
-            continue
         else:
             _, body = disk_retirement(fleet, name, facts)
             tag, _, status = (facts.get("retired") or "").partition(" ")

@@ -13575,11 +13575,14 @@ class Control:
         key, why = self._client_asks("disk", name, when, held, sign)
         if key is None:
             return None, why
-        fleet = config.Fleet.load(self.fleet_path)
-        _, body = clientagent.disk_retirement(fleet, name, self._desk_facts(name))
-        if not body:
-            return None, "There is no old disk password to remove."
-        self._sync_store()  # The newer password must survive a power cut before the old slot goes.
+        try:
+            _, body = clientagent.disk_retirement(config.Fleet.load(self.fleet_path), name, self._desk_facts(name))
+            if not body:
+                return None, "There is no old disk password to remove."
+            self._sync_store()  # The newer password must survive a power cut before the old slot goes.
+        except (KiwiError, OSError) as e:       # (the desktop asks again with its next report)
+            util.warn("control: the old disk password of %s waits: %s" % (name, e))
+            return None, "the old disk password cannot be named now"
         return self._signed_for(key, "disk", name, body)
 
     def client_agent(self, name, when, held, sign):

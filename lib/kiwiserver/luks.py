@@ -114,6 +114,10 @@ still() { [ -n "$known" ] && [ "$kdev" = "$dev" ] && [ "$(headsum "$kdev")" = "$
 # the scripts here and in unlock.py are about the disk its system is on, and find that one alone (atrest.OWN_DISKS).
 DATA_TABLE = "/etc/kiwi-server/disks/table"
 DATA_OPENER = "/usr/local/sbin/kiwi-data-disks"
+# Which disk each of them was at the last apply (NAME LUKS-UUID ID a line), by what the disk itself says: its WWN, else its serial number, and
+# no line for one that says neither. A copy of a disk has its LUKS UUID and not its ID: an erase leaves it (wipe.LOOK)
+DATA_DEVICES = "/etc/kiwi-server/disks/devices"
+DISK_ID = r"""disk_id() { lsblk -n -s -P -o TYPE,SERIAL,WWN "$1" 2>/dev/null | awk -F'"' '$2 == "disk" { x = $6 != "" ? $6 : $4; gsub(/[^A-Za-z0-9._:-]/, "_", x); if (x != "") print x }' | sort -u | paste -sd, -; }"""
 
 
 def opens_path(host):

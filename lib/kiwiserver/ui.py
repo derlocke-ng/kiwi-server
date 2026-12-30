@@ -4265,7 +4265,7 @@ def disk_rows(q):
     command line."""
     words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
              "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
-             "missing": "Not attached: stays as it is", "twice": "Two devices have its LUKS id: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
+             "missing": "Not attached: stays as it is", "twice": "Two devices have its LUKS id: stays as it is", "copy": "A copy of the data disk: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
     out = [("Server", q["server"])] if q.get("server") else []
     for d in q["disks"]:
         sub = (("Not known: %s does not answer" if not q.get("answers") else ERASE_UNREAD) % q.get("host") if d["what"] == "unknown" else
@@ -4364,7 +4364,7 @@ def _stays_rows(q, leave=(), kept=None):
     rows = [row(r["host"], DELETE_STATES["unsure" if r.get("unsure") else "stays"]) for r in q["rows"] if r["host"] in leave]
     rows += [disk_row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
              for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"
-             and not (r["host"] in kept and (d["what"] in ("missing", "twice", "unknown") or d["what"] == "other" and d["dev"] in [x["disk"] for x in kept[r["host"]]]))]
+             and not (r["host"] in kept and (d["what"] in ("missing", "twice", "copy", "unknown") or d["what"] == "other" and d["dev"] in [x["disk"] for x in kept[r["host"]]]))]
     return rows + [x for n, disks in kept.items() if n not in leave for x in kept_rows(disks, n)]
 
 

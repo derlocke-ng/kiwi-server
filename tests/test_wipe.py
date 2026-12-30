@@ -75,6 +75,9 @@ elif me == "readlink":
 elif me == "lsblk":
     if "SIZE" in a:
         print("  20G")
+    elif "-P" in a:             # (the disk a partition is on: its serial number and WWN)
+        print('TYPE="part" SERIAL="" WWN=""')
+        print('TYPE="disk" SERIAL="%s" WWN="%s"' % tuple(s.get("hardware", {}).get(a[-1], ["", ""])))
     else:
         for d in under(a[-1]):
             kind = "crypt" if d.startswith("/dev/mapper/luks") else "part"
@@ -175,13 +178,14 @@ class Machine:
             self.between()
         write(os.path.join(self.tmp, "whose"), self.whose + "\n" if self.whose else "")
         write(os.path.join(self.tmp, "table"), self.state.get("table", ""))
+        write(os.path.join(self.tmp, "devices"), self.state.get("devices", ""))
         if self.ostree:
             write(os.path.join(self.tmp, "ostree"), "")
         write(os.path.join(self.tmp, "boot_id"), self.boot + "\n")
         script = script.replace("exec sleep 300", "exec true").replace("flock -w 60 ", "flock -w %d " % self.lock_wait)
         for a, b in (("/boot/kiwi-network-backup", "bootcopy"), ("/run/kiwi-boot-copy.lock", "bootcopy.lock"), ("/run/kiwi-boot-copy-lifted", "bootcopy-lifted"), ("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
                      ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose"),
-                     ("/etc/kiwi-server/disks/table", "table")):
+                     ("/etc/kiwi-server/disks/table", "table"), ("/etc/kiwi-server/disks/devices", "devices")):
             script = script.replace(a, os.path.join(self.tmp, b))
         r = subprocess.run(["sh", "-c", script], input=data, capture_output=True,
                            env={"PATH": os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], "FAKE_DISKS": self.path,
@@ -565,6 +569,33 @@ class OnMachine(unittest.TestCase):
         self.assertEqual((got["data"], got["twice"]), ([], ["/mnt/data"]))
         self.erase(got)
         self.assertEqual((m.state["luks"]["/dev/sda1"]["slots"], m.state["luks"]["/dev/sdb1"]["slots"]), ([0], [0]))
+
+    def test_a_copy_beside_no_original_is_named_and_never_erased(self):
+        """Backlog 516: the data disk is in a drawer and a copy of it is attached, with its LUKS id. The machine opens it at its start."""
+        s = disks()
+        known, own, copy = "kiwi-data-mnt-data %s wwn-1\n" % DATA, ["S1", "wwn-1"], ["S2", "wwn-2"]
+        away = {"slaves": {"dm-0": ["vda4"]}, "mounts": {k: v for k, v in s["mounts"].items() if k != "/mnt/data"}}
+        for name, more in (("mounted", {}), ("not opened", away)):
+            for hardware in (copy, ["S2", ""], ["", ""]):
+                with self.subTest(name, hardware=hardware):
+                    m = self.machine(devices=known, hardware={"/dev/sdb1": hardware}, **more)
+                    got = self.look()
+                    self.assertEqual((got["data"], got["copy"], got["sought"]), ([], ["/mnt/data"], [DATA]))
+                    self.assertEqual([(d["fate"], d["what"]) for d in wipe.fates(got, had=[DATA]) if d["at"] == "/mnt/data" and d["what"] == "copy"],
+                                     [("stays", "copy")])
+                    self.assertEqual([x for x in wipe.fates(got, had=[DATA]) if x.get("former")], [])
+                    self.assertIn({"disk": "/mnt/data", "why": "a copy of the data disk, so not erased"}, wipe.kept(got, had=[DATA]))
+                    self.assertIn("Not erased: the disk at /mnt/data. " + wipe.COPY + ".", wipe.remains(got, had=[DATA]))
+                    self.erase(got)
+                    self.assertEqual(m.slots(), {SYS: 0, DATA: 1, USB: 1})
+        for name, more in (("the disk itself", {"devices": known, "hardware": {"/dev/sdb1": own}}), ("no apply noted it", {"hardware": {"/dev/sdb1": copy}}),
+                           ("another disk's line", {"devices": "kiwi-data-srv 77777777-eeee wwn-1\n", "hardware": {"/dev/sdb1": copy}})):
+            with self.subTest(name):
+                m = self.machine(**more)
+                got = self.look()
+                self.assertEqual(([d["dev"] for d in got["data"]], got["copy"]), (["/dev/sdb1"], []))
+                self.erase(got)
+                self.assertEqual(m.slots(), {SYS: 0, DATA: 0, USB: 1})
 
     def test_a_disk_that_is_another_one_by_its_turn_is_left(self):
         m = self.machine(swap={"/dev/sdb1": {"/dev/vda4": {"uuid": "77777777-eeee", "slots": [0]}}})       # as soon as the data disk's went

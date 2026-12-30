@@ -63,6 +63,38 @@ class Machine(keys.OnTheMachine):
                          {k: v for k, v in was.items() if k not in ("open", "mounted", "gone")})
 
 
+class TestWhichDiskItWas(Machine):
+    """An apply notes which disk each data disk is, so that an erase tells a copy of it from it (backlog 516)."""
+
+    def devices(self):
+        path = os.path.join(self.t, "keys", "devices")
+        return util.read_text(path) if os.path.exists(path) else None
+
+    def hardware(self, **ids):
+        rows = "".join("  %s) echo 'TYPE=\"disk\" SERIAL=\"%s\" WWN=\"%s\"' ;;\n" % ((self.dev(n),) + x) for n, x in ids.items())
+        write(os.path.join(self.t, "bin", "lsblk"), "#!/bin/bash\necho 'TYPE=\"part\" SERIAL=\"\" WWN=\"\"'\ncase ${!#} in\n%sesac\n" % rows)
+        os.chmod(os.path.join(self.t, "bin", "lsblk"), 0o755)
+
+    def test_its_wwn_else_its_serial_number_else_no_line(self):
+        self.put(a={})
+        name = "kiwi-data" + self.at.replace("/", "-")
+        for ids, noted in ((("WD 1/2", "0x5000c500"), "0x5000c500"), (("WD 1/2", ""), "WD_1_2"), (("", ""), None)):
+            self.hardware(a=ids)
+            r = self.role("a")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(self.devices(), "%s %s %s\n" % (name, self.disk("a")["uuid"], noted) if noted else None)
+        self.hardware(a=("S1", ""))
+        self.assertEqual(self.role("a").returncode, 0)
+        self.none()
+        self.assertIsNone(self.devices())
+
+    def test_a_disk_without_encryption_has_no_line(self):
+        self.put(a={})
+        self.hardware(a=("S1", ""))
+        r = self.role("a", way="")
+        self.assertEqual((r.returncode, self.devices()), (0, None), r.stdout + r.stderr)
+
+
 class TestTheKeyOfTheRightDisk(Machine):
     """With Tang servers the machine makes a new disk's key itself, and until the control node has seen the disk it is the only one."""
 

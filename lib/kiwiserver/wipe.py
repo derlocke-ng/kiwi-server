@@ -64,12 +64,13 @@ slots() {
 #   data DEV UUID SLOTS WHERE    a data disk of its settings, by the LUKS id in the role's table of them (roles.mount_lines) or in the crypttab line that Kiwi wrote
 #   missing WHERE                one of those that is not attached
 #   twice WHERE                  two disks have its LUKS id (a copy of it is attached) and neither is mounted there
-#   sought UUID                  after each of those two: the LUKS id it was looked for by
+#   copy WHERE                   a disk has its LUKS id and is not the disk of the last apply (luks.DATA_DEVICES): a copy of it. Never erased
+#   sought UUID                  after each of those three: the LUKS id it was looked for by
 #   also WHERE                   another volume on the system's LUKS disk (LVM): it goes with it
 #   other DEV UUID SIZE WHERE    any other LUKS disk ("-": not mounted; UUID "-": its header does not say it)
 #   plain DEV SIZE WHERE         anything else that is not encrypted ("-": not mounted; "swap")
 #   boot DEV                     its boot partition, in the clear
-LOOK = _WHOSE + atrest.HOLDS + r'''
+LOOK = _WHOSE + atrest.HOLDS + luks.DISK_ID + r'''
 command -v cryptsetup >/dev/null 2>&1 && echo tool
 seen=" "
 # (what a LUKS device stands on is named with it)
@@ -125,7 +126,9 @@ while IFS='	' read -r at spec before; do
             d=$(blkid -c /dev/null -t UUID="$id" -o device 2>/dev/null)
             [ "$(printf '%s\n' "$d" | wc -l)" = 1 ] || { echo "twice $at"; echo "sought $id"; continue; }
         fi
+        was=$(awk -v u="$id" '$2 == u { print $3; exit }' /etc/kiwi-server/disks/devices 2>/dev/null)
         if [ -z "$d" ]; then echo "missing $at"; echo "sought $id"
+        elif [ -n "$was" ] && [ "$(disk_id "$d")" != "$was" ]; then echo "copy $at"; echo "sought $id"        # (mounted or not: the machine opens a copy at its start as well)
         elif ! known "$d"; then echo "data $d $(uuid "$d") $(slots "$d") $at"; fi
         continue
     fi
@@ -704,7 +707,7 @@ def fates(found, provider=False, had=()):
     out = [{"dev": d["dev"], "at": "/", "size": "", "fate": GOES, "what": "system"} for d in found["system"]]
     out += [{"dev": d["dev"], "at": d["at"], "size": "", "fate": READABLE, "what": "system"} for d in found["open"]]
     out += [{"dev": d["dev"], "at": d["at"], "size": "", "fate": GOES, "what": "data"} for d in found["data"]]
-    out += [{"dev": "", "at": at, "size": "", "fate": STAYS, "what": w} for w in ("missing", "twice") for at in found[w]]
+    out += [{"dev": "", "at": at, "size": "", "fate": STAYS, "what": w} for w in ("missing", "twice", "copy") for at in found.get(w) or []]
     out += [{"dev": "LUKS UUID " + x, "at": "", "size": "", "fate": STAYS, "what": "missing"} for x in had if x not in there]
     out += [dict({"dev": d["dev"], "at": d["at"], "size": d["size"], "fate": STAYS, "what": "other"},
                  **({"former": True} if d["uuid"] and d["uuid"] in had and d["uuid"] not in kiwis else {})) for d in found["other"]]
@@ -812,7 +815,7 @@ def _whose(host, said):
 
 def look(host, tgt, mark, was=None, options=()):
     """Its disks, as the machine says them; nothing is changed: {"tool", "ram", "system", "open", "data", "plain", "missing", "twice",
-    "also", "other", "boot"}. `was`: the record of an erase that was cut off, with the data disks it had. `options`: more for ssh,
+    "copy", "also", "other", "boot"}. `was`: the record of an erase that was cut off, with the data disks it had. `options`: more for ssh,
     for an address that has no host key on record under its own name (netdelete.near)."""
     before = {at: u for at, u in ((was or {}).get("data") or {}).items() if re.fullmatch(r"[0-9a-fA-F-]{8,64}", str(u))}
     lines = mark + "\n" + "".join("%s\t%s\t%s\n" % (at, dev, before.get(at, "")) for dev, at, _f, _e in config.mounts_of(host.cfg))
@@ -824,12 +827,12 @@ def look(host, tgt, mark, was=None, options=()):
     if unread:
         raise KiwiError("%s: its disks could not all be listed (%s failed)" % (host.name, ", ".join(unread)))
     out = {"booted": next((w[7:].strip() for w in said if w.startswith("booted ") and re.fullmatch(r"[0-9a-f-]{8,64}", w[7:].strip())), ""),
-           "tool": "tool" in said, "ram": "ram" in said, "system": [], "open": [], "data": [], "plain": [], "missing": [], "twice": [], "also": [], "other": [], "boot": []}
+           "tool": "tool" in said, "ram": "ram" in said, "system": [], "open": [], "data": [], "plain": [], "missing": [], "twice": [], "copy": [], "also": [], "other": [], "boot": []}
     for line in said:
         w = line.split()
         kind = w[0] if w else ""
         # (the last field is a folder, which may have a space: a STACK_DIR, a data disk's mount point. A review, 25 Dec 2026)
-        w = line.split(None, {"system": 3, "data": 4, "open": 2, "plain": 3, "other": 4, "missing": 1, "twice": 1, "also": 1}.get(kind, -1))
+        w = line.split(None, {"system": 3, "data": 4, "open": 2, "plain": 3, "other": 4, "missing": 1, "twice": 1, "copy": 1, "also": 1}.get(kind, -1))
         n = len(w)
         if kind in ("system", "data"):
             if n != {"system": 4, "data": 5}[kind] or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", w[2]) or not w[3].isdigit():
@@ -841,13 +844,13 @@ def look(host, tgt, mark, was=None, options=()):
             out["plain"].append({"dev": w[1], "size": w[2], "at": "" if w[3] == "-" else w[3]})
         elif kind == "other" and n == 5:            # (a header that does not say its LUKS id: no id)
             out["other"].append({"dev": w[1], "uuid": "" if w[2] == "-" else w[2], "size": w[3], "at": "" if w[4] == "-" else w[4]})
-        elif kind in ("missing", "twice", "also") and n == 2:
+        elif kind in ("missing", "twice", "copy", "also") and n == 2:
             out[kind] += [] if kind == "also" and w[1] in out["also"] else [w[1]]       # (a volume group on several of its volumes)
         elif kind == "boot" and n == 2:
             out["boot"] += [] if w[1] in out["boot"] else [w[1]]
         elif kind == "sought" and n == 2:
             out["sought"] = out.get("sought", []) + [w[1]]
-        elif kind in ("open", "plain", "other", "missing", "twice", "also", "boot", "sought"):
+        elif kind in ("open", "plain", "other", "missing", "twice", "copy", "also", "boot", "sought"):
             # (one left out in silence could be a disk in the clear that nobody is told of)
             raise KiwiError("%s: what it said of a disk does not read (%s)" % (host.name, line.strip()[:120]))
     return out
@@ -1096,6 +1099,7 @@ def remains(found, rented=False, why_not="", had=(), copy=""):
     out += ["Not attached, so not erased: the data disk at %s." % x for x in found["missing"]]
     if not rented:
         out += ["Not erased: the data disk at %s. %s." % (x, TWICE) for x in found["twice"]]
+        out += ["Not erased: the disk at %s. %s." % (x, COPY) for x in found.get("copy") or []]
     if not rented:
         out += ["Not set up by Kiwi, so not touched: the LUKS disk %s%s." % (d["dev"], " at " + d["at"] if d["at"] else "") for d in found["other"]]
         out += ["Not encrypted, so still readable: %s%s. Erase it yourself." % (d["dev"], " (%s)" % d["at"] if d["at"] else "") for d in found["plain"]]
@@ -1107,6 +1111,7 @@ def remains(found, rented=False, why_not="", had=(), copy=""):
 
 # (a copy of the disk, or the same disk on two paths, multipath: the look does not tell them apart)
 TWICE = "Two devices have its LUKS id: a copy of it, or one disk on two paths"
+COPY = "It has the LUKS id of the data disk, and is another disk than at the last apply: a copy of it"
 
 
 AWAY, UNKNOWN = "not attached, so not erased", "not known whether it is erased"       # (kept: what no provider's format reaches)
@@ -1125,6 +1130,7 @@ def kept(found, got=None, rented=False, had=()):
     out += [{"disk": "LUKS UUID " + x, "why": AWAY} for x in had if x not in there and x not in other]
     out += [{"disk": other[x]["dev"], "why": "not in its settings any more, so not erased"} for x in had if x not in there and x in other]
     out += [{"disk": x, "why": "two devices have its LUKS id, so not erased"} for x in found["twice"]]
+    out += [{"disk": x, "why": "a copy of the data disk, so not erased"} for x in found.get("copy") or []]
     out += [{"disk": d["at"] or d["dev"], "why": "still opens with its LUKS key" if d["uuid"] in got["left"] else
              "not known whether its LUKS keys are gone"} for d in found["data"] if got and d["uuid"] in got["left"] + got["unsure"]]
     return formatted(out) if rented else out

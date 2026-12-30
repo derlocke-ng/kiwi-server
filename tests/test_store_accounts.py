@@ -467,8 +467,9 @@ class Accounts(tk.StoreBase):
         c = self.c
         c.switch_to_accounts()
         c.lock_store()
-        with mock.patch.object(c.store, "_swap_in", side_effect=OSError("disk full")):
-            self.assertFalse(c.open_with_recovery(self.recovery))
+        with mock.patch.object(c.store, "_swap_in", side_effect=OSError("disk full")), mock.patch.object(util, "warn"), \
+                self.assertRaises(c.StoreStuck):            # (a full disk is no wrong key)
+            c.open_with_recovery(self.recovery)
         self.assertTrue(c.store.swap_begun())
         self.assertTrue(c.open_with_recovery(self.recovery))
         self.assertFalse(c.store.swap_begun())

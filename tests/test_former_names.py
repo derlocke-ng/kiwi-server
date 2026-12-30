@@ -233,6 +233,7 @@ class TestControlNode(Net):
         write(self.f.resolve_path("secrets/pins.json"), '{"%s": "x"}' % (clientagent.SIGNING % "desk"))
         fleetstate.change(self.f.dir, lambda st: st.update(control_url="https://" + NEW, control_names=[OLD], desktop_at={"desk": OLD}))
         self.c = controlmod.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "run"))
+        self.enterContext(mock.patch.object(self.c, "locked", lambda: False))       # (while the store is closed nothing is noted)
 
     def at(self):
         return fleetstate.read(self.f.dir).get("desktop_at")

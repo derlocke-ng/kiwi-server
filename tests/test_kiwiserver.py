@@ -19094,8 +19094,6 @@ class TestStoreKinds(StoreBase):
             self.assertIn(b"# only in memory", kept)
             self.assertIn("look whether a setting is missing", str(again.audit_tail(8)))
             util.write_bytes(st.file, util.read_bytes(st.file)[:-1], 0o600)
-            os.unlink(os.path.join(ram, c.NOTE)) if os.path.exists(os.path.join(ram, c.NOTE)) else None
-            util.write_text(os.path.join(ram, name), text, 0o600)
             c, text = machine_restarts()
             # what a controller pushes after a restart of the container is taken in, by the key on its own encrypted disk
             key = c._identity
@@ -21472,8 +21470,12 @@ class TestControllerLan(WebBase):
         # a controller's token: where the control node is, its LAN addresses (Kiwi's second way)
         with mock.patch.object(self.c, "controller", lambda tok: "kiwi-phone" if tok == "good" else None), \
                 mock.patch.object(self.c, "where", lambda: {"name": "control.damson.internal", "lan": ["192.168.2.71"]}):
-            code, body = self.raw("/api/control/where", headers={"Authorization": "Bearer good"})
+            with mock.patch.object(self.c, "locked", lambda: False):
+                code, body = self.raw("/api/control/where", headers={"Authorization": "Bearer good"})
             self.assertEqual((code, json.loads(body)), (200, {"name": "control.damson.internal", "lan": ["192.168.2.71"]}))
+            with mock.patch.object(self.c, "locked", lambda: True):         # (closed: it says so, the names are in the store)
+                code, body = self.raw("/api/control/where", headers={"Authorization": "Bearer good"})
+            self.assertEqual((code, json.loads(body)["closed"]), (403, True))
 
 class TestWeb(WebBase):
     """The control page's own pages."""
@@ -21520,7 +21522,8 @@ class TestWeb(WebBase):
         log = logging.getLogger("uvicorn.error")
         log.addHandler(catch)
         self.addCleanup(log.removeHandler, catch)
-        with mock.patch.object(self.c, "join", mock.Mock(side_effect=KiwiError("the inner workings"))):
+        with mock.patch.object(self.c, "join", mock.Mock(side_effect=KiwiError("the inner workings"))), \
+                mock.patch.object(self.c, "locked", lambda: False):             # (closed, it would say that it is closed)
             status, body = post({"code": "c", "name": "laptop", "key": "k"})
             # the server's own, as before: logged by the server's thread, which may come a moment after the answer
             for _ in range(200):

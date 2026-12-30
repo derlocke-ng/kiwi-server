@@ -1,0 +1,300 @@
+"""The part of a laptop's boot system that unlocks its disk away from home (away.py; docs/design/unlock.md, "Away from home"). Kiwi Agent puts it
+there with the disk's second LUKS slot and takes it out with it.
+
+Clevis tries one slot after the other, and away from home the one for home first: its LAN address leads nowhere there, which takes minutes. So a loop
+beside Clevis's own asks for the second slot alone, each second, from the moment the disk's password is asked for. It answers the prompt as Clevis
+does; a typed LUKS password is taken all the while and waits for nothing here.
+
+- **At home it asks nothing:** while a Tang server for home answers from where the laptop is, that one decides.
+- **A cable:** the address that Clevis asked for (Debian), or one that this asks for when the cable came later.
+- **A phone's USB tethering** never takes the network of home away (backlog 411): Debian's DHCP client takes the first answer from any card, so a
+  phone's cards have a network namespace of their own, with a loop of its own. It waits for what the cable's loop found out. A LAN adapter may have the
+  same driver as a phone (cdc_ncm), so the loop there tries the slots for home too, when their Tang server answers there. On Fedora, NetworkManager
+  gives a phone's card the way out only where no other card has one."""
+import hashlib
+
+DIR = "/etc/kiwi-away"
+DRIVERS = ("rndis_host", "cdc_ether", "cdc_ncm")
+PORTS = "7[67][0-9][0-9]"           # the public parts' ports on the masters (unlock.relay_port)
+
+LOOP = r'''#!/bin/bash
+# Kiwi Agent: in the boot system. While this disk's password is asked for, its Tang server away from home is asked too (kiwi-server's awayboot.py).
+#   loop lan      Debian: by the cable       loop phone    Debian: by a phone's USB tethering, in a network namespace of its own
+#   loop nm       Fedora: by either, through NetworkManager       loop stop     that network is taken down
+# shellcheck disable=SC1091
+how=${1:-nm}; W=/run/kiwi-away; mkdir -p "$W"
+up() { local t; read -r t _ < /proc/uptime; echo "${t%%.*}"; }
+say() { echo "kiwi-away $how, $(up) s: $*"; }
+if [ "$how" = stop ]; then
+    [ ! -e "$W/nm" ] || nmcli connection delete kiwi-away-lan kiwi-away-phone >/dev/null 2>&1
+    rm -f /run/NetworkManager/system-connections/kiwi-away-*.nmconnection "$W/nm"; exit 0
+fi
+. clevis-luks-common-functions
+set +e
+cards() { local d; for d in /sys/class/net/*; do [ ! -e "$d/device" ] || echo "${d##*/}"; done; }
+plugged() { [ "$(cat "/sys/class/net/$1/carrier" 2>/dev/null)" = 1 ]; }
+askers() { ps -o pid,args 2>/dev/null | awk '/cryptsetup\/askpass|plymouth ask-for-password/ && !/awk/ {print $1}'; }
+asked() {       # the disks whose password is asked for now
+    local q
+    if [ -d /run/systemd/ask-password ]; then sed -n 's/^Id=cryptsetup://p' /run/systemd/ask-password/ask.* 2>/dev/null
+    else for q in $(askers); do tr '\0' '\n' < "/proc/$q/environ" 2>/dev/null | sed -n 's/^CRYPTTAB_SOURCE=//p'; done; fi | sort -u
+}
+answer() {      # DISK: the key on stdin, to whoever asks for that disk's
+    local q id s key; key=$(cat)
+    if [ -d /run/systemd/ask-password ]; then
+        for q in /run/systemd/ask-password/ask.*; do
+            id=$(sed -n 's/^Id=cryptsetup://p' "$q" 2>/dev/null); s=$(sed -n 's/^Socket=//p' "$q" 2>/dev/null)
+            [ -n "$id" ] && [ "$id" = "$1" ] && [ -S "$s" ] && printf %s "$key" | /usr/lib/systemd/systemd-reply-password 1 "$s" && return 0
+        done
+    elif [ -p /lib/cryptsetup/passfifo ] && asked | grep -qxF "$1"; then      # (nobody reads it any more: the key waits for no other question)
+        printf %s "$key" | timeout 2 sh -c 'cat > /lib/cryptsetup/passfifo' && return 0
+    fi
+    return 1
+}
+try() {         # DISK SLOT: once
+    local key
+    key=$(timeout 15 bash -c '. clevis-luks-common-functions; clevis_luks_unlock_device_by_slot "$1" "$2" skip-check' - "$1" "$2" 2>/dev/null)
+    [ -n "$key" ] && printf %s "$key" | answer "$1" && say "$1 unlocked by slot $2"
+}
+declare -A again home homes aways busy
+known() {       # DISK: its Clevis slots, read once: `aways` with the masters' public port, `homes` the others, with their addresses
+    local line
+    [ -n "${aways[$1]+there}" ] && return 0
+    homes[$1]=; aways[$1]=
+    while IFS= read -r line; do
+        if [[ $line =~ \"http://[^\"]*:@PORTS@\" ]]; then aways[$1]+=" ${line%%:*}"
+        elif [[ $line == *'"url":'* ]]; then homes[$1]+=" ${line%%:*}"; home[urls]+=" $(grep -oE '"url":"[^"]*"' <<< "$line" | cut -d'"' -f4 | tr '\n' ' ')"; fi
+    done < <(clevis luks list -d "$1" 2>/dev/null)
+}
+at_home() {     # does a Tang server for home answer from here? Asked again after 30 s
+    local u p; local -a pids=()
+    [ "$(up)" -lt "${home[next]:-0}" ] && return "${home[no]}"
+    home[no]=1
+    for u in ${home[urls]}; do curl -sg -o /dev/null --connect-timeout 2 --max-time 3 "$u/adv" 2>/dev/null & pids+=($!); done
+    for p in "${pids[@]}"; do wait "$p" && home[no]=0; done
+    home[next]=$(($(up) + 30)); return "${home[no]}"
+}
+address() {     # CARD: one by DHCP, with its way out and DNS (@DIR@/dhcp)
+    udhcpc -i "$1" -n -q -t 3 -T 1 -s @DIR@/dhcp >/dev/null 2>&1 && say "$1 has an address"
+}
+way_out() { [ -n "$(ip -4 route show default)" ]; }
+network() {     # what is missing for a way out is asked for first
+    local c i now state; now=$(up)
+    case $how in
+    nm) if [ ! -e "$W/nm" ]; then
+            mkdir -p /run/NetworkManager/initrd /run/NetworkManager/system-connections; : > "$W/nm"
+            for c in lan phone; do ( umask 077; cat "@DIR@/$c.nmconnection" > "/run/NetworkManager/system-connections/kiwi-away-$c.nmconnection" ); done
+            : > /run/NetworkManager/initrd/neednet
+            if nmcli general status >/dev/null 2>&1; then nmcli connection reload; else systemctl start --no-block nm-initrd.service; fi
+        fi ;;
+    phone) for c in $(cards); do        # (by its number: a card that was pulled and put in again is another one)
+            i=$(cat "/sys/class/net/$c/ifindex" 2>/dev/null); [ -n "$i" ] && [ "$now" -ge "${again[$i]:-0}" ] || continue
+            ip link set "$c" up; again[$i]=$((now + 5)); address "$c" && again[$i]=$((now + 600))
+        done ;;
+    lan) # Clevis asks for an address where a cable is in when it starts, and tells its DNS servers here. A cable that comes later is ours
+        state=none
+        for c in $(cards); do ip link set "$c" up 2>/dev/null; plugged "$c" && state=cable; done
+        if way_out; then
+            grep -qs '^nameserver' /etc/resolv.conf || sed -n "s/^IPV4DNS[01]='*\([0-9.]*\)'*$/nameserver \1/p" /run/net-*.conf 2>/dev/null | grep -v ' 0\.0\.0\.0$' >> /etc/resolv.conf
+            if at_home; then state=home; else state=away; fi
+        elif [ "$state" = cable ] && [ $((now - first)) -ge 20 ]; then
+            state=away
+            pidof ipconfig >/dev/null || for c in $(cards); do
+                plugged "$c" && [ "$now" -ge "${again[$c]:-0}" ] || continue
+                again[$c]=$((now + 10)); address "$c" && echo "$c" >> "$W/lan"
+            done
+        fi
+        echo "$state" > "$W/state.new" && mv -f "$W/state.new" "$W/state" ;;      # (for the phone's loop: it asks only when this one is not at home)
+    esac
+    way_out
+}
+which() {       # DISK: the slots to try from here
+    if at_home; then [ "$how" != phone ] || echo "${homes[$1]}"        # (a LAN adapter with a phone's driver; else Clevis itself asks at home)
+    elif [ "$how" != phone ]; then echo "${aways[$1]}"
+    else case $(cat "$W/state" 2>/dev/null) in none|away) echo "${aways[$1]}" ;; esac; fi
+}
+if [ "$how" = phone ]; then     # (this namespace's own cards, and DNS servers of its own)
+    mount -t sysfs sysfs /sys; : > "$W/phone.resolv"; [ -e /etc/resolv.conf ] || : > /etc/resolv.conf; mount --bind "$W/phone.resolv" /etc/resolv.conf
+fi
+first='' pause=1
+while sleep "$pause"; do
+    disks=$(asked); [ -n "$disks" ] || continue
+    first=${first:-$(up)}; [ $(($(up) - first)) -lt 300 ] || pause=5
+    for d in $disks; do known "$d"; done
+    network || continue
+    for d in $disks; do
+        for s in $(which "$d"); do      # (each by itself: the one that leads nowhere holds up no other)
+            if [ -n "${busy[$d $s]:-}" ] && kill -0 "${busy[$d $s]}" 2>/dev/null; then continue; fi
+            try "$d" "$s" & busy[$d $s]=$!
+        done
+    done
+done
+'''.replace("@PORTS@", PORTS).replace("@DIR@", DIR)
+
+DHCP = r'''#!/bin/sh
+# udhcpc's script (loop): the address of a card, its way out and its DNS servers
+# shellcheck disable=SC2154
+case ${1:-} in bound|renew) ;; *) exit 0 ;; esac
+ip addr flush dev "$interface"; ip addr add "$ip/${mask:-24}" dev "$interface"
+[ -z "${router:-}" ] || ip route replace default via "${router%% *}" dev "$interface" metric "$((100 + $(cat "/sys/class/net/$interface/ifindex")))"
+[ -z "${dns:-}" ] || for d in $dns; do echo "nameserver $d"; done > /etc/resolv.conf
+'''
+
+CARD = r'''#!/bin/sh
+# In the boot system (Debian): a phone's USB network cards into the namespace of its loop. [CARD], from udev
+p=$(cat /run/kiwi-away/phone.pid 2>/dev/null) && [ -d "/proc/$p" ] || exit 0
+[ $# -gt 0 ] || { cd /sys/class/net && set -- *; }
+for c in "$@"; do
+    case $(basename "$(readlink "/sys/class/net/$c/device/driver")") in @DRIVERS@) ip link set "$c" netns "$p" ;; esac
+done
+'''.replace("@DRIVERS@", "|".join(DRIVERS))
+
+RULES = '''# in the boot system only (Kiwi Agent): a phone's USB tethering stays apart from the computer's own network
+ACTION=="add", SUBSYSTEM=="net", DRIVERS=="%s", RUN+="%s/card $name"
+''' % ("|".join(DRIVERS), DIR)
+
+HOOK = r'''#!/bin/sh
+# initramfs-tools (Kiwi Agent): what unlocks this disk away from home, beside clevis-initramfs
+case ${1:-} in prereqs) echo clevis; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+manual_add_modules xhci-pci ehci-pci @DRIVERS@      # MODULES=dep leaves them out, the USB controller too
+for f in bash timeout unshare curl; do copy_exec "/usr/bin/$f"; done
+for f in loop dhcp card; do copy_file script "@DIR@/$f"; done
+mkdir -p "$DESTDIR/usr/lib/udev/rules.d"; cp -p "@DIR@/91-kiwi-away.rules" "$DESTDIR/usr/lib/udev/rules.d/"
+'''.replace("@DRIVERS@", " ".join(DRIVERS)).replace("@DIR@", DIR)
+
+PREMOUNT = r'''#!/bin/sh
+# initramfs-tools (Kiwi Agent): both loops start, the phone's in a network namespace of its own. Nothing here is waited for
+case ${1:-} in prereqs) echo udev; exit 0 ;; esac
+mkdir -p /run/kiwi-away
+@DIR@/loop lan </dev/null >/run/kiwi-away/lan.log 2>&1 &
+echo $! > /run/kiwi-away/lan.pid
+unshare -n -m --propagation private @DIR@/loop phone </dev/null >/run/kiwi-away/phone.log 2>&1 &
+p=$!
+(   i=0
+    while [ "$(readlink /proc/$p/ns/net)" = "$(readlink /proc/1/ns/net)" ] && [ $i -lt 50 ]; do sleep .1; i=$((i + 1)); done
+    [ $i -lt 50 ] || exit 0
+    echo $p > /run/kiwi-away/phone.pid
+    @DIR@/card          # the cards that are there already; later ones come from udev
+) </dev/null >/dev/null 2>&1 &
+exit 0
+'''.replace("@DIR@", DIR)
+
+BOTTOM = r'''#!/bin/sh
+# initramfs-tools (Kiwi Agent): the disk is open: the loops end, and with the last process of the phone's namespace that too. Its cards are the
+# system's again then
+case ${1:-} in prereqs) echo; exit 0 ;; esac
+p=$(cat /run/kiwi-away/phone.pid 2>/dev/null) && n=$(readlink "/proc/$p/ns/net") && [ "$n" != "$(readlink /proc/1/ns/net)" ] &&
+    for q in /proc/[0-9]*; do [ "$(readlink "$q/ns/net")" != "$n" ] || kill -9 "${q#/proc/}"; done
+kill "$(cat /run/kiwi-away/lan.pid)" 2>/dev/null
+for c in $(cat /run/kiwi-away/lan 2>/dev/null); do ip addr flush dev "$c"; ip link set "$c" down; done
+exit 0
+'''
+
+SERVICE = '''[Unit]
+Description=Unlock this disk away from home (Kiwi Agent)
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+After=systemd-journald.socket systemd-udevd.service
+Before=initrd-switch-root.target
+Conflicts=initrd-switch-root.target shutdown.target
+
+[Service]
+ExecStart=%s/loop nm
+ExecStopPost=-%s/loop stop
+''' % (DIR, DIR)
+
+LAN = '''[connection]
+id=kiwi-away-lan
+uuid=5d0b8f3e-0c7e-4f0e-9a52-4b1f0a461460
+type=ethernet
+autoconnect-priority=-100
+multi-connect=3
+
+[ipv4]
+method=auto
+may-fail=true
+
+[ipv6]
+method=auto
+may-fail=true
+'''
+
+PHONE = '''[connection]
+id=kiwi-away-phone
+uuid=5d0b8f3e-0c7e-4f0e-9a52-4b1f0a461461
+type=ethernet
+autoconnect-priority=100
+multi-connect=3
+
+[match]
+driver=%s;
+
+[ipv4]
+method=auto
+route-metric=5000
+may-fail=true
+
+[ipv6]
+method=disabled
+''' % ";".join(DRIVERS)
+
+WANTS = "/etc/systemd/system/sysinit.target.wants/kiwi-away.service"
+UNIT = "/etc/systemd/system/kiwi-away.service"
+DRACUT = '''# Kiwi Agent: what unlocks this disk away from home (%s)
+add_dracutmodules+=" network-manager clevis clevis-pin-tang clevis-pin-sss "
+add_drivers+=" usbnet %s "
+install_items+=" %s/loop %s/lan.nmconnection %s/phone.nmconnection %s %s "
+install_items+=" bash awk cat curl cut grep ip mv nmcli ps rm sed sleep sort timeout tr "
+''' % (DIR, " ".join(DRIVERS), DIR, DIR, DIR, UNIT, WANTS)
+
+TOOLS = "/etc/initramfs-tools"
+DEBIAN = ((DIR + "/loop", 755, LOOP), (DIR + "/dhcp", 755, DHCP), (DIR + "/card", 755, CARD), (DIR + "/91-kiwi-away.rules", 644, RULES),
+          (TOOLS + "/hooks/kiwi-away", 755, HOOK), (TOOLS + "/scripts/init-premount/kiwi-away", 755, PREMOUNT), (TOOLS + "/scripts/local-bottom/kiwi-away", 755, BOTTOM))
+FEDORA = ((DIR + "/loop", 755, LOOP), (DIR + "/lan.nmconnection", 600, LAN), (DIR + "/phone.nmconnection", 600, PHONE), (UNIT, 644, SERVICE),
+          ("/etc/dracut.conf.d/kiwi-away.conf", 644, DRACUT))
+SUM = hashlib.sha256(repr((DEBIAN, FEDORA)).encode()).hexdigest()[:16]
+_END = "KIWI-AWAY-END"
+
+
+def _write(files):
+    return "".join("    away_file %d %s <<'%s' || return 1\n%s%s\n" % (mode, path, _END, text, _END) for path, mode, text in files)
+
+
+# In Kiwi Agent (clientagent.SCRIPT): `away_boot on` where the disk has its second slot, `off` where it has none
+SH = r'''
+AWAY_BOOT=@SUM@
+away_file() {   # MODE PATH: from stdin
+    mkdir -p "${2%/*}" && cat > "$2.kiwi-new" && chmod "$1" "$2.kiwi-new" && mv -f "$2.kiwi-new" "$2"
+}
+away_debian() {
+@DEBIAN@}
+away_fedora() {
+@FEDORA@    mkdir -p @WANTSDIR@ && ln -sfn ../kiwi-away.service @WANTS@
+}
+away_files_gone() {
+    rm -f @FILES@
+    rmdir @DIR@ 2>/dev/null; return 0
+}
+away_boot() {   # on|off: the part of the boot system that asks its Tang server away from home (awayboot.py), from the next start on
+    local make
+    [ "$1" = off ] || : > "$st/boot.tried"
+    # (an OS image of its own, as Bluefin's, keeps the boot system it came with: Clevis asks for both slots there, one after the other)
+    if command -v rpm-ostree >/dev/null 2>&1; then return 0
+    elif [ -e /usr/share/initramfs-tools/hook-functions ] && command -v update-initramfs >/dev/null 2>&1; then make="update-initramfs -u -k all"
+    elif [ -d /usr/lib/dracut/modules.d ] && command -v dracut >/dev/null 2>&1 && command -v nmcli >/dev/null 2>&1; then make="dracut -f --regenerate-all"
+    else return 0; fi
+    if [ "$1" = off ]; then
+        [ -e "$st/boot.sum" ] || return 0
+        away_files_gone; $make >/dev/null 2>"$err" || { say "its boot system could not be made anew: $(tail -n 1 "$err" | cut -c1-120)"; return 0; }
+        rm -f "$st/boot.sum" "$st/boot.tried"; return 0
+    fi
+    if { if [ "${make%% *}" = dracut ]; then away_fedora; else away_debian; fi; } && $make >/dev/null 2>"$err"; then
+        echo "$AWAY_BOOT" > "$st/boot.sum"; rm -f "$st/boot.tried"; say "it unlocks away from home from its next start"
+    else        # (never a boot system with half of it)
+        say "its boot system could not be made for away from home: $(tail -n 1 "$err" | cut -c1-120)"
+        away_files_gone; $make >/dev/null 2>&1; rm -f "$st/boot.sum"
+    fi
+}
+'''.replace("@DEBIAN@", _write(DEBIAN)).replace("@FEDORA@", _write(FEDORA)).replace("@SUM@", SUM).replace("@WANTSDIR@", WANTS.rsplit("/", 1)[0]) \
+    .replace("@WANTS@", WANTS).replace("@FILES@", " ".join(sorted({p for p, _m, _t in DEBIAN + FEDORA} | {WANTS}))).replace("@DIR@", DIR)

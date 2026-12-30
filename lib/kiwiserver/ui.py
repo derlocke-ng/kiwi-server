@@ -3604,6 +3604,7 @@ def away_row(p, title="Away from home"):
         (str(h), "Automatic for %d h" % h) for h in tangkeys.HOURS]
     line = "LUKS header full: LUKS password away from home" if a["set"] != "off" and a.get("full") else \
         "From its next contact with the network" if a["set"] != "off" and a.get("bound") is False else \
+        "From its next start" if a["set"] != "off" and a.get("start") else \
         "Paused: waits for Unlock disk" if a["set"] == "automatic" and a["acts"] == "on-demand" else \
         "Opens at home too" if a["acts"] == "automatic" and p.get("acts") not in (None, "automatic") else ""
     return row(title, line, lines=0, info=AWAY_INFO if title == "Away from home" else "",

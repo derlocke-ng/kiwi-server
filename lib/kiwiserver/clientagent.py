@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import time
 
-from . import atrest, luks, machineagent, unitsh, util
+from . import atrest, awayboot, luks, machineagent, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-client"
@@ -123,6 +123,7 @@ fi
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
 [ ! -s /var/lib/kiwi-client/unlock.slot ] || [ ! -s /var/lib/kiwi-client/unlock.sum ] || echo "bound_to $(cut -c1-12 /var/lib/kiwi-client/unlock.sum)"
 [ ! -s /var/lib/kiwi-client/away.slot ] || [ ! -s /var/lib/kiwi-client/away.sum ] || echo "away_to $(cut -c1-12 /var/lib/kiwi-client/away.sum)"
+[ ! -s /var/lib/kiwi-client/boot.sum ] || echo "away_boot $([ -d /run/kiwi-away ] && echo ready || echo next)"     # this start had it, or the next one has
 [ ! -s /var/lib/kiwi-client/away.full ] || echo "away_full $(cut -c1-12 /var/lib/kiwi-client/away.full)"
 # two masters, everything through the VPN: which one carries its Internet now (a: its first connection, b: its
 # second), and where that connection asks its master for names, which is the master itself (its first DNS server):
@@ -584,6 +585,7 @@ if [ "${1:-}" = leave ]; then
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
     nft delete table ip kiwi_client_near 2>/dev/null; nft delete table ip kiwi_client_way 2>/dev/null; ip route flush proto 76 2>/dev/null
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
+    away_boot off
     [ -z "$dev" ] || away_gone "$dev" || echo "The disk keeps its binding for away from home. It has no other way in."
     if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot"; then clevis luks unbind -d "$dev" -s "$slot" -f </dev/null >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"
     elif [ -n "$slot" ] && [ -n "$dev" ]; then echo "The disk still unlocks through the network's Tang servers. It has no other way in."; fi
@@ -751,7 +753,7 @@ away() {        # POLICY or nothing: its disk bound to its key behind the master
             away_gone "$dev" || { disksay "its disk keeps its binding for away from home: it has no other way in"; return 0; }
             say "its disk no longer unlocks away from home"
         fi
-        rm -f "$st"/away.*; return 0
+        rm -f "$st"/away.*; away_boot off; return 0
     fi
     printf '%%s' "$cfg" > "$st/away.json"
     sum=$(sha256sum < "$st/away.json" | cut -d' ' -f1)
@@ -775,6 +777,7 @@ away() {        # POLICY or nothing: its disk bound to its key behind the master
     echo "$new" > "$st/away.slot"; echo "$sum" > "$st/away.sum"
     say "its disk unlocks away from home too, by its key at the network's Tang server (slot $new)"
 }
+''' + awayboot.SH.strip("\n").replace("%", "%%") + r'''
 toml_list() { printf '%%s' "$1" | tr ',' '\n' | grep -v '^$' | sed 's/.*/"&"/' | paste -sd, - | sed 's/,/, /g; s/^/[/; s/$/]/'; }
 managed() {     # PROFILE: a managed computer: its people log in with the network's accounts (Kanidm's
     # kanidm-unixd, kept for when it is away), and the network's admins get sudo here
@@ -3174,6 +3177,8 @@ if [ "$out" = 200 ]; then
             && ! { [ -s "$st/away.slot" ] && [ "$(sha256sum < "$st/away.json" | cut -d' ' -f1)" = "$(cat "$st/away.sum" 2>/dev/null)" ]; } \
             && [ "$(sha256sum < "$st/away.json" | cut -d' ' -f1)" != "$(cat "$st/away.full" 2>/dev/null)" ]; then
         away "$(cat "$st/away.json")"            # the same, for away from home
+    elif [ -s "$st/away.slot" ] && [ "$(cat "$st/boot.sum" 2>/dev/null)" != "$AWAY_BOOT" ] && [ -z "$(find "$st/boot.tried" -mmin -1440 2>/dev/null)" ]; then
+        away_boot on                            # what its boot system needs for it, once the slot is there
     elif [ -e /etc/default/grub.d/kiwi-clevis.cfg ] && [ -z "$(find "$st/grub.tried" -mmin -1440 2>/dev/null)" ]; then
         # bound before agent 74: its kernel argument for the network made a laptop away from home wait more than five minutes for DHCP
         # after its typed LUKS password too. clevis-initramfs asks for an address by itself
@@ -3552,7 +3557,7 @@ def parse(text):
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
             out[k] = plain(v)[:200]
         # the sums of the Clevis policies its disk is bound to, for home and for away from home; and the one that found no room (agent 74)
-        elif k in ("bound_to", "away_to", "away_full") and re.fullmatch(r"[0-9a-f]{12}", v):
+        elif k in ("bound_to", "away_to", "away_full") and re.fullmatch(r"[0-9a-f]{12}", v) or k == "away_boot" and v in ("ready", "next"):
             out[k] = v
         elif k == "chassis" and v == "laptop":     # (agent 68)
             out[k] = v

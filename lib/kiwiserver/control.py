@@ -14196,7 +14196,8 @@ class Control:
             renewed, aways = clientagent.tang_waits(fleet, rows), self.aways() if rows else {}
             for row in rows:
                 if row["name"] in aways:        # (bound: its disk has the binding for it; full: its LUKS header has no room for one)
-                    row["away"] = dict(aways[row["name"]], bound="away_to" in row["facts"], full="away_full" in row["facts"])
+                    row["away"] = dict(aways[row["name"]], bound="away_to" in row["facts"], full="away_full" in row["facts"],
+                                       start=row["facts"].get("away_boot") == "next")        # (start: from its next start on)
                 if row["name"] in renewed:
                     row["tang_wait"] = renewed[row["name"]]
                 if row["name"] in waits:

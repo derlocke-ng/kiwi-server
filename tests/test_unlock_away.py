@@ -444,7 +444,7 @@ class TestTheRows(Base):
         f = self.public()
         s = self.servers(f)
         a = away.shown_now(away.shown(f, s), {})["dev-1"]
-        for said, line in (({"bound": False, "full": False}, "From its next contact with the network"), ({"bound": True, "full": False}, ""),
+        for said, line in (({"bound": False, "full": False}, "From its next contact with the network"), ({"bound": True, "full": False}, ""), ({"bound": True, "start": True}, "From its next start"),
                            ({"bound": False, "full": True}, "LUKS header full: LUKS password away from home")):
             self.assertEqual(ui.away_row({"name": "dev-1", "away": dict(a, **said)}).get("sub") or "", line)
             self.assertFalse(ui.away_row({"name": "dev-1", "away": dict(a, set="off", **said)}).get("sub"))

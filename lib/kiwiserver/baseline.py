@@ -45,7 +45,7 @@ _PORT = re.compile(r"^(\d{1,5})(?:-(\d{1,5}))?/(tcp|udp)$")
 
 def applies(host):
     """Does the machine get the nftables firewall and its SSH guard? On uCore kiwi-stack sets up firewalld."""
-    return host.target in TARGETS
+    return systems.get(host.target).FIREWALL == "nftables"
 
 
 def firewall_on(host):
@@ -283,4 +283,4 @@ fs.protected_regular = 2
 
 def sysctl_text(host):
     """The same kernel settings on every server, whatever keeps its firewall."""
-    return SYSCTL if host.target in SYSCTL_TARGETS else ""
+    return SYSCTL if systems.get(host.target).NAME else ""

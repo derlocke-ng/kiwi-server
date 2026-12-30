@@ -125,10 +125,6 @@ CONDITION = "[Service]\nExecCondition=+:/bin/sh -c " + json.dumps(
 def services(host):
     """The role's window step writes the conditions beside the units that are there."""
     units = ["/etc/systemd/system/kiwi-stack-update.service"]
-    how = systems.get(host.target).UPDATES
-    if how == "apt":
-        units.append("/usr/lib/systemd/system/apt-daily-upgrade.service")
-    elif how in ("zincati", "rpm-ostree"):
-        units += ["/usr/lib/systemd/system/%s.service" % u for u in ("rpm-ostreed-automatic", "zincati")]
+    units += ["/usr/lib/systemd/system/%s.service" % u for u in systems.get(host.target).UPDATE_SERVICES]
     return [("/etc/systemd/system/" + path.split("/")[-1] + ".d/05-kiwi-skip.conf", CONDITION, 0o644, "", path)
             for path in units]

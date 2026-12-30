@@ -3,7 +3,10 @@ machine of the network (build.py). Once it runs it is a Debian: its window, its 
 import os
 import re
 
-from ..debian import COMPLIANCE as _DEBIAN_WORDS, ROOT_ERROR, SSH_FROM_ERROR, adopt_files, boot, os_updates, window_files  # noqa: F401
+from .. import _recovery as recovery  # noqa: F401
+from .._nftables import FIREWALL, baseline_lines, baseline_settings  # noqa: F401
+from ..debian import (COMPLIANCE as _DEBIAN_WORDS, ROOT_ERROR, SSH_FROM_ERROR, UPDATE_SERVICES,  # noqa: F401
+                      adopt_files, boot, firmware_restart, os_updates, window_files)
 
 from . import actions, disk, media  # noqa: F401
 
@@ -23,7 +26,6 @@ PASSWORD_ON_MEDIA = False
 BOOT = boot.NAME
 BOOT_SSH_PORT = boot.SSH_PORT
 UPDATES = "apt"
-FIREWALL = "nftables"
 RUNTIME = "packages"
 IN_RAM = SWITCHES = ROLLBACK = False
 LIKE = "debian"

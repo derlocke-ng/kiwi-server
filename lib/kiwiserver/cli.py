@@ -35,7 +35,7 @@ from .config import TARGETS
 from .targets.armbian import build as armbian_build, image as armbian_t  # noqa: F401 (old imports)
 from .targets.coreos import install as coreos_t  # noqa: F401
 from .targets.coreos.disk import COREOS_LUKS_MIB  # noqa: F401
-from .targets.coreos_ram import live as ram_t
+from .targets.coreos_ram import live as ram_t  # noqa: F401 (old import)
 from .targets.debian import install as debian_t  # noqa: F401
 from .util import KiwiError
 
@@ -4477,8 +4477,7 @@ def _renewal(fleet, h, client, role=lambda: None, well=lambda: [], ready=lambda:
     """The change of a master's OS image (renew.py), with the network's memory and the machine's own state."""
     def keep():
         tgt = remote.reach(h)
-        ram_t.keep(h, tgt)
-        ram_t.kept_now(fleet, h.name)
+        systems.get(h.target).persistence().save(fleet, h, tgt)
     return renewmod.Renewal(fleet, h, client, lambda: fleet_state(fleet), lambda fn: change_state(fleet, fn), role, well, keep, ready, reach=reach)
 
 
@@ -4587,10 +4586,8 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
         had = _renewal(fleet, h, None).look()[0]
         if not osimagemod.made(had):        # (never "update complete" for one nobody could look at)
             raise KiwiError("the release it runs could not be read")
-        stream, newest = str(h.cfg["coreos"]["stream"]), ""
-        newest = osimagemod.latest(stream)
-        if not newest:                      # (nobody answered here: what the machine heard itself, at most a day ago)
-            newest = remote.run(remote.reach(h), "head -n 1 %s 2>/dev/null || true" % osimagemod.NEWER).decode(errors="replace").strip()
+        image = systems.get(h.target).renewal
+        stream, newest = image.latest(h)
         if not newest:
             util.warn("%s: nobody could say which OS image is the newest. It stays on %s" % (h.name, had))
         if not osimagemod.newer(newest, had):
@@ -4616,11 +4613,11 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
         its, r.media_dir = r.media_dir, media_dir
         try:
             if not controller:
-                renewmod.tidy(cache, media_dir)
-            renewmod.room(cache, media_dir, newest)
+                image.tidy(cache, media_dir)
+            image.room(cache, media_dir, newest)
             isomod.room_for(media_dir, h.name, isomod.THIN_ROOM if thin.wanted() else isomod.MEDIA_ROOM)
             isomod.LAN_CACHE = lan_cache(fleet, roles, ms, cache)
-            version = renewmod.stock_version(isomod.fcos_base_iso(r.tc, stream, cache))
+            version = image.stock_version(image.base_iso(r.tc, stream, cache))
             if not osimagemod.newer(version, had):
                 util.say("%s: update held: OS image %s cannot be fetched yet. Try again later." % (h.name, newest))
                 return None
@@ -4636,7 +4633,7 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
             r.media_dir = its
             _drop_made(media_dir, h.name)
             if not controller:
-                renewmod.tidy(cache, media_dir)
+                image.tidy(cache, media_dir)
         if renewal.through() == "back":
             if not renewal.started:
                 raise KiwiError("%s is on the OS image before (%s): %s could not be started there (%s)."
@@ -7224,8 +7221,8 @@ def cmd_apply(args):
                 util.warn("%s: apply --no-run sends the role script with its secrets without replacing the one-time LUKS password. "
                           "Run apply on the new installation to replace it." % h.name)
             script = scripts[h.name]
-            if not args.no_run and systems.get(h.target).IN_RAM and ram_t.put_back(h, tgt):
-                util.say("%s: its certificates are back from the network data" % h.name)
+            if not args.no_run and hasattr(system, "persistence"):
+                system.persistence().restore(h, tgt)
             atrestmod.check(h, tgt)     # no secret onto a disk that is not encrypted (docs/security.md, Encrypted disks)
             if not args.no_run and unlock.put_data_keys(h, tgt):    # (on stdin, onto its encrypted system disk: never in the script)
                 util.say("%s: the key of its data disk is on its system disk" % h.name)
@@ -7330,9 +7327,8 @@ def cmd_apply(args):
                                 leases.pop(name, None)
                         with book:
                             change_state(fleet, lease_note)
-                if systems.get(h.target).IN_RAM:    # RAM forgets: the fleet keeps what the next boot needs
-                    ram_t.keep(h, tgt)
-                    ram_t.kept_now(fleet, h.name)
+                if hasattr(system, "persistence"):
+                    system.persistence().save(fleet, h, tgt)
             unlock.forget_images(h)
             if os.environ.get("KIWI_CONTROL_HOST") == h.name:
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key
@@ -7590,7 +7586,7 @@ def cmd_apply(args):
                         images_failed.discard(h.name)
                         raise KiwiError("the container images were not updated")
                     raise KiwiError("its role failed")
-            if systems.get(h.target).IN_RAM and reboot and renewmod.record(fleet_state(fleet), h.name):
+            if hasattr(systems.get(h.target), "renewal") and reboot and renewmod.record(fleet_state(fleet), h.name):
                 # a change of its OS image that broke off: first to its end, whatever state the machine is in
                 try:
                     ended, why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []), lambda h=h: others_carry(h))
@@ -7680,7 +7676,7 @@ def cmd_apply(args):
                 raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, "; ".join(what), left))
             util.say("%s: %s, no container reports unhealthy%s" % (h.name, "its %s" % util.count(len(asked), "service answers", "services answer")
                                                             if asked else "it has no service to ask", through))
-            if reboot and systems.get(h.target).IN_RAM and h.name not in waiting:
+            if reboot and hasattr(systems.get(h.target), "renewal") and h.name not in waiting:
                 # nothing is ever staged on a system in RAM: a newer image, and a start from it (renew.py)
                 looks = []                  # what is not well there, look by look: the first one is from before the new image
 
@@ -9710,7 +9706,7 @@ def cmd_watch(args):
     """Home pushes: a RAM master that booted waits blank until its role comes; this sends it,
     and keeps the fleet's copies of a running one fresh."""
     if args.timer:
-        return ram_t.watch_timer(os.path.abspath(args.fleet), args.timer == "on")
+        return systems.watch_target().persistence().watch_timer(os.path.abspath(args.fleet), args.timer == "on")
     while True:
         copy = _open_for_watch(args.fleet)
         try:
@@ -9746,18 +9742,17 @@ def _open_for_watch(path):
 def _watch_once(args):
     """One look at every RAM master of the fleet."""
     fleet, roles, ms = load(args)
-    hosts = [h for h in fleet.select(args.hosts) if systems.get(h.target).IN_RAM]
+    hosts = [h for h in fleet.select(args.hosts) if hasattr(systems.get(h.target), "persistence")]
     if not hosts:
-        raise KiwiError("no coreos-ram machine to watch in %s" % args.fleet)
+        raise KiwiError("no %s machine to watch in %s" % (systems.watch_target().NAME, args.fleet))
     for h in hosts:
         try:
             rolesmod.resolve_settings(roles[h.role], h, ms)     # where its stack and addresses are
         except KiwiError as e:
             util.warn("%s: %s" % (h.name, e))
             continue
-        # its key is the fleet's own: on record for its addresses before the first look,
-        # also on a computer that never built its image
-        ram_t.pin(h, ram_t.host_key(h)[1], fleet.resolve_path("secrets/known_hosts"))
+        running = systems.get(h.target).persistence()
+        running.pin_host(fleet, h)
         a = argparse.Namespace(**vars(args))
         a.hosts, a.no_run, a.watching = [h.name], False, True
         rec = renewmod.record(fleet_state(fleet), h.name)
@@ -9791,7 +9786,7 @@ def _watch_once(args):
         except KiwiError as e:                  # (the next master gets its look all the same)
             util.warn("%s: %s" % (h.name, e))
             continue
-        st = ram_t.state(tgt)
+        st = running.state(tgt)
 
         def note(tried=False, **more):
             # The provider may be away while the master itself answers. Its answer and this try count all the same.
@@ -9824,10 +9819,9 @@ def _watch_once(args):
             else:
                 if images:
                     note(images_left=False)
-        elif st == "ready" and ram_t.keep_due(fleet, h.name):
+        elif st == "ready" and running.keep_due(fleet, h.name):
             try:                    # a certificate may have been renewed
-                ram_t.keep(h, tgt)
-                ram_t.kept_now(fleet, h.name)
+                running.save(fleet, h, tgt)
             except KiwiError as e:
                 util.warn("%s: what the network data keeps of it is not refreshed: %s" % (h.name, e))
         elif st != "ready":

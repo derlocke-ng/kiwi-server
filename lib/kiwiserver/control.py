@@ -16992,4 +16992,4 @@ class Control:
         except (OSError, ValueError):
             return False
         default = (data.get("defaults") or {}).get("target")
-        return any(systems.get((h or {}).get("target") or default).IN_RAM for h in (data.get("hosts") or {}).values())
+        return any(hasattr(systems.get((h or {}).get("target") or default), "persistence") for h in (data.get("hosts") or {}).values())

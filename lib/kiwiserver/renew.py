@@ -28,7 +28,8 @@ import time
 
 from . import targets as systems
 from . import facts, install, osimage, providers, remote, thin, updateskip, util
-from .targets.coreos_ram import live as ram
+from .targets.coreos_ram import live as ram  # noqa: F401 (old imports)
+from .targets.coreos_ram.renewal import LOOK, SPARE, STOCK, STOCK_ROOM, room, stock_version, tidy  # noqa: F401
 from .util import KiwiError
 
 KEY = "os_image"                # in the fleet's state: {machine: how far its new image is}
@@ -39,10 +40,6 @@ STOPPING = 960                  # ...and that a power-off may take before it cou
 TRIES = 3                       # how often its role is sent, and how often a start is asked for, before it goes back
 HOLD = 8 * 86400                # an image that did not work is not tried again unasked for so long (a window comes every week)
 CLEAN_AGAIN = 1800              # seconds between two tries to delete an image at the provider
-STOCK_ROOM = 1300 << 20         # Fedora's live ISO (1.0 GB in December 2026)
-SPARE = 1 << 30                 # ...and what stays free on the disk
-STOCK = re.compile(r"^fedora-coreos-(\d+\.\d+\.\d+\.\d+)-live(?:-iso)?\.([a-z0-9_]+)\.iso$")
-LOOK = 'echo "image $(. /etc/os-release; echo "${OSTREE_VERSION:-}")"\n'
 
 
 class ImagesWaiting(KiwiError):
@@ -90,7 +87,7 @@ def failed(state, name):
 def can(fleet, host):
     """Can Update bring this machine a newer image: through its provider's API, with the network's token?"""
     where = host.provider() or providers.DEFAULT
-    return systems.get(host.target).IN_RAM and providers.supports(where, "servers", "power", "media") \
+    return hasattr(systems.get(host.target), "renewal") and providers.supports(where, "servers", "power", "media") \
         and os.path.isfile(fleet.resolve_path(providers.get(where).token_file()))
 
 
@@ -160,46 +157,6 @@ def told(image, was, problems, notes, quiet, can):
             p.update(hint="In its maintenance window, or now with Update." if os.environ.get("KIWI_CONTROL_HOST") else
                      "Update makes its new OS image and restarts it from there.", actions=facts.actions("image-failed"))
     return False
-
-
-# ---- the image, before anything is taken down ---------------------------------------------------------------------------
-
-def stock_version(path):
-    """The release a stock live ISO is of, by its name. KiwiError when it is none for a rented server (x86_64)."""
-    m = STOCK.match(os.path.basename(path))
-    if not m:
-        raise KiwiError("%s is no Fedora CoreOS live image" % os.path.basename(path))
-    if m.group(2) != "x86_64":
-        raise KiwiError("%s is for another processor (%s)" % (os.path.basename(path), m.group(2)))
-    return m.group(1)
-
-
-def tidy(cache_dir, media_dir):
-    """The stock CoreOS images on a control node's disk that no install media there are made from: a gigabyte each, and
-    fetched again when one is needed. A controller keeps its own."""
-    if not thin.wanted() or not os.path.isdir(cache_dir):
-        return []
-    needed = set()
-    for d, _dirs, files in os.walk(media_dir) if os.path.isdir(media_dir) else ():
-        needed |= {os.path.basename((thin._read(os.path.join(d, f)) or {}).get("base") or "") for f in files if f.endswith(thin.END)}
-    gone = [f for f in sorted(os.listdir(cache_dir)) if STOCK.match(f) and f not in needed]
-    for f in gone:
-        for p in (f, f + ".sig"):
-            with contextlib.suppress(OSError):
-                os.remove(os.path.join(cache_dir, p))
-    return gone
-
-
-def room(cache_dir, media_dir, version, free=None):
-    """KiwiError when the disk has no room for the download, and for the image where it is kept whole."""
-    os.makedirs(cache_dir, exist_ok=True)
-    free = free or (lambda d: os.statvfs(d).f_bavail * os.statvfs(d).f_frsize)
-    there = any((STOCK.match(f) or [None, None])[1] == version for f in os.listdir(cache_dir))
-    need = (0 if there else STOCK_ROOM) + (0 if thin.wanted() else STOCK_ROOM)
-    have = free(cache_dir)
-    if need and have < need + SPARE:
-        raise KiwiError("no room for its new OS image: %.1f GB are free on this disk, %.1f GB are needed. Nothing was changed"
-                        % (have / 1e9, (need + SPARE) / 1e9))
 
 
 # ---- the change of images -----------------------------------------------------------------------------------------------
@@ -508,13 +465,7 @@ class Renewal:
 
     def look(self):
         """(the release it runs, ready|busy|blank|unknown|unreachable). Even an incomplete answer is an answer."""
-        try:
-            out = self.run(self.reach(self.host), LOOK + ram.STATE_PROBE).decode(errors="replace").split("\n")
-        except (KiwiError, OSError):
-            return "", "unreachable"
-        said = [ln.strip() for ln in out if ln.strip()]
-        version = next((ln[6:].strip() for ln in said if ln.startswith("image ")), "")
-        return version, said[-1] if said and said[-1] in ("ready", "busy", "blank") else "unknown"
+        return systems.get(self.host.target).renewal.look(self.host, self.reach, self.run)
 
     def _apply(self):
         self.role()

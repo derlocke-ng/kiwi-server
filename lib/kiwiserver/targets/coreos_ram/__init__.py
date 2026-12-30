@@ -1,7 +1,8 @@
 """Fedora CoreOS in RAM: the live system with its Ignition, started from its media every time (live.py). Masters only."""
+from .._nftables import FIREWALL, baseline_lines, baseline_settings  # noqa: F401
 from .. import _boot as boot
 from .. import _iso_actions as actions  # noqa: F401
-from . import disk, media  # noqa: F401
+from . import disk, media, recovery, renewal  # noqa: F401
 
 NAME = "coreos-ram"
 ADD = ()
@@ -21,11 +22,17 @@ PASSPHRASE = PASSWORD_ON_MEDIA = False
 BOOT = boot.NAME
 BOOT_SSH_PORT = boot.SSH_PORT
 UPDATES = "image"
-FIREWALL = "nftables"
+UPDATE_SERVICES = ()
 RUNTIME = "image"
 IN_RAM = True
 SWITCHES = ROLLBACK = False
 LIKE = "coreos"
+
+
+def persistence():
+    """The fleet keeps this machine's identity and selected state between boots."""
+    from . import live
+    return live
 
 
 def encrypted(cfg):

@@ -1,4 +1,6 @@
 """Debian stable: its installer reads a preseed (install.py) and encrypts the disk with the LUKS password it is given."""
+from .. import _recovery as recovery  # noqa: F401
+from .._nftables import FIREWALL, baseline_lines, baseline_settings  # noqa: F401
 from .. import _iso_actions as actions  # noqa: F401
 from . import boot, disk, media  # noqa: F401
 
@@ -21,7 +23,8 @@ PASSWORD_ON_MEDIA = True
 BOOT = boot.NAME
 BOOT_SSH_PORT = boot.SSH_PORT
 UPDATES = "apt"
-FIREWALL = "nftables"
+UPDATE_SERVICES = ("apt-daily-upgrade",)
+REBOOT_UNIT = "/etc/systemd/system/kiwi-reboot-if-required.service"
 RUNTIME = "packages"
 IN_RAM = SWITCHES = ROLLBACK = False
 LIKE = ""
@@ -46,6 +49,30 @@ def one_time_password(cfg):
 
 def noswap(cfg):
     return str(_block(cfg).get("release") or "trixie").lower() not in OLD
+
+
+def firmware_restart(how, words):
+    """Assume the Kiwi timer only if the machine did not report how it restarts."""
+    from ... import firmware
+    if not how and words:
+        return firmware.window_restart(words)
+
+
+def prepare_restart(script):
+    """Bring an existing reboot unit and its script up to date together."""
+    from .. import WINDOW_MARK, WINDOW_SCRIPT
+    from . import install
+    return ("u=%(path)s\n"
+            "if [ -f \"$u\" ]; then\n"
+            "    if ! grep -q '%(mark)s' %(window)s 2>/dev/null; then\n"
+            "        put %(window)s <<'KIWI_EOF'\n%(script)sKIWI_EOF\n"
+            "    fi\n"
+            "    if ! grep -q %(window)s \"$u\"; then\n"
+            "        cat > \"$u.new\" <<'KIWI_EOF'\n%(unit)sKIWI_EOF\n"
+            "        mv -f \"$u.new\" \"$u\" && systemctl daemon-reload\n"
+            "    fi\n"
+            "fi\n") % {"path": REBOOT_UNIT, "mark": WINDOW_MARK, "script": script,
+                       "window": WINDOW_SCRIPT, "unit": install.REBOOT_SERVICE}
 
 
 def window_files(host):

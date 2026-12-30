@@ -1,5 +1,7 @@
 """uCore: installed as Fedora CoreOS (../coreos/install.py), it switches to its own image with two restarts."""
-from ..coreos import boot, disk, encrypted, first_on_site, noswap, one_time_password, window_files  # noqa: F401
+from .. import _recovery as recovery  # noqa: F401
+from ..debian import firmware_restart  # noqa: F401
+from ..coreos import UPDATE_SERVICES, boot, disk, encrypted, first_on_site, noswap, one_time_password, rollback  # noqa: F401
 
 from .. import _iso_actions as actions  # noqa: F401
 from . import media  # noqa: F401
@@ -30,9 +32,33 @@ IN_RAM = False
 LIKE = ""
 
 
+def baseline_settings(host, bundle):
+    """kiwi-stack opens application ports. The role also opens personal ports and the Tang list port."""
+    from ... import baseline
+    from ...roles import _q
+    ports = baseline.open_ports(host, bundle)
+    apps = ["%s:%s" % tuple(what.split(" ", 1)) for what, who in ports[1:] if " " in what and not who.startswith("open_ports")]
+    own = list(dict.fromkeys(baseline.own_ports(host) + [tuple(what.split(" ", 1)) for what, who in ports if who == baseline.LISTS]))
+    return ["KS_BASELINE_PORTS=%s" % _q(" ".join("%s/%s" % (n, proto) for proto, n in own)),
+            "KS_BASELINE_OPEN=%s" % _q(" ".join(apps))]
+
+
+def baseline_lines():
+    from ... import roles
+    return roles.baseline_lines(firewalld=True)
+
+
 def wait_for_install(name, tgt):
     from ..coreos import install
     install.wait_for_ucore(name, tgt)
+
+
+def window_files(host):
+    """uCore already has the staged reboot service. Only refresh the timer and its script."""
+    from ..coreos import install
+    timer = next(u["contents"] for u in install.staged_reboot_units(host) if u["name"] == "kiwi-staged-reboot.timer")
+    return [("/etc/systemd/system/kiwi-staged-reboot.timer", timer, 0o644, "kiwi-staged-reboot.timer", ""),
+            (install.STAGED_REBOOT_SCRIPT, install.staged_reboot_sh(host), 0o755, "", "")]
 
 
 def os_updates(host):

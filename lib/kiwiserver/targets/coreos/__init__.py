@@ -1,6 +1,8 @@
 """Fedora CoreOS: Butane, converted to Ignition, in its own installer (install.py; uCore's too)."""
+from .. import _recovery as recovery  # noqa: F401
+from .._nftables import FIREWALL, baseline_lines, baseline_settings  # noqa: F401
 from .. import _iso_actions as actions  # noqa: F401
-from . import boot, disk, media  # noqa: F401
+from . import boot, disk, media, rollback  # noqa: F401
 
 NAME = "coreos"
 ADD = ("home", "starter", "provider")
@@ -20,7 +22,7 @@ PASSPHRASE = PASSWORD_ON_MEDIA = False
 BOOT = boot.NAME
 BOOT_SSH_PORT = boot.SSH_PORT
 UPDATES = "zincati"
-FIREWALL = "nftables"
+UPDATE_SERVICES = ("rpm-ostreed-automatic", "zincati")
 RUNTIME = "image"
 ROLLBACK = True
 IN_RAM = SWITCHES = False
@@ -37,6 +39,22 @@ def one_time_password(cfg):
 
 def noswap(cfg):
     return True
+
+
+def firmware_restart(how, words):
+    # With no reported timer we have always described Zincati, even for a machine that stages.
+    if words:
+        return "They are finished at its next reboot: its maintenance window reboots it for a new OS image only.", False
+
+
+def prepare_restart(script):
+    """Refresh an old staged reboot script wherever it is installed, including on uCore."""
+    from .. import WINDOW_MARK
+    from . import install
+    return ("f=%(staged)s\n"
+            "if [ -f \"$f\" ] && ! grep -q '%(mark)s' \"$f\"; then\n"
+            "    put \"$f\" <<'KIWI_EOF'\n%(script)sKIWI_EOF\n"
+            "fi\n") % {"staged": install.STAGED_REBOOT_SCRIPT, "mark": WINDOW_MARK, "script": script}
 
 
 def window_files(host):

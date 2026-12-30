@@ -77,7 +77,8 @@ LIMIT = 64 * 1024
 # 70: the name of its VPN connection is written in one step: a power cut left an empty file, and Auto-connect did nothing from then on
 # 71: check the space for a Tang binding and prove its replacement before removing it
 # 72: the network's old LUKS password goes off the disk only once another way in is proven, and the agent says so
-VERSION = 72        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 73: the signed disk reply can also carry passwords in groups of five
+VERSION = 73        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -2323,7 +2324,7 @@ retire_disk() ( # ID, agent command. Only the HTTP headers go to a file.
     reply=$(curl -q -fsS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -D "$h" "${hdr[@]}" "$URL/api/client/disk" 2>/dev/null) || exit 1
     sum=$(printf '%%s' "$reply" | sha256sum | cut -d' ' -f1)
     [ "$sum" = "$1" ] && answered disk "$h" "$sum" || exit 1
-    [[ $reply =~ ^[0-9a-f]{64}\ (own|[0-9a-f]{16})(\ [a-z2-9]{16})+$ ]] || exit 1
+    [[ $reply =~ ^[0-9a-f]{64}\ (own|[0-9a-f]{16})(\ ([a-z2-9]{16}|''' + util.TYPED_PASSWORD + r'''))+$ ]] || exit 1
     reply=${reply#* }
     current=${reply%%%% *}
     old="${reply#* } $(cat "$st/disk.old" 2>/dev/null)"
@@ -3930,7 +3931,9 @@ def dconf_files(block):
     return "\n".join(out) + "\n", "\n".join(lock_lines) + ("\n" if lock_lines else "")
 
 
-LUKS_LETTERS = "abcdefghijkmnpqrstuvwx23456789"     # the same key on every keyboard layout: no y, z, l, o, 0, 1
+LUKS_LETTERS = "abcdefghijkmnpqrstuvwx23456789"     # existing disks, including the i
+DISK_STEP = ".luks/desktop/%s"
+DISK_DOTS = ".luks/dots/%s"     # first step with dots, absent until a new password is actually taken
 
 
 DISK_AGENT = 27     # the agent that gives its disk a new LUKS password itself (disk_network); older ones keep theirs
@@ -3940,24 +3943,26 @@ RETIRE_AGENT = 72   # separate, signed slot retirement and its confirmation
 def disk_step(fleet, name):
     """How often this desktop got a new LUKS password (New LUKS password): 0 at first."""
     try:
-        return max(0, int(fleet.pins().get(".luks/desktop/%s" % name) or 0))
+        return max(0, int(fleet.pins().get(DISK_STEP % name) or 0))
     except (TypeError, ValueError):
         return 0
 
 
 def disk_password(fleet, name, step=None, first=False):
-    """A desktop's LUKS password when the network keeps it (install: disk_key: network, the default): 16
-    lowercase letters and digits that are the same on every keyboard layout. The install media set it,
-    the agent binds the rings with it, and it opens the disk at its screen when no ring answers.
+    """A desktop's LUKS password when the network keeps it (install: disk_key: network, the default).
+    The install media set it, the agent binds the rings with it, and it opens the disk at its screen when no ring answers.
     Made from the seed, its name, what tells it from an earlier desktop of that name (config.Fleet.name_mark)
     and how often it got a new one (disk_step): by its name alone, a desktop added under the name of a removed
     one had that one's password (17 Dec 2026). `first`: by its name alone, as agents before 27 have it."""
     parts = (name, "client-disk", "luks") if first else _disk_parts(fleet, name, disk_step(fleet, name) if step is None else step)
-    return _disk_text(fleet.derive_secret(*parts))
+    return _disk_text(fleet.derive_secret(*parts), parts[-1])
 
 
-def _disk_text(derived):
+def _disk_text(derived, key):
+    """The last part of the pin identifies the format even after the desktop is gone."""
     raw = hashlib.sha256(derived.encode()).digest()
+    if re.fullmatch(r"dots[0-9]+", key.rsplit("/", 1)[-1]):
+        return util.typed_password(int.from_bytes(raw, "big"))
     return "".join(LUKS_LETTERS[b % len(LUKS_LETTERS)] for b in raw[:16])
 
 
@@ -3965,7 +3970,7 @@ def disk_aside(pins, keys):
     """Kept LUKS passwords (disk_kept) that no disk should need any more: under removed/ with the date, as they are typed."""
     from . import config
     for k in keys:
-        config.pin_aside(pins, k, _disk_text(pins.pop(k)))
+        config.pin_aside(pins, k, _disk_text(pins.pop(k), k))
 
 
 def disk_kept(fleet, name):
@@ -3984,7 +3989,11 @@ def disk_older(fleet, name, disk):
 
 
 def _disk_parts(fleet, name, step):
-    return (name, "client-disk", "luks") + tuple(fleet.name_mark("desktop", name)) + (("n%d" % step,) if step else ())
+    parts = (name, "client-disk", "luks") + tuple(fleet.name_mark("desktop", name))
+    dots = fleet.pins().get(DISK_DOTS % name)
+    if dots is not None and step >= int(dots):
+        return parts + ("dots%d" % step,)
+    return parts + (("n%d" % step,) if step else ())
 
 
 def disk_sum(password):
@@ -4027,10 +4036,25 @@ def disk_password_now(fleet, name, facts=None):
     return want, True
 
 
+def disk_added(pins, name):
+    """A new desktop, including one added under a name last used before step numbers were cleared on removal."""
+    pins.pop(DISK_STEP % name, None)
+    pins[DISK_DOTS % name] = "0"
+
+
+def disk_advance(pins, name, step):
+    """Keep the first dotted step together with the new step, for both kinds of rotation."""
+    pins.setdefault(DISK_DOTS % name, str(step))
+    pins[DISK_STEP % name] = str(step)
+
+
 def disk_renew(fleet, name):
     """New LUKS password: the next one (disk_step + 1); its agent gives its disk that one, with the one it has."""
-    kept, step = disk_kept(fleet, name), str(disk_step(fleet, name) + 1)
-    fleet.change_pins(lambda pins: pins.update({k: v for k, v in kept.items() if k not in pins}, **{".luks/desktop/%s" % name: step}))
+    def renew(pins):
+        for k, v in disk_kept(fleet, name).items():
+            pins.setdefault(k, v)
+        disk_advance(pins, name, disk_step(fleet, name) + 1)
+    fleet.change_pins(renew)
 
 
 HAD_DISK = ".had-disk/desktop/%s"        # in secrets/pins.json: its disk takes a LUKS password of the network's (note_disk)
@@ -4070,7 +4094,7 @@ def disk_retirement(fleet, name, facts):
         return {}, b""
     current = facts["disk"] if network else "own"
     context = "%s %s %s %s" % (name, pins.get(SIGNING % name), disk_step(fleet, name), current)
-    words = [hashlib.sha256(context.encode()).hexdigest(), current] + [_disk_text(v) for v in kept.values()]
+    words = [hashlib.sha256(context.encode()).hexdigest(), current] + [_disk_text(v, k) for k, v in kept.items()]
     return kept, " ".join(words).encode()
 
 

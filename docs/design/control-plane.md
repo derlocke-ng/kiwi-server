@@ -407,9 +407,13 @@ or encrypted once written. Until the control node exists, `build` makes bare
 media by default and `apply` does the control node's work, pushing the role
 over SSH.
 
-**The one-time LUKS password.** A random password per install, short and
-free of layout-sensitive characters because someone may type it at a console,
-kept in the secret store until it is replaced. At first contact it is replaced:
+**The one-time LUKS password.** The network generates a random password for the install
+and keeps it in the secret store until it is replaced. Like other generated LUKS passwords,
+export passwords and generated Jabber passwords, it has four groups of five characters
+separated by dots. The 20 choices from `abcdefghjkmnpqrstuvwx23456789` give about 97 bits
+of entropy even when the pattern is known. The dot is on the same key on German and US
+keyboards, which matters when the boot screen uses an unexpected layout.
+At first contact it is replaced:
 `clevis luks bind` with the machine's Clevis policy where a Tang server exists
 (NBDE, Binding); a generated LUKS password, as easy to type, kept in the
 secret store where none does. Then the old keyslot goes and the copies of the

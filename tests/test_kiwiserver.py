@@ -551,7 +551,7 @@ class TestDebian(Base):
         path = luks.once_file(h)
         with open(path) as fh:
             key = fh.read()
-        self.assertRegex(key, r"^[a-kmnp-x2-9]{14}$")        # typed at a console: no y/z, l/1, o/0
+        self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, key))
         self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
         self.assertIn("d-i partman-crypto/passphrase password %s\n" % key, ps)
         self.assertIn("d-i partman-crypto/passphrase-again password %s\n" % key, ps)
@@ -2482,7 +2482,7 @@ class TestArmbian(Base):
         with mock.patch.object(armbian_build.subprocess, "Popen", Fetch):
             armbian_build.image(h, out)
         once = util.read_text(luks.once_file(h)).strip()
-        self.assertEqual(len(once), luks.ONCE_LENGTH)
+        self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, once))
         cmd, sent = calls[0]
         self.assertEqual(len(calls), 1)
         keys, customize, password, end = sent.write.call_args.args[0].split(b"\0")
@@ -12615,7 +12615,8 @@ class TestUnlock(Base):
 
     def test_the_first_boot_opens_with_the_one_time_key_and_takes_the_host_key(self):
         f, h = self.media_host()
-        write(luks.once_file(h), "onetimekey\n")
+        once = luks.install_key(h)
+        self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, once))
         self.assertTrue(luks.at_first_boot(h))
         self.assertEqual(luks.shown_key(h), luks.one_time_key(h))                   # what its page shows: somebody types it at another site
         seen = []
@@ -12625,7 +12626,7 @@ class TestUnlock(Base):
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True):
             unlock.type_key(h, runner=runner, sleep=lambda s: None)
-        self.assertEqual(seen[0][1], b"onetimekey")
+        self.assertEqual(seen[0][1], once.encode())
         self.assertIn("StrictHostKeyChecking=accept-new", seen[0][0])
 
     def test_whoever_answers_first_gets_the_one_time_key_only(self):
@@ -14449,7 +14450,7 @@ class TestManage(Base):
         self.assertNotIn(self.ONCE, script)                  # on stdin, never on a command line
         once, new, current = data.decode().split("\n")[:3]
         self.assertEqual((once, current), (self.ONCE, ""))
-        self.assertRegex(new, r"^[a-kmnp-x2-9]{16}$")
+        self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, new))
         self.assertIn("role.sh.tmp", calls[1][0])            # the secrets come after the swap
         # no new volume key on a non-master; its disk opens with its key only: no restart for updates by itself. And Boot SSH,
         # on for every encrypted machine (docs/design/unlock.md)
@@ -16279,7 +16280,7 @@ class TestExportCommand(Base):
         self.assertEqual(rc, 0, err)
         done = json.loads(said.strip().splitlines()[-1])
         pw = done.pop("password")
-        self.assertRegex(pw, r"^([a-km-np-x2-9]{4}-){4}[a-km-np-x2-9]{4}$")
+        self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, pw))
         self.assertEqual(said.count(pw), 1)
         self.assertEqual(done, {"export": "dora", "exported": ["accounts@lychee", "signup@lychee"], "empty": ["cloud@lychee"],
                                 "failed": [], "left": ["audit@lychee"], "file": out})          # the audit log is on the control node
@@ -16297,11 +16298,10 @@ class TestExportCommand(Base):
     @unittest.skipUnless(__import__("importlib").util.find_spec("pyzipper"), "pyzipper is not here")
     def test_on_the_control_node_the_password_comes_on_stdin_and_is_never_printed(self):
         import pyzipper
-        from kiwiserver import export as exportmod
         write(os.path.join(self.tmp, "control", "audit.jsonl"),
               json.dumps({"time": "2026-12-13T10:00:00+0000", "user": "admin", "what": "accounts: create", "name": "dora"}) + "\n" +
               json.dumps({"time": "2026-12-13T10:05:00+0000", "user": "admin", "what": "login", "address": "10.0.0.2"}) + "\n")
-        pw, exports = exportmod.password(), os.path.join(self.tmp, "control", "exports")
+        pw, exports = "abcd-efgh-jkmn-pqrs-2345", os.path.join(self.tmp, "control", "exports")  # an earlier control node
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "lychee"}):
             rc, said, err = self.run_cli("dora", "--password-stdin", "--out", os.path.join(exports, "20261213-100000-abcdef.zip"),
                                          stdin=pw + "\n")
@@ -19980,7 +19980,7 @@ class TestControl(StoreBase):
         # (who asks for it is asked again when its turn comes: ada is an admin here)
         with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}), mock.patch.object(c, "account_role", lambda n, *_a: "admin" if n == "ada" else ""):
             answer = c.export_person("dora", ["accounts@lychee", "signup@lychee"], user="account:ada")
-            self.assertRegex(answer["password"], r"^([a-km-np-x2-9]{4}-){4}[a-km-np-x2-9]{4}$")
+            self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, answer["password"]))
             for _ in range(1200):         # until its end is in the audit log (written a moment after its state)
                 lines = [e for e in c.audit_tail(5) if e.get("job") == answer["job"]]
                 if len(lines) == 2:
@@ -30698,8 +30698,8 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("its operating system is one of", self.ask("/desktops/pentest-1/install", {"csrf": csrf, "system": "windows"}, cookie=cookie)[1])
         mine = self.ask("/desktops/pentest-1", cookie=cookie)[1]
         self.assertIn("Phoenix Desktop, keyboard de, /dev/nvme0n1, 192.168.1.40/24, Wi-Fi Home", mine)
-        luks = self.c.desk_password("pentest-1")                               # its LUKS password: short, the same on
-        self.assertRegex(luks, r"^[a-km-np-x2-9]{16}$")                        # every keyboard layout
+        luks = self.c.desk_password("pentest-1")
+        self.assertRegex(luks, r"^[a-km-np-x2-9]{16}$")  # an existing desktop with an old agent
         self.assertNotIn(luks, mine)                                           # on Show only, and then in the audit log
         self.assertIn('href="/desktops/pentest-1?show=luks"', mine)
         self.assertIn(luks, self.ask("/desktops/pentest-1?show=luks", cookie=cookie)[1])
@@ -34603,6 +34603,70 @@ class TestDesktopLuksPassword(Base):
         return self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {}},
                            "clients": {"desk": {"kind": "personal"}, "own": {"kind": "personal", "install": {"disk_key": "own"}}}})
 
+    def media(self, f, name):
+        from kiwiserver import clientiso
+        join = "echo %s | base64 -d; https://control.test/api/client/join/abcdefghijklmnop" % base64.b64encode(b"BEGIN CERTIFICATE").decode()
+        out = os.path.join(self.tmp, "desktop.iso")
+        with mock.patch.object(sys, "stdin", io.StringIO(join)), mock.patch.object(cli, "make_tc"), mock.patch.object(util, "ram_dir", return_value=self.tmp), \
+                mock.patch.object(clientiso, "build", side_effect=lambda tc, base, out, ks, work: write(out, ks)):
+            rc, _, err = self.run_cli("desktop", "iso", f.path, name, "--join-stdin", "--base", "base.iso", "--output", out)
+        self.assertEqual(rc, 0, err)
+        return util.read_text(out)
+
+    def test_existing_desktop_reads_and_rebuilt_media_keep_the_old_password(self):
+        from kiwiserver import clientagent
+        f = self.desk_fleet()
+        write(f.resolve_path("secrets/seed"), "S" * 32)
+        first = "b8nvuqh6pt5wp447"
+        self.assertEqual(clientagent.disk_password(f, "desk"), first)
+        self.assertIn("--passphrase=" + first, self.media(f, "desk"))
+        self.assertNotIn(".luks/dots/desk", f.pins())
+        mark = "a" * 32
+        f.change_pins(lambda pins: pins.update({".again/desktop/desk": mark, ".luks/desktop/desk": "2"}))
+        before = f.pins()
+        old = ["gfa8294x4hjj4qw6", "cu5r59tmdx7tppme", "52r4a7uup882qnbm"]
+        self.assertEqual([clientagent.disk_password(f, "desk", n) for n in range(3)], old)
+        self.assertEqual(clientagent.disk_password_for(f, "desk", 26), first)
+        self.assertIn(("disk_password " + old[2] + "\n").encode(), clientagent.profile(f, "desk"))
+        self.assertEqual(clientagent.disk_password_now(f, "desk"), (old[2], True))
+        key = "desk/client-disk/luks/" + mark
+        self.assertEqual(list(clientagent.disk_kept(f, "desk")), [key + "/n2"])
+        self.assertEqual(clientagent.disk_older(f, "desk", clientagent.disk_sum(old[2])), [key, key + "/n1"])
+        self.assertNotEqual(self.run_cli("desktop", "add", f.path, "desk")[0], 0)
+        self.assertEqual(f.pins(), before)
+        clientagent.disk_renew(f, "desk")
+        self.assertEqual(f.pins()[".luks/dots/desk"], "3")
+        self.assertEqual([clientagent.disk_password(f, "desk", n) for n in range(3)], old)
+        self.assertEqual(clientagent.disk_password_now(f, "desk"), (old[2], False))
+
+    def test_add_and_reuse_a_desktop_name(self):
+        from kiwiserver import clientagent
+        f = self.desk_fleet()
+        write(f.resolve_path("secrets/seed"), "S" * 32)
+        f.change_pins(lambda pins: pins.update({".luks/desktop/laptop": "4"}))  # an earlier removal left this behind
+        previous = None
+        for _ in range(2):
+            rc, _, err = self.run_cli("desktop", "add", f.path, "laptop", "--managed")
+            self.assertEqual(rc, 0, err)
+            f = config.Fleet.load(f.path)
+            self.assertEqual(f.pins()[".luks/dots/laptop"], "0")
+            self.assertEqual(clientagent.disk_step(f, "laptop"), 0)
+            password = clientagent.disk_password(f, "laptop")
+            self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, password))
+            if previous is None:
+                self.assertEqual(password, "5gred.b9h6x.ubfxp.46xr5")
+            self.assertNotEqual(password, previous)
+            self.assertTrue(next(iter(clientagent.disk_kept(f, "laptop"))).endswith("/dots0"))
+            self.assertIn("--passphrase=" + password, self.media(f, "laptop"))
+            self.assertIn(("disk_password " + password + "\n").encode(), clientagent.profile(f, "laptop"))
+            clientagent.disk_renew(f, "laptop")
+            self.assertEqual(clientagent.disk_password_now(f, "laptop"), (password, False))
+            self.assertEqual(self.run_cli("desktop", "remove", f.path, "laptop")[0], 0)
+            self.assertNotIn(".luks/dots/laptop", f.pins())
+            self.assertNotIn(".luks/desktop/laptop", f.pins())
+            self.assertIn(password, [v for k, v in f.pins().items() if k.startswith("removed/")])
+            previous = password
+
     def test_a_desktop_under_a_removed_ones_name_gets_another_password(self):
         from kiwiserver import clientagent
         f = self.desk_fleet()
@@ -34623,7 +34687,8 @@ class TestDesktopLuksPassword(Base):
         self.assertIn("its disk takes it at its next report", out + err)
         f = config.Fleet.load(f.path)
         new = clientagent.disk_password(f, "desk")
-        self.assertNotEqual(new, first)
+        self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, new))
+        self.assertEqual(f.pins()[".luks/dots/desk"], "1")
         self.assertEqual(clientagent.disk_password(f, "desk", 0), first)
         # what its page shows: the one that opens its disk, by the sum its agent reports
         now = clientagent.disk_password_now
@@ -34639,6 +34704,14 @@ class TestDesktopLuksPassword(Base):
         self.assertEqual(self.run_cli("rotate", f.path, "luks", "desk")[0], 0)
         f = config.Fleet.load(f.path)
         self.assertEqual(now(f, "desk", {"disk": clientagent.disk_sum(new), "agent": "27"}), (new, False))
+        self.assertEqual(f.pins()[".luks/dots/desk"], "1")
+        current = clientagent.disk_sum(clientagent.disk_password(f, "desk"))
+        f.change_pins(lambda pins: pins.update({clientagent.HAD_DISK % "desk": current}))
+        kept, body = clientagent.disk_retirement(f, "desk", {"agent": str(clientagent.VERSION), "disk": current})
+        self.assertEqual(body.decode().split()[2:], [first, new])
+        self.assertEqual(list(kept), ["desk/client-disk/luks", "desk/client-disk/luks/dots1"])
+        f.change_pins(lambda pins: clientagent.disk_aside(pins, kept))
+        self.assertCountEqual([v for k, v in f.pins().items() if k.startswith("removed/")], [first, new])
         # its person keeps it: nothing to make new
         rc, out, err = self.run_cli("rotate", f.path, "luks", "own")
         self.assertNotEqual(rc, 0)

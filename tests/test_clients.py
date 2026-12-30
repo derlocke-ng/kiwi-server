@@ -661,7 +661,7 @@ esac
         self.w("keys", "".join(k + "\n" for k in keys))
         desktop_keys.encrypted_disk(self.w, self.t)
 
-    def with_disk_password(self, key, own=False):
+    def with_disk_password(self, key, own=False, retire="pabcdefgh2345678"):
         import hashlib
         self.w("agent/facts.sh", 'echo os Test\n[ -s %(t)s/state/disk.sum ] && echo "disk $(cut -c1-16 %(t)s/state/disk.sum)"\n' % {"t": self.t})
         body = self.profile.decode().replace("ca ", "disk_password %s\nca " % key, 1).encode()
@@ -669,11 +669,20 @@ esac
         self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         if key == "new-password-45":
-            private = ("f" * 64 + " " + ("own" if own else clientagent.disk_sum(key)) + " pabcdefgh2345678").encode()
+            private = ("f" * 64 + " " + ("own" if own else clientagent.disk_sum(key)) + " " + retire).encode()
             self.w("disk", private.decode())
             self.w("disk.sign", desktop_keys.answer("disk", "desk", private))
             self.w("new.sum", clientagent.disk_sum(key))
             self.w("retire", "retire " + hashlib.sha256(private).hexdigest() + "\n")
+
+    def test_the_agent_retires_both_forms_of_the_network_password(self):
+        self.clevis_stub()
+        old, dotted = "pabcdefgh2345678", "h7kqd.m3xwp.4rtnc.bv9ue"
+        self.cryptsetup_stub(old, dotted, "clevis-key")
+        self.w("state/disk.key", dotted)
+        self.with_disk_password("new-password-45", retire=old + " " + dotted)
+        self.run_agent()
+        self.assertEqual(sorted(self.read("keys").split()), ["clevis-key", "new-password-45"])
 
     def test_without_tang_the_networks_new_password_is_the_other_way_in(self):
         """A desktop whose LUKS password the network keeps, away from its Tang servers: the old password goes as it did."""

@@ -575,7 +575,7 @@ def _seed_begin(fleet, ms, why, asked):
             for k in [k for k in pins if k.startswith(".enrol/")]:      # an enrolment that is not through yet starts anew
                 del pins[k]
             for name in _desks(fleet, pins):
-                pins[".luks/desktop/%s" % name] = str(clientagent.disk_step(fleet, name) + 1)
+                clientagent.disk_advance(pins, name, clientagent.disk_step(fleet, name) + 1)
             pins[".luks/seed"] = now
     fleet.change_pins(desktops)
     return state

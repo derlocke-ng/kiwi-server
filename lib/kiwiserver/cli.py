@@ -11347,6 +11347,7 @@ def cmd_client(args):
             fleettext.put(before, ["clients"], {name: block})
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: add `clients: {%s: {}}` at its top level" % name)
+        fleet.change_pins(lambda pins: clientagent.disk_added(pins, name))
         util.write_text(path, text, 0o600)
         util.say("%s is a desktop of %s" % (name, shown_path(fleet.path)))
         if args.vpn:        # its place on the VPN, as a device's: its profile carries it to the computer

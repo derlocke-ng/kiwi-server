@@ -10060,6 +10060,14 @@ class Control:
         from . import cli, unlock
         return unlock.boot_keys_left(fleet, [h.name for h in cli.boot_systems(fleet)])
 
+    def unlock_keys_left(self):
+        """Which boot systems still have a removed controller's key, in the order of Activity."""
+        from . import cli, config, unlock
+        if self.locked():
+            return []
+        fleet = config.Fleet.load(self.fleet_path)
+        return unlock.unlock_keys_left(fleet, [h.name for h in cli.boot_systems(fleet)])
+
     def _boot_key_still(self, fleet, who):
         """The machines that are away and whose boot system still has the SSH key of this removed controller or device."""
         here = self._answering()

@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-from kiwiserver import signup as signupmod      # noqa: E402
+from kiwiserver import signup as signupmod, util      # noqa: E402
 from test_kiwiserver import _have_web, serve_app, web_module  # noqa: E402
 from kiwiserver.util import KiwiError           # noqa: E402
 
@@ -581,6 +581,7 @@ class TestJabberSignup(unittest.TestCase):
         self.s.answer(self.s.requests()[0]["hint"], True)
         state, made = self.s.status(code)
         self.assertEqual((state, made["address"]), ("accepted", "carl@medlar.home"))
+        self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, made["password"]))
         self.assertEqual(self.e.users[("carl", "medlar.home")], made["password"])
         self.assertEqual(self.s.status(code)[1]["password"], "")                # shown once
         self.assertNotIn(made["password"], open(self.s.path).read())            # and forgotten

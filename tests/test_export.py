@@ -23,7 +23,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
-from kiwiserver import export as exportmod          # noqa: E402
+from kiwiserver import export as exportmod, util          # noqa: E402
 from kiwiserver.util import KiwiError               # noqa: E402
 from test_erase import ACCOUNTS_SH, BEFORE, DORA, FAKE_CURL, FAKE_RT, forgejo         # noqa: E402
 
@@ -119,25 +119,35 @@ class ExportBase(unittest.TestCase):
 
 
 class TestPassword(unittest.TestCase):
-    def test_five_groups_of_four_that_every_keyboard_types_alike(self):
+    def test_four_groups_of_five_on_german_and_us_keyboards(self):
         seen = {exportmod.password() for _ in range(300)}
         self.assertEqual(len(seen), 300)                    # never twice
         for pw in seen:
             self.assertRegex(pw, exportmod.PASSWORD)
-            self.assertEqual([len(g) for g in pw.split("-")], [4] * 5)
-        used = set("".join(seen).replace("-", ""))
-        self.assertLessEqual(used, set(exportmod.ALPHABET))
+            self.assertEqual([len(g) for g in pw.split(".")], [5] * 4)
+        used = set("".join(seen).replace(".", ""))
+        self.assertLessEqual(used, set(util.PASSWORD_ALPHABET))
         self.assertGreater(len(used), 20)                   # the whole alphabet comes up
         for c in "0O1lIiYyZzo":                             # mistaken for another, or swapped on German keyboards
-            self.assertNotIn(c, exportmod.ALPHABET)
-        self.assertTrue(exportmod.ALPHABET.isalnum() and exportmod.ALPHABET == exportmod.ALPHABET.lower())
-        self.assertGreater(20 * __import__("math").log2(len(exportmod.ALPHABET)), 96)       # bits
+            self.assertNotIn(c, util.PASSWORD_ALPHABET)
+        self.assertTrue(util.PASSWORD_ALPHABET.isalnum() and util.PASSWORD_ALPHABET == util.PASSWORD_ALPHABET.lower())
+        self.assertGreater(20 * __import__("math").log2(len(util.PASSWORD_ALPHABET)), 96)       # bits
 
     def test_it_is_made_with_secrets(self):
-        with mock.patch.object(exportmod.secrets, "choice", side_effect=lambda s: s[0]) as choice:
-            self.assertEqual(exportmod.password(), "aaaa-aaaa-aaaa-aaaa-aaaa")
+        with mock.patch.object(util.secrets, "choice", side_effect=lambda s: s[0]) as choice:
+            self.assertEqual(exportmod.password(), "aaaaa.aaaaa.aaaaa.aaaaa")
         self.assertEqual(choice.call_count, 20)
-        for bad in ("aaaa-aaaa-aaaa-aaaa", "aaaa-aaaa-aaaa-aaaa-aaa0", "AAAA-aaaa-aaaa-aaaa-aaaa", "aaaa aaaa aaaa aaaa aaaa",
+        self.assertEqual(util.PASSWORD_ALPHABET, "abcdefghjkmnpqrstuvwx23456789")
+
+    def test_only_the_two_export_password_forms_are_accepted(self):
+        old = "abcd-efgh-jkmn-pqrs-2345"
+        new = "h7kqd.m3xwp.4rtnc.bv9ue"
+        self.assertIsNone(re.fullmatch(util.TYPED_PASSWORD, old))
+        self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, new))
+        for pw in old, new:
+            self.assertTrue(exportmod.PASSWORD.match(pw))
+        for bad in (new + "\n", new.replace(".", "-"), new.replace(".", "x"), new.replace("h", "i"), new[:-1],
+                    "aaaa-aaaa-aaaa-aaaa", "aaaa-aaaa-aaaa-aaaa-aaa0", "AAAA-aaaa-aaaa-aaaa-aaaa", "aaaa aaaa aaaa aaaa aaaa",
                     "aaaa-aaaa-aaaa-aaaa-aaaa\n"):
             self.assertIsNone(exportmod.PASSWORD.match(bad), bad)
 

@@ -329,6 +329,8 @@ class TestDesktop(StoreBase):
         self.assertEqual(self.c.desk_luks(NAME), (password, False))
         self.minute()
         self.settled("after")
+        self.assertEqual(self.fleet_now().pins()[".luks/dots/" + NAME], "1")
+        self.assertRegex(self.desk.keys()[0], r"^%s\Z" % util.TYPED_PASSWORD)
         self.assertNotIn("Keys from before", json.dumps(ui.rotate_keys({"side": "page"}, self.c.rotation())))
         self.assertNotEqual(self.desk.read("agent/answers.pub"), key)
         self.assertNotIn(password, self.desk.keys())

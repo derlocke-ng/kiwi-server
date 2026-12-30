@@ -285,7 +285,9 @@ class TestTargetGolden(unittest.TestCase):
 
         for name, host in self.fleet.hosts.items():
             files, commands = self.media(host)
-            parts = [part(name, "file " + k, self.without_window(host, v)) for k, v in sorted(files.items())] + [part(name, "commands", commands)]
+            # media() includes earlier machines' files. Their restart guards may differ from this one's.
+            parts = [part(name, "file " + k, self.without_window(self.fleet.hosts.get(k.split("/")[0], host), v))
+                     for k, v in sorted(files.items())] + [part(name, "commands", commands)]
             parts += [part(name, k, v) for k, v in self.machine(host).items()]
             out[name + ".txt"] = "".join(parts + [part(name, "answers", self.answers(host))])
         for target in SYSTEMS:

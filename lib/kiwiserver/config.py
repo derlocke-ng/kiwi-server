@@ -669,6 +669,9 @@ class Host:
                                             (fd.get("lan") or {}).get("groups") or {})
         from . import windows
         errs += windows.problems(c["updates"])
+        short = windows.restart_warning(self)
+        if short:
+            self.warnings.append(short)
         self.warnings += windows.of(self)["warnings"]       # a window kept where a Tang server's machine restarts
         try:
             mounts_of(self.cfg)

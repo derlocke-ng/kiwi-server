@@ -85,6 +85,14 @@ class CarefulApply(Sequence):
         self.assertEqual(rc, 0, err)
         probe.assert_not_called()
 
+    def test_no_promise_of_a_window_when_updates_are_off(self):
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST="gate"), \
+                mock.patch.object(type(self.net.f.hosts["gate"]), "updates", return_value={"enabled": False, "time": "03:30", "days": [], "length_minutes": 90}):
+            rc, out, err = self.apply("gate")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("it waits for its maintenance window", out)
+        self.assertIn("Reboot", out)
+
     def plan(self, needs=True, reason=""):
         self.enterContext(mock.patch.object(careful, "needs_restart", return_value=(needs, "boot")))
         self.enterContext(mock.patch.object(cli, "self_unlock_for_update", return_value=True))
@@ -120,15 +128,76 @@ class CarefulApply(Sequence):
         self.close.assert_called_once()
         self.disarm.assert_called_once()
 
-    def test_restart_error_disarms_self_unlock(self):
+    def test_a_late_hold_is_reported_without_waiting_for_a_reboot(self):
+        self.plan()
+        self.restart.side_effect = careful.RestartHeld("its backup runs")
+        _, out, _ = self.apply("gate")
+        self.assertIn("its backup runs: not rebooted", out)
+        self.health.assert_not_called()
+        self.disarm.assert_called_once()
+        self.close.assert_called_once()
+
+    def test_timeout_keeps_both_unlock_windows(self):
         self.plan()
         self.restart.side_effect = util.KiwiError("not back")
-        rc, _, err = self.apply()
+        with mock.patch.object(careful, "unclaim") as release:
+            rc, _, err = self.apply()
+        release.assert_not_called()
         self.assertEqual(rc, 1)
         self.assertIn("not back", err)
-        self.disarm.assert_called_once()
-        self.close.assert_not_called()          # (it may still be starting: its planned minutes end by their timer)
+        self.disarm.assert_not_called()
+        self.close.assert_not_called()
         self.assertNotIn("role gate-b", self.net.events)
+
+    def test_only_a_refusal_closes_the_windows_on_connection_failure(self):
+        self.plan()
+        for status, unopened, closes in ((255, False, False), (255, True, True), (1, False, True)):
+            error = util.KiwiError("SSH stopped")
+            error.status, error.unopened = status, unopened
+            self.restart.side_effect = error
+            self.close.reset_mock()
+            self.disarm.reset_mock()
+            with self.subTest(status=status, unopened=unopened):
+                self.assertEqual(self.apply("gate")[0], 1)
+                self.assertEqual(self.close.called, closes)
+                self.assertEqual(self.disarm.called, closes)
+
+    def test_success_ends_both_windows_but_interruption_does_not(self):
+        self.plan()
+        rc, _, err = self.apply("gate")
+        self.assertEqual(rc, 0, err)
+        self.restart.side_effect = KeyboardInterrupt
+        self.assertEqual(self.apply("gate")[0], 130)
+        self.close.assert_called_once()
+        self.disarm.assert_called_once()
+
+    def test_cancellation_while_opening_tang_disarms_self_unlock(self):
+        self.plan()
+        with mock.patch.object(cli, "planned_open", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.apply("gate")[0], 130)
+        self.disarm.assert_called_once()
+
+    def test_cancellation_while_reading_the_planned_end_closes_both_windows(self):
+        self.plan()
+        read = cli.fleet_state
+        opened = False
+
+        def start(*args):
+            nonlocal opened
+            opened = True
+            return True
+
+        def state(fleet):
+            nonlocal opened
+            if opened:
+                opened = False
+                raise KeyboardInterrupt
+            return read(fleet)
+
+        with mock.patch.object(cli, "planned_open", start), mock.patch.object(cli, "fleet_state", state):
+            self.assertEqual(self.apply("gate")[0], 130)
+        self.close.assert_called_once()
+        self.disarm.assert_called_once()
 
     def test_a_tang_server_whose_reply_is_lost_does_not_stay_open(self):
         """Each Tang server is asked on its own, and its error is kept there: `let` says nobody answered. One may have heard it."""
@@ -208,6 +277,37 @@ class RamApply(Sequence):
     def setUp(self):
         self.net = self.network(images.TestUpdateNetwork())
 
+    def test_watch_keeps_the_turn_until_the_booted_image_is_well(self):
+        for phase, bad in (("boot", ["dns:down"]), ("boot", []), ("return", ["dns:down"]), ("return", [])):
+            with self.subTest(phase=phase, bad=bad):
+                net = self.network(images.TestUpdateNetwork())
+                net.broken_off()
+                if phase == "boot":
+                    net.look(1)
+                else:
+                    net.w["gate"].power_on, net.w["gate"].role = True, False
+                    cli.change_state(net.f, lambda st: st[renew.KEY]["gate"].update(phase="return"))
+                with mock.patch.object(careful, "unwell", return_value=bad) as well, mock.patch.object(careful, "unclaim") as release:
+                    said = net.look(1)
+                self.assertIn("gate: role", net.log, said)
+                self.assertTrue(well.called)
+                self.assertEqual(release.called, not bad)
+
+    def test_interrupted_image_change_keeps_its_turn(self):
+        for watch in (True, False):
+            with self.subTest(watch=watch), mock.patch.object(careful, "unclaim") as release:
+                net = self.net if watch else self.network(images.TestUpdateNetwork())
+                net.broken_off()
+                net.w["gate"].power_on = True
+                with mock.patch.object(net.w["gate"], "power", side_effect=KeyboardInterrupt) as off:
+                    if watch:
+                        with self.assertRaises(KeyboardInterrupt):
+                            net.look(1)
+                    else:
+                        self.assertEqual(net.update()[0], 130)
+                off.assert_called_once()
+                release.assert_not_called()
+
     def test_failed_role_on_new_image_reaches_the_image_updater(self):
         def switch(args, fleet, roles, modules, renderer, host, send, well, ready):
             with mock.patch.object(self.net.w["gate"], "send", side_effect=util.KiwiError("role failed")):
@@ -219,6 +319,15 @@ class RamApply(Sequence):
             rc, _, err = self.net.update("gate")
         self.assertEqual(rc, 1)
         self.assertIn("rollback required", err)
+
+    def test_a_refused_turn_on_the_new_image_is_no_failed_boot(self):
+        def switch(args, fleet, roles, modules, renderer, host, send, well, ready):
+            with mock.patch.object(careful, "claim", side_effect=util.KiwiError("gate could not claim its turn")):
+                send()
+        with mock.patch.object(cli, "renew_image", switch):
+            rc, _, err = self.net.update()
+        self.assertEqual(rc, 1)
+        self.assertIn("gate could not claim its turn. Stopped here. Not touched: gate-b", err)
 
     def test_resume_blocked_leaves_peer_up(self):
         self.net.broken_off()

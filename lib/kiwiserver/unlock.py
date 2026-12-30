@@ -279,16 +279,21 @@ return 0
 deadline=$(( $(date +%s) + ${1:-0} ))
 said=""; asked=
 until check; do
-    if [ "$(date +%s)" -ge "$deadline" ]; then [ -z "$asked" ] || rm -f TANG_ASK; echo "$said"; exit 1; fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then echo "$said"; exit 1; fi
     # (the window's restart, silent for Planned restarts: its report asks the control node to let them answer, as the window's
     # script does; this guard runs before that script, so it asks here first)
     if [ "${2:-}" = window ] && [ -z "$asked" ]; then
+        trap 'exit 1' TERM INT HUP
+        trap 'mv -f TANG_ASK TANG_ASK.over && systemctl start --no-block kiwi-agent.service 2>/dev/null' EXIT
         mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > TANG_ASK && asked=1
         systemctl start --no-block kiwi-agent.service 2>/dev/null || true
     fi
     sleep 30
 done
-[ -z "$asked" ] || rm -f TANG_ASK
+if [ -n "$asked" ]; then
+    mv -f TANG_ASK TANG_ASK.pending || exit 1
+    trap - EXIT
+fi
 exit 0
 '''.replace("KIWI_OPENER_THERE\n", OPENER).replace("TANG_ASK", "/run/kiwi-server/tang.ask").replace("KIWI_OWN_DISKS\n", atrest.OWN_DISKS) \
     .replace("SELF_READY", selfunlock.READY).replace("SELF_SWITCH", selfunlock.SWITCH)

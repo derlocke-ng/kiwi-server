@@ -19,9 +19,11 @@ _BEGINS = re.compile(r"^([a-z0-9-]+): its update begins$")
 _LEFT_OUT = re.compile(r"^([a-z0-9-]+) skips this maintenance window\.$")
 _OK = re.compile(r"^([a-z0-9-]+): (?:its \d+ services? answers?|it has no service to ask|back from its reboot|not waited for)")
 _POSTPONED = re.compile(r"^([a-z0-9-]+): its OS update waits for a reboot, but (.+): not rebooted")
+UNLOCK_WAITS = re.compile(r"^([a-z0-9-]+): its OS update is installed and waits for its next reboot: ")
+REBOOT_PENDING = "Reboot pending"       # (as facts says it of the machine)
 _REBOOTING = re.compile(r"^([a-z0-9-]+): (?:its OS update waits for a reboot|rebooting$)")
 _KEPT = re.compile(r"^([a-z0-9-]+): not rebooted: (.+)$")
-_SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep|switched off|the only master left): skipped, nothing changed there(?: \((.*)\))?")
+_SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep|switched off|the only master left|needed by [a-z0-9., @-]+): skipped, nothing changed there(?: \((.*)\))?")
 _STOPPED = re.compile(r"^([a-z0-9-]+) (failed|is applied, and|is back from its reboot, and)(.*?)\.?\s*Stopped here\.? Not touched: (.+?)\.?$",
                       re.I)
 _FAILED_LIST = re.compile(r"failed: ([a-z0-9, -]+)\s*$")
@@ -78,7 +80,7 @@ def counts(line):
     (a move's record, what an erase or an export did)."""
     text = _PREFIX.sub("", line.strip())
     return line.startswith('{"') or bool(_NOT_TOLD.match(line)) or any(
-        p.match(text) for p in (_ORDER, _UPDATING, _SENDING, _POSTPONED, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED, _WAIT, _IMAGE, ROLE_WAIT, _DEFERRED,
+        p.match(text) for p in (_ORDER, _UPDATING, _SENDING, _POSTPONED, _REBOOTING, _OK, UNLOCK_WAITS, _KEPT, _SKIPPED, _STOPPED, _APPLIED, _WAIT, _IMAGE, ROLE_WAIT, _DEFERRED,
                                 _WOKE_SENT, _WOKE, _WOKE_NOT, _BEGINS, _LEFT_OUT))
 
 
@@ -136,7 +138,7 @@ def summarize(hosts, lines, state="running", update=None):
     order = [h for h in hosts if not h.startswith("-")]
     steps = {h: {"name": h, "state": "waiting", "step": "", "error": ""} for h in order}
     stopped, left = "", []
-    waits, applied, plain = {}, {}, set()       # (plain: through by "applied" alone, the last line of an ordinary apply)
+    waits, applied, plain, by_person = {}, {}, set(), set()     # (plain: through by "applied" alone, the last line of an ordinary apply)
     if update is None:
         update = any(_UPDATING.match(_PREFIX.sub("", line.strip())) or _COMPLETE.match(_PREFIX.sub("", line.strip())) for line in lines)
 
@@ -207,6 +209,10 @@ def summarize(hosts, lines, state="running", update=None):
             if s["state"] in ("waiting", "running") or m.group(1) in plain:
                 plain.discard(m.group(1))
                 s.update(state="running", step=STEP["running"])
+            continue
+        m = UNLOCK_WAITS.match(line)
+        if m:           # (updated: "update complete" follows. Its reboot is a person's, with the disk to unlock)
+            by_person.add(m.group(1))
             continue
         m = _POSTPONED.match(line) or _KEPT.match(line)
         if m:
@@ -284,7 +290,7 @@ def summarize(hosts, lines, state="running", update=None):
                 s.update(state=now, step="", error=_one_line(reason(lines, h)) if now == "failed" else s["error"])
         if state == "failed" and not stopped:
             stopped = reason(lines)
-        for h, said in applied.items():
+        for h, said in list(applied.items()) + [(h, REBOOT_PENDING) for h in sorted(by_person) if h not in applied]:
             if h in steps and steps[h]["state"] == "ok":
                 steps[h]["said"] = said
     return {"steps": [steps[h] for h in order], "stopped": _one_line(stopped), "left": left}

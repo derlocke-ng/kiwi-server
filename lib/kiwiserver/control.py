@@ -8022,8 +8022,8 @@ class Control:
         if late:
             mine = ", ".join(h for h in meta["hosts"] if h in masters)
             return "", ("%s is not %s: %s is not back from its restart after %d minutes, and %s carries the network alone. "
-                        "Asked again, it is done" % (mine, "restarted" if meta["action"] == "reboot" else "switched off",
-                                                     " and ".join(late), watchdog.PLANNED_WAIT // 60, mine))
+                        "Try again when %s is back." % (mine, "restarted" if meta["action"] == "reboot" else "switched off",
+                                                       " and ".join(late), watchdog.PLANNED_WAIT // 60, mine, " and ".join(late)))
         return "", ""
 
     def _down_from_jobs(self):
@@ -8457,16 +8457,20 @@ class Control:
         return {"job": self.start("export", user=user, at=name, module=",".join(parts), secret=pw, after=after), "password": pw}
 
     def _say_off(self, meta):
-        """An update of one machine that is off said Done (28 Dec 2026)."""
-        from . import facts
+        """What Done alone does not say: an update of one machine that is off (28 Dec 2026), or one whose reboot is a person's (758)."""
+        from . import careful, facts, jobsummary
         lines = self._log_lines(meta)
         if meta["action"] == "update":
             # Only the machines the update actually restarted need a new report.
             restarted = {m[1] for line in lines if (m := re.match(r":: (\S+): (?:back from its reboot|its OS update waits for a reboot: rebooting it)", line))}
             meta["rebooted"] = [h for h in meta["hosts"] if h in restarted]
+            unlock = [m[1] for line in lines if (m := jobsummary.UNLOCK_WAITS.match(line.removeprefix(":: ")))]
+            if unlock:
+                meta["said"] = careful.reboot_yourself(unlock)
         off = [m.group(1) for m in (re.search(r"(\S+) is switched off: skipped, nothing changed there", x) for x in lines) if m]
         if off:
-            meta["said"] = "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))
+            meta["said"] = " ".join(x for x in (
+                meta.get("said"), "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))) if x)
 
     def _say_ended(self, meta, said):
         """How a job ended, in the log that outlives a restart (a machine's History). `said`: its summary, {} for none."""
@@ -12407,7 +12411,9 @@ class Control:
         kept |= stopped | skips
         away = off | left | asleep | set(re.findall(r"^(?:warning: |:: )(\S+) is unreachable: skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
-        wanted = [h for h in (meta.get("hosts") or names) if h in names]
+        # (one that others need waits for a person: this node would take it down as soon as nobody counts them any more)
+        needed = set(re.findall(r"^(?:warning: |:: )(\S+) is needed by [^:]+: skipped", said, re.M))
+        wanted = [h for h in (meta.get("hosts") or names) if h in names and h not in needed]
         data = self.waiting()
         before = json.dumps(data, sort_keys=True)
         own = meta.get("user") == "control"
@@ -12450,7 +12456,8 @@ class Control:
                 e["action"] = "update"
             if persons and e["action"] == "update":     # a person asked for the settings alone: Not this time holds the update back
                 e["own_update"] = True
-            if own and h not in kept:
+            # The machine's scheduled update is independent of retries for an earlier request.
+            if own and h not in kept and not meta.get("until"):
                 e["tries"] = int(e.get("tries") or 0) + 1
             if e["tries"] >= self.RETRIES:
                 data.pop(h, None)
@@ -13181,15 +13188,18 @@ class Control:
                 return
             self._tang_window[name] = ends
             self.start("unlock", [name], user="control", at="planned")
-            self.__dict__.setdefault("_tang_planned", {})[name] = boot or self._boots.get(name)     # (its minutes end once it is back)
+            self.__dict__.setdefault("_tang_planned", {})[name] = (boot or self._boots.get(name), question)
         except (KiwiError, OSError, ValueError) as e:       # (its window goes on without it: it stays up)
             util.warn("control: the planned restart of %s: %s" % (name, e))
 
-    def _tang_planned_over(self, name, boot):
-        """It came back from the restart its maintenance window asked for: what was opened for it is taken back now, not at
-        the end of its minutes (the outside review, 4.1)."""
+    def _tang_planned_over(self, name, boot, body=b""):
+        """End the planned minutes once it boots or reports that it canceled this particular restart."""
+        from . import selfunlock
         planned = self.__dict__.setdefault("_tang_planned", {})
-        if name not in planned or not boot or planned[name] == boot:
+        if name not in planned:
+            return
+        before, question = planned[name]
+        if (not boot or before == boot) and selfunlock.asked(body, "tang_over") != question:
             return
         del planned[name]
         try:
@@ -14920,7 +14930,7 @@ class Control:
         before = self._reported_boot(name, sent, now, boot, body)
         if boot and (not last or before != boot):
             self._erase_outlived(name, boot)
-        self._tang_planned_over(name, boot)
+        self._tang_planned_over(name, boot, body)
         for n in sorted(({name} if not last or before != boot else set()) | set(self._opened_ask)):
             try:                    # (before the restart's job says that it is back)
                 with self._opened_lock:

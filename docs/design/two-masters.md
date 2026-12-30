@@ -442,8 +442,12 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
   unreachable or not well, and this one is skipped as the only master left. After a master's apply and its restart, the
   next machine waits until it is back: its VPN server's interface is up, its Pi-hole answers, `_kiwi-leaving.DOMAIN` is no
   longer answered, the peers that shook hands with it before do so again when its VPN server was started anew (two
-  minutes; who has not by then has left, and when nobody has after 150 seconds the update stops), and its machine agent reported to the
-  control node. A master skipped waits in the control node's book of applies (`waiting.json`, on its disk); the control
+  minutes), and its machine agent reported to the control node. Then nobody may be left who was connected to it before its
+  restart and whom only the other master hears now (`careful.heard_again`): WireGuard keeps a session for 180 seconds whatever
+  became of the other end, so a machine can need three minutes. Four minutes after its VPN server's start the other master is left
+  as it is, a line names the machines ("plum is needed by sloe"), and a person starts the update again. Another job in that time asks
+  the same (`careful.look`). A person's *Reboot* waits as long and is never refused for it. When nobody at all is on it again, the
+  update stops. A master skipped waits in the control node's book of applies (`waiting.json`, on its disk); the control
   node starts its update when the other master answers with nothing wrong in its look, as one job that takes them in
   turn. "Asked for by itself" is a person's word: the control node's own job (`KIWI_CONTROL_OWN`) looks at the other
   master also when it names one machine, and a master it leaves alone then has no failed try counted. The checks ask
@@ -473,8 +477,8 @@ the reboot of its window and before its image update. No control node is needed.
 
 - **The question** goes over the link between the masters: the list of whom the other one hears (`masters.sh`), and its
   Pi-hole, for `pi.hole`, `_kiwi-leaving.DOMAIN` and `_kiwi-turn.DOMAIN`. It is this master's turn when the other one answers,
-  its Pi-hole answers, neither of the two names does, and whoever this master hears is heard there too. After 75 looks
-  (150 seconds) one is enough: the others have left.
+  its Pi-hole answers, neither of the two names does, and whoever this master hears is heard there too. After 120 looks
+  (four minutes) one is enough: the others have left.
 - **Never both.** A master that wants its turn writes `_kiwi-turn.DOMAIN` into the folder its Pi-hole reads names from, waits until
   its own Pi-hole answers it, and only then looks at the other one. So of two that want it at once at least one sees the
   other's word, whatever the timing. The network's first master keeps its word, the second takes it back and asks again after 15
@@ -483,11 +487,16 @@ the reboot of its window and before its image update. No control node is needed.
   like that for two days, it goes at the end of the window. `masters.sh` notes since when the link is down. For
   a trouble other than that, the same trouble must have been there at every look since an earlier window, and the link not
   down in between. So a master never follows the other one into an update that broke it in the same night.
+- **A lost turn timer.** Each renewal changes the address of `_kiwi-turn-id.DOMAIN`. If the other master keeps
+  announcing the same turn for two days and the link has stayed up, this master may go at its own last moment in
+  the window. It announces its turn and checks again first. A new turn or a recent change of the link makes it wait.
+  A controller check or a new window on the machine itself clears a two-day-old turn if its timer is gone and no
+  apply or image update is running.
 - **Blind.** With the link broken for two days, both go without asking. The first master goes 2 minutes before its window ends, the second
   22, or at another moment that is 20 minutes away from the first one's when their windows differ.
 - **The control node's jobs.** Update network and *Reboot* for several machines say the same word for the master they work on
-  (`master-turn.sh claim`, for 90 minutes at most), and count the other one's word as "not well". A restart of one master by a
-  person does not say it. Its `kiwi-leave.service` does, 35 seconds before it stops.
+  (`master-turn.sh claim`, with a 90-minute timer), and count the other one's word as "not well". A person restarting a
+  single master gets a warning if it cannot claim its turn or its peer is unwell. A successful claim stays until boot or expiry.
 - **A standby master** has no link and carries nobody: it neither asks nor is asked. While it stands in for a master that is gone,
   the other master finds that one away and waits as above. The standby reboots at the beginning of its window.
 - **Fedora CoreOS.** Zincati reboots a machine without asking anybody, so one of two masters takes the way of a machine with Tang

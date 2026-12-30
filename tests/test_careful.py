@@ -193,6 +193,19 @@ class TestRestartInSteps(unittest.TestCase):
             with self.subTest(reply=reply), self.assertRaises(KiwiError):
                 careful.needs_restart(h, "t", run=lambda t, s: reply)
 
+    def test_a_lost_reply_to_reboot_waits_for_the_boot_before_closing_the_keys(self):
+        def run(tgt, script):
+            if "systemctl reboot" in script:
+                error = KiwiError("Connection closed by remote host")
+                error.status, error.unopened = 255, unopened
+                raise error
+            return self.second.encode()
+        unopened = False
+        careful.restart_and_wait(host("lime"), lambda: "t", self.first, run=run, sleep=lambda _: None, wait=0)
+        unopened = True
+        with self.assertRaisesRegex(KiwiError, "Connection closed"):
+            careful.restart_and_wait(host("lime"), lambda: "t", self.first, run=run, sleep=lambda _: None, wait=0)
+
     def test_a_machine_is_restarted_and_waited_for(self):
         h = host("lime", modules=["tang"])
         h.role_settings_raw["tang"] = {"rings": {"infra": "7500", "home": "7501"}}
@@ -204,7 +217,7 @@ class TestRestartInSteps(unittest.TestCase):
 
         def run(tgt, script):
             sent.append(script)
-            if script.startswith("systemd-run"):
+            if "systemctl reboot" in script:
                 return b""
             got = next(answers)
             if isinstance(got, Exception):

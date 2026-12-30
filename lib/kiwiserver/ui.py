@@ -66,7 +66,7 @@ from collections import Counter
 
 from . import targets as systems
 from .form import ADVANCED_SECTIONS, SECTION_LABELS
-from . import addflow, addone, applyask, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util, volumeleft
+from . import addflow, addone, applyask, areas, bootopen, card, careful, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util, volumeleft
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -658,6 +658,9 @@ def bar_ended(job):
     skipped (unreachable, asleep: the network applies them when they are back)."""
     if job.get("said"):
         return job["said"]
+    by_person = [x["name"] for x in (job.get("summary") or {}).get("steps") or [] if x.get("said") == jobsummary.REBOOT_PENDING]
+    if by_person:               # (updated, 758: the control node's own jobs say it themselves)
+        return careful.reboot_yourself(by_person)
     done, _f, total, skipped = bar_steps(job)
     action = job.get("action") or ""
     if action not in BAR_DONE or not total:

@@ -90,7 +90,9 @@ then the network's. For a PC or laptop its VPN groups' (`defaults.unlock.groups`
   (`--no-unlock` without it). It is Unlock disk pressed before the start.
 - An update that the control node starts by itself is no person: a machine set to *On demand* is not rebooted for it. Its
   update waits and says so where waiting things show (Overview, the machine: *Reboot needed*, with Reboot and *Unlock it
-  too*). The control node's own jobs never count as a person's tap.
+  too*). The control node's own jobs never count as a person's tap. The update itself is done: the job ends well, the machine's
+  line is *Reboot pending*, and its last words are "Updated. Reboot NAME when somebody can unlock its disk." A reboot held for
+  another reason (its backup, silent Tang servers) ends the job as failed.
 - **On demand with Self-unlock for updates** (the owner, 25 December 2026: "self-unlock should win in that case"): an update's
   restart goes ahead and its TPM opens the disk; every other restart waits for Unlock disk. Its line says both:
   *On demand, updates by TPM · via lime*. Self-unlock stays a setting of its own, off by default, "a rare case".

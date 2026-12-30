@@ -1178,6 +1178,15 @@ class TestTheMachinesOwnWindow(unittest.TestCase):
             self.assertEqual(c.started, [("unlock", "quince", "planned"), ("unlock", "quince", "over")])
 
 
+    def test_only_its_own_cancellation_ends_a_window_on_the_same_boot(self):
+        c = self.control(0)
+        c._tang_planned = {"quince": ("boot", "a" * 36)}
+        c._tang_planned_over("quince", "boot", b"tang_over=" + b"b" * 36)
+        self.assertEqual(c.started, [])
+        c._tang_planned_over("quince", "boot", b"tang_over=" + b"a" * 36)
+        self.assertEqual(c.started, [("unlock", "quince", "over")])
+
+
 class TestUnlockFromAController(unittest.TestCase):
     """The outside review of 25 Dec 2026 (6.3): `kiwi-server unlock NETWORK MACHINE` on a controller unlocked from there, and
     the control node's audit log never heard of it."""

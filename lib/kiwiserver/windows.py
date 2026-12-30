@@ -123,6 +123,28 @@ def parse(u):
     return ([DAYS.index(str(d)) for d in days] or list(range(7)), int(m.group(1)) * 60 + int(m.group(2)), length)
 
 
+def restart_warning(host):
+    """The window restart script reserves its last minute. Zincati and RAM images use other paths."""
+    window = parse(host.cfg.get("updates"))
+    if not window or window[2] > 1:
+        return ""
+    system = systems.get(host.target)
+    if system.UPDATES in ("apt", "rpm-ostree") or system.UPDATES == "zincati" and system.os_updates(host)[0]:
+        return "This maintenance window is too short to restart in and needs at least two minutes."
+    return ""
+
+
+def warning_row(host):
+    """The warning beside Updates on the page and in the app, including any overlap."""
+    overlap = of(host)["overlap"]
+    short = restart_warning(host)
+    if not short:
+        return overlap
+    if overlap:
+        return dict(overlap, line=short + " " + overlap["line"])
+    return {"title": "Maintenance window", "line": short, "info": ""}
+
+
 def _facts(h):
     """What the plan reads of a machine: its window as set, whether the time is its own, its time zone, whether it
     the Tang servers that unlock its disk at boot (unlock.rings, how many of them must answer; only

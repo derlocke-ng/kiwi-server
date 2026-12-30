@@ -417,6 +417,7 @@ elif [ -n "$(self_slot "$kiwi_disk")" ]; then kv self_unlock stuck; fi      # (i
 [ ! -e FIRMWARE ] || kv firmware_waits yes
 [ -z "$(find ASK -mmin -MINUTES 2>/dev/null)" ] || kv self_ask "$(head -c 40 ASK | tr -cd 0-9a-f-)"
 [ -z "$(find TQUESTION -mmin -5 2>/dev/null)" ] || kv tang_ask "$(head -c 40 TQUESTION | tr -cd 0-9a-f-)"
+[ ! -s TQUESTION.over ] || kv tang_over "$(head -c 40 TQUESTION.over | tr -cd 0-9a-f-)"
 """.replace("TQUESTION", TANG_ASK).replace("PATH", PATH).replace("STARTED", STARTED).replace("ASK", ASK).replace("FIRMWARE", FIRMWARE) \
     .replace("MINUTES", str(ASKED // 60))
 

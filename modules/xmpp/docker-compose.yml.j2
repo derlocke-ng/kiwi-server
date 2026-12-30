@@ -88,6 +88,8 @@ services:
 {% set _ = pages.update({page: {"api": "http://" ~ container_prefix ~ "-" ~ door ~ ":5281/api", "host": main_host, "onion": (onion or {}).get('jabber', ''), "brand": main_host}}) %}
 {% endfor %}
 {% endif %}
+{# (a name on the list of admins is nobody's to register: whoever has it is an admin) #}
+{% for page in pages.values() %}{% set _ = page.update({"admins": admins}) %}{% endfor %}
   {{ container_prefix }}-xmpp-join:
     image: {{ join_image }}
     container_name: {{ container_prefix }}-xmpp-join

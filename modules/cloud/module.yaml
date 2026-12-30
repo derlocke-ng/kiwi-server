@@ -4,7 +4,7 @@ module:
   name: cloud
   title: Files (Nextcloud)
   summary: "Files, calendar and contacts (Nextcloud)"
-  version: 2.8.4
+  version: 2.9.0
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -108,6 +108,7 @@ logins:
   - label: Files (Nextcloud)
     user: admin
     password: admin_password
+    sso: accounts_client        # while the network's accounts sign people in here, this one is for emergencies
     note: "This password was set when Nextcloud first started. If someone changed it inside Nextcloud, the new one is not known here."
 
 # how this part is named on the network: the setting that holds its name, and its own word.

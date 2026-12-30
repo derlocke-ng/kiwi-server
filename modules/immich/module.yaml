@@ -4,7 +4,7 @@ module:
   name: immich
   title: Photos (Immich)
   summary: "Photos and videos from your phones"
-  version: 1.8.1
+  version: 1.9.0
   description: "Immich, photos and videos from your phone, behind the reverse proxy at immich.<hostname>"
   category: productivity
   node_types: [node]
@@ -60,7 +60,8 @@ logins:
   - label: Photos (Immich)
     user: "{{ admin_email or 'admin@' ~ immich_host }}"
     password: admin_password
-    note: "Made when Immich first started. An Immich from before December 2026 has the admin who opened it first, and a password changed inside Immich is not known here."
+    sso: accounts_client        # while the network's accounts sign people in here, this one is for emergencies
+    note: "This password was set when Immich first started. If someone changed it inside Immich, the new one is not known here."
 
 # how this part is named on the network: the setting that holds its name, and its own word.
 # By default it is immich.<machine>.<domain>; kiwi-server can name it immich.<domain> and keeps

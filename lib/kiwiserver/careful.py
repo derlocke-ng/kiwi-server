@@ -108,6 +108,9 @@ true
 # ---- two masters in use: one after the other, never both away (docs/design/two-masters.md) ------------------------------
 GRACE = 150         # seconds until one peer of a master at least shook hands with it again (WireGuard renews a session after 120)
 HOLD = 120          # ...and until the rest of them did: two minutes at most for the ones that do not move
+LATE = 240          # seconds after a master's VPN server started by which everybody who can reach it is on it again. WireGuard keeps a
+                    # session for 180 s after its handshake, whatever became of the master, and a machine's packets went where they went
+                    # before for as long (lab, 30 Dec 2026: 57 to 171 s, with the second master's turn at 120)
 # stdin: nothing. PORTS: the rings it serves. Each answers with its advertisement before the next machine goes:
 # the others' disks open by them at their own restart. A master's lie in its VPN server's container, behind a gate that lets in
 # the addresses of enrolled machines only, never the master's own: asked inside, where there is no gate (kiwi2, 23 Dec 2026: a
@@ -235,6 +238,8 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
         from . import masters
         fleet = getattr(host, "fleet", None)
         keys = ["any"] if fleet is None or any(masters.on_vpn(h) for h in fleet.hosts.values()) else []
+    if turns.other(host):
+        grace = max(grace, LATE)            # (every session may be a new one: nobody is on it again before)
     script = "DOMAIN=%s\nHEARD=%s\n%s" % (shlex.quote(str(host.domain or "home")), shlex.quote(" ".join(keys)), BACK_SCRIPT)
     begun, told = clock(), False
     while True:
@@ -260,7 +265,8 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
             return bad
         if not bad and waited >= (min(HOLD, grace) if shook else grace):        # its services are back, and the time is over
             if shook:
-                say("%s: %d of the %d peers it had shook hands with it again; the others have left" % (host.name, shook, need))
+                say("%s: %d of the %d peers it had shook hands with it again%s" % (
+                    host.name, shook, need, "" if turns.other(host) else "; the others have left"))     # (else heard_again says who)
                 return []
             return [BACK_WORDS["vpn-server:nobody"]]
         if not bad and not told and waited >= 15:
@@ -353,9 +359,68 @@ def master_turn(host, run, reach, alone=False):
                 unclaim(host, run, reach, take.owner)
 
 
-def look(host, run=remote.run, reach=remote.reach, wait=0, allow_away=False):
+def unheard(host, here, run=remote.run, reach=remote.reach, keys=None):
+    """The machines and devices that only the other master in use hears now, by name: without that one they are cut off. `here`: what
+    `host` said (shook). `keys`: only who was connected to it before (heard); one that is not on `host` at all counts never."""
+    from . import masters
+    other = turns.other(host)
+    if other is None or here is None:
+        return []
+    try:
+        there = shook(other, reach(other), run)
+    except KiwiError:
+        there = None
+    if there is None:
+        return []
+
+    def on(said, key):
+        return said[1].get(key) is not None and said[1][key] < HEARD_FOR
+    mine, theirs = [{c.get("name"): c.get("publicKey") for c in masters._peers(host.fleet, m.name) or []} for m in (host, other)]
+    names = {h.hostname: h.name for h in host.fleet.hosts.values()}
+    return sorted(names.get(n, n) for n, key in theirs.items() if mine.get(n) and (keys is None or mine[n] in keys)
+                  and on(there, key) and not on(here, mine[n]))
+
+
+def still_unheard(host, names, run=remote.run, reach=remote.reach):
+    """The ones of `names` (heard_again) that `host` does not hear now either."""
+    try:
+        return [n for n in unheard(host, shook(host, reach(host), run), run, reach) if n in names]
+    except KiwiError:
+        return []                           # (it does not answer: said where that is asked)
+
+
+def heard_again(host, before, run=remote.run, reach=remote.reach, sleep=time.sleep):
+    """After a master's restart, before the other one goes down: waits until everybody who was connected to it before (heard) and whom
+    the other one hears is heard here too, LATE seconds after its VPN server's start at most. The names of those who then still are
+    not; [] when nobody is missing, its VPN server was not started anew or there is no second master in use."""
+    if turns.other(host) is None:
+        return []
+    started, keys = before
+    told = False
+    while True:
+        try:
+            tgt = reach(host)
+        except KiwiError:
+            return []                       # (whoever goes next asks whether it answers)
+        if started and started != "-" and heard(host, tgt, run)[0] == started:
+            return []
+        here = shook(host, tgt, run)
+        names = unheard(host, here, run, reach, keys)
+        if not names:
+            return []
+        if here[0] >= LATE:                 # (nobody could tell who was connected: whoever is not here may never have been)
+            return names if keys is not None else []
+        if not told:
+            told = True
+            util.say("%s: waiting for %s: only %s hears %s now. %d seconds at most" % (
+                host.name, ", ".join(names), turns.other(host).name, "it" if len(names) == 1 else "them", LATE - here[0]))
+        sleep(5)
+
+
+def look(host, run=remote.run, reach=remote.reach, wait=0, allow_away=False, keys=None):
     """Why a master in use does not carry the network now, "" when it does: asked before the other one's turn. `wait`: seconds its
-    services get, after its apply."""
+    services get, after its apply. One that started a moment ago does not yet carry the machines that only the other one hears
+    (`keys`: of those who were connected to it before, where this job knows)."""
     try:
         tgt = reach(host)
         said = run(tgt, "DOMAIN=%s\n%s" % (shlex.quote(str(host.domain or "home")), TURN_SCRIPT)).decode(errors="replace").split()
@@ -364,7 +429,11 @@ def look(host, run=remote.run, reach=remote.reach, wait=0, allow_away=False):
     if said == ["turn"]:
         return "has a turn to restart or update and has not yet been confirmed back"
     bad = master_back(host, tgt, ("", []), run=run, wait=wait)
-    return "is not well (%s)" % ", ".join(bad) if bad else ""
+    if bad:
+        return "is not well (%s)" % ", ".join(bad)
+    here = shook(host, tgt, run) if turns.other(host) else None
+    names = unheard(host, here, run, reach, keys) if here and here[0] < LATE else []
+    return "started %d seconds ago and does not hear %s yet" % (here[0], ", ".join(names)) if names else ""
 
 
 def reported_since(folder, name, since, wait=WAIT, sleep=time.sleep, clock=time.time):
@@ -757,10 +826,10 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=None, reach=None, sleep=t
             for h in order(fleet, roles, hosts, renderer, holds=holds, me=me)]
     todo.sort(key=lambda x: 2 if x[0].name == me else 1 if x[1] else 0)         # (stable: each group stays in its order)
     util.say("one after the other, each asked before the next: %s" % ", ".join(h.name for h, _why in todo))
-    masters, gone, away, kept = fleet.masters(), {}, [], []
+    masters, gone, away, kept, was = fleet.masters(), {}, [], [], {}
 
     def other(m):                       # (one that was just sent down answers for some seconds more)
-        return "is not back from its reboot" if m.name in gone and not _back(*gone[m.name], run, reach) else look(m, run, reach)
+        return "is not back from its reboot" if m.name in gone and not _back(*gone[m.name], run, reach) else look(m, run, reach, keys=was.get(m.name))
 
     def alone(h):
         others = other_masters_gone(h, masters, {}, other)
@@ -802,6 +871,7 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=None, reach=None, sleep=t
                 asked, every = [n for n in asked if n not in before], [n for n in every if n not in before]
                 in_use = h.name in [m.name for m in masters]
                 peers, began = heard(h, tgt, run) if in_use else ("", ()), time.time()
+                was[h.name] = peers[1]
             try:
                 if mine or h.name == me:
                     needs_restart(h, tgt, run=run)      # before announcing a reboot or taking the last look at the other master
@@ -842,6 +912,9 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=None, reach=None, sleep=t
                 util.warn("%s: back from its reboot, but still not well. The other master must wait." % h.name)
                 continue
             take.pending = False
+            names = heard_again(h, peers, run, reach, sleep) if mine and any(x.name in [m.name for m in masters] for x, _why in todo[i + 1:]) else []
+            if names:
+                util.warn("%s does not hear %s any more. They are off the VPN while the other master restarts." % (h.name, ", ".join(names)))
             util.say("%s: back from its reboot, its services and containers well%s"
                      % (h.name, " (not well before it either, not asked: %s)" % ", ".join(sorted(before)) if before else ""))
     if away or kept:

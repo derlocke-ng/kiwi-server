@@ -12255,7 +12255,9 @@ class Control:
         kept |= stopped | skips
         away = off | left | asleep | set(re.findall(r"^(?:warning: |:: )(\S+) is unreachable: skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
-        wanted = [h for h in (meta.get("hosts") or names) if h in names]
+        # (one that others need waits for a person: this node would take it down as soon as nobody counts them any more)
+        needed = set(re.findall(r"^(?:warning: |:: )(\S+) is needed by [^:]+: skipped", said, re.M))
+        wanted = [h for h in (meta.get("hosts") or names) if h in names and h not in needed]
         data = self.waiting()
         before = json.dumps(data, sort_keys=True)
         own = meta.get("user") == "control"

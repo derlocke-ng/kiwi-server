@@ -442,8 +442,12 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
   unreachable or not well, and this one is skipped as the only master left. After a master's apply and its restart, the
   next machine waits until it is back: its VPN server's interface is up, its Pi-hole answers, `_kiwi-leaving.DOMAIN` is no
   longer answered, the peers that shook hands with it before do so again when its VPN server was started anew (two
-  minutes; who has not by then has left, and when nobody has after 150 seconds the update stops), and its machine agent reported to the
-  control node. A master skipped waits in the control node's book of applies (`waiting.json`, on its disk); the control
+  minutes), and its machine agent reported to the control node. Then nobody may be left who was connected to it before its
+  restart and whom only the other master hears now (`careful.heard_again`): WireGuard keeps a session for 180 seconds whatever
+  became of the other end, so a machine can need three minutes. Four minutes after its VPN server's start the other master is left
+  as it is, a line names the machines ("plum is needed by sloe"), and a person starts the update again. Another job in that time asks
+  the same (`careful.look`). A person's *Reboot* waits as long and is never refused for it. When nobody at all is on it again, the
+  update stops. A master skipped waits in the control node's book of applies (`waiting.json`, on its disk); the control
   node starts its update when the other master answers with nothing wrong in its look, as one job that takes them in
   turn. "Asked for by itself" is a person's word: the control node's own job (`KIWI_CONTROL_OWN`) looks at the other
   master also when it names one machine, and a master it leaves alone then has no failed try counted. The checks ask
@@ -473,8 +477,8 @@ the reboot of its window and before its image update. No control node is needed.
 
 - **The question** goes over the link between the masters: the list of whom the other one hears (`masters.sh`), and its
   Pi-hole, for `pi.hole`, `_kiwi-leaving.DOMAIN` and `_kiwi-turn.DOMAIN`. It is this master's turn when the other one answers,
-  its Pi-hole answers, neither of the two names does, and whoever this master hears is heard there too. After 75 looks
-  (150 seconds) one is enough: the others have left.
+  its Pi-hole answers, neither of the two names does, and whoever this master hears is heard there too. After 120 looks
+  (four minutes) one is enough: the others have left.
 - **Never both.** A master that wants its turn writes `_kiwi-turn.DOMAIN` into the folder its Pi-hole reads names from, waits until
   its own Pi-hole answers it, and only then looks at the other one. So of two that want it at once at least one sees the
   other's word, whatever the timing. The network's first master keeps its word, the second takes it back and asks again after 15

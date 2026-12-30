@@ -154,12 +154,12 @@ class TestTurns(Base):
         self.assertEqual((rc, said), (0, "waiting: gate-b does not answer"))
         self.assertEqual(self.waited(), 300)
         self.assertFalse(os.path.exists(self.d + "/lib/other-master-since"))
-        # one it hears itself is not there yet: until WireGuard has renewed every session, two and a half minutes after its start
+        # one it hears itself is not there yet: until WireGuard has renewed every session, four minutes after its start
         self.machine()
         self.other_is(list="at 10\\n10.8.0.6 1\\nend\\n")
         self.then("onsleep", "printf \"at $(( ($(cat now) - %d) / 2 ))\\\\n10.8.0.6 1\\\\nend\\\\n\" > list" % self.now)
         self.assertEqual(self.run_it("restart", self.now + 5400), (0, "waiting: not every machine has reached gate-b again"))
-        self.assertEqual(self.waited(), 150)
+        self.assertEqual(self.waited(), careful.LATE)
 
     def test_away_for_good_it_goes_at_the_end_of_its_window(self):
         for ago, rc in ((3600, 1), (turns.AWAY - 7000, 1), (turns.AWAY, 0), (30 * 86400, 0)):

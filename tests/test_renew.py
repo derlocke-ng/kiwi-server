@@ -1561,7 +1561,7 @@ class TestUpdateNetwork(tk.Base):
                       mock.patch.object(connect, "resolves", lambda n, s: True),
                       mock.patch.object(careful, "to_ask", lambda r, roles, h: ([], False)),
                       mock.patch.object(careful, "answers", lambda *a, **k: []),
-                      mock.patch.object(careful, "heard", lambda h, tgt, **k: ("one", [])),
+                      mock.patch.object(careful, "heard", lambda h, tgt, *a, **k: ("one", [])),
                       mock.patch.object(careful, "master_back", lambda h, tgt, *a, **k: []),
                       mock.patch.object(osimage, "latest", lambda stream: self.newest),
                       mock.patch.object(iso, "fcos_base_iso", lambda tc, stream, cache: "/c/fedora-coreos-%s-live-iso.x86_64.iso" % NEW),
@@ -1715,7 +1715,7 @@ class TestUpdateNetwork(tk.Base):
     def test_a_blocked_rollback_stops_before_the_other_master(self):
         w = self.w["gate"]
 
-        def carry(h, *a):
+        def carry(h, *a, **k):
             if h.name == "gate" and w.runs == NEW:
                 raise renew.NotNow("gate-b is unreachable")
         with mock.patch.object(cli, "_others_carry", carry), \

@@ -21,7 +21,7 @@ _OK = re.compile(r"^([a-z0-9-]+): (?:its \d+ services? answers?|it has no servic
 _POSTPONED = re.compile(r"^([a-z0-9-]+): its OS update waits for a reboot, but (.+): not rebooted")
 _REBOOTING = re.compile(r"^([a-z0-9-]+): (?:its OS update waits for a reboot|rebooting$)")
 _KEPT = re.compile(r"^([a-z0-9-]+): not rebooted: (.+)$")
-_SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep|switched off|the only master left): skipped, nothing changed there(?: \((.*)\))?")
+_SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep|switched off|the only master left|needed by [a-z0-9., @-]+): skipped, nothing changed there(?: \((.*)\))?")
 _STOPPED = re.compile(r"^([a-z0-9-]+) (failed|is applied, and|is back from its reboot, and)(.*?)\.?\s*Stopped here\.? Not touched: (.+?)\.?$",
                       re.I)
 _FAILED_LIST = re.compile(r"failed: ([a-z0-9, -]+)\s*$")

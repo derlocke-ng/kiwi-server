@@ -4518,9 +4518,10 @@ def _image_store(fleet, h, where=None):
     return providers.session(who, token)
 
 
-def _others_carry(h, in_use, state, allow_away=False):
-    """For a master in use, right before it goes down: NotNow when the other one does not carry the network now."""
-    gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach, allow_away=allow_away))
+def _others_carry(h, in_use, state, allow_away=False, was=None):
+    """For a master in use, right before it goes down: NotNow when the other one does not carry the network now. `was`: {master: who was
+    connected to it before this job took it (careful.heard)}."""
+    gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach, allow_away=allow_away, keys=(was or {}).get(m.name)))
     if gone:
         raise renewmod.NotNow("%s is the only master left (%s)" % (h.name, ", ".join("%s %s" % x for x in sorted(gone.items()))))
 
@@ -7582,6 +7583,21 @@ def cmd_apply(args):
     if moves:
         util.say(moves)
     away, alone, behind, postponed = [], [], [], []
+    # masters left alone for who would be cut off without them; {a master that is back: who is not on it again}; {it: who was on it before}
+    needed, late, was = [], {}, {}
+
+    def needed_by(h):
+        """Is this master in use the only way of somebody who was on the other one before its restart (careful.heard_again)? Said then,
+        and it is left as it is. Asked for by itself it is applied all the same: a person's word."""
+        for m in fleet.masters():
+            names = late.get(m.name) if m.name != h.name and not alone_asked else None
+            names = names and carefulmod.still_unheard(m, names, remote.run, remote.reach)
+            if names:
+                needed.append(h.name)
+                util.warn("%s is needed by %s: skipped, nothing changed there (%s does not hear %s since its restart. Try again when it does)"
+                          % (h.name, ", ".join(names), m.name, "it" if len(names) == 1 else "them"))
+                return True
+        return False
     # Only a person naming one master may apply it while the other one is away. Neither the machines left after
     # --changed and rendering nor the control node's own jobs say that anyone asked for it by itself.
     watching = getattr(args, "watching", False)
@@ -7605,7 +7621,7 @@ def cmd_apply(args):
         if args.no_run or not heard:
             return
         own_keys_heard(args, fleet, heard)
-        applied = [n for n in heard if n not in away + alone]
+        applied = [n for n in heard if n not in away + alone + needed]
         mastersmod.applied(fleet, applied)
         if not moving and not os.environ.get(util.PARENT_SAVES):
             oauth.settle(fleet)
@@ -7627,7 +7643,7 @@ def cmd_apply(args):
         def others_carry(h):
             # (one that was well is asked again: an upload lies between, up to an hour)
             try:
-                _others_carry(h, in_use, {n: why for n, why in state.items() if why})
+                _others_carry(h, in_use, {n: why for n, why in state.items() if why}, was=was)
             except renewmod.NotNow as e:
                 if not alone_asked:
                     raise
@@ -7663,6 +7679,8 @@ def cmd_apply(args):
                     if bad:
                         raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, "; ".join(bad), left))
                     take.pending = False
+                    if any(x.name in [m.name for m in in_use] for x in todo[i + 1:]):
+                        late[h.name] = carefulmod.heard_again(h, before, remote.run, remote.reach)
 
                 def ready(h=h):
                     if mine:
@@ -7755,8 +7773,10 @@ def cmd_apply(args):
                     except KiwiError as e:
                         raise KiwiError("%s failed: %s. Stopped here. Not touched: %s"
                                         % (h.name, str(e).rstrip("."), ", ".join(x.name for x in todo[i:])))
-                gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach)) \
+                gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach, keys=was.get(m.name))) \
                     if mine and not alone_asked else first_not_well(h)
+                if not gone and mine and needed_by(h):
+                    continue
                 if gone:
                     alone.append(h.name)
                     util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"
@@ -7764,6 +7784,8 @@ def cmd_apply(args):
                                  " and ".join(sorted(gone)) + (" is" if len(gone) == 1 else " are")))
                     continue
                 before, began = (carefulmod.heard(h, remote.reach(h)), time.time()) if mine else (None, 0)
+                if mine:
+                    was[h.name] = before[1]
                 asked, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
                 own, silent = asked, []
                 if master:
@@ -7934,7 +7956,7 @@ def cmd_apply(args):
     # Failing to start a settings apply did not take that master down. A failed
     # role, image update or check after the role still protects the other master.
     untouched = set()
-    for wave in hosts_waves:
+    for at, wave in enumerate(hosts_waves):
         if len(wave) == 1 or args.ssh:
             for h in wave:
                 gone = carries_alone(h.name, [m.name for m in fleet.masters()], (set(failed) - untouched) | set(away + skipped))
@@ -7950,6 +7972,8 @@ def cmd_apply(args):
                                % (" ".join(next(iter(gone.items()))), h.name, h.name), h.name + ": ")
                     continue
                 pair = fleet.masters() if len(fleet.masters()) > 1 and not args.ssh and not args.no_run else []
+                if h in pair and needed_by(h):
+                    continue
                 if h not in pair:
                     one(h, "")
                     continue
@@ -7962,7 +7986,7 @@ def cmd_apply(args):
                         try:
                             take()
                             if not alone_asked:
-                                _others_carry(h, pair, {}, allow_away=not watching)
+                                _others_carry(h, pair, {}, allow_away=not watching, was=was)
                         except renewmod.NotNow as e:
                             if watching and blank_master(h):
                                 return
@@ -7983,6 +8007,7 @@ def cmd_apply(args):
                     before = ("", None)
                     with contextlib.suppress(KiwiError, OSError):
                         before = carefulmod.heard(h, remote.reach(h))
+                    was[h.name] = before[1]
 
                     def before_role():
                         ready()
@@ -7998,6 +8023,8 @@ def cmd_apply(args):
                                 take.pending = bool(bad)
                             if bad:
                                 raise KiwiError("applied, and %s" % "; ".join(bad))
+                            if any(x.name in [m.name for m in pair] for later in hosts_waves[at + 1:] for x in later):
+                                late[h.name] = carefulmod.heard_again(h, before, remote.run, remote.reach)
                     except (KiwiError, OSError) as e:
                         if watching:
                             raise
@@ -8030,8 +8057,8 @@ def cmd_apply(args):
                                   + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])
                                   + ([("not rebooted: %s" % ", ".join(postponed))] if postponed else [])
                                   + ([("not on the newest OS image: %s" % ", ".join(behind))] if behind else [])))
-    if waiting or os_held or images_held:
-        raise renewmod.ImagesWaiting(", ".join(sorted(waiting | os_held | images_held)))
+    if waiting or os_held or images_held or needed:
+        raise renewmod.ImagesWaiting(", ".join(sorted(waiting | os_held | images_held | set(needed))))
 
 
 def self_unlock_for_update(h, run=remote.run, reach=remote.reach):
@@ -15733,6 +15760,8 @@ def cmd_power(args):
                 bad = carefulmod.master_back(other, remote.reach(other), ("", []))
             except KiwiError as e:
                 bad = ["%s does not answer (%s)" % (name, str(e).splitlines()[-1][:80])]
+            if not bad:                     # its machines too: some are on it again only minutes after its start
+                carefulmod.heard_again(other, ("", None), remote.run, remote.reach)
             if bad:
                 raise KiwiError("%s is not %s: %s is not back (%s), and %s carries the network alone. Try again when %s is back."
                                 % (host.name, "switched off" if args.action == "off" else "restarted", name, "; ".join(bad), host.name, name))

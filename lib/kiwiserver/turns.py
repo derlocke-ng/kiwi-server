@@ -30,6 +30,7 @@ BOOT_UNIT = "/etc/systemd/system/kiwi-stack.service"
 BOOT_DROPIN = BOOT_UNIT + ".d/10-kiwi-master-turn.conf"
 NAME = "_kiwi-turn"             # beside kiwi-stack's _kiwi-leaving, which it says 35 seconds before it stops
 AWAY = 2 * 86400
+LOOKS = 120                     # two seconds each, from a master's start: careful.LATE (a test keeps them the same)
 APART = 20                      # minutes between the two masters' last moments: a reboot, and its services up again
 LAST = (2, 2 + APART, 2 + 2 * APART)
 
@@ -92,12 +93,12 @@ look() { # why it is not this master's turn, a word; nothing when the other one 
             return
         fi
     fi
-    # every machine and device this one hears is heard there. Two and a half minutes after its start (75 looks) WireGuard has
-    # renewed every session that is in use: the ones that are missing then have left it, and one is enough
+    # every machine and device this one hears is heard there. Four minutes after its start (%(looks)d looks) WireGuard has
+    # renewed every session that is in use (careful.LATE): the ones that are missing then have left it, and one is enough
     n=$(sed -n '1s/^at \([0-9]*\).*/\1/p' <<<"$theirs")
     mine=$("$rt" exec "$vpn" cat /dev/shm/kiwi-masters/heard 2>/dev/null </dev/null | heard | grep -v ' \|cut')
     [ -n "$mine" ] || return 0
-    [ "${n:-0}" -ge 75 ] && grep -qv ' ' <<<"$theirs" && return 0
+    [ "${n:-0}" -ge %(looks)d ] && grep -qv ' ' <<<"$theirs" && return 0
     [ -z "$(grep -vxF -f <(printf '%%s\n' "$theirs") <<<"$mine")" ] || echo nobody
 }
 words() {
@@ -310,7 +311,7 @@ def script(host):
         return NONE
     masters = host.fleet.masters()
     return SCRIPT % {"other": shlex.quote(o.name), "first": 1 if host.name == masters[0].name else 0, "last": last(host),
-                     "domain": shlex.quote(str(host.domain or "home")), "name": NAME, "since": SINCE, "away": AWAY, "images": IMAGES,
+                     "domain": shlex.quote(str(host.domain or "home")), "name": NAME, "since": SINCE, "away": AWAY, "images": IMAGES, "looks": LOOKS,
                      "skip": updateskip.CHECK.lstrip("\n")}
 
 

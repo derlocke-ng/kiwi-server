@@ -496,6 +496,14 @@ def ring_ports(host):
 
 PERSON = "its disk opens only when someone unlocks it"
 FORWARDED = "it waits at boot for a Tang server forwarded to it"
+
+
+def reboot_yourself(names):
+    """What is left of an update where only a person opens the disk (PERSON, FORWARDED): the job's last words, command, page and app."""
+    from . import facts
+    return "Updated. Reboot %s when somebody can unlock %s." % (facts.listed(sorted(set(names))), "its disk" if len(names) == 1 else "their disks")
+
+
 GUARDS_SCRIPT = ("[ -x %(key)s ] && ! %(key)s >/dev/null && echo key-only; "
                  "if [ -x %(rings)s ]; then %(rings)s >/dev/null 2>&1 || echo rings-silent; fi; echo asked")
 

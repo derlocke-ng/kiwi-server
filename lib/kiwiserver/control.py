@@ -8348,16 +8348,20 @@ class Control:
         return {"job": self.start("export", user=user, at=name, module=",".join(parts), secret=pw, after=after), "password": pw}
 
     def _say_off(self, meta):
-        """An update of one machine that is off said Done (28 Dec 2026)."""
-        from . import facts
+        """What Done alone does not say: an update of one machine that is off (28 Dec 2026), or one whose reboot is a person's (758)."""
+        from . import careful, facts, jobsummary
         lines = self._log_lines(meta)
         if meta["action"] == "update":
             # Only the machines the update actually restarted need a new report.
             restarted = {m[1] for line in lines if (m := re.match(r":: (\S+): (?:back from its reboot|its OS update waits for a reboot: rebooting it)", line))}
             meta["rebooted"] = [h for h in meta["hosts"] if h in restarted]
+            unlock = [m[1] for line in lines if (m := jobsummary.UNLOCK_WAITS.match(line.removeprefix(":: ")))]
+            if unlock:
+                meta["said"] = careful.reboot_yourself(unlock)
         off = [m.group(1) for m in (re.search(r"(\S+) is switched off: skipped, nothing changed there", x) for x in lines) if m]
         if off:
-            meta["said"] = "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))
+            meta["said"] = " ".join(x for x in (
+                meta.get("said"), "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))) if x)
 
     def _say_ended(self, meta, said):
         """How a job ended, in the log that outlives a restart (a machine's History). `said`: its summary, {} for none."""

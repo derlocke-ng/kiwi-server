@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, masters, remote, unlock, util  # noqa: E402
+from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, masters, remote, ui, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_careful import host  # noqa: E402
 from test_orders import REPLY  # noqa: E402
@@ -648,7 +648,8 @@ class TestUpdateTakesThemInTurn(Base):
                 mock.patch.object(careful, "unwell", return_value=[]):
             rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate")
         restart.assert_not_called()
-        self.assertEqual((rc, arm.call_count), (1, 2), out + err)
+        self.assertEqual((rc, arm.call_count), (0, 2), out + err)
+        self.assertIn(":: Updated. Reboot gate when somebody can unlock its disk.", out)
         over.assert_called_once()
 
     def test_the_update_measures_its_reboot_after_the_last_master_check(self):
@@ -1190,6 +1191,28 @@ class TestUpdateTakesThemInTurn(Base):
             self.assertEqual((rc, self.events), (self.images, ["role lime", "update lime"]), out + err)
             self.assertEqual(cli.fleet_state(f)["apply_waiting"], {"lime": "update"} if self.images else {})
 
+    def test_an_update_whose_reboot_only_a_person_can_do_is_done(self):
+        """Backlog 758 (30 Dec 2026): 9 of 9 machines updated, and the job ended as failed: "not rebooted: yuzu"."""
+        silent = "the Tang servers that open its disk do not answer now"
+        for held, rc, said in (({"gate": careful.PERSON}, 0, "Reboot gate when somebody can unlock its disk."),
+                               ({"gate": careful.PERSON, "gate-b": careful.FORWARDED}, 0, "Reboot gate, gate-b when somebody can unlock their disks."),
+                               ({"gate": careful.PERSON, "gate-b": silent}, 1, "")):
+            with self.subTest(held=held), mock.patch.object(careful, "needs_restart", lambda h, tgt: (h.name in held, BOOT)), \
+                    mock.patch.object(careful, "kept_from_restart", lambda h, tgt=None, **k: held[h.name]), \
+                    mock.patch.object(careful, "restart_and_wait") as restart, mock.patch.object(careful, "unwell", return_value=[]):
+                got, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", "gate", "gate-b")
+                restart.assert_not_called()
+                self.assertEqual(got, rc, out + err)
+                summary = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed" if rc else "ok", update=True)
+                steps = {s["name"]: s for s in summary["steps"]}
+                self.assertEqual((steps["gate"]["state"], steps["gate"]["said"]), ("ok", "Reboot pending"))
+                if rc:      # (what failed is what the job says)
+                    self.assertIn("error: not rebooted: gate-b\n", err)
+                    self.assertEqual((steps["gate-b"]["state"], steps["gate-b"]["error"]), ("failed", silent))
+                else:
+                    self.assertEqual(out.strip().splitlines()[-1], ":: Updated. " + said)
+                    self.assertEqual(ui.bar_ended({"action": "update", "summary": summary}), "Updated. " + said)     # Kiwi Server's own job
+
     def test_an_update_waits_past_the_role_until_the_reboot_and_checks_are_done(self):
         c = controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram"))
         names = ["gate", "gate-b"]
@@ -1200,7 +1223,8 @@ class TestUpdateTakesThemInTurn(Base):
         for reply, waiting in (("fine", names), ("needs" + boot, ["gate"]), ("fine" + boot, [])):
             def probe(h, tgt):
                 return needs(h, tgt, run=answers(reply if h.name == "gate" else "fine" + boot))
-            with mock.patch.object(careful, "needs_restart", probe), mock.patch.object(careful, "kept_from_restart", return_value=careful.PERSON):
+            with mock.patch.object(careful, "needs_restart", probe), \
+                    mock.patch.object(careful, "kept_from_restart", return_value="its backup runs"):
                 rc, out, err = self.run_cli("apply", self.f.path, "--update", "--careful", "--reboot", *names)
             self.assertEqual(rc, int(bool(waiting)), out + err)
             util.write_text(c._log_path("job"), out + err)
@@ -1432,6 +1456,14 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
                              "restart. Try again when it does)'); raise SystemExit(75)")
             job = c.job(c.start("update", user=user, wait=True))
             self.assertEqual((job["state"], c.waiting()), ("stopped", {}))
+
+    def test_the_job_says_who_waits_for_a_person(self):
+        c = self.control("for x in ('gate: its OS update is installed and waits for its next reboot: its disk opens only when someone "
+                         "unlocks it', 'gate: update complete', 'gate-b: update complete', 'Updated. Reboot gate ...'): print(':: ' + x)")
+        job = c.job(c.start("update", ["gate", "gate-b"], wait=True))
+        self.assertEqual((job["state"], job["said"], c.waiting()), ("ok", "Updated. Reboot gate when somebody can unlock its disk.", {}))
+        self.assertEqual([(s["name"], s["state"], s.get("said")) for s in job["summary"]["steps"]],
+                         [("gate", "ok", "Reboot pending"), ("gate-b", "ok", None)])
 
     def test_an_automatic_update_waits_for_a_master_left_alone(self):
         c = self.control("print('warning: gate-b is the only master left: skipped, nothing changed there (gate is not well "

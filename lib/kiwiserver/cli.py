@@ -7585,6 +7585,7 @@ def cmd_apply(args):
     away, alone, behind, postponed = [], [], [], []
     # masters left alone for who would be cut off without them; {a master that is back: who is not on it again}; {it: who was on it before}
     needed, late, was = [], {}, {}
+    unlock_waits = []           # updated, and rebooted by a person who unlocks the disk then: the update is done (backlog 758)
 
     def needed_by(h):
         """Is this master in use the only way of somebody who was on the other one before its restart (careful.heard_again)? Said then,
@@ -7918,8 +7919,12 @@ def cmd_apply(args):
                             why = str(e)
                         except KiwiError as e:
                             raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
-                        postponed.append(h.name)
-                        util.say("%s: its OS update waits for a reboot, but %s: not rebooted. Try again when it is ready." % (h.name, why))
+                        if why in (carefulmod.PERSON, carefulmod.FORWARDED):
+                            unlock_waits.append(h.name)
+                            util.say("%s: its OS update is installed and waits for its next reboot: %s" % (h.name, why))
+                        else:
+                            postponed.append(h.name)
+                            util.say("%s: its OS update waits for a reboot, but %s: not rebooted. Try again when it is ready." % (h.name, why))
                         needs = False
                     if needs or boot != first:
                         ports = carefulmod.ring_ports(h)
@@ -8057,6 +8062,8 @@ def cmd_apply(args):
                                   + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])
                                   + ([("not rebooted: %s" % ", ".join(postponed))] if postponed else [])
                                   + ([("not on the newest OS image: %s" % ", ".join(behind))] if behind else [])))
+    if unlock_waits:
+        util.say(carefulmod.reboot_yourself(unlock_waits))
     if waiting or os_held or images_held or needed:
         raise renewmod.ImagesWaiting(", ".join(sorted(waiting | os_held | images_held | set(needed))))
 

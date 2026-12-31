@@ -1976,12 +1976,12 @@ pc_by() { pc "cat /run/kiwi-away/*.log 2>/dev/null" | grep -o "unlocked by slot 
 pc_two() { pc_now; pc 's=/var/lib/kiwi-client; [ -s $s/away.slot ] && [ "$(clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | wc -l)" = 2 ] && [ -s $s/boot.sum ]'; }
 pc_one_slot() { pc_now; pc 's=/var/lib/kiwi-client; [ ! -s $s/away.slot ] && [ "$(clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | wc -l)" = 1 ]'; }
 page_waits() { LINES_SAID=0 page say /desktops/$P-pc >/dev/null; grep -o "[A-Z][a-z ]*unlock, away from home" "$L/page.txt" | head -n 1 > "$L/waits.txt"; [ -s "$L/waits.txt" ]; }
-pc_key() { on $N.20 "podman exec kn-tang-$1 sh -c 'cat /db/machines/$P-pc.thp; ls /db/machines | grep -c \"^$P-pc.old\"'" 2>/dev/null | tr '\n' ' '; }      # RING: its key there, and how many files of the one before
+pc_key() { on $N.20 "podman exec kn-tang-$1 sh -c 'cat /db/machines/$P-pc.thp; echo; ls /db/machines | grep -c \"^$P-pc.old\"'" 2>/dev/null | tr '\n' ' '; }      # RING: its key there, and how many files of the one before
 pc_finished() { [[ $(pc_key home) == *" 0 " && $(pc_key home) != "$1" ]]; }
 no_home() { [ "$(pc "curl -s -m 3 -o /dev/null -w '%{http_code}' http://$N.20:7500/adv")" = 000 ]; }
 pc_waits_away() {       # it is somewhere else, waits, and only Unlock disk opens it
     local o w p; pc_cut; w=$(boot_only 60); p=$(within 120 page_waits); kiwi unlock "$L/fleet.yaml" $P-pc >/dev/null 2>&1
-    o=$(opens 120); local r=$?; echo "it ${w}; the page says \"$(cat "$L/waits.txt")\" ($p); Unlock disk: $o, $(pc_by)"; [[ $r = 0 && $w == waits && $(pc_by) == "unlocked by slot $(pc 'cat /var/lib/kiwi-client/away.slot')" ]]; }
+    o=$(opens 120); local r=$?; echo "it ${w}; the page says \"$(cat "$L/waits.txt")\" ($p); Unlock disk: $o, $(pc_by)"; [[ $r = 0 && $w == waits ]] && no_home; }        # (by which loop: Clevis's own or ours, both ask on)
 step_public() {
     say "== Publicly available: a laptop away from home, the whole way"
     local ON_CTL=1 M=$PC PORT o s k

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.455.0 — Updates unlock the machines they restart, and Podman masters restart fast again
+
+- **Update network unlocks a machine it restarted.** With a machine that has no Tang server, the update could wait 15 minutes at the LUKS prompt and then stop: the control node's regular look at all machines waited for the update, and the unlock waited for that look.
+- **A Podman master restarts in about 40 seconds again.** Since 2.453.0 every restart took three minutes longer.
+- **Linked networks with the same VPN subnet:** the names of the other network resolve (VPN server 1.22.4).
+- Home shows only the shortcuts a role may open.
+- The GitHub actions that build and test Kiwi are up to date.
+- Stack: kiwi-modules 0.254.0.
+
 ## 2.454.0 — Network name, new accounts while adding a device, and safer Tang bindings
 
 - **Network name:** give your network a name of its own in *Network settings*. The control page and Kiwi Server show it at the top left, above the control node's full name.

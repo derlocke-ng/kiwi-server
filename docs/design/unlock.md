@@ -250,8 +250,8 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   the others before it makes a new one: a header of 16 KB has no room for a third. The first binding of a data disk that is not proven
   is removed, and the disk keeps its key file until the next apply. A LUKS1 disk without a binding makes `clevis luks list` fail: it
   counts as one without a binding (`unlock.BINDS`); any other disk that cannot be read is left as it is.
-- A Tang server that stands twice in `unlock.rings` counts once, and no more servers are required than there are
-  (`config.disk_unlock`). The file is left as it is; a changed list with the same server twice is refused.
+- A Tang server that stands twice in `unlock.rings` counts once (`config.disk_unlock`); a number of required servers that was right
+  only with the repeat becomes the number of servers there are. The file is left as it is; a changed list with a repeat is refused.
 - The general key stays for the control node's secret store (`unlock.control`).
 
 Tried on 25 December 2026 with our Tang image and Clevis: a key out answers nothing at once, without a restart; back in, the
@@ -420,7 +420,11 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
   policy means that the control node could not work it out: the binding stays, and no new one is made before the next profile with a
   policy (`unlock.hold`). An agent older than 75 takes a missing policy for no Tang servers, so it gets no profile at all until the policy is known.
 - Before a new binding Kiwi Agent notes the disk's key slots (`unlock.before`). After a power cut in the middle it removes what that binding
-  left, or takes it as the binding when the old one is gone already.
+  left, or takes it as the binding when the old one is gone already. While a profile is applied, none counts as applied: one that was
+  interrupted is applied again.
+- Not solved: a PC's Tang server that its settings no longer name stops answering for it at once, before the PC has its new binding; and
+  with a LUKS header of 16 KB two required servers with the emergency key leave no room for a new binding, so the old one stays
+  (seen together in the lab, 31 December 2026: the PC then asks for its LUKS password). Installs since 30 December have a larger header.
 - Away from home a laptop reaches no Tang server and asks for its LUKS password. Tang is the standard for a PC too; Boot SSH is
   to be a switch for each PC, off by default (decided 30 December 2026, not built yet: a PC has no Boot SSH today). The switch
   says what it means for a stolen laptop: its boot partition is not encrypted.

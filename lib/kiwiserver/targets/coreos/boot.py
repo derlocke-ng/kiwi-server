@@ -233,17 +233,16 @@ deployment_state() {
 # ...the deployment that runs does, by its own arguments: an OS update is staged for weeks on a machine nobody restarts.
 # SUM: its boot system has exactly this Boot SSH ("boot-running"), or an older one. Without it: "boot-clean", it has none
 booted_state() {
-    local n got args
-    for n in 0 1 2 3 4; do
-        got=$(rpm-ostree status --jsonpath "\$.deployments[$n]" 2>/dev/null | tr -d ' \n') || return 0
-        case $got in '[{'*'"booted":true'*'}]') break ;; '[{'*'}]') got= ;; *) return 0 ;; esac
+    for booted_n in 0 1 2 3 4; do
+        booted_got=$(rpm-ostree status --jsonpath "\$.deployments[$booted_n]" 2>/dev/null | tr -d ' \n') || return 0
+        case $booted_got in '[{'*'"booted":true'*'}]') break ;; '[{'*'}]') booted_got= ;; *) return 0 ;; esac
     done
-    [ -n "$got" ] || return 0
-    args=$(field "$got" initramfs-args)
+    [ -n "$booted_got" ] || return 0
+    booted_args=$(field "$booted_got" initramfs-args)
     if [ -n "${1:-}" ]; then
-        case $args in *"kiwi-boot-$1"[!0-9a-f]*|*"kiwi-boot-$1") echo boot-running ;; *kiwi-boot-*) echo boot-older ;; esac
+        case $booted_args in *"kiwi-boot-$1"[!0-9a-f]*|*"kiwi-boot-$1") echo boot-running ;; *kiwi-boot-*) echo boot-older ;; esac
     else
-        case $(field "$got" requested-packages)$args in *'"dracut-sshd"'*|*kiwi-boot-*) ;; *) echo boot-clean ;; esac
+        case $(field "$booted_got" requested-packages)$booted_args in *'"dracut-sshd"'*|*kiwi-boot-*) ;; *) echo boot-clean ;; esac
     fi
 }
 '''

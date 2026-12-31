@@ -298,7 +298,10 @@ t_ca() {        # X [Y]: a new CA for X, as its administrator rotates it; Y's na
     apply ${x}m ${x}n; names $x $y; check $? "during the rotation the names open on both sides ($x's device trusts the old CA alone)"
     k link $f "$(fleet $y)" >> "$LOGS/ca-$x.log" 2>&1 </dev/null; check $? "$x and $y linked again, so that the new CA signs $y's names"
     apply ${y}m ${y}n; names $x $y; check $? "the names still open for a device with the old CA (through the cross certificate)"
-    k rotate $f ca --finish >> "$LOGS/ca-$x.log" 2>&1 </dev/null; check $? "$x's rotation is finished"
+    # (with a control node it asks the linked network over the link first. One without a control node says what its master was given at its
+    # last apply: that its machines show the new certificates only after the master was applied once more)
+    ! adm "grep -q 'modules:.*control' $f" || adm "grep -q 'modules:.*control' $(fleet $y)" || apply ${y}m
+    local t=$SECONDS; wait_for 600 k rotate $f ca --finish; check $? "$x's rotation is finished ($((SECONDS - t)) s after the last apply)"
     apply ${x}m ${x}n; h "cp /home/anna/$x/kiwi/secrets/ca/kiwiCA.pem /run/dev/own-$x.pem; chmod 644 /run/dev/own-$x.pem"
     names $x $y; check $? "with the new CA alone the names open on both sides"; }
 

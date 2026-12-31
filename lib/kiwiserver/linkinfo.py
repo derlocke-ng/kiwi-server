@@ -288,6 +288,14 @@ def alias_path(fleet, by, short):
     return os.path.join(ca_dir(fleet), "hosts", "%s.%s" % (short, _domain(fleet)), "alias-%s.pem" % by)
 
 
+def keep_signed(fleet, name, short, pem):
+    """What this network's CA signed for the linked network's machine `short` outside of `_sign` (a link by one command, or by link files)
+    is kept as well: the end of a CA rotation compares it with what that machine shows, and waited for ever where it was not here."""
+    folder = os.path.join(ca_dir(fleet), FOLDER, name)
+    util.make_folder(folder)
+    util.write_text(os.path.join(folder, short + ".pem"), certs.first_cert(pem), 0o644)
+
+
 def _sign(fleet, name, alias, asked, machines):
     """This network's CA signs what its devices call the linked network's `machines`, for the key of each request: only
     what is missing, from another CA, for another key or running out. (the machines signed, [(machine, why not)])"""

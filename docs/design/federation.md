@@ -89,7 +89,8 @@ ten minutes), and the control node takes what is proven:
 | 7. The linked network hears of no cross certificate: `ca_was` goes | it keeps both until it hears it |
 
 A network without a control node answers what its last apply put on its master, and takes nothing over
-the link: it takes a new link file, as before. A linked network that is gone for good, or whose admin takes
+the link: it takes a new link file, as before. Its admin then applies all its machines, and the master once more: only the last
+apply tells the other side that they show the new certificates. A linked network that is gone for good, or whose admin takes
 a link file, is left out: *Skip* beside *Undo* under *Rotate keys*, or
 `kiwi-server rotate NETWORK ca --skip NAME`.
 

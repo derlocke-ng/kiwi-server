@@ -14587,6 +14587,7 @@ def _sign_requests(fleet, name, them, alias, requests, folder):
     for short, req in sorted(requests.items()):
         try:
             signed[short] = certs.sign_request(ca, req, ["%s.%s" % (short, alias), "*.%s.%s" % (short, alias)])
+            linkinfo.keep_signed(fleet, them, short, signed[short])
         except KiwiError as e:
             util.warn("%s's %s is not signed: %s" % (them, short, e))
     if signed:
@@ -14627,7 +14628,7 @@ def _take_signed(fleet, name, raw, path):
         raise KiwiError("%s: none of these certificates was taken" % path)
 
 
-def _alias_certs(signer, owner, seen, signer_name):
+def _alias_certs(signer, owner, seen, signer_name, owner_name):
     """`signer` sees `owner` under a domain of its own (seen_as.domain, translated at the link): the
     signer's CA signs, for the key of each of the owner's machines that has a certificate, the names
     the signer's devices use (papaya.kiwi2.home, *.papaya.kiwi2.home), into the owner's secrets
@@ -14652,10 +14653,11 @@ def _alias_certs(signer, owner, seen, signer_name):
         short = h.hostname[:-len(domain) - 1]
         pem = certs.sign_for(signer_ca, key, ["%s.%s" % (short, alias), "*.%s.%s" % (short, alias)])
         util.write_text(os.path.join(owner_ca, "hosts", h.hostname, "alias-%s.pem" % signer_name), pem, 0o644)
+        linkinfo.keep_signed(signer, owner_name, short, pem)
         signed.append(h.name)
     if signed:
         util.say("%s's CA signed what its devices call %s's machines (%s): apply them for their pages to be trusted there"
-                 % (signer_name, fedmod.network_name(owner.dir, owner.defaults.get("domain")), ", ".join(signed)))
+                 % (signer_name, owner_name, ", ".join(signed)))
     if later:
         util.say("%s: no certificate of their own yet; after their first apply, link again for theirs" % ", ".join(later))
 
@@ -14834,8 +14836,8 @@ def cmd_federate(args):
         raise KiwiError("Could not save the link. %s" % e)
     _say_seen(nb, seen_b)
     _say_seen(na, seen_a)
-    _alias_certs(fa, fb, seen_b, na)        # a translated partner's names, signed by the CA of the side that uses them
-    _alias_certs(fb, fa, seen_a, nb)
+    _alias_certs(fa, fb, seen_b, na, nb)        # a translated partner's names, signed by the CA of the side that uses them
+    _alias_certs(fb, fa, seen_a, nb, na)
     if args.exit or args.no_exit:
         # the first network leaves to the internet through the second, over the link: the
         # first says so (exit), the second allows it (internet)

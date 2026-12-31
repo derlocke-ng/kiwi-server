@@ -186,6 +186,42 @@ class OutsideName(server.Base):
         ended = self.render(b, "web")
         self.assertEqual({f: x for f, x in ended.items() if f.startswith("kn-nginx/")}, {f: x for f, x in alone.items() if f.startswith("kn-nginx/")})
 
+    def test_a_rotation_ends_with_a_linked_network_that_has_no_control_node(self):
+        """a's control node asks b over the link whether its machines show what the new CA signed. The command that links both
+        kept no copy of it on a's side, so the end of the rotation waited for ever (lab, 31 Dec 2026)."""
+        a, b = self.twins()
+        self.link(a, b.path)
+        name_a, name_b = (federation.network_name(f.dir) for f in (a, b))
+        heard = os.path.join(self.tmp, "links")
+
+        def waits():
+            linkinfo.keep(heard, name_b, linkinfo.told(config.Fleet.load(b.path))[name_a], 1)
+            return linkinfo.waits(config.Fleet.load(a.path), heard)
+
+        def applied(at):
+            with mock.patch("kiwiserver.fleetstate.read", lambda d, **_kw: {"applied": {n: at for n in ("gate", "web")}}):
+                return waits()
+        now = os.path.getmtime(linkinfo.alias_path(b, name_a, "web"))
+        self.assertEqual(applied(now + 60), [])
+        self.assertEqual(self.run_cli("rotate", a.path, "ca")[0], 0)
+        self.assertIn("does not know the new CA yet", applied(now + 60)[0][1])
+        # by one command, and by files: b's request in its link file, a's answer back
+        for by_files in (False, True):
+            if by_files:
+                card, folder = os.path.join(self.tmp, "b.yaml"), os.path.join(self.tmp, "in")
+                self.link(b, "--invite", card)
+                os.makedirs(folder)
+                shutil.copy(card, folder)
+                self.link(a, "--accept", os.path.join(folder, "b.yaml"))
+                answer = [x for x in os.listdir(folder) if ".signed-for-" in x]
+                self.assertEqual(len(answer), 1)
+                self.link(b, "--accept", os.path.join(folder, answer[0]))
+            else:
+                self.link(a, b.path)
+            now = os.path.getmtime(linkinfo.alias_path(b, name_a, "web"))
+            self.assertIn("web", applied(now - 60)[0][1])           # (not applied since)
+            self.assertEqual(applied(now + 60), [], by_files)
+
     def test_rendered_names(self):
         a, b = self.twins()
         self.link(a, b.path)

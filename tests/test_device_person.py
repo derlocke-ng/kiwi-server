@@ -226,7 +226,7 @@ class PersonsTest(WebBase):
             self.c.accounts_read = mock.Mock(side_effect=KiwiError("no answer"))
             page = self.ask("/add/phone", self.new_form())[1]
             self.assertIn("Accounts", page)
-            self.assertNotIn("New account…", page)
+            self.assertIn('value="+" selected', page)
             self.assertIn('value="Dora Berg"', page)
         self.assertEqual(self.c.accounts.call_count, 1)
         self.c.add_one.assert_not_called()

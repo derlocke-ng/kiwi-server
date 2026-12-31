@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.22.3
+  version: 1.22.4
   description: "WireGuard connects devices, desktops and nodes to the network."
   category: core
   node_types: [master]

@@ -13,6 +13,7 @@
 {# where VPN clients come in: wg0, and the link to the other master in use, which hands on whom only that one hears. What is
    said of the one for this master's own ports is said of the other #}
 {% set maps = (federation or {}).values() | selectattr('seen_as') | selectattr('seen_as.mesh') | list %}
+{% set exits = (federation or {}).values() | selectattr('exit') | list %}
 {% set vpn_in = ['wg0'] + (['wg-masters'] if other_master else []) %}
 log=/dev/null; if ( : >> /proc/1/fd/1 ) 2>/dev/null; then log=/proc/1/fd/1; fi
 rules_file=/etc/wireguard/groups.rules spare=/etc/wireguard/groups.spare     # (kiwi-server writes both, the same text)
@@ -277,9 +278,9 @@ cut_off() {
 }
 
 {% macro eth0() %}
-{% if other_master %}
-{# The container's reverse-path check is a loose one with the link (docker-compose.yml): a machine comes in on wg0 or over the link.
-   WireGuard itself ties each source to its peer on both #}
+{% if other_master or maps or exits %}
+{# The container's reverse-path check is a loose one with these links (docker-compose.yml): a machine comes in on wg0 or over a link.
+   WireGuard itself ties each source to its peer on all of them #}
 # on the stack network nothing has an address of the VPN
 {% for net in [mesh_subnet, phones_subnet] if net %}
 filter -A KIWI_INPUT -i eth0 -s {{ net }} -j DROP
@@ -423,7 +424,6 @@ RULES
 {% set names_ip = names_ip if names_ip and has_dns and (module_config.get('dns') or {}).get('network_mode') == 'vpn-server' else '' %}
 {% set boot_phones = (boot | parallel([mesh_subnet, phones_subnet]))[1] if phones_subnet and boot else '' %}
 {% set t_ports = unlock_tunnels | map('int') | unique | sort | list if unlock_tunnels and boot else [] %}
-{% set exits = (federation or {}).values() | selectattr('exit') | list %}
 {# (only these groups leave by it, or all of the VPN) #}
 {% set exit_from = [] %}
 {% for g in (exits[0].exit if exits and exits[0].exit is not sameas true else []) %}{% set _ = exit_from.extend(all_groups[g].get("leaves", [all_groups[g].subnet])) %}{% endfor %}
@@ -1095,8 +1095,7 @@ peer_{{ loop.index }}() {
     local_rule || way peer rule 100 lookup local || return 1
     local_rule || return 1
     ip rule del pref 0 lookup local 2>/dev/null
-    # its master answers from {{ server_ip }}, this one's own address: taken in from the link
-    echo 1 > /proc/sys/net/ipv4/conf/wg-fed/accept_local 2>/dev/null
+    # (its master answers from {{ server_ip }}, this one's own address: docker-compose.yml lets that in, accept_local)
 {% endif %}
 {% if p.exit %}
     # A linked network is this one's exit: what its clients send to the internet leaves over the link and comes out at that one's
@@ -1133,11 +1132,6 @@ fed_peers() {
         fi
     else working=1; fi
 {% endfor %}
-{% if translated or exits %}
-    # what comes in on the link comes from addresses this master would itself reach another way (a partner's real ones, the
-    # Internet's): a strict reverse-path check would drop it
-    echo 2 > /proc/sys/net/ipv4/conf/wg-fed/rp_filter 2>/dev/null
-{% endif %}
     [ -n "$working" ] || leave wg-fed
 }
 {% endif %}

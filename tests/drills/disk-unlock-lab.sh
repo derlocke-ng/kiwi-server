@@ -1458,6 +1458,9 @@ emergency_shut() { ! said | grep -q "$P-m.now,"; }
 t1_to() {       # tang|tang2: the settings let t1 run there (t2 stays on tang2)
     if [ "$1" = tang2 ]; then rings_on "hosts[P + '-tang']['node'].update(modules=[]); hosts[P + '-tang']['node'].pop('tang', None); hosts[P + '-tang2']['node']['tang'] = {'rings': {'t2': '7500', 't1': '7501'}}"
     else rings_on "hosts[P + '-tang']['node'].update(modules=['tang'], tang={'rings': {'t1': '7500'}}); hosts[P + '-tang2']['node']['tang'] = {'rings': {'t2': '7500'}}"; fi; }
+# The agent holds what an apply bound for not its own and binds the same keys again within a minute. Until then a start proves nothing for
+# taking Boot SSH out: the agent's own binding comes after it (the next start counts)
+agent_bound() { on $M 'e=/var/lib/kiwi-server/engine; f=$e/$(tr " " "-" < $e/current)/kiwi/unlock/tree.json; [ -s "$f" ] && [ "$(tr -d "\n" < "$f" | sha256sum | cut -c1-32)" = "$(cat $e/rings.sum)" ]'; }
 runs_t1() { on "$1" "podman ps --format '{{.Names}}'" | grep -qx kn-tang-t1; }
 step_ring_moves() {
     say "== The Tang server t1 moves to another machine with Apply all"
@@ -1469,6 +1472,7 @@ step_ring_moves() {
     within 60 bound_to_key "$k" >/dev/null; s=$(bound_urls $M) a=$(kids_m)
     [ "$s" = "http://$T2:7501 " ] && [ -n "$k" ] && [ "$a" = "$k" ]; check $? "$P-m is bound to its own key there ($s, ${a:0:12}…, there: ${k:0:12}…)"
     s=$(there); check $? "Boot SSH is back until Tang opened it at a start ($s)"
+    o=$(within 120 agent_bound); check $? "its agent has made that binding its own ($o)"
     o=$(tang_start) && by_tang; check $? "a power cut: t1 on $P-tang2 opened it ($o)"
 
     say "-- back to $P-tang while $P-m is off"

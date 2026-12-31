@@ -250,10 +250,10 @@ class TestJoins(Joins):
                   (("mira", "admins"), ("omar", "operators"), ("kim", "viewers"), ("guest", "games"))]
         sums = {n: k * 64 for n, k in zip(("mira", "omar", "kim"), "abc")}
         report = dict(people=people, required=False, enrolled=[], sums=sums)
-        c.accounts = mock.Mock(side_effect=lambda cmd: {"factors": report, "list": people}[cmd])
+        c.accounts = mock.Mock(side_effect=lambda cmd, *sums: {"factors": report, "list": people}[cmd])
         c.accounts_wait = lambda: ""
         c.roles_tick()
-        c.accounts.assert_called_once_with("factors")
+        c.accounts.assert_called_once_with("factors", "sums")
         first = json.loads(util.read_text(path))
         self.assertEqual(first, {n: dict(sum=s, since=c.clock()) for n, s in sums.items()})
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
@@ -262,7 +262,7 @@ class TestJoins(Joins):
         self.later(59)
         c.roles_tick(now=True)
         self.assertEqual(json.loads(util.read_text(path)), first)
-        self.assertEqual(c.accounts.call_args_list.count(mock.call("factors")), 1)
+        self.assertEqual(c.accounts.call_args_list.count(mock.call("factors", "sums")), 1)
         self.later(1)
         c.roles_tick(now=True)
         second = json.loads(util.read_text(path))
@@ -1147,7 +1147,7 @@ class TestOnePassword(Joins):
         self.later(1440)
         self.adds(self.ident())
         self.assertEqual(self.comes_in(), "admin")
-        self.assertEqual(c.accounts.call_args_list, [mock.call("factors"), mock.call("login", "mira"), mock.call("login", "mira")])
+        self.assertEqual(c.accounts.call_args_list, [mock.call("factors", "sums"), mock.call("login", "mira"), mock.call("login", "mira")])
 
     def test_with_accounts_only_for_an_admin_nobody_else_can_let_in(self):
         self.network("password", people=("mira",), device=False)

@@ -6801,7 +6801,7 @@ class Control:
             # A failed check must never interfere with reading roles.
             kept = self._accounts_kept
             with contextlib.suppress(KiwiError, OSError, ValueError, TypeError, KeyError, AttributeError):
-                report, _ = self.admin_login.report()
+                report, _ = self.admin_login.report(remember)
                 kept[("list",)] = (self.clock() + 30, report["people"])
         people = self.accounts_read("list") or []
         if not people:

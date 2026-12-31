@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -87,9 +88,10 @@ esac
                 self.assertEqual(adminlogin.factors(json.loads(answer)),
                                  (admins != "any" or all_people != "any", {"mira", "jonas", "kim"}, enrolled))
 
+            self.assertNotIn("sums", json.loads(answer))          # (asks once more a person: only where it is wanted)
+            answer = subprocess.check_output(["sh", "-s", "factors", "sums"], text=True, input=script, env=env)
             sums = json.loads(answer)["sums"]
-            self.assertEqual(set(sums), {"mira", "jonas", "kim", "off", "reader", "op"})
-            self.assertEqual(sums["mira"], "")       # missing credential id
+            self.assertEqual(set(sums), {"jonas", "reader"})      # (the others' entries did not come: they are not guessed)
             for name in ("jonas", "reader"):
                 single = subprocess.check_output(["sh", "-s", "login", name], text=True, input=script, env=env)
                 self.assertRegex(sums[name], r"^[0-9a-f]{64}$")
@@ -118,6 +120,7 @@ case "$*" in
     *"group get operators") printf 'name: operators\n' ;;
     *"person get mira") printf '%s\n' "$WHO" ;;
     *"credential status mira") [ "$STATUS" != down ] || exit 1; printf '%s' "$STATUS" ;;
+    *"create-reset-token mira --ttl 86400") echo "https://id/ui/reset?token=abc" ;;
     *) exit 1 ;;
 esac
 """)
@@ -164,9 +167,22 @@ esac
                 (totp.replace("totp:", "security keys:"), keys), (totp, keys[:2]), (totp, ("passkeys: desk", *keys[1:])))]
             self.assertEqual(len(set(sums)), len(sums))
             self.assertNotIn("", sums)
-            for status, extra in (("totp:\n", keys), ("uuid: ?\n", keys), ("", ("primary_credential: primary", *keys)),
-                                  (totp, ("passkeys: ",))):
+            for status, extra in (("totp:\n", keys), (password + password, keys), ("", ("primary_credential: primary", *keys)), ("", ())):
                 self.assertEqual(login(status, *extra)["factors"], "")
+            # a reset link: nothing is known while it is open, and what stands there afterwards is new, whatever its labels are
+            links, before = path / "kn-accounts/names/links", login(totp, *keys)
+            links.parent.mkdir(parents=True)
+            links.write_text("miranda 99999999999\nmira %d\n" % (time.time() + 600))
+            self.assertEqual((login(totp, *keys)["factors"], login(totp, *keys)["strong"]), ("", False))
+            links.write_text("mira %d\n" % (time.time() - 600))
+            after = login(totp, *keys)
+            self.assertTrue(after["strong"])
+            self.assertNotEqual(after["factors"], before["factors"])
+            made = subprocess.check_output(["sh", "-s", "reset", "mira"], text=True, input=script, env=dict(os.environ, KIWI_ACCOUNTS_LOCK="1"))
+            self.assertIn("token=abc", json.loads(made)["link"])
+            self.assertRegex(links.read_text(), r"^mira \d+\n$")
+            self.assertAlmostEqual(int(links.read_text().split()[1]), time.time() + 86400, delta=60)
+            self.assertEqual(login(totp, *keys)["factors"], "")
 
 
 class SwitchBase(tk.WebBase):

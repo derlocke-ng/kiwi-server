@@ -3,13 +3,13 @@
 # subnet, the machines' names. One VM on the lab's host holds it all and is the Internet, the routers and the administrators'
 # computer; the networks' machines are VMs in it (nested KVM), so the lab's limits count one VM.
 #
-#   networks a, b (and c, a VPN subnet of its own): each the master `tarte` and the node `quince` (Pastebin, shared; 2FAuth, not)
+#   networks a, b: each the master `tarte` and the node `quince` (Pastebin, shared; 2FAuth, not); c: a master with a Pastebin, a VPN subnet of its own
 #   198.51.100.0/24 the Internet with the masters, 10.88.1.0/24 .2 .3 the sites behind NAT: nothing enters a site from outside
 #   a device of each network is a network namespace in the VM (dev-a, dev-b, dev-c), which trusts its own network's CA alone
 #
 #   tests/drills/two-names.sh host               the VM (4 threads, 6 GB, 14 GB of disk) and what it needs
 #   tests/drills/two-names.sh code               kiwi-server of this checkout into it (KM=CHECKOUT: with that kiwi-modules)
-#   tests/drills/two-names.sh machines NAME...   am an bm bn cm cn: Debian 13 VMs
+#   tests/drills/two-names.sh machines NAME...   am an bm bn cm: Debian 13 VMs
 #   tests/drills/two-names.sh network a|b|c      the first-run questions, the master and the node adopted, a device
 #   tests/drills/two-names.sh link one|files     a and b linked: on one computer, or by link files as two admins do; b (and a) share
 #   tests/drills/two-names.sh check [X Y]        what the devices of X and Y (a b) reach of the other network, and what not
@@ -37,6 +37,8 @@ declare -A IP=([am]=198.51.100.10 [bm]=198.51.100.20 [cm]=198.51.100.30 [an]=10.
 declare -A MB=([am]=${MASTER_MB:-1100} [bm]=${MASTER_MB:-1100} [cm]=${MASTER_MB:-1100} [an]=${NODE_MB:-1100} [bn]=${NODE_MB:-1100} [cn]=${NODE_MB:-1100})
 declare -A MESH=([a]=10.77.0.0/16 [b]=10.77.0.0/16 [c]=10.78.0.0/16)
 M=tarte W=quince DOMAIN=home
+app() { [ $1 = c ] && echo paste.$M || echo paste.$W; }        # NETWORK: its shared page (c is a master alone, for the lab's room)
+all_of() { [ $1 = c ] && echo cm || echo ${1}m ${1}n; }        # NETWORK: its machines
 fails=0 passes=0
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 check() { if [ "$1" = 0 ]; then say "PASS $2"; passes=$((passes + 1)); else say "FAIL $2"; fails=$((fails + 1)); return 1; fi; }
@@ -173,7 +175,9 @@ JSON
         adm "grep -q disk-plain $f"; check $? "$n: the first-run questions make the network" || exit 1
     fi
     [ -z "$from" ] || images ${from}m ${n}m
+    [ $n != c ] || adm "sed -i 's/^      - reverse-proxy\$/&\n      - paste/; s/^      dns:\$/      paste: { title: \"Paste of c\" }\n&/' $f"
     k adopt $f $M --as "root@${IP[${n}m]}" --new-host-key > "$LOGS/adopt-${n}m.log" 2>&1 </dev/null; check $? "$n: the master $M is adopted" || exit 1
+    [ $n != c ] || { t_device c; return; }
     adm "grep -q '^  $W:' $f || cat >> $f" <<YAML
   $W:
     role: node
@@ -200,7 +204,7 @@ t_device() {    # NETWORK: a device of it as a network namespace, everything thr
         ip -n dev-$n link set wg-$n mtu 1280 up; ip -n dev-$n route add default dev wg-$n
         mkdir -p /etc/netns/dev-$n; sed -n 's/^ *DNS *= *\([0-9.]*\).*/nameserver \1/p' \$c > /etc/netns/dev-$n/resolv.conf
         printf 'hosts: files dns\n' > /etc/netns/dev-$n/nsswitch.conf; printf '127.0.0.1 localhost\n' > /etc/netns/dev-$n/hosts" 2>> "$LOGS/device-$n.log"; check $? "$n: the device's namespace stands"
-    wait_for 60 page_is $n paste.$W.$DOMAIN "Paste of $n"; check $? "$n: the device opens its own paste.$W.$DOMAIN"; }
+    wait_for 60 page_is $n $(app $n).$DOMAIN "Paste of $n"; check $? "$n: the device opens its own $(app $n).$DOMAIN"; }
 
 page() { dev "$1" "curl -s -m 12 --cacert /run/dev/own-$1.pem https://$2/ | grep -o 'Paste of [a-z]' | head -n 1" 2>/dev/null; }     # DEVICE'S-NETWORK NAME: whose pastebin answers, its certificate checked with the own CA alone
 page_is() { [ "$(page "$1" "$2")" = "$3" ]; }
@@ -217,7 +221,7 @@ apply() {       # MACHINE...: each network's in their order, the networks beside
     for n in a b c; do ( for m; do [ ${m:0:1} = $n ] || continue
             k apply "$(fleet $n)" "$([ ${m:1} = m ] && echo $M || echo $W)" >> "$LOGS/apply-$m.log" 2>&1 </dev/null; echo $? > "$K/applied-$m"; done ) & done; wait
     for m; do [ "$(cat "$K/applied-$m")" = 0 ]; check $? "$m is applied" || r=1; done; return $r; }
-share() { k access "$(fleet $1)" "$(linked $1 $2)" paste.$W >> "$LOGS/link.log" 2>&1 </dev/null; check $? "$1 opens paste.$W to $2 (as $(linked $1 $2))"; }
+share() { k access "$(fleet $1)" "$(linked $1 $2)" $(app $1) >> "$LOGS/link.log" 2>&1 </dev/null; check $? "$1 opens $(app $1) to $2 (as $(linked $1 $2))"; }
 
 t_link() {      # one|files [X Y] [--no-share]
     local how=${1:-one} x=${2:-a} y=${3:-b} fx fy; fx=$(fleet $x) fy=$(fleet $y)
@@ -232,46 +236,43 @@ t_link() {      # one|files [X Y] [--no-share]
     fi
     say "SEEN $x sees $y as $(linked $x $y): $(linked $x $y domain), $(linked $x $y mesh); $y sees $x as $(linked $y $x): $(linked $y $x domain), $(linked $y $x mesh)"
     [ "${4:-}" = --no-share ] || { share $x $y; share $y $x; }
-    apply ${x}m ${y}m ${x}n ${y}n; local_dns ${x}m ${y}m; wait_for 120 names $x $y; check $? "the names open on both sides"; }
-local_dns() {   # MASTER...: HAND=1 only. What kiwi-modules' start.sh cannot write in the container (/proc/sys is read-only there): without it no
-                # name of a network with the same VPN subnet resolves. Set from outside, and gone with the next start of the container
-    [ "${HAND:-0}" = 1 ] || return 0
-    local m; for m; do on $m 'p=$(podman inspect -f "{{.State.Pid}}" km-vpn-server) && nsenter -t $p -n sysctl -qw net.ipv4.conf.wg-fed.accept_local=1' </dev/null; say "BY HAND $m: accept_local=1 on wg-fed"; done; }
-names() { page_is $1 paste.$W.$(linked $1 $2 domain) "Paste of $2" && page_is $2 paste.$W.$(linked $2 $1 domain) "Paste of $1"; }
+    apply $(all_of $x) $(all_of $y); wait_for 120 names $x $y; check $? "the names open on both sides"; }
+names() { page_is $1 $(app $2).$(linked $1 $2 domain) "Paste of $2" && page_is $2 $(app $1).$(linked $2 $1 domain) "Paste of $1"; }
 
 t_check() {     # [X Y]
-    local pair x y d a own c p open all="22 53 80 111 443 3306 5432 7510 8000 8080 8443 8740 9000 9443 11434"
+    local pair x y d a own c p open want all="22 53 80 111 443 3306 5432 7510 8000 8080 8443 8740 9000 9443 11434"
     for pair in "${1:-a} ${2:-b}" "${2:-b} ${1:-a}"; do set -- $pair; x=$1 y=$2 d=$(linked $1 $2 domain); d=${d:-?}
-        c=$(page $x paste.$W.$d); [ "$c" = "Paste of $y" ]; check $? "$x's device: https://paste.$W.$d is $y's, its certificate valid with $x's CA alone ('$c', $(code_of $x paste.$W.$d))"
-        c=$(page $x paste.$W.$DOMAIN); [ "$c" = "Paste of $x" ]; check $? "$x's device: https://paste.$W.$DOMAIN is still $x's own ('$c')"
-        own=$(vpn_of $x paste.$W.$DOMAIN) a=$(vpn_of $x paste.$W.$d); p=$(linked $x $y mesh); [ -n "$a" ] && [ "$own" != "$a" ] && [ "${a%.*.*}" = "${p%.*.*}" ]; check $? "the two names lead to two addresses (own $own, $y's $a in $p)"
-        c=$(code_of $x paste.$W.$DOMAIN "${a:-192.0.2.1}"); [ "$c" = "000 60" ]; check $? "$y's own name at $y's address is not trusted by $x's device ($c: 60 = another CA)"
+        c=$(page $x $(app $y).$d); [ "$c" = "Paste of $y" ]; check $? "$x's device: https://$(app $y).$d is $y's, its certificate valid with $x's CA alone ('$c', $(code_of $x $(app $y).$d))"
+        c=$(page $x $(app $x).$DOMAIN); [ "$c" = "Paste of $x" ]; check $? "$x's device: https://$(app $x).$DOMAIN is still $x's own ('$c')"
+        own=$(vpn_of $x $(app $x).$DOMAIN) a=$(vpn_of $x $(app $y).$d); p=$(linked $x $y mesh); [ -n "$a" ] && [ "$own" != "$a" ] && [ "${a%.*.*}" = "${p%.*.*}" ]; check $? "the two names lead to two addresses (own $own, $y's $a in $p)"
+        c=$(code_of $x $(app $y).$DOMAIN "${a:-192.0.2.1}"); [ "$c" = "000 60" ]; check $? "$y's own name at $y's address is not trusted by $x's device ($c: 60 = another CA)"
         for c in auth.$W $W status.$W pihole.$M $M control nobody.$W; do p=$(dev $x "curl -sk -m 12 -o /dev/null -w '%{http_code}' --connect-to ::${a:-192.0.2.1}:443 https://$c.$d/; echo \" \$?\"" 2>/dev/null)
             # (whatever its certificate says: 403, or the web server hangs up)
             case "$p" in 403*|"000 92"|"000 52") true ;; *) false ;; esac; check $? "$x's device does not open $c.$d ($p)"; done
-        open=$(ports $x "${a:-192.0.2.1}" $all); [ "$open" = "443 " ]; check $? "$y's node answers $x's device on 443 and no other port (open: $open)"
-        a=$(vpn_of $x $M.$d); [ -n "$a" ] || a=$(linked $x $y mesh | sed 's#\.0\.0/16#.0.1#'); open=$(ports $x "$a" $all 51821 51824)
-        [ "$open" = "53 51824 " ]; check $? "$y's master answers $x's device with its DNS and what the masters tell each other, nothing else (${a:-?}, open: $open)"
+        open=$(ports $x "${a:-192.0.2.1}" $all); want="443 "; [ $y != c ] || want="53 443 "; [ "$open" = "$want" ]; check $? "$y's machine with the page answers $x's device on ${want% } and no other port (open: $open)"
+        [ $y = c ] || { a=$(vpn_of $x $M.$d); [ -n "$a" ] || a=$(linked $x $y mesh | sed 's#\.0\.0/16#.0.1#'); open=$(ports $x "$a" $all 51821 51824)
+        [ "$open" = "53 51824 " ]; check $? "$y's master answers $x's device with its DNS and what the masters tell each other, nothing else (${a:-?}, open: $open)"; }
         a=$(h "ip -n dev-$y -4 -o addr show wg-$y | awk '{print \$4}' | cut -d/ -f1"); p=$(linked $x $y mesh); a=${p%.*.*}.${a#*.*.}
         h "ip netns exec dev-$y timeout 20 nc -lk -p 8000 >/dev/null 2>&1 &"; sleep 1
         dev $y "nc -z -w 3 127.0.0.1 8000" 2>/dev/null && [ -z "$(ports $x "$a" 8000)" ] && ! dev $x "ping -c1 -W3 $a" >/dev/null 2>&1; check $? "$y's device ($a from $x) answers $x's neither on a port that is open there nor to ping"
         h "ip netns pids dev-$y | xargs -r kill 2>/dev/null; true"; done; }
 
 left() {        # X Y: what is left of the link on X
-    say "SEEN $1: names of $2: '$(vpn_of $1 "paste.$W.$3")'; wg-fed on its master: $(on ${1}m 'podman exec km-vpn-server wg show wg-fed peers 2>/dev/null | wc -l' </dev/null) peer(s); partners in federation.yaml: $(h "python3 -c 'import yaml; print(len(yaml.safe_load(open(\"/home/anna/$1/kiwi/federation.yaml\")) or {}))' 2>/dev/null || echo none"); link certificates: $(h "find /home/anna/$1/kiwi/secrets/ca -name 'alias-*' | wc -l")"; }
+    say "SEEN $1: names of $2: '$(vpn_of $1 "$(app $2).$3")'; wg-fed on its master: $(on ${1}m 'podman exec km-vpn-server wg show wg-fed peers 2>/dev/null | wc -l' </dev/null) peer(s); partners in federation.yaml: $(h "python3 -c 'import yaml; print(len(yaml.safe_load(open(\"/home/anna/$1/kiwi/federation.yaml\")) or {}))' 2>/dev/null || echo none"); link certificates: $(h "find /home/anna/$1/kiwi/secrets/ca -name 'alias-*' | wc -l")"; }
 t_unlink() {    # [X Y]
     local x=${1:-a} y=${2:-b} dx dy; dx=$(linked $x $y domain) dy=$(linked $y $x domain)
     k link "$(fleet $x)" --end "$(linked $x $y)" --yes > "$LOGS/unlink.log" 2>&1 </dev/null; check $? "$x ends the link"
     k link "$(fleet $y)" --end "$(linked $y $x)" --yes >> "$LOGS/unlink.log" 2>&1 </dev/null; check $? "$y ends the link"
-    apply ${x}m ${y}m ${x}n ${y}n; sleep 5; left $x $y $dx; left $y $x $dy
-    ! page_is $x paste.$W.$dx "Paste of $y" && ! page_is $y paste.$W.$dy "Paste of $x"; check $? "neither opens the other's any more"
-    page_is $x paste.$W.$DOMAIN "Paste of $x" && page_is $y paste.$W.$DOMAIN "Paste of $y"; check $? "each still opens its own"; }
+    apply $(all_of $x) $(all_of $y); sleep 5; left $x $y $dx; left $y $x $dy
+    ! page_is $x $(app $y).$dx "Paste of $y" && ! page_is $y $(app $x).$dy "Paste of $x"; check $? "neither opens the other's any more"
+    page_is $x $(app $x).$DOMAIN "Paste of $x" && page_is $y $(app $y).$DOMAIN "Paste of $y"; check $? "each still opens its own"; }
 
 settings() {    # MASTER: what the kernel is told inside its VPN server's container
     on $1 'c=podman; systemctl cat km-vpn-server >/dev/null 2>&1 || c=docker; echo "$c: $($c exec km-vpn-server sh -c "cd /proc/sys/net/ipv4/conf; for i in all default eth0 wg0 wg-fed; do echo -n \"\$i accept_local \$(cat \$i/accept_local) rp_filter \$(cat \$i/rp_filter); \"; done")"' </dev/null; }
-t_container() { # [NAME]: the VPN server's container restarted on both masters at once
+t_container() { # the VPN server's container restarted on both masters at once. (With Docker the whole stack: who shares its network by
+                # network_mode stays in the old one after a plain `docker restart`, and no name answers, a linked network or not)
     local t m; say "SEEN am: $(settings am)"; say "SEEN bm: $(settings bm)"
-    for m in am bm; do on $m 'if systemctl cat km-vpn-server >/dev/null 2>&1; then systemctl restart km-vpn-server; else docker restart km-vpn-server; fi' >/dev/null 2>&1 </dev/null & done; wait; t=$SECONDS
+    for m in am bm; do on $m 'if systemctl cat km-vpn-server >/dev/null 2>&1; then systemctl restart km-vpn-server; else kiwi-stack restart; fi' >/dev/null 2>&1 </dev/null & done; wait; t=$SECONDS
     wait_for 400 names a b; check $? "the names are back on both sides $((SECONDS - t)) s after both VPN servers' restart"; }
 t_reboot() {    # both masters at once
     local t m; for m in am bm; do on $m 'systemctl reboot' >/dev/null 2>&1 </dev/null; done; t=$SECONDS; sleep 8

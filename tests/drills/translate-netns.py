@@ -9,7 +9,7 @@ reverse-path check is a strict one, and /proc/sys is read-only for the script as
     a sees b as 10.209.0.0/16 and berg-k7mq.home; b sees a as 10.210.0.0/16 and tal-x2ab.home; b shares web.
 
 Checks, one PASS or FAIL line each: the client reaches web at its alias address and web sees b's
-address for a (`as`); what b does not share is refused; a's own mesh is still a's; the link's DNS
+address for a (`as`); what b does not share is refused; a's own mesh is still a's; nobody on the stack network speaks as a; the link's DNS
 answers web.berg-k7mq.home with web's alias address; each master tells the other its part over the link (fed-link),
 and nobody on the VPN.
 
@@ -201,6 +201,27 @@ check(own == 0, "a's own 10.9.0.1 is still a's (the client pings its master)")
 # a port b does not share: the share is the whole node web here, so ask for a node b does not have
 got = get("http://10.209.0.6/")
 check(got == "", "an address b does not share answers nothing")
+
+# ---- the stack network: who is there has no address of the VPN, this master's own (which the link lets in) least of all --------
+listen = "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('192.0.2.1', 9999)); s.settimeout(3)\n" \
+         "try:\n    while True: print(s.recvfrom(9)[1][0], flush=True)\nexcept TimeoutError: pass"
+ear = subprocess.Popen(["ip", "netns", "exec", "A", sys.executable, "-c", listen], stdout=subprocess.PIPE, text=True)
+time.sleep(1)
+# (written onto the wire by hand: b's own firewall would give what leaves it b's address there)
+speak = textwrap.dedent('''
+    import socket, struct, sys
+    mac = bytes.fromhex(sys.argv[1].replace(":", ""))
+    out = socket.socket(socket.AF_PACKET, socket.SOCK_RAW); out.bind(("eth0", 0))
+    for src in sys.argv[2:]:
+        head = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 29, 0, 0, 64, 17, 0, socket.inet_aton(src), socket.inet_aton("192.0.2.1"))
+        total = sum(struct.unpack("!10H", head)); total = (total & 0xffff) + (total >> 16)
+        head = head[:10] + struct.pack("!H", ~(total + (total >> 16)) & 0xffff) + head[12:]
+        out.send(mac + b"\\2" + bytes(5) + b"\\x08\\0" + head + struct.pack("!HHHH", 5000, 9999, 9, 0) + b"x")
+''')
+mac = sh("cat /sys/class/net/eth0/address", "A").stdout.strip()
+subprocess.run(["ip", "netns", "exec", "B", sys.executable, "-c", speak, mac, "10.9.0.1", "10.9.0.5", "192.0.2.2"], check=True)
+heard = ear.communicate()[0].split()
+check(heard == ["192.0.2.2"], "a packet on a's stack network from a's own VPN address is refused, one from its neighbour there is not: %r" % heard)
 
 # ---- the link's DNS: web.berg-k7mq.home through a's fed-dns, from b's DNS -----------------------------
 dns_b = textwrap.dedent('''

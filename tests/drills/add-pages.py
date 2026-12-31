@@ -110,7 +110,7 @@ def main():
             fh.write(body)
         print("wrote %02d-page-%s.html" % (n[0], name), flush=True)
 
-    def pick_admins(body):     # what the page's script does when admins is picked: May manage the network ticks itself
+    def pick_admins(body):     # what the page's script does when Controller is switched on: a group with the admin services
         body = body.replace(' selected>', '>').replace('<option value="admins" data-admin="1"', '<option value="admins" data-admin="1" selected')
         return body.replace('name="manage" value="yes">', 'name="manage" value="yes" checked>', 1)
 

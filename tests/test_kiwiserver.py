@@ -22063,7 +22063,8 @@ class TestWeb(WebBase):
         self.assertEqual([(h["name"], h["site"], h["where"], h["moved"]) for h in out["hosts"]],
                          [("sorbet", "hoster", "hoster", False), ("papaya", "home", "home", False), ("lime", "home", "home", False),
                           ("kumquat", "friend", "friend", False), ("lychee", "home", "friend", True)])
-        self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved", "media")} for h in out["hosts"]], hosts)   # as they were
+        self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved", "media", "join_waiting")} for h in out["hosts"]], hosts)   # as they were
+        self.assertEqual([h["join_waiting"] for h in out["hosts"]], [False] * len(hosts))       # (nobody waits for an app's apply)
         self.assertEqual({h["name"]: h["media"] for h in out["hosts"]}, {h["name"]: {"state": "none", "size": 0} for h in hosts})
         self.assertIsNone(out["restored"])                  # (nothing restored waits to be published)
         # a restored network that waits: said, and published by a controller (Kiwi's banner and button)
@@ -24204,7 +24205,7 @@ if args[:2] == ["device", "groups"]:
         body = self.ask("/add?kind=phone")[1]
         for word in ('name="group"', "admins: everything, admin pages", 'data-admin="1"',
                      "exits: nothing of the network, only the Internet through the VPN", ">Controller<",
-                     "May manage the network", ">VPN traffic<", "Split tunnel", "Make QR code", "dataset.admin"):
+                     "This device may manage your network.", ">VPN traffic<", "Split tunnel", "Make QR code", "dataset.admin"):
             self.assertIn(word, body)
         self.assertNotIn("Who is it for", body)
         self.assertNotRegex(body, r'name="manage"[^>]* checked')    # family opens no admin pages: not ticked
@@ -24213,7 +24214,11 @@ if args[:2] == ["device", "groups"]:
         self.assertIn("closest('.adw-row').hidden=!m.checked", body)
         from kiwiserver import uihtml
         self.assertIn(".adw-row[hidden]{display:none}", open(uihtml.__file__, encoding="utf-8").read())
-        self.assertNotIn("dataset.admin", self.ask("/add?kind=pc&way=vpn")[1])         # ticked by itself only for a phone
+        for q in ("kind=phone", "kind=pc&way=vpn"):         # no group switches Controller on: the switch picks the group (backlog 773)
+            page = self.ask("/add?" + q)[1]
+            self.assertIn("m.addEventListener('change'", page)
+            self.assertNotIn("g.addEventListener", page)
+            self.assertNotRegex(page, r'name="manage"[^>]* checked')
         # a desktop: only the network, as before; a managed one, a phone and a computer with only its VPN: everything
         self.assertRegex(self.ask("/add?kind=pc&way=managed")[1], r'value="everything" selected')
         self.assertRegex(self.ask("/add?kind=pc&way=desktop")[1], r'value="network" selected')

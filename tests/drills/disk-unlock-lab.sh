@@ -267,6 +267,9 @@ tang_host() {   # NAME ADDRESS RING
 # started from that disk alone; its first start is opened at its console. After that apply's own step (unlock.bind): Clevis and
 # the network in its initramfs, its own key on its Tang servers, Boot SSH.
 MC=m            # (which machine: `core` sets another)
+# Its LUKS header as a new installation makes it (luks.FORMAT_OPTIONS). HEADER= for cryptsetup's own, 16 KB: an adopted machine's, where two
+# bindings with an emergency key do not fit side by side: an apply lets them change places, the machine agent says "Run Apply"
+HEADER=${HEADER---luks2-metadata-size 64k --luks2-keyslots-size 16646144}
 ENCRYPT='set -eu
 IFS= read -r pw
 d=/dev/vdb m=/mnt/lab
@@ -282,7 +285,7 @@ type=linux
 P
 udevadm settle
 umask 077; k=$(mktemp /run/k.XXXXXX); printf %s "$pw" > $k
-cryptsetup luksFormat -q --type luks2 --pbkdf argon2id --pbkdf-memory 262144 --key-file $k ${d}3
+cryptsetup luksFormat -q --type luks2 HEADER --pbkdf argon2id --pbkdf-memory 262144 --key-file $k ${d}3
 cryptsetup open --key-file $k ${d}3 lab-root; rm -f $k
 mkfs.vfat -n EFI ${d}1 >/dev/null; mkfs.ext4 -q -L boot ${d}2; mkfs.ext4 -q -L root /dev/mapper/lab-root
 mkdir -p $m; mount /dev/mapper/lab-root $m; mkdir -p $m/boot; mount ${d}2 $m/boot; mkdir -p $m/boot/efi; mount ${d}1 $m/boot/efi
@@ -305,7 +308,7 @@ encrypted_up() {      # (MC and M: which machine; DISK_PW: its LUKS password)
     if ! host "$V domblklist $P-$MC" | grep -q " vda .*/$MC.qcow2"; then
         say "$P-$MC runs from its encrypted disk already"
     else
-        printf '%s\n' "${DISK_PW:-$PW}" | on $M "$ENCRYPT" || { say "FAIL $P-$MC: its system onto an encrypted disk"; return 1; }
+        printf '%s\n' "${DISK_PW:-$PW}" | on $M "${ENCRYPT/HEADER/$HEADER}" || { say "FAIL $P-$MC: its system onto an encrypted disk"; return 1; }
         on $M "sync; systemctl poweroff" >/dev/null 2>&1
         # (its last step can hang on the copy's lazy unmounts: off after a minute)
         host "for i in \$(seq 30); do [ \"\$($V domstate $P-$MC)\" = 'shut off' ] && break; sleep 2; done; $V destroy $P-$MC >/dev/null 2>&1

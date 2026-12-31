@@ -21,6 +21,8 @@
 - **A Tang server that moves to another machine:** *Apply all* takes the new machine first, then the ones it unlocks, and the old one last. If a disk still needs the old one, that machine is skipped and the job says why.
 - **Remove** of the machine with the only Tang server turns Boot SSH on again first on the machines it unlocks, and names those that do not answer. So does an apply of only the machine that gives its Tang server up.
 - **A Tang server installed again without its keys:** the control node binds the disks to its new keys.
+- **A Tang server that loses its keys without an apply**, because its folder was emptied for example: the control node sees it in the machine's next report, turns Boot SSH on again and binds the disks to the new keys. Before, nobody noticed until the next start.
+- **Right after an apply** a machine no longer goes back to its files from before the change. Before, a Tang server that had just moved to it could be gone again for some seconds, and *Apply all* stopped.
 - **After a master restarts, its devices are back at once.** With Podman some took up to two minutes (measured in a lab: 127 to 133 seconds before, 0 to 6 now). On a master with Docker the link to the other master comes back after a restart too.
 - **Add smartphone / Add PC**: *Controller* picks a group that opens the admin services and offers only those. Whom a device is for is asked only when there is somebody to choose.
 - **Two masters:** an update ends its wait for missing devices also when a master's VPN server starts over and over, and finishes the machines before one that failed. A machine whose maintenance window was skipped no longer counts as updated.

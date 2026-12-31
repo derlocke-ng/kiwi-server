@@ -1623,7 +1623,9 @@ still() {   # SECONDS: nobody changes its disk's header, while its agent comes r
 binds_run() { page jobs 60 >/dev/null; grep -c nbde-bind "$L/page.txt"; }                                       # the control node's own bindings so far
 keys_there() { [ "$(kids_m | wc -w)" = "$1" ]; }                                                              # with how many keys it is bound
 has_key() { [[ " $(kids_m) " == *" $1 "* ]]; }
+now_shut() { ! { on $T1 "/usr/local/sbin/kiwi-tang-keys podman kn-tang-t1 0 said"; on $T2 "/usr/local/sbin/kiwi-tang-keys podman kn-tang-t2 0 said"; } | grep -q "$P-m.now,"; }
 way_m() {   # AT_BOOT THRESHOLD: both Tang servers in its settings, applied until Boot SSH is out
+    within 400 now_shut >/dev/null      # (the minutes of an Unlock disk before: a start in them may be the emergency key's, and does not count)
     rings_on "hosts[P + '-m']['unlock'].update(rings=['t1', 't2'], threshold=$2, at_boot='automatic', minutes=5)"
     apply_page m >/dev/null; settled; local r=$?
     [ "$1" = automatic ] || { rings_on "hosts[P + '-m']['unlock']['at_boot'] = '$1'"; apply_page m >/dev/null || r=1; }

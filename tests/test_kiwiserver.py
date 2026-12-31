@@ -43,6 +43,8 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 import yaml  # noqa: E402
 
+import fake_token  # noqa: E402
+
 from kiwiserver import VERSION, backup, certs, cli, config, federation as fedmod, iso, modules as modmod, remote, roles as rolesmod, router, wgconf, wgplain  # noqa: E402
 from kiwiserver import address as addressmod, adopt as adoptmod, atrest, control as controlmod, controlsync, facts, form as formmod, luks, mtu, plan as planmod, recovery, setup as setupmod, sshca, sshport, store, unlock  # noqa: E402
 from kiwiserver.targets.armbian import image as armbian_t  # noqa: E402
@@ -7051,6 +7053,7 @@ fi
         write(os.path.join(bin_, "logger"), "#!/bin/sh\nexit 0\n")
         for x in ("clevis", "cryptsetup", "findmnt", "lsblk", "logger"):
             os.chmod(os.path.join(bin_, x), 0o755)
+        fake_token.reader(bin_, "echo '%s'" % fake_token.token(fake_token.ONE))
 
         def tree(t, *urls):
             text = json.dumps({"pins": {"tang": [{"thp": "T" * 43, "url": u} for u in urls]}, "t": t}, separators=(",", ":"),

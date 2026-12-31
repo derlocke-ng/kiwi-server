@@ -1,6 +1,7 @@
 """People's computers as clients (docs/design/clients.md): the client agent's script run for real
 against a stand-in curl, its facts, its signature both sides make, and what the install script
 carries (never the key)."""
+import json
 import os
 import shutil
 import subprocess
@@ -14,7 +15,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 import desktop_keys  # noqa: E402
-from kiwiserver import answers, clientagent, machineagent  # noqa: E402
+import fake_token  # noqa: E402
+from kiwiserver import answers, clientagent, machineagent, unlock  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 KEY = desktop_keys.pair("control")[1]       # what the control node signs its answers with: its public half
@@ -604,6 +606,8 @@ esac
                'case "$1 $2" in "encrypt sss") echo jwe ;; "luks list") cat %(t)s/slots ;; "luks pass") echo the-old-key ;;'
                ' "luks bind") cat > %(t)s/bind-key; echo "2: sss {}" >> %(t)s/slots; if [ -e %(t)s/extra ]; then echo "3: sss {}" >> %(t)s/slots; fi ;;'
                ' "luks unbind") grep -v "^$6:" %(t)s/slots > %(t)s/slots.new; mv %(t)s/slots.new %(t)s/slots ;; esac\n' % {"t": self.t}, 0o755)
+        fake_token.reader(self.t + "/bin", "cat %s/token" % self.t)
+        self.w("token", fake_token.token(fake_token.ONE))
         self.w("bin/lsblk", "echo '/dev/vda3 crypto_LUKS'\n", 0o755)
         # the bind runs as root on a computer: here as whoever runs the tests (CI is no root)
         self.w("bin/id", '[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n', 0o755)
@@ -855,6 +859,26 @@ esac
         self.assertNotIn("luks unbind -d /dev/vda3 -s 1", self.read("clevis"))
         self.assertEqual(self.read("state/unlock.slot"), "1\n")
         self.assertEqual(self.read("slots"), "1: sss {}\n")
+
+    def test_the_emergency_key_alone_moves_no_disk(self):
+        """Two Tang servers required: Clevis gives the new slot's key also when only the emergency key of one answers. The part that needs both
+        is asked alone (`clevis decrypt`), and the old binding goes only when it opens."""
+        two = [{"url": u, "adv": {}} for u in ("http://192.168.2.30:7500", "http://192.168.2.31:7500")]
+        policy = unlock.tree_of(two, 2, two)
+        for opens, slot in (("exit 1", "1"), ("cat >/dev/null", "2")):
+            with self.subTest(opens=opens):
+                self.clevis_stub()
+                self.w("token", fake_token.token(policy))
+                self.w("bin/clevis", '[ "$1" != decrypt ] || { %s; exit; }\n' % opens + self.read("bin/clevis"), 0o755)
+                self.w("state/unlock.slot", "1\n")
+                self.w("state/unlock.sum", "an-older-policy\n")
+                self.with_unlock(json.dumps(policy))
+                if os.path.exists(self.t + "/state/unlock.tried"):
+                    os.utime(self.t + "/state/unlock.tried", (1, 1))
+                self.run_agent()
+                self.assertIn("luks pass -d /dev/vda3 -s 2", self.read("clevis"))
+                self.assertEqual((self.read("state/unlock.slot").strip(), self.read("slots")), (slot, slot + ": sss {}\n"))
+                self.assertIn("The new binding did not open the disk from here. The old binding stays.", self.read("logged"))     # (the first time)
 
     def test_a_bound_disk_follows_its_policy_without_a_passphrase(self):
         self.clevis_stub()

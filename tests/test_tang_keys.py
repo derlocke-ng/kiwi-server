@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest import mock
 
+import fake_token
 from kiwiserver import tangkeys, util
 from kiwiserver.util import KiwiError
 
@@ -1254,8 +1255,9 @@ class TestTheNewBindingFirst(unittest.TestCase):
     """The outside review of 25 Dec 2026 (3.4): BIND_SCRIPT took the old binding out without trying the new one, and where
     the header had no room it took it out first without a word."""
 
-    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n", fail_import=False, script=None):
-        """`room`: True, "swap" (for one binding only, as CoreOS' headers) or False (the new one fits nowhere)."""
+    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n", fail_import=False, script=None, policy=fake_token.ONE, required=True):
+        """`room`: True, "swap" (for one binding only, as CoreOS' headers) or False (the new one fits nowhere). `policy`: the new binding's,
+        and `required`: does a part of it that is asked alone answer (luks.required_open)."""
         from kiwiserver import unlock
         d = tempfile.mkdtemp(prefix="bind-")
         self.addCleanup(shutil.rmtree, d, True)
@@ -1264,17 +1266,19 @@ class TestTheNewBindingFirst(unittest.TestCase):
         slots = os.path.join(d, "slots")
         os.mkdir(slots)
         util.write_text(os.path.join(slots, "1"), "")
+        fake_token.reader(d, "echo '%s'" % (policy if isinstance(policy, str) else fake_token.token(policy)))
         tools = {
             # A folder stands for each header. Its files are the slots.
             "clevis": stub + """for last; do case ${before:-} in -d) [ "$last" = /dev/vda3 ] && at=%s || at=$last ;; esac; before=$last; done
 case "$1 $2" in
+"decrypt ") cat > /dev/null; exit %d ;;
 "encrypt sss") echo "$3" ;;
 "luks bind") touch "$at/2" ;;
 "luks list") for s in $(ls "$at"); do echo "$s: sss '{}'"; done ;;
 "luks pass") %s ;;
 "luks unbind") rm "$at/$last" ;;
 esac
-""" % (slots, "exit 1" if passes is None else "printf real" if passes else "printf wrong"),
+""" % (slots, not required, "exit 1" if passes is None else "printf real" if passes else "printf wrong"),
             "cryptsetup": stub + r"""for last; do dev=$before; before=$last; done
 live=%s; at=$last; [ "$at" != /dev/vda3 ] || at=$live
 case "$1" in
@@ -1304,7 +1308,8 @@ esac
             with open(os.path.join(d, n), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(d, n), 0o755)
-        got = subprocess.run(["bash", "-c", script or unlock.BIND_SCRIPT], input=data, capture_output=True,
+        script = (script or unlock.BIND_SCRIPT).replace("/run/kiwi-server", d + "/run").replace("/var/lib/kiwi-server", d + "/lib")
+        got = subprocess.run(["bash", "-c", script], input=data, capture_output=True,
                              env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
         self.at, self.slots = slots, sorted(os.listdir(slots))
         return got, util.read_text(log) if os.path.exists(log) else ""
@@ -1377,6 +1382,39 @@ esac
         got, log = self.run_bind(False, data=b"k\n/dev/vda3\n{}\n1\n\n")
         self.assertEqual((got.returncode, self.slots), (3, ["1"]), got.stderr)
         self.assertIn("luks pass", log)
+
+    def test_a_slot_that_only_its_emergency_key_opens_is_no_proof(self):
+        """Two Tang servers required, one away while the other's emergency key was open: Clevis gave the new slot's key by that one, and the old
+        binding went (the review of 2.453.0; real Clevis, 31 Dec 2026). The required part is asked alone."""
+        from kiwiserver import unlock
+        two = [{"url": u, "adv": {}} for u in ("http://one", "http://two")]
+        emergency = unlock.tree_of(two, 2, [dict(p, adv={"now": True}) for p in two])
+        ways = unlock.tree_of([dict(p, also=["http://relay"]) for p in two], 2)
+        verify = {"data": b"/dev/vda3\n1\n", "script": unlock.VERIFY_SCRIPT}
+        for policy, answers, proven in ((emergency, False, False), (emergency, True, True),
+                                        # nothing to ask: the slot's key is the proof
+                                        (unlock.tree_of(two, 2), False, True), (ways, False, True), (fake_token.ONE, False, True), (unlock.tree_of(two, 1), False, True),
+                                        # what cannot be read is none
+                                        ("", True, False), ("e30..iv.ct.tag", True, False), ("not a token", True, False),
+                                        (fake_token.b64({"clevis": {"pin": "sss", "sss": {"t": 1, "jwe": []}}}) + "..a.b.c", True, False)):
+            for room in (True, "swap"):
+                with self.subTest(policy=policy, answers=answers, room=room):
+                    got, log = self.run_bind(True, room=room, policy=policy, required=answers)
+                    self.assertEqual((got.returncode, self.slots), (0, ["2"]) if proven else (3, ["1"]), got.stderr)
+                    self.assertEqual(b"The old binding stays." in got.stderr, not proven)
+                    self.assertEqual("clevis decrypt" in log, policy is emergency)
+            with self.subTest(policy=policy, answers=answers, script="verify"):        # (what takes Boot SSH out)
+                self.assertEqual(self.run_bind(True, policy=policy, required=answers, **verify)[0].stdout, b"proven 1\n" if proven else b"")
+
+    def test_only_a_disk_that_needs_more_than_one_server_has_an_emergency_key(self):
+        """The proof tells the two parts of a policy apart by that: with one server required, an emergency key beside it would pass for it."""
+        from kiwiserver import unlock
+        two = [{"url": u, "adv": {}} for u in ("http://one", "http://two")]
+        now = [dict(p, adv={"now": True}) for p in two]
+        self.assertEqual(unlock.tree_of(two, 1, now), unlock.tree_of(two, 1))
+        self.assertEqual([x["t"] for x in unlock.tree_of(two, 2, now)["pins"]["sss"]], [2, 1])
+        for rings, need, has in ((["a", "b"], 2, True), (["a", "b"], 1, False), (["a"], 1, False), (["a", unlock.OPERATOR], 2, False)):
+            self.assertEqual(unlock.emergency(types.SimpleNamespace(cfg={"unlock": {"rings": rings, "threshold": need}})), has, (rings, need))
 
     def test_the_old_one_goes_only_after_the_new_one_gave_the_key(self):
         got, log = self.run_bind(passes=True)

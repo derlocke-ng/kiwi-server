@@ -57,15 +57,16 @@ done
 exit 0
 '''
 
-# One proof for existing, new and replacement bindings. The password stays on the machine.
+# One proof for existing, new and replacement bindings: the slot gives its key, and not only by its emergency key (luks.TANG_ROOM,
+# required_open). The password stays on the machine.
 _PROVE_SLOT = luks._PRELUDE + r'''
 opens_slot() {
     [ -n "$2" ] && timeout 40 clevis luks pass -d "$1" -s "$2" </dev/null > "$d/said" 2>/dev/null \
         && tail -n 1 "$d/said" > "$d/new" && [ -s "$d/new" ] \
-        && cryptsetup open --test-passphrase --key-slot "$2" --key-file="$d/new" "$1" >/dev/null 2>&1
+        && cryptsetup open --test-passphrase --key-slot "$2" --key-file="$d/new" "$1" >/dev/null 2>&1 && required_open "$1" "$2"
 }
 '''
-VERIFY_SCRIPT = _PROVE_SLOT + r'''
+VERIFY_SCRIPT = _PROVE_SLOT + luks.TANG_ROOM + r'''
 IFS= read -r dev; IFS= read -r slot
 opens_slot "$dev" "$slot" && echo "proven $slot"
 exit 0
@@ -729,7 +730,7 @@ def emergency(host):
 
 
 def tree_of(main, n, now=None, route=None):
-    """[{url, adv}] of its Tang servers, how many must answer, and the emergency key's: Clevis's sss tree."""
+    """[{url, adv}] of its Tang servers, how many must answer, and the emergency key's where that is more than one: Clevis's sss tree."""
     def policy(group, need):
         pins = {}
         for p in group:
@@ -742,7 +743,7 @@ def tree_of(main, n, now=None, route=None):
                 pins.setdefault("tang", []).extend(ways)
         return {"t": need, "pins": pins}
     base = policy(main, int(n))
-    if not now:
+    if not now or int(n) < 2:       # (one of them is enough: no emergency key beside it. luks.required_open knows the two parts apart by that)
         return base
     return {"t": 1, "pins": {"sss": [base, policy(now, 1)]}}
 
@@ -1914,6 +1915,8 @@ while read -r at way key <&3; do
         done
         return 1
     }
+    # (and not only by its emergency key, before what else opens it goes; $x: the slot that gave its key)
+    by_required() { by_tang ${1:+"$1"} && required_open "$dev" "$x"; }
     auth=
     if [ -s "$d/pw" ] && opens "$d/pw"; then auth=$d/pw; fi
     i=0
@@ -1977,7 +1980,7 @@ while read -r at way key <&3; do
         if [ -n "$stale" ]; then
             # the bindings it had go only when the new one gave the key; else the new one goes, and the next run tries again
             fresh=$(new_sss_slot "$dev" "$slots")
-            if [ -n "$slots" ] && ! { [ -n "$fresh" ] && by_tang "$fresh"; }; then
+            if [ -n "$slots" ] && ! { [ -n "$fresh" ] && by_required "$fresh"; }; then
                 [ -n "$fresh" ] && clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
                 [ "$key" = plain ] || { echo "data $at waits its new Tang servers do not give its key from this machine now"; continue; }
                 echo "data $at one way only"
@@ -1988,13 +1991,13 @@ while read -r at way key <&3; do
         fi
         if [ -s "$kf" ]; then
             [ -s "$d/pw" ] || { echo "data $at waits the machine has no LUKS password on record"; continue; }
-            by_tang || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
+            by_required || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
             if opens "$kf"; then cryptsetup luksRemoveKey --batch-mode "$dev" "$kf" || { echo "data $at failed its key file's slot stays"; continue; }; fi
             rm -f "$kf"; sync /etc/kiwi-server/disks 2>/dev/null || true
         fi
         # (the same key under the disk's own name, roles.ks_own_key; one that is another disk's stays)
         own=/etc/kiwi-server/disks/$uuid.key
-        if [ -s "$own" ] && [ -s "$d/pw" ] && by_tang && { ! opens "$own" || cryptsetup luksRemoveKey --batch-mode "$dev" "$own"; }; then
+        if [ -s "$own" ] && [ -s "$d/pw" ] && by_required && { ! opens "$own" || cryptsetup luksRemoveKey --batch-mode "$dev" "$own"; }; then
             rm -f "$own"; sync /etc/kiwi-server/disks 2>/dev/null || true
         fi
         echo "data $at bound"

@@ -20,6 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import fake_token  # noqa: E402
 import test_kiwiserver  # noqa: E402     (its classes by this name: one imported here would run here too)
 from test_kiwiserver import write  # noqa: E402
 from kiwiserver import cli, config, facts, luks, machineagent, pieces, remote, roles as rolesmod, ui, unlock, util  # noqa: E402
@@ -30,6 +31,10 @@ PW, OLD = "the-machines-password", "the-password-before"
 TOOLS = ("cryptsetup", "clevis", "clevis-luks-unlock", "blkid", "findfs", "wipefs", "mkfs.xfs", "mkfs.ext4", "findmnt", "mount", "umount", "systemctl", "systemd-escape", "udevadm", "curl", "blockdev", "dd", "chattr", "dmsetup")
 URL = "http://192.168.1.10:7500"
 TREE = {"t": 1, "pins": {"tang": [{"url": URL, "adv": {"keys": []}}]}}
+# two Tang servers, both required, or the emergency key on one of them; (which are away, whose emergency key is open, is a new binding proven)
+A, B = "http://192.168.1.11:7500", "http://192.168.1.12:7500"
+EMERGENCY = unlock.tree_of([{"url": u, "adv": {}} for u in (A, B)], 2, [{"url": u, "adv": {"now": True}} for u in (A, B)])
+FOUR = (((), (), True), ((), (A,), True), ((B,), (), False), ((B,), (A,), False))
 
 
 def sha(text):
@@ -136,6 +141,7 @@ class OnTheMachine(unittest.TestCase):
         for tool in TOOLS:
             write(os.path.join(self.t, "bin", tool), "#!/bin/sh\nexec %s %s %s \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_data_disks.py"), tool))
             os.chmod(os.path.join(self.t, "bin", tool), 0o755)
+        fake_token.reader(os.path.join(self.t, "bin"), 'clevis luks read-slot -d "$1" -s "$2"')
         self.state = os.path.join(self.t, "state.json")
         self.disks = {}
         self.env = dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"], FAKE_LUKS=self.state,
@@ -147,6 +153,12 @@ class OnTheMachine(unittest.TestCase):
         """A place for a data disk under the test's folder, as the system has it (/mnt itself is a link on some systems,
         and the scripts ask the system: on CoreOS /mnt/data is /var/mnt/data)."""
         return os.path.join(os.path.realpath(self.t), "mnt", name)
+
+    def servers(self, dead=(), now=()):
+        """Which Tang servers are away, and whose emergency key is open."""
+        s = json.loads(util.read_text(self.state))
+        s.update(dead=list(dead), now=list(now))
+        write(self.state, json.dumps(s))
 
     def dev(self, name):
         path = os.path.join(self.t, "dev", name)
@@ -255,6 +267,26 @@ class OnTheMachine(unittest.TestCase):
 
 class TestTheKeySlots(OnTheMachine):
     """unlock.DATA_SCRIPT: after the role, each encrypted data disk gets the key slots its machine's way asks for."""
+
+    def test_the_emergency_key_alone_replaces_nothing(self):
+        """Two Tang servers required: neither the old binding of a data disk nor its key file goes while the emergency key of one of them is all
+        that opens the new one."""
+        at, old = self.p("data"), {"1": {"cfg": '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}', "key": "old"}}
+        self.table((at, "uuid-a", "tang"))
+        for dead, now, bound in FOUR:
+            with self.subTest(dead=dead, now=now):
+                self.put(a={"slots": [PW, "old"], "clevis": old})
+                self.servers(dead, now)
+                said = self.run_slots([(at, "tang", "-")], tree=EMERGENCY)[at]
+                self.assertEqual(said[-1], "bound" if bound else "waits its new Tang servers do not give its key from this machine now")
+                self.assertEqual([c["key"] for c in self.disk("a")["clevis"].values()] == ["old"], not bound)
+                self.assertTrue(self.opens("a", PW))
+            with self.subTest(dead=dead, now=now, first="its key file goes"):
+                kf = self.key_file(at, "file")
+                self.put(a={"slots": [PW, "file"], "clevis": {}})
+                said = self.run_slots([(at, "tang", "-")], tree=EMERGENCY)[at]
+                self.assertEqual(said[-1], "bound" if bound else "waits its Tang servers do not give its key from this machine now")
+                self.assertEqual((os.path.exists(kf), self.opens("a", "file")), (not bound, not bound))
 
     def test_a_disk_is_named_as_the_settings_name_it(self):
         """/mnt is a link to /var/mnt on CoreOS: the answer named the disk by the real path, and whoever asked did not find it."""
@@ -601,7 +633,7 @@ class TestTheAgent(OnTheMachine):
     """machineagent's rings(): the disk the system is on is bound as the machine's pieces name it, and its data disks
     that are bound to Tang servers follow the same tree."""
 
-    def rings(self, urls):
+    def rings(self, urls, tree=None):
         import shlex
         s = machineagent.SCRIPT
         body = luks.TANG_ROOM + "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, s, re.S | re.M).group(0)
@@ -610,8 +642,8 @@ class TestTheAgent(OnTheMachine):
         folder = os.path.join(eng, "aa-bb", "kiwi", "unlock")
         os.makedirs(folder, exist_ok=True)
         write(os.path.join(eng, "current"), "aa bb\n")
-        write(os.path.join(folder, "tree.json"), json.dumps({"pins": {"tang": [{"thp": "T" * 43, "url": u} for u in urls]}, "t": 1},
-                                                            separators=(",", ":"), sort_keys=True) + "\n")
+        tree = tree or {"pins": {"tang": [{"thp": "T" * 43, "url": u} for u in urls]}, "t": 1}
+        write(os.path.join(folder, "tree.json"), json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n")
         write(os.path.join(self.t, "bin", "logger"), "#!/bin/sh\nexit 0\n")
         os.chmod(os.path.join(self.t, "bin", "logger"), 0o755)
         env = dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run"), KIWI_DATA_TABLE=os.path.join(self.t, "keys", "table"),
@@ -622,6 +654,29 @@ class TestTheAgent(OnTheMachine):
 
     def urls(self, name):
         return sorted(p["url"] for c in self.disk(name)["clevis"].values() for p in json.loads(c["cfg"])["pins"]["tang"])
+
+    def test_the_emergency_key_alone_moves_no_disk(self):
+        """Two Tang servers required: neither disk goes to its new binding while the emergency key of one is all that opens it."""
+        old = {"1": {"cfg": '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}', "key": "old"}}
+        self.system("system")
+        self.table((self.p("data"), "uuid-data", "tang"))
+        for dead, now, bound in FOUR:
+            with self.subTest(dead=dead, now=now):
+                shutil.rmtree(os.path.join(self.t, "engine"), ignore_errors=True)
+                self.put(**{n: {"slots": [PW, "old"], "clevis": old} for n in ("system", "data")})
+                self.servers(dead, now)
+                self.assertEqual(self.rings([], EMERGENCY).split()[0], "bound" if bound else "waits")
+                self.assertEqual([c["key"] for c in self.disk("system")["clevis"].values()] == ["old"], not bound)
+                self.assertEqual(len(self.disk("system")["clevis"]), 1)
+        # its system disk has the new binding: the data disk by itself
+        cfg = json.dumps(fake_token.shown(EMERGENCY), separators=(",", ":"))
+        for dead, now, bound in FOUR:
+            with self.subTest(dead=dead, now=now, disk="data"):
+                shutil.rmtree(os.path.join(self.t, "engine"), ignore_errors=True)
+                self.put(system={"slots": [PW, "new"], "clevis": {"1": {"cfg": cfg, "key": "new"}}}, data={"slots": [PW, "old"], "clevis": old})
+                self.servers(dead, now)
+                self.assertEqual(self.rings([], EMERGENCY).split()[0], "bound" if bound else "waits")
+                self.assertEqual([c["key"] for c in self.disk("data")["clevis"].values()] == ["old"], not bound)
 
     def test_an_unreadable_header_is_retried(self):
         cfg = '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}'

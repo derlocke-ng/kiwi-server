@@ -73,6 +73,31 @@ new_sss_slot() {
         /^[0-9]+: sss / {s=$1; sub(":", "", s); if (!index(old, " " s " ")) {fresh=s; n++}}
         END {if (n==1) print fresh}'
 }
+# Clevis gives a slot's key and does not say which part of its policy did. With an emergency key a disk opens with all the Tang servers it
+# requires, or with that key on any one of them (unlock.tree_of). So the required part is asked alone: its share comes out of the token
+# only when enough of them answer. It is the part that needs more than one server: with one required there is no emergency key (tree_of),
+# and the slot's key is the proof. A policy without that choice has nothing to ask; one that cannot be read is no proof.
+required_open() (       # DEVICE SLOT
+    said() { h=${1%%.*}; case $((${#h} % 4)) in 2) h=$h== ;; 3) h=$h= ;; esac; printf %s "$h" | tr -- '-_' '+/' | base64 -d 2>/dev/null; }
+    need() { printf %s "$1" | sed -n 's/.*"t":[[:space:]]*\([0-9][0-9]*\).*/\1/p'; }
+    jwe=$(bash -c '. clevis-luks-common-functions && clevis_luks_read_slot "$1" "$2"' - "$1" "$2" </dev/null 2>/dev/null) || exit 1
+    head=$(said "$jwe"); case $head in *'"clevis"'*) ;; *) exit 1 ;; esac
+    case $head in *'"sss"'*) ;; *) exit 0 ;; esac
+    [ -n "$(need "$head")" ] || exit 1
+    [ "$(need "$head")" = 1 ] || exit 0
+    parts=$(printf %s "$head" | sed -n 's/.*"jwe":[[:space:]]*\[\([^]]*\)\].*/\1/p' | tr -d '" ' | tr ',' ' ')
+    [ -n "$parts" ] || exit 1
+    asked=
+    for part in $parts; do
+        head=$(said "$part"); case $head in *'"clevis"'*) ;; *) exit 1 ;; esac
+        case $head in *'"sss"'*) ;; *) continue ;; esac
+        [ -n "$(need "$head")" ] || exit 1
+        [ "$(need "$head")" -gt 1 ] || continue
+        asked=1
+        printf %s "$part" | timeout 40 clevis decrypt >/dev/null 2>&1 && exit 0
+    done
+    [ -z "$asked" ]
+)
 no_room="The new binding does not fit the LUKS header."
 unknown_room="The space needed in the LUKS header could not be checked."
 '''

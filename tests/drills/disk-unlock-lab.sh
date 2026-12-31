@@ -1666,7 +1666,7 @@ step_tang_keep() {
 
 ring_runs() { [ "$(on $T1 "podman inspect -f '{{.State.Running}}' kn-tang-t1" 2>/dev/null)" = true ]; }
 pressed() {     # a power cut of the machine: it waits, and Unlock disk on its page opens it by its Tang server
-    local o w; cut m; w=$(boot_only 60); page run unlock $P-m >/dev/null; o=$(opens 150) && by_tang; local r=$?; echo "it ${w}; Unlock disk: $o"; [[ $r = 0 && $w == waits ]]; }
+    local o w; closed_again 150; cut m; w=$(boot_only 60); page run unlock $P-m >/dev/null; o=$(opens 150) && by_tang; local r=$?; echo "it ${w}; Unlock disk: $o"; [[ $r = 0 && $w == waits ]]; }
 step_tang_off() {
     say "== A Tang server that is switched off runs on after an Apply: Unlock disk needs it"
     local ON_CTL=1 o

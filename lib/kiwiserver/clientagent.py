@@ -438,6 +438,7 @@ if [ "${1:-}" = bind ]; then
     slots "$dev" | comm -13 <(printf '%%s\n' "$before") - | head -n 1 > "$st/unlock.slot"
     cryptsetup luksUUID "$dev" > "$st/unlock.uuid" 2>/dev/null || rm -f "$st/unlock.uuid"
     sha256sum < "$st/unlock.json" | cut -d' ' -f1 > "$st/unlock.sum"
+    sync -f "$st" 2>/dev/null       # (a power cut seconds later left a bound disk of which nobody here knew: it was never unbound. Lab, 31 Dec 2026)
     command -v update-initramfs >/dev/null 2>&1 && update-initramfs -u -k all >/dev/null 2>&1
     echo "bound: from the next start the disk unlocks by the network's Tang servers, and still by its LUKS password"
     exit 0

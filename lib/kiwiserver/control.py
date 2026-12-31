@@ -13349,8 +13349,6 @@ class Control:
             # (its Tang server lost its keys and made new ones, tangkeys.lost: its agent cannot open the disk for them, only its password can)
             dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows)
             unbound = finish or dead or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
-            # Only the control node or a controller can ask about emergency keys, even when just a data disk needs new keys.
-            unbound = unbound or (disk == "bound" and seen.get("rings_proof"))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
             # password (unlock.data_disks; the binding of the system disk does both)
             unbound = unbound or (disk == "bound" and any(d.get("way") == "tang-file" and d.get("state") == "ok"
@@ -13478,7 +13476,7 @@ class Control:
                 except KiwiError:           # (no way to one at boot: its settings say so)
                     continue
                 out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
-                               not unlock.emergency(h) and not unlock._forwarded_rings(h) and unlock.agent_may_move(h), since, finish)
+                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), since, finish)
             return out
         return self._read_once("binds", read)
 

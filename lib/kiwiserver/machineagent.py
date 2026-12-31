@@ -414,7 +414,7 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
     systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null
     logger -t kiwi-agent "its SSH host certificate from the control node is in sshd"
 }
-''' + luks.TANG_ROOM + r'''# One sum and retry time per disk.
+''' + luks.TANG_ROOM + r'''# One sum and retry time per disk. Only a full header needs an Apply.
 ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
     local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u want_w have_t have_u have_w want_s have_s tmp fresh
     local tried=${3%.sum}.tried last delay why tree same= first=
@@ -437,11 +437,6 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
         [ -n "$have_s" ] || echo "$want_s" > "$sum"
         rm -f "$tried"
         return 0
-    fi
-    # Only Apply can ask every server whether the emergency branch could answer during the check.
-    if [ "${want_t:-1}" = 1 ] && grep -q '"sss"[[:space:]]*:' "$f"; then
-        ring_why="regular The agent cannot check the emergency key. The old binding stays. Run Apply."
-        return 1
     fi
     # Boot SSH is not known to be there, or was taken out here (unlock.BOOT_SSH_OUT): new keys for exactly the way it is bound now, and
     # nothing else
@@ -497,7 +492,7 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
     fi
     fresh=$(new_sss_slot "$dev" "$slots")
     if [ -z "$fresh" ] || ! clevis luks pass -d "$dev" -s "$fresh" 2>/dev/null > "$tmp/said" || ! tail -n 1 "$tmp/said" > "$tmp/key" \
-        || ! cryptsetup open --test-passphrase --key-slot "$fresh" --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
+        || ! cryptsetup open --test-passphrase --key-slot "$fresh" --key-file="$tmp/key" "$dev" >/dev/null 2>&1 || ! required_open "$dev" "$fresh"; then
         [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
         ring_why="Its new Tang binding waits: the new Tang servers do not open the disk from this machine now."
         [ -z "$have_w" ] || echo "$have_w" > "${sum%.sum}.way"
@@ -539,11 +534,7 @@ rings() {
             [ "$way" = tang ] || continue
             if ! dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null </dev/null); then
                 [ "$(cat "$eng/rings.$uuid.sum" 2>/dev/null)" = "$want" ] || late="The data disk at $at is missing. Its old Tang servers keep answering."
-            elif ! ring_bind "$dev" "$f" "$eng/rings.$uuid.sum" </dev/null; then
-                late="$ring_why ($at)"
-                # A missing disk later in the table must not hide this request for a check.
-                [ "${ring_why%% *}" != regular ] || break
-            fi
+            elif ! ring_bind "$dev" "$f" "$eng/rings.$uuid.sum" </dev/null; then late="$ring_why ($at)"; fi
         done < "$table"
     fi
     if [ -n "$late" ]; then echo "waits $late" > "$eng/rings"; return 0; fi

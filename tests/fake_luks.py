@@ -8,6 +8,8 @@ import signal
 import subprocess
 import sys
 
+import fake_token
+
 TPM = '{"hash":"sha256","key":"ecc","pcr_bank":"sha256","pcr_ids":"7"}'
 TANG = '{"t":1,"pins":{"tang":[{"url":"http://192.0.2.61:7500"}]}}'
 
@@ -133,6 +135,7 @@ class Disks:
         # (as systemd does: with one unit that is not there `stop` stops none of them)
         units = "cd %s/units; " % home
         os.makedirs(os.path.join(home, "units"), exist_ok=True)
+        fake_token.reader(os.path.join(home, "bin"), "echo '%s'" % fake_token.token(fake_token.ONE))
         for name, body in (("systemctl", units + '[ "$1" = stop ] || exit 0; shift; for u; do case $u in *.timer) [ -e "$u" ] || exit 5 ;; esac; done; rm -f "$@"'),
                            ("systemd-run", units + '[ ! -e ../no-timer ] || exit 1; for a; do case $a in --unit=*) : > "${a#--unit=}.timer" ;; esac; done'), ("tpm2_getcap", "cat %s/lockout 2>/dev/null" % home),
                            ("sleep", ""), ("blkid", "printf '%%s\\n' %s" % " ".join(self.others + [self.own]))):

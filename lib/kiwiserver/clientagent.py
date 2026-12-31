@@ -78,7 +78,7 @@ LIMIT = 64 * 1024
 # 71: check the space for a Tang binding and prove its replacement before removing it
 # 72: the network's old LUKS password goes off the disk only once another way in is proven, and the agent says so
 # 73: the signed disk reply can also carry passwords in groups of five
-VERSION = 73        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+VERSION = 74        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -703,7 +703,7 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
         new=$(new_sss_slot "$dev" "$before $slot")
         if [ -z "$new" ] ||
            ! proof=$(tang_password "$dev" "$new") ||
-           ! printf '%%s' "$proof" | disk_test "$new"; then
+           ! printf '%%s' "$proof" | disk_test "$new" || ! required_open "$dev" "$new"; then
             [ -z "$new" ] || clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1
             say "The new binding did not open the disk from here. The old binding stays."
             return 0

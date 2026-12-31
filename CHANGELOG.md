@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Kiwi keeps the old **Tang binding** until the new one opens the system or data disk without an emergency key.
+- **Two Tang servers required:** a disk keeps its old Tang binding until all the Tang servers that the new one requires have opened it. Before, an open emergency key was enough while one of them was away: the old binding went, and the machine could wait at its next start. This counts for servers, their data disks and PCs.
 - **Two networks with a machine of the same name:** Kiwi Server sends nothing to a machine that does not prove that it belongs to this network, where the computer's SSH config leads its name to an address the network does not know. New VPN data never replaces a server key that the network never had.
 - **Kiwi Server:** *Open* right after a network was read again no longer says that the secret store is not protected. The recovery key is asked for only when this computer has no key for the store, or a wrong one.
 - **Kiwi Server** shows a network at once, also when its machines, its VPN and its name server are all away: about 3 seconds instead of 40 (measured with a made-up network). The control node and the page names are asked after that.

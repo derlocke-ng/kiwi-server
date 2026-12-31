@@ -1178,9 +1178,6 @@ def parse(data, local_now=None):
         out["cards"] = card.drives(text, links)
     if raw.get("engine_rings"):         # ok, bound AT, or waits WHY: its agent and the Tang servers its pieces name
         out["rings_bind"] = raw["engine_rings"].strip()[:300]
-        if out["rings_bind"].startswith("waits regular "):
-            out["rings_proof"] = True
-            out["rings_bind"] = out["rings_bind"].replace("waits regular ", "waits ", 1)
     if raw.get("swap"):                 # ok, or "plain WHERE": memory can land on a disk in the clear there
         out["swap"] = raw["swap"][:200]
     if raw.get("vpn"):

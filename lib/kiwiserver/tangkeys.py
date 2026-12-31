@@ -994,21 +994,17 @@ def lend(fleet, servers, names, minutes, start=None):
     by every Tang server of theirs that can be reached; one that is answered for already keeps its minutes as they are. `start`: when
     the machine started (time.monotonic() here). Then a Tang server that cannot say that no emergency key answered since is one that
     could not be asked, and so is one that nobody runs."""
-    return _loans(fleet, servers, names, start, "lend", max(1, min(int(minutes), 60)))
-
-
-def unlend(fleet, servers, names, start=None):
-    """End only the proof's minutes. If given its start, check that each emergency key was quiet throughout."""
-    return _loans(fleet, servers, names, start, "unlend")
-
-
-def _loans(fleet, servers, names, start, command, *minutes):
     asked = _theirs(fleet, servers, names)
-    out = _each(asked, lambda r, s, who: _loan(s, r, command, who, *minutes, start=start))
+    out = _each(asked, lambda r, s, who: _loan(s, r, "lend", who, max(1, min(int(minutes), 60)), start=start))
     if start is not None:
         runs = {(str(r), n) for r, _s, who in asked for n in who}
         out.update({(r, ""): "Nobody runs this Tang server." for n in names for r in fleet.hosts[n].cfg["unlock"]["rings"] if (str(r), n) not in runs})
     return out
+
+
+def unlend(fleet, servers, names):
+    """...and the proof's minutes end; what Unlock disk or a planned restart gave meanwhile stays."""
+    return _each(_theirs(fleet, servers, names), lambda r, s, who: _loan(s, r, "unlend", who))
 
 
 EMERGENCY_OPEN = "An emergency key could answer during the check."
@@ -1023,4 +1019,4 @@ def _loan(server, ring, command, names, *minutes, start=None):
         quiet = {w[1]: int(w[2]) for w in said if w[:1] == ["quiet"] and len(w) == 3 and w[2].isdigit()}
         # (whole seconds on both sides)
         if any(n not in quiet or time.monotonic() - quiet[n] + 2 > start for n in names):
-            raise KiwiError(EMERGENCY_OPEN if command == "unlend" else EMERGENCY_THEN)
+            raise KiwiError(EMERGENCY_THEN)

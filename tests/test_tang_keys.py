@@ -1,6 +1,7 @@
 """A key for each machine on each Tang server (tangkeys.py; docs/design/unlock.md): who may be answered, the numbered and signed
 lists, and the scripts in the Tang server's container and on its machine, run here with stand-ins for jose, the container runtime
 and systemd."""
+import base64
 import json
 import os
 import shutil
@@ -1394,8 +1395,13 @@ esac
         for policy, answers, proven in ((emergency, False, False), (emergency, True, True),
                                         # nothing to ask: the slot's key is the proof
                                         (unlock.tree_of(two, 2), False, True), (ways, False, True), (fake_token.ONE, False, True), (unlock.tree_of(two, 1), False, True),
+                                        (base64.urlsafe_b64encode(json.dumps(fake_token.head(fake_token.ONE), separators=(" , ", " : ")).encode()).decode().rstrip("=")
+                                         + "..a.b.c", False, True),
                                         # what cannot be read is none
                                         ("", True, False), ("e30..iv.ct.tag", True, False), ("not a token", True, False),
+                                        # (a header that is cut short, or names no pin)
+                                        (fake_token.b64({"alg": "dir", "clevis": {"pin": "tang"}})[:28] + "..a.b.c", True, False),
+                                        (fake_token.b64({"clevis": {}}) + "..a.b.c", True, False),
                                         (fake_token.b64({"clevis": {"pin": "sss", "sss": {"t": 1, "jwe": []}}}) + "..a.b.c", True, False)):
             for room in (True, "swap"):
                 with self.subTest(policy=policy, answers=answers, room=room):

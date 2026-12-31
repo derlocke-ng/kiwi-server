@@ -79,17 +79,17 @@ new_sss_slot() {
 # and the slot's key is the proof. A policy without that choice has nothing to ask; one that cannot be read is no proof.
 required_open() (       # DEVICE SLOT
     said() { h=${1%%.*}; case $((${#h} % 4)) in 2) h=$h== ;; 3) h=$h= ;; esac; printf %s "$h" | tr -- '-_' '+/' | base64 -d 2>/dev/null; }
-    need() { printf %s "$1" | sed -n 's/.*"t":[[:space:]]*\([0-9][0-9]*\).*/\1/p'; }
+    need() { printf %s "$1" | sed -n 's/.*"t"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p'; }
     jwe=$(bash -c '. clevis-luks-common-functions && clevis_luks_read_slot "$1" "$2"' - "$1" "$2" </dev/null 2>/dev/null) || exit 1
-    head=$(said "$jwe"); case $head in *'"clevis"'*) ;; *) exit 1 ;; esac
+    head=$(said "$jwe") || exit 1; case $head in *'"clevis"'*'"pin"'*'}') ;; *) exit 1 ;; esac      # (whole: cut short it proves nothing)
     case $head in *'"sss"'*) ;; *) exit 0 ;; esac
     [ -n "$(need "$head")" ] || exit 1
     [ "$(need "$head")" = 1 ] || exit 0
-    parts=$(printf %s "$head" | sed -n 's/.*"jwe":[[:space:]]*\[\([^]]*\)\].*/\1/p' | tr -d '" ' | tr ',' ' ')
+    parts=$(printf %s "$head" | sed -n 's/.*"jwe"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' | tr -d '" ' | tr ',' ' ')
     [ -n "$parts" ] || exit 1
     asked=
     for part in $parts; do
-        head=$(said "$part"); case $head in *'"clevis"'*) ;; *) exit 1 ;; esac
+        head=$(said "$part") || exit 1; case $head in *'"clevis"'*'"pin"'*'}') ;; *) exit 1 ;; esac
         case $head in *'"sss"'*) ;; *) continue ;; esac
         [ -n "$(need "$head")" ] || exit 1
         [ "$(need "$head")" -gt 1 ] || continue

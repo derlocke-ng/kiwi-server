@@ -1264,10 +1264,11 @@ step_two() {
 # the rest (lab-page.py, as a person presses its buttons). ON_CTL=1 points kiwi and kpy there: the network's data in the control node's RAM.
 CTL=$N.40 NL=$L/net
 nk() { lab PATH="$NL/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin" XDG_CONFIG_HOME="$NL/config" bash "$top/bin/kiwi-server" "$@"; }     # as the administrator, here
-nk_said() { nk "$@" > "$L/nk.txt" 2>&1; local r=$?; grep -vE '^(::|$)|AGE-SECRET-KEY' "$L/nk.txt" | tail -n "${LINES_SAID:-4}" | cut -c1-300 | sed 's/^/    /'; return $r; }
+# (`command cut`: cut alone is this drill's power cut)
+nk_said() { nk "$@" > "$L/nk.txt" 2>&1; local r=$?; grep -vE '^(::|$)|AGE-SECRET-KEY' "$L/nk.txt" | tail -n "${LINES_SAID:-4}" | command cut -c1-300 | sed 's/^/    /'; return $r; }
 page() {        # the control page: run ACTION..., post PATH..., jobs, say PATH (lab-page.py). What it says is in $L/page.txt
     on $CTL "podman cp /run/lab-page.py kn-control:/tmp/lab-page.py >/dev/null; podman exec -i kn-control python3 /tmp/lab-page.py$(printf ' %q' "$@")" < "$NL/netpw" > "$L/page.txt" 2>&1
-    local r=$?; grep -vE '^(::|$)' "$L/page.txt" | tail -n "${LINES_SAID:-12}" | cut -c1-400 | sed 's/^/    /'; return $r; }
+    local r=$?; grep -vE '^(::|$)' "$L/page.txt" | tail -n "${LINES_SAID:-12}" | command cut -c1-400 | sed 's/^/    /'; return $r; }
 net_fleet() {   # the fleet file and the keys, as its administrator's computer has them
     [ -f "$NL/fleet.yaml" ] && return 0
     mkdir -p "$NL/secrets/luks" "$NL/bin" "$NL/config" && chmod 700 "$NL" "$NL/secrets"
@@ -1346,8 +1347,10 @@ step_net_up() {
     vm_make ctl $CTL 2048 && vm_make tang $T1 1024 && vm_make tang2 $T2 1024 || return 1
     for a in $CTL $T1 $T2 $M; do answers "$a" 300 || { check 1 "$a answers"; return 1; }; on "$a" "cloud-init status --wait >/dev/null 2>&1; true"; done
     for n in ctl:$CTL tang:$T1 tang2:$T2 m:$M; do
-        nk_said adopt "$NL/fleet.yaml" "$P-${n%%:*}" --as "core@${n#*:}" --new-host-key; check $? "$P-${n%%:*} is adopted and applied" || true
+        on "${n#*:}" "test -e /var/lib/kiwi-server/role.done" 2>/dev/null || nk_said adopt "$NL/fleet.yaml" "$P-${n%%:*}" --as "core@${n#*:}" --new-host-key
+        check $? "$P-${n%%:*} is adopted and applied"
     done
+    nk_said secrets init "$NL/fleet.yaml" && grep -c AGE-SECRET-KEY "$L/nk.txt" >/dev/null; rm -f "$L/nk.txt"        # (its recovery key was in there)
     cat "$NL/netpw" "$NL/netpw" | nk serve "$NL/fleet.yaml" --set-password > "$L/nk.txt" 2>&1; check $? "the network has its password"
     nk_said control push "$NL/fleet.yaml"; check $? "the network is on its control node"
     own_control; check $? "the control node runs this checkout, its store open"
@@ -1396,11 +1399,13 @@ step_agent_keys() {
 
     say "-- another way (t1 or t2), the same"
     door shut; rings_on "hosts[P + '-m']['unlock']['rings'] = ['t1', 't2']"
+    kpy "tangkeys.advs(fleet, h('tang2'), 't2', [P + '-m', P + '-m.now'])"      # (t2 has made its key for it: without one its agent is given no way at all)
     o=$(within 600 says_wait); check $? "its agent does not take it: $(agent_says) ($o)"
     [ "$(bound_urls $M)" = "http://$T1:7500 " ]; check $? "still bound to $(bound_urls $M)"
 
     say "-- an older copy of the network (Boot SSH there, on record): the mark on the machine holds"
     kpy "unlock._boot_ssh_is(h('m'), unlock.THERE)"
+    rings_on "hosts[P + '-m']['unlock']['minutes'] = 2"        # (a change of the network, or a task's end, has the machines' files made anew)
     o=$(within 600 has_tree); check $? "it is given tree.json, the file for any way ($(pieces_have), $o)"
     sleep 75; says_wait; check $? "its agent does not take that either: $(agent_says)"
     [ "$(bound_urls $M)" = "http://$T1:7500 " ]; check $? "still bound to $(bound_urls $M)"

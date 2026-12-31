@@ -28797,7 +28797,7 @@ class TestFirstRunPage(StoreBase):
         text = util.read_text(os.path.join(self.dir, "fleet.yaml"))
         status, body, _ = self.change("/settings", cookie, {"f:domain": "local"})
         self.assertEqual(status, 200)
-        self.assertIn("Not saved: domain", body)
+        self.assertIn("Not saved: The ending .local is mDNS.", body)
         self.assertEqual(util.read_text(os.path.join(self.dir, "fleet.yaml")), text)
         status, where, _ = self.ask("/machines/add", {"csrf": _csrf, "preset": "cloud", "name": "fig"}, cookie=cookie)
         self.assertEqual((status, where.split("?answer=")[0]), (303, "/hosts/fig"))           # a machine can still be added

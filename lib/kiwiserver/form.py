@@ -10,7 +10,6 @@ import yaml
 
 from . import targets as systems
 from . import access, machtable, pagelock, util
-from .config import DOMAIN_HELP
 from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
@@ -62,7 +61,7 @@ BASE_GROUPS = [
         dict(path=("network_label",), type="string", label="Network name", scope="defaults", default="",
              help="Give this network a name of up to 40 characters, or leave it blank."),
         dict(path=("domain",), type="string", label="Domain", scope="defaults", default="home",
-             help="Services use <service>.<name>.<domain>. Avoid .local and public domains. " + DOMAIN_HELP),
+             help="Services use <service>.<name>.<domain>. .internal is reserved for private networks. Avoid .local and public domains."),
         dict(path=("names",), type="enum", label="App naming", options=["machine", "service"], default="machine",
              labels={"machine": "Per machine", "service": "Per service"},
              help="Per machine: paste.<name>.<domain>. Per service: single-instance apps get paste.<domain>, kept when moved. Apply after a change"),

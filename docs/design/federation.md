@@ -353,13 +353,18 @@ See [Linked networks](../network-reference.md#linked-networks) for the file exch
 **What does not change.** `share` and `from` are written in the linked network's own words, as
 now; the TXT records, the Network map and Access rules show the alias names.
 
-**Tests.** `tests/drills/translate-netns.py` runs the linked-network rules of each master's
-rendered start.sh in throwaway network namespaces on the kernel of the computer it runs on (no
-root), with a real WireGuard link: a device on A's VPN reaches B's web service at 10.209.0.5 while
-A's own node keeps 10.9.0.5, the web service sees B's address for A, a port B does not share
-stays shut, and A's link DNS gives `web.gate-b.home` at 10.209.0.5. Two details it found: B
-answers DNS from 10.9.0.1, which is A's own address (`accept_local` on `wg-fed`), and A's own
-lookups need a route for the alias before NETMAP turns it into the linked network's.
+**Tests.** `tests/drills/translate-netns.py` runs each master's rendered start.sh in throwaway network namespaces on the
+kernel of the computer it runs on (no root), with a real WireGuard link. The kernel has the settings of the rendered
+compose file and a strict reverse-path check, and `/proc/sys` is read-only for the script, as in the container.
+A device on A's VPN reaches B's web service at 10.209.0.5 while A's own node keeps 10.9.0.5.
+The web service sees B's address for A, and a port B does not share stays shut.
+A's link DNS gives `web.berg-k7mq.home` at 10.209.0.5.
+B answers DNS from 10.9.0.1, which is A's own address too. The compose file lets that in (`accept_local`).
+A's own lookups need a route for the alias before NETMAP turns it into the linked network's.
+
+`tests/drills/two-names.sh` links two networks of virtual machines that have everything in common: the domain, the network
+name, the folder, the VPN subnet and the machines' names. It checks the names, the certificates and what stays shut, and
+how long the names need after a restart, with Podman and with Docker.
 
 ## Moving a whole network to another VPN subnet or domain
 

@@ -2,7 +2,8 @@
 """Two networks with one mesh and one domain, linked and translated at the link (docs/design/
 federation.md), on this computer's kernel: throwaway network namespaces in a user namespace, no
 root, nothing of this computer's own network touched. Each master runs the whole start.sh kiwi-modules
-renders for it, over a real WireGuard link.
+renders for it, over a real WireGuard link, with the kernel settings its compose file has and no others: the host's
+reverse-path check is a strict one, and /proc/sys is read-only for the script as it is in the container.
 
     gate-a (10.9.0.1, wg0 to client 10.9.0.20) ==wg-fed== gate-b (10.9.0.1, wg0 to node web 10.9.0.5)
     a sees b as 10.209.0.0/16 and berg-k7mq.home; b sees a as 10.210.0.0/16 and tal-x2ab.home; b shares web.
@@ -24,6 +25,8 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+
+import yaml
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--home", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."),
@@ -102,20 +105,25 @@ def render(m):
         raise SystemExit("render %s: %s" % (m["name"], rc.stderr[-800:]))
     with open(os.path.join(out, "km-vpn-server", "start.sh")) as fh:
         start = fh.read()
+    # what the kernel is told for the container (Podman and Docker give it a read-only /proc/sys: start.sh cannot say any of it)
+    with open(os.path.join(out, "docker-compose.yml")) as fh:
+        kernel = [str(x) for x in yaml.safe_load(fh)["services"]["km-vpn-server"]["sysctls"]]
     # the files beside it are in /etc/wireguard/ in the container, and what it keeps for itself in /run/
-    return start.replace("/etc/wireguard/", os.path.join(out, "km-vpn-server") + "/").replace("/run/kiwi-", os.path.join(d, "run-")), out
+    return start.replace("/etc/wireguard/", os.path.join(out, "km-vpn-server") + "/").replace("/run/kiwi-", os.path.join(d, "run-")), out, kernel
 
 
 a = {"name": "gate-a", "ip": "192.0.2.1", "secret": "drill-secret-a"}
 b = {"name": "gate-b", "ip": "192.0.2.2", "secret": "drill-secret-b"}
-link_a, out_a = render(master("gate-a", a, b, "10.209.0.0/16", "berg-k7mq.home", []))
-link_b, out_b = render(master("gate-b", b, a, "10.210.0.0/16", "tal-x2ab.home", ["web:80"]))
+link_a, out_a, kernel_a = render(master("gate-a", a, b, "10.209.0.0/16", "berg-k7mq.home", []))
+link_b, out_b, kernel_b = render(master("gate-b", b, a, "10.210.0.0/16", "tal-x2ab.home", ["web:80"]))
 
 # ---- the namespaces: two masters, a client of a, b's node web, the Internet between the masters ----
 sh("mount -t tmpfs none /run && mkdir -p /run/netns")
 for ns in ("A", "B", "client", "web", "mine"):
     sh("ip netns add %s" % ns)
     sh("ip link set lo up", ns)
+for ns, kernel in (("A", kernel_a), ("B", kernel_b)):
+    sh("sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.default.rp_filter=1 && sysctl -qw %s" % " ".join(kernel), ns)
 sh("ip link add name eth0 netns A type veth peer name eth0 netns B")
 # (a way to everywhere, as every master has one: without any the kernel takes nothing in from the link's own address)
 sh("ip addr add 192.0.2.1/24 dev eth0 && ip link set eth0 up && ip route add default via 192.0.2.254", "A")
@@ -124,10 +132,8 @@ sh("ip link add name wg0 netns A type veth peer name eth0 netns client")
 sh("ip link add name wg0 netns B type veth peer name eth0 netns web")
 sh("ip link add name wgn netns A type veth peer name eth0 netns mine")       # a's own node, at b's web's address
 sh("ip addr add 10.9.0.1/32 dev wg0 && ip link set wg0 up && ip route add 10.9.0.20/32 dev wg0 && "
-   "ip addr add 10.9.0.1/32 dev wgn && ip link set wgn up && ip route add 10.9.0.5/32 dev wgn && "
-   "echo 1 > /proc/sys/net/ipv4/ip_forward", "A")
-sh("ip addr add 10.9.0.1/32 dev wg0 && ip link set wg0 up && ip route add 10.9.0.0/16 dev wg0 && "
-   "echo 1 > /proc/sys/net/ipv4/ip_forward", "B")
+   "ip addr add 10.9.0.1/32 dev wgn && ip link set wgn up && ip route add 10.9.0.5/32 dev wgn", "A")
+sh("ip addr add 10.9.0.1/32 dev wg0 && ip link set wg0 up && ip route add 10.9.0.0/16 dev wg0", "B")
 # a WireGuard peer sends everything to its master: /32 and the master as the way (no ARP for the mesh)
 sh("ip addr add 10.9.0.20/32 dev eth0 && ip link set eth0 up && ip route add 10.9.0.1/32 dev eth0 && "
    "ip route add default via 10.9.0.1", "client")
@@ -141,7 +147,7 @@ for ns, script in (("A", link_a), ("B", link_b)):
     path = os.path.join(work, "link-%s.sh" % ns)
     with open(path, "w") as fh:
         fh.write(script)            # as the container runs it: no set -e, a missing thing is not an error
-    r = sh("bash %s" % path, ns, check_rc=False)
+    r = sh("mount --bind /proc/sys /proc/sys && mount -o remount,bind,ro /proc/sys && bash %s" % path, ns, check_rc=False)
     if os.environ.get("KIWI_DRILL_DEBUG"):
         print("---- gate-%s stderr:\n%s" % (ns.lower(), r.stderr))
     said = [x for x in r.stderr.splitlines() if x.strip() and "Cannot find device" not in x and "No such file" not in x

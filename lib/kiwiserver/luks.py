@@ -75,7 +75,8 @@ new_sss_slot() {
 }
 # Clevis gives a slot's key and does not say which part of its policy did. With an emergency key a disk opens with all the Tang servers it
 # requires, or with that key on any one of them (unlock.tree_of). So the required part is asked alone: its share comes out of the token
-# only when enough of them answer. A policy without that choice has nothing to ask; one that cannot be read is no proof.
+# only when enough of them answer. It is the part that needs more than one server: with one required there is no emergency key (tree_of),
+# and the slot's key is the proof. A policy without that choice has nothing to ask; one that cannot be read is no proof.
 required_open() (       # DEVICE SLOT
     said() { h=${1%%.*}; case $((${#h} % 4)) in 2) h=$h== ;; 3) h=$h= ;; esac; printf %s "$h" | tr -- '-_' '+/' | base64 -d 2>/dev/null; }
     need() { printf %s "$1" | sed -n 's/.*"t":[[:space:]]*\([0-9][0-9]*\).*/\1/p'; }

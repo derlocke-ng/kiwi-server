@@ -1308,7 +1308,8 @@ esac
             with open(os.path.join(d, n), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(d, n), 0o755)
-        got = subprocess.run(["bash", "-c", script or unlock.BIND_SCRIPT], input=data, capture_output=True,
+        script = (script or unlock.BIND_SCRIPT).replace("/run/kiwi-server", d + "/run").replace("/var/lib/kiwi-server", d + "/lib")
+        got = subprocess.run(["bash", "-c", script], input=data, capture_output=True,
                              env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
         self.at, self.slots = slots, sorted(os.listdir(slots))
         return got, util.read_text(log) if os.path.exists(log) else ""
@@ -1404,6 +1405,16 @@ esac
                     self.assertEqual("clevis decrypt" in log, policy is emergency)
             with self.subTest(policy=policy, answers=answers, script="verify"):        # (what takes Boot SSH out)
                 self.assertEqual(self.run_bind(True, policy=policy, required=answers, **verify)[0].stdout, b"proven 1\n" if proven else b"")
+
+    def test_only_a_disk_that_needs_more_than_one_server_has_an_emergency_key(self):
+        """The proof tells the two parts of a policy apart by that: with one server required, an emergency key beside it would pass for it."""
+        from kiwiserver import unlock
+        two = [{"url": u, "adv": {}} for u in ("http://one", "http://two")]
+        now = [dict(p, adv={"now": True}) for p in two]
+        self.assertEqual(unlock.tree_of(two, 1, now), unlock.tree_of(two, 1))
+        self.assertEqual([x["t"] for x in unlock.tree_of(two, 2, now)["pins"]["sss"]], [2, 1])
+        for rings, need, has in ((["a", "b"], 2, True), (["a", "b"], 1, False), (["a"], 1, False), (["a", unlock.OPERATOR], 2, False)):
+            self.assertEqual(unlock.emergency(types.SimpleNamespace(cfg={"unlock": {"rings": rings, "threshold": need}})), has, (rings, need))
 
     def test_the_old_one_goes_only_after_the_new_one_gave_the_key(self):
         got, log = self.run_bind(passes=True)

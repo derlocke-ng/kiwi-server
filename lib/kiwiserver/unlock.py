@@ -730,7 +730,7 @@ def emergency(host):
 
 
 def tree_of(main, n, now=None, route=None):
-    """[{url, adv}] of its Tang servers, how many must answer, and the emergency key's: Clevis's sss tree."""
+    """[{url, adv}] of its Tang servers, how many must answer, and the emergency key's where that is more than one: Clevis's sss tree."""
     def policy(group, need):
         pins = {}
         for p in group:
@@ -743,7 +743,7 @@ def tree_of(main, n, now=None, route=None):
                 pins.setdefault("tang", []).extend(ways)
         return {"t": need, "pins": pins}
     base = policy(main, int(n))
-    if not now:
+    if not now or int(n) < 2:       # (one of them is enough: no emergency key beside it. luks.required_open knows the two parts apart by that)
         return base
     return {"t": 1, "pins": {"sss": [base, policy(now, 1)]}}
 

@@ -941,7 +941,7 @@ data_up() {
         umask 077; mkdir /var/lib/kiwi-lab-data /mnt/data
         cd /var/lib/kiwi-lab-data; truncate -s 64M volume.img
         test -f volume.img
-        cryptsetup luksFormat -q --type luks2 --sector-size 512 --pbkdf argon2id --pbkdf-memory 262144 --key-file=- volume.img      # (an ISO does not mount on sectors of 4096)
+        cryptsetup luksFormat -q --type luks2 --luks2-metadata-size 64k --luks2-keyslots-size 16646144 --sector-size 512 --pbkdf argon2id --pbkdf-memory 262144 --key-file=- volume.img      # (as luks.FORMAT_OPTIONS; an ISO does not mount on sectors of 4096)
         dev=$(losetup --find --show volume.img)
         udevadm settle
         uuid=$(cryptsetup luksUUID "$dev")
@@ -1262,16 +1262,23 @@ step_two() {
 # ---- a new binding counts when all the Tang servers it requires opened the disk, not when an emergency key did (backlog 779) --------------
 # t2 there or away, the emergency key open (a person's Unlock disk) or closed; its system disk and a data disk, by an apply's steps and by the
 # machine agent's own. Each case ends with a power cut. RELEASE=FOLDER: another checkout's lib, to see what it does in the last case
-bindings() {    # sys|data: "old" (t1 alone), "new" (both required), or what else is there
-    local d='$(blkid -t TYPE=crypto_LUKS -o device | grep -v loop)'; [ "$1" = sys ] || d='$(losetup -j /var/lib/kiwi-lab-data/volume.img | cut -d: -f1)'
-    on $M "clevis luks list -d $d" | awk '/"t":2/ { new++; next } { old++ } END { if (new + old == 1) print (new ? "new" : "old"); else print old + 0 " old and " new + 0 " new" }'
+bindings() {    # sys|data: "old" (t1 alone), "new" (both required, or the emergency key on either), or how many keys its bindings have. By its
+    # tokens: Debian 13's `clevis luks list` shows the emergency part of such a policy only
+    local d n; d=$(on $M "if [ $1 = sys ]; then blkid -t TYPE=crypto_LUKS -o device | grep -v loop; else losetup -j /var/lib/kiwi-lab-data/volume.img | cut -d: -f1; fi")
+    n=$(kids_of "$d" | wc -w); case $n in 1) echo old ;; 4) echo new ;; *) echo "$n keys" ;; esac
 }
 both_are() { local s d; s=$(bindings sys) d=$(bindings data); echo "system disk: $s, data disk: $d"; [ "$s$d" = "$1$1" ]; }
 data_open() { on $M 'for i in $(seq 40); do grep -qx kiwi-data /mnt/data/proof 2>/dev/null && exit 0; sleep 1; done; exit 1'; }
 emergency() {   # open: a person's Unlock disk (its minutes; t1 has the emergency key of the way its settings name). shut
     if [ "$1" = open ]; then kiwi unlock "$L/fleet.yaml" $P-m --quiet >/dev/null 2>&1; said | grep -q "now:[^ ]*$P-m.now,"
     else on $T1 "/usr/local/sbin/kiwi-tang-keys podman kn-tang-t1 0 close $P-m $P-m.now" >/dev/null; ! said | grep -q "$P-m.now,"; fi; }
-t2_is() { if [ "$1" = away ]; then on $T2 "podman stop -t 2 kn-tang-t2 >/dev/null"; else on $T2 "podman start kn-tang-t2 >/dev/null"; sleep 3; kiwi unlock "$L/fleet.yaml" --settle --quiet; fi; }
+# away: the machine does not reach t2, in its boot system neither, while the control node still asks it over SSH. (With its container off an apply
+# stops before it binds: it asks every Tang server first)
+t2_is() {
+    on $T2 "nft delete table inet kiwi_lab 2>/dev/null; podman start kn-tang-t2 >/dev/null"
+    if [ "$1" = away ]; then on $T2 "nft add table inet kiwi_lab && nft add chain inet kiwi_lab in '{ type filter hook prerouting priority -300; }' && nft add rule inet kiwi_lab in ip saddr $M tcp dport 7500 drop"
+        ! on $M "timeout 4 bash -c 'exec 3<>/dev/tcp/$T2/7500'" 2>/dev/null
+    else on $M "timeout 4 bash -c 'exec 3<>/dev/tcp/$T2/7500'"; fi; }
 agent_binds() { # the machine agent's own step (machineagent.SCRIPT, rings) with the files that its pieces have
     kpy "
 import os, re
@@ -1291,15 +1298,16 @@ step_two_proof() {
     say "== Two Tang servers required: a new binding is proven by both, never by the emergency key (779)"
     local t2 key who o want
     kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet; runs
-    on $M "test -e /var/lib/kiwi-lab-data" || data_up || { check 1 "The lab could not prepare the encrypted data disk."; return 1; }
+    on $M "test -e /var/lib/kiwi-lab-data" && data_down
+    data_up || { check 1 "The lab could not prepare the encrypted data disk."; return 1; }
     for who in apply agent; do for t2 in there away; do for key in shut open; do
         want=new; [ $t2 = there ] || want=old
         say "-- by the $([ $who = apply ] && echo 'control node' || echo "machine's agent"), t2 $t2, the emergency key $key"
         o=$(start_over); check $? "both disks are bound to t1 alone ($o)"
         setm "{'rings': ['t1', 't2'], 'threshold': 2}"
-        [ $t2 = there ] || t2_is away
+        [ $t2 = there ] || { t2_is away; check $? "$P-m does not reach t2"; }
         if [ $key = open ]; then emergency open; check $? "Unlock disk opened its emergency key on t1"; fi
-        if [ $who = apply ]; then o=$(apply_disk | grep -E "opens as before|binding|unlocked by" | sed 's/^ *//' | command cut -c1-170); else o=$(agent_binds); fi
+        if [ $who = apply ]; then o=$(apply_disk | grep -E "opens as before|binding|did not open|unlocked by" | sed 's/^ *//' | command cut -c1-170); else o=$(agent_binds); fi
         [ $key = shut ] || said | grep -q "$P-m.now,"; check $? "the emergency key was $key all the time"
         [ -z "$o" ] || sed 's/^/     /' <<<"$o"
         o=$(both_are $want); check $? "$want ones: $o"

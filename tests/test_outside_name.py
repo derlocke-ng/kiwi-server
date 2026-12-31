@@ -223,6 +223,15 @@ class OutsideName(server.Base):
         self.assertEqual(web["kn-nginx/alias-%s.pem" % twin], web["kn-nginx/alias-fullchain.pem"])
         self.assertIn("'%s'" % outside, web["nextcloud-aio-nextcloud/kiwi.config.php"])
         self.assertIn("NAME=%s\n" % outside, web["kiwi/cloud-linked.sh"])
+        # what the administrator wrote for that name stays
+        a.as_file["hosts"]["gate"]["master"]["dns"] = dict(a.as_file["hosts"]["gate"]["master"].get("dns") or {}, extra_records={outside: "10.8.0.77"})
+        data = dict(yaml.safe_load(util.read_text(a.path)), hosts=a.as_file["hosts"])
+        server.write(a.path, yaml.safe_dump(data))
+        _web, hosts, names = look()
+        self.assertEqual(re.findall(r"(?m)^(\S+) %s$" % re.escape(outside), hosts), ["10.8.0.77"])
+        self.assertEqual(re.findall(r"(?m)^A\t%s\t.*\t(\S+)$" % re.escape(outside), names), ["10.8.0.77"])
+        del data["hosts"]["gate"]["master"]["dns"]["extra_records"]
+        server.write(a.path, yaml.safe_dump(data))
         # with one of the two links nothing of it is there
         self.link(a, "--end", federation.network_name(c.dir), "--yes")
         web, hosts, names = look()
@@ -400,6 +409,39 @@ class OutsideName(server.Base):
         server.write(path, federation.dump(data))
         self.link(a, b.path)
         self.assertEqual(federation.partners(a.dir)[federation.network_name(b.dir)]["seen_as"], entry["seen_as"])
+
+    def test_two_networks_with_a_new_domain_are_seen_under_that_one(self):
+        """home became internal on both sides: papaya.berg-k7mq.home is a name that the other network's CA may not sign any more."""
+        a, b = self.twins(2)
+        self.link(a, b.path)
+        nets = []
+        for f in (a, b):
+            data = yaml.safe_load(util.read_text(f.path))
+            data["defaults"]["domain"] = "south.internal"
+            server.write(f.path, yaml.safe_dump(data))
+            shutil.rmtree(f.resolve_path("secrets/ca"))
+            nets.append(config.Fleet.load(f.path))
+            certs.ensure_host_cert(linkinfo.ca_dir(nets[-1]), "web.south.internal", key_type="ecdsa-p256", name_constraints=["south.internal"])
+        self.link(nets[0], nets[1].path)
+        for x, y in (nets, nets[::-1]):
+            name = federation.network_name(y.dir)
+            alias = name + ".south.internal"
+            self.assertEqual(federation.seen(federation.partners(x.dir)[name])[1], alias)
+            pem = linkinfo.alias_path(config.Fleet.load(y.path), federation.network_name(x.dir), "web")
+            self.verify(x.resolve_path("secrets/ca/kiwiCA.pem"), "web." + alias, pem)
+
+    def test_a_linked_network_writes_the_name_its_links_use(self):
+        """Links from before the outside name was in the fleet file: the invitation said the old name, and once the last of them had
+        ended this network went by the new one."""
+        for our, want in (({"our_name": "berg"}, "berg"), ({}, None)):          # (without our_name a link used the folder's name)
+            f = self.network("Hut-%s" % len(our), "home")
+            server.write(f.resolve_path(federation.FILE), yaml.safe_dump({"old": dict(our, mesh="10.30.0.0/16")}))
+            want = want or os.path.basename(f.dir)
+            self.assertEqual(federation.network_name(f.dir), want)
+            self.assertEqual(federation.ensure_name(f), want)
+            self.assertEqual(yaml.safe_load(util.read_text(f.path))["defaults"]["outside_name"], want)
+            os.unlink(f.resolve_path(federation.FILE))
+            self.assertEqual(federation.network_name(f.dir), want)
 
     def test_label(self):
         for label, expected in (("ß-ü_ê", "ss-ue-e"), ("!" + "x"*19 + "--y", "x"*19), ("家", ""), ("Ångström", "angstroem")):

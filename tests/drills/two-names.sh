@@ -245,6 +245,8 @@ t_link() {      # one|files [X Y] [--no-share]
     fi
     say "SEEN $x sees $y as $(linked $x $y): $(linked $x $y domain), $(linked $x $y mesh); $y sees $x as $(linked $y $x): $(linked $y $x domain), $(linked $y $x mesh)"
     [ "${4:-}" = --no-share ] || { share $x $y; share $y $x; }
+    # (another domain: its devices import the other network's CA too; docs/design/federation.md, Certificates)
+    [ $(dom $x) = $(dom $y) ] || h "cd /home/anna; cat $x/kiwi/secrets/ca/kiwiCA.pem $y/kiwi/secrets/ca/kiwiCA.pem | tee /run/dev/own-$x.pem > /run/dev/own-$y.pem"
     apply $(all_of $x) $(all_of $y); wait_for 120 names $x $y; check $? "the names open on both sides"; }
 names() { page_is $1 $(app $2).$(linked $1 $2 domain) "Paste of $2" && page_is $2 $(app $1).$(linked $2 $1 domain) "Paste of $1"; }
 

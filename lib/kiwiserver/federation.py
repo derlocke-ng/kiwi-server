@@ -211,7 +211,8 @@ def _links(fleet_dir):
 
 
 def ensure_name(fleet):
-    """Only link writers call this. Read again under the lock in case another writer got there first."""
+    """Only link writers call this. Read again under the lock in case another writer got there first. A network that is linked keeps
+    the name its links use: they would go on under it, and the invitation after the last of them under another one."""
     from . import fleettext
     with util.dir_lock(fleet.dir, None):
         text = util.read_text(fleet.path)
@@ -223,7 +224,9 @@ def ensure_name(fleet):
             return str(defaults["outside_name"])
         domain = str(defaults.get("domain") or "home").strip(".").split(".")[0]
         label = config.dns_label(config.network_label(defaults.get("network_label"))) or config.dns_label(domain) or "home"
-        name = label + "-" + "".join(secrets.choice("abcdefghjkmnpqrstuvwx23456789") for _ in range(4))
+        name = network_name(fleet.dir, outside="") if _links(fleet.dir) else ""
+        if not _NAME.fullmatch(name):
+            name = label + "-" + "".join(secrets.choice("abcdefghjkmnpqrstuvwx23456789") for _ in range(4))
         updated = fleettext.put(text, ["defaults", "outside_name"], name)
         if updated is None:
             data["defaults"] = dict(defaults, outside_name=name)

@@ -1078,7 +1078,7 @@ class Renderer:
             host.release_image = (host.module_settings["control"]["image"], CONTROL_IMAGE_MAJOR)
         if "dns" in host.modules and self._partners and (outside := self.outside_records()):
             dns = host.module_settings["dns"]
-            dns["extra_records"] = dict(dns.get("extra_records") or {}, **outside)
+            dns["extra_records"] = dict(outside, **(dns.get("extra_records") or {}))     # (what somebody wrote for such a name wins)
         if role.node_type != "master" and "dns" in host.modules and self._partners:
             # a node's Pi-hole asks its master for the linked networks' names (the master asks the partner)
             host.module_settings["dns"]["partner_domains"] = sorted({fedmod.seen(p)[1] for p in self._partners.values() if fedmod.seen(p)[1]})
@@ -14554,7 +14554,9 @@ def _seen_as(fleet, entry, them, theirs):
         if label in fleet.hosts:
             raise KiwiError("%s would be seen here as %s.%s, which is the name of this network's machine %s: rename "
                             "one of them" % (them, label, entry["domain"], label))
-        out["domain"] = had.get("domain") or "%s.%s" % (label, entry["domain"])
+        # (the name it had goes on, but not one under a former domain of this network: the CA may not sign that)
+        kept = str(had.get("domain") or "")
+        out["domain"] = kept if kept.lower().endswith("." + str(entry["domain"]).lower()) else "%s.%s" % (label, entry["domain"])
     domain = str(out.get("domain") or theirs.get("domain") or "").lower().strip(".")
     for n, x in others.items():
         if domain and fedmod.seen(x)[1].lower().strip(".") == domain:

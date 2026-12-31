@@ -81,7 +81,9 @@ class StepsTest(unittest.TestCase):
             if place["sub"] == "Managed desktop":
                 self.assertNotIn("role", rows)
             else:
-                self.assertIn("Viewer", rows["role"]["sub"])
+                self.assertIn("Viewer", rows["role"]["field"]["help"])
+                if "manage" in rows:            # (right under the switch that shows it)
+                    self.assertEqual(list(rows).index("role"), list(rows).index("manage") + 1)
                 role = rows["role"]["field"]
                 self.assertEqual((role["value"], role["options"][0]["value"]), ("", ""))
                 self.assertEqual({o["label"] for o in role["options"][1:]}, {"Viewer", "Operator", "Admin", "Tech"})

@@ -828,7 +828,7 @@ def questions(found=None):
              "help": "de, us, fr …: it matters when you type on one of them."},
             {"id": "locale", "label": "Language of the machines", "default": found["locale"], "advanced": True,
              "help": "Like de_DE.UTF-8 or en_US.UTF-8."},
-            {"id": "network_label", "label": "Name", "default": "", "advanced": True,
+            {"id": "network_label", "label": "Network name", "default": "", "advanced": True,
              "help": "Give this network a name of up to 40 characters, or leave it blank."},
             {"id": "domain", "label": "Name ending", "default": "home", "advanced": True,
              "help": "Your machines are called <name>.home. Keep home unless you know you need another; internal, corp "

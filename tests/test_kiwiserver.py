@@ -6790,7 +6790,7 @@ class TestSetup(Base):
         for need in ("domain", "admin_key", "master_name", "master_where", "master_address", "exit", "nodes"):
             self.assertIn(need, qs)
         self.assertNotIn("store", qs)                            # the keys are always encrypted
-        self.assertEqual(qs["network_label"]["label"], "Name")
+        self.assertEqual(qs["network_label"]["label"], "Network name")
         self.assertFalse(qs["network_label"].get("required"))
         self.assertEqual(list(qs).index("network_label") + 1, list(qs).index("domain"))
         self.assertTrue(qs["domain"]["advanced"] and qs["master_disk"]["advanced"])

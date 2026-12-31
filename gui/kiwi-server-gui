@@ -10094,8 +10094,9 @@ class Window(Adw.ApplicationWindow):
         except KiwiError:       # Still being typed. Save marks the field.
             label = ""
         path = self.doc.path
-        subtitle = getattr(self, "_busy_msg", "") or (tilde(path) if path else "no network open")
-        if label:
+        busy = getattr(self, "_busy_msg", "")
+        subtitle = busy or (tilde(path) if path else "no network open")
+        if label and not busy:          # (what runs now is said there, as without a name)
             # A new file or a sync is shown before the first list answer comes back.
             doc = form.Doc(dict(self.doc.data, hosts=dict(self.doc.data["hosts"])))
             domain = doc.value(None, ("domain",), config.DEFAULTS["domain"])

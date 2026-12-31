@@ -604,7 +604,7 @@ class TestAppSave(unittest.TestCase):
         bind(win, dict(self.ns, KiwiError=KiwiError), "Window", "save")
         editor = mock.Mock(scope="defaults", doc=win.doc, loading=False, wrong_rows={})
         bind(editor, gui_part("to_text", "from_text", ns={"Adw": mock.Mock()}), "Form", "entry_row", "write")
-        row = editor.entry_row({"path": ("network_label",), "label": "Name", "type": "string"})
+        row = editor.entry_row({"path": ("network_label",), "label": "Network name", "type": "string"})
         for bad in ("x" * 41, "x\ny", "name\t"):
             row.get_text.return_value = bad
             row.connect.call_args.args[1](row)

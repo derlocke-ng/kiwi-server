@@ -24,7 +24,7 @@ class Settings(server.Base):
         found = form.groups({}, [], data)
         machine = next(g for g in found if g["id"] == "base:Machine")
         labels = {f["name"]: f["label"] for f in machine["fields"]}
-        self.assertEqual((labels["network_label"], labels["domain"]), ("Name", "Domain"))
+        self.assertEqual((labels["network_label"], labels["domain"]), ("Network name", "Domain"))
         self.assertFalse(any(f["name"] == "network_label" for g in form.groups({}, [], data, "fig") for f in g["fields"]))
         for text in ('家 < & " 🥝', "🥝" * 40, "x", ""):
             typed = "  " + text + "  "
@@ -386,7 +386,7 @@ class Settings(server.Base):
         exec(compile(ast.Module(body=[dialog], type_ignores=[]), path, "exec"), env)
 
         def edit(old, new):
-            adw.EntryRow.side_effect = lambda title, text: mock.Mock(get_text=lambda: new if title == "Name" else text)
+            adw.EntryRow.side_effect = lambda title, text: mock.Mock(get_text=lambda: new if title == "Network name" else text)
             env["group_dialog"](editor, groups, old, save)
             gtk.Button.return_value.connect.call_args.args[1]()
         for name in access.RESERVED:

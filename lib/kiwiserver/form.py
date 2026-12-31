@@ -58,7 +58,7 @@ BASE_GROUPS = [
              help="HH:MM: when it wakes again. Power on (Wake-on-LAN) wakes it earlier"),
         dict(path=("install", "over_vpn"), type="bool", label="Install over VPN", scope="host", default=False,
              help="No inbound access: media carry a one-time WireGuard config; setup over VPN, then removed."),
-        dict(path=("network_label",), type="string", label="Name", scope="defaults", default="",
+        dict(path=("network_label",), type="string", label="Network name", scope="defaults", default="",
              help="Give this network a name of up to 40 characters, or leave it blank."),
         dict(path=("domain",), type="string", label="Domain", scope="defaults", default="home",
              help="Machines are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),

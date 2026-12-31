@@ -13,7 +13,7 @@ button for what to do about it. It runs on a machine at your own site, the *cont
 
 On an accounts network the page shows who logged in with this browser in the last 90 days. The names are kept in a cookie of that browser.
 
-In **Network settings**, enter a **Name** beside **Domain** to tell your networks apart.
+Give your network a **Network name** in **Network settings**, beside **Domain**, to tell several networks apart.
 The control page and Kiwi Server show it above the control node’s full name.
 
 **Can't log in?** lists the ways back in. Another admin can send a reset link, or you can make one on your own admin device.

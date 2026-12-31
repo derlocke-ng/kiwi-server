@@ -90,8 +90,10 @@ starts its apps from what is on its disk, so it starts without the control node.
   room for a second binding, its report says so, and an apply from the control node binds it with
   the LUKS password on record, as before. While the machine's Boot SSH is not known to be there, the bundle names them in
   `kiwi/unlock/keys.json` instead: its agent then binds new keys, and only when the disk is bound the same way
-  (`kiwi/unlock/way`: servers, addresses, threshold, emergency key). Everything else the control node does, which puts Boot SSH
-  back first ([Disk unlock](unlock.md)). Not covered: forwarded Tang servers, SSH in the
+  (`kiwi/unlock/way`: servers, addresses, threshold, emergency key). A mark on the machine itself says the same when Boot SSH was
+  taken out there. Everything else the control node does, which puts Boot SSH
+  back first ([Disk unlock](unlock.md)). A machine that gives up a Tang server gets no new bundle while a disk still opens only
+  with that one (`rings.unlocks_yet`): its other changes wait with it, until those disks are bound anew or it is applied alone. Not covered: forwarded Tang servers, SSH in the
   initramfs, the first binding (there is nothing to open with yet), and new keys of a Tang server
   at the same URL (`rotate ring`).
 - **Backup servers:** a backup server's bundle changes when it gets a backup client, and it

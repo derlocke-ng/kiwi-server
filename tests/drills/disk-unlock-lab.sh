@@ -1425,10 +1425,12 @@ hosts:
       minutes: 1
 YAML
 }
-own_control() {  # its control node runs this checkout: the release's image with the checkout's files over it, by the same name
-    (cd "$top" && tar c --exclude=__pycache__ bin lib roles modules data kiwi.manifest 2>/dev/null) | on $CTL 'set -e; i=$(podman images --format "{{.Repository}}:{{.Tag}}" | grep server-control | head -n 1); [ -n "$i" ]
+own_control() {  # its control node runs this checkout: the image it runs with the checkout's files over it, by the same name, and by the one
+    # that an Apply of the control node asks for (the checkout's version: else Apply all brings the released code back)
+    (cd "$top" && tar c --exclude=__pycache__ bin lib roles modules data kiwi.manifest 2>/dev/null) | on $CTL 'set -e; i=$(podman inspect -f "{{.ImageName}}" kn-control); [ -n "$i" ]
         d=$(mktemp -d -p /var/tmp); mkdir $d/t; tar x -C $d/t --no-same-owner; printf "FROM %s\nCOPY t /opt/kiwi-server\n" "$i" > $d/Containerfile
-        podman build -q --pull=never -t "$i" $d >/dev/null; rm -rf $d; systemctl restart kn-control 2>/dev/null || podman restart kn-control >/dev/null' || return 1
+        v=$(sed -n "s/^VERSION = \"\(.*\)\"$/\1/p" $d/t/lib/kiwiserver/__init__.py); [ -n "$v" ]
+        podman build -q --pull=never -t "$i" -t "${i%:*}:$v" $d >/dev/null; rm -rf $d; systemctl restart kn-control 2>/dev/null || podman restart kn-control >/dev/null' || return 1
     on $CTL 'cat > /run/lab-page.py' < "$top/tests/drills/lab-page.py"
     [ "$(on $CTL "podman exec kn-control cat /opt/kiwi-server/lib/kiwiserver/clientagent.py" | sha256sum)" = "$(sha256sum < "$top/lib/kiwiserver/clientagent.py")" ] || return 1
     local i; for i in $(seq 40); do LINES_SAID=1 page say /machines > "$L/said.txt" && ! grep -q "not logged in\|Error" "$L/said.txt" && return 0; sleep 3; done; return 1; }      # (a login opens its store)
@@ -1678,7 +1680,7 @@ step_tang_off() {
     apply_page tang; check $? "Apply on its machine is done"
     { ring_runs && ! always; }; check $? "it runs still, and answers for nobody ($(on $T1 "podman ps -a --format '{{.Names}} {{.Status}}'" | grep tang | tr '\n' ' '))"
     o=$(pressed); check $? "after the Apply: $o"
-    cut tang; answers $T1 200 >/dev/null; within 120 ring_runs >/dev/null; { ring_runs && ! always; }; check $? "its machine lost its power: it runs again and answers for nobody"
+    cut tang; answers $T1 200 >/dev/null; within 120 ring_runs >/dev/null; sleep 100; { ring_runs && ! always; }; check $? "its machine lost its power: it runs again and answers for nobody, after 100 s too"   # (90 s: by its own list)
     o=$(pressed); check $? "after that: $o"
     apply_page >/dev/null; { ring_runs && ! always; }; check $? "Apply all: the same"
     kiwi ring "$L/fleet.yaml" t1 on 2>&1 | tail -n 1 | command cut -c1-200; o=$(start_as automatic); check $? "switched on again: $o"

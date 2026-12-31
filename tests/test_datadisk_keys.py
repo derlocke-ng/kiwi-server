@@ -647,7 +647,7 @@ class TestTheAgent(OnTheMachine):
         write(os.path.join(self.t, "bin", "logger"), "#!/bin/sh\nexit 0\n")
         os.chmod(os.path.join(self.t, "bin", "logger"), 0o755)
         env = dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run"), KIWI_DATA_TABLE=os.path.join(self.t, "keys", "table"),
-                   KIWI_BOUND_ANEW=os.path.join(self.t, "run", "bound-anew"))
+                   KIWI_BOUND_ANEW=os.path.join(self.t, "anew", "bound"))      # (not the /run of the computer that tests)
         r = subprocess.run(["bash", "-c", "eng=%s\n%s\nrings" % (shlex.quote(eng), body)], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return util.read_text(os.path.join(eng, "rings")).strip()

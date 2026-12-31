@@ -450,7 +450,7 @@ class AppPlaces(unittest.TestCase):
         """Kiwi Updater put 2.452.0 under a window of 2.449.0, and nothing said so (31 Dec 2026)."""
         import kiwiserver
         ran, there = [], [kiwiserver.VERSION]
-        w = types.SimpleNamespace(update_banner=mock.Mock(), busy=True, doc=types.SimpleNamespace(path="/n/fleet.yaml", dirty=False), area_dirty={}, toast=mock.Mock(),
+        w = types.SimpleNamespace(newer_banner=mock.Mock(), busy=True, doc=types.SimpleNamespace(path="/n/fleet.yaml", dirty=False), area_dirty={}, toast=mock.Mock(),
                                   end_login=mock.Mock(), stop_watch=mock.Mock(), confirm_discard=mock.Mock())
         env = dict(self.env, installed_version=lambda: there[0], sys=types.SimpleNamespace(argv=["gui"], executable="py"), __file__=APP,
                    os=types.SimpleNamespace(path=os.path, execv=lambda *a: ran.append(a)))
@@ -458,7 +458,7 @@ class AppPlaces(unittest.TestCase):
         for version, said in ((kiwiserver.VERSION, False), ("9.1.0", True), ("", False)):
             there[0] = version
             w.look_for_update()
-            self.assertEqual(w.update_banner.set_revealed.call_args.args[0], said, version)
+            self.assertEqual(w.newer_banner.set_revealed.call_args.args[0], said, version)
         w.restart_app()                                 # a job runs: it goes on
         self.assertEqual((ran, w.toast.call_count), ([], 1))
         w.busy, w.area_dirty = False, {"settings": 1}

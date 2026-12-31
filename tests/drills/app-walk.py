@@ -636,13 +636,25 @@ def script(win):
                     if area.manage.get_active() or not area.traffic.get_visible() or area.tunnel_choice.get_visible():
                         raise RuntimeError("a smartphone in the default group: may manage %s, tunnel choice asked %s"
                                            % (area.manage.get_active(), area.tunnel_choice.get_visible()))
-                    area.group.set_selected(area.groups.index("admins"))
+                    # Controller picks a group that opens the admin services and offers only such; off: the group from before. A group alone
+                    # makes nobody a controller (backlog 773)
+                    usual = area.picked_group()
+                    area.group.set_selected(area.offers.index("admins"))
                     yield 200
-                    if not area.manage.get_active() or not area.traffic.get_visible() or not area.tunnel_choice.get_visible() \
-                            or area.tunnel_choice.get_active():         # (an admin says so; off as it starts)
-                        raise RuntimeError("a smartphone in admins: may manage %s, traffic asked %s, tunnel choice asked %s, on %s"
-                                           % (area.manage.get_active(), area.traffic.get_visible(), area.tunnel_choice.get_visible(),
+                    if area.manage.get_active():
+                        raise RuntimeError("a smartphone in admins is a controller, and nobody said so")
+                    area.group.set_selected(area.offers.index(usual))
+                    area.manage.set_active(True)
+                    yield 200
+                    if area.picked_group() != "admins" or usual in area.offers or not area.traffic.get_visible() \
+                            or not area.tunnel_choice.get_visible() or area.tunnel_choice.get_active():      # (off as it starts)
+                        raise RuntimeError("a smartphone as a controller: group %s of %s, traffic asked %s, tunnel choice asked %s, on %s"
+                                           % (area.picked_group(), area.offers, area.traffic.get_visible(), area.tunnel_choice.get_visible(),
                                               area.tunnel_choice.get_active()))
+                    area.manage.set_active(False)
+                    yield 200
+                    if area.picked_group() != usual or area.tunnel_choice.get_visible():
+                        raise RuntimeError("Controller off again: group %s, not %s" % (area.picked_group(), usual))
                     area.add_one("pc")
                     yield from settled(400)
                     ways = [x.get_title() for x in walk(area.nav.get_visible_page()) if isinstance(x, Adw.ActionRow)]
@@ -681,6 +693,24 @@ def script(win):
     win.find_changed()
     if win.side_stack.get_visible_child_name() != "areas":
         raise RuntimeError("the areas do not come back when Find is empty")
+
+    at("a new release installed under the open window")
+    installed, execv, ran = gui.installed_version, os.execv, []
+    gui.installed_version, os.execv = (lambda: "9999.1.0"), (lambda *a: ran.append(a))
+    try:
+        win.look_for_update()
+        yield 200
+        if not win.newer_banner.get_revealed() or win.newer_banner.get_title() != "Kiwi Server 9999.1.0 is installed":
+            raise RuntimeError("a new release under the window: %r" % win.newer_banner.get_title())
+        win.newer_banner.emit("button-clicked")
+        yield 200
+        if len(ran) != 1 or ran[0][1][1] != os.path.realpath(gui.__file__):
+            raise RuntimeError("Restart starts %s" % ran)
+    finally:
+        gui.installed_version, os.execv = installed, execv
+    win.look_for_update()
+    if win.newer_banner.get_revealed():
+        raise RuntimeError("the same release as before, and it says a new one is installed")
 
     at("the bar for changes")                   # not saved: Save and Discard; saved and not applied: Apply
     if win.changes.get_visible():

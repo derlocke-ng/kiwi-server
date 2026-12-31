@@ -8956,8 +8956,8 @@ class Window(Adw.ApplicationWindow):
         # a deletion that was cut off (the app closed, the computer off): said until it is finished, or the rest is kept
         self.delete_banner = Adw.Banner(revealed=False, button_label="Go on…", title="Deleting this network is not finished")
         self.delete_banner.connect("button-clicked", lambda *_: self.delete_network_dialog())
-        self.update_banner = Adw.Banner(revealed=False, use_markup=False, button_label="Restart")       # (look_for_update)
-        self.update_banner.connect("button-clicked", lambda *_: self.restart_app())
+        self.newer_banner = Adw.Banner(revealed=False, use_markup=False, button_label="Restart")       # (look_for_update)
+        self.newer_banner.connect("button-clicked", lambda *_: self.restart_app())
         self.empty = Adw.StatusPage(icon_name="network-server-symbolic", title="Welcome",
                                     description="The Kiwi Server app sets up and looks after your own private network: a few "
                                                 "machines, your files, photos and passwords on them, reachable from "
@@ -9035,7 +9035,7 @@ class Window(Adw.ApplicationWindow):
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_: [r.draw() for r in self.rows()])
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content_box.append(self.store_banner)
-        content_box.append(self.update_banner)
+        content_box.append(self.newer_banner)
         content_box.append(self.down_banner)
         content_box.append(self.delete_banner)
         content_box.append(self.pages)
@@ -15734,8 +15734,8 @@ class Window(Adw.ApplicationWindow):
         (31 Dec 2026), and nothing said so."""
         import kiwiserver
         there = installed_version()
-        self.update_banner.set_title("Kiwi Server %s is installed" % there if there else "")
-        self.update_banner.set_revealed(bool(there) and there != kiwiserver.VERSION)
+        self.newer_banner.set_title("Kiwi Server %s is installed" % there if there else "")
+        self.newer_banner.set_revealed(bool(there) and there != kiwiserver.VERSION)
 
     def restart_app(self):
         if self.busy:

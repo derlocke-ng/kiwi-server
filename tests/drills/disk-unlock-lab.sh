@@ -1996,7 +1996,7 @@ step_public() {
     pc_cut; o=$(opens 120); check $? "at home: it opens by itself ($o; $(pc_by))"
     home_port shut; o=$(pc_waits_away); check $? "away, On demand: $o"
     kiwi unlock "$L/fleet.yaml" $P-pc --away automatic 2>&1 | tail -n 1 | command cut -c1-160; sleep 5
-    pc_cut; o=$(opens 120); s=$(pc_by); no_home; check $? "away, Automatic: it opens by itself ($o; ${s:-by Clevis's own loop})"
+    pc_cut; o=$(opens 120); s=$(pc_by); no_home; check $? "away, Automatic: it opens by itself ($o; ${s:-by the loop of Clevis})"
     home_port open; o=$(pc_slots) k=$(pc_key home); kiwi rotate "$L/fleet.yaml" tang $P-pc 2>&1 | tail -n 2 | command cut -c1-200; s=$(within 500 pc_rotated "$o"); check $? "a new Tang key for it: both slots are bound anew ($s): $(pc_slots)"
     s=$(within 200 pc_finished "$k"); check $? "...and the key before is gone at the Tang server ($s)"
     home_port shut; pc_cut; o=$(opens 120); check $? "away after that: $o, $(pc_by)"

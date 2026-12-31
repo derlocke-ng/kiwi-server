@@ -53,9 +53,21 @@ services:
     sysctls:
       - net.ipv4.ip_forward=1
       - net.ipv4.conf.all.src_valid_mark=1
+{# /proc/sys is read-only in the container: what the links need of the kernel is said here, not in start.sh #}
+{% set same_range = (federation or {}).values() | selectattr('seen_as') | selectattr('seen_as.mesh') | list %}
 {% if other_master %}
       # a machine is heard here or over the link to the other master: what comes from it is taken on either
       - net.ipv4.conf.all.rp_filter=2
+{% elif same_range or (federation or {}).values() | selectattr('exit') | list %}
+      # what comes in on the link comes from addresses this master would itself reach another way (a partner's real ones, the
+      # Internet's): a strict reverse-path check, which the container takes over from its host, would drop it
+      - net.ipv4.conf.all.rp_filter=2
+{% endif %}
+{% if same_range %}
+      # a linked network with this network's own VPN subnet: its master answers from {{ server_ip }}, this one's own address too, and that
+      # is taken in. For every interface here (wg-fed is made later): WireGuard gives this address to no other peer, and start.sh
+      # refuses it on the stack network
+      - net.ipv4.conf.default.accept_local=1
 {% endif %}
 {# Tor in this namespace binds the mesh address, which exists only once start.sh has brought wg0 up #}
 {% if module_config.get('tor', {}).get('network_mode') == 'vpn-server' %}

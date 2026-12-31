@@ -31,7 +31,9 @@ Description=kiwi stack: the VPN server hears its peers at once after a start
 DefaultDependencies=no
 After=nftables.service
 Wants=network-pre.target
-Before=network-pre.target {{ container_prefix }}-vpn-server.service
+# (kiwi-stack's too: a unit that says so is not waited for when the machine goes down. This one stops after the network, the
+# network after kiwi-stack: without it each waited for the other until the 180 s were over)
+Before=network-pre.target kiwi-stack.service {{ container_prefix }}-vpn-server.service
 
 [Service]
 Type=oneshot

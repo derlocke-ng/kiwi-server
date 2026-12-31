@@ -522,6 +522,9 @@ class RoutesTest(WebBase):
             tos = [a["to"] for a in areas["nav"]]
             self.assertIn("/machines", tos)
             self.assertEqual(("/accounts" in tos, bool(areas["add"])), (role == "admin",) * 2, role)
+            with self.as_role(role):        # (Overview's shortcuts as Kiwi is sent them; the page leaves the same ones out: uihtml)
+                home = [x["title"] for x in self.call("GET", "/api/home")[1]["shortcuts"]]
+            self.assertEqual(("Add device" in home, "Update network" in home, "Machines" in home), (role == "admin", role != "viewer", True), role)
             keys = [m["key"] for m in areas["machine_menu"]]
             self.assertEqual(("reboot" in keys, "remove" in keys, "luks" in keys), (role != "viewer", role == "admin", role == "admin"), role)
 

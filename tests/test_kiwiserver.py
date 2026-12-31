@@ -14601,8 +14601,8 @@ class TestManage(Base):
     def test_a_boot_system_not_made_is_not_counted_as_applied(self):
         """A kernel's boot system that was not made (a full /boot) was said in the middle of the apply, which ended "applied", the
         machine counted as having all it was sent, and `apply --changed` left it out (the outside reviews of #1277, 26 Dec 2026).
-        Now it ends failed with that said, its fingerprint is put aside ("failed": counted as changed), and the rest of its apply
-        is done all the same; the next one with room counts it applied."""
+        Now it ends failed with that said, what is left stands beside its fingerprint (cli.BOOT_LEFT: counted as changed), and the rest of
+        its apply is done all the same; the next one with room counts it applied."""
         f = self.luks_host()
         said = {"out": b"image 6.1 failed 2048 - full\nimage 6.12 made\nimage-boots 6.12\n"}
         with mock.patch.object(unlock, "boot_ssh", lambda h, tgt: unlock.images_said(h, said["out"])):
@@ -14614,14 +14614,16 @@ class TestManage(Base):
         self.assertIn("not all boot systems are as set on d: the next apply tries again", err)
         self.assertNotIn("d: applied\n", out + err)
         st = cli.fleet_state(f)
-        self.assertEqual(st["rendered"]["d"], "failed")
+        self.assertEqual(st["boot_left"], {"d": "apply"})
         self.assertIn("d", st["applied"])
         self.assertTrue(any("logger -t kiwi-role" in c[0] for c in calls))      # (what comes after it in the apply: done)
         said["out"] = b"image 6.1 made\nimage 6.12 ok\nimage-boots 6.12\n"
         with mock.patch.object(unlock, "boot_ssh", lambda h, tgt: unlock.images_said(h, said["out"])):
             rc, out, err, calls = self.luks_apply(f, pending=False)
         self.assertEqual(rc, 0, err)
-        self.assertTrue(cli.fleet_state(f)["rendered"]["d"].startswith("v2:"))
+        st = cli.fleet_state(f)
+        self.assertTrue(st["rendered"]["d"].startswith("v2:"))
+        self.assertFalse(st.get("boot_left"))
 
     def test_apply_swaps_the_one_time_key_before_the_role_arrives(self):
         rc, out, err, calls = self.luks_apply(self.luks_host())
@@ -14637,10 +14639,11 @@ class TestManage(Base):
         boot = [c for c in calls if "if ! pkg_in dropbear-initramfs" in c[0] or "unlock-boot.mark" in c[0]]
         self.assertEqual(len(boot), 1)
         rest = [c for c in calls if c not in boot]
-        self.assertEqual(len(rest), 5)
-        self.assertIn("kiwi-key-only", rest[2][0])
-        self.assertIn("kiwi-leash.timer", rest[3][0])        # (no Tang servers: no leash either)
-        self.assertIn("logger -t kiwi-role", rest[4][0])
+        self.assertEqual(len(rest), 6)
+        self.assertIn("kiwi-leash.timer", rest[2][0])        # (no Tang servers: no leash either, and that first)
+        self.assertEqual(rest[3][0], "rm -f " + unlock.BOOT_SSH_OUT)        # (Boot SSH was seen in its boot system)
+        self.assertIn("kiwi-key-only", rest[4][0])
+        self.assertIn("logger -t kiwi-role", rest[5][0])
         with open(self.luks_file("key")) as fh:
             self.assertEqual(fh.read(), new)
         self.assertEqual(oct(os.stat(self.luks_file("key")).st_mode & 0o777), "0o600")
@@ -14877,8 +14880,8 @@ class TestManage(Base):
             self.assertEqual(calls[-4], ("stream", "admin@192.168.1.7", cli.run_role() + "; exit $rc"))
             self.assertIn("flock -w 900 -E 75 /run/kiwi-apply.lock bash -c 'bash /var/lib/kiwi-server/role.sh --force", calls[-4][2])
             self.assertIn("rm -f /var/lib/kiwi-server/role.sh", calls[-4][2])
-            self.assertIn("clevis luks list", calls[-3][2])
-            self.assertIn("kiwi-leash.timer", calls[-2][2])                                 # (no Tang servers: no leash either)
+            self.assertIn("kiwi-leash.timer", calls[-3][2])                                 # (no Tang servers: no leash either)
+            self.assertIn("clevis luks list", calls[-2][2])
             self.assertIn("logger -t kiwi-role 'applied: kiwi-server ", calls[-1][2])      # its History (kiwi-server history)
             self.assertEqual(calls[-5][1], "admin@192.168.1.7")
             self.assertIn("sh3: applied", out)

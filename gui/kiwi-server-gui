@@ -142,6 +142,17 @@ def find_cli():
     return shutil.which("kiwi-server")
 
 
+def installed_version():
+    """The release that lies on this computer now, "" when it cannot be read: an update puts it under an app that is open."""
+    import kiwiserver
+    try:
+        with open(os.path.join(os.path.dirname(kiwiserver.__file__), "__init__.py"), encoding="utf-8") as fh:
+            found = re.search(r'(?m)^VERSION = "([^"]+)"', fh.read())
+    except OSError:
+        return ""
+    return found.group(1) if found else ""
+
+
 # the commands that only read, which the resident kiwi-server (`kiwi-server agent`) answers without
 # starting a new one; its socket is only this user's
 AGENT_READS = {("list",), ("logins",), ("version",), ("names",), ("validate",), ("secrets", "status")}
@@ -8945,6 +8956,8 @@ class Window(Adw.ApplicationWindow):
         # a deletion that was cut off (the app closed, the computer off): said until it is finished, or the rest is kept
         self.delete_banner = Adw.Banner(revealed=False, button_label="Go on…", title="Deleting this network is not finished")
         self.delete_banner.connect("button-clicked", lambda *_: self.delete_network_dialog())
+        self.update_banner = Adw.Banner(revealed=False, use_markup=False, button_label="Restart")       # (look_for_update)
+        self.update_banner.connect("button-clicked", lambda *_: self.restart_app())
         self.empty = Adw.StatusPage(icon_name="network-server-symbolic", title="Welcome",
                                     description="The Kiwi Server app sets up and looks after your own private network: a few "
                                                 "machines, your files, photos and passwords on them, reachable from "
@@ -9022,6 +9035,7 @@ class Window(Adw.ApplicationWindow):
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_: [r.draw() for r in self.rows()])
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content_box.append(self.store_banner)
+        content_box.append(self.update_banner)
         content_box.append(self.down_banner)
         content_box.append(self.delete_banner)
         content_box.append(self.pages)
@@ -15715,12 +15729,33 @@ class Window(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     # ---- what the CLI says ----
+    def look_for_update(self):
+        """Kiwi Updater installs while the window is open: the window went on with the code of before and its commands with the new one
+        (31 Dec 2026), and nothing said so."""
+        import kiwiserver
+        there = installed_version()
+        self.update_banner.set_title("Kiwi Server %s is installed" % there if there else "")
+        self.update_banner.set_revealed(bool(there) and there != kiwiserver.VERSION)
+
+    def restart_app(self):
+        if self.busy:
+            return self.toast("A job is running. Restart when it is done")
+
+        def go():
+            self.end_login()
+            self.stop_watch()
+            again = [self.doc.path] if len(sys.argv) > 1 and self.doc.path else []       # (without a name the last network opens)
+            os.execv(sys.executable, [sys.executable, os.path.realpath(__file__)] + again)
+        self.confirm_discard(go) if self.doc.dirty or self.area_dirty else go()
+
     def tick(self):
+        self.look_for_update()
         if self.is_active():
             self.poll()
         return True
 
     def on_focus(self):
+        self.look_for_update()
         if self.is_active() and self.doc.path and (not self.checked or time.time() - self.checked > POLL_SECONDS):
             self.poll()
 

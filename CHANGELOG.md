@@ -5,6 +5,8 @@
 - **Two networks with a machine of the same name:** Kiwi Server sends nothing to a machine that does not prove that it belongs to this network, where the computer's SSH config leads its name to an address the network does not know. New VPN data never replaces a server key that the network never had.
 - **Kiwi Server:** *Open* right after a network was read again no longer says that the secret store is not protected. The recovery key is asked for only when this computer has no key for the store, or a wrong one.
 - **Kiwi Server** shows a network at once, also when its machines, its VPN and its name server are all away: about 3 seconds instead of 40 (measured with a made-up network). The control node and the page names are asked after that.
+- **Kiwi Server** says when a new release was installed under its open window, with *Restart*.
+- **Sync:** where this controller's network data and the control node's do not fit together, nothing is saved on either side, and the message says why. Before, a computer that was away for weeks could bring back settings with which no command ran any more.
 - **Enable single sign-on** goes back to Accounts and says what is next. After it, and after a hand-over, App access is up to date at once. *Offboard* lists each app once.
 - **Delete network** shows which disks each machine will erase and which will stay, including copies of data disks.
 - On **Fedora CoreOS and uCore**, Kiwi confirms that a Boot SSH key is gone only after the new deployment starts.

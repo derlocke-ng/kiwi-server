@@ -678,14 +678,16 @@ def api_for(fleet_dir, key=None, timeout=None, again=False):
             note_remote(fleet_dir, url=r["next"], next=None, asked=None)
             return api, key
         for address in elsewhere(fleet_dir):
-            api = Api(r["url"], ca, address)
+            api, there = Api(r["url"], ca, address), False
             try:
                 status, said = api.call("GET", "/api/charge", timeout=8)        # (a machine that is off costs seconds)
                 if address == r.get("address") or status != 200 or said.get("role") != "acting":
                     continue
-                api.timeout = timeout or api.timeout
+                api.timeout, there = timeout or api.timeout, True
                 api.login(r["name"], key, os.path.join(fleet_dir, "control"))
-            except KiwiError:
+            except KiwiError as no:
+                if there and util.error_name(no) not in (None, "", "control-node-silent"):
+                    raise           # (the control node in charge said it: more than that its name leads nowhere)
                 continue
             if address in _NAMED:       # (said once: a command that asks for every machine comes here for each)
                 return api, key
@@ -1831,6 +1833,34 @@ def _older_list(st, got):
     return any(not back and r[0] in keys and not knows.get(r) for r, back in storemod.list_removed(util.read_text(st.recipients)).items())
 
 
+def _does_not_load(fleet_dir, tree):
+    """Why the network file of this copy does not load, or ""."""
+    import yaml
+    from . import config, federation
+    if "fleet.yaml" not in tree:
+        return ""
+    try:
+        data = yaml.safe_load(tree["fleet.yaml"])
+        federation.inject(fleet_dir, data)          # (as Fleet.load reads the file)
+        config.Fleet(os.path.join(fleet_dir, "fleet.yaml"), data)
+    except KiwiError as e:
+        return str(e)
+    except (yaml.YAMLError, ValueError, TypeError, KeyError, AttributeError) as e:
+        return "%s: %s" % (type(e).__name__, e)
+    return ""
+
+
+def _fits_together(fleet_dir, merged, here, there, other):
+    """Two copies that each load, and one that does not when they are joined: nothing is saved on either side. A computer that was away
+    for two weeks brought back a standby master that had become a machine of its own; every command then failed on both (31 Dec 2026)."""
+    why = _does_not_load(fleet_dir, merged)
+    if why and not _does_not_load(fleet_dir, there) and not _does_not_load(fleet_dir, here):
+        raise util.NamedError("does-not-fit", "This controller's network data and %s do not fit together (%s). Nothing was saved. kiwi-server control "
+                              "pull --force takes the control node's whole; this controller's changes since the last sync go" % (other, why),
+                              page="This controller's network data and %s do not fit together (%s). Nothing was saved. Join as controller… takes the "
+                                   "control node's whole; this controller's changes since the last sync go" % (other, why))
+
+
 def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP, back=False, folder=None, its_keys=False):
     """Both copies changed since they last agreed: this copy becomes the two together. `got`
     is the other side's files as they travel. Returns the paths taken from there; raises when
@@ -1897,6 +1927,7 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
                               "kiwi-server control push --keep here keeps this controller's, --keep there %s; everything "
                               "else is merged either way" % ("another value on each side" if alone or folder and keys else
                                                              "changed on both sides since the last sync", ", ".join(both), other))
+    _fits_together(fleet_dir, merged, here, there, other)
     with st.alone():
         # A local save during the merge belongs in the next comparison, before even the record of what came.
         if _tree(fleet_dir, fleet_name, key) != here:

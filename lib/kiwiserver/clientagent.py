@@ -78,7 +78,8 @@ LIMIT = 64 * 1024
 # 71: check the space for a Tang binding and prove its replacement before removing it
 # 72: the network's old LUKS password goes off the disk only once another way in is proven, and the agent says so
 # 73: the signed disk reply can also carry passwords in groups of five
-VERSION = 74        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 75: a disk whose Tang server lost its keys is bound anew with the LUKS password that the network keeps
+VERSION = 75        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -693,7 +694,12 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     # its rings must answer now, else it is tried again with the next report
     # (20 s: servers that cannot be reached held every report for over two minutes, 19 Dec 2026)
     : > "$st/unlock.tried"
-    key=$(tang_password "$dev" "$slot") || { say "its disk's new Clevis policy waits: its Tang servers do not answer now"; return 0; }
+    # What it is bound to may open it no more (a Tang server installed anew, without its keys): then with the LUKS password that the network
+    # keeps here, once the Tang servers of the new policy answer for this computer. The new binding has to open it all the same
+    key=$(tang_password "$dev" "$slot") || {
+        [ -s "$st/disk.key" ] && printf x | clevis encrypt sss "$cfg" -y 2>/dev/null | timeout "${KIWI_CLEVIS_WAIT:-20}" clevis decrypt >/dev/null 2>&1 \
+            && cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" </dev/null >/dev/null 2>&1 && key=$(cat "$st/disk.key")
+    } || { say "its disk's new Clevis policy waits: its Tang servers do not open the disk now"; return 0; }
     tang_fits "$dev" "$cfg" || {
         if [ "$?" = 4 ]; then say "$no_room The old binding stays."; else say "$unknown_room The old binding stays."; fi
         return 0

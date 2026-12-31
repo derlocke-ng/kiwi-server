@@ -822,7 +822,7 @@ esac
             self.with_unlock('{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}')
             self.run_agent()
             self.assertLess(time.monotonic() - begun, 20)
-            self.assertIn("its Tang servers do not answer now", self.read("logged"))
+            self.assertIn("its Tang servers do not open the disk now", self.read("logged"))
             self.assertEqual(tries(), 1)
             self.run_agent()                                                # the next minute: others have their turn
             self.assertEqual(tries(), 1)
@@ -879,6 +879,32 @@ esac
                 self.assertIn("luks pass -d /dev/vda3 -s 2", self.read("clevis"))
                 self.assertEqual((self.read("state/unlock.slot").strip(), self.read("slots")), (slot, slot + ": sss {}\n"))
                 self.assertIn("The new binding did not open the disk from here. The old binding stays.", self.read("logged"))     # (the first time)
+
+    def test_a_disk_whose_tang_server_lost_its_key(self):
+        """Its binding opens it no more. The LUKS password that the network keeps does, once the new policy's Tang servers answer for this
+        computer: until then the disk is left as it is, and one whose password only its person knows waits."""
+        real = None
+        for kept, there, opens, slot in (("the-networks-key", "", True, "2"), ("the-networks-key", "exit 1", True, "1"),
+                                         ("the-networks-key", "", False, "1"), (None, "", True, "1")):
+            with self.subTest(kept=kept, there=there, opens=opens):
+                self.clevis_stub()
+                real = self.read("bin/clevis")
+                self.w("bin/clevis", 'case "$*" in "luks pass"*"-s 1") exit 1 ;; decrypt) cat >/dev/null; %s ;; esac\n' % there + real, 0o755)
+                tool = self.read("bin/cryptsetup")
+                self.w("bin/cryptsetup", '[ "$1 $3" != "open --key-file" ] || { %s; exit; }\n' % ('grep -qx the-networks-key "$4"' if opens else "exit 2") + tool, 0o755)
+                self.w("clevis", "")
+                self.w("state/unlock.slot", "1\n")
+                self.w("state/unlock.sum", "an-older-policy\n")
+                if kept:
+                    self.w("state/disk.key", kept)
+                elif os.path.exists(self.t + "/state/disk.key"):
+                    os.unlink(self.t + "/state/disk.key")
+                self.with_unlock('{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}')
+                if os.path.exists(self.t + "/state/unlock.tried"):
+                    os.utime(self.t + "/state/unlock.tried", (1, 1))
+                self.run_agent()
+                self.assertEqual((self.read("state/unlock.slot").strip(), self.read("slots")), (slot, slot + ": sss {}\n"))
+                self.assertEqual("luks bind" in self.read("clevis"), slot == "2")
 
     def test_a_bound_disk_follows_its_policy_without_a_passphrase(self):
         self.clevis_stub()

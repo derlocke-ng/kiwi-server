@@ -17,7 +17,7 @@
 #   tests/drills/disk-unlock-lab.sh core_way   the same machine: a new way to its Tang server, a power cut while Boot SSH is only staged
 #   tests/drills/disk-unlock-lab.sh net_up     after `up`: the same machines as a whole network by real applies, without a master, with a
 #                                            control node on PREFIX-ctl (SUBNET.40) that runs this checkout; then these steps, on its page:
-#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost add_page
+#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost add_page
 #   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
@@ -526,7 +526,7 @@ print(json.dumps(clientagent.unlock_tree(P + '-pc', fleet.raw['clients'][P + '-p
     unlocked; kiwi unlock "$L/fleet.yaml" $P-m --bind --quiet 2>&1 | sed 's/^/    /'
 }
 
-NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost add_page"        # (a network with its control node: net_up first)
+NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost add_page"        # (a network with its control node: net_up first)
 STEPS="bound boot_ssh boot_ssh_gone boot_ssh_way boot_ssh_switch automatic on_demand data_locked unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two two_proof two_rotate rotate rotate_one removed data_disk groups"
 
 # ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
@@ -1549,8 +1549,7 @@ emergency_shut() { ! said | grep -q "$P-m.now,"; }
 t1_to() {       # tang|tang2: the settings let t1 run there (t2 stays on tang2)
     if [ "$1" = tang2 ]; then rings_on "hosts[P + '-tang']['node'].update(modules=[]); hosts[P + '-tang']['node'].pop('tang', None); hosts[P + '-tang2']['node']['tang'] = {'rings': {'t2': '7500', 't1': '7501'}}"
     else rings_on "hosts[P + '-tang']['node'].update(modules=['tang'], tang={'rings': {'t1': '7500'}}); hosts[P + '-tang2']['node']['tang'] = {'rings': {'t2': '7500'}}"; fi; }
-# The agent holds what an apply bound for not its own and binds the same keys again within a minute. Until then a start proves nothing for
-# taking Boot SSH out: the agent's own binding comes after it (the next start counts)
+# Its agent took what the pieces name for the binding there is: the one an apply made (step_tang_keep), or its own
 agent_bound() { on $M 'e=/var/lib/kiwi-server/engine; f=$e/$(tr " " "-" < $e/current)/kiwi/unlock/tree.json; [ -s "$f" ] && [ "$(tr -d "\n" < "$f" | sha256sum | cut -c1-32)" = "$(cat $e/rings.sum)" ]'; }
 runs_t1() { on "$1" "podman ps --format '{{.Names}}'" | grep -qx kn-tang-t1; }
 step_ring_moves() {
@@ -1613,6 +1612,76 @@ step_ring_lost() {
     page run apply $P-m; s=$(gone); check $? "an Apply after it: Boot SSH is out ($s)"
 }
 new_key_bound() { local n; n=$(key_of $T1 t1); [ -n "$n" ] && [ "$n" != "$1" ] && bound_to_key "$n"; }
+
+# ---- a binding that is right is left alone (backlog 793), and a Tang server that lost its keys is noticed whatever At boot says (794) ------
+epoch() { on $M "cryptsetup luksDump \$(blkid -t TYPE=crypto_LUKS -o device | grep -v loop | head -n 1) | sed -n 's/^Epoch:[[:space:]]*//p'"; }      # one more with every change of its LUKS header
+still() {   # SECONDS: nobody changes its disk's header, while its agent comes round every minute
+    local a b; a=$(epoch); sleep "$1"; b=$(epoch); echo "in $1 s: header $a -> $b, its agent: $(agent_says)"; [ -n "$a" ] && [ "$a" = "$b" ] && [[ $(agent_says) != waits* ]]; }
+binds_run() { page jobs 60 >/dev/null; grep -c nbde-bind "$L/page.txt"; }                                       # the control node's own bindings so far
+keys_there() { [ "$(kids_m | wc -w)" = "$1" ]; }                                                              # with how many keys it is bound
+has_key() { [[ " $(kids_m) " == *" $1 "* ]]; }
+way_m() {   # AT_BOOT THRESHOLD: both Tang servers in its settings, applied until Boot SSH is out
+    rings_on "hosts[P + '-m']['unlock'].update(rings=['t1', 't2'], threshold=$2, at_boot='automatic', minutes=5)"
+    apply_page m >/dev/null; settled; local r=$?
+    [ "$1" = automatic ] || { rings_on "hosts[P + '-m']['unlock']['at_boot'] = '$1'"; apply_page m >/dev/null || r=1; }
+    return $r; }
+lose_t1() {     # its folder emptied, as by an installation without its keys. (Its machine starts a stopped container itself)
+    on $T1 'd=$(podman inspect -f "{{range .Mounts}}{{if eq .Destination \"/db\"}}{{.Source}}{{end}}{{end}}" kn-tang-t1); case $d in */kn-tang/t1) ;; *) exit 1 ;; esac
+        podman stop -t 2 kn-tang-t1 >/dev/null; find "$d" -mindepth 1 -delete' && within 90 on $T1 'podman exec kn-tang-t1 true 2>/dev/null' >/dev/null; }
+new_key_in() { local n; n=$(key_of $T1 t1); [ -n "$n" ] && [ "$n" != "$1" ] && has_key "$n"; }
+start_as() {    # AT_BOOT: a power cut; On demand it waits until somebody presses Unlock disk
+    local o w; if [ "$1" = automatic ]; then o=$(tang_start) && by_tang; local r=$?; echo "$o"; return $r; fi
+    cut m; w=$(boot_only 60); page run unlock $P-m >/dev/null; o=$(opens 150) && by_tang; local r=$?; echo "it waited: $w; Unlock disk: $o"; [[ $r = 0 && $w == waits ]]; }
+boot_only() {   # SECONDS: its system does not come within, whether its boot system has an SSH server or not
+    local i; for i in $(seq $(($1 / 5))); do sleep 5; up_now && { echo "runs after $((i * 5)) s"; return 1; }; done; echo waits; }
+
+step_tang_keep() {
+    say "== A binding that an Apply made is left alone by the machine's agent"
+    local ON_CTL=1 o s n k mode
+    rings_on "hosts[P + '-m']['unlock'].update(rings=['t1'], threshold=1, at_boot='automatic', minutes=5)"; apply_page m >/dev/null; settled; check $? "bound to t1 alone, Boot SSH out"
+    rings_on "hosts[P + '-m']['unlock'].update(rings=['t1', 't2'], threshold=2)"; apply_page m >/dev/null; keys_there 4; check $? "an Apply bound it to both, with the emergency key ($(kids_m | wc -w) keys)"
+    s=$(there); check $? "Boot SSH is back for it ($s)"
+    o=$(tang_start) && by_tang; check $? "a power cut right after that Apply: Tang opened it ($o)"
+    o=$(still 200); check $? "$o"
+    by_tang; check $? "that start still counts"
+    apply_page m >/dev/null; s=$(gone); check $? "so the next Apply takes Boot SSH out ($s)"
+    for mode in automatic on-demand; do
+        say "-- $mode"
+        rings_on "hosts[P + '-m']['unlock']['at_boot'] = '$mode'"; apply_page m >/dev/null; o=$(still 130); check $? "after an Apply: $o"
+        n=$(epoch); apply_page m >/dev/null; apply_page m >/dev/null; [ "$n" = "$(epoch)" ]; check $? "two more, with nothing changed: header $n -> $(epoch)"
+        k=$(key_of $T1 t1); page run rotate-ring module=t1 >/dev/null; n=$(key_of $T1 t1)
+        [ "$n" != "$k" ] && has_key "$n" && keys_there 4; check $? "Rotate keys of t1: bound to the new one (${k:0:12}… -> ${n:0:12}…)"
+        k=$(binds_run); o=$(still 260); check $? "after it: $o"; [ "$k" = "$(binds_run)" ]; check $? "...and the control node started no binding"
+        o=$(start_as $mode); check $? "a power cut: $o"
+    done
+}
+
+step_tang_lost() {
+    say "== t1 loses its keys: noticed and bound anew, On demand too"
+    local ON_CTL=1 o s t n b mode t2
+    for mode in ${MODES:-automatic on-demand}; do for t2 in ${T2S:-there away}; do
+        say "-- $mode, one of two required, t2 $t2"
+        t2_net there; way_m $mode 1; check $? "bound to both ($(kids_m | wc -w) keys), Boot SSH out"
+        [ $t2 = there ] || t2_net away; check $? "t2 is $t2 for the machine"
+        t=$(key_of $T1 t1); b=$(binds_run); lose_t1; check $? "t1's folder is emptied, t1 runs again"
+        o=$(within 1200 new_key_in "$t"); check $? "bound to its new key on t1 ($o)"
+        say "     Boot SSH: $(recorded); $(images_ssh)"
+        o=$(still 200); check $? "after it: $o"
+        n=$(binds_run); [ $((n - b)) = 1 ]; check $? "the control node bound it once ($((n - b)))"
+        o=$(start_as $mode); check $? "a power cut: $o"
+    done; done
+    t2_net there; say "-- both required, and t2's machine off while t1 loses its keys"
+    way_m automatic 2; check $? "bound to both with the emergency key, Boot SSH out"
+    host "$V destroy $P-tang2 >/dev/null"; t=$(key_of $T1 t1); b=$(binds_run); n=$(epoch); lose_t1; check $? "t2's machine is off, t1's folder is emptied"
+    sleep 400; [ "$n" = "$(epoch)" ]; check $? "nothing changed on its disk while t2 is away (header $n -> $(epoch))"
+    say "     its agent: $(agent_says); bindings started by the control node: $(($(binds_run) - b))"
+    host "$V start $P-tang2 >/dev/null"; o=$(within 2400 new_key_in "$t"); check $? "t2 is back: bound to its new key on t1 ($o)"
+    o=$(tang_start) && by_tang; check $? "a power cut: Tang opened it ($o)"
+}
+t2_net() {      # there|away: as t2_is, on the network with a control node
+    on $T2 "nft delete table inet kiwi_lab 2>/dev/null; true"; [ "$1" = away ] || return 0
+    on $T2 "nft add table inet kiwi_lab && nft add chain inet kiwi_lab in '{ type filter hook prerouting priority -300; }' && nft add rule inet kiwi_lab in ip saddr $M tcp dport 7500 drop"
+    ! on $M "timeout 4 bash -c 'exec 3<>/dev/tcp/$T2/7500'" 2>/dev/null; }
 
 step_add_page() {
     say "== A machine added on the page (770): what its settings say of Boot SSH, and its Boot SSH after its first restarts"

@@ -77,10 +77,13 @@ new_sss_slot() {
 # requires, or with that key on any one of them (unlock.tree_of). So the required part is asked alone: its share comes out of the token
 # only when enough of them answer. It is the part that needs more than one server: with one required there is no emergency key (tree_of),
 # and the slot's key is the proof. A policy without that choice has nothing to ask; one that cannot be read is no proof.
+slot_token() { bash -c '. clevis-luks-common-functions && clevis_luks_read_slot "$1" "$2"' - "$1" "$2" </dev/null 2>/dev/null; }       # DEVICE SLOT
+# Its sum, by the public part: another one after every binding, whoever made it (unlock.bound_note reads the same off the disk)
+token_sum() { local jwe; jwe=$(slot_token "$1" "$2") && [ -n "$jwe" ] && printf %s "${jwe%%.*}" | sha256sum | cut -c1-32; }
 required_open() (       # DEVICE SLOT
     said() { h=${1%%.*}; case $((${#h} % 4)) in 2) h=$h== ;; 3) h=$h= ;; esac; printf %s "$h" | tr -- '-_' '+/' | base64 -d 2>/dev/null; }
     need() { printf %s "$1" | sed -n 's/.*"t":[[:space:]]*\([0-9][0-9]*\).*/\1/p'; }
-    jwe=$(bash -c '. clevis-luks-common-functions && clevis_luks_read_slot "$1" "$2"' - "$1" "$2" </dev/null 2>/dev/null) || exit 1
+    jwe=$(slot_token "$1" "$2") || exit 1
     head=$(said "$jwe"); case $head in *'"clevis"'*) ;; *) exit 1 ;; esac
     case $head in *'"sss"'*) ;; *) exit 0 ;; esac
     [ -n "$(need "$head")" ] || exit 1

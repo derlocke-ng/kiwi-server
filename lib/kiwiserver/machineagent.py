@@ -416,31 +416,38 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 }
 ''' + luks.TANG_ROOM + r'''# One sum and retry time per disk. Only a full header needs an Apply.
 ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
-    local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u want_w have_t have_u have_w want_s have_s tmp fresh
-    local tried=${3%.sum}.tried last delay why tree count same= first=
+    local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u want_w have_t have_u have_w want_s have_s have_n have_k tmp fresh
+    local tried=${3%.sum}.tried last delay why tree same= first=
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
     listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
-    count=$(printf '%s' "$slots" | wc -w)
     have_t=$(printf '%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
     have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')
     want_t=$(sed -n 's/.*"t":\([0-9]*\)}$/\1/p' "$f" | tail -n 1)          # (sorted keys: the outer threshold is last)
     want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
-    # The tree last proven here. Older pieces named only thumbprints and had no exchange keys to compare.
+    # the keys too (a machine's own key on each Tang server, tangkeys.py): the tree it bound last
     want_s=$(tr -d '\n' < "$f" | sha256sum | cut -c1-32); have_s=$(cat "$sum" 2>/dev/null)
     # and the way as a whole (how many of which must answer, the emergency key beside them), which Clevis's list does not show: as
     # the apply or the agent that bound it left it
     want_w=$(cat "${f%/*}/way" 2>/dev/null); have_w=$(cat "${sum%.sum}.way" 2>/dev/null)
-    if [ "$count" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] \
+    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] \
             && { [ -z "$have_w" ] || [ -z "$want_w" ] || [ "$have_w" = "$want_w" ]; } \
-            && { [ "$have_s" = "$want_s" ] || { [ -z "$have_s" ] && ! grep -q '"adv"' "$f"; }; }; then
-        [ -n "$have_s" ] || echo "$want_s" > "$sum"
+            && [ "$have_s" = "$want_s" ]; then
+        rm -f "$tried"
+        return 0
+    fi
+    # ...or the one an apply bound: it noted these keys and the very token that holds them (unlock.bound_note). No Tang server is asked: one
+    # may be silent for this machine now. Without that note, or with another token on the disk, nothing here says which keys those are:
+    # bound anew
+    read -r have_n have_k 2>/dev/null < "${sum%.sum}.bound" || have_n=
+    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_n" = "$want_s" ] && [ -n "$have_k" ] && [ "$(token_sum "$dev" "${slots% }")" = "$have_k" ]; then
+        echo "$want_s" > "$sum"; [ -z "$want_w" ] || echo "$want_w" > "${sum%.sum}.way"
         rm -f "$tried"
         return 0
     fi
     # Boot SSH is not known to be there, or was taken out here (unlock.BOOT_SSH_OUT): new keys for exactly the way it is bound now, and
     # nothing else
-    [ "$count" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] && [ -n "$want_w" ] \
+    [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] && [ -n "$want_w" ] \
         && [ "$have_w" = "$want_w" ] && same=1
     if [ -n "${4:-}" ] && [ -z "$same" ] && { [ "${f##*/}" = keys.json ] || [ -e "$eng/boot-ssh.out" ]; }; then
         ring_why="Its Tang binding changes, and its Boot SSH is not confirmed. Run Apply: it looks at Boot SSH first."
@@ -468,69 +475,6 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
     tree=$(cat "$f")
-    # Like unlock._sig and _jwe_sig, compare each threshold and its children, including each URL's exchange keys.
-    # Clevis uses jose on both Debian and CoreOS. Keep the token on stdin and discard diagnostics on any parse error.
-    matches_slot() (
-        set -o pipefail
-        export LC_ALL=C
-        fmt() { jose fmt -j- "$@"; }
-        tang_key() {
-            local url adv keys key ops found=
-            url=$(fmt -g url -S -o- <<< "$1") && adv=$(fmt -g adv -O -o- <<< "$1") || return 1
-            if fmt -g payload <<< "$adv"; then adv=$(fmt -g payload -y -o- <<< "$adv") || return 1; fi
-            keys=$(fmt -g keys -A -f- <<< "$adv") || return 1
-            while IFS= read -r key; do
-                ops=$(fmt -g key_ops -A -f- <<< "$key") || return 1
-                grep -qx '"deriveKey"' <<< "$ops" || continue
-                found=1
-                fmt -g crv -S -o- -U -g x -S -o- -U -g y -S -o- <<< "$key" || return 1
-                echo
-            done <<< "$keys"
-            [ -n "$found" ] && echo "url $url"
-        }
-        pin_sum() {
-            case $1 in
-                tang) tang_key "$2" | sort | sha256sum ;;
-                sss) policy "$2" "$3" | sha256sum ;;
-                *) return 1 ;;
-            esac
-        }
-        token_sum() {
-            local header kind pin
-            [[ $1 =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || return 1
-            header=$(fmt -y -g clevis -o- <<< "\"${1%%.*}\"") || return 1
-            kind=$(fmt -g pin -S -u- <<< "$header") || return 1
-            pin=$(fmt -g "$kind" -O -o- <<< "$header") || return 1
-            pin_sum "$kind" "$pin" slot
-        }
-        children() {
-            local groups kind group parts part
-            if [ "$2" = tree ]; then
-                groups=$(fmt -g pins -O -f- <<< "$1") || return 1
-                while IFS='=' read -r kind group; do
-                    parts=$(fmt -A -f- <<< "$group") || return 1
-                    while IFS= read -r part; do pin_sum "$kind" "$part" tree || return 1; done <<< "$parts"
-                done <<< "$groups"
-            else
-                parts=$(fmt -g jwe -A -f- <<< "$1") || return 1
-                while IFS= read -r part; do
-                    token_sum "${part:1:-1}" || return 1     # jose fmt -f quotes each compact JWE
-                done <<< "$parts"
-            fi
-        }
-        policy() {
-            fmt -g t -I -o- <<< "$1" && children "$1" "$2" | sort
-        }
-        jwe=$(bash -c '. clevis-luks-common-functions && clevis_luks_read_slot "$1" "$2"' - "$1" "$2" </dev/null) || exit 1
-        have=$(token_sum "$jwe") && want=$(pin_sum sss "$tree" tree) && [ "$have" = "$want" ]
-    )
-    if [ "$count" = 1 ] && matches_slot "$dev" "$slot" >/dev/null 2>&1 \
-        && cryptsetup open --test-passphrase --key-slot "$slot" --key-file="$tmp/key" "$dev" >/dev/null 2>&1 && required_open "$dev" "$slot"; then
-        echo "$want_s" > "$sum"
-        [ -z "$want_w" ] || echo "$want_w" > "${sum%.sum}.way"
-        rm -rf "$tmp"; rm -f "$tried"
-        return 0
-    fi
     tang_fits "$dev" "$tree" || {
         if [ "$?" = 4 ]; then delay=full; ring_why="$no_room The old binding stays. Run Apply."
         else ring_why="$unknown_room The old binding stays. The agent will try again."; fi
@@ -549,7 +493,7 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
     if ! LC_ALL=C clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$tree" > "$tmp/log" 2>&1; then
         if grep -Eiq 'no free (key|token) ?slot|all key ?slots (are )?full|header (is )?full|no space for (a )?new keyslot|not enough space in (the )?(LUKS )?(header|metadata)' "$tmp/log"; then
             delay=full; ring_why="$no_room The old binding stays. Run Apply."
-        else ring_why="The new Tang binding failed. The old binding stays. The agent will try again."; fi
+        else ring_why="The new Tang binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-120)"; fi
         [ -z "$have_w" ] || echo "$have_w" > "${sum%.sum}.way"
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi

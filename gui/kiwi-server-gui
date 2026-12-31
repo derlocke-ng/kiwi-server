@@ -447,7 +447,7 @@ class FleetDoc:
 
     def renamed_only(self):
         def without_label(data):
-            return dict(data, defaults={k: v for k, v in data["defaults"].items() if k != "network_label"})
+            return dict(data, defaults={k: v for k, v in (data.get("defaults") or {}).items() if k != "network_label"})
         return self.data != self.base and without_label(self.data) == without_label(self.base)
 
     def save(self, path=None):
@@ -9900,7 +9900,7 @@ class Window(Adw.ApplicationWindow):
             return False
         from kiwiserver import config
         value = self.doc.get("defaults", ("network_label",))
-        if value != self.doc.base["defaults"].get("network_label"):
+        if value != (self.doc.base.get("defaults") or {}).get("network_label"):
             try:
                 self.doc.set("defaults", ("network_label",), config.network_label(value) or None)
             except KiwiError as e:

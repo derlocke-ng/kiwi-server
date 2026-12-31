@@ -2732,6 +2732,7 @@ def cmd_list(args):
         if changed is None:
             changed, newer = since_apply(fleet, roles, r)
         print(json.dumps({"fleet": fleet.path, "judged": judged, "output_dir": out_dir, "domain": domain, "mesh": mesh,
+                          "network_label": fleet.network_label,
                           "default_group": default_group, "admin_groups": admin_groups, "admin_blocked": admin_blocked,
                           "member_of": member_of, "no_group": no_group, "groups_wait": groups_waiting(fleet) if group_waits is None else group_waits,
                           "group_exits": group_exits, "play": play, "accounts_at": accounts_at,
@@ -3615,9 +3616,13 @@ def inputs_key(fleet, ms, hosts=True):
     folder = os.path.dirname(os.path.abspath(fleet.path))
     for f in sorted(os.listdir(folder)):
         if f.endswith((".yaml", ".yml")):
-            if not hosts and f == os.path.basename(fleet.path):
-                # without the machines: each machine's fingerprint holds them (host_print)
-                put("file", f, json.dumps({k: v for k, v in (fleet.raw or {}).items() if k != "hosts"}, sort_keys=True, default=str))
+            if f == os.path.basename(fleet.path):
+                # The display name is not a render input. host_print covers machines separately.
+                data = dict(fleet.raw)
+                if not hosts:
+                    data.pop("hosts", None)
+                data["defaults"] = {k: v for k, v in fleet.defaults_raw.items() if k != "network_label"}
+                put("file", f, json.dumps(data, sort_keys=True, default=str))
                 continue
             with open(os.path.join(folder, f), "rb") as fh:
                 put("file", f, hashlib.sha256(fh.read()).hexdigest())
@@ -18045,9 +18050,19 @@ def cmd_network(args):
         return
     if args.file:
         raise KiwiError("network list takes no fleet file")
+    from . import form
     got = frontmod.listing()
+    labels = {}
+    for path in got["networks"]:
+        try:
+            doc = form.Doc.parse(util.read_text(path))
+            label = config.network_label(doc.get(None, ("network_label",)))
+        except (OSError, ValueError, KiwiError):
+            continue                # still list a file that cannot be read
+        if label:
+            labels[path] = label
     if args.porcelain:
-        print(json.dumps(got, indent=2))
+        print(json.dumps(dict(got, labels=labels), indent=2))
         return
     if not got["networks"]:
         util.say("this computer knows no network: kiwi-server init makes one")
@@ -18055,7 +18070,8 @@ def cmd_network(args):
     real = os.path.realpath(got["default"]) if got["default"] else None
     for n in got["networks"]:
         mine = os.path.realpath(n) == real
-        print("%s %s%s" % ("*" if mine else " ", shown_path(n), "   (the default: %s)" % got["why"] if mine else ""))
+        print("%s %s%s%s" % ("*" if mine else " ", shown_path(n), "   " + labels[n] if n in labels else "",
+                             "   (the default: %s)" % got["why"] if mine else ""))
     if not real:
         print("no default: name the network in each command, or kiwi-server network use <fleet file>")
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- You can give each network a private **Name** that the control page and Kiwi Server show above the control node’s full name.
 - Two VPN masters now take turns restarting and updating even when neither runs Pi-hole.
 - Admins can create an account while adding a device or controller and set or change its **Display name**.
 - **Two networks with a machine of the same name:** Kiwi Server sends nothing to a machine that does not prove that it belongs to this network, where the computer's SSH config leads its name to an address the network does not know. New VPN data never replaces a server key that the network never had.

@@ -58,6 +58,8 @@ BASE_GROUPS = [
              help="HH:MM: when it wakes again. Power on (Wake-on-LAN) wakes it earlier"),
         dict(path=("install", "over_vpn"), type="bool", label="Install over VPN", scope="host", default=False,
              help="No inbound access: media carry a one-time WireGuard config; setup over VPN, then removed."),
+        dict(path=("network_label",), type="string", label="Name", scope="defaults", default="",
+             help="Give this network a name of up to 40 characters, or leave it blank."),
         dict(path=("domain",), type="string", label="Domain", scope="defaults", default="home",
              help="Machines are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
         dict(path=("names",), type="enum", label="App naming", options=["machine", "service"], default="machine",
@@ -659,6 +661,9 @@ def groups(schema, targets, data, host=None, fleet_dir=None):
 def _typed(f, text):
     """The value a text stands for; KiwiError says what is wrong with it in plain words."""
     ftype = f["type"]
+    if f["name"] == "network_label":
+        from .config import network_label
+        return network_label(text) or None
     text = text.replace("\r\n", "\n")
     if text.strip() == "":
         return None

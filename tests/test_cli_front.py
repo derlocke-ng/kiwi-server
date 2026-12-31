@@ -398,6 +398,22 @@ class TestDefaultNetwork(Home):
         with self.assertRaisesRegex(KiwiError, "The default, .*kiwi-2/fleet.yaml .* is not there"):
             self.rewrite("status")                                              # never another one instead
 
+    def test_network_labels(self):
+        one, two, broken = self.network(), self.network("kiwi2"), self.network("kiwi3")
+        with open(two, "w") as f:
+            f.write('defaults: {domain: home, network_label: "  Berg 家 🥝  "}\nhosts: {a: {}}\n')
+        with open(broken, "w") as f:
+            f.write("defaults: [")
+        self.assertEqual(self.main("network", "use", two)[0], 0)
+        rc, out, err = self.main("network", "list")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("* ~/kiwi2/fleet.yaml   Berg 家 🥝   (the default: network use)", out)
+        self.assertIn("  ~/kiwi/fleet.yaml\n", out)
+        self.assertIn("  ~/kiwi3/fleet.yaml\n", out)
+        got = json.loads(self.main("network", "list", "--porcelain")[1])
+        self.assertEqual(got["networks"], [one, two, broken])
+        self.assertEqual(got["labels"], {two: "Berg 家 🥝"})
+
     def test_network_use_wants_a_fleet_file(self):
         rc, _out, err = self.main("network", "use", os.path.join(self.tmp, "nothing"))
         self.assertEqual(rc, 1)

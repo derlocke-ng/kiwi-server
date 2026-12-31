@@ -445,6 +445,11 @@ class FleetDoc:
         self.data["hosts"].pop(name, None)
         self.dirty = True
 
+    def renamed_only(self):
+        def without_label(data):
+            return dict(data, defaults={k: v for k, v in data["defaults"].items() if k != "network_label"})
+        return self.data != self.base and without_label(self.data) == without_label(self.base)
+
     def save(self, path=None):
         self.path = path or self.path
         text = ("# fleet.yaml — written by kiwi-server-gui. Comments are not kept here;\n"
@@ -994,7 +999,10 @@ class Form:
             btn.add_css_class("flat")
             btn.connect("clicked", lambda *_: self.pick_file(row))
             row.add_suffix(btn)
-        if field.get("apply"):
+        if field["path"] == ("network_label",):
+            # Keep control characters until Save can explain why they are refused.
+            row.connect("changed", lambda r: self.write(field, r.get_text() or None))
+        elif field.get("apply"):
             # writing this field rebuilds the form (the module list): commit on Enter
             # or the apply button, not on every keystroke
             row.set_show_apply_button(True)
@@ -6056,8 +6064,8 @@ class SetupWizard(Adw.Dialog):
         else:
             row = (Adw.PasswordEntryRow if q.get("secret") else Adw.EntryRow)(title=q["label"])
             row.set_text(str(q.get("default") or ""))
-            # (a password as typed, blanks too: setup.make cuts them off a key, never off a password)
-            get = (lambda r=row: r.get_text()) if q.get("secret") else (lambda r=row: r.get_text().strip())
+            # Keep passwords as typed and let setup.check see any control characters in the name.
+            get = row.get_text if q.get("secret") or q["id"] == "network_label" else (lambda r=row: r.get_text().strip())
         if q.get("help") and not plain:
             row.add_suffix(help_button(q["help"], DOCS + "README.md"))
         (into if into is not None else self.get)[q["id"]] = get
@@ -9823,7 +9831,6 @@ class Window(Adw.ApplicationWindow):
         recent = [path] + [p for p in load_recent() if p != path]
         save_recent(recent)
         self.rebuild_recent(recent)
-        self.title.set_subtitle(tilde(path))
         if was is None:                     # another network: what was changed and not saved in the one before is not its
             self.area_dirty.clear()
             for holder in self.area_bins.values():
@@ -9891,6 +9898,14 @@ class Window(Adw.ApplicationWindow):
         if self.saving:
             self.toast("Saving on the control node…")
             return False
+        from kiwiserver import config
+        value = self.doc.get("defaults", ("network_label",))
+        if value != self.doc.base["defaults"].get("network_label"):
+            try:
+                self.doc.set("defaults", ("network_label",), config.network_label(value) or None)
+            except KiwiError as e:
+                self.show_wrong("defaults", {"network_label": str(e)})
+                return False
         self.undo_discard = None        # (what was saved now would be undone with it)
         where, done = self.save_on_node()
         if where == "node":
@@ -9920,7 +9935,10 @@ class Window(Adw.ApplicationWindow):
 
     def save_and_apply(self, host):
         """Save and apply: the apply runs from this copy of the settings, so only once it holds what was saved."""
+        renamed = not host and self.doc.renamed_only()
         saved = self.save()
+        if renamed:
+            return
         if saved is SAVED_THERE:
             self.toast("Saved on the control node; apply once this copy follows (Sync now)", "warn")
         elif saved:
@@ -10069,8 +10087,32 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(done)
         threading.Thread(target=work, daemon=True).start()
 
+    def update_title(self):
+        from kiwiserver import config, form
+        try:
+            label = config.network_label(self.doc.get("defaults", ("network_label",)))
+        except KiwiError:       # Still being typed. Save marks the field.
+            label = ""
+        path = self.doc.path
+        subtitle = getattr(self, "_busy_msg", "") or (tilde(path) if path else "no network open")
+        if label:
+            # A new file or a sync is shown before the first list answer comes back.
+            doc = form.Doc(dict(self.doc.data, hosts=dict(self.doc.data["hosts"])))
+            domain = doc.value(None, ("domain",), config.DEFAULTS["domain"])
+            subtitle = "." + str(domain) if domain else ""
+            for name in doc.hosts():
+                role = str(doc.value(name, ("role",), "bare"))
+                modules = doc.value(name, (role, "modules"))
+                if "control" in (form._as_list(modules) or []):
+                    ending = doc.value(name, ("domain",), domain)
+                    subtitle = doc.value(name, ("hostname",)) or ("%s.%s" % (name, ending) if ending else name)
+                    break
+        self.title.set_title((label or "Kiwi Server") + (" •" if self.doc.dirty else ""))
+        self.title.set_subtitle(str(subtitle))
+        self.title.set_tooltip_text(path if label else None)
+
     def mark_dirty(self):
-        self.title.set_title("Kiwi Server" + (" •" if self.doc.dirty else ""))
+        self.update_title()
         self.update_changes()
         self.update_rows()
 
@@ -17425,7 +17467,7 @@ class Window(Adw.ApplicationWindow):
             self._pulse = None
         self.set_actions_sensitive()
         self.store_button.set_sensitive(not busy)
-        self.title.set_subtitle(msg if msg else (tilde(self.doc.path) if self.doc.path else "no network open"))
+        self.update_title()
 
     def _do_pulse(self):
         self.progress.pulse()

@@ -405,6 +405,95 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(self.c.job(where.split("/")[-1])["state"], "ok")
         self.assertNotIn(SECRET, self.caught())
 
+    def test_add_with_account_and_audit(self):
+        self.network()
+        self.c.has_accounts = lambda: True
+        self.c.accounts_wait = lambda: ""
+        # Exercise Control's actual account and enrolment commands with the two machines' answers.
+        self.c.kiwi = [sys.executable, "-c", """
+import json, sys
+if sys.argv[1] == "accounts":
+    if sys.argv[3] == "list":
+        try:
+            print(open("people").read())
+        except FileNotFoundError:
+            print("[]")
+    elif sys.argv[3] == "create":
+        name, display = sys.argv[4:6]
+        open("people","w").write(json.dumps([{"name":[name],"displayname":[display]}]))
+        print(json.dumps({"name":name,"link":"https://id.example/reset?t=secret-code"}))
+elif sys.argv[1] == "enroll":
+    import os
+    os.makedirs("secrets/devices", exist_ok=True)
+    open("secrets/devices/mobile.conf","w").write("[Interface]\\nPrivateKey = x\\n")
+"""]
+        for ask in ("", "?can=", "?can=something-later"):      # a Kiwi of before draws every choice it gets: it is offered no new account
+            got = self.call("GET", "/api/add" + ask)[1]
+            self.assertEqual((got["new_account"], got["roles"]), (False, []), ask)
+            self.assertNotIn("+", [c["value"] for side in got["person"].values() for f in side for c in f["choices"]], ask)
+            self.assertEqual({f["name"] for side in got["person"].values() for f in side} - {"person"}, set(), ask)
+            self.assertFalse((self.call("GET", "/api/persons" + ask)[1]["choices"]["controller"] or {}).get("new_account"), ask)
+        for where, body in (("/api/add", dict(kind="phone", name="mobile", person="+")), ("/api/invite", dict(person="+"))):
+            status, out, _h = self.call("POST", where, body)
+            self.assertIn(status, (400, 409), out)
+            self.assertIn("name of the new account", out["error"])
+        got = self.call("GET", "/api/add?can=something-later,new-account")[1]
+        self.assertTrue(got["new_account"])
+        for url in ("/controllers/add", "/add?kind=phone"):         # a place that Kiwi draws from its JSON: the word in a header
+            for can, there in ((None, False), ("something-later", False), ("something-later, new-account", True)):
+                place = self.call("GET", url, headers=dict({"Accept": "application/json"}, **({"X-Kiwi-Can": can} if can else {})))[1]
+                text = json.dumps(place, ensure_ascii=False)
+                self.assertEqual(("New account…" in text, '"new_account"' in text, '"when"' in text), (there,) * 3, (url, can))
+        self.assertEqual({r["label"] for r in got["roles"]}, {"Admin", "Tech", "Viewer", "Operator"})
+        self.assertEqual(got["person"]["device"][0]["choices"][-1]["label"], "New account…")
+        self.assertTrue(self.call("GET", "/api/persons?can=new-account")[1]["choices"]["controller"]["new_account"])
+        body = dict(kind="phone", name="mobile", new_account="dora", display="Dora Bell")
+        status, out, headers = self.call("POST", "/api/add", body)
+        self.assertEqual(status, 200, out)
+        self.assertEqual((headers.get("Cache-Control"), out["reset_link"]), ("no-store", "https://id.example/reset?t=secret-code"))
+        self.assertEqual(self.c.persons().of_devices()["mobile"], "dora")
+        self.assertEqual(self.c.persons().accounts()[0]["display"], "Dora Bell")
+        self.assertEqual(self.call("POST", "/api/add", body)[0], 409)
+        events = [(r["user"], r["what"]) for r in self.audit()]
+        self.assertEqual(events.count(("phone", "accounts: create")), 1)
+        self.assertEqual(events.count(("phone", "added the device mobile")), 1)
+        self.assertNotIn("secret-code", self.caught())
+
+    def test_account_api_and_controller_invite(self):
+        self.network()
+        self.c.has_accounts = lambda: True
+        self.c.accounts_wait = lambda: ""
+        self.c.accounts_read = lambda *a: []
+        self.c.accounts = mock.Mock(return_value={"name": "dora", "link": SECRET})
+        st, out, _h = self.call("POST", "/api/accounts", dict(op="create", name="dora", display="Dora Bee"))
+        self.assertEqual((st, out["shown"]["value"]), (200, SECRET))
+        self.c.accounts.assert_called_with("create", "dora", "Dora Bee", user="phone")
+        self.assertEqual(self.call("POST", "/api/accounts", dict(op="update", name="dora", display="Dora B"))[0], 200)
+        self.c.accounts.assert_called_with("update", "dora", "Dora B", user="phone")
+        self.c.accounts.reset_mock()
+        self.c.accounts.side_effect = [{"name": "tom", "link": SECRET}, {"member": "on"}, {"role": "viewer"}]
+        st, out, _h = self.call("POST", "/api/accounts", dict(op="create", name="tom", role="tech"))
+        self.assertEqual((st, out["shown"]["value"]), (200, SECRET))
+        self.assertEqual([x.args for x in self.c.accounts.call_args_list], [("create", "tom"), ("member", "tech", "tom", "on")])
+        self.c.accounts.reset_mock()
+        self.c.invite_for = mock.Mock(return_value="https://control/#join=abcd.ef")
+        self.c.accounts.side_effect = [{"name": "eva", "link": SECRET}, {"member": "on"}, {"role": "viewer"}]
+        st, out, _h = self.call("POST", "/api/invite", dict(new_account="eva", role="tech"))
+        self.assertEqual((st, out["reset_link"], self.c.invite_for.call_args.args[1]), (200, SECRET, "eva"))
+        self.assertEqual([x.args for x in self.c.accounts.call_args_list],
+                         [("create", "eva"), ("member", "tech", "eva", "on"), ("role", "eva", "viewer")])
+        self.c.accounts.side_effect = [{"name": "li", "link": SECRET}]
+        self.c.add_one = mock.Mock(side_effect=KiwiError("No master answered."))
+        st, out, headers = self.call("POST", "/api/add", dict(kind="vpn", name="pc", new_account="li"))
+        self.assertEqual((st, out["person"], headers.get("Cache-Control")), (400, "li", "no-store"))
+        self.assertIn("The account li was created.", out["error"])
+        self.assertNotIn(SECRET, out["error"] + self.caught())
+        self.c.accounts.reset_mock()
+        for bad in [dict(new_account="eve", person="li"), dict(new_account="eve", role="admin"),
+                    dict(new_account="eve", manage=True, role=[]), dict(new_account=42), dict(new_account="eve", manage=True)]:
+            self.assertEqual(self.call("POST", "/api/add", dict(bad, kind="phone", name="pc"))[0], 400)
+        self.c.accounts.assert_not_called()
+
     def test_a_desktop_from_add_machine(self):
         self.network()
 
@@ -433,13 +522,13 @@ class TestProvisionApi(StoreBase):
             self.assertEqual((st, list(out["wrong"])), (400, ["person"]), out)
             whose = self.c.persons()
             self.assertEqual((whose.of_devices(), "lap2" in whose.there()), ({"lap": "anna"}, False))
-            got = self.call("GET", "/api/add")[1]["person"]         # (a phone or PC with its VPN: Kiwi's own form)
-            self.assertEqual([c["value"] for c in got["device"][0]["choices"]], ["", "anna"], got)
-            self.assertEqual([c["value"] for c in got["controller"][0]["choices"]], ["*", "-"], got)      # (anna has no role: nobody to choose)
+            got = self.call("GET", "/api/add?can=new-account")[1]["person"]         # (a phone or PC with its VPN: Kiwi's own form)
+            self.assertEqual([c["value"] for c in got["device"][0]["choices"]], ["", "anna", "+"], got)
+            self.assertEqual([c["value"] for c in got["controller"][0]["choices"]], ["*", "-", "+"], got)      # (anna has no role: nobody to choose)
             self.assertEqual((got["controller"][0]["required"], got["controller"][0]["default"]), (False, "-"))
         with mock.patch.object(persons.Persons, "accounts", lambda _s: [{"name": "anna", "role": "admin"}]):
-            got = self.call("GET", "/api/add")[1]["person"]["controller"][0]
-            self.assertEqual(([c["value"] for c in got["choices"]], got["required"], got["default"]), (["", "anna", "*", "-"], True, ""))
+            got = self.call("GET", "/api/add?can=new-account")[1]["person"]["controller"][0]
+            self.assertEqual(([c["value"] for c in got["choices"]], got["required"], got["default"]), (["", "anna", "*", "-", "+"], True, ""))
         with mock.patch.object(persons.Persons, "accounts", lambda _s: None), mock.patch.object(persons.Persons, "named", lambda _s: []):
             got = self.call("GET", "/api/add")[1]["person"]                       # (the accounts are not up yet)
             self.assertEqual((got["device"], got["controller"][0]["default"]), ([], "-"))

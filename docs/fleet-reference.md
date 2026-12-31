@@ -179,6 +179,9 @@ not set; when both are given and differ, `validate` warns.
 
 ## Names and the domain
 
+Set `defaults.network_label` to a private name of up to 40 characters on one line, or leave it blank.
+You can change it without running **Apply** or changing the name linked networks use.
+
 Names are `service.hostname.domain`, and the domain is yours to choose:
 `kiwi-server init` and Kiwi Server ask when they create a network, and `home`
 is the fallback. `validate` says when a choice is a bad one:

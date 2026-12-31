@@ -54,6 +54,9 @@ change it under **Network settings** or in the machine's settings. **Update netw
 
 If an app does not run well on its new version, its page says so and offers to go back.
 
+With several machines at one place, add *Package and image cache* to one of them. Container images and Debian packages are then fetched from the
+Internet once, and the other nodes there take them from that machine. While it is off, they fetch directly.
+
 Some PCs also offer new firmware (BIOS). Then the machine's page has **Install firmware updates…**. It installs nothing without asking.
 
 ## More disks

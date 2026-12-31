@@ -742,11 +742,15 @@ def setting(r, ctx):
     if r.get("sub") and f["kind"] in ("switch", "choice"):        # (AdwSwitchRow's and AdwComboRow's subtitle)
         error = '<span class="subtitle">%s</span>' % esc(r["sub"]).replace("\n", "<br>") + error
     mark = ' id="f-%s"' % esc(f["name"])
+    if f.get("when"):
+        mark += ' hidden data-when="%s"' % esc(f["when"])
     if f["kind"] in ("entry", "password"):
         extra = ' type="password" autocomplete="new-password"' if f["kind"] == "password" else (
             ' inputmode="numeric"' if f["type"] == "int" else "")
         extra += "".join(' %s="%s"' % (k, esc(v)) for k, v in (("pattern", f.get("pattern")), ("maxlength", f.get("most"))) if v) + (
             " required" if f.get("required") else "")
+        if f.get("when"):
+            extra += " disabled"
         if f.get("suggestions"):
             extra += ' list="s-%s"' % esc(f["name"])
             tail += '<datalist id="s-%s">%s</datalist>' % (esc(f["name"]), "".join('<option value="%s">' % esc(x) for x in f["suggestions"]))
@@ -784,7 +788,8 @@ def setting(r, ctx):
         opts = "".join('<option value="%s"%s%s>%s</option>' % (esc(o["value"]), data(o), " selected" if str(o["value"]) == str(f["value"]) else "",
                                                               esc(": ".join(x for x in (o["label"], o.get("sub")) if x))) for o in f["options"])
         return ('<label class="adw-row adw-set"%s><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">%s'
-                '<select class="adw-combo" name="%s">%s</select></span></label>' % (mark, esc(r["title"]), error, tail, esc(name), opts))
+                '<select class="adw-combo" name="%s"%s>%s</select></span></label>' % (
+                    mark, esc(r["title"]), error, tail, esc(name), " disabled" if f.get("when") else "", opts))
     hint = esc(f["hint"])                   # (a text: AdwExpanderRow with a text box inside, open where it is set)
     return ('<details class="adw-exp adw-set"%s%s><summary><div class="adw-row activatable"><span class="adw-rt"><span class="title">%s</span>%s%s</span>'
             '<span class="adw-rs">%s%s</span></div></summary><div class="adw-exp-in"><textarea name="%s" rows="%d" placeholder="%s">%s</textarea>'
@@ -833,6 +838,14 @@ def apps(p, ctx):
 PRESET_JS = """<script>(function(){var f=document.currentScript.closest('form'),p=f.elements.preset;if(!p)return;p.addEventListener('change',function(){
 var on=(p.selectedOptions[0].dataset.apps||'').split(' ');f.querySelectorAll('input[data-module]').forEach(function(x){x.checked=on.indexOf(x.value)>=0});
 f.querySelectorAll('details.adw-exp').forEach(function(d){if(d.querySelector('input[data-module]'))d.open=!!d.querySelector('input[data-module]:checked')})})})()</script>"""
+ACCOUNT_JS = """<script>(function(){var f=document.currentScript.closest('form'),e=f.elements;
+function show(){f.querySelectorAll('[data-when]').forEach(function(row){
+var input=row.querySelector('input,select'),role=row.dataset.when==='new_controller';
+input.disabled=row.hidden=e.person.value!=='+'||(role&&!!e.manage&&!e.manage.checked);
+if(role)input.required=!row.hidden})}
+f.addEventListener('change',show);f.addEventListener('reset',function(){setTimeout(show)});show()})()</script>"""
+
+
 # a new device's form: Controller switched on picks a group that opens the admin services and offers only such (addone.controller_groups),
 # off brings the group from before back; only for a phone that is one the admin says whether its person may change the tunnel
 CONTROLLER_JS = """<script>(function(){var f=document.currentScript.closest('form'),e=f.elements,g=e.group,m=e.manage,t=e.tunnel_choice,was=null;if(!m)return;
@@ -990,7 +1003,10 @@ if(i){e.preventDefault();clearTimeout(wait);ask(i)}},true)})()</script>"""
 
 def sheet(p, ctx):
     """Groups of setting rows saved together (Access rules, Linked networks): one form, Save at its foot."""
-    return form_of(p, ctx, lambda: str(draw(p["parts"], ctx)) + (CONTROLLER_JS if p.get("controller") else ""), "adw-sheet adw-col")
+    scripts = CONTROLLER_JS if p.get("controller") else ""
+    if "new_account" in ui.typed_fields(p["parts"]):
+        scripts += ACCOUNT_JS
+    return form_of(p, ctx, lambda: str(draw(p["parts"], ctx)) + scripts, "adw-sheet adw-col")
 
 
 TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)return;var m=t.querySelectorAll('input[name=host]:checked').length,

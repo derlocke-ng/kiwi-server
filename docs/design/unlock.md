@@ -232,8 +232,10 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
 - **Rotate keys** of a Tang server (`rotate ring`): every machine bound to it gets a new key of its own there (`new`), and its
   disks, data disks too, are bound to it with the LUKS password. A binding made anew is proven while the Tang servers answer
   for the machine for two minutes, also where its At boot keeps them silent ([Data disks](disks.md)). Bound is what the
-  disk's Clevis tokens say. The key before goes when that machine is bound anew (`done`); the old general keys go at the end,
-  never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
+  disk's Clevis tokens say. With an emergency key Clevis opens the disk by either part of its policy and does not say by which: so
+  the part with the required Tang servers is asked alone, on the machine itself (`required_open` in `luks.TANG_ROOM`), and the old
+  binding goes only when that part opens. The control node's scripts, the machine agent and Kiwi Agent do the same. The key
+  before goes when that machine is bound anew (`done`); the old general keys go at the end, never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
   rotation: Kiwi Agent binds a PC anew only while its key answers.
 - The general key stays for the control node's secret store (`unlock.control`).
 

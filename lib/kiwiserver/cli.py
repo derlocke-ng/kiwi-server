@@ -2732,6 +2732,7 @@ def cmd_list(args):
         if changed is None:
             changed, newer = since_apply(fleet, roles, r)
         print(json.dumps({"fleet": fleet.path, "judged": judged, "output_dir": out_dir, "domain": domain, "mesh": mesh,
+                          "network_label": fleet.network_label,
                           "default_group": default_group, "admin_groups": admin_groups, "admin_blocked": admin_blocked,
                           "member_of": member_of, "no_group": no_group, "groups_wait": groups_waiting(fleet) if group_waits is None else group_waits,
                           "group_exits": group_exits, "play": play, "accounts_at": accounts_at,
@@ -3615,9 +3616,13 @@ def inputs_key(fleet, ms, hosts=True):
     folder = os.path.dirname(os.path.abspath(fleet.path))
     for f in sorted(os.listdir(folder)):
         if f.endswith((".yaml", ".yml")):
-            if not hosts and f == os.path.basename(fleet.path):
-                # without the machines: each machine's fingerprint holds them (host_print)
-                put("file", f, json.dumps({k: v for k, v in (fleet.raw or {}).items() if k != "hosts"}, sort_keys=True, default=str))
+            if f == os.path.basename(fleet.path):
+                # The display name is not a render input. host_print covers machines separately.
+                data = dict(fleet.raw)
+                if not hosts:
+                    data.pop("hosts", None)
+                data["defaults"] = {k: v for k, v in fleet.defaults_raw.items() if k != "network_label"}
+                put("file", f, json.dumps(data, sort_keys=True, default=str))
                 continue
             with open(os.path.join(folder, f), "rb") as fh:
                 put("file", f, hashlib.sha256(fh.read()).hexdigest())
@@ -8932,6 +8937,18 @@ def cmd_control(args):
     from . import controlsync
     if getattr(args, "dry_run", False) and (args.action != "offboard" or args.mark):
         raise KiwiError("--dry-run is for control offboard, without --mark: nothing is done")
+    # Before --role existed, argparse accepted it as an abbreviation of --roles.
+    if args.action == "admins" and args.role in ("on", "off") and args.roles is None:
+        args.roles, args.role = args.role, None
+    account = {}
+    if args.new_account is not None:
+        from . import addone
+        if args.action not in ("add", "invite") or args.person is not None:
+            raise KiwiError("Use --new-account with add or invite and leave out --person.")
+        # An older node must refuse this person instead of adding a device for nobody.
+        account = {"person": addone.NEW_ACCOUNT, "new_account": args.new_account, "display": args.display or "", "role": args.role or ""}
+    elif args.display is not None or args.role is not None:
+        raise KiwiError("Use --display and --role only with --new-account.")
     fleet_path = os.path.abspath(args.fleet)
     fleet_dir, fleet_name = os.path.dirname(fleet_path), os.path.basename(fleet_path)
     key = None
@@ -9278,12 +9295,29 @@ def cmd_control(args):
         util.say("%s: %s tunnel%s" % (out["name"], "split" if out.get("split") else "full", "" if not args.tunnel_choice else
                                       ", the person may change it" if args.tunnel_choice == "on" else ", only an admin changes it"))
         return
+
+    def reset_link(out):
+        if out.get("reset_link"):
+            util.say("Give this reset link to %s. It works once within a day." % out["person"])
+            print(out["reset_link"])
+
+    def adding(make, *a, **kw):
+        try:
+            return make(*a, **kw, **({"account": account} if account else {}))
+        except controlsync.AccountCreated as e:
+            if args.porcelain:
+                print(json.dumps(e.answer))
+            else:
+                reset_link(e.answer)
+            raise
+
     if args.action == "add":            # Add a phone or computer, made by the control node (addone.py)
         kind, name = args.link, (args.more or [""])[0]
         if kind not in ("phone", "vpn", "desktop", "managed") or not name:
             raise KiwiError("control add NETWORK phone|vpn|desktop|managed NAME [--group G] [--manage] [--traffic network] [--tunnel-choice on]")
-        out = controlsync.add_api(fleet_dir, kind, name, args.group or "", args.manage, args.traffic, key,
-                                  tunnel_choice=args.tunnel_choice == "on" if args.tunnel_choice else None, person=whose_said(args.person))
+        out = adding(controlsync.add_api, fleet_dir, kind, name, args.group or "", args.manage, args.traffic, key,
+                     tunnel_choice=args.tunnel_choice == "on" if args.tunnel_choice else None, person=whose_said(args.person),
+                     **({"vpn": False} if args.no_vpn else {}))
         if args.porcelain:
             print(json.dumps(out))
             return
@@ -9299,17 +9333,21 @@ def cmd_control(args):
         if out.get("invite"):
             util.say("%s: its controller invite, for Kiwi Server on it (Join as controller). It works once, for fifteen minutes" % out["name"])
             print(out["invite"])
+        reset_link(out)
         return
     if args.action == "invite":
         from . import qr
-        link = controlsync.invite_api(fleet_dir, key, whose_said(args.person))
+        got = adding(controlsync.invite_api, fleet_dir, key, whose_said(args.person))
+        out = got if account else {"link": got}
+        link = out["link"]
         if args.porcelain:
             try:
                 picture = qr.svg(link)
             except KiwiError:
                 picture = ""
-            print(json.dumps({"link": link, "qr": picture}))
+            print(json.dumps(dict(out, qr=picture)))
             return
+        reset_link(out)
         util.say("a controller invite for one more controller: there, in Kiwi Server, Join as controller, and paste this link "
                  "(or: kiwi-server control join <new folder>/fleet.yaml). It works once, for fifteen minutes")
         print(link)
@@ -18012,9 +18050,19 @@ def cmd_network(args):
         return
     if args.file:
         raise KiwiError("network list takes no fleet file")
+    from . import form
     got = frontmod.listing()
+    labels = {}
+    for path in got["networks"]:
+        try:
+            doc = form.Doc.parse(util.read_text(path))
+            label = config.network_label(doc.get(None, ("network_label",)))
+        except (OSError, ValueError, KiwiError):
+            continue                # still list a file that cannot be read
+        if label:
+            labels[path] = label
     if args.porcelain:
-        print(json.dumps(got, indent=2))
+        print(json.dumps(dict(got, labels=labels), indent=2))
         return
     if not got["networks"]:
         util.say("this computer knows no network: kiwi-server init makes one")
@@ -18022,7 +18070,8 @@ def cmd_network(args):
     real = os.path.realpath(got["default"]) if got["default"] else None
     for n in got["networks"]:
         mine = os.path.realpath(n) == real
-        print("%s %s%s" % ("*" if mine else " ", shown_path(n), "   (the default: %s)" % got["why"] if mine else ""))
+        print("%s %s%s%s" % ("*" if mine else " ", shown_path(n), "   " + labels[n] if n in labels else "",
+                             "   (the default: %s)" % got["why"] if mine else ""))
     if not real:
         print("no default: name the network in each command, or kiwi-server network use <fleet file>")
 
@@ -18662,7 +18711,7 @@ def build_parser():
     s.add_argument("--tunnel-choice", choices=["on", "off"], help="add, device: the person of a managed desktop, or of a phone that is a controller, may change its tunnel (off unless given)")
     s.add_argument("--withdraw", metavar="ID", help="invites: void this controller invite (its id, as the list shows it)")
     s.add_argument("--emergency", choices=["on", "off"], help="admins: the network password, where there is one, for emergencies only (on), or the daily login (off)")
-    s.add_argument("--roles", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
+    s.add_argument("--roles", "--rol", "--ro", choices=["on", "off"], help="admins: a controller has its person's role (on), or every one is an admin (off)")
     s.add_argument("--remove", metavar="NAME", help="former: end this name; controllers: remove this one (not the one asking); "
                                                     "publish: remove these first (NAME,NAME)")
     s.add_argument("--yes", action="store_true", help="offboard, publish: do it (without: only listed); former, run setup: do not ask")
@@ -18671,6 +18720,10 @@ def build_parser():
     s.add_argument("--over", metavar="APP=WHO,…", help="offboard: who takes over in an app, as listed (cloud@papaya=carla); nobody: it stays there")
     s.add_argument("--last", action="store_true", help="offboard: also the last admin (what is listed says so)")
     s.add_argument("--mark", metavar="WHAT=KEY", help="offboard, under way: retry=KEY, skip=KEY or done=KEY of one line; give=over:APP with --over APP=WHO: an app that did not answer before")
+    s.add_argument("--new-account", metavar="NAME", help="Create this account before adding a device or inviting a controller.")
+    s.add_argument("--display", metavar="TEXT", help="Set the display name for the new account.")
+    s.add_argument("--role", metavar="R", help="Choose the new controller's role (viewer, operator, admin or tech). Tech includes Viewer.")
+    s.add_argument("--no-vpn", action="store_true", help="Add the desktop without a VPN connection.")
     s.add_argument("--person", metavar="WHO", help="controllers: NAME=WHO, whose it is: an account, shared or nobody; add, invite, device: "
                                                    "WHO the device or new controller belongs to")
     s.add_argument("--admin-here", metavar="NAME=on|off", help="controllers: an account at this shared controller keeps its own role "

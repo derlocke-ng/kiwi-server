@@ -19,6 +19,30 @@ class Settings(server.Base):
     luks_apply = server.TestManage.luks_apply
     ONCE = server.TestManage.ONCE
 
+    def test_network_label(self):
+        data = {"defaults": self.base_defaults(), "hosts": {"fig": {}}}
+        found = form.groups({}, [], data)
+        machine = next(g for g in found if g["id"] == "base:Machine")
+        labels = {f["name"]: f["label"] for f in machine["fields"]}
+        self.assertEqual((labels["network_label"], labels["domain"]), ("Network name", "Domain"))
+        self.assertFalse(any(f["name"] == "network_label" for g in form.groups({}, [], data, "fig") for f in g["fields"]))
+        for text in ('家 < & " 🥝', "🥝" * 40, "x", ""):
+            typed = "  " + text + "  "
+            changes, wrong = form.changes(found, {"network_label": typed})
+            self.assertEqual((changes, wrong), ({("network_label",): text} if text else {}, {}))
+            fleet = self.fleet(dict(data, defaults=self.base_defaults(network_label=typed)))
+            self.assertEqual(fleet.network_label, text)
+            self.assertNotIn("network_label", fleet.hosts["fig"].cfg)
+            if "🥝" in text:
+                self.assertNotIn(text, self.render(fleet, "fig"))
+            self.assertFalse(fleet.errors)
+            self.assertFalse(config.unknown_keys(fleet.defaults_raw, self.roles, "defaults"))
+        for bad in ("x" * 41, "a\nb", "a\r", "\tname", "a\x00b", "a\x7fb", "a\x85b", "a\u2028b", "a\u2029b"):
+            self.assertIn("network_label", form.changes(found, {"network_label": bad})[1])
+            fleet = self.fleet(dict(data, defaults=self.base_defaults(network_label=bad)))
+            self.assertIn("network_label", " ".join(fleet.errors))
+            self.assertEqual(fleet.network_label, "")
+
     def test_unknown_settings_warn_where_written(self):
         f = self.fleet({"defaults": self.base_defaults(install={"on_don": False}, recovery={"old_data_day": None}),
                         "hosts": {"gate": {"role": "master", "master": self.master(), "notify": {"web_hook": {}},

@@ -88,12 +88,16 @@ hear() {
 }
 tell() {        # for the other master: a number that grows with every look, whom this one hears, and the end. Not whom it reaches
     # over the link: so never do both send one address to each other
-    local a t
+    local a t tag turn notice=${conf%.conf}.turn
     {
         echo "at $1"
         for a in "${!here[@]}"; do if (( ${here[$a]} <= SLOW )) && [ -z "${via[$a]:-}" ]; then echo "$a ${here[$a]}"; fi; done
         # a PC that was at home and shook hands here since: the other master's peer for its node lets the address go (home.sh)
         for a in "$home"/left/*; do if [ -e "$a" ] && read -r t < "$a" && (( EPOCHSECONDS - t < 3700 )); then echo "left ${a##*/} $t"; else rm -f "$a"; fi; done
+        # Older readers skip this row. An idle master says that it supports turns too.
+        if ! [[ -f $notice && ! -L $notice ]] || ! read -r tag turn 2>/dev/null < "$notice" ||
+            ! [[ $tag == kiwi-master-turn && $turn =~ ^127(\.[0-9]{1,3}){3}$ ]]; then turn=-; fi
+        echo "turn $turn"
         echo end
     } > "$run/heard.new" && mv -f "$run/heard.new" "$run/heard"
 }

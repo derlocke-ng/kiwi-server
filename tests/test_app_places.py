@@ -68,7 +68,7 @@ class AppPlaces(unittest.TestCase):
                         Gtk=mock.Mock(), Adw=mock.Mock(), GLib=mock.Mock(idle_add=lambda f, *a: f(*a)), Column=mock.Mock(),
                         KiwiError=util.KiwiError, DeviceDialog=type("DeviceDialog", (), {}), shared_column=mock.Mock(),
                         menu_button=mock.Mock(), svg_picture=mock.Mock(), threading=mock.Mock())
-        exec(compile(ast.Module([f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "person_menu"], []), APP, "exec"), self.env)
+        exec(compile(ast.Module([f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name in ("person_menu", "account_scroll", "account_reset")], []), APP, "exec"), self.env)
         self.env["threading"].Thread.side_effect = lambda target, daemon: types.SimpleNamespace(start=target)
         methods = [f.name for f in classes["Window"].body if isinstance(f, ast.FunctionDef)]
         self.w = w = mock.Mock(spec=methods + ["doc", "split", "b_add"], ui_local=None, status={}, fleet_info={}, me={}, area_bins={}, store={}, generation=1)
@@ -180,7 +180,7 @@ class AppPlaces(unittest.TestCase):
         w.ticked_desks = set()
         cards, back = self.card_handlers()
         accounts = local("AccountsDialog", "build")
-        own = {k: accounts for k in ("accounts", "account-new", "account-erase", "account-import", "invite-new", "scim", "account-offboard")}
+        own = {k: accounts for k in ("accounts", "account-new", "account-display", "account-erase", "account-import", "invite-new", "scim", "account-offboard")}
         own.update({"activity": local("ActivityDialog", "fill"), "access": local("AccessDialog", "build"),
                     "federation": local("FederationDialog", "build"), "rotate": local("RotateDialog", "show"),
                     "card": cards, "delete-network": local("Window", "delete_network_dialog"),
@@ -207,7 +207,7 @@ class AppPlaces(unittest.TestCase):
                                        "accounts": ["anna"], "users": [{"user": "office", "name": "", "has": "2 documents", "how": "join", "account": "", "noted": ""}]})
                      for on in (False, True)),
                    ui.account_erase_place(), ui.account_import_place(),
-                   ui.account_new_place(), ui.account_new_place("public"), *(ui.invite_place(k) for k in ("", "public", "xmpp"))]
+                   ui.account_display_place("anna", "Anna Berg"), ui.account_new_place(), ui.account_new_place("public"), *(ui.invite_place(k) for k in ("", "public", "xmpp"))]
         for place in places:
             key = place["key"]
             w.ui_local = own.get(key, {})
@@ -683,6 +683,131 @@ class AppPlaces(unittest.TestCase):
         d.offboard_ways()["offboard-give"]("carla:over:cloud@fig", {"to": "anna"})
         d.offboard_ways()["offboard-give"]("carla:over:cloud@fig", {"to": ""})
         self.assertEqual(ran[1:], [["--mark", "give=over:cloud@fig", "--over", "cloud@fig=anna", "--porcelain"], ["--mark", "give=over:cloud@fig", "--porcelain"]])
+
+    def test_account_fields_follow_the_person_and_controller(self):
+        sheet = ui.add_device_place("phone", people={"accounts": True, "names": [], "new_account": True})["parts"][0]
+        form = types.SimpleNamespace()
+        rows = {r["field"]["name"]: mock.Mock(ks_field=r["field"]["name"]) for r in sheet["parts"][0]["rows"]}
+        values = dict(name="mobile", person="", new_account="", display="May Ray", role="", manage=None)
+        win = mock.Mock()
+
+        def draw(parts, slots, fields):
+            fields.update({k: lambda k=k: values[k] for k in values})
+            return [mock.Mock()]
+        win.ui_draw.side_effect = draw
+        self.env["below"] = lambda g: rows.values()
+        bind(form, self.env, "AddForm", "__init__", "account_rows", "values", "lacks", "use_account")
+        form.__init__(win, sheet)
+        rows["display"].set_visible.assert_called_with(False)
+        self.assertEqual(form.lacks(), "")
+        values.update(person="+")
+        form.account_rows()
+        rows["display"].set_visible.assert_called_with(True)
+        rows["role"].set_visible.assert_called_with(False)
+        self.assertEqual(form.lacks(), "Account name")
+        values.update(new_account="may", manage="yes")
+        form.account_rows()
+        rows["role"].set_visible.assert_called_with(True)
+        self.assertEqual(form.lacks(), "Role")
+        values.update(role="operator")
+        self.assertEqual(addone.person_args(form.values(), True), ["--new-account", "may", "--display", "May Ray", "--role", "operator"])
+        self.assertNotIn("--role", addone.person_args(form.values(), False))
+        rows["person"].get_selected.return_value = 1
+        form.use_account("may")
+        rows["role"].set_selected.assert_called_with(0)
+        rows["new_account"].set_text.assert_called_with("")
+        self.assertEqual(addone.person_args(form.values(), True), ["--person", "may"])
+
+    def test_tall_account_form_scrolls(self):
+        defs = [f for f in classes["DeviceDialog"].body if isinstance(f, ast.FunctionDef) and f.name == "step_page"]
+        exec(compile(ast.Module(defs, []), APP, "exec"), self.env)
+        scroll = self.env["Gtk"].ScrolledWindow
+        self.env["step_page"]("Phone", [])
+        scroll.assert_not_called()
+        self.env["step_page"]("Phone", [], account=True)
+        self.assertIs(self.env["Adw"].NavigationPage.call_args.kwargs["child"], scroll.return_value)
+        self.assertEqual(scroll.call_args.kwargs["hscrollbar_policy"], self.env["Gtk"].PolicyType.NEVER)
+
+    def test_copy_only_the_account_reset_link(self):
+        self.w.get_clipboard = mock.Mock()
+        box = mock.Mock()
+        self.env["account_reset"](self.w, {"link": "invite"}, box)
+        box.append.assert_not_called()
+        self.env["account_reset"](self.w, {"person": "ada", "link": "invite", "reset_link": "secret"}, box)
+        self.assertEqual(self.env["Adw"].ActionRow.call_args.kwargs["title"], "Reset link")
+        self.env["Gtk"].Button.return_value.connect.call_args.args[1]()
+        self.w.get_clipboard().set.assert_called_once_with("secret")
+        box.append.assert_called_once()
+
+    def test_new_account_device_uses_the_node_even_without_manage(self):
+        d = types.SimpleNamespace(win=self.w, form=mock.Mock(), go=mock.Mock(), note=mock.Mock(), clean=lambda: "desk",
+                                  form_kind="managed", add_computer=mock.Mock())
+        d.form.values.return_value = dict(person="+", new_account="may", display="May Ray", name="desk", vpn=None)
+        self.w.cli = "kiwi-server"
+        self.env.update(run_cli=mock.Mock(return_value=(1, json.dumps({"person": "may", "reset_link": "secret"}),
+                                                       "The account may was created.")), told=lambda *a: False, account_reset=mock.Mock())
+        bind(d, self.env, "DeviceDialog", "add_agent", "by_control_node", "person_typed")
+        d.add_agent()
+        args = self.env["run_cli"].call_args.args[1]
+        self.assertIn("--no-vpn", args)
+        self.assertNotIn("--manage", args)
+        self.assertEqual(args[args.index("--new-account"):][:4], ["--new-account", "may", "--display", "May Ray"])
+        d.form.use_account.assert_called_once_with("may")
+        d.note.set_label.assert_called_with("The account may was created.")
+        d.add_computer.assert_not_called()
+
+    def test_new_phone_was_made_but_the_copy_is_away(self):
+        d = types.SimpleNamespace(win=self.w, form=mock.Mock(), go=mock.Mock(), note=mock.Mock())
+        self.env["account_reset"] = mock.Mock()
+        bind(d, self.env, "DeviceDialog", "done")
+        created = {"person": "may", "reset_link": "secret", "name": "mobile"}
+        d.done(0, "", "mobile", created=created)
+        d.form.use_account.assert_called_once_with("may")
+        self.env["account_reset"].assert_called_once_with(self.w, created)
+        why = d.note.set_label.call_args.args[0]
+        self.assertIn("may", why)
+        self.assertIn("mobile", why)
+        self.assertNotIn("secret", why)
+
+    def test_invite_with_account_stays_open_on_failure(self):
+        w = self.w
+        bind(w, self.env, "Window", "invite", "invite_controller")
+        people = {"accounts": True, "names": [], "new_account": True}
+        w.with_persons.side_effect = lambda then: then({"choices": {"controller": people}})
+        w.cli = "kiwi-server"
+        run = mock.Mock(side_effect=lambda cli, args, done, timeout: done(1, "", "Accounts is unavailable."))
+        self.env.update(Area=mock.Mock(), run_cli_then=run, account_reset=mock.Mock(), InviteDialog=mock.Mock())
+        w.invite_controller()
+        dlg, place, ways = w.person_dialog.call_args.args
+        make = ways["add-controller-make"]
+        typed = dict(person="+", new_account="may", display="May Ray", role="viewer")
+        make("", typed)
+        dlg.close.assert_not_called()
+        args = run.call_args.args[1]
+        self.assertEqual(args[-6:], ["--new-account", "may", "--display", "May Ray", "--role", "viewer"])
+        made = dict(person="may", reset_link="secret")
+        run.side_effect = lambda cli, args, done, timeout: done(1, json.dumps(made), "The invite failed.")
+        make("", typed)
+        self.assertEqual(w.person_dialog.call_args.args[1]["parts"][0]["parts"][0]["rows"][0]["field"]["value"], "may")
+        self.env["account_reset"].assert_called_once_with(w, made)
+        data = dict(made, link="invite", qr="picture")
+        run.side_effect = lambda cli, args, done, timeout: done(0, json.dumps(data), "")
+        w.invite_controller()
+        w.person_dialog.call_args.args[2]["add-controller-make"]("", typed)
+        self.env["InviteDialog"].assert_called_with(w, "invite", "picture", created=data)
+
+    def test_accounts_display_commands(self):
+        dialog = types.SimpleNamespace(act=mock.Mock(), win=self.w)
+        bind(dialog, self.env, "AccountsDialog", "create", "update_display")
+        dialog.of = lambda kind: []
+        dialog.create("--public", "", "anna")
+        dialog.act.assert_not_called()
+        dialog.create("anna", "", "Anna Green")
+        self.assertEqual(dialog.act.call_args.args[0], ["create", "anna", "Anna Green"])
+        dialog.update_display("anna", {"display": "Anna G"})
+        self.assertEqual(dialog.act.call_args.args[0], ["update", "anna", "Anna G"])
+        dialog.update_display("anna", {"display": ""})
+        self.assertEqual(dialog.act.call_args.args[0], ["update", "anna", "anna"])
 
     def test_a_new_devices_person_is_said_when_the_control_node_has_it(self):
         did = []

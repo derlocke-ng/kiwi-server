@@ -278,17 +278,21 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
 # stdin: nothing. DOMAIN: the network's. Does this master say that it reboots or updates in its own maintenance window now (turns.py)?
 TURN_SCRIPT = RUNTIME + r"""
 if [ -f %s.owner ]; then /bin/bash %s expire >/dev/null 2>&1 || true; fi
-p=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-pihole$' | head -1)
-if [ -n "$p" ] && $rt exec "$p" dig +short +norecurse +time=2 +tries=1 "%s.$DOMAIN" @127.0.0.1 2>/dev/null | grep -Fxq 192.0.2.1; then
+prefix=$(sed -n 's/^STACK_PREFIX=//p' "${KIWI_STACK_ENV:-/etc/kiwi-server/stack.env}" 2>/dev/null)
+if $rt exec "${prefix:-km}-vpn-server" cat /dev/shm/kiwi-masters/heard 2>/dev/null </dev/null | %s | grep -q '^turn 127\.'; then
+    echo turn
+    exit 0
+fi
+if $rt exec "${prefix:-km}-pihole" dig +short +norecurse +time=2 +tries=1 "%s.$DOMAIN" @127.0.0.1 2>/dev/null | grep -Fxq 192.0.2.1; then
     echo turn
 fi
-""" % (turns.SINCE, turns.PATH, turns.NAME)
+""" % (turns.SINCE, turns.PATH, turns.HEARD, turns.NAME)
 # a job works on a master in use: the other one's own maintenance window waits until it is done, for so many minutes at most
 CLAIM_FOR = 90
 # Upgrade the existing helper before the first turn. Its old "done" had no owner, so even
 # installing the new role after claiming with the old helper would leave a race.
 CLAIM = r"""if [ -f %(path)s ]; then
-    if ! grep -qF '# kiwi-master-turn 2' %(path)s; then
+    if ! grep -qF '# kiwi-master-turn 3' %(path)s; then
         new=$(mktemp %(path)s.XXXXXX) || exit 1
         cat > "$new" <<'KIWI_TURN' || exit 1
 %(script)sKIWI_TURN

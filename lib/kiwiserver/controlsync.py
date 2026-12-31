@@ -779,18 +779,29 @@ def home_address(fleet_dir):
     return None
 
 
-def invite_api(fleet_dir, key=None, person=""):
+class AccountCreated(KiwiError):
+    """The device failed. Keep the one-time result separate from the error text."""
+    def __init__(self, answer):
+        super().__init__(answer["error"])
+        self.answer = answer
+
+
+def invite_api(fleet_dir, key=None, person="", account=None):
     """An invite link for one more computer, made by the control node for this one: what the
     page's button makes, without opening the page. It works once, for fifteen minutes. `person`: whose the new one will be."""
     api, _key = api_for(fleet_dir, key)
-    status, out = api.call("POST", "/api/invite", {"person": person} if person else {})
+    status, out = api.call("POST", "/api/invite", account or ({"person": person} if person else {}),
+                           **({"timeout": 600} if account else {}))
+    if account and out.get("person") and out.get("error"):
+        raise AccountCreated(out)
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or make the controller invite on "
                         "its page (Controllers, Add controller)")
     if status != 200 or "link" not in out:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
     # under the address this computer knows the control node by, whatever the node heard itself called
-    return "%s/#join=%s" % (remote_of(fleet_dir)["url"].rstrip("/"), parse_invite(out["link"])[1])
+    link = "%s/#join=%s" % (remote_of(fleet_dir)["url"].rstrip("/"), parse_invite(out["link"])[1])
+    return dict(out, link=link) if account else link
 
 
 def invites_api(fleet_dir, withdraw=None, key=None):
@@ -851,7 +862,7 @@ ADMINS_ONLY = "Only an admin sees the network's controllers."      # (the contro
 def persons_api(fleet_dir, key=None):
     """Who has which controllers and devices ({accounts, persons, choices}, GET /api/persons)."""
     api, _key = api_for(fleet_dir, key)
-    status, out = api.call("GET", "/api/persons")
+    status, out = api.call("GET", "/api/persons?can=new-account")
     if status != 200:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
     return out
@@ -1014,7 +1025,7 @@ def rotation_api(fleet_dir, key=None):
     return rot
 
 
-def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=None, person=""):
+def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=None, person="", account=None):
     """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
     makes, for the desktop app. A phone that may manage the network gets its one QR code there: the
     invite is the control node's, and so is its one-time place on the VPN, which it takes off by itself."""
@@ -1023,7 +1034,10 @@ def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=Non
                                                     **({"traffic": traffic} if traffic else {}),
                                                     **({"tunnel_choice": tunnel_choice} if tunnel_choice is not None else {}),
                                                     **({"person": person} if person else {}),
-                                                    **({"vpn": bool(vpn)} if vpn is not None else {})))
+                                                    **({"vpn": bool(vpn)} if vpn is not None else {}), **(account or {})),
+                           **({"timeout": 600} if account else {}))
+    if account and out.get("person") and out.get("error"):
+        raise AccountCreated(out)
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or add it on its control page")
     if status != 200 or not out.get("name"):

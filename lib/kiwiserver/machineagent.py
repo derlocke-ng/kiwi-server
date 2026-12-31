@@ -492,7 +492,7 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
     fi
     fresh=$(new_sss_slot "$dev" "$slots")
     if [ -z "$fresh" ] || ! clevis luks pass -d "$dev" -s "$fresh" 2>/dev/null > "$tmp/said" || ! tail -n 1 "$tmp/said" > "$tmp/key" \
-        || ! cryptsetup open --test-passphrase --key-slot "$fresh" --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
+        || ! cryptsetup open --test-passphrase --key-slot "$fresh" --key-file="$tmp/key" "$dev" >/dev/null 2>&1 || ! required_open "$dev" "$fresh"; then
         [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
         ring_why="Its new Tang binding waits: the new Tang servers do not open the disk from this machine now."
         [ -z "$have_w" ] || echo "$have_w" > "${sum%.sum}.way"

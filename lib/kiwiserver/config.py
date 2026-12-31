@@ -248,6 +248,18 @@ def public_domain(domain):
     return tld in PUBLIC_TLDS
 
 
+def network_label(value):
+    """The private display name, independent of the domain and of links to other networks."""
+    if value is None:
+        return ""
+    if not isinstance(value, str) or re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", value):
+        raise KiwiError("Use one line of text without control characters.")
+    value = value.strip()
+    if len(value) > 40:
+        raise KiwiError("Use at most 40 characters.")
+    return value
+
+
 def domain_advice(domain):
     """(level, message) about a fleet domain, or None when it is a safe choice."""
     d = str(domain or "").strip().strip(".").lower()
@@ -291,6 +303,8 @@ def unknown_keys(block, roles, where):
     if not isinstance(block, dict):
         return []
     known = set(DEFAULTS) | set(roles or ())
+    if where == "defaults":
+        known.add("network_label")
     errs = []
     for k in block:
         if k in known:
@@ -914,8 +928,11 @@ class Fleet:
         self.raw = self.as_file = data      # (as_file: without what the links fill in, see `of`; the one that may be written back)
         if not isinstance(data.get("defaults") or {}, dict):
             raise KiwiError("%s: defaults: must be a mapping" % path)
-        self.defaults = deep_merge(DEFAULTS, _sections(data.get("defaults") or {}, "defaults"))
         self.defaults_raw = data.get("defaults") or {}
+        # A display name belongs to the fleet alone. No machine inherits it.
+        defaults = _sections(self.defaults_raw, "defaults")
+        label = defaults.pop("network_label", None)
+        self.defaults = deep_merge(DEFAULTS, defaults)
         # These are read from the defaults alone. An empty value has always meant there is nothing to do.
         for key in ("recovery", "lan"):
             if not isinstance(self.defaults.get(key) or {}, dict):
@@ -937,6 +954,11 @@ class Fleet:
         self._assign_addresses()
         # fleet-wide findings: the domain choice, the backup block, the module sources
         self.errors, self.warnings = [], _unknown_in(self.defaults_raw, "defaults", _WARN_BLOCKS, 0)
+        try:
+            self.network_label = network_label(label)
+        except KiwiError as e:
+            self.network_label = ""
+            self.errors.append("defaults.network_label: %s" % e)
         for h in self.hosts.values():
             vpn = h.role_settings_raw.get("vpn-server")
             if isinstance(vpn, dict) and VPN_UNUSED.intersection(vpn):

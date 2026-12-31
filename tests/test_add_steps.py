@@ -68,6 +68,71 @@ class StepsTest(unittest.TestCase):
         self.assertNotIn("--accept-plain-disk", addflow.command("debian", dict(FILLED, plain=None))[0])
         self.assertNotIn("--full", addflow.command("router", dict(FILLED, full="no"))[0])
 
+    def test_new_account_fields_follow_person(self):
+        people = {"accounts": True, "names": [], "new_account": True}
+        for place in [ui.add_controller_place(people), ui.add_device_place("phone", people=people)] + [
+                ui.add_device_place("pc", way, people=people) for way in ("vpn", "desktop", "managed")]:
+            rows = fields_of(place)
+            start = list(rows).index("person")
+            self.assertEqual(list(rows)[start:start + 3], ["person", "new_account", "display"])
+            self.assertEqual(rows["person"]["field"]["options"][-1], {"value": "+", "label": "New account…"})
+            self.assertEqual(rows["new_account"]["field"]["pattern"], ui.account_new_place()["parts"][0]["fields"][0]["pattern"])
+            self.assertFalse(rows["display"]["field"].get("required"))
+            if place["sub"] == "Managed desktop":
+                self.assertNotIn("role", rows)
+            else:
+                self.assertIn("Viewer", rows["role"]["field"]["help"])
+                if "manage" in rows:            # (right under the switch that shows it)
+                    self.assertEqual(list(rows).index("role"), list(rows).index("manage") + 1)
+                role = rows["role"]["field"]
+                self.assertEqual((role["value"], role["options"][0]["value"]), ("", ""))
+                self.assertEqual({o["label"] for o in role["options"][1:]}, {"Viewer", "Operator", "Admin", "Tech"})
+        self.assertNotIn("new_account", fields_of(ui.device_person_place("pc", "", people, None)))
+
+    def test_control_admins_still_accepts_role_for_roles(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from kiwiserver import controlsync
+        with mock.patch.object(controlsync, "admins_api", return_value={}) as admins, contextlib.redirect_stdout(io.StringIO()):
+            for option in ("--roles", "--role", "--rol", "--ro"):
+                args = cli.build_parser().parse_args(["control", "admins", "fleet.yaml", option, "on"])
+                cli.cmd_control(args)
+                self.assertEqual(admins.call_args.args[-1], "on")
+
+    def test_control_add_and_invite_account_options(self):
+        import contextlib
+        import io
+        import json
+        from unittest import mock
+        from kiwiserver import controlsync, util
+        api = mock.Mock()
+        self.enterContext(mock.patch.object(controlsync, "api_for", return_value=(api, "key")))
+        self.enterContext(mock.patch.object(controlsync, "remote_of", return_value={"url": "https://home"}))
+        for action, extra in (("add", ["desktop", "pc", "--manage"]), ("invite", [])):
+            api.call.return_value = (200, {"name": "pc", "link": "https://home/#join=abcd.ef", "reset_link": "secret", "person": "ada"})
+            args = ["control", action, "fleet.yaml"] + extra + ["--new-account", "ada", "--display", "Ada Bee", "--role", "operator"]
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cli.cmd_control(cli.build_parser().parse_args(args + ["--porcelain"]))
+            self.assertEqual(json.loads(out.getvalue())["reset_link"], "secret")
+            self.assertEqual(api.call.call_args.kwargs["timeout"], 600)
+            method, path, body = api.call.call_args.args
+            self.assertEqual((method, path, body["new_account"], body["display"], body["role"]),
+                             ("POST", "/api/" + action, "ada", "Ada Bee", "operator"))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cli.cmd_control(cli.build_parser().parse_args(args))
+            self.assertEqual(out.getvalue().count("secret"), 1)
+            api.call.return_value = (400, {"person": "ada", "error": "The account ada was created.", "reset_link": "secret"})
+            with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(util.KiwiError) as error:
+                cli.cmd_control(cli.build_parser().parse_args(args + ["--porcelain"]))
+            self.assertEqual(json.loads(out.getvalue())["person"], "ada")
+            self.assertNotIn("secret", str(error.exception))
+        api.call.reset_mock()
+        for extra in (["--person", "ada", "--new-account", "ada"], ["--role", "admin"], ["--display", "A"]):
+            with self.assertRaises(util.KiwiError):
+                cli.cmd_control(cli.build_parser().parse_args(["control", "add", "fleet.yaml", "phone", "mobile"] + extra))
+        api.call.assert_not_called()
+
     def test_a_device_is_asked_only_what_its_way_needs(self):
         groups = [{"name": "admins", "says": "everything", "admin": True}, {"name": "family", "says": "every app", "admin": False}]
         names = lambda *a, **kw: list(fields_of(ui.add_device_place(*a, groups=groups, pick="family", **kw)))  # noqa: E731

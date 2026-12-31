@@ -828,6 +828,8 @@ def questions(found=None):
              "help": "de, us, fr …: it matters when you type on one of them."},
             {"id": "locale", "label": "Language of the machines", "default": found["locale"], "advanced": True,
              "help": "Like de_DE.UTF-8 or en_US.UTF-8."},
+            {"id": "network_label", "label": "Network name", "default": "", "advanced": True,
+             "help": "Give this network a name of up to 40 characters, or leave it blank."},
             {"id": "domain", "label": "Name ending", "default": "home", "advanced": True,
              "help": "Your machines are called <name>.home. Keep home unless you know you need another; internal, corp "
                      "and mail are the other safe ones (not local)."},
@@ -1007,6 +1009,10 @@ def check(a):
     """{question id: what is wrong, in a sentence} for these answers; a machine's fields are
     `nodes.<number>.<field>`. Empty when all is well."""
     bad = {}
+    try:
+        config.network_label(a.get("network_label"))
+    except KiwiError as e:
+        bad["network_label"] = str(e)
     d = str(a.get("domain") or "home").strip(".").lower()
     if not d or not all(config._LABEL.match(x) for x in d.split(".")):
         bad["domain"] = "The name ending is made of letters, digits and hyphens, like home or my.corp."
@@ -1261,6 +1267,9 @@ def make(answers, fleet_dir, run=None):
         # a new network keeps the logs that name people briefly (privacy.py); one made before has none set
         "privacy": dict(privacy.NEW),
     }
+    label = config.network_label(a.get("network_label"))
+    if label:
+        defaults["network_label"] = label
     # the VPN's /16, at random unless chosen: two networks that link need their own
     defaults.update(mesh_settings(str(a.get("mesh") or "").strip() or free_mesh(str(a.get("lan_subnet") or ""))))
     m = a["master_name"]
@@ -1553,7 +1562,13 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                 prompt = "%s%s: " % (q["label"], " [%s]" % q["default"] if q.get("default") else "")
                 got = __import__("getpass").getpass(prompt) if q.get("secret") else read(prompt)
                 # a password is taken as typed, "-" and blanks too; "-" leaves any other answer out, a WireGuard key as well
-                if not q.get("secret") or q["id"] in ("exit_key", "exit_psk"):
+                if q["id"] == "network_label":
+                    try:
+                        value = config.network_label(got)
+                    except KiwiError as e:
+                        show(_wrap(str(e), "   "))
+                        continue
+                elif not q.get("secret") or q["id"] in ("exit_key", "exit_psk"):
                     got = got.strip()
                     value = "" if got == "-" else (got or q.get("default", ""))
                 else:

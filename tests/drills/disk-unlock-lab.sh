@@ -267,6 +267,9 @@ tang_host() {   # NAME ADDRESS RING
 # started from that disk alone; its first start is opened at its console. After that apply's own step (unlock.bind): Clevis and
 # the network in its initramfs, its own key on its Tang servers, Boot SSH.
 MC=m            # (which machine: `core` sets another)
+# Its LUKS header as a new installation makes it (luks.FORMAT_OPTIONS). HEADER= for cryptsetup's own, 16 KB: an adopted machine's, where two
+# bindings with an emergency key do not fit side by side: an apply lets them change places, the machine agent says "Run Apply"
+HEADER=${HEADER---luks2-metadata-size 64k --luks2-keyslots-size 16646144}
 ENCRYPT='set -eu
 IFS= read -r pw
 d=/dev/vdb m=/mnt/lab
@@ -282,7 +285,7 @@ type=linux
 P
 udevadm settle
 umask 077; k=$(mktemp /run/k.XXXXXX); printf %s "$pw" > $k
-cryptsetup luksFormat -q --type luks2 --pbkdf argon2id --pbkdf-memory 262144 --key-file $k ${d}3
+cryptsetup luksFormat -q --type luks2 HEADER --pbkdf argon2id --pbkdf-memory 262144 --key-file $k ${d}3
 cryptsetup open --key-file $k ${d}3 lab-root; rm -f $k
 mkfs.vfat -n EFI ${d}1 >/dev/null; mkfs.ext4 -q -L boot ${d}2; mkfs.ext4 -q -L root /dev/mapper/lab-root
 mkdir -p $m; mount /dev/mapper/lab-root $m; mkdir -p $m/boot; mount ${d}2 $m/boot; mkdir -p $m/boot/efi; mount ${d}1 $m/boot/efi
@@ -305,7 +308,7 @@ encrypted_up() {      # (MC and M: which machine; DISK_PW: its LUKS password)
     if ! host "$V domblklist $P-$MC" | grep -q " vda .*/$MC.qcow2"; then
         say "$P-$MC runs from its encrypted disk already"
     else
-        printf '%s\n' "${DISK_PW:-$PW}" | on $M "$ENCRYPT" || { say "FAIL $P-$MC: its system onto an encrypted disk"; return 1; }
+        printf '%s\n' "${DISK_PW:-$PW}" | on $M "${ENCRYPT/HEADER/$HEADER}" || { say "FAIL $P-$MC: its system onto an encrypted disk"; return 1; }
         on $M "sync; systemctl poweroff" >/dev/null 2>&1
         # (its last step can hang on the copy's lazy unmounts: off after a minute)
         host "for i in \$(seq 30); do [ \"\$($V domstate $P-$MC)\" = 'shut off' ] && break; sleep 2; done; $V destroy $P-$MC >/dev/null 2>&1
@@ -524,7 +527,7 @@ print(json.dumps(clientagent.unlock_tree(P + '-pc', fleet.raw['clients'][P + '-p
 }
 
 NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost add_page"        # (a network with its control node: net_up first)
-STEPS="bound boot_ssh boot_ssh_gone boot_ssh_way boot_ssh_switch automatic on_demand data_locked unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two rotate rotate_one removed data_disk groups"
+STEPS="bound boot_ssh boot_ssh_gone boot_ssh_way boot_ssh_switch automatic on_demand data_locked unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two two_proof two_rotate rotate rotate_one removed data_disk groups"
 
 # ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
 # role writes it; the network's settings name it. Its binding is made by data_disks, as an apply makes it
@@ -941,7 +944,7 @@ data_up() {
         umask 077; mkdir /var/lib/kiwi-lab-data /mnt/data
         cd /var/lib/kiwi-lab-data; truncate -s 64M volume.img
         test -f volume.img
-        cryptsetup luksFormat -q --type luks2 --sector-size 512 --pbkdf argon2id --pbkdf-memory 262144 --key-file=- volume.img      # (an ISO does not mount on sectors of 4096)
+        cryptsetup luksFormat -q --type luks2 --luks2-metadata-size 64k --luks2-keyslots-size 16646144 --sector-size 512 --pbkdf argon2id --pbkdf-memory 262144 --key-file=- volume.img      # (as luks.FORMAT_OPTIONS; an ISO does not mount on sectors of 4096)
         dev=$(losetup --find --show volume.img)
         udevadm settle
         uuid=$(cryptsetup luksUUID "$dev")
@@ -1259,6 +1262,94 @@ step_two() {
     kiwi unlock "$L/fleet.yaml" $P-m --bind --quiet 2>&1 | sed 's/^/    /'
 }
 
+# ---- a new binding counts when all the Tang servers it requires opened the disk, not when an emergency key did (backlog 779) --------------
+# t2 there or away, the emergency key open (a person's Unlock disk) or closed; its system disk and a data disk, by an apply's steps and by the
+# machine agent's own. Each case ends with a power cut. RELEASE=FOLDER: another checkout's lib, to see what it does in the last case
+bindings() {    # sys|data: "old" (t1 alone), "new" (both required, or the emergency key on either), or how many keys its bindings have. By its
+    # tokens: Debian 13's `clevis luks list` shows the emergency part of such a policy only
+    local d n; d=$(on $M "if [ $1 = sys ]; then blkid -t TYPE=crypto_LUKS -o device | grep -v loop; else losetup -j /var/lib/kiwi-lab-data/volume.img | cut -d: -f1; fi")
+    n=$(kids_of "$d" | wc -w); case $n in 1) echo old ;; 4) echo new ;; *) echo "$n keys" ;; esac
+}
+both_are() { local s d; s=$(bindings sys) d=$(bindings data); echo "system disk: $s, data disk: $d"; [ "$s$d" = "$1$1" ]; }
+data_open() { on $M 'for i in $(seq 40); do grep -qx kiwi-data /mnt/data/proof 2>/dev/null && exit 0; sleep 1; done; exit 1'; }
+emergency() {   # open: a person's Unlock disk (its minutes; t1 has the emergency key of the way its settings name). shut
+    if [ "$1" = open ]; then kiwi unlock "$L/fleet.yaml" $P-m --quiet >/dev/null 2>&1; said | grep -q "now:[^ ]*$P-m.now,"
+    else on $T1 "/usr/local/sbin/kiwi-tang-keys podman kn-tang-t1 0 close $P-m $P-m.now" >/dev/null; ! said | grep -q "$P-m.now,"; fi; }
+# away: the machine does not reach t2, in its boot system neither, while the control node still asks it over SSH. (With its container off an apply
+# stops before it binds: it asks every Tang server first)
+t2_is() {
+    on $T2 "nft delete table inet kiwi_lab 2>/dev/null; podman start kn-tang-t2 >/dev/null"
+    if [ "$1" = away ]; then on $T2 "nft add table inet kiwi_lab && nft add chain inet kiwi_lab in '{ type filter hook prerouting priority -300; }' && nft add rule inet kiwi_lab in ip saddr $M tcp dport 7500 drop"
+        ! on $M "timeout 4 bash -c 'exec 3<>/dev/tcp/$T2/7500'" 2>/dev/null
+    else on $M "timeout 4 bash -c 'exec 3<>/dev/tcp/$T2/7500'"; fi; }
+agent_binds() { # the machine agent's own step (machineagent.SCRIPT, rings) with the files that its pieces have
+    kpy "
+import os, re
+from kiwiserver import luks, machineagent
+os.environ['KIWI_AGENT_REPORTS'] = '1'
+m, eng = h('m'), '/var/lib/kiwi-lab-engine'
+files = cli.ring_tree_files(fleet, roles, ms, m)
+s = machineagent.SCRIPT
+body = luks.TANG_ROOM + '\n'.join(re.search(r'^%s\(\) \{.*?^\}' % f, s, re.S | re.M).group(0) for f in ('own_disks', 'apply_lock', 'ring_bind', 'rings'))
+put = ''.join('cat > %s/a-b/%s <<\'X\'\n%sX\n' % (eng, name, text.decode()) for name, (text, _mode) in files.items())
+print(remote.run(tgt('m'), 'rm -rf %s; mkdir -p %s/a-b/kiwi/unlock; echo a b > %s/current; cd /\n%seng=%s\n' % (eng, eng, eng, put, eng)
+                 + 'cat > /run/kiwi-lab-agent <<\'AGENT\'\neng=%s\n%s\nrings\nAGENT\nbash /run/kiwi-lab-agent >/dev/null 2>&1 </dev/null; cat %s/rings' % (eng, body, eng)).decode().strip())" | tail -n 1; }
+start_over() {  # both disks on t1 alone, both servers there
+    t2_is there; emergency shut; setm "{'rings': ['t1'], 'threshold': None, 'minutes': 5, 'ssh': True, 'at_boot': 'automatic'}"; apply_disk >/dev/null; both_are old; }
+
+step_two_proof() {
+    say "== Two Tang servers required: a new binding is proven by both, never by the emergency key (779)"
+    local t2 key who o want
+    kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet; runs
+    on $M "test -e /var/lib/kiwi-lab-data" && data_down
+    data_up || { check 1 "The lab could not prepare the encrypted data disk."; return 1; }
+    for who in apply agent; do for t2 in there away; do for key in shut open; do
+        want=new; [ $t2 = there ] || want=old
+        say "-- by the $([ $who = apply ] && echo 'control node' || echo "machine's agent"), t2 $t2, the emergency key $key"
+        o=$(start_over); check $? "both disks are bound to t1 alone ($o)"
+        setm "{'rings': ['t1', 't2'], 'threshold': 2}"
+        [ $t2 = there ] || { t2_is away; check $? "$P-m does not reach t2"; }
+        if [ $key = open ]; then emergency open; check $? "Unlock disk opened its emergency key on t1"; fi
+        if [ $who = apply ]; then o=$(apply_disk | grep -E "opens as before|binding|did not open|unlocked by" | sed 's/^ *//' | command cut -c1-170); else o=$(agent_binds); fi
+        [ $key = shut ] || said | grep -q "$P-m.now,"; check $? "the emergency key was $key all the time"
+        [ -z "$o" ] || sed 's/^/     /' <<<"$o"
+        o=$(both_are $want); check $? "$want ones: $o"
+        emergency shut; o=$(tang_start) && by_tang; check $? "a power cut$([ $t2 = there ] || echo ', t2 still away'): Tang opened it ($o)"
+        data_open; check $? "its data disk is open"
+    done; done; done
+    t2_is there
+    if [ -n "${RELEASE:-}" ]; then
+        say "-- the same with $RELEASE: t2 away, the emergency key open"
+        start_over >/dev/null; setm "{'rings': ['t1', 't2'], 'threshold': 2}"; t2_is away; emergency open
+        KPY_TOP=$RELEASE apply_disk >/dev/null; o=$(both_are old); say "     $o"
+        emergency shut; cut m; o=$(waits 45); check $? "a power cut: it waits ($o)"
+        t2_is there; o=$(opens 120); check $? "t2 is back: it runs ($o)"
+    fi
+}
+
+step_two_rotate() {
+    say "== Two Tang servers required, one away: a rotation waits and says so, a new LUKS password does not"
+    local o k n
+    runs; on $M "test -e /var/lib/kiwi-lab-data" || data_up || { check 1 "The lab could not prepare the encrypted data disk."; return 1; }
+    start_over >/dev/null; setm "{'rings': ['t1', 't2'], 'threshold': 2}"; apply_disk >/dev/null; o=$(both_are new); check $? "both disks need both ($o)"
+    k=$(thp); t2_is away; emergency open
+    kiwi rotate "$L/fleet.yaml" ring t1 > "$L/rotate.txt" 2>&1; n=$?; sed 's/^/    /' "$L/rotate.txt"
+    [ "$n" != 0 ] && [ "$(grep -c "$P-m waits: " "$L/rotate.txt")" = 1 ]; check $? "Rotate keys of t1 with t2 away and the emergency key open: $P-m waits, said once"
+    [[ " $(kids_m) " == *" $k "* ]] && [ "$(thp)" != "$k" ]; check $? "it is bound to its key before, and t1 has a new one"
+    kiwi rotate "$L/fleet.yaml" luks $P-m 2>&1 | sed 's/^/    /'
+    kpy "
+from kiwiserver import luks
+print(remote.run(tgt('m'), '''k=\$(mktemp /run/k.XXXXXX); cat > \$k
+for d in \$(blkid -t TYPE=crypto_LUKS -o device); do cryptsetup open --test-passphrase --key-file=\$k \$d && echo opens; done; rm -f \$k''', data=luks.current_key(h('m')).encode()).decode().count('opens'))" | grep -qx 2
+    check $? "Rotate LUKS password with t2 away: the new one opens both disks"
+    emergency shut; t2_is there; o=$(tang_start) && by_tang; check $? "t2 is back, a power cut: opened by the binding of before ($o)"
+    kiwi rotate "$L/fleet.yaml" ring t1 2>&1 | sed 's/^/    /'; n=$(thp)
+    [[ " $(kids_m) " == *" $n "* && " $(kids_m) " != *" $k "* ]]; check $? "the same rotation again: bound to the new key (${k:0:12}… -> ${n:0:12}…)"
+    o=$(both_are new); check $? "$o"
+    o=$(tang_start) && by_tang; check $? "a power cut: the new keys opened it ($o)"; data_open; check $? "its data disk is open"
+    data_down; check $? "The lab detached the data disk."
+}
+
 # ---- a whole network without a master, its control node on a fourth VM (PREFIX-ctl, SUBNET.40, 2 GB) on this checkout -------------------
 # Everything of it is made by real applies: the machines adopted from here, the network then given to its control node, whose page does
 # the rest (lab-page.py, as a person presses its buttons). ON_CTL=1 points kiwi and kpy there: the network's data in the control node's RAM.
@@ -1356,7 +1447,7 @@ step_net_up() {
     own_control; check $? "the control node runs this checkout, its store open"
 }
 
-kids_m() { local d; d=$(on $M "blkid -t TYPE=crypto_LUKS -o device" | head -n 1); kids_of "$d"; }        # the keys its system disk's binding is made with
+kids_m() { local d; d=$(on $M "blkid -t TYPE=crypto_LUKS -o device" | grep -v loop | head -n 1); kids_of "$d"; }        # the keys its system disk's binding is made with
 key_of() { on "$1" "podman exec kn-tang-$2 cat /db/machines/$P-m.thp" 2>/dev/null; }                     # ADDRESS RING: the machine's own key there
 apply_page() { local n a=(); for n; do a+=("$P-$n"); done; page run apply "${a[@]}"; }                       # Apply on these machines' pages, or Apply all
 tang_start() { cut $MC; opens "${1:-200}"; }                                                                    # a power cut of the machine: it opens by itself

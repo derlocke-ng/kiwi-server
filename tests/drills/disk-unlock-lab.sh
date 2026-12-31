@@ -17,7 +17,7 @@
 #   tests/drills/disk-unlock-lab.sh core_way   the same machine: a new way to its Tang server, a power cut while Boot SSH is only staged
 #   tests/drills/disk-unlock-lab.sh net_up     after `up`: the same machines as a whole network by real applies, without a master, with a
 #                                            control node on PREFIX-ctl (SUBNET.40) that runs this checkout; then these steps, on its page:
-#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_cut pc_unbind
+#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_cut pc_old_away pc_unbound_cut pc_unbind
 #   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
@@ -526,7 +526,7 @@ print(json.dumps(clientagent.unlock_tree(P + '-pc', fleet.raw['clients'][P + '-p
     unlocked; kiwi unlock "$L/fleet.yaml" $P-m --bind --quiet 2>&1 | sed 's/^/    /'
 }
 
-NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_cut pc_unbind"        # (a network with its control node: net_up first)
+NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_cut pc_old_away pc_unbound_cut pc_unbind"        # (a network with its control node: net_up first)
 STEPS="bound boot_ssh boot_ssh_gone boot_ssh_way boot_ssh_switch automatic on_demand data_locked unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two two_proof two_rotate rotate rotate_one removed data_disk groups"
 
 # ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
@@ -1840,13 +1840,49 @@ util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"; }
 pc_told() { pc_now; pc 'f=/var/lib/kiwi-client/unlock.json; ! grep -q "\"sss\"" $f && [ "$(grep -o "\"url\"" $f | wc -l)" = 2 ]'; }        # (one of two: no emergency part)
 pc_one() { pc_now; pc 's=/var/lib/kiwi-client; [ "$(clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | cut -d: -f1)" = "$(cat $s/unlock.slot)" ] && [ "$(sha256sum < $s/unlock.json | cut -d" " -f1)" = "$(cat $s/unlock.sum)" ] && [ ! -e $s/unlock.before ]'; }
 
+pc_named() { pc_now; [ "$(pc 'grep -oE "http://[0-9.]+" /var/lib/kiwi-client/unlock.json | sort -u | tr "\n" " "')" = "$1" ]; }
+pc_to() {       # RINGS "URL URL ": its settings name these, and its disk is bound to them (by its person where its agent cannot)
+    pc_rings "$1"; within 900 pc_named "$2" >/dev/null || return 1
+    pc_binds; within 700 pc_one; }
+pc_binds() { [ -n "$(pc 'cat /var/lib/kiwi-client/unlock.slot 2>/dev/null')" ] || { printf '%s' "$PW" | pc "/usr/local/sbin/kiwi-client-agent bind --stdin >/run/pc.log 2>&1" && say "     (its person bound it)"; }; }
+pc_off() {      # WHEN COMMAND...: it goes off at that step of the change that COMMAND makes
+    local o; M=$PC cutter "$1" any; o=$(M=$PC boot_id); shift; "$@"
+    for i in $(seq 40); do [ "$(M=$PC boot_id)" = "$o" ] || return 0; pc "rm -f /run/kiwi-client-agent.last; systemctl start --no-block kiwi-client-agent.service"; sleep 15; done; return 1; }
+pc_no_rings() { kpy "
+import yaml
+raw = yaml.safe_load(open(fleet.path)); raw['clients'][P + '-pc'].pop('unlock', None)
+util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"; }
+
+step_pc_old_away() {
+    say "== A PC goes off in the middle of a new binding, and its old Tang server is gone when it starts"
+    local ON_CTL=1 o
+    pc_to "'t1'" "http://$T1 "; check $? "bound to t1 alone: $(pc_state)"
+    pc_off bind pc_rings "'t1', 't2'"; check $? "off after the new binding, to one of t1 and t2"
+    host "$V destroy $P-tang >/dev/null"; o=$(pc_starts); check $? "t1's machine is off: it starts without a password, by t2 ($o): $(pc_state)"
+    o=$(within 700 pc_one); check $? "   one binding, the one its agent knows ($o): $(pc_state)"
+    o=$(pc_starts); check $? "   a power cut, t1 still off: it starts without a password ($o)"
+    host "$V start $P-tang >/dev/null"; within 120 on $T1 true >/dev/null; check $? "t1 is back"
+}
+
+step_pc_unbound_cut() {
+    say "== A PC goes off right after its disk was unbound, and its settings name the same Tang server again"
+    local ON_CTL=1 o
+    pc_to "'t2'" "http://$T2 "; check $? "before: bound to t2: $(pc_state)"
+    pc_off unbind pc_no_rings; check $? "off right after its disk was unbound"
+    pc_rings "'t2'"         # (before it is up again: it hears no second time that it is to unbind)
+    host "$V destroy $P-n >/dev/null 2>&1; $V start $P-n >/dev/null"; sleep 30; ! M=$PC up_now; check $? "it waits for its LUKS password: no binding is left"
+    printf '%s\n' "$PW" | host "cat > $D/n.keys.new && mv $D/n.keys.new $D/n.keys"
+    o=$(M=$PC opens 120); check $? "its password opens it ($o): $(pc_state 2>/dev/null)"
+    o=$(within 300 pc_unnoted); check $? "its agent knows that the binding is gone ($o): $(pc_state 2>/dev/null)"
+    pc_binds; o=$(within 700 pc_one); check $? "bound to t2 again ($o): $(pc_state)"
+    o=$(pc_starts); check $? "a power cut: it starts without a password ($o)"
+}
+pc_unnoted() { pc_now; [ "$(pc 'cat /var/lib/kiwi-client/unlock.slot 2>/dev/null; clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | wc -l')" = 0 ] || pc_one; }
+
 step_pc_unbind() {
     say "== The PC's settings name no Tang server any more"
     local ON_CTL=1 s
-    kpy "
-import yaml
-raw = yaml.safe_load(open(fleet.path)); raw['clients'][P + '-pc'].pop('unlock', None)
-util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"
+    pc_no_rings
     s=$(within 400 pc_free); check $? "its agent unbinds its disk ($s): $(pc_state)"
     ! pc "ls /var/lib/kiwi-client | grep '^unlock' | grep -vE 'told|tried'"; check $? "and keeps no file of it"
 }

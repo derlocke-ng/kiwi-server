@@ -603,8 +603,8 @@ if [ "${1:-}" = leave ]; then
     flock -w 60 9 || { systemctl stop -q kiwi-client-agent.service 2>/dev/null; flock -w 10 9; }
     err=$(mktemp) || exit 1; trap 'rm -f "$err"' EXIT
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
-    # Do not take away the boot network if the disk can only open through it.
-    if [ -n "$slot" ] || [ -s "$st/away.slot" ] || [ -s "$st/away.rollback" ]; then
+    # Do not take away the boot network if the disk can only open through it. (Without that part a person leaves whatever the disk says)
+    if [ -e "$st/boot.sum" ] || [ -s "$st/away.slot" ] || [ -s "$st/away.rollback" ]; then
         [ -n "$dev" ] && head=$(LC_ALL=C cryptsetup luksDump "$dev" 2>/dev/null) && active=$(disk_slots <<< "$head") &&
             grep -qvxF -e "$slot" -e "$(cat "$st/away.slot" 2>/dev/null)" -e "$(cat "$st/away.rollback" 2>/dev/null)" <<< "$active" ||
             { echo "The agent cannot confirm another way to open the disk. Check the disk before leaving." >&2; exit 1; }
@@ -613,10 +613,10 @@ if [ "${1:-}" = leave ]; then
     if [ -s "$st/away.slot" ] || [ -s "$st/away.rollback" ]; then
         [ -n "$dev" ] && away_gone "$dev" || { echo "The disk still has its binding for away from home. The agent stays installed." >&2; exit 1; }
     fi
-    if [ -n "$slot" ] && grep -qxF "$slot" <<< "$active"; then
-        can_unbind "$dev" "$slot" && clevis luks unbind -d "$dev" -s "$slot" -f </dev/null >/dev/null 2>&1 ||
-            { echo "The disk still has its binding for home. The agent stays installed." >&2; exit 1; }
-        echo "The network's Tang servers no longer unlock the disk."
+    if [ -n "$slot" ] && [ -n "$dev" ]; then
+        if can_unbind "$dev" "$slot"; then clevis luks unbind -d "$dev" -s "$slot" -f </dev/null >/dev/null 2>&1 && echo "The network's Tang servers no longer unlock the disk." ||
+            echo "The disk keeps its binding to the network's Tang servers (slot $slot): it could not be removed."
+        else echo "The disk still unlocks through the network's Tang servers. It has no other way in."; fi
     fi
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
     nft delete table ip kiwi_client_near 2>/dev/null; nft delete table ip kiwi_client_way 2>/dev/null; ip route flush proto 76 2>/dev/null

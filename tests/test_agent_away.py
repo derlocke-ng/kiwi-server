@@ -312,15 +312,22 @@ class TestTheDisk(Agent):
         self.assertTrue(self.read("state/boot.sum"))
         self.assertTrue(self.read("sys/initramfs-tools/hooks/kiwi-away"))
 
-    def test_leaving_retries_a_failed_unbind(self):
+    def test_leaving_goes_on_when_the_binding_for_home_stays(self):
         self.ready_to_leave()
         self.w("keeps.1", "")
-        self.run_agent("leave", rc=1)
+        self.assertIn("could not be removed", self.run_agent("leave"))
         self.assertEqual(self.disk(), {"0": "password", "1": "home"})
-        self.assertEqual(self.read("state/unlock.slot"), "1\n")
-        os.remove(self.t + "/keeps.1")
-        self.run_agent("leave")
-        self.assertEqual(self.disk(), {"0": "password"})
+        self.assertFalse(os.path.exists(self.t + "/state"))
+
+    def test_leaving_without_the_part_for_away_from_home(self):
+        """As before it existed: a disk that only the network's Tang servers open keeps nobody in the network."""
+        self.ready_to_leave()
+        for name in ("boot.sum", "away.slot", "away.sum", "away.json"):
+            os.remove(self.t + "/state/" + name)
+        self.disk({"1": "home"})
+        self.assertIn("It has no other way in.", self.run_agent("leave"))
+        self.assertEqual(self.disk(), {"1": "home"})
+        self.assertFalse(os.path.exists(self.t + "/state"))
 
     def test_leaving_waits_for_a_failed_rollback(self):
         self.ready_to_leave()

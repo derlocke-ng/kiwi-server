@@ -41,7 +41,7 @@ PEER_FILE = "/var/lib/kiwi-tang-lists/lists"   # ...those lists, as the control 
 SANE = 10 ** 15                                # a list's number is milliseconds since 1970 at most: a Tang server saying more is not believed
 LISTS = "secrets/tang_lists.json"              # {"MACHINE/TANG SERVER": [number, [names]]}: the lists as the control node numbered them
 GONE = "secrets/tang_gone.json"                # {"MACHINE/TANG SERVER": [names]}: keys of removed machines it still has (it was away)
-RENEWED = "secrets/tang_renewed.json"          # {PC: when}: it has a new key of its own, and its disk is still bound to the one before
+RENEWED = "secrets/tang_renewed.json"          # {PC: [home, away]} holds the expected binding checksums. Older entries only have a date.
 APPLIED = "secrets/tang_bound.json"            # {MACHINE: {"rings": [...], "threshold": N}}: what its disk was bound to last
 
 # in the Tang server's container (sh -s -- COMMAND ARG...). Never set -x: it handles private keys. The folder in memory is
@@ -538,15 +538,15 @@ def renewed(fleet):
     return sorted(unlock_json(fleet, RENEWED))
 
 
-def note_renewed(fleet, name, on=True):
+def note_renewed(fleet, name, expected=True):
     with _LOCK:
         known = unlock_json(fleet, RENEWED)
-        if (name in known) == on:
-            return
-        if on:
-            known[name] = int(time.time())
-        else:
+        if expected:
+            known[name] = expected
+        elif name in known:
             del known[name]
+        else:
+            return
         util.write_text(fleet.resolve_path(RENEWED), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
 
 

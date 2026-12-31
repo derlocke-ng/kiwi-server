@@ -17,6 +17,7 @@ from .util import KiwiError
 
 PART = "-public"
 VALUES = (("off", "Off"), ("on-demand", "On demand"), ("automatic", "Automatic"))
+APPLY = "tang_public_apply"             # Each ring waits here until both its server and the masters have been applied.
 TIMES = "unlock_away"                   # {NAME: {"until": seconds since 1970, "hours": N, "by": who}}
 PORTS = "secrets/tang_ports.json"       # {MASTER: [the public ports it was told to have open]}
 FIRST = 7590                            # the port of a public part on its own machine; tangkeys.PEER_PORT is the next one
@@ -68,7 +69,7 @@ def on_image(facts):
 def setting(block):
     u = (block or {}).get("unlock")
     got = u.get("away") if isinstance(u, dict) else None
-    return got if got in dict(VALUES) else "off"
+    return got if isinstance(got, str) and got in dict(VALUES) else "off"
 
 
 def problems(clients):
@@ -77,8 +78,8 @@ def problems(clients):
     for n, b in (clients.items() if isinstance(clients, dict) else ()):
         u = b.get("unlock") if isinstance(b, dict) else None
         got = u.get("away") if isinstance(u, dict) else None
-        if got is not None and got not in dict(VALUES) and got is not False:        # (YAML reads a bare `off` as false)
-            out.append("clients.%s.unlock.away: on-demand, automatic or off" % n)
+        if got is not None and got is not False and (not isinstance(got, str) or got not in dict(VALUES)):        # (YAML reads a bare `off` as false)
+            out.append("Use on-demand, automatic or off for clients.%s.unlock.away." % n)
     return out
 
 
@@ -281,7 +282,13 @@ def _free_port(server):
     return next(str(p) for p in range(FIRST, FIRST + 400) if str(p) not in taken)
 
 
-def switch(fleet, servers, ring, on):
+def check_modules(ms):
+    for module, keys in (("tang", {"public"}), ("vpn-server", {"unlock_public", "unlock_public_closed"})):
+        if module not in ms.names() or not keys.issubset(s.key for s in ms.get(module).settings):
+            raise KiwiError("Update the Tang and VPN server modules before making Tang public.")
+
+
+def switch(fleet, servers, ring, on, roles=None, ms=None):
     """Publicly available on or off, into the fleet file. Off: the masters close the port and the public part answers nobody, at once; the applies
     after it take the container and the forward away. (the machines that need an apply, {machine: why it could not be told})."""
     from . import config, rings
@@ -293,16 +300,28 @@ def switch(fleet, servers, ring, on):
     now = of(server)
     need = [server.name] + [m.name for m, _a in ways(fleet, server)]
     if on == (ring in now):
-        return [], {}
+        from . import fleetstate
+        pending = fleetstate.read(fleet.dir).get(APPLY) or {}
+        return (need if pending.get(ring) is on else []), {}
     if on:
         now[ring] = _free_port(server)
     else:
         now.pop(ring)
-    rings.write_tang(fleet.path, server, "public", {r: now[r] for r in sorted(now)})
+    import yaml
+    text = rings.tang_text(fleet.path, server, "public", {r: now[r] for r in sorted(now)})
+    fresh = config.Fleet.of(fleet.path, yaml.safe_load(text))
+    errors = fresh.errors
+    if on:
+        from . import cli, names, roles as rolesmod
+        ms = ms or cli.modset(fresh)
+        check_modules(ms)
+        fresh.preview_secrets()
+        names.assign(fresh, ms)
+        errors = cli.check(fresh, roles or rolesmod.discover(), ms, fresh.hosts.values(), strict=False)
+    if errors:
+        raise KiwiError(errors[0])
+    util.write_text(fleet.path, text, 0o600)
     server.module_settings.setdefault("tang", {})["public"] = now
-    fresh = config.Fleet.load(fleet.path)
-    if fresh.errors:
-        raise KiwiError(fresh.errors[0])
     if on:
         return need, {}
     failed = tell_ports(fresh, servers)

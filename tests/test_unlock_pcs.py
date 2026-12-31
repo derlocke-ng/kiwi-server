@@ -1,6 +1,8 @@
 """Unlock disk of a PC or laptop with Kiwi Agent (backlog 461; docs/design/unlock.md, "Who may be unlocked"): its Tang servers answer
 for it for its minutes, it says that it waits wherever a machine does, in the same words, and "Unlock all" never opens one."""
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -73,8 +75,19 @@ class TestUnlockDisk(Base):
         f, sent = self.network(), []
         with mock.patch.object(cli, "waits_for_tang", return_value={"fig", "dev-1"}), mock.patch.object(unlock, "waiting_place", return_value=None), \
                 mock.patch.object(cli, "unlock_by_control", lambda fleet, names, args: sent.append(names) or True):
-            cli.main(["unlock", f.path, "--all"])
-        self.assertEqual(sent, [["fig"]])
+            self.assertEqual(cli.main(["unlock", f.path, "--all"]), 0)
+            self.assertEqual(sent, [["fig"]])
+            with mock.patch.object(cli, "waits_for_tang", return_value={"dev-1"}):
+                self.assertEqual(cli.main(["unlock", f.path, "--all"]), 0)
+                self.assertEqual(sent, [["fig"]])
+            self.assertEqual(cli.main(["unlock", f.path, "dev-1"]), 0)
+            self.assertEqual(sent, [["fig"], ["dev-1"]])
+
+
+def binding(fleet, home, away=None):
+    lines = clientagent.profile(fleet, "dev-1", unlock=home, away=away).splitlines()
+    sums = {k: hashlib.sha256(base64.b64decode(v)).hexdigest()[:12] for k, v in (x.split(maxsplit=1) for x in lines if x.startswith(b"unlock"))}
+    return [sums[b"unlock"], sums.get(b"unlock_away", "")]
 
 
 class TestANewTangKey(Base):
@@ -83,6 +96,8 @@ class TestANewTangKey(Base):
     def setUp(self):
         super().setUp()
         self.s = Sandbox(self)
+        self.enterContext(mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.tmp))
+        self.enterContext(mock.patch.dict(tangkeys._HEARD, clear=True))
 
     def ask(self, server, ring, command, names, minutes=0, number=None):
         return self.s.t(command, *([str(minutes)] if minutes else []), *sorted(names)).stdout
@@ -107,10 +122,43 @@ class TestANewTangKey(Base):
             self.assertEqual(tangkeys.renewed(f), ["dev-1"])
             rotate.pc_tang(f, "dev-1", {"rings": ["infra"]}, self.servers(f), say=lambda *_a: None)      # cut off and asked for again: the same key
             self.assertEqual(self.adv("dev-1"), new)
+            tree = clientagent.unlock_tree("dev-1", f.raw["clients"]["dev-1"], self.servers(f), cli._pc_adv(f))
+            home, _ = binding(f, tree)
+            for report in ("", "bound_to 0123456789ab", "bound_to %s\naway_to 0123456789ab" % home):
+                clientagent.keep(self.tmp, "dev-1", report.encode())
+                with self.assertRaises(KiwiError):
+                    rotate.pc_tang_done(f, "dev-1", {"rings": ["infra"]}, self.servers(f))
+                self.assertEqual(self.adv("dev-1.old"), was)
+            clientagent.keep(self.tmp, "dev-1", ("bound_to " + home).encode())
+            changed = {"rings": ["infra"], "via": {"infra": "http://192.168.9.9:7500"}}
+            with self.assertRaises(KiwiError):
+                rotate.pc_tang_done(f, "dev-1", changed, self.servers(f))
+            self.assertEqual(self.adv("dev-1.old"), was)
             rotate.pc_tang_done(f, "dev-1", {"rings": ["infra"]}, self.servers(f), say=lambda *_a: None)
         self.assertFalse(os.path.exists(os.path.join(self.s.db(), "machines", "dev-1.old.jwk")))
         self.assertFalse(self.s.answers("dev-1"))               # On demand again
         self.assertEqual((self.adv("dev-1"), tangkeys.renewed(f)), (new, []))
+
+    def test_a_failed_refresh_cannot_retire_the_only_working_key(self):
+        f = self.network()
+        servers, name = self.servers(f), "dev-1"
+        block = f.raw["clients"][name]
+        def ask(server, ring, command, names, **kwargs):
+            if command == "keys":
+                raise KiwiError("Tang did not answer.")
+            return self.ask(server, ring, command, names, **kwargs)
+        with mock.patch.object(tangkeys, "ask", self.ask):
+            old = clientagent.unlock_tree(name, block, servers, cli._pc_adv(f))
+        clientagent.keep(self.tmp, name, ("bound_to " + binding(f, old)[0]).encode())
+        tangkeys.note_renewed(f, name, binding(f, old))  # A previous attempt left its own expectation.
+        with mock.patch.object(tangkeys, "ask", ask):
+            with self.assertRaisesRegex(KiwiError, "did not answer"):
+                rotate.pc_tang(f, name, block["unlock"], servers)
+            self.assertEqual(clientagent.unlock_tree(name, block, servers, cli._pc_adv(f)), old)
+            self.assertEqual(tangkeys.renewed(f), [])
+            with self.assertRaises(KiwiError):
+                rotate.pc_tang_done(f, name, block["unlock"], servers)
+            self.assertEqual(json.loads(self.adv(name + ".old")), old["pins"]["tang"][0]["adv"])
 
     def test_with_an_emergency_key_and_without_a_tang_server(self):
         two = {"rings": ["infra", "home"]}
@@ -129,6 +177,13 @@ class TestANewTangKey(Base):
             cli.main(["rotate", f.path, "tang", "dev-1", "fig"])
             cli.main(["rotate", f.path, "tang", "dev-1", "--bound"])
         self.assertEqual(done, [("pc", "dev-1", ["infra"]), ("machine", "fig"), ("bound", "dev-1")])
+
+    def test_a_repeated_laptop_never_selects_all_machines(self):
+        f = self.network()
+        with mock.patch.object(rotate, "machine_tang") as machine, mock.patch.object(rotate, "pc_tang") as pc:
+            self.assertEqual(cli.main(["rotate", f.path, "tang", "dev-1", "dev-1"]), 0)
+            machine.assert_not_called()
+            self.assertEqual([c.args[1] for c in pc.call_args_list], ["dev-1"])
 
     def test_removed_meanwhile(self):
         f = self.network()
@@ -278,10 +333,16 @@ class TestOnTheControlNode(FormsBase):
         old, new = (hashlib.sha256(x).hexdigest()[:12] for x in (b'{"t":1}', b'{"t":2}'))
         profile = b"kind x\nunlock " + base64.b64encode(b'{"t":2}') + b"\n"
         row = {"name": "dev-1", "state": "on", "seen": 0, "facts": {"unlock": "bound", "bound_to": old}}
-        tangkeys.note_renewed(f, "dev-1")
-        run = lambda argv, **k: ran.append(argv[len(self.c.kiwi):]) or subprocess.CompletedProcess(argv, 0, "", "")     # noqa: E731
+        tangkeys.note_renewed(f, "dev-1", [new, ""])
+        def run(argv, **kwargs):
+            if "--bound" in argv:
+                self.assertEqual(kwargs["env"].get("KIWI_AGENT_REPORTS"), self.c.reports_dir)
+            ran.append(argv[len(self.c.kiwi):])
+            return subprocess.CompletedProcess(argv, 0, "", "")
         with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (profile, "x")), \
                 mock.patch("kiwiserver.control.subprocess.run", run), mock.patch.object(self.c, "_sync_store", lambda: None):
+            with mock.patch.object(self.c, "_client_profile", return_value=(b"unlock " + base64.b64encode(b'{"t":1}'), "x")):
+                self.assertEqual((self.c.pc_bind_tick(now=0), ran), ([], []))
             row["state"] = "away"
             self.assertEqual((self.c.pc_bind_tick(now=0), ran), ([], []))
             row["state"] = "on"
@@ -309,7 +370,7 @@ class TestOnTheControlNode(FormsBase):
             self.assertEqual((self.c.pc_bind_tick(now=20010), ran), ([], []))
 
     def test_its_slot_for_away_from_home_is_bound_the_same_way(self):
-        """Its first one, and a new key there: `rotate tang` is over once both slots are on the new keys, or its header has no room for that one."""
+        """Only the two new bindings together allow retirement."""
         import base64
         import hashlib
         import subprocess
@@ -319,9 +380,10 @@ class TestOnTheControlNode(FormsBase):
         lines = [b"unlock " + base64.b64encode(b'{"t":1}'), b"unlock_away " + base64.b64encode(b'{"t":1,"new":1}')]
         run = lambda argv, **k: ran.append(argv[len(self.c.kiwi) + 2:]) or subprocess.CompletedProcess(argv, 0, "", "")     # noqa: E731
         lend, over, bound = ["dev-1", "--lend"], ["dev-1", "--lend", "--over"], ["tang", "dev-1", "--bound"]
-        for facts, renewed, want in (({}, False, [lend, over]), ({"away_to": old}, True, [lend, bound]), ({"away_to": old, "away_full": new}, True, [bound])):
+        for facts, renewed, want in (({}, False, [lend, over]), ({"away_to": old}, True, [lend, bound]), ({"away_to": old, "away_full": new}, True, []),
+                                      ({"away_boot": "image"}, True, []), ({"away_to": new}, False, [])):
             row = {"name": "dev-1", "state": "on", "seen": 990, "facts": dict(facts, bound_to=home)}
-            tangkeys.note_renewed(f, "dev-1", renewed)
+            tangkeys.note_renewed(f, "dev-1", [home, new] if renewed else False)
             del ran[:]
             self.c.__dict__.pop("_pc_bind_tried", None)
             with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (b"\n".join(lines) + b"\n", "x")), \
@@ -331,6 +393,16 @@ class TestOnTheControlNode(FormsBase):
                 if len(want) > 1:
                     self.c.pc_bind_tick(now=1010)
             self.assertEqual(ran, want, facts)
+
+    def test_ring_off_confirmation_names_the_only_laptop(self):
+        self.log_in()
+        self.network(pcs={"dev-1": self.PCS["dev-1"]})
+        machines = [{"name": "papaya", "serves": [{"ring": "infra", "on": True, "unlocks": [], "alone": []}]}]
+        with mock.patch.object(self.c, "unlock_picture", return_value=machines):
+            status, action, _ = self.call("POST", "/api/act", {"do": "ring:off:infra", "here": "/unlock"})
+        self.assertEqual(status, 200)
+        self.assertIn("Dev-1 then waits for Unlock disk after a restart.", action["confirm"])
+        self.assertNotIn("No machine waits", action["confirm"])
 
     def test_a_tang_server_names_the_pcs_it_unlocks(self):
         """Turning it off keeps them waiting too: the question before it said that no machine waits."""

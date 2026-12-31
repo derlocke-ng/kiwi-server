@@ -11766,7 +11766,7 @@ def make_app(control: Control):
     def tang_off_ask(ring):
         """What turning a Tang server off does, with the machines' names; "" when they cannot be read now."""
         try:
-            asked = next((r["switch"].get("ask") for r in uimod.tang_rows(control.unlock_picture()) if r.get("mark") == ("tang", ring)), None)
+            asked = next((r["switch"].get("ask") for r in uimod.tang_rows(control.unlock_picture(), control.unlock_pcs_shown()) if r.get("mark") == ("tang", ring)), None)
         except (KiwiError, OSError, TypeError, KeyError):
             return "Turn it off? The machines it unlocks then wait for Unlock disk after a restart."
         return " ".join(asked[:2]) if asked else ""

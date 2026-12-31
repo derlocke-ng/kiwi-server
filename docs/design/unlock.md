@@ -426,8 +426,8 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   Kiwi Agent's part of the boot system.
 - **At home nothing depends on a master or the Internet.** The slot for away is left alone while the LAN may still come: 6 s for a card without a
   link, 15 s for a cable without an address (Debian 20 s). After that a phone's turn comes, so a dock or a cable to a NAS ends there too.
-  Clevis's own loop tries both slots in turn and has no time limit, so it can stand still at a master that does not answer: the loop tries the
-  slot for home itself (Debian: from 15 s after the prompt). On Fedora, Clevis's own loop waits until the LAN has an address (45 s at most).
+  Clevis starts without waiting for Kiwi Agent. If a master is slow, Kiwi Agent also tries the home slot.
+  On Debian it gives Clevis 15 seconds on the cable. A local Tang server needs no default route on either IPv4 or IPv6.
 - **Every PC bound to a Tang server gets that part**, away from home or not: Fedora's boot system has no network of its own, so such a PC never
   opened by itself at home. It goes with the binding.
 - **Which computers are offered** under the switch: those whose SMBIOS chassis type is portable. Any other has *Away from home* on its own
@@ -438,9 +438,10 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
 - **A removed laptop** keeps its slots: nobody answers for them, only its LUKS password opens its disk. `sudo kiwi-client-agent leave` on it takes them out.
 - A laptop that waits On demand at home asks the public port too (Clevis tries every slot) and gets nothing there.
 - Whole starts of a laptop: `tests/drills/away-boot.py`; its slots with the real Clevis: `tests/drills/away-slot.sh`.
-- Who can do what: a stranger gets a public signing key and can slow a laptop behind his own address (a hotel's); from many addresses he
-  can keep it out, then it asks for its LUKS password. Somebody who listens there learns the thumbprint: he can make the laptop seem to
-  wait, no more.
+- A stranger can get only the signed public keys of the laptops chosen for this server.
+  Someone sharing a laptop's public address at a hotel can slow it down.
+  Someone with many addresses can keep it out. The laptop then asks for its LUKS password.
+  A listener can learn the thumbprint and make the laptop appear to be waiting.
 
 ## lime: an encrypted Armbian disk image
 

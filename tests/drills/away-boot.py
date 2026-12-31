@@ -198,6 +198,8 @@ def wrong(case, res):
         return ["it did not start"]
     if at["prompt"] > 5:
         out.append("the prompt came after %s s" % at["prompt"])
+    if cable.startswith("home") and at["up"] - at["prompt"] > 30:
+        out.append("The laptop took more than 30 seconds to start at home after the password prompt.")
     if typed is not None:
         if "typed" not in at or by:
             out.append("it opened without the password")
@@ -417,7 +419,9 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
 
 
 LOGS = os.path.expanduser(os.environ.get("AWAY_BOOT_LOGS", "~/kiwi-vm/away-boot"))
-if __name__ == "__main__":
+
+
+def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--host", default="lemlab")
     a.add_argument("--modules", default=HERE)
@@ -425,7 +429,7 @@ if __name__ == "__main__":
     a.add_argument("system", nargs="?", choices=["debian", "fedora"])
     a.add_argument("cases", nargs="*")
     a.add_argument("--runs", type=int, default=3)
-    a = a.parse_args()
+    a = a.parse_args(argv)
     lab = Lab(a.host, os.path.abspath(a.modules))
     if a.what in ("up", "down"):
         getattr(lab, a.what)()
@@ -433,6 +437,11 @@ if __name__ == "__main__":
         lab.build(a.system, a.cases or ["base", "home", "away"])
     else:
         lab.vm("net", "cat > /root/world", WORLD.encode())
-        bad = [r for c in a.cases or list(CASES) for r in (lab.one(a.system, c, i) for i in range(1, a.runs + 1)) if r["wrong"]]
+        cases = a.cases or [c for c, (disk, *_) in CASES.items() if not disk.startswith("image")]
+        bad = [r for c in cases for r in (lab.one(a.system, c, i) for i in range(1, a.runs + 1)) if r["wrong"]]
         print("%d wrong" % len(bad))
-        sys.exit(1 if bad else 0)
+        return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

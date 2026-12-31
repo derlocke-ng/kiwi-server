@@ -17,9 +17,21 @@ from test_api_forms import FormsBase  # noqa: E402
 from test_tang_keys import Sandbox  # noqa: E402
 from test_unlock_groups import HOUR, NOW, Network  # noqa: E402
 from kiwiserver import away, cli, clientagent, config, control as controlmod, fleetstate, may, roles as rolesmod, rotate, tangkeys, timeline, ui, unlock, util  # noqa: E402
+from kiwiserver.schema import Setting  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PORT = str(away.port_of("infra-public"))
+
+
+def public_modules(test):
+    """Supply the settings from the matching module release in memory."""
+    ms = test.ms
+    test.installed_public = any(s.key == "public" for s in ms.get("tang").settings)
+    for module, key, kind in (("tang", "public", "map"), ("vpn-server", "unlock_public", "map"), ("vpn-server", "unlock_public_closed", "list")):
+        settings = ms.get(module).settings
+        if key not in [s.key for s in settings]:
+            settings.append(Setting(module, {"key": key, "type": kind, "default": [] if kind == "list" else {}}))
+    test.enterContext(mock.patch.object(t.modmod, "discover", return_value=ms))
 
 
 class Base(Network):
@@ -30,6 +42,7 @@ class Base(Network):
 
     def setUp(self):
         super().setUp()
+        public_modules(self)
         self.enterContext(mock.patch.dict(tangkeys._HEARD, clear=True))
         self.asked, self.ran, self.off = [], [], set()
         self.enterContext(mock.patch.object(tangkeys, "ask", self.ask))
@@ -51,6 +64,7 @@ class Base(Network):
     def public(self, on=True, stopped=(), pcs=None, **more):
         f = self.network(pcs=self.LAPTOPS if pcs is None else pcs, **more)
         raw = f.raw
+        raw["hosts"]["sorbet"]["master"] = dict(self.master(), **raw["hosts"]["sorbet"]["master"])
         t.write(os.path.join(self.tmp, "secrets", "luks", "papaya.key"), "its\n")       # (its disk is encrypted)
         raw["hosts"]["papaya"]["node"]["tang"] = dict({"rings": {"infra": "7500"}}, **({"public": {"infra": "7590"}} if on else {}), **({"stopped": list(stopped)} if stopped else {}))
         return self.fleet(raw)
@@ -121,14 +135,57 @@ class TestWho(Base):
         tangkeys.shut(f, s, ["dev-1"])
         self.assertIn(("infra-public", "close", ["dev-1"]), self.asked)
 
+    def test_a_list_or_map_is_a_configuration_error(self):
+        for value in (["automatic"], {"hours": 1}, [], {}):
+            with self.subTest(value=value):
+                f = self.public(pcs={"dev-1": ("10.8.20.2", {"rings": ["infra"], "away": value})})
+                self.assertIn("Use on-demand, automatic or off for clients.dev-1.unlock.away.", f.errors)
+                self.assertEqual(away.setting(f.raw["clients"]["dev-1"]), "off")
+
     def test_a_wrong_value_is_said(self):
         pcs = dict(self.LAPTOPS, **{"dev-1": ("10.8.20.2", {"rings": ["infra"], "away": "always"})})
-        self.assertIn("clients.dev-1.unlock.away: on-demand, automatic or off", self.public(pcs=pcs).errors)
+        self.assertIn("Use on-demand, automatic or off for clients.dev-1.unlock.away.", self.public(pcs=pcs).errors)
         pcs = dict(self.LAPTOPS, **{"dev-1": ("10.8.20.2", {"rings": ["infra"], "away": False})})        # (`away: off`, as YAML reads it)
         self.assertEqual(self.public(pcs=pcs).errors, [])
 
 
 class TestTheSwitch(Base):
+    def test_old_modules_keep_the_home_server(self):
+        for module, key in (("tang", "public"), ("vpn-server", "unlock_public"), ("vpn-server", "unlock_public_closed")):
+            mod = self.ms.get(module)
+            f = self.public(on=False)
+            before, err = util.read_text(f.path), io.StringIO()
+            with mock.patch.object(mod, "settings", [s for s in mod.settings if s.key != key]), contextlib.redirect_stderr(err), \
+                    mock.patch.object(cli, "cmd_apply") as apply:
+                self.assertEqual(cli.main(["ring", f.path, "infra", "public"]), 1)
+                self.assertEqual(err.getvalue().splitlines(), ["error: Update the Tang and VPN server modules before making Tang public."])
+                apply.assert_not_called()
+                self.assertEqual(util.read_text(f.path), before)
+                self.assertEqual(self.servers(config.Fleet.load(f.path))["infra"][0].name, "papaya")
+
+    def test_the_whole_fleet_is_checked_before_writing(self):
+        f = self.public(on=False)
+        f.raw["hosts"]["lime"]["node"]["tang"]["unknown"] = True
+        f = self.fleet(f.raw)
+        servers = self.servers(f)
+        with mock.patch.object(util, "write_text", wraps=util.write_text) as write:
+            with self.assertRaisesRegex(KiwiError, "lime"):
+                away.switch(f, servers, "infra", True)
+        self.assertNotIn(f.path, [c.args[0] for c in write.call_args_list])
+        self.assertFalse(away.parts(servers))
+
+    def test_an_invalid_candidate_makes_no_secrets(self):
+        f = self.public(on=False)
+        f.raw["hosts"]["lime"]["node"]["tang"]["unknown"] = True
+        f = self.fleet(f.raw)
+        before = util.read_text(f.path)
+        self.assertFalse(f.has_seed())
+        with mock.patch.object(cli, "cmd_apply") as apply:
+            self.assertEqual(cli.main(["ring", f.path, "infra", "public"]), 1)
+            apply.assert_not_called()
+        self.assertEqual(util.read_text(f.path), before)
+        self.assertFalse(f.has_seed())
+
     def test_on_and_off(self):
         f = self.public(on=False)
         s = self.servers(f)
@@ -189,6 +246,15 @@ class TestTheSwitch(Base):
             server = self.servers(f)["infra"][0]
             server.module_settings["tang"].update(rings=rings, public=public)
             self.assertEqual(away._free_port(server), port)
+
+    def test_an_apply_that_failed_runs_again(self):
+        for state in ("public", "private"):
+            with self.subTest(state=state):
+                f = self.public(on=state == "private")
+                command = ["ring", f.path, "infra", state]
+                with mock.patch.object(cli, "cmd_apply", side_effect=[KiwiError("Apply failed."), 7, None]) as apply:
+                    results = [cli.main(command) for _ in range(4)]
+                self.assertEqual((results, [c.args[0].hosts for c in apply.call_args_list]), ([1, 7, 0, 0], [["papaya", "sorbet"]] * 3))
 
     def test_the_command(self):
         f, applied = self.public(on=False), []
@@ -323,17 +389,38 @@ class TestRemovedOrStolen(Base):
         f = self.public(on=False)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             cli.forget_tang_keys(f, self.roles, self.ms, "dev-1")
+        self.assertCountEqual(self.asked, [("infra", "gone", ["dev-1"]), ("home", "gone", ["dev-1"])])
         self.assertEqual(tangkeys.unlock_json(f, tangkeys.GONE), {})
 
 
 class TestACopiedHeader(Base):
+    def test_the_public_key_must_be_fresh_too(self):
+        f = self.public()
+        s = self.servers(f)
+        def ask(server, ring, command, names, **kwargs):
+            if command == "keys" and ring == "infra-public":
+                raise KiwiError("The public server did not answer.")
+            return self.ask(server, ring, command, names, **kwargs)
+        with mock.patch.object(tangkeys, "ask", ask), self.assertRaisesRegex(KiwiError, "did not answer"):
+            rotate.pc_tang(f, "dev-1", f.raw["clients"]["dev-1"]["unlock"], s)
+        self.assertEqual(tangkeys.renewed(f), [])
+
     def test_a_new_key_at_the_public_part_too(self):
         f = self.public()
         s = self.servers(f)
         u = f.raw["clients"]["dev-1"]["unlock"]
         rotate.pc_tang(f, "dev-1", u, s, say=lambda *_a: None)
         self.assertEqual([x for x in self.asked if x[1] != "keys"], [("infra", "new", ["dev-1"]), ("infra-public", "new", ["dev-1"])])     # (nothing is opened)
-        rotate.pc_tang_done(f, "dev-1", u, s, say=lambda *_a: None)
+        from test_unlock_pcs import binding
+        home = clientagent.unlock_tree("dev-1", {"unlock": u}, s, cli._pc_adv(f))
+        other = away.policy(f, s, "dev-1", {"unlock": u}, cli._pc_adv(f))
+        have, more = binding(f, home, other)
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.tmp):
+            clientagent.keep(self.tmp, "dev-1", ("bound_to %s\naway_full %s" % (have, more)).encode())
+            with self.assertRaises(KiwiError):
+                rotate.pc_tang_done(f, "dev-1", u, s)
+            clientagent.keep(self.tmp, "dev-1", ("bound_to %s\naway_to %s" % (have, more)).encode())
+            rotate.pc_tang_done(f, "dev-1", u, s, say=lambda *_a: None)
         self.assertEqual([x[0] for x in self.asked if x[1] == "done"], ["infra", "infra-public"])
         del self.asked[:]
         rotate.pc_tang(f, "dev-book", f.raw["clients"]["dev-book"]["unlock"], s, say=lambda *_a: None)
@@ -341,13 +428,33 @@ class TestACopiedHeader(Base):
 
 
 class TestTheMaster(Base):
-    def settings(self, f, name="sorbet"):
-        f.raw["hosts"][name]["master"] = dict(self.master(), **f.raw["hosts"][name]["master"])
-        f = self.fleet(f.raw)
+    def bundle(self, f, name):
         r = cli.Renderer(f, self.roles, os.path.join(self.tmp, "out"), None, self.ms)
         with contextlib.redirect_stderr(io.StringIO()):
-            r.bundle(f.hosts[name], r.prepare(f.hosts[name]))
-        return f.hosts[name].module_settings["vpn-server"]
+            return r.bundle(f.hosts[name], r.prepare(f.hosts[name]))
+
+    def settings(self, f):
+        self.bundle(f, "sorbet")
+        return f.hosts["sorbet"].module_settings["vpn-server"]
+
+    def test_the_rendered_services_use_the_port_file(self):
+        if not self.installed_public:
+            self.skipTest("The installed modules lack the public Tang templates.")
+        f = self.public()
+        node = self.bundle(f, "papaya").compose["services"]
+        self.assertIn("kn-tang-infra-public", list(node))
+        self.assertTrue(any("infra-public:/db" in v for v in node["kn-tang-infra-public"]["volumes"]))
+        master = self.bundle(f, "sorbet")
+        vpn = master.compose["services"]["km-vpn-server"]
+        self.assertTrue(any(p.endswith(":%s/tcp" % PORT) for p in vpn["ports"]))
+        self.assertTrue(any("/km-vpn-server:/etc/wireguard" in v for v in vpn["volumes"]))
+        self.assertEqual(master.files["km-vpn-server/public.ports"][0].split(), [PORT])
+        start = master.files["km-vpn-server/start.sh"][0]
+        self.assertIn("public.ports", start)
+        self.assertIn("--dport %s" % PORT, start)
+        self.assertIn("10.8.0.9:7590", start)
+        util.write_text(f.resolve_path(tangkeys.GONE), json.dumps({"papaya/infra-public": ["dev-1"]}))
+        self.assertEqual(self.bundle(f, "sorbet").files["km-vpn-server/public.ports"][0].split(), [])
 
     def test_it_passes_one_port_on_and_only_while_the_switch_is_on(self):
         got = self.settings(self.public())
@@ -371,6 +478,19 @@ class TestTheMaster(Base):
         self.assertEqual(util.read_text(os.path.join(d, "public.ports")), "7601\n")
         run()
         self.assertEqual(util.read_text(os.path.join(d, "public.ports")), "")
+
+        def execute(target, command):
+            self.assertEqual(target, "sorbet")
+            subprocess.run(["sh", "-c", command], check=True, timeout=20)
+
+        f = self.public()
+        s = self.servers(f)
+        with mock.patch.object(away, "PORTS_SH", script), mock.patch.object(away.remote, "run", execute):
+            self.assertEqual(away.tell_ports(f, s), {})
+            self.assertEqual(util.read_text(os.path.join(d, "public.ports")).split(), [PORT])
+            util.write_text(f.resolve_path(tangkeys.GONE), json.dumps({"papaya/infra-public": ["dev-1"]}))
+            self.assertEqual(away.tell_ports(f, s), {})
+            self.assertEqual(util.read_text(os.path.join(d, "public.ports")), "")
 
 
 class TestAfterAStart(unittest.TestCase):
@@ -477,7 +597,11 @@ class TestTheRows(Base):
     def test_a_network_without_laptops_sees_nothing_new(self):
         f = self.public(on=False, pcs={})
         machines = unlock.picture(f, self.roles, self.ms)
-        self.assertFalse([r for r in ui.tang_rows(machines) if r.get("expand")])
+        rows = ui.tang_rows(machines)
+        self.assertEqual({r["switch"]["do"] for r in rows}, {"ring:off:infra", "ring:off:home"})
+        self.assertFalse([r for r in rows if r.get("expand")])
+        offered = self.tang(self.public(on=False))["expand"]
+        self.assertEqual([r["switch"]["do"] for r in offered], ["ring:public:infra"])
 
     def test_a_running_time_the_pause_and_home(self):
         f = self.public()
@@ -529,6 +653,7 @@ class TestOnTheControlNode(FormsBase):
 
     def setUp(self):
         super().setUp()
+        public_modules(self)
         self.enterContext(mock.patch.dict(os.environ, KIWI_UI="shared"))
 
     def report(self, name, text):

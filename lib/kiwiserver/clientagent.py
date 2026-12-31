@@ -79,7 +79,8 @@ LIMIT = 64 * 1024
 # 72: the network's old LUKS password goes off the disk only once another way in is proven, and the agent says so
 # 73: the signed disk reply can also carry passwords in groups of five
 # 74: says which Clevis policy its disk is bound to, so that the network takes an old Tang key out only once a new one opens the disk
-VERSION = 74        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 75: Clevis starts independently, and failed boot and slot changes can be retried.
+VERSION = 75        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -367,6 +368,11 @@ KS_NEEDS=0.7.0          # the kiwi-killswitch it works with, or a later one (cli
 KS_MANAGED=0.7.0        # and on a managed computer: its app and switch for everybody (clientagent.KS_MANAGED)
 . "$d/conf" || exit 0
 st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
+say() { logger -t kiwi-client-agent "$*"; }
+disksay() {     # WORDS: said once, not with every report while it is tried again
+    [ "$(cat "$st/disk.said" 2>/dev/null)" = "$1" ] && return 0
+    printf '%%s\n' "$1" > "$st/disk.said"; say "$1"
+}
 ks_needs() { if [ "$(cat "$st/kind" 2>/dev/null)" = managed ]; then echo "$KS_MANAGED"; else echo "$KS_NEEDS"; fi; }
 ks_new() { local n; n=$(ks_needs); [ -n "$1" ] && [ "$(printf '%%s\n%%s\n' "$n" "$1" | sort -V | head -n 1)" = "$n" ]; }      # VERSION: new enough
 # With the kill switch in full, the control node's LAN address is not reached (the LAN is closed): its VPN address is, at home too
@@ -393,11 +399,22 @@ away_free() {   # DEV: that slot
         /^Keyslots:/ {k=1} /^Tokens:/ {k=0} k && /^  [0-9]+: / {sub(":","",$1); u[$1+0]=1}
         END {if (v!=1 && v!=2) exit 1; for (i=(v==1 ? 7 : 31); i>0; i--) if (!(i in u)) {print i; exit 0}; exit 1}'
 }
-away_gone() {   # DEV: its slot off the disk. Fails while it is still there: the disk has no other way in, or did not take the change
-    local slot; slot=$(cat "$st/away.slot" 2>/dev/null)
-    if [ -n "$slot" ] && [ "$slot" != "$(cat "$st/unlock.slot" 2>/dev/null)" ] && slots "$1" | grep -qx "$slot"; then
-        can_unbind "$1" "$slot" && clevis luks unbind -d "$1" -s "$slot" -f </dev/null >/dev/null 2>&1 || return 1
-    fi
+away_unbind() {     # DEV SLOT: a missing slot is already gone. Keep the home slot and the last way in.
+    local listed
+    [ -n "$1" ] && [[ $2 =~ ^[0-9]+$ ]] && [ "$2" != "$(cat "$st/unlock.slot" 2>/dev/null)" ] || return 1
+    listed=$(clevis luks list -d "$1" 2>/dev/null) || return 1
+    grep -q "^$2:" <<< "$listed" || return 0
+    can_unbind "$1" "$2" && clevis luks unbind -d "$1" -s "$2" -f </dev/null >/dev/null 2>&1
+}
+away_rollback() {
+    [ -s "$st/away.rollback" ] || return 0
+    away_unbind "$1" "$(cat "$st/away.rollback")" && rm -f "$st/away.rollback" && return 0
+    disksay "The disk still has both bindings for away from home. The agent will try again."
+    return 1
+}
+away_gone() {
+    away_rollback "$1" || return 1
+    [ ! -s "$st/away.slot" ] || away_unbind "$1" "$(cat "$st/away.slot")" || return 1
     rm -f "$st/away.slot" "$st/away.sum"
 }
 fits() {        # DEV POLICY: room for one more binding in the LUKS header (0; 4: none). The one for away from home makes room, when there is one
@@ -405,6 +422,7 @@ fits() {        # DEV POLICY: room for one more binding in the LUKS header (0; 4
     [ "$rc" = 4 ] && [ -s "$st/away.slot" ] && away_gone "$1" || return "$rc"
     tang_fits "$1" "$2"
 }
+''' + awayboot.SH.strip("\n").replace("%", "%%") + r'''
 if [ "${1:-}" = prove-disk ]; then
     [ "$(id -u)" = 0 ] || { echo "Run sudo kiwi-client-agent prove-disk on this computer." >&2; exit 2; }
 fi
@@ -583,13 +601,25 @@ if [ "${1:-}" = leave ]; then
     # network may have taken this computer off the VPN by now
     exec 9>/run/kiwi-client-agent.lock
     flock -w 60 9 || { systemctl stop -q kiwi-client-agent.service 2>/dev/null; flock -w 10 9; }
+    err=$(mktemp) || exit 1; trap 'rm -f "$err"' EXIT
+    dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
+    # Do not take away the boot network if the disk can only open through it.
+    if [ -n "$slot" ] || [ -s "$st/away.slot" ] || [ -s "$st/away.rollback" ]; then
+        [ -n "$dev" ] && head=$(LC_ALL=C cryptsetup luksDump "$dev" 2>/dev/null) && active=$(disk_slots <<< "$head") &&
+            grep -qvxF -e "$slot" -e "$(cat "$st/away.slot" 2>/dev/null)" -e "$(cat "$st/away.rollback" 2>/dev/null)" <<< "$active" ||
+            { echo "The agent cannot confirm another way to open the disk. Check the disk before leaving." >&2; exit 1; }
+    fi
+    away_boot off || { echo "The boot system could not be updated. Run leave again after fixing it." >&2; exit 1; }
+    if [ -s "$st/away.slot" ] || [ -s "$st/away.rollback" ]; then
+        [ -n "$dev" ] && away_gone "$dev" || { echo "The disk still has its binding for away from home. The agent stays installed." >&2; exit 1; }
+    fi
+    if [ -n "$slot" ] && grep -qxF "$slot" <<< "$active"; then
+        can_unbind "$dev" "$slot" && clevis luks unbind -d "$dev" -s "$slot" -f </dev/null >/dev/null 2>&1 ||
+            { echo "The disk still has its binding for home. The agent stays installed." >&2; exit 1; }
+        echo "The network's Tang servers no longer unlock the disk."
+    fi
     systemctl disable --now -q kiwi-client-agent.timer 2>/dev/null; systemctl disable --now -q kiwi-client-watch.service 2>/dev/null
     nft delete table ip kiwi_client_near 2>/dev/null; nft delete table ip kiwi_client_way 2>/dev/null; ip route flush proto 76 2>/dev/null
-    dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
-    away_boot off
-    [ -z "$dev" ] || away_gone "$dev" || echo "The disk keeps its binding for away from home. It has no other way in."
-    if [ -n "$slot" ] && [ -n "$dev" ] && can_unbind "$dev" "$slot"; then clevis luks unbind -d "$dev" -s "$slot" -f </dev/null >/dev/null 2>&1 && echo "the disk no longer unlocks by the network's Tang servers (its LUKS password does, as before)"
-    elif [ -n "$slot" ] && [ -n "$dev" ]; then echo "The disk still unlocks through the network's Tang servers. It has no other way in."; fi
     con=$(cat "$st/vpn.name" 2>/dev/null)     # the one it made, not one of the same name made by hand
     if [ -n "$con" ] && [ -f "$st/vpn.sum" ] && nmcli connection delete "$con" >/dev/null 2>&1; then echo "its VPN connection $con is gone"; fi
     if [ -n "$con" ] && [ -f "$st/vpn-b.sum" ] && nmcli connection delete "$con-b" >/dev/null 2>&1; then echo "its VPN connection $con-b is gone"; fi
@@ -684,7 +714,6 @@ answered() {    # WHAT HEADERS SUM: the answer to this request, including every 
     got=$(kiwi_header sign "$2")
     printf 'client-%%s-is\n%%s\n%%s' "$1" "$NAME" "$3" | by_control "$got"
 }
-say() { logger -t kiwi-client-agent "$*"; }
 # NAME FILE: its VPN connection anew from FILE, beside the one it has, which carries the computer until the new one is in;
 # then the old one goes, by its UUID, and NetworkManager takes the new one at once. The old one went first, and an import
 # that failed left the computer without its VPN (the outside review of 20 Dec 2026, L3; tried on NetworkManager 22 Dec)
@@ -744,28 +773,30 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     fi
     key=
 }
+away_image() { command -v rpm-ostree >/dev/null 2>&1 && [ ! -d /run/kiwi-away ]; }
 away() {        # POLICY or nothing: its disk bound to its key behind the masters' public port, or unbound. Nothing answers for that key now (On
     # demand: only a person opens it), so the first Unlock disk away from home is what proves it. The slot for home never changes here
     local cfg=$1 dev sum key slot new
     dev=$(luks)
     if [ -z "$cfg" ]; then
-        [ -s "$st/away.json" ] || return 0
-        if [ -n "$dev" ] && [ -s "$st/away.slot" ]; then
-            away_gone "$dev" || { disksay "its disk keeps its binding for away from home: it has no other way in"; return 0; }
+        rm -f "$st/away.json"
+        if [ -s "$st/away.slot" ] || [ -s "$st/away.rollback" ]; then
+            away_gone "$dev" || { disksay "The disk still has its binding for away from home."; return 1; }
             say "its disk no longer unlocks away from home"
         fi
         rm -f "$st"/away.*; return 0
     fi
     printf '%%s' "$cfg" > "$st/away.json"
-    if command -v rpm-ostree >/dev/null 2>&1 && [ ! -d /run/kiwi-away ]; then
+    away_rollback "$dev" || { : > "$st/away.tried"; return 1; }
+    if away_image; then
         # an OS image whose boot system is without the loop (awayboot.py): Clevis asks for both slots in turn there, the first time before there
         # is a network: at home the public port opened the disk, or a silent master holds it up (lab, 30 Dec 2026). Looked at again, for a newer image
         : > "$st/away.tried"
-        if [ -n "$dev" ] && [ -s "$st/away.slot" ]; then away_gone "$dev" || return 0; fi
-        rm -f "$st/away.slot" "$st/away.sum"
+        if [ -s "$st/away.slot" ]; then [ -n "$dev" ] && away_gone "$dev" || return 0; fi
         [ -e "$st/away.image" ] || say "its OS image's boot system does not unlock it away from home: the LUKS password does"
         : > "$st/away.image"; return 0
     fi
+    [ ! -e "$st/boot.failed" ] || return 0
     rm -f "$st/away.image"
     sum=$(sha256sum < "$st/away.json" | cut -d' ' -f1)
     [ -n "$dev" ] && [ -s "$st/unlock.slot" ] || return 0            # (the binding for home comes first)
@@ -778,17 +809,20 @@ away() {        # POLICY or nothing: its disk bound to its key behind the master
         if [ "$?" = 4 ]; then echo "$sum" > "$st/away.full"; say "$no_room It does not unlock away from home."; else say "$unknown_room"; fi
         return 0
     }
-    new=$(away_free "$dev") && printf '%%s' "$key" | clevis luks bind -y -k - -s "$new" -d "$dev" sss "$cfg" >/dev/null 2>"$err" && slots "$dev" | grep -qx "$new" || {
+    new=$(away_free "$dev") && printf '%%s' "$key" | clevis luks bind -y -k - -s "$new" -d "$dev" sss "$cfg" >/dev/null 2>"$err" || {
         say "its disk could not be bound for away from home: $(tr '\n' ' ' < "$err" | cut -c1-160)"; return 0; }
     key=
+    echo "$new" > "$st/away.rollback" || return 1
+    slots "$dev" | grep -qx "$new" || return 1
     slot=$(cat "$st/away.slot" 2>/dev/null)
-    if [ -n "$slot" ] && ! away_gone "$dev"; then       # (the one before stays: then not a second one beside it)
-        clevis luks unbind -d "$dev" -s "$new" -f </dev/null >/dev/null 2>&1; say "its disk keeps the binding for away from home that it has"; return 0
+    if [ -n "$slot" ] && ! away_unbind "$dev" "$slot"; then
+        away_rollback "$dev" || return 1
+        say "The disk kept its previous binding for away from home."
+        return 0
     fi
-    echo "$new" > "$st/away.slot"; echo "$sum" > "$st/away.sum"
+    rm -f "$st/away.sum" && mv -f "$st/away.rollback" "$st/away.slot" && echo "$sum" > "$st/away.sum" || return 1
     say "its disk unlocks away from home too, by its key at the network's Tang server (slot $new)"
 }
-''' + awayboot.SH.strip("\n").replace("%", "%%") + r'''
 toml_list() { printf '%%s' "$1" | tr ',' '\n' | grep -v '^$' | sed 's/.*/"&"/' | paste -sd, - | sed 's/,/, /g; s/^/[/; s/$/]/'; }
 managed() {     # PROFILE: a managed computer: its people log in with the network's accounts (Kanidm's
     # kanidm-unixd, kept for when it is away), and the network's admins get sudo here
@@ -2362,10 +2396,6 @@ disk_known() {  # $st/disk.sum: the sum of the LUKS password its disk takes, or 
     if cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" >/dev/null 2>&1; then disksum "$st/disk.key" > "$st/disk.sum"
     else echo unknown > "$st/disk.sum"; fi
 }
-disksay() {     # WORDS: said once, not with every report while it is tried again
-    [ "$(cat "$st/disk.said" 2>/dev/null)" = "$1" ] && return 0
-    printf '%%s\n' "$1" > "$st/disk.said"; say "$1"
-}
 newkey() {      # Add and prove the replacement. Its predecessor stays in the network's store until retirement, and in
     # $st/disk.old: a network restored from an older backup does not have it
     local dev=$1 new was
@@ -3018,6 +3048,12 @@ esac
 # a LAN checked before this boot or this run of NetworkManager counts no more: out of the kill switch's file, also while the watch
 # does not run (written only when that changes it; review of 18 Dec 2026)
 ks_again
+# A rollback can change the boot image without changing the profile or reaching the control node.
+if [ -s "$st/away.rollback" ]; then away_rollback "$(luks)"; fi
+if [ -s "$st/away.slot" ] && { away_image || [ -e "$st/boot.failed" ] || [ ! -s "$st/away.json" ]; }; then
+    dev=$(luks)
+    [ -n "$dev" ] && away_gone "$dev" || disksay "The disk still has its binding for away from home."
+fi
 d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
 echo >> "$body" || exit 1
 # Only those results that went with this report can go once the control node answers.
@@ -3184,7 +3220,7 @@ if [ "$out" = 200 ]; then
     elif [ -s "$st/unlock.slot" ] && [ -s "$st/unlock.json" ] && [ -z "$(find "$st/unlock.tried" -mmin -5 2>/dev/null)" ] \
             && [ "$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)" != "$(cat "$st/unlock.sum" 2>/dev/null)" ]; then
         unlocked "$(cat "$st/unlock.json")"      # a new policy that waited for its rings
-    elif [ -s "$st/away.json" ] && [ -s "$st/unlock.slot" ] && [ -z "$(find "$st/away.tried" -mmin -5 2>/dev/null)" ] \
+    elif [ -s "$st/away.json" ] && [ ! -e "$st/boot.failed" ] && [ -s "$st/unlock.slot" ] && [ -z "$(find "$st/away.tried" -mmin -5 2>/dev/null)" ] \
             && ! { [ -s "$st/away.slot" ] && [ "$(sha256sum < "$st/away.json" | cut -d' ' -f1)" = "$(cat "$st/away.sum" 2>/dev/null)" ]; } \
             && [ "$(sha256sum < "$st/away.json" | cut -d' ' -f1)" != "$(cat "$st/away.full" 2>/dev/null)" ]; then
         away "$(cat "$st/away.json")"            # the same, for away from home
@@ -4288,6 +4324,12 @@ def master_address(fleet, master):
         return ""
 
 
+def policy_bytes(policy):
+    """The bytes whose checksum the laptop reports for each binding."""
+    import json
+    return json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+
+
 def profile(fleet, name, linked=(), unlock=None, managed=None, agent=None, page=None, away=None):
     """The client's profile, as the agent reads it: one fact a line. The network's CA; its VPN (a
     WireGuard config, as NetworkManager imports it) when it has a place on the VPN, with how much
@@ -4375,11 +4417,9 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, agent=None, page=
             keyfile, locks = managed["dconf"]
             lines += ["dconf " + base64.b64encode(keyfile.encode()).decode(), "dconf_locks " + base64.b64encode(locks.encode()).decode()]
     if unlock:          # its disk's policy (unlock_tree): kept bound by the agent once a person bound it
-        import json
-        lines.append("unlock " + base64.b64encode(json.dumps(unlock, sort_keys=True, separators=(",", ":")).encode()).decode())
+        lines.append("unlock " + base64.b64encode(policy_bytes(unlock)).decode())
     if unlock and away:     # the same for away from home, a slot of its own (away.policy; agent 74)
-        import json
-        lines.append("unlock_away " + base64.b64encode(json.dumps(away, sort_keys=True, separators=(",", ":")).encode()).decode())
+        lines.append("unlock_away " + base64.b64encode(policy_bytes(away)).decode())
     if disk_by_network(names(fleet).get(name) or {}):
         # its LUKS password, which the network keeps: the agent binds the rings with it, so nobody types anything
         lines.append("disk_password " + disk_password_for(fleet, name, agent))

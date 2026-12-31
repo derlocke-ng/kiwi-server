@@ -13,9 +13,7 @@ does; a typed LUKS password is taken all the while and waits for nothing here.
   phone's cards have a network namespace of their own, with a loop of its own. It waits for what the cable's loop found out. A LAN adapter may have the
   same driver as a phone (cdc_ncm), so the loop there tries the slots for home too, when their Tang server answers there. On Fedora, NetworkManager
   gives a phone's card the way out only where no other card has one.
-- **Fedora at home:** Clevis's own loop starts with the prompt, before there is a network. Its question for the home's slot failed at once then, the one
-  for the second slot waited for a name server until the network was there, and the public port opened the disk at home (2 of 3 starts, lab,
-  30 Dec 2026). So Clevis waits there until the LAN has an address, and this loop tries the home's slot itself.
+- **Fedora at home:** Clevis starts with the prompt. The helper also tries the home slot as soon as the LAN is ready.
 - **At home nothing depends on the masters or the Internet:** the second slot is left alone while the LAN may still come (a card that has no link yet: 6 s, one
   with a cable in and no address: 15 s, on Debian 20 s; then a phone's turn comes). Clevis's own loop tries both slots in turn and can stand still at a master that
   does not answer: this one tries the home's slot meanwhile."""
@@ -30,7 +28,6 @@ LOOP = r'''#!/bin/bash
 # (kiwi-server's awayboot.py).
 #   loop lan      Debian: by the cable       loop phone    Debian: by a phone's USB tethering, in a network namespace of its own
 #   loop nm       Fedora: by either, through NetworkManager       loop stop     that network is taken down
-#   loop wait     Fedora: before Clevis's own loop, until the LAN has an address, or a phone alone (45 s at most)
 # shellcheck disable=SC1091
 how=${1:-nm}; W=/run/kiwi-away
 cards() { local d; for d in /sys/class/net/*; do [ ! -e "$d/device" ] || echo "${d##*/}"; done; }
@@ -39,14 +36,10 @@ lan_comes() {   # SECONDS since the start: may a LAN card still get its address?
     local c d
     for c in $(cards); do
         d=$(readlink "/sys/class/net/$c/device/driver"); case ${d##*/} in @DRIVERS@) continue ;; esac
-        [ ! -e "/sys/class/net/$c/phy80211" ] && [ -z "$(ip -4 -o addr show dev "$c" scope global 2>/dev/null)" ] || continue
+        [ ! -e "/sys/class/net/$c/phy80211" ] && ! has_address dev "$c" || continue
         if plugged "$c" || [ "$1" -lt 6 ]; then return 0; fi
     done; return 1
 }
-if [ "$how" = wait ]; then
-    [ -e /etc/initrd-release ] || exit 0
-    for ((i = 0; i < 90; i++)); do [ -z "$(ip -4 -o addr show scope global 2>/dev/null)" ] || lan_comes $((i / 2)) || exit 0; sleep .5; done; exit 0
-fi
 mkdir -p "$W"
 up() { local t; read -r t _ < /proc/uptime; echo "${t%%.*}"; }
 say() { echo "kiwi-away $how, $(up) s: $*"; }
@@ -100,7 +93,10 @@ at_home() {     # does a Tang server for home answer from here? Asked again afte
 address() {     # CARD: one by DHCP, with its way out and DNS (@DIR@/dhcp)
     udhcpc -i "$1" -n -q -t 3 -T 1 -s @DIR@/dhcp >/dev/null 2>&1 && say "$1 has an address"
 }
-way_out() { [ -n "$(ip -4 route show default)" ]; }
+has_address() {
+    [ -n "$(ip -4 -o addr show "$@" scope global 2>/dev/null)" ] || [ -n "$(ip -6 -o addr show "$@" scope global 2>/dev/null)" ]
+}
+way_out() { [ -n "$(ip -4 route show default)" ] || [ -n "$(ip -6 route show default 2>/dev/null)" ]; }
 network() {     # what is missing for a way out is asked for first
     local c i now state; now=$(up)
     case $how in
@@ -119,7 +115,7 @@ network() {     # what is missing for a way out is asked for first
         state=none
         for c in $(cards); do ip link set "$c" up 2>/dev/null; plugged "$c" && state=cable; done
         [ "$state" = cable ] || [ $((now - first)) -ge 6 ] || ! lan_comes $((now - first)) || state=cable
-        if way_out; then
+        if way_out || has_address; then
             grep -qs '^nameserver' /etc/resolv.conf || sed -n "s/^IPV4DNS[01]='*\([0-9.]*\)'*$/nameserver \1/p" /run/net-*.conf 2>/dev/null | grep -v ' 0\.0\.0\.0$' >> /etc/resolv.conf
             if at_home; then state=home; else state=away; fi
         elif [ "$state" = cable ] && [ $((now - first)) -ge 20 ]; then
@@ -131,7 +127,8 @@ network() {     # what is missing for a way out is asked for first
         fi
         echo "$state" > "$W/state.new" && mv -f "$W/state.new" "$W/state" ;;      # (for the phone's loop: it asks only when this one is not at home)
     esac
-    way_out || return 1
+    # A directly connected Tang server needs no gateway. Only the public slot needs a way out.
+    if ! way_out; then has_address && at_home; return; fi
     at_home; return 0       # (here, and not first in which: what it finds out would be gone with that one's shell)
 }
 which() {       # DISK: the slots to try from here
@@ -162,7 +159,7 @@ DHCP = r'''#!/bin/sh
 # udhcpc's script (loop): the address of a card, its way out and its DNS servers
 # shellcheck disable=SC2154
 case ${1:-} in bound|renew) ;; *) exit 0 ;; esac
-ip addr flush dev "$interface"; ip addr add "$ip/${mask:-24}" dev "$interface"
+ip -4 addr flush dev "$interface"; ip addr add "$ip/${mask:-24}" dev "$interface"
 [ -z "${router:-}" ] || ip route replace default via "${router%% *}" dev "$interface" metric "$((100 + $(cat "/sys/class/net/$interface/ifindex")))"
 [ -z "${dns:-}" ] || for d in $dns; do echo "nameserver $d"; done > /etc/resolv.conf
 '''
@@ -232,11 +229,6 @@ ExecStopPost=-%s/loop stop
 ''' % (DIR, DIR)
 
 WAITS = "/etc/systemd/system/clevis-luks-askpass.service.d/kiwi-away.conf"
-WAIT = '''# Kiwi Agent: in the boot system, Clevis asks its Tang servers from the first address on. Without a network the one at home failed at once
-# and the one away from home was asked next. The password prompt does not wait for this
-[Service]
-ExecStartPre=-%s/loop wait
-''' % DIR
 
 LAN = '''[connection]
 id=kiwi-away-lan
@@ -270,7 +262,9 @@ route-metric=5000
 may-fail=true
 
 [ipv6]
-method=disabled
+method=auto
+route-metric=5000
+may-fail=true
 ''' % ";".join(DRIVERS)
 
 WANTS = "/etc/systemd/system/sysinit.target.wants/kiwi-away.service"
@@ -278,14 +272,14 @@ UNIT = "/etc/systemd/system/kiwi-away.service"
 DRACUT = '''# Kiwi Agent: what unlocks this disk away from home (%s)
 add_dracutmodules+=" network-manager clevis clevis-pin-tang clevis-pin-sss "
 add_drivers+=" usbnet %s "
-install_items+=" %s/loop %s/lan.nmconnection %s/phone.nmconnection %s %s %s "
+install_items+=" %s/loop %s/lan.nmconnection %s/phone.nmconnection %s %s "
 install_items+=" bash awk cat curl cut grep ip mv nmcli ps readlink rm sed sleep sort timeout tr "
-''' % (DIR, " ".join(DRIVERS), DIR, DIR, DIR, UNIT, WANTS, WAITS)
+''' % (DIR, " ".join(DRIVERS), DIR, DIR, DIR, UNIT, WANTS)
 
 TOOLS = "/etc/initramfs-tools"
 DEBIAN = ((DIR + "/loop", 755, LOOP), (DIR + "/dhcp", 755, DHCP), (DIR + "/card", 755, CARD), (DIR + "/91-kiwi-away.rules", 644, RULES),
           (TOOLS + "/hooks/kiwi-away", 755, HOOK), (TOOLS + "/scripts/init-premount/kiwi-away", 755, PREMOUNT), (TOOLS + "/scripts/local-bottom/kiwi-away", 755, BOTTOM))
-FEDORA = ((DIR + "/loop", 755, LOOP), (DIR + "/lan.nmconnection", 600, LAN), (DIR + "/phone.nmconnection", 600, PHONE), (UNIT, 644, SERVICE), (WAITS, 644, WAIT),
+FEDORA = ((DIR + "/loop", 755, LOOP), (DIR + "/lan.nmconnection", 600, LAN), (DIR + "/phone.nmconnection", 600, PHONE), (UNIT, 644, SERVICE),
           ("/etc/dracut.conf.d/kiwi-away.conf", 644, DRACUT))
 SUM = hashlib.sha256(repr((DEBIAN, FEDORA)).encode()).hexdigest()[:16]
 _END = "KIWI-AWAY-END"
@@ -304,31 +298,37 @@ away_file() {   # MODE PATH: from stdin
 away_debian() {
 @DEBIAN@}
 away_fedora() {
+    rm -f @WAITS@ || return 1
 @FEDORA@    mkdir -p @WANTSDIR@ && ln -sfn ../kiwi-away.service @WANTS@
 }
 away_files_gone() {
-    rm -f @FILES@
+    rm -f @FILES@ || return 1
     rmdir @DIR@ @WAITSDIR@ 2>/dev/null; return 0
 }
 away_boot() {   # on|off: the part of the boot system that brings the network for its Tang servers and asks away from home (awayboot.py), from the next start on
-    local make
+    local make dev
+    if [ "$1" = off ] && [ ! -e "$st/boot.sum" ] && [ ! -e "$st/boot.failed" ]; then return 0; fi
     [ "$1" = off ] || : > "$st/boot.tried"
     # (an OS image, as Bluefin's, keeps the boot system it came with, and its disk gets no slot for away from home: away())
-    if command -v rpm-ostree >/dev/null 2>&1; then return 0
+    if command -v rpm-ostree >/dev/null 2>&1; then [ "$1" != off ]; return
     elif [ -e /usr/share/initramfs-tools/hook-functions ] && command -v update-initramfs >/dev/null 2>&1; then make="update-initramfs -u -k all"
     elif [ -d /usr/lib/dracut/modules.d ] && command -v dracut >/dev/null 2>&1 && command -v nmcli >/dev/null 2>&1; then make="dracut -f --regenerate-all"
-    else return 0; fi
+    else [ "$1" != off ]; return; fi
     if [ "$1" = off ]; then
-        [ -e "$st/boot.sum" ] || return 0
-        away_files_gone; $make >/dev/null 2>"$err" || { say "its boot system could not be made anew: $(tail -n 1 "$err" | cut -c1-120)"; return 0; }
-        rm -f "$st/boot.sum" "$st/boot.tried"; return 0
+        away_files_gone && $make >/dev/null 2>"$err" || { say "The boot update failed ($(tail -n 1 "$err" | cut -c1-90))."; return 1; }
+        rm -f "$st/boot.sum" "$st/boot.tried" "$st/boot.failed"; return
     fi
     if { if [ "${make%% *}" = dracut ]; then away_fedora; else away_debian; fi; } && $make >/dev/null 2>"$err"; then
-        echo "$AWAY_BOOT" > "$st/boot.sum"; rm -f "$st/boot.tried"; say "its boot system brings the network for its Tang servers from its next start"
+        echo "$AWAY_BOOT" > "$st/boot.sum"; rm -f "$st/boot.tried" "$st/boot.failed"; say "its boot system brings the network for its Tang servers from its next start"
     else        # (never a boot system with half of it)
         say "its boot system could not be made with the network for its Tang servers: $(tail -n 1 "$err" | cut -c1-120)"
-        away_files_gone; $make >/dev/null 2>&1; rm -f "$st/boot.sum"
+        : > "$st/boot.failed"
+        away_files_gone && $make >/dev/null 2>&1
+        rm -f "$st/boot.sum"
+        dev=$(luks)
+        [ -z "$dev" ] || away_gone "$dev" || say "The disk still has its binding for away from home."
+        return 1
     fi
 }
 '''.replace("@DEBIAN@", _write(DEBIAN)).replace("@FEDORA@", _write(FEDORA)).replace("@SUM@", SUM).replace("@WANTSDIR@", WANTS.rsplit("/", 1)[0]).replace("@WAITSDIR@", WAITS.rsplit("/", 1)[0]) \
-    .replace("@WANTS@", WANTS).replace("@FILES@", " ".join(sorted({p for p, _m, _t in DEBIAN + FEDORA} | {WANTS}))).replace("@DIR@", DIR)
+    .replace("@WAITS@", WAITS).replace("@WANTS@", WANTS).replace("@FILES@", " ".join(sorted({p for p, _m, _t in DEBIAN + FEDORA} | {WANTS, WAITS}))).replace("@DIR@", DIR)

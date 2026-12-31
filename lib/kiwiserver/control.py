@@ -13379,7 +13379,7 @@ class Control:
         now, did = self.clock() if now is None else now, []
         tried = self.__dict__.setdefault("_pc_bind_tried", {})
         here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
-        new = tangkeys.renewed(here)
+        new = tangkeys.unlock_json(here, tangkeys.RENEWED)
         for row in self.clients():
             name, facts = row["name"], row.get("facts") or {}
             have = facts.get("bound_to")
@@ -13391,7 +13391,8 @@ class Control:
             away = facts.get("away_to") or ""       # (its slot for away from home: a new key there, or its first one)
             if have == want and (away == more or not more or facts.get("away_full") == more or awaymod.on_image(facts)):
                 lent = tried.pop(name, None)
-                argv = ["rotate", self.fleet_path, "tang", name, "--bound"] if name in new else \
+                confirmed = new.get(name) == [want, more] == [have, away]
+                argv = ["rotate", self.fleet_path, "tang", name, "--bound"] if confirmed else \
                     ["unlock", self.fleet_path, name, "--lend", "--over"] if lent else None
             else:
                 want += more
@@ -13403,7 +13404,7 @@ class Control:
                     tried[name] = (want, now, times + 1)
             if argv:
                 r = subprocess.run(list(self.kiwi) + argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
-                                   env=self._app_env(), timeout=180)
+                                   env=dict(self._app_env(), KIWI_AGENT_REPORTS=self.reports_dir), timeout=180)
                 for line in (r.stderr or "").splitlines()[-3:] if r.returncode else ():
                     util.warn("control: the Tang key of %s: %s" % (name, line[:200]))
                 did.append(name)

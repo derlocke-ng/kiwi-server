@@ -35,6 +35,7 @@ def keep(): json.dump(disk, open(at + "/slots", "w"))
 if a[0] == "encrypt":
     print("j" * size)
 elif a[0] == "luks" and a[1] == "list":
+    if there("no.list"): sys.exit(1)
     for n in sorted(disk, key=int):
         if disk[n][1]: print("%%s: sss '%%s'" %% (n, json.dumps(disk[n][1])))
 elif a[0] == "luks" and a[1] == "pass":
@@ -49,7 +50,7 @@ elif a[0] == "luks" and a[1] == "bind":
     disk[n] = ["key-%%s-%%d" %% (n, len(open(at + "/bound").readlines()) if there("bound") else 0), json.loads(a[-1])]
     open(at + "/bound", "a").write(n + "\n"); keep()
 elif a[0] == "luks" and a[1] == "unbind":
-    if there("keeps"): sys.exit(1)
+    if there("keeps") or there("keeps." + opt("-s")): sys.exit(1)
     del disk[opt("-s")]; keep()
 elif a[0] == "luksDump":
     if "--dump-json-metadata" in a:
@@ -169,8 +170,7 @@ class TestTheDisk(Agent):
         self.run_agent()
         self.assertEqual((self.disk(), self.facts().get("away_boot")), ({"0": "password", "1": "home", "31": "away"}, "ready"))
         os.rmdir(self.t + "/run/kiwi-away")                                                 # (and one without it again)
-        self.w("state/away.sum", "")
-        self.later()
+        self.assertEqual(self.facts()["away_to"], hashlib.sha256(self.text(AWAY).encode()).hexdigest()[:12])
         self.run_agent()
         self.assertEqual((self.disk(), self.facts().get("away_to")), ({"0": "password", "1": "home"}, None))
 
@@ -233,17 +233,120 @@ class TestTheDisk(Agent):
         self.w("keeps", "")
         self.later()
         self.run_agent()
-        self.assertEqual(self.disk()["31"], "away")
+        both = {"0": "password", "1": "home", "30": "away-new", "31": "away"}
+        self.assertEqual(self.disk(), both)
         self.assertEqual(self.read("state/away.slot"), "31\n")
+        self.assertEqual(self.read("state/away.rollback"), "30\n")
+        self.assertIn("The disk still has both bindings", self.read("logged"))
+        for _ in range(2):
+            self.later()
+            self.run_agent()
+            self.assertEqual(self.disk(), both)
+            self.assertEqual(self.read("bound").split(), ["31", "30"])
+        os.remove(self.t + "/keeps")
+        self.later()
+        self.run_agent()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "30": "away-new"})
+        self.assertEqual(self.read("state/away.rollback"), "")
+        self.assertEqual(self.read("state/away.slot"), "30\n")
 
-    def test_leaving_the_network(self):
+    def test_a_failed_slot_check_keeps_track_of_the_new_binding(self):
         self.profiled(away=AWAY)
+        self.w("no.list", "")
+        self.profiled(away=AWAY_2)
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "30": "away-new", "31": "away"})
+        self.assertEqual(self.read("state/away.rollback"), "30\n")
+        self.later()
+        self.run_agent()
+        self.assertEqual(self.read("bound").split(), ["31", "30"])
+        os.remove(self.t + "/no.list")
+        self.later()
+        self.run_agent()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "30": "away-new"})
+        self.assertEqual(self.read("state/away.rollback"), "")
+
+    def test_a_replacement_can_be_undone_and_disabled(self):
+        self.profiled(away=AWAY)
+        self.w("keeps.31", "")
+        self.profiled(away=AWAY_2)
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
+        self.assertEqual(self.read("state/away.rollback"), "")
+        self.w("keeps", "")
+        self.later()
+        self.run_agent()
+        self.assertEqual(sorted(self.disk()), ["0", "1", "30", "31"])
+        for f in ("keeps", "keeps.31"):
+            os.remove(self.t + "/" + f)
+        self.profiled()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home"})
+
+    def ready_to_leave(self):
+        self.script = self.script.replace("/usr/share/initramfs-tools", self.t + "/share-tools")
+        os.makedirs(self.t + "/share-tools")
+        self.w("share-tools/hook-functions", "")
+        self.w("bin/update-initramfs", '#!/bin/sh\necho "$*" >> %s/made\n[ ! -e %s/broken ] || { echo "no space" >&2; exit 1; }\n' % (self.t, self.t), 0o755)
+        self.profiled(away=AWAY)
+        self.run_agent()
+        self.assertTrue(self.read("state/boot.sum"))
+        self.assertTrue(self.read("sys/initramfs-tools/hooks/kiwi-away"))
         self.w("bin/id", '#!/bin/bash\n[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n', 0o755)
         self.w("bin/systemctl", "#!/bin/sh\nexit 0\n", 0o755)
         for name in ("nft", "ip", "update-ca-trust"):
             self.w("bin/" + name, "#!/bin/sh\nexit 0\n", 0o755)
+
+    def test_leaving_the_network(self):
+        self.ready_to_leave()
         self.run_agent("leave")
         self.assertEqual(self.disk(), {"0": "password"})
+        self.assertFalse(os.path.exists(self.t + "/sys/kiwi-away"))
+        self.assertFalse(os.path.exists(self.t + "/sys/initramfs-tools/hooks/kiwi-away"))
+        self.assertEqual(self.read("made"), "-u -k all\n" * 2)
+
+    def test_leaving_keeps_the_only_way_in(self):
+        self.ready_to_leave()
+        slots = json.loads(self.read("slots"))
+        del slots["0"]
+        self.disk(slots)
+        self.run_agent("leave", rc=1)
+        self.assertEqual(self.disk(), {"1": "home", "31": "away"})
+        self.assertTrue(self.read("state/boot.sum"))
+        self.assertTrue(self.read("sys/initramfs-tools/hooks/kiwi-away"))
+
+    def test_leaving_retries_a_failed_unbind(self):
+        self.ready_to_leave()
+        self.w("keeps.1", "")
+        self.run_agent("leave", rc=1)
+        self.assertEqual(self.disk(), {"0": "password", "1": "home"})
+        self.assertEqual(self.read("state/unlock.slot"), "1\n")
+        os.remove(self.t + "/keeps.1")
+        self.run_agent("leave")
+        self.assertEqual(self.disk(), {"0": "password"})
+
+    def test_leaving_waits_for_a_failed_rollback(self):
+        self.ready_to_leave()
+        self.w("keeps", "")
+        self.profiled(away=AWAY_2)
+        self.w("logged", "")
+        self.w("state/disk.said", "")
+        self.run_agent("leave", rc=1)
+        self.assertIn("The disk still has both bindings", self.read("logged"))
+        self.assertEqual(self.read("state/away.rollback"), "30\n")
+        os.remove(self.t + "/keeps")
+        self.run_agent("leave")
+        self.assertEqual(self.disk(), {"0": "password"})
+
+    def test_leaving_waits_for_a_successful_rebuild(self):
+        self.ready_to_leave()
+        self.w("broken", "")
+        self.run_agent("leave", rc=1)
+        self.assertTrue(self.read("state/boot.sum"))
+        self.assertTrue(self.read("agent/conf"))
+        self.assertIn("no space", self.read("logged"))
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
+        os.remove(self.t + "/broken")
+        self.run_agent("leave")
+        self.assertEqual(self.read("made"), "-u -k all\n" * 3)
+        self.assertFalse(os.path.exists(self.t + "/state"))
 
     def test_the_kernel_argument_of_a_debian_pc_bound_before(self):
         """Left on it, a laptop away from home waited more than five minutes for DHCP after its typed LUKS password (lab, 29 Dec 2026)."""
@@ -278,7 +381,12 @@ class TestThePolicy(Network):
         self.assertEqual(asked, [("papaya", "infra-public", "dev-1")])
 
     def test_none(self):
-        self.assertEqual([self.policy(self.public(), n) for n in ("dev-book", "alone", "desk-1")], [(None, [])] * 3)
+        f = self.public()
+        self.assertEqual([self.policy(f, n) for n in ("dev-book", "alone", "desk-1")], [(None, [])] * 3)
+        f.raw["clients"]["dev-book"]["unlock"]["away"] = "automatic"
+        got, asked = self.policy(f, "dev-book")
+        self.assertEqual(asked, [("papaya", "infra-public", "dev-book")])
+        self.assertEqual(got["pins"]["tang"][0]["adv"], {"payload": "dev-book@infra-public"})
         self.assertEqual(self.policy(self.public(on=False), "dev-1"), (None, []))
 
     def test_any_one_of_two_masters(self):

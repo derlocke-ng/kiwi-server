@@ -2,6 +2,8 @@
 boot system, and how Kiwi Agent puts it there and takes it out. Whole starts: tests/drills/away-boot.py."""
 import os
 import re
+import runpy
+import signal
 import shutil
 import socket
 import subprocess
@@ -9,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -36,11 +39,12 @@ class TestTheLoop(unittest.TestCase):
         self.w("bin/udhcpc", '#!/bin/bash\necho "$*" >> %s/dhcp\n[ -e %s/lease ] && echo default > %s/route\n' % (self.t, self.t, self.t))
         for name in ("mount", "nmcli", "systemctl", "pidof"):
             self.w("bin/" + name, '#!/bin/bash\necho "%s $*" >> %s/said\n%s\n' % (name, self.t, "exit 1" if name in ("pidof", "nmcli") else ""))
-        self.w("reply", "#!/bin/bash\n{ cat; echo \" $*\"; } >> %s/replied\nrm -f %s/ask/ask.1\n" % (self.t, self.t))
+        # The two parts of the reply can arrive in separate reads.
+        self.w("reply", "#!/bin/bash\n{ cat; sleep .1; echo \" $*\"; } >> %s/replied\nrm -f %s/ask/ask.1\n" % (self.t, self.t))
         text = awayboot.LOOP
         for a, b in (("/run/systemd/ask-password", "/ask"), ("/run/kiwi-away", "/run/kiwi-away"), ("/run/NetworkManager", "/run/NetworkManager"),
                      ("/run/net-", "/run/net-"), ("/sys/class/net", "/net"), ("/usr/lib/systemd/systemd-reply-password", "/reply"), ("/etc/resolv.conf", "/resolv"),
-                     ("/etc/initrd-release", "/initrd-release"), (awayboot.DIR, "/files")):
+                     (awayboot.DIR, "/files")):
             self.assertIn(a, text)
             text = text.replace(a, self.t + b)
         self.assertIn('echo "${t%%.*}"', text)
@@ -78,9 +82,8 @@ class TestTheLoop(unittest.TestCase):
         p = subprocess.Popen(["bash", self.t + "/loop", how], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], FAST=str(fast)), stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, start_new_session=True)
         end = time.monotonic() + (seconds if until is None else 25)
-        while time.monotonic() < end and not (until and self.read(until)):
+        while time.monotonic() < end and not (until and self.read(until).endswith("\n")):
             time.sleep(.05)
-        import signal
         os.killpg(p.pid, signal.SIGKILL)
         return p.communicate()[0]
 
@@ -157,6 +160,31 @@ class TestTheLoop(unittest.TestCase):
         self.run_loop("phone", until="replied")
         self.assertEqual(set(self.read("asked").split()), {"1"})
 
+    def test_a_usb_lan_lease_without_a_gateway_opens_only_at_home(self):
+        self.ask()
+        self.card("enx0", 1, 7)
+        os.symlink("/drivers/cdc_ncm", self.t + "/net/enx0/device/driver")
+        self.w("bin/udhcpc", '#!/bin/sh\necho "2: enx0 inet 192.168.2.77/24" > %s/address.enx0\n' % self.t)
+        for f in ("home", "opens.1", "opens.31"):
+            self.w(f, "")
+        self.run_loop("phone", seconds=3)
+        self.assertEqual(self.read("asked").split(), ["1"])
+        self.assertEqual(self.read("replied"), "the-key 1 %s/sck\n" % self.t)
+
+    def test_an_ipv4_lease_leaves_ipv6_alone(self):
+        env = dict(PATH=self.t + "/bin:" + os.environ["PATH"], interface="enx0", ip="192.168.2.77")
+        subprocess.run(["sh", "-s", "bound"], input=awayboot.DHCP, env=env, text=True, check=True)
+        self.assertEqual(self.read("ip").splitlines(), ["-4 addr flush dev enx0", "addr add 192.168.2.77/24 dev enx0"])
+
+    def test_a_connected_lan_without_a_gateway_tells_the_phone_to_wait(self):
+        self.ask()
+        self.card("enp1s0", 1)
+        self.w("address.enp1s0", "2: enp1s0 inet 192.168.2.77/24\n")
+        self.w("home", "")
+        self.run_loop("lan", seconds=2.5)
+        self.assertEqual(self.read("run/kiwi-away/state"), "home\n")
+        self.assertEqual(self.read("probed").split(), ["http://192.168.2.30:7500/adv"])
+
     def test_fedora_at_home_the_first_slot_and_never_the_second(self):
         """Clevis's own loop asked at home before there was a network, failed at once, and the second slot opened (2 of 3 starts, lab, 30 Dec)."""
         self.ask()
@@ -215,26 +243,27 @@ class TestTheLoop(unittest.TestCase):
         self.run_loop("lan", until="replied", fast=10)
         self.assertEqual(set(self.read("asked").split()), {"1"})
 
-    def test_clevis_waits_for_the_first_address_in_the_boot_system_alone(self):
-        def waits():
-            p = subprocess.Popen(["bash", self.t + "/loop", "wait"], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]))
-            self.addCleanup(p.wait)
-            self.addCleanup(p.kill)
-            time.sleep(1.5)
-            return p
-        self.assertEqual(waits().poll(), 0)                             # (a disk asked for later, in the running system)
-        self.w("initrd-release", "")
-        p = waits()
-        self.assertIsNone(p.poll())
+    def test_clevis_does_not_wait_for_our_network(self):
+        self.assertNotIn("clevis-luks-askpass", awayboot.DRACUT)
+        self.assertNotIn("ExecStartPre", "".join(text for _, _, text in awayboot.FEDORA))
+
+    def test_fedora_opens_at_an_ipv6_only_home_without_a_gateway(self):
+        self.ask()
         self.card("enp1s0", 1)
-        self.w("address.usb0", "3: usb0 inet 10.77.5.12/24\n")         # (a phone was first: the LAN is still waited for)
-        time.sleep(1.5)
-        self.assertIsNone(p.poll())
-        self.w("address.enp1s0", "2: enp1s0 inet 192.168.2.77/24\n")
-        self.assertEqual(p.wait(5), 0)
-        self.assertFalse(os.path.isdir(self.t + "/run/kiwi-away"))      # (that folder says that this start had the loop)
-        self.assertIn("ExecStartPre=-%s/loop wait\n" % awayboot.DIR, awayboot.WAIT)
-        self.assertIn(awayboot.WAITS, awayboot.DRACUT)
+        self.w("slots", SLOTS.replace("192.168.2.30", "[2001:db8::30]"))
+        self.w("bin/ip", '#!/bin/sh\ncase "$*" in "-6 -o addr show"*) echo "2: enp1s0 inet6 2001:db8::77/64 scope global" ;; esac\n')
+        for f in ("home", "opens.1", "opens.31"):
+            self.w(f, "")
+        self.run_loop("nm", seconds=3)
+        self.assertEqual(self.read("asked").split(), ["1"])
+        self.assertEqual(self.read("probed").split(), ["http://[2001:db8::30]:7500/adv"])
+
+    def test_an_ipv6_default_route_can_reach_the_master(self):
+        self.ask()
+        self.w("bin/ip", '#!/bin/sh\ncase "$*" in "-6 route show default") echo "default via fe80::1 dev enp1s0" ;; esac\n')
+        self.w("opens.31", "")
+        self.run_loop("nm", seconds=3)
+        self.assertEqual(self.read("asked").split(), ["31"])
 
     def test_networkmanager_is_started_once(self):
         self.ask()
@@ -242,6 +271,7 @@ class TestTheLoop(unittest.TestCase):
         self.assertEqual(self.read("said").count("systemctl start --no-block nm-initrd.service"), 1)
         at = self.t + "/run/NetworkManager/system-connections/"
         self.assertEqual({n: os.stat(at + n).st_mode & 0o777 for n in os.listdir(at)}, {"kiwi-away-lan.nmconnection": 0o600, "kiwi-away-phone.nmconnection": 0o600})
+        self.assertIn("[ipv6]\nmethod=auto\nroute-metric=5000", self.read("run/NetworkManager/system-connections/kiwi-away-phone.nmconnection"))
         self.run_loop("stop", seconds=1)
         self.assertEqual(os.listdir(at), [])
 
@@ -249,13 +279,22 @@ class TestTheLoop(unittest.TestCase):
         self.assertEqual((unlock.RELAY_BASE, unlock.RELAY_SPAN), (7600, 200))
         for n in range(7600, 7800):
             self.assertRegex(str(n), "^%s$" % awayboot.PORTS)
+        for n in (0, 80, 7500, 7599, 7800, 7900, 17600, 65535):
+            self.assertNotRegex(str(n), "^%s$" % awayboot.PORTS)
 
 
 class TestTheScripts(unittest.TestCase):
     def test_they_are_clean(self):
-        for name in ("LOOP", "DHCP", "CARD", "HOOK", "PREMOUNT", "BOTTOM"):
+        expected = {"LOOP": ("while sleep", "clevis_luks_unlock_device_by_slot", "network || continue", 'which "$d"', 'try "$d" "$s"'),
+                    "DHCP": ("ip addr add", "route replace default"), "CARD": ("ip link set", "netns"),
+                    "HOOK": ("manual_add_modules", "copy_exec", "copy_file"), "PREMOUNT": ("loop lan", "loop phone", "/card"),
+                    "BOTTOM": ("phone.pid", "lan.pid", "kill", "ip addr flush")}
+        for name, commands in expected.items():
             text = getattr(awayboot, name)
             shell = "bash" if name == "LOOP" else "sh"
+            self.assertTrue(text.startswith("#!/bin/" + shell + "\n"), name)
+            for command in commands:
+                self.assertIn(command, text, name)
             r = subprocess.run([shell, "-n"], input=text, text=True, capture_output=True)
             self.assertEqual((r.returncode, r.stderr), (0, ""), name)
             self.assertNotIn("@", re.sub(r"\$[@{]|\"\$@\"|\[@\]", "", text), name)
@@ -268,8 +307,51 @@ class TestTheScripts(unittest.TestCase):
         lines = [x for x in awayboot.PREMOUNT.splitlines() if x and not x.startswith("#")]
         self.assertEqual([x for x in lines if x.endswith("&") or x == "exit 0"][-1], "exit 0")
         self.assertRegex(awayboot.PREMOUNT, r"(?s)\(   i=0.*sleep.*\) </dev/null >/dev/null 2>&1 &\nexit 0\n$")
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("loop", "unshare", "card"):
+                path = os.path.join(folder, name)
+                with open(path, "w") as f:
+                    f.write("#!/bin/sh\nexec sleep 10\n")
+                os.chmod(path, 0o755)
+            script = awayboot.PREMOUNT.replace(awayboot.DIR, folder).replace("/run/kiwi-away", folder)
+            start = time.monotonic()
+            process = subprocess.Popen(["sh", "-c", script], start_new_session=True, env=dict(os.environ, PATH=folder + ":" + os.environ["PATH"]))
+            try:
+                self.assertEqual(process.wait(timeout=2), 0)
+                self.assertLess(time.monotonic() - start, 2)
+                self.assertTrue(os.path.isfile(folder + "/lan.pid"))
+            finally:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
         self.assertNotIn("network-online", awayboot.SERVICE)
         self.assertIn("ConditionPathExists=/etc/initrd-release", awayboot.SERVICE)
+
+
+class TestBootDrill(unittest.TestCase):
+    def setUp(self):
+        self.drill = runpy.run_path(os.path.join(os.path.dirname(__file__), "drills", "away-boot.py"))
+
+    def test_home_takes_at_most_thirty_seconds_from_the_prompt(self):
+        for case in ("home", "home-usb", "home-no-master", "home-demand", "image-home"):
+            for elapsed in (30, 30.1, 94):
+                at = {"prompt": 4, "up": 4 + elapsed, "allowed": 12}
+                problems = self.drill["wrong"](case, {"at": at, "asked": {"home": 1, "public": 0, "knocks": 0}, "by": []})
+                self.assertEqual(bool(problems), elapsed > 30, (case, elapsed, problems))
+
+    def test_default_run_uses_the_disks_built_by_default(self):
+        lab = self.drill["Lab"]
+        with mock.patch.object(lab, "build") as build, mock.patch.object(lab, "vm"), mock.patch.object(lab, "one", return_value={"wrong": []}) as one:
+            self.drill["main"](["build", "fedora"])
+            self.drill["main"](["run", "fedora", "--runs", "1"])
+            self.assertEqual(build.call_args.args[1], ["base", "home", "away"])
+            cases = [call.args[1] for call in one.call_args_list]
+            self.assertCountEqual(cases, [c for c, (disk, *_) in self.drill["CASES"].items() if not disk.startswith("image")])
+            one.reset_mock()
+            self.drill["main"](["run", "fedora", "image-home", "--runs", "1"])
+            one.assert_called_once_with("fedora", "image-home", 1)
 
 
 class TestTheAgent(test_agent_away.TestTheDisk):
@@ -331,9 +413,19 @@ class TestTheAgent(test_agent_away.TestTheDisk):
         self.profiled(away=test_agent_away.AWAY)
         self.run_agent()
         self.assertEqual((self.files(), self.read("state/boot.sum")), ([], ""))
+        self.assertEqual(self.disk(), {"0": "password", "1": "home"})
+        self.assertIsNone(self.facts().get("away_to"))
         self.assertIn("could not be made with the network for its Tang servers: no space", self.read("logged"))
         self.run_agent()
         self.assertEqual(self.read("made").count("\n"), 2)      # (tried again a day later)
+        self.later()
+        self.run_agent()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home"})
+        os.remove(self.t + "/broken")
+        os.utime(self.t + "/state/boot.tried", (0, 0))
+        self.run_agent()
+        self.run_agent()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
 
     def fedora(self):
         os.makedirs(self.t + "/dracut/modules.d")
@@ -342,8 +434,12 @@ class TestTheAgent(test_agent_away.TestTheDisk):
 
     def test_fedora(self):
         self.fedora()
+        drop_in = "units/clevis-luks-askpass.service.d/kiwi-away.conf"
+        os.makedirs(os.path.dirname(self.t + "/" + drop_in))
+        self.w(drop_in, "[Service]\nExecStartPre=-/etc/kiwi-away/loop wait\n")
         self.profiled(away=test_agent_away.AWAY)
         self.run_agent()
+        self.assertFalse(os.path.exists(self.t + "/" + drop_in))
         self.assertEqual(self.read("made"), "-f --regenerate-all\n")
         self.assertIn("units/sysinit.target.wants/kiwi-away.service", self.files())
         self.assertEqual(os.readlink(self.t + "/units/sysinit.target.wants/kiwi-away.service"), "../kiwi-away.service")

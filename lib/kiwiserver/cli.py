@@ -12745,7 +12745,8 @@ def cmd_rotate(args):
         from . import tangkeys
         have = tangkeys.clients(fleet)
         pcs = [n for n in dict.fromkeys(args.hosts) if n not in fleet.hosts and n in have]
-        hosts = fleet.select([n for n in args.hosts if n not in pcs]) if len(pcs) < len(args.hosts) else []
+        machines = [n for n in args.hosts if n not in pcs]
+        hosts = fleet.select(machines) if machines else []
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         if hosts:
             Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
@@ -16967,12 +16968,15 @@ def cmd_ring(args):
     fleet, roles, ms = load(args)
     if forward_to_control(fleet, "ring-" + args.state, [], args.ring):
         return
+    if args.state == "public":
+        awaymod.check_modules(ms)
+        fleet.preview_secrets()
     servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
     if args.ring not in servers or isinstance(servers[args.ring][0], unlock.OperatorRing):
         raise KiwiError("no machine of this network serves the Tang server %s (the `tang` app's Tang servers)" % args.ring)
     server = servers[args.ring][0]
     if args.state in ("public", "private"):
-        return ring_public(args, fleet, servers, args.state == "public")
+        return ring_public(args, fleet, servers, args.state == "public", roles, ms)
     who = ringsmod.bound(fleet, args.ring) or ["no machine"]
     why = ringsmod.switch(fleet, server, args.ring, args.state, servers)
     util.say("The Tang server on %s is %s: %s %s" % (server.name, args.state, ", ".join(who),
@@ -16981,16 +16985,20 @@ def cmd_ring(args):
         util.warn("%s has not heard it (%s): it hears it with its next report" % (server.name, why))
 
 
-def ring_public(args, fleet, servers, on):
+def ring_public(args, fleet, servers, on, roles=None, ms=None):
     """*Publicly available* of a Tang server at home (away.py), and the applies it needs: its machine and the masters."""
-    need, failed = awaymod.switch(fleet, servers, args.ring, on)
+    need, failed = awaymod.switch(fleet, servers, args.ring, on, roles, ms)
     server = servers[args.ring][0].name
     if not need:
-        return util.say("The Tang server on %s is %s" % (server, "publicly available already" if on else "not publicly available"))
-    util.say("The Tang server on %s: %s" % (server, "publicly available, for the laptops you choose" if on else "no longer publicly available"))
+        return util.say("The Tang server on %s is already %s." % (server, "public" if on else "private"))
+    change_state(fleet, lambda state: state.setdefault(awaymod.APPLY, {}).update({args.ring: on}))
+    util.say("Kiwi is applying the %s setting to the Tang server on %s." % ("public" if on else "private", server))
     for m, why in sorted(failed.items()):
         util.warn("%s has not heard it (%s): the control node tries again" % (m, why))
-    return main(["apply", args.fleet] + need)
+    result = main(["apply", args.fleet] + need)
+    if not result:
+        change_state(fleet, lambda state: state.get(awaymod.APPLY, {}).pop(args.ring, None))
+    return result
 
 
 def cmd_prune(args):
@@ -19187,7 +19195,9 @@ def main(argv=None):
         util.network_zone(os.path.abspath(args.fleet))
     rc, saved, busy = 0, True, None
     try:
-        args.fn(args)
+        result = args.fn(args)
+        if args.fn in (cmd_ring, cmd_apply_or_preview) and type(result) is int:
+            rc = result
         sys.stdout.flush()      # a closed pipe must surface here, not in the interpreter's exit flush
     except renewmod.ImagesWaiting:
         rc = 75

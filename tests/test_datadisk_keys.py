@@ -330,6 +330,59 @@ exec ''' % (when, fault)))
         self.assertTrue(self.opens("a", PW))
         self.assertTrue(self.calls("clevis decrypt"))
 
+    def test_a_tang_server_that_is_away_costs_no_write_to_the_header(self):
+        """The control node tries again by itself: a binding was made and removed at every try, without an end (four writes each, real Clevis,
+        31 Dec 2026)."""
+        at = self.p("data")
+        self.table((at, "uuid-a", "tang"))
+        cfg = json.dumps(TREE, separators=(",", ":"))
+        for bound in ({}, {"1": {"cfg": cfg, "tree": TREE, "key": "one"}}):
+            with self.subTest(bound=bool(bound)):
+                write(self.state + ".log", "")
+                self.put(a={"slots": [PW, "one"][:1 + len(bound)], "clevis": bound})
+                self.servers(dead=[B], now=[A])
+                before = self.disk("a")
+                for _ in range(2):
+                    said = self.run_slots([(at, "tang", "stale" if bound else "-")], tree=EMERGENCY)[at]
+                    self.assertEqual(said, ["waits its new Tang servers do not give its key from this machine now"])
+                self.assertEqual(self.disk("a"), before)
+                self.assertFalse([c for c in self.calls("clevis luks") if c.split()[2] in ("bind", "unbind")])
+
+    def test_the_tang_servers_answer_for_the_proof_beside_one_that_is_forwarded(self):
+        """One of [home, away] opens the disk, and `away` reaches the machine through a forwarded port alone. On demand `home` is silent: nobody
+        had it answer for the proof, and the data disk was never bound."""
+        at = self.p("data")
+        for ring, via in (("away", {"away": "http://127.0.0.1:7600"}), (unlock.OPERATOR, {unlock.OPERATOR: "http://127.0.0.1:7600"})):
+            with self.subTest(ring=ring):
+                self.table((at, "uuid-a", "tang"))
+                self.put(a={"slots": [PW]}, tang=False)
+                h = mock.Mock(cfg={"unlock": {"rings": ["home", ring], "threshold": 1, "via": via}}, relay_urls={})
+                h.name = "lime"
+                self.assertFalse(unlock.forwarded(h))
+                pins = [dict(TREE["pins"]["tang"][0]), {"url": "http://127.0.0.1:7600", "adv": {"keys": []}}]
+
+                def run(tgt, script, data):
+                    return subprocess.run(["sh", "-c", self.here(script)], input=data, capture_output=True, env=self.env, check=True, timeout=30).stdout
+                with mock.patch.object(unlock, "data_rows", return_value=[(at, "tang")]), mock.patch.object(luks, "current_key", return_value=PW), \
+                        mock.patch.object(luks, "earlier_keys", return_value=[]), mock.patch.object(luks, "note_data"), mock.patch.object(remote, "run", run), \
+                        mock.patch.object(unlock, "pins", return_value=pins), mock.patch("kiwiserver.tangkeys.lend", side_effect=lambda *a, **k: self.put(tang=True)), \
+                        mock.patch("kiwiserver.tangkeys.unlend", side_effect=lambda *a, **k: self.put(tang=False)):
+                    self.assertEqual(unlock.data_disks(h, "t", servers={}), {at: "bound"})
+                self.assertEqual(len(self.disk("a")["clevis"]), 1)
+
+    def test_the_list_fails_after_a_cut_was_cleaned_up(self):
+        """An empty list is no disk without a binding: a third one was made."""
+        at = self.p("data")
+        self.table((at, "uuid-a", "tang"))
+        cfg = json.dumps(TREE, separators=(",", ":"))
+        self.put(a={"slots": [PW, "one", "two"], "clevis": {n: {"cfg": cfg, "tree": TREE, "key": k} for n, k in (("1", "one"), ("2", "two"))}})
+        clevis = os.path.join(self.t, "bin", "clevis")
+        write(clevis, util.read_text(clevis).replace("exec ", 'case "$1 $2" in "luks unbind") : > "%s/did" ;; "luks list") [ ! -e "%s/did" ] || exit 1 ;; esac\nexec '
+                                                     % (self.t, self.t)))
+        self.assertEqual(self.run_slots([(at, "tang", "stale")])[at], ["failed The bindings in the LUKS header could not be checked."])
+        self.assertEqual(len(self.disk("a")["clevis"]), 1)
+        self.assertFalse([c for c in self.calls("clevis luks bind")])
+
     def test_failed_listing_cannot_unbind_a_disk_with_a_key_file(self):
         at = self.p("data")
         self.table((at, "uuid-a", "file"))
@@ -825,6 +878,32 @@ class TestTheAgent(OnTheMachine):
                 else:
                     fake_token.reader(os.path.join(self.t, "bin"), "false" if spoil == "no token" else "true")
                 self.assertTrue(self.rings([], want).startswith("waits "))
+
+    def test_the_binding_of_a_luks1_system_disk(self):
+        """Its header has no tokens, so its apply cannot note the keys. It is taken for right at the first look, and from then on by the keys noted
+        there. Without that, it waited for good while its Tang servers were silent (On demand)."""
+        want = self.tree("k1", "k2", "n1", "n2")
+        self.applied(want)
+        os.unlink(os.path.join(self.t, "engine", "rings.bound"))
+        s = json.loads(util.read_text(self.state))
+        s["disks"][self.dev("system")]["luks"] = 1
+        write(self.state, json.dumps(s))
+        r = subprocess.run(["sh", "-c", self.here(unlock.LIST_SCRIPT)], input=PW + "\n\n", env=self.env, capture_output=True, text=True)
+        self.assertEqual(unlock.bound_note(r.stdout, want), "")
+        before = self.disk("system")
+        for _ in range(2):
+            self.assertEqual(self.rings([], want), "ok")
+        self.assertEqual(self.disk("system"), before)
+        self.assertTrue(self.rings([], self.tree("k1", "new", "n1", "n2")).startswith("waits "))         # (other keys are noticed)
+
+    def test_a_token_that_is_not_clevis_own_stops_no_apply(self):
+        want = self.tree("k1", "k2")
+        self.applied(want)
+        r = subprocess.run(["sh", "-c", self.here(unlock.LIST_SCRIPT)], input=PW + "\n\n", env=self.env, capture_output=True, text=True)
+        note = unlock.bound_note(r.stdout, want)
+        self.assertRegex(note, "^[0-9a-f]{32} [0-9a-f]{32}$")
+        for odd in ('{"type": "other", "keyslots": ["9"], "jwe": 7}', '{not json}', '{"keyslots": 1}', '{"keyslots": ["1"], "jwe": "x"}'):
+            self.assertEqual(unlock.bound_note(r.stdout + "token %s\n" % odd, want), note, odd)
 
     def test_what_clevis_said_of_a_binding_that_did_not_take_is_in_its_word(self):
         want = self.tree("k1", "k2")

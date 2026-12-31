@@ -862,9 +862,14 @@ def bound_note(listing, *trees):
     """What its machine agent is told of a disk: which of these trees its one binding is made with, by the keys in its token, and the sum
     of that very token (luks.TANG_ROOM, token_sum). "" where that is not known. The agent leaves such a binding alone without asking a
     Tang server, which may be silent for it now; the next binding, whoever makes it, has another token."""
-    slots, text = [b[0] for b in _bound(listing)], next((tree_text(t) for t in trees if _right(listing, t)), "")
-    tokens = [json.loads(x) for x in re.findall(r"^token (\{.*\})\s*$", listing, re.M)] if text and len(slots) == 1 else []
-    mine = [str((t.get("jwe") or {}).get("protected") or "") for t in tokens if slots[0] in [str(s) for s in t.get("keyslots") or []]]
+    slots, text, mine = [b[0] for b in _bound(listing)], next((tree_text(t) for t in trees if _right(listing, t)), ""), []
+    for x in re.findall(r"^token (\{.*\})\s*$", listing, re.M) if text and len(slots) == 1 else []:
+        try:
+            token = json.loads(x)
+            if slots[0] in [str(s) for s in token.get("keyslots") or []]:
+                mine.append(str((token.get("jwe") or {}).get("protected") or ""))
+        except (ValueError, TypeError, AttributeError):     # (another program's: not this one)
+            continue
     return " ".join(hashlib.sha256(x.encode()).hexdigest()[:32] for x in (text, mine[0])) if len(mine) == 1 and mine[0] else ""
 
 
@@ -1985,7 +1990,10 @@ while read -r at way key <&3; do
             for slot in $sss; do
                 by_required "$slot" || continue
                 for x in $sss; do [ "$x" = "$slot" ] || clevis luks unbind -f -d "$dev" -s "$x" >/dev/null 2>&1 || true; done
-                sss=$slot listing=$(clevis luks list -d "$dev" 2>/dev/null); break
+                listing=$(clevis luks list -d "$dev" 2>/dev/null) || listing=
+                sss=$(printf '%%s\n' "$listing" | sed -n 's/^\([0-9][0-9]*\): sss .*/\1/p')
+                [ "$sss" = "$slot" ] || { echo "data $at failed The bindings in the LUKS header could not be checked."; continue 2; }
+                break
             done
         fi
         slots=$(printf '%%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
@@ -2016,6 +2024,9 @@ while read -r at way key <&3; do
                 fi
                 short=1
             }
+            if [ -n "$stale" ] && ! tang_answers "$take"; then
+                echo "data $at waits its new Tang servers do not give its key from this machine now"; continue
+            fi
             if [ -n "$stale" ] && ! clevis luks bind -y -k "$auth" -d "$dev" sss "$take" >/dev/null 2>"$d/err"; then
                 echo "data $at failed it was not bound to the Tang servers: $(tail -n 1 "$d/err" | cut -c1-120)"; continue
             fi
@@ -2156,10 +2167,10 @@ def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, a
     marks, prove = {}, False
     if tree_line:
         marks = _data_marks(host, tgt, rows, wanted_tree, () if anew else singles)
-        # a binding made anew is proven before the ones it had go: where Tang servers can be asked, they answer for it these
-        # minutes (without its emergency key), as for the system disk (_rebind), and no longer
-        prove = (want_t == "anew" or any(marks.get(at) != "right" for at, _w in rows)) and servers is not None \
-            and not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]]
+        # a binding is proven, the first one too, before the ones it had go: its Tang servers answer for it these minutes (without its
+        # emergency key), as for the system disk (_rebind), and no longer. One that it reaches by a forwarded port alone adds nothing: there
+        # are enough without it (data_way)
+        prove = (want_t == "anew" or any(marks.get(at) != "right" for at, _w in rows)) and servers is not None
     head = [pw, str(len(before))] + before + [tree_line, want_t, want_u]
     lines = ["%s %s %s" % (at, w, util.b64(data_key(host, at)) if w == "file" else marks.get(at, "-")) for at, w in rows]
     from . import tangkeys

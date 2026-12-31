@@ -433,7 +433,9 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
     want_w=$(cat "${f%/*}/way" 2>/dev/null); have_w=$(cat "${sum%.sum}.way" 2>/dev/null)
     if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] \
             && { [ -z "$have_w" ] || [ -z "$want_w" ] || [ "$have_w" = "$want_w" ]; } \
-            && [ "$have_s" = "$want_s" ]; then
+            && { [ "$have_s" = "$want_s" ] || { [ -z "$have_s" ] && luks1 "$dev"; }; }; then
+        # (a LUKS1 disk has no tokens in its header: the apply that bound it could not note the keys, bound_note. The first look takes them as right)
+        [ -n "$have_s" ] || echo "$want_s" > "$sum"
         rm -f "$tried"
         return 0
     fi

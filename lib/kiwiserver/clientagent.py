@@ -685,32 +685,44 @@ tang_opens() {  # SLOT of $dev: its Tang servers give its key now, all that it r
 }
 bound_by() {    # SLOT [SUM of its policy]: noted, on the disk before anything older is forgotten (a power cut brought the old number back, lab,
     # 31 Dec 2026). The sum first: a new number beside the sum before it would pass for the policy before
-    if [ -n "${2:-}" ]; then echo "$2" > "$st/unlock.sum.new" && put "$st/unlock.sum"; else rm -f "$st/unlock.sum"; fi
+    if [ -n "${2:-}" ]; then echo "$2" > "$st/unlock.sum.new" && put "$st/unlock.sum" || return 1; else rm -f "$st/unlock.sum"; fi
     echo "$1" > "$st/unlock.slot.new" && put "$st/unlock.slot"
 }
-new_since() {   # what a new binding that was cut off left on $dev: its slots that unlock.before does not name. Status 1: they cannot be read now
-    local was= here n
+left_over() {   # what a new binding that did not come to its end left on $dev beside $slot: the slots that were not there before it, and the one that
+    # it replaces (unlock.before: the slots before it, the sum of its policy, the one it replaces). Status 1: they cannot be read now
+    local was= old= here n
     [ -s "$st/unlock.before" ] || return 0
     here=$(clevis luks list -d "$dev" </dev/null 2>/dev/null) || return 1
-    IFS= read -r was < "$st/unlock.before"
-    for n in $(cut -d: -f1 <<< "$here"); do [[ " $was $slot " == *" $n "* ]] || echo "$n"; done
+    { IFS= read -r was; IFS= read -r n; IFS= read -r old; } < "$st/unlock.before"
+    for n in $(cut -d: -f1 <<< "$here"); do
+        [ "$n" != "$slot" ] || continue
+        [ "$n" != "$old" ] && [[ " $was " == *" $n "* ]] || echo "$n"
+    done
+}
+all_settled() { # the note goes only when nothing is left over. Status 1: it stays, and is looked at again in five minutes
+    local left
+    left=$(left_over) && [ -z "$left" ] && rm -f "$st/unlock.before" && return 0
+    : > "$st/unlock.tried"; return 1
 }
 settle() {      # Shut off in the middle of a new binding: which of the two stays (with both there is no room for another in a small header). The new
     # one when the old one is gone, that went only after the proof, or when its Tang servers open the disk now: the old ones may be what went away.
-    # Else the old one, when that opens it. Neither now: both stay, asked again in five minutes. Sets $slot
-    local new news made
+    # Else the old one, when that opens it. Neither now: both stay, asked again in five minutes. Sets $slot. Status 1: not settled yet
+    local new left made
     [ -n "$slot" ] && [ -s "$st/unlock.before" ] || return 0
-    news=$(new_since) || return 1
+    left=$(left_over) || { : > "$st/unlock.tried"; return 1; }
     made=$(sed -n 2p "$st/unlock.before")
-    for new in $news; do
-        if slot_gone "$dev" "$slot"; then slot=$new; bound_by "$slot" "$made"
+    for new in $left; do
+        if [ "$new" = "$(sed -n 3p "$st/unlock.before")" ]; then clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1      # (replaced, by $slot)
+        elif slot_gone "$dev" "$slot"; then slot=$new; bound_by "$slot" "$made" || return 1
         elif tang_opens "$new"; then
             clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1
-            slot=$new; bound_by "$slot" "$made"
+            slot=$new; bound_by "$slot" "$made" || return 1
         elif tang_password "$dev" "$slot" >/dev/null; then clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1
-        else return 1; fi
+        else
+            : > "$st/unlock.tried"; say "Two Tang bindings are on the disk after an interruption, and neither opens it now. Both stay."; return 1
+        fi
     done
-    rm -f "$st/unlock.before"
+    all_settled
 }
 unlocked() {    # POLICY or an explicit request to unbind
     local cfg=$1 dev slot key new sum before
@@ -719,7 +731,7 @@ unlocked() {    # POLICY or an explicit request to unbind
     if [ "${2:-}" = unbind ]; then
         if [ -n "$slot" ]; then
             # (shut off before: what it left of a new binding goes too, and a binding that is gone already has only its notes left)
-            [ -n "$dev" ] && new=$(new_since) || new=unknown
+            [ -n "$dev" ] && new=$(left_over) || new=unknown
             [ "$new" = unknown ] || ! slot_gone "$dev" "$slot" || slot=
             if [ "$new" = unknown ] || { [ -n "$new$slot" ] && ! can_unbind "$dev" $new $slot; }; then
                 disksay "The disk keeps its Tang binding because another way to open it could not be confirmed."
@@ -734,7 +746,7 @@ unlocked() {    # POLICY or an explicit request to unbind
     printf '%%s' "$cfg" > "$st/unlock.json"
     sum=$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)
     [ -n "$dev" ] || return 0
-    settle || { : > "$st/unlock.tried"; say "Two Tang bindings are on the disk after an interruption, and neither opens it now. Both stay."; return 0; }
+    settle || return 0
     # (shut off after it was unbound and before its notes went: this policy is bound like a first one)
     if [ -n "$slot" ] && slot_gone "$dev" "$slot"; then rm -f "$st/unlock.slot" "$st/unlock.sum" "$st/unlock.uuid" "$st/unlock.told"; slot=; fi
     if [ -z "$slot" ]; then
@@ -758,22 +770,24 @@ unlocked() {    # POLICY or an explicit request to unbind
         return 0
     }
     before=$(slots "$dev" | tr '\n' ' ')
-    printf '%%s\n' "$before" "$sum" > "$st/unlock.before.new" && put "$st/unlock.before" || return 0
+    [[ " $before" == *" $slot "* ]] || { say "The bindings on the disk could not be read. The old binding stays."; return 0; }
+    printf '%%s\n' "$before" "$sum" "$slot" > "$st/unlock.before.new" && put "$st/unlock.before" || return 0
     if printf '%%s' "$key" | clevis luks bind -y -k - -d "$dev" sss "$cfg" >/dev/null 2>"$err"; then
         new=$(new_sss_slot "$dev" "$before $slot")
-        if [ -z "$new" ] || ! tang_opens "$new"; then
-            [ -z "$new" ] || clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1
-            rm -f "$st/unlock.before"
-            say "The new binding did not open the disk from here. The old binding stays."
+        if [ -z "$new" ]; then
+            : > "$st/unlock.tried"; say "The new binding could not be found on the disk. It is looked for again in five minutes."; return 0
+        elif ! tang_opens "$new"; then
+            clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1
+            all_settled; say "The new binding did not open the disk from here. The old binding stays."
             return 0
         fi
         clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1
-        bound_by "$new" "$sum"
+        slot=$new; bound_by "$slot" "$sum" || return 0
         say "its disk unlocks by the network's Tang servers as they are now (slot $new)"
     else
         say "its disk could not be bound anew: $(tr '\n' ' ' < "$err" | cut -c1-160)"
     fi
-    rm -f "$st/unlock.before"
+    all_settled
     key=
 }
 toml_list() { printf '%%s' "$1" | tr ',' '\n' | grep -v '^$' | sed 's/.*/"&"/' | paste -sd, - | sed 's/,/, /g; s/^/[/; s/$/]/'; }

@@ -81,11 +81,10 @@ REQUIRED_OPEN = r'''# Clevis gives a slot's key and does not say which part of i
 # only when enough of them answer. It is the part that needs more than one server: with one required there is no emergency key (tree_of),
 # and the slot's key is the proof. A policy without that choice has nothing to ask; one that cannot be read is no proof.
 slot_token() { bash -c '. clevis-luks-common-functions && clevis_luks_read_slot "$1" "$2"' - "$1" "$2" </dev/null 2>/dev/null; }       # DEVICE SLOT
-required_open() (       # DEVICE SLOT. Status 2 means the token could not be read.
+required_part() (       # TOKEN, as slot_token gives it or `clevis encrypt`
     said() { h=${1%%.*}; case $((${#h} % 4)) in 2) h=$h== ;; 3) h=$h= ;; esac; printf %s "$h" | tr -- '-_' '+/' | base64 -d 2>/dev/null; }
     need() { printf %s "$1" | sed -n 's/.*"t"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p'; }
-    jwe=$(slot_token "$1" "$2") || exit 2
-    head=$(said "$jwe") || exit 1; case $head in *'"clevis"'*'"pin"'*'}') ;; *) exit 1 ;; esac      # (whole: cut short it proves nothing)
+    head=$(said "$1") || exit 1; case $head in *'"clevis"'*'"pin"'*'}') ;; *) exit 1 ;; esac      # (whole: cut short it proves nothing)
     case $head in *'"sss"'*) ;; *) exit 0 ;; esac
     [ -n "$(need "$head")" ] || exit 1
     [ "$(need "$head")" = 1 ] || exit 0
@@ -102,9 +101,18 @@ required_open() (       # DEVICE SLOT. Status 2 means the token could not be rea
     done
     [ -z "$asked" ]
 )
+required_open() { local token; token=$(slot_token "$1" "$2") || return 2; required_part "$token"; }        # DEVICE SLOT. Status 2 means the token could not be read.
 '''
 TANG_ROOM += REQUIRED_OPEN + r'''# A token's sum, by its public part: another one after every binding, whoever made it (unlock.bound_note reads the same off the disk)
 token_sum() { local jwe; jwe=$(slot_token "$1" "$2") && [ -n "$jwe" ] && printf %s "${jwe%%.*}" | sha256sum | cut -c1-32; }       # DEVICE SLOT
+# Do the Tang servers of a policy give what is sealed with it now, all that it requires? Asked before a binding is made with it: one that is away
+# costs no write to the LUKS header, at however many tries. POLICY
+tang_answers() {
+    local token
+    token=$(printf x | clevis encrypt sss "$1" -y 2>/dev/null) && [ -n "$token" ] \
+        && printf %s "$token" | timeout 40 clevis decrypt >/dev/null 2>&1 && required_part "$token"
+}
+luks1() { [ "$(LC_ALL=C cryptsetup luksDump "$1" 2>/dev/null </dev/null | sed -n 's/^Version:[[:space:]]*//p')" = 1 ]; }         # DEVICE
 no_room="The new binding does not fit the LUKS header."
 unknown_room="The space needed in the LUKS header could not be checked."
 '''

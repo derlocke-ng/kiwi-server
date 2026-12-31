@@ -983,6 +983,35 @@ esac
         self.run_agent()
         self.assertEqual((self.read("slots"), self.read("state/unlock.slot")), ("2: sss {}\n", "2\n"))
 
+    def test_what_a_new_binding_leaves_when_clevis_fails_in_between(self):
+        """The note of the slots from before stays until one binding is left: without it nobody knew the other one, and it kept its room."""
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}'
+        for fails, left, slot in (("luks list", "1 2", "1"), ("luks unbind", "1 2", "2")):
+            with self.subTest(fails=fails):
+                self.clevis_stub()
+                tool = self.read("bin/clevis")
+                self.w("bin/clevis", 'if [ "$1 $2" = "luks bind" ]; then : > %s/bound; elif [ "$1 $2" = "%s" ] && [ -e %s/bound ]; then exit 1; fi\n'
+                       % (self.t, fails, self.t) + tool, 0o755)
+                self.w("state/unlock.slot", "1\n")
+                self.w("state/unlock.sum", "older\n")
+                self.with_unlock(policy)
+                if os.path.exists(self.t + "/state/profile.sum"):
+                    os.unlink(self.t + "/state/profile.sum")
+                self.run_agent()
+                self.assertEqual((self.read("slots").replace(": sss {}\n", " ").strip(), self.read("state/unlock.slot").strip()), (left, slot))
+                self.assertTrue(self.read("state/unlock.before"))
+                os.unlink(self.t + "/bound")
+                self.w("bin/clevis", tool, 0o755)
+                self.w("clevis", "")
+                self.run_agent()
+                self.assertEqual(self.read("clevis"), "")          # (not with every report)
+                os.utime(self.t + "/state/unlock.tried", (1, 1))
+                self.run_agent()
+                self.assertEqual((self.read("slots"), self.read("state/unlock.slot"), self.read("state/unlock.sum").strip()),
+                                 ("2: sss {}\n", "2\n", hashlib.sha256(policy.encode()).hexdigest()))
+                self.assertNotIn("luks bind", self.read("clevis"))
+                self.assertFalse(os.path.exists(self.t + "/state/unlock.before"))
+
     def test_shut_off_right_after_the_disk_was_unbound(self):
         """The binding is gone, its notes are not: they were kept for ever, and the same policy given back was taken for bound."""
         policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}'

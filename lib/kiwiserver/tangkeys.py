@@ -528,20 +528,24 @@ def advs(fleet, server, ring, names, fresh=False):
         known = _known(fleet)
         if any((known.get(where) or {}).get(n) != adv for n, adv in got.items()):
             # (it had one for them, and made another just now: installed anew without its keys. What is bound to it opens no more)
-            _lost(fleet, ring, [n for n in made if (known.get(where) or {}).get(n) not in (None, got.get(n))])
+            _lost(fleet, server.name, ring, [n for n in made if (known.get(where) or {}).get(n) not in (None, got.get(n))])
             known[where] = dict(known.get(where) or {}, **got)
             util.write_text(fleet.resolve_path(ADVS), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
     return dict(out, **got)
 
 
-def _lost(fleet, ring, names):
-    """That Tang server no longer has the keys these machines' disks are bound to: noted until they are bound anew (applied_now)."""
-    known = unlock_json(fleet, APPLIED)
-    new = {n: dict(known[n], on=dict(known[n].get("on") or {}, **{ring: ""}), lost=int(time.time())) for n in names
-           if isinstance(known.get(n), dict) and ring in binding(known[n])["rings"]}
+def _lost(fleet, server, ring, names):
+    """That Tang server no longer has the keys these machines' disks are bound to: noted until they are bound anew (applied_now). Not one
+    that is bound to it on another machine, where it ran meanwhile."""
+    known, new = unlock_json(fleet, APPLIED), {}
+    for n in names:
+        b = known.get(n)
+        if isinstance(b, dict) and ring in binding(b)["rings"] and (b.get("on") or {}).get(ring, server) == server:
+            new[n] = dict(b, on=dict(b.get("on") or {}, **{ring: ""}), lost=int(time.time()))
     if new:
         util.write_text(fleet.resolve_path(APPLIED), json.dumps(dict(known, **new), indent=1, sort_keys=True) + "\n", 0o600)
-        util.warn("%s lost the keys of %s and made new ones: the disk is bound to them anew" % (ring, ", ".join(sorted(new))))
+        util.warn("%s: its Tang server %s had lost the keys of %s and made new ones. %s to be bound anew"
+                  % (server, ring, ", ".join(sorted(new)), "Its disk has" if len(new) == 1 else "Their disks have"))
 
 
 def lost(fleet, name):

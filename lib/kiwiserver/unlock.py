@@ -1245,12 +1245,13 @@ THERE, GONE = "there", "gone"
 # files the agent was given by it, can be older than that (a spare control node that took over with its copy, a file fetched right before):
 # with this mark it binds new keys only, whatever they say (machineagent.RINGS). Written before anything goes, and not taken away before Boot
 # SSH was seen in the boot system that runs. The agent notes a new binding before it makes one, and looks for the mark after that, so one of
-# the two always sees the other: a removal that finds a new binding leaves Boot SSH where it is
+# the two always sees the other: a removal that finds a new binding leaves Boot SSH where it is. (With the mark there already the agent can
+# only have bound new keys, and a boot system of before that is back is cleaned all the same)
 BOOT_SSH_OUT = "/var/lib/kiwi-server/engine/boot-ssh.out"
 MARK_OUT = r'''
 out_mark=OUT_MARK new_mark=
 [ -e "$out_mark" ] || { new_mark=1; mkdir -p "${out_mark%/*}" && : > "$out_mark" && sync "$out_mark" "${out_mark%/*}"; } || { echo "$out_mark could not be written" >&2; exit 1; }
-if [ -e /run/kiwi-server/bound-anew ]; then [ -z "$new_mark" ] || rm -f "$out_mark"; echo bound-anew; exit 0; fi
+if [ -n "$new_mark" ] && [ -e /run/kiwi-server/bound-anew ]; then rm -f "$out_mark"; echo bound-anew; exit 0; fi
 '''.replace("OUT_MARK", BOOT_SSH_OUT)
 NEXT_START_WORDS = {
     "install": ("Boot SSH", "Starts with its next reboot", ""),
@@ -1578,7 +1579,8 @@ def _ways_of(host, servers):
 
 def another_way(host, tgt, servers):
     """Does its disk open otherwise than its settings say: with other Tang servers, at other addresses, with another number of them, with
-    keys that its Tang server lost, or with none of them? By its disk; by the record of its last binding where the disk or the settings' way cannot be told."""
+    keys that its Tang server lost, or with none of them? By its disk; by the record of its last binding where the disk or the settings' way
+    cannot be told."""
     from . import tangkeys
     if tangkeys.lost(host.fleet, host.name):
         return True

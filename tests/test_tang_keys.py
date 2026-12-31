@@ -768,12 +768,16 @@ class TestWhoMay(unittest.TestCase):
         with mock.patch.object(tangkeys, "ask", return_value="made quince\nmade papaya\nmade fig\nmade quince.now\n" + answers), \
                 mock.patch.object(util, "warn") as warn, mock.patch.object(tangkeys.time, "time", return_value=1800000000.5):
             tangkeys.advs(f, lime, "infra", names, fresh=True)
-        warn.assert_called_once()
+        warn.assert_called_once_with("lime: its Tang server infra had lost the keys of quince and made new ones. Its disk has to be bound anew")
         self.assertEqual({n: tangkeys.lost(f, n) for n in ("quince", "sloe", "papaya", "fig")}, {"quince": 1800000000, "sloe": 0, "papaya": 0, "fig": 0})
         self.assertEqual(tangkeys.applied(f)["quince"], {"rings": ["infra"], "threshold": 1})
         tangkeys.keep_applied(f)                                        # (a Save: it is still so)
         self.assertEqual(tangkeys.lost(f, "quince"), 1800000000)
         tangkeys.applied_now(f, "quince", tangkeys.named_on(f, f.hosts["quince"].cfg["unlock"]))
+        self.assertEqual(tangkeys.lost(f, "quince"), 0)
+        tangkeys.applied_now(f, "quince", {"rings": ["infra"], "threshold": 1, "on": {"infra": "lychee"}})
+        with mock.patch.object(tangkeys, "ask", return_value="made quince\n" + renewed):      # it moved back, and the disk opens with the one between
+            tangkeys.advs(f, lime, "infra", names, fresh=True)
         self.assertEqual(tangkeys.lost(f, "quince"), 0)
 
     def test_fresh_advertisements_are_reused_and_unchanged_ones_not_rewritten(self):

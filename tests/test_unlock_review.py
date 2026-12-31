@@ -320,7 +320,7 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
         f = us.network(self)
         tangkeys.keep_applied(f)
         with mock.patch.object(tangkeys.time, "time", return_value=1798000000), mock.patch.object(util, "warn"):
-            tangkeys._lost(f, "infra", ["lychee"])
+            tangkeys._lost(f, "papaya", "infra", ["lychee"])
         url = "http://203.0.113.5:7500"
         c = self.control(f)
         with mock.patch.object(luks, "current_key", return_value="test-key"):

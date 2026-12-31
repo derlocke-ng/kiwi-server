@@ -706,7 +706,7 @@ class TestSafeApply(Near):
             unlock._boot_ssh_is(h, "gone")
             tangkeys.applied_now(h.fleet, "client", tangkeys.named_on(h.fleet, h.cfg["unlock"]))
             with mock.patch.object(util, "warn"):
-                tangkeys._lost(h.fleet, h.cfg["unlock"]["rings"][0], ["client"])
+                tangkeys._lost(h.fleet, tangkeys.bound_to(h.fleet)["client"]["on"].get("one", "x"), "one", ["client"])
             self.assertTrue(unlock.another_way(h, "t", {}))
             order = []
 

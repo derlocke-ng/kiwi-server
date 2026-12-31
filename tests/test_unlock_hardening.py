@@ -784,6 +784,9 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                     self.assertEqual(goes(), (False, "gone", False, True))
                     util.write_text(anew, "")                       # (new keys for the same way since: it is still out)
                     self.assertEqual(goes(), (False, "gone", False, True))
+                    if target == "debian":                          # (and one of before that is back goes)
+                        self.prepare(m)
+                        self.assertEqual(goes(), (True, "gone", False, True))
                     os.remove(anew)
                 if target == "coreos":
                     h.cfg["unlock"]["ssh"] = True

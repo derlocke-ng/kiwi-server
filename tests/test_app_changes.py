@@ -123,6 +123,11 @@ class TestDocChanges(unittest.TestCase):
         self.assertEqual([b["host"] for b in bodies], ["", "papaya"])
         self.assertEqual(bodies[0]["values"], {"timezone": "Europe/Berlin", "notify.ntfy.url": "https://ntfy.sh/kiwi"})
 
+    def test_the_network_label_is_sent_once(self):
+        label = '家 < & " 🥝'
+        self.assertEqual(self.sends(lambda d: d["defaults"].update(network_label=label)),
+                         [{"host": "", "values": {"network_label": label}}])
+
     def test_only_what_the_person_changed(self):
         """A setting the person left alone is not sent, so what changed on the control node meanwhile stays."""
         _old, _new, bodies, _rest = self.changed(lambda d: d["hosts"]["gate"]["master"]["vpn-server"].update(wg_host="vpn2.example.org"))
@@ -545,6 +550,75 @@ class TestAppSave(unittest.TestCase):
     def joined(self):
         util.write_text(os.path.join(self.tmp, "control", "remote"), json.dumps({"url": "https://control.x"}))
 
+    def test_network_title(self):
+        from test_app_places import bind
+        win = mock.Mock(doc=self.ns["FleetDoc"](), status={}, current_scope=None, generation=0, area_bins={}, _busy_msg="", saving=False)
+        win.writing.return_value = ""
+        win.save_on_node.return_value = ("file", "")
+        env = dict(self.ns, tilde=lambda p: p, KiwiError=KiwiError, network_zone=lambda path: None, controlsync=controlsync,
+                   load_recent=list, save_recent=lambda paths: None, gui_conf=dict, FLEET="fleet", time=mock.Mock())
+        bind(win, env, "Window", "open_path", "mark_dirty", "update_title", "set_busy", "save", "note_saved")
+        def check(title, subtitle, path):
+            win.title.set_title.assert_called_with(title)
+            win.title.set_subtitle.assert_called_with(subtitle)
+            win.title.set_tooltip_text.assert_called_with(path)
+        win.open_path(self.path, sync=False)
+        check("Kiwi Server", self.path, None)
+        win.doc.set("defaults", ("network_label",), '家 < & " 🥝')
+        win.mark_dirty()
+        check('家 < & " 🥝 •', ".home", self.path)
+        self.assertTrue(win.save())
+        check('家 < & " 🥝', ".home", self.path)
+        self.assertEqual(win.saved_at, {})
+        win.doc.data["hosts"]["papaya"]["node"]["modules"].append("control")
+        win.doc.save()
+        win.mark_dirty()
+        check('家 < & " 🥝', "papaya.home", self.path)
+        # A sync reopens the same file before the next listing arrives.
+        win.current_scope = "fleet"
+        win.status = {"papaya": {"modules": ["control"], "hostname": "papaya.home"}}
+        win.doc.data["hosts"]["papaya"]["hostname"] = "damson.example"
+        win.doc.data["defaults"]["network_label"] = "kiwi2"
+        win.doc.save()
+        win.open_path(self.path, sync=False)
+        check("kiwi2", "damson.example", self.path)
+        win._pulse = None
+        win.set_busy(False, "")
+        check("kiwi2", "damson.example", self.path)
+        # A sync can take the control app away while its old listing is still in memory.
+        win.current_scope = "fleet"
+        del win.doc.data["hosts"]["papaya"]["node"]["modules"]
+        win.doc.save()
+        win.open_path(self.path, sync=False)
+        check("kiwi2", ".home", self.path)
+        other = os.path.join(self.tmp, "other.yaml")
+        util.write_text(other, yaml.safe_dump(NET))
+        win.open_path(other, sync=False)
+        check("Kiwi Server", other, None)
+
+    def test_network_label_save(self):
+        from test_app_places import bind
+        win = mock.Mock(doc=self.ns["FleetDoc"](self.path), saving=False)
+        win.writing.return_value = ""
+        win.save_on_node.return_value = ("file", "")
+        bind(win, dict(self.ns, KiwiError=KiwiError), "Window", "save")
+        editor = mock.Mock(scope="defaults", doc=win.doc, loading=False, wrong_rows={})
+        bind(editor, gui_part("to_text", "from_text", ns={"Adw": mock.Mock()}), "Form", "entry_row", "write")
+        row = editor.entry_row({"path": ("network_label",), "label": "Name", "type": "string"})
+        for bad in ("x" * 41, "x\ny", "name\t"):
+            row.get_text.return_value = bad
+            row.connect.call_args.args[1](row)
+            self.assertFalse(win.save())
+            win.save_on_node.assert_not_called()
+            self.assertEqual(yaml.safe_load(util.read_text(self.path)), NET)
+        label = "家" * 40
+        win.doc.set("defaults", ("network_label",), " " + label + " ")
+        self.assertTrue(win.save())
+        self.assertEqual(yaml.safe_load(util.read_text(self.path))["defaults"]["network_label"], label)
+        win.doc.set("defaults", ("network_label",), " ")
+        self.assertTrue(win.save())
+        self.assertEqual(yaml.safe_load(util.read_text(self.path)), NET)
+
     def test_a_new_master_does_not_take_the_shared_address(self):
         from test_sites_reported import gui_method
         doc = self.ns["FleetDoc"](self.path)
@@ -879,6 +953,16 @@ class TestSavedThere(SaveOnNodeBase):
         win.confirm_apply = lambda host: self.did.append(("apply", host))
         win.update_all = lambda: self.did.append(("update all",))
         return win
+
+    def test_rename_needs_no_apply(self):
+        win = self.callers(True)
+        win.doc.set("defaults", ("network_label",), "Berg family")
+        save_and_apply = window_part("save_and_apply", self.ns)
+        save_and_apply(win, None)
+        self.assertEqual(self.did, [])
+        win.doc.set("defaults", ("timezone",), "Europe/Berlin")
+        save_and_apply(win, None)
+        self.assertEqual(self.did, [("update all",)])
 
     def test_save_and_apply_waits_for_this_copy(self):
         save_and_apply = window_part("save_and_apply", self.ns)

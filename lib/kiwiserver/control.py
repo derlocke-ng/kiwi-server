@@ -10754,8 +10754,7 @@ class Control:
         return machtable.install_of(clientagent.names(fleet).get(name) or {}, str(fleet.defaults.get("timezone") or ""))
 
     def where(self):
-        """{name, lan}: the control page's name on the network and this node's static LAN addresses (its machine's
-        network.address), for a controller's second way when the VPN is away."""
+        """The control page's name, this node's LAN addresses and hostname, and the private network label."""
         from . import config, machineagent as agent
         fleet = config.Fleet.load(self.fleet_path)
         url = agent.url(fleet, self._modules()) or ""
@@ -10765,7 +10764,7 @@ class Control:
         lan = []
         if not net.get("dhcp", True) and net.get("address"):
             lan.append(str(net["address"]).split("/")[0])
-        return {"name": name, "lan": lan}
+        return {"name": name, "lan": lan, "network": fleet.network_label, "node": me.hostname if me else ""}
 
     def boot_key(self, name):
         """The key a machine's boot system shows when it is not on record: {address, port, key, fingerprint}, {} when

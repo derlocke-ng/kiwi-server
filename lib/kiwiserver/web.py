@@ -270,7 +270,7 @@ BASE = """{% set hb = bar if bar is defined else {} %}{% set hbn = namespace(tit
 <!doctype html><html lang="en"{% if zone %} data-zone="{{ zone }}"{% endif %}><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 {% if live %}<meta name="kiwi-mark" content="{{ mark }}">{% endif %}
-<title>{% block title %}{% if hb_on and hbn.title %}{{ hbn.title }} · {% endif %}Kiwi{% endblock %}</title>
+<title>{% block title %}{% if hb_on and hbn.title %}{{ hbn.title }} · {% endif %}{{ (shell and shell.network) or "Kiwi" }}{% endblock %}</title>
 """ + FAVICON + """
 <script>function kiwiReload(){if(window.kiwiLock&&kiwiLock.on)return;var u=new URL(location.href);u.searchParams.set("auto","1");location.replace(u)}
 (function(){var t=document.cookie.match(/(?:^|; )kiwi_theme=(light|dark)/);if(t)document.documentElement.dataset.theme=t[1]})()</script>
@@ -316,7 +316,7 @@ details.pm>summary:focus-visible{outline:2px solid var(--accent);outline-offset:
 .side{position:sticky;top:0;height:100vh;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:14px 10px;
 border-right:1px solid var(--line);background:var(--side)}
 .brand{display:flex;align-items:center;gap:10px;padding:4px 10px 14px;font-weight:700;font-size:1.05rem;color:var(--fg);text-decoration:none}
-.brand svg{width:26px;height:26px;flex:none}.brand small{font-weight:400;color:var(--muted);font-size:.8rem}
+.brand svg{width:26px;height:26px;flex:none}.brand small{font-weight:400;color:var(--muted);font-size:.8rem}.brand span{min-width:0}.brand b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.brand b+small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2}
 .nav{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:6px;color:var(--fg);text-decoration:none}
 .nav:hover{background:var(--hover)}.nav.on{background:var(--btn);color:var(--fg)}
 .ico{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
@@ -507,7 +507,8 @@ button.hb{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font-s
 {% if cls == "nav" and group != seen.group %}{% set seen.group = group %}<span class="grp">{{ group }}</span>{% endif %}
 <a class="{{ cls }}{% if nav == href %} on{% endif %}" href="{{ href }}">{{ icon(pic) }}<span>{{ label }}</span>{% if cls == "nav" and sh.counts.get(href) %}<span class="count">{{ sh.counts[href] }}</span>{% endif %}</a>{% endfor %}{% endmacro %}
 {% macro theme() %}<button type="button" class="icon" title="Style" aria-label="Style" onclick="var d=document.documentElement,t=(d.dataset.theme||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))=='dark'?'light':'dark';d.dataset.theme=t;document.cookie='kiwi_theme='+t+';path=/;max-age=31536000;samesite=strict'">{{ icon("moon") }}</button>{% endmacro %}
-{% macro brand() %}<a class="brand" href="{{ open_frame.home if open_frame else "/" }}">{{ icon("kiwi") }}<span>{% if open_frame %}{{ open_frame.name }}{% else %}Kiwi <small>{{ sh.domain }}</small>{% endif %}</span></a>{% endmacro %}
+{% macro network() %}<b title="{{ sh.network }}">{{ sh.network }}</b><small title="{{ sh.node or sh.domain }}">{{ sh.node or sh.domain }}</small>{% endmacro %}
+{% macro brand() %}<a class="brand" href="{{ open_frame.home if open_frame else "/" }}">{{ icon("kiwi") }}<span>{% if open_frame %}{{ open_frame.name }}{% elif sh.network %}{{ network() }}{% else %}Kiwi <small>{{ sh.domain }}</small>{% endif %}</span></a>{% endmacro %}
 {% from "menus.html" import addmenu with context %}
 <div class="shell{% if not open_frame and sh.side %} adw-shell{% endif %}">{% if not open_frame and sh.side %}{% set sd = sh.side %}<aside class="side adw-side" id="adw-side" aria-label="Sidebar">
 {#- Kiwi Server's sidebar (kiwiserver.ui.sidebar): its header bar (the main menu, +, the network, Preferences), Find,
@@ -515,7 +516,7 @@ button.hb{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font-s
 <div class="adw-shb"><details class="pm start" data-menu="main"><summary class="adw-btn flat" title="Menu" aria-label="Menu">{{ icon("open-menu-symbolic") }}</summary>
 <div class="pop" role="menu">{% for e in main_menu %}{% if e is none %}<hr>{% elif e[1] == "preferences" %}<a class="mi adw-mi" role="menuitem" href="#adw-prefs" onclick="document.getElementById('adw-prefs').open=true;event.preventDefault()"><span>{{ e[0] }}</span></a>
 {% else %}<a class="mi adw-mi" role="menuitem" href="{{ "/help#about" if e[1] == "about" else e[1] }}"><span>{{ e[0] }}</span></a>{% endif %}{% endfor %}</div></details>
-{{ addmenu("list-add-symbolic", sidebar=true) }}<div class="adw-wt"><b>{{ brand_name or "Kiwi" }}</b><small>{{ sh.domain or "control page" }}</small></div>
+{{ addmenu("list-add-symbolic", sidebar=true) }}<div class="adw-wt">{% if sh.network %}{{ network() }}{% else %}<b>{{ brand_name or "Kiwi" }}</b><small>{{ sh.domain or "control page" }}</small>{% endif %}</div>
 <details class="pm" id="adw-prefs" data-menu="prefs"><summary class="adw-btn flat" title="Preferences" aria-label="Preferences">{{ icon("emblem-system-symbolic") }}</summary>
 <div class="pop" role="menu"><p class="mh">Style</p>{% for t, w in (("", "Follow the system"), ("light", "Light"), ("dark", "Dark")) %}<button class="mi" role="menuitem" type="button"
 onclick="var d=document.documentElement;{% if t %}d.dataset.theme='{{ t }}';document.cookie='kiwi_theme={{ t }};path=/;max-age=31536000;samesite=strict'{% else %}delete d.dataset.theme;document.cookie='kiwi_theme=;path=/;max-age=0;samesite=strict'{% endif %}"><span><b>{{ w }}</b></span></button>{% endfor %}</div></details></div>
@@ -4008,6 +4009,12 @@ def make_app(control: Control):
         """What every page's frame shows: how the machines are, and how many there are; Kiwi Server's sidebar
         (kiwiserver.ui.sidebar), but with KIWI_UI=classic."""
         info = control.fleet_info() or {}
+        me = os.environ.get("KIWI_CONTROL_HOST")
+        hosts = info.get("hosts") or []
+        if me:
+            node = next((h for h in hosts if h.get("name") == me), {})
+        else:
+            node = next((h for h in hosts if "control" in (h.get("modules") or [])), {})
         side = uimod.sidebar(page_net()[0], logged_in_here(request)) if os.environ.get("KIWI_UI") != "classic" else None
         states = [h.get("state") or "unknown" for h in machtable.as_planned(control.status() or {}, control.down()).get("hosts") or []]
         n = {k: states.count(k) for k in ("ok", "warn", "bad", "down")}
@@ -4015,9 +4022,10 @@ def make_app(control: Control):
         return dict(n, total=sum(n.values()), level="bad" if wrong else "warn" if n["warn"] else "ok",
                     word="%d critical or unreachable" % wrong if wrong else "%d %s" % (n["warn"], "warning" if n["warn"] == 1 else "warnings") if n["warn"] else "all OK",
                     domain="." + info["domain"] if info.get("domain") else "",
-                    counts={"/machines": len(info.get("hosts") or []), "/devices": len(control.devices())},
+                    network=info.get("network_label", "") if request and user(request) else "", node=node.get("hostname", ""),
+                    counts={"/machines": len(hosts), "/devices": len(control.devices())},
                     machines=[(h["name"], machtable.kind(h.get("role") or "bare", h.get("standby_of") or ""))
-                              for h in info.get("hosts") or [] if h.get("name")], side=side)
+                              for h in hosts if h.get("name")], side=side)
 
     def user(request):
         """Who asks: the page's login (its cookie), or a controller by its token (Kiwi draws the page's places, 12 Dec
@@ -4571,7 +4579,7 @@ def make_app(control: Control):
                 if q.get("type") in ("machines", "lookup"):
                     continue
                 value = str(given.get(q["id"], q.get("default") or ""))
-                a[q["id"]] = value if q.get("secret") else value.strip()       # (a password is kept as it was typed)
+                a[q["id"]] = value if q.get("secret") or q["id"] == "network_label" else value.strip()
         server = str(given.get("provider_server") or "").strip()
         if server and picked:       # picked from the hoster's list after signing in there
             a["provider_server"] = server
@@ -7686,7 +7694,9 @@ def make_app(control: Control):
             done["error"] = "Not saved: %s" % e
             done["field"] = getattr(e, "field", "") or ""       # (the field a refusal of `validate` names)
             return done
-        if apply:
+        if done["saved"] == ["network_label"]:
+            done["said"] = "The network name was saved."
+        elif apply:
             # this machine (or, for the defaults, every one) and every other machine the change
             # reaches: those whose role script is another now (`list`'s changed)
             info = control.fleet_info(fresh=True) or {}
@@ -7749,6 +7759,8 @@ def make_app(control: Control):
             return RedirectResponse("/jobs/" + done["job"], status_code=303)
         keys = done["saved"]
         where = "/hosts/%s/settings" % host if host else "/settings"
+        if done.get("said"):
+            return went(request, where, done["said"])
         # (?saved=apply: a setting only an apply carries out was among them: ui.settings_saved says what brings it)
         return went(request, where + "?saved=%s" % ("apply" if done["only"] else "1"), "Saved.", drawn=True) if keys \
             else went(request, where, "Nothing was changed.")
@@ -8004,8 +8016,9 @@ def make_app(control: Control):
         # (what the page says after Save, from the same code: ui.settings_saved; a job instead: that job says it)
         rows = {h["name"]: h for h in (control.fleet_info() or {}).get("hosts") or []}
         running = [n for n, h in rows.items() if (h.get("phase") or "") not in FRESH and host in (None, n)]
-        said = "" if done["job"] or not done["saved"] else uimod.saved_said(host, "apply" if done.get("only") else "1", bool(running),
-                                                                            follows(running))
+        said = done.get("said") or ""
+        if not said and not done["job"] and done["saved"]:
+            said = uimod.saved_said(host, "apply" if done.get("only") else "1", bool(running), follows(running))
         return {"saved": done["saved"], "job": done["job"] or None, "error": done["error"] or None, "said": said or None}
 
     def quiet_warning(name, key, u, on=True):

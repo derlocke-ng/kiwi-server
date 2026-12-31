@@ -8,7 +8,8 @@
 - **Kiwi Server** says when a new release was installed under its open window, with *Restart*.
 - **Sync:** where this controller's network data and the control node's do not fit together, nothing is saved on either side, and the message says why. Before, a computer that was away for weeks could bring back settings with which no command ran any more.
 - **Accounts that are not set up yet:** saying whose a controller or a new phone is keeps the name and changes no rights. Before, a phone made that way had no role, and a person said on the control page could take the role from every other controller.
-- **Enable single sign-on** goes back to Accounts and says what is next. After it, and after a hand-over, App access is up to date at once. *Offboard* lists each app once.
+- **Enable single sign-on** goes back to Accounts and says what is next. After it, and after a hand-over, App access is up to date at once. *Offboard* lists each app once, and *Accounts* says how many keys were not rotated
+  because nobody could say what the person had seen.
 - **Delete network** shows which disks each machine will erase and which will stay, including copies of data disks.
 - On **Fedora CoreOS and uCore**, Kiwi confirms that a Boot SSH key is gone only after the new deployment starts.
 - **Tang servers:** a disk keeps its old Tang binding, or the TPM binding of a new machine, until Boot SSH is in the boot system that runs. On Fedora CoreOS and uCore that takes a reboot. The machine's page says what waits, and the control node finishes it after the reboot.

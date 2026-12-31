@@ -1304,7 +1304,9 @@ esac
             with open(os.path.join(d, n), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(d, n), 0o755)
-        got = subprocess.run(["bash", "-c", script or unlock.BIND_SCRIPT], input=data, capture_output=True,
+        script = (script or unlock.BIND_SCRIPT).replace("/run/kiwi-server", d + "/run")
+        script = script.replace("/var/lib/kiwi-server/engine", d + "/engine")
+        got = subprocess.run(["bash", "-c", script], input=data, capture_output=True,
                              env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
         self.at, self.slots = slots, sorted(os.listdir(slots))
         return got, util.read_text(log) if os.path.exists(log) else ""
@@ -1371,6 +1373,19 @@ esac
             unlock._rebind(h, "lime", "pw", {"t": 1, "pins": {"tang": [{"url": "http://127.0.0.1:7500"}]}}, servers={})
         self.assertEqual(run.call_args.kwargs.get("options"), ["-R", forward])
         self.assertIn("does not answer", warn.call_args.args[0])
+
+    def test_a_proof_on_a_copy_also_waits_for_the_servers(self):
+        data = b"k\n/dev/vda3\n{}\n1\nregular\n\n"
+        for answer in (b"", b"no\n", b"yes\n"):
+            with self.subTest(answer=answer):
+                got, log = self.run_bind(True, room="swap", data=data + answer)
+                self.assertIn(b"regular?", got.stdout)
+                if answer == b"yes\n":
+                    self.assertEqual((got.returncode, self.slots), (0, ["2"]))
+                else:
+                    self.assertEqual((got.returncode, self.slots), (3, ["1"]))
+                    self.assertNotIn("luksAddKey", log)
+                    self.assertIn(b"The old binding stays.", got.stderr)
 
     def test_no_old_binding_goes_even_when_proof_was_not_requested(self):
         """The controller's own Tang server and one behind a tunnel do not answer the machine during an Apply."""

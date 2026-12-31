@@ -10,6 +10,7 @@ Unlock.
 """
 import atexit
 import base64
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -83,11 +84,20 @@ elif journalctl -b -q --no-pager -o cat _RUNTIME_SCOPE=initrd _UID=0 _SYSTEMD_UN
 exit 0
 '''.replace("SELF_STARTED", selfunlock.STARTED).replace("OPENED", bootopen.OPENED)
 
+# Clevis cannot tell which branch answered. Keep both slots until the caller has checked the servers.
+_REGULAR = r'''
+regular() {
+    [ "$mode" = regular ] || return 0
+    echo 'regular?' && IFS= read -r answer <&3 && [ "$answer" = yes ]
+}
+'''
+
 # stdin: the disk's key, device, Clevis tree, old slots, proof mode, then a smaller tree, "keep" or nothing.
 # Always prove a replacement. "prove" checks a first binding too.
 # 3: proof failed, 4: no room. A good single route can stay in either case.
-BIND_SCRIPT = _PROVE_SLOT + luks.TANG_ROOM + r'''
+BIND_SCRIPT = _PROVE_SLOT + luks.TANG_ROOM + _REGULAR + r'''
 IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r mode; IFS= read -r fallback || fallback=
+exec 3<&0 </dev/null
 printf %s "$key" > "$d/key"
 slots() { clevis luks list -d "$1" </dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p' | tr '\n' ' '; }
 fits() {
@@ -102,18 +112,21 @@ fit() {
         took=$fallback
         fits "$1" "$took" || return 1
     fi
-    clevis luks bind -y -k "$d/key" -d "$1" sss "$took" </dev/null || no "The new binding could not be added." 1
+    clevis luks bind -y -k "$d/key" -d "$1" sss "$took" </dev/null >/dev/null || no "The new binding could not be added." 1
 }
 proven() { # DEVICE KNOWN: the slot that is not among KNOWN gives a key for exactly that slot
     new=$(new_sss_slot "$1" "$2")
-    opens_slot "$1" "$new"
+    opens_slot "$1" "$new" && regular
 }
 no() {
     if [ -n "$old" ]; then echo "$1 The old binding stays." >&2; else echo "$1" >&2; fi
     exit "$2"
 }
 # this start was not opened by the binding that is there from now on (OPENED_BY_TANG)
-anew() { mkdir -p /run/kiwi-server && : > /run/kiwi-server/bound-anew; rm -f /var/lib/kiwi-server/engine/rings.way; }
+anew() {
+    mkdir -p /run/kiwi-server && : > /run/kiwi-server/bound-anew
+    [ "$mode" = regular ] || rm -f /var/lib/kiwi-server/engine/rings.way
+}
 before=$(slots "$dev")
 if fit "$dev"; then
     anew
@@ -200,6 +213,8 @@ else
     [ -n "$whole" ] || kill_slots "$dev" "$first" || exit 1
     echo "proven $new"
 fi
+# The agent can now take the checked binding as its starting point.
+[ "$mode" != regular ] || rm -f /var/lib/kiwi-server/engine/rings.way /var/lib/kiwi-server/engine/rings.sum
 [ "$took" = "$tree" ] || echo "one way only"
 '''
 
@@ -1567,6 +1582,59 @@ def _proven(host, failed):
     return not emergency(host) or not {str(r) for r, _m in failed} & {str(r) for r in host.cfg["unlock"]["rings"]}
 
 
+def _needs_reports(host, tree):
+    """Only the outer choice between a regular tree and an emergency tree can bypass the required servers."""
+    return int(tree.get("t", 1)) == 1 and bool((tree.get("pins") or {}).get("sss")) and emergency(host)
+
+
+@contextlib.contextmanager
+def _proof_reports(host, servers, failed, regular):
+    """End the loan after the slot opens and before the script removes anything. A missing reply refuses the change."""
+    from . import tangkeys
+    pending = servers is not None
+
+    def finish(since=None):
+        nonlocal pending
+        pending = False
+        ended = tangkeys.unlend(host.fleet, servers, [host.name], **({"start": since} if since is not None else {}))
+        failed.update(ended)
+        return ended
+
+    def run(argv, input, **_kwargs):
+        # Use the same SSH session so the key and any header copy stay in the script's private directory in RAM.
+        since = time.monotonic()
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+            errors = []
+            reader = threading.Thread(target=lambda: errors.append(p.stderr.read()))
+            reader.start()
+            out = []
+            try:
+                with contextlib.suppress(BrokenPipeError):
+                    p.stdin.write(input)
+                    p.stdin.flush()
+                for line in p.stdout:
+                    if line == b"regular?\n" and pending:
+                        # A gap before this proof matters only for the old slot's boot and the removal of Boot SSH.
+                        current = {k: why for k, why in failed.items() if why != tangkeys.EMERGENCY_THEN}
+                        current.update(finish(since))
+                        with contextlib.suppress(BrokenPipeError):
+                            p.stdin.write(b"yes\n" if _proven(host, current) else b"no\n")
+                            p.stdin.close()
+                    else:
+                        out.append(line)
+            finally:
+                with contextlib.suppress(BrokenPipeError):
+                    p.stdin.close()
+                reader.join()
+            return subprocess.CompletedProcess(argv, p.wait(), b"".join(out), errors[0])
+
+    try:
+        yield {"runner": run} if regular and servers else {}
+    finally:
+        if pending:
+            finish()
+
+
 def _ways_of(host, servers):
     """The trees that its settings name, with one way to each Tang server or two, without their keys: known also while none of them answers.
     () where the way to one cannot be told."""
@@ -1876,6 +1944,7 @@ def put_data_keys(host, tgt):
 # password (an empty line: none on record), how many earlier ones follow and those (a `rotate luks` that a disk
 # missed), the Clevis tree (after a tab, the same without extra ways), its outer threshold and its Tang URLs (empty lines: the machine keeps key files), then
 # "PLACE WAY KEY" a line (KEY: the key file's content in base64, or -).
+# A row ending in "regular" runs alone so that its reply follows it on the same connection.
 #
 # Every step is made with something that opens the disk now, and the new way in is tried before an old one goes, so a
 # run that is cut off leaves a disk that opens, and the next run goes on. In order:
@@ -1886,14 +1955,16 @@ def put_data_keys(host, tgt):
 #      and no Tang binding stays on it.
 # stdout, a line per disk: "data PLACE STATE…": bound | file (its way is in place), waits WHY (it opens as before),
 # plain (not in LUKS), absent (the role has not set it up yet), missing (not plugged in), locked (nothing here opens it), failed WHAT.
-DATA_SCRIPT = luks._PRELUDE + luks.TANG_ROOM + r"""
+DATA_SCRIPT = luks._PRELUDE + luks.TANG_ROOM + _REGULAR + r"""
 table=%s
 IFS= read -r pw; IFS= read -r nold
 printf %%s "$pw" > "$d/pw"
 i=0; while [ "$i" -lt "${nold:-0}" ]; do i=$((i + 1)); IFS= read -r o; printf %%s "$o" > "$d/old$i"; done
 IFS="$(printf '\t')" read -r tree plain; IFS= read -r want_t; IFS= read -r want_u
 exec 3<&0 </dev/null        # (the disks' lines on a descriptor of their own: no tool below may read them away)
-while read -r at way key <&3; do
+# A disk that needs an answer from the caller has the input to itself.
+mode=
+while [ "$mode" != regular ] && read -r at way key mode <&3; do
     [ -n "$at" ] || continue
     rm -f "$d/kf" "$d/kf.old" "$d/cl" "$d/said" "$d/err"
     # (the place stays as the settings name it, whoever asked looks it up by that: /mnt is /var/mnt on CoreOS)
@@ -1954,6 +2025,7 @@ while read -r at way key <&3; do
             for u in $want_u; do timeout 15 curl -sf "$u/adv" >/dev/null 2>&1 && stale=1 && break; done
             [ -n "$stale" ] || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
         fi
+        checked=
         if [ -n "$stale" ]; then
             take=$tree; short=
             tang_fits "$dev" "$tree" || {
@@ -1977,24 +2049,30 @@ while read -r at way key <&3; do
         if [ -n "$stale" ]; then
             # the bindings it had go only when the new one gave the key; else the new one goes, and the next run tries again
             fresh=$(new_sss_slot "$dev" "$slots")
-            if [ -n "$slots" ] && ! { [ -n "$fresh" ] && by_tang "$fresh"; }; then
+            if [ -n "$slots" ] && ! { [ -n "$fresh" ] && by_tang "$fresh" && regular; }; then
                 [ -n "$fresh" ] && clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
                 [ "$key" = plain ] || { echo "data $at waits its new Tang servers do not give its key from this machine now"; continue; }
                 echo "data $at one way only"
             else
+                # The check just ended the loan. The new slot already opened with that key.
+                [ "$mode" != regular ] || [ -z "$slots" ] || checked=1
                 for slot in $slots; do clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || true; done
+                if [ "$mode" = regular ]; then
+                    record=/var/lib/kiwi-server/engine/rings.$uuid
+                    rm -f "$record.sum" "$record.way"
+                fi
                 echo "data $at bound now"
             fi
         fi
         if [ -s "$kf" ]; then
             [ -s "$d/pw" ] || { echo "data $at waits the machine has no LUKS password on record"; continue; }
-            by_tang || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
+            [ -n "$checked" ] || by_tang || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
             if opens "$kf"; then cryptsetup luksRemoveKey --batch-mode "$dev" "$kf" || { echo "data $at failed its key file's slot stays"; continue; }; fi
             rm -f "$kf"; sync /etc/kiwi-server/disks 2>/dev/null || true
         fi
         # (the same key under the disk's own name, roles.ks_own_key; one that is another disk's stays)
         own=/etc/kiwi-server/disks/$uuid.key
-        if [ -s "$own" ] && [ -s "$d/pw" ] && by_tang && { ! opens "$own" || cryptsetup luksRemoveKey --batch-mode "$dev" "$own"; }; then
+        if [ -s "$own" ] && [ -s "$d/pw" ] && { [ -n "$checked" ] || by_tang; } && { ! opens "$own" || cryptsetup luksRemoveKey --batch-mode "$dev" "$own"; }; then
             rm -f "$own"; sync /etc/kiwi-server/disks 2>/dev/null || true
         fi
         echo "data $at bound"
@@ -2101,23 +2179,23 @@ def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, a
             want_t, want_u = str(int(wanted_tree.get("t", 1))), "".join(u + " " for u in sorted(set(tang_urls(wanted_tree))))
             if anew:                    # (no binding it has is the one that is wanted)
                 want_t = "anew"
-    marks, prove = {}, False
+    marks, prove, regular = {}, False, False
     if tree_line:
+        regular = _needs_reports(host, wanted_tree)
         marks = _data_marks(host, tgt, rows, wanted_tree, () if anew else singles)
         # a binding made anew is proven before the ones it had go: where Tang servers can be asked, they answer for it these
         # minutes (without its emergency key), as for the system disk (_rebind), and no longer
         prove = (want_t == "anew" or any(marks.get(at) != "right" for at, _w in rows)) and servers is not None \
-            and not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]]
+            and (regular or not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]])
     head = [pw, str(len(before))] + before + [tree_line, want_t, want_u]
     lines = ["%s %s %s" % (at, w, util.b64(data_key(host, at)) if w == "file" else marks.get(at, "-")) for at, w in rows]
     from . import tangkeys
-    if prove:
-        tangkeys.lend(host.fleet, servers, [host.name], 2)
-    try:
-        said = remote.run(tgt, DATA_SCRIPT, ("\n".join(head + lines) + "\n").encode()).decode(errors="replace")
-    finally:
-        if prove:
-            tangkeys.unlend(host.fleet, servers, [host.name])
+    said = ""
+    # Each replacement needs its own answer. A first binding never asks for one.
+    for batch in ([[line + " regular"] for line in lines] if regular else [lines]):
+        failed = tangkeys.lend(host.fleet, servers, [host.name], 2) if prove else {}
+        with _proof_reports(host, servers if prove else None, failed or {}, regular) as check:
+            said += remote.run(tgt, DATA_SCRIPT, ("\n".join(head + batch) + "\n").encode(), **check).decode(errors="replace")
     out, has_it = {}, []
     for ln in said.splitlines():
         if not ln.startswith("data "):
@@ -2291,14 +2369,19 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
         if go and not boot_ssh_there(host):
             _boot_ssh_next(host, "tpm" if tpm else "replace")
             raise BootSSHWaits(waits("TPM binding" if tpm else "old Tang binding"))
-    lines = [key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if lend else "",
+    regular = bool(old) and not verify and _needs_reports(host, wanted_tree)
+    lines = [key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "regular" if regular else "prove" if lend else "",
              "keep" if keep else json.dumps(singles[0], separators=(",", ":")) if singles else ""]
-    unasked = tangkeys.lend(host.fleet, servers, [host.name], 2, **({} if start is None else {"start": start})) if lend else {}
+    unasked = {}
+    if lend:
+        unasked = tangkeys.lend(host.fleet, servers, [host.name], 2, **({} if start is None else {"start": start})) or {}
     stays = verify
-    try:
+    with _proof_reports(host, servers if lend else None, unasked, regular) as check:
         if not verify:
             try:
-                said = remote.run(tgt, BIND_SCRIPT, ("\n".join(lines) + "\n").encode(), **({"options": options} if options else {}))
+                if options:
+                    check["options"] = options
+                said = remote.run(tgt, BIND_SCRIPT, ("\n".join(lines) + "\n").encode(), **check)
             except KiwiError as e:
                 if not keep or getattr(e, "status", None) not in (3, 4):
                     raise
@@ -2306,10 +2389,6 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
                 stays = True
         if stays:
             said = remote.run(tgt, VERIFY_SCRIPT, ("%s\n%s\n" % (dev, old)).encode()) if proof is not None else b""
-    finally:
-        if lend:        # (an emergency key that either of the two calls saw open counts, whatever the other one says)
-            ended = tangkeys.unlend(host.fleet, servers, [host.name])
-            unasked = {**ended, **unasked, **{k: why for k, why in ended.items() if why == tangkeys.EMERGENCY_OPEN}}
     if stays:
         if not verify:          # (one way of two: the second one had no room)
             host.bound_way = next((way_print(t) for t in singles if _right(listing, t)), "")

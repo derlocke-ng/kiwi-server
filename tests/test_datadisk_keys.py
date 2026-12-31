@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -22,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_kiwiserver  # noqa: E402     (its classes by this name: one imported here would run here too)
 from test_kiwiserver import write  # noqa: E402
-from kiwiserver import cli, config, facts, luks, machineagent, pieces, remote, roles as rolesmod, ui, unlock, util  # noqa: E402
+from kiwiserver import cli, config, facts, luks, machineagent, pieces, remote, roles as rolesmod, tangkeys, ui, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -251,6 +252,155 @@ class OnTheMachine(unittest.TestCase):
         return (script.replace("/etc/kiwi-server/disks", os.path.join(self.t, "keys")).replace("/run/kiwi-luks", os.path.join(self.t, "run", "kiwi-luks"))
                 .replace('[ -b "$dev" ]', '[ -e "$dev" ]').replace('[ ! -b "$dev" ]', '[ ! -e "$dev" ]')
                 .replace("/dev/mapper/", os.path.join(self.t, "mapper") + "/").replace(luks.DATA_OPENER, os.path.join(self.t, "sbin", "none")))
+
+
+class TestRegularTangProof(OnTheMachine):
+    """Clevis gives the right key when either the regular servers or the emergency key can answer."""
+
+    def setUp(self):
+        super().setUp()
+        self.at = self.p("data")
+        self.table((self.at, "uuid-a", "tang"))
+        self.system("a")
+        self.servers = {r: (types.SimpleNamespace(name=r), 7500) for r in ("one", "two")}
+        fleet = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.t, rel))
+        self.host = types.SimpleNamespace(name="fig", fleet=fleet, cfg={"unlock": {"rings": list(self.servers), "threshold": 2}})
+        fleet.hosts = {"fig": self.host}
+        pins = [{"url": "http://" + r, "adv": {}} for r in self.servers]
+        self.tree = unlock.tree_of(pins, 2, [dict(p, adv={"now": True}) for p in pins])
+        self.old = {"1": {"cfg": '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}', "key": "old"}}
+        self.enterContext(mock.patch.object(unlock, "data_rows", return_value=[(self.at, "tang")]))
+        self.enterContext(mock.patch.object(luks, "current_key", return_value=PW))
+        self.enterContext(mock.patch.object(luks, "earlier_keys", return_value=[]))
+        ssh = os.path.join(self.t, "bin", "ssh")
+        write(ssh, '#!/bin/sh\nfor arg; do :; done\nexec sh -c "$arg"\n')
+        os.chmod(ssh, 0o755)
+        self.enterContext(mock.patch.dict(os.environ, self.env))
+        self.enterContext(mock.patch.object(remote, "as_root", self.here))
+        self.enterContext(mock.patch.object(util, "say"))
+        self.warn = self.enterContext(mock.patch.object(util, "warn"))
+
+    def here(self, script):
+        return super().here(script).replace("/run/kiwi-server", self.t + "/run").replace("/var/lib/kiwi-server", self.t)
+
+    def check_disk(self, data, away=False, opened=(), quiet="3600", first=False):
+        self.put(tang=not away or bool(opened), a={"slots": [PW] if first else [PW, "old"], "clevis": {} if first else self.old})
+        before = len(self.calls("clevis"))
+        answers = []
+
+        def ask(server, ring, cmd, names, *minutes):
+            answers.append((ring, cmd, list(self.disk("a")["clevis"])))
+            if ring == "two" and away:
+                raise KiwiError("away")
+            if ring == "one" and cmd in opened:
+                return "emergency fig\n"
+            return "quiet fig %s\n" % (quiet if cmd == "unlend" else "3600")
+
+        ok = first or not (away or opened) and quiet == "3600" and "two" in self.servers
+        with mock.patch.object(tangkeys, "ask", ask):
+            if data:
+                got = unlock.data_disks(self.host, "fig", self.tree, servers=self.servers)
+                self.assertEqual(got[self.at], "bound" if ok else "waits its new Tang servers do not give its key from this machine now")
+                if not ok:
+                    self.assertIn("opens as before", str(self.warn.call_args))
+            elif ok:
+                self.assertTrue(unlock._rebind(self.host, "fig", PW, self.tree, servers=self.servers, start=time.monotonic() - 7200))
+            else:
+                with self.assertRaisesRegex(KiwiError, "The new binding did not open the disk from here. The old binding stays.") as error:
+                    unlock._rebind(self.host, "fig", PW, self.tree, servers=self.servers)
+                self.assertEqual(error.exception.status, 3)
+        self.assertTrue(self.opens("a", PW))
+        if ok:
+            self.assertEqual([x["tree"] for x in self.disk("a")["clevis"].values()], [self.tree])
+        else:
+            self.assertEqual(self.disk("a")["clevis"], self.old)
+        if not first:
+            calls = self.calls("clevis")[before:]
+            self.assertEqual([x.split()[-1] for x in calls if "luks unbind" in x], ["1" if ok else "2"])
+            self.assertCountEqual([(r, c) for r, c, _ in answers], [(r, c) for r in self.servers for c in ("lend", "unlend")])
+            if ok:
+                self.assertTrue(all(set(slots) == {"1", "2"} for _, cmd, slots in answers if cmd == "unlend"))
+
+    def test_system_and_data_disks_need_the_regular_servers(self):
+        for data in (False, True):
+            for away in (False, True):
+                for opened in ((), ("lend", "unlend")):
+                    for control in ("", "gate"):
+                        with self.subTest(data=data, away=away, opened=opened, control=control), mock.patch.dict(os.environ, KIWI_CONTROL_HOST=control):
+                            self.check_disk(data, away, opened)
+
+    def test_a_server_that_nobody_could_ask_does_not_count_as_quiet(self):
+        del self.servers["two"]
+        for data in (False, True):
+            with self.subTest(data=data):
+                self.check_disk(data)
+
+    def test_only_the_slot_check_can_ask_for_the_final_reports(self):
+        clevis = os.path.join(self.t, "bin", "clevis")
+        write(clevis, util.read_text(clevis).replace("exec ", 'if [ "$2" = bind ]; then echo "regular?"; fi\nexec '))
+        self.check_disk(False)
+
+    def test_a_refused_replacement_keeps_the_agents_record(self):
+        way = os.path.join(self.t, "engine", "rings.way")
+        write(way, "previous\n")
+        self.check_disk(False, opened=("unlend",))
+        self.assertTrue(os.path.isfile(way))
+        self.assertEqual(util.read_text(way), "previous\n")
+
+    def test_either_report_and_the_time_between_them_count(self):
+        for data in (False, True):
+            for opened, quiet in ((("lend",), "3600"), (("unlend",), "3600"), ((), "0"), ((), "")):
+                with self.subTest(data=data, opened=opened, quiet=quiet):
+                    self.check_disk(data, opened=opened, quiet=quiet)
+
+    def test_a_first_binding_needs_no_proof(self):
+        for data in (False, True):
+            with self.subTest(data=data):
+                self.check_disk(data, away=True, first=True)
+
+    def test_an_earlier_emergency_does_not_prevent_adding_a_second_route(self):
+        pins = [{"url": "http://" + r, "also": ["http://relay/" + r], "adv": {}} for r in self.servers]
+        both = unlock.tree_of(pins, 2, pins)
+        old = {"1": {"cfg": json.dumps(self.tree), "key": "old"}}
+        self.put(a={"slots": [PW, "old"], "clevis": old})
+        proof = []
+        with mock.patch.object(tangkeys, "ask", return_value="quiet fig 3600\n"):
+            self.assertTrue(unlock._rebind(self.host, "fig", PW, both, servers=self.servers, singles=[self.tree],
+                                           start=time.monotonic() - 7200, proof=proof))
+        self.assertEqual(self.disk("a")["clevis"]["2"]["tree"], both)
+        self.assertEqual(proof, [])  # The new route has not opened a boot yet.
+
+    def test_the_agent_recognizes_a_checked_replacement(self):
+        self.table()
+        write(os.path.join(self.t, "engine", "rings.sum"), "previous\n")
+        self.check_disk(False)
+        self.assertEqual(TestTheAgent.rings(self, [], self.tree), "ok")
+        self.system("system")
+        self.put(system={"slots": [PW, "new"], "clevis": {"1": {"cfg": json.dumps(self.tree, separators=(",", ":")), "key": "new"}}})
+        self.table((self.at, "uuid-a", "tang"))
+        write(os.path.join(self.t, "engine", "rings.uuid-a.sum"), "previous\n")
+        write(os.path.join(self.t, "engine", "rings.uuid-a.way"), "previous\n")
+        self.check_disk(True)
+        self.assertEqual(TestTheAgent.rings(self, [], self.tree), "ok")
+
+    def test_each_data_disk_has_its_own_check(self):
+        other = self.p("other")
+        self.table((self.at, "uuid-a", "tang"), (other, "uuid-b", "tang"))
+        self.put(**{name: {"slots": [PW, "old", "file"], "clevis": self.old} for name in "ab"})
+        files = [self.key_file(at, "file") for at in (self.at, other)]
+
+        def finish(*args, **kwargs):
+            self.put(tang=False)
+            return {} if os.path.exists(files[0]) else {("one", "one"): tangkeys.EMERGENCY_OPEN}
+
+        with mock.patch.object(unlock, "data_rows", return_value=[(self.at, "tang"), (other, "tang")]), \
+                mock.patch.object(tangkeys, "lend", side_effect=lambda *a, **k: self.put(tang=True) or {}), \
+                mock.patch.object(tangkeys, "unlend", side_effect=finish):
+            got = unlock.data_disks(self.host, "fig", self.tree, servers=self.servers, anew=True)
+        self.assertEqual(got[self.at], "bound")
+        self.assertTrue(got[other].startswith("waits "))
+        self.assertEqual([os.path.exists(path) for path in files], [False, True])
+        self.assertEqual(self.disk("b")["clevis"], self.old)
 
 
 class TestTheKeySlots(OnTheMachine):
@@ -601,7 +751,7 @@ class TestTheAgent(OnTheMachine):
     """machineagent's rings(): the disk the system is on is bound as the machine's pieces name it, and its data disks
     that are bound to Tang servers follow the same tree."""
 
-    def rings(self, urls):
+    def rings(self, urls, tree=None):
         import shlex
         s = machineagent.SCRIPT
         body = luks.TANG_ROOM + "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, s, re.S | re.M).group(0)
@@ -610,17 +760,37 @@ class TestTheAgent(OnTheMachine):
         folder = os.path.join(eng, "aa-bb", "kiwi", "unlock")
         os.makedirs(folder, exist_ok=True)
         write(os.path.join(eng, "current"), "aa bb\n")
-        write(os.path.join(folder, "tree.json"), json.dumps({"pins": {"tang": [{"thp": "T" * 43, "url": u} for u in urls]}, "t": 1},
-                                                            separators=(",", ":"), sort_keys=True) + "\n")
+        tree = tree or {"pins": {"tang": [{"thp": "T" * 43, "url": u} for u in urls]}, "t": 1}
+        write(os.path.join(folder, "tree.json"), json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n")
         write(os.path.join(self.t, "bin", "logger"), "#!/bin/sh\nexit 0\n")
         os.chmod(os.path.join(self.t, "bin", "logger"), 0o755)
-        env = dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run"), KIWI_DATA_TABLE=os.path.join(self.t, "keys", "table"))
+        env = dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run"), KIWI_DATA_TABLE=os.path.join(self.t, "keys", "table"),
+                   KIWI_BOUND_ANEW=os.path.join(self.t, "run", "bound-anew"))
         r = subprocess.run(["bash", "-c", "eng=%s\n%s\nrings" % (shlex.quote(eng), body)], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return util.read_text(os.path.join(eng, "rings")).strip()
 
     def urls(self, name):
         return sorted(p["url"] for c in self.disk(name)["clevis"].values() for p in json.loads(c["cfg"])["pins"]["tang"])
+
+    def test_the_agent_leaves_emergency_keys_to_apply(self):
+        pins = [{"url": "http://" + r, "adv": {}} for r in ("one", "two")]
+        tree = unlock.tree_of(pins, 2, pins)
+        old = {"1": {"cfg": '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}', "key": "old"}}
+        self.system("system")
+        self.table((self.p("data"), "uuid-data", "tang"), (self.p("spare"), "uuid-spare", "tang"))
+        self.put(system={"slots": [PW, "old"], "clevis": old}, data={"slots": [PW, "old"], "clevis": old})
+        report = facts.parse("engine_rings=" + self.rings([], tree) + "\n")
+        self.assertTrue(report.get("rings_proof"))
+        self.assertIn("Run Apply.", report["rings_bind"])
+        self.assertNotIn("regular", report["rings_bind"])
+        self.assertEqual(self.disk("system")["clevis"], old)
+        self.put(system={"slots": [PW, "new"], "clevis": {"1": {"cfg": json.dumps(tree, separators=(",", ":")), "key": "new"}}})
+        report = facts.parse("engine_rings=" + self.rings([], tree) + "\n")
+        self.assertTrue(report.get("rings_proof"))
+        self.assertIn(self.p("data"), report["rings_bind"])
+        self.assertEqual(self.disk("data")["clevis"], old)
+        self.assertFalse(any("luks bind" in s for s in self.calls("clevis")))
 
     def test_an_unreadable_header_is_retried(self):
         cfg = '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}'

@@ -11,7 +11,7 @@ from unittest import mock
 import test_kiwiserver as t
 import test_tang_keys
 import test_unlock_set as us
-from kiwiserver import cli, config, controlsync, form, luks, tangkeys, ui, unlock, unlockset, util
+from kiwiserver import cli, config, controlsync, facts, form, luks, tangkeys, ui, unlock, unlockset, util
 from kiwiserver.util import KiwiError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -334,6 +334,22 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
                 c.bind_tick()
             self.assertEqual(jobs, [("nbde-bind", ["lychee"])] if job else [], said)
             self.assertEqual((c.applied_tick(), bool(tangkeys.lost(f, "lychee"))), (["lychee"] if bound else [], not bound), said)
+
+    def test_the_control_node_checks_the_servers_when_the_agent_cannot(self):
+        f = us.network(self, lychee={"rings": ["infra", "home"], "threshold": 2})
+        unlock._boot_ssh_is(f.hosts["lychee"], "there")
+        for state, moved, needed in (("waits regular The old binding stays. Run Apply.", False, True),
+                                     ("waits A data disk is missing.", False, False), ("ok", False, False), ("", True, True)):
+            seen = facts.parse("engine_rings=" + state + "\n")
+            seen.update(encryption="bound", tang_urls=[self.INFRA] if moved else [self.INFRA, self.HOME])
+            row = {"host": "lychee", "state": "ok", "facts": seen}
+            c = self.control(f, [row])
+            with mock.patch.object(c, "_tang_there", return_value=True), mock.patch.object(c, "start", return_value="job") as start:
+                c.bind_tick()
+                if needed:
+                    start.assert_called_once_with("nbde-bind", ["lychee"], user="control")
+                else:
+                    start.assert_not_called()
 
     def test_a_tang_server_whose_keys_went_without_an_apply(self):
         """Its folder was emptied: nobody asked it for a key until the network changed, and the disk of a machine without Boot SSH would have

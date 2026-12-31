@@ -1,4 +1,16 @@
 #!/bin/sh
+{% if alias_chains %}
+# nginx reads a certificate that depends on the visitor (nginx.conf, $kiwi_alias_cert) and its key as each connection comes, as its
+# own user, who may not read the key's file. The copy lies in this container's memory, for a group of nginx's alone: nobody on the
+# machine has this ID, and the user there with nginx's ID cannot open it. Its workers get the group as they start.
+# The key it is of (another one: this file changes, so nginx starts again): {{ alias_key }}
+grep -q '^kiwi-alias:' /etc/group || echo 'kiwi-alias:x:2000000000:nginx' >> /etc/group
+(umask 077; k=/dev/shm/kiwi-alias
+    mkdir -p $k && chgrp 2000000000 $k && chmod 710 $k && cat /etc/nginx/privkey.pem > $k/new &&
+        chgrp 2000000000 $k/new && chmod 440 $k/new && mv -f $k/new $k/privkey.pem) ||
+    echo "nginx could not get the key: the names that linked networks have for this machine do not open" >&2
+{% endif %}
+{% if public_names %}
 # nginx for {{ hostname }}: it will not start without a certificate for each
 # public name, and Let's Encrypt can only be asked once nginx is answering. So
 # a name with no certificate yet starts on the fleet's, and acme.sh replaces it.
@@ -19,6 +31,7 @@ for name in {{ public_names | map('shquote') | join(' ') }}; do
     [ -n "$bad" ] || break
     stand_in "$bad"
 done
+{% endif %}
 # asked before an apply (module.yaml preflight): the same stand-ins, then only the test
 [ -z "${KIWI_CHECK:-}" ] || exec nginx -t
 exec nginx -g 'daemon off;'

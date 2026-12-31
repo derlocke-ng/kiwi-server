@@ -40,6 +40,9 @@ services:
 {% if alias_fullchain_present %}
       - {{ docker_dir }}/{{ container_prefix }}-nginx/alias-fullchain.pem:/etc/nginx/alias-fullchain.pem:ro,z
 {% endif %}
+{% for address in alias_chains or {} %}
+      - {{ docker_dir }}/{{ container_prefix }}-nginx/alias-{{ address }}.pem:/etc/nginx/alias-{{ address }}.pem:ro,z
+{% endfor %}
 {% if onion_fullchain_present %}
       - {{ docker_dir }}/{{ container_prefix }}-nginx/onion-fullchain.pem:/etc/nginx/onion-fullchain.pem:ro,z
       - {{ docker_dir }}/{{ container_prefix }}-nginx/onion-privkey.pem:/etc/nginx/onion-privkey.pem:ro,z
@@ -48,8 +51,10 @@ services:
       # the network's own addresses, for the nodes (fail2ban's kn-fail2ban-own writes them)
       - {{ docker_dir }}/{{ container_prefix }}-nginx/own:/etc/nginx/kiwi-own:ro,z
 {% endif %}
-{% if public_names %}
+{% if own_start %}
       - {{ docker_dir }}/{{ container_prefix }}-nginx/start.sh:/etc/nginx/start.sh:ro,z
+{% endif %}
+{% if public_names %}
       - {{ docker_dir }}/{{ container_prefix }}-nginx/acme:/etc/nginx/acme:z
       - {{ docker_dir }}/{{ container_prefix }}-nginx/www:/var/www/acme:z
 {% endif %}
@@ -64,5 +69,7 @@ services:
       - {{ docker_dir }}/{{ container_prefix }}-nginx/banned:/etc/nginx/banned:ro,z
 {% endif %}
 {% endif %}
+{% endif %}
+{% if own_start %}
     command: /bin/sh /etc/nginx/start.sh
 {% endif %}

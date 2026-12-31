@@ -14,3 +14,24 @@ $CONFIG['allow_local_remote_servers'] = true;
 // own, one of the two was not trusted (two clouds in the lab, 29 Dec 2026)
 $CONFIG['default_certificates_bundle_path'] = '/etc/ssl/certs/ca-certificates.crt';
 {% endif %}
+{% if nc_outside %}
+// A linked network with this network's own domain has a {{ nc_hostname or 'cloud.' ~ hostname }} too, and calls this one {{ nc_outside }}.
+// Who asks for that name is answered under it, and what is shared with a person there is sent under it: the other Nextcloud
+// looks for this one at the address it gives itself, and found itself (two networks in the lab, 31 Dec 2026)
+$CONFIG['overwritehost'] = (static function (): string {
+    [$name, $outside] = ['{{ nc_hostname or 'cloud.' ~ hostname }}', '{{ nc_outside }}'];
+    if (strtolower((string)($_SERVER['HTTP_HOST'] ?? '')) === $outside) return $outside;
+    $path = explode('?', (string)($_SERVER['REQUEST_URI'] ?? ''))[0];
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST' || !str_ends_with(rtrim($path, '/'), '/apps/files_sharing/api/v1/shares')) return $name;
+    // a form, or JSON as Nextcloud's own page sends it
+    $sent = ($_POST ?: (array)json_decode((string)file_get_contents('php://input'), true)) + $_GET;
+    $to = $sent['shareWith'] ?? null;
+    if (!is_string($to) || !in_array($sent['shareType'] ?? null, [6, 9, '6', '9'], true)) return $name;     // (a person or a group elsewhere)
+    // sara@cloud.papaya.berg-k7mq.home, also with https:// before the name and a port or a path after it
+    if (!preg_match('~^[^/:]*@(?:https?://)?([^/:@]+)(?::[0-9]+)?(?:/.*)?$~iD', $to, $at)) return $name;
+    foreach ([{% for d in linked_domains %}'{{ d }}'{{ ', ' if not loop.last }}{% endfor %}] as $domain) {
+        if (str_ends_with(strtolower($at[1]), '.' . $domain)) return $outside;
+    }
+    return $name;
+})();
+{% endif %}

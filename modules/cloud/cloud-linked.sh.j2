@@ -1,0 +1,54 @@
+#!/usr/bin/bash
+# {{ hostname }}'s Nextcloud signs what it asks other servers. A linked network with this network's own domain looks for the key
+# at the name it is signed with, and has a machine of its own at {{ nc_hostname or 'cloud.' ~ hostname }}: so it signs as {{ nc_outside }}.
+# What it knew of the other servers' addresses (it keeps them for a day) goes once, as kiwi.config.php gives other ones now.
+# kn-cloud-linked.service runs this after every start of the stack: what is in place is not written again, and Nextcloud not asked.
+#   cloud-linked.sh         the name is set
+#   cloud-linked.sh gone    the link ended (`Gone=`): the name is deleted; when Nextcloud is not up now, as soon as it is
+set -euo pipefail
+
+WWW_DATA=33
+NC=nextcloud-aio-nextcloud
+NAME={{ nc_outside | shquote }}
+WANT="$NAME {{ linked_domains | join(' ') }}"
+MARK=/var/www/html/config/kiwi-linked           # in Nextcloud's own volume: a backup of it has both
+KEEP=/var/lib/kiwi-cloud LATER=kn-cloud-unlinked.service
+in_nc() { {{ runtime }} exec --user "$WWW_DATA" "$NC" "$@" </dev/null; }
+occ() { in_nc php /var/www/html/occ "$@"; }
+up() {      # TRIES: Nextcloud is installed, and its start script through (PHP answers)
+    local _ status
+    for ((_ = 0; _ < $1; _++)); do
+        status=$(occ status --output=json 2>/dev/null || true)
+        [[ $status == *'"installed":true'*'"maintenance":false'*'"needsDbUpgrade":false'* ]] && in_nc nc -z 127.0.0.1 9000 2>/dev/null && return 0
+        sleep "${KIWI_WAIT:-5}"
+    done
+    return 1
+}
+forget() { occ memcache:distributed:clear --prefix=ocm- >/dev/null; }        # the addresses and keys of other servers, nothing else
+
+if [[ ${1:-} == gone ]]; then
+    if up 1 && in_nc rm -f "$MARK" && occ config:app:delete core ocm_signed_request_identity_external >/dev/null && forget; then
+        echo "kiwi: Nextcloud signs with its own name again"
+    elif [[ $0 != "$KEEP/linked.sh" ]]; then
+        # Nextcloud does not run now, and this file goes with the link: a copy of it does it later
+        mkdir -p "$KEEP"; cp "$0" "$KEEP/linked.sh"
+        printf '%s\n' '[Unit]' 'Description=Nextcloud signs with its own name again' After=kiwi-stack.service '[Service]' Type=exec \
+            "ExecStart=/usr/bin/bash $KEEP/linked.sh gone" Restart=on-failure RestartSec=60 '[Install]' WantedBy=multi-user.target \
+            > "/etc/systemd/system/$LATER"
+        systemctl daemon-reload; systemctl enable --now "$LATER"
+        exit 0
+    elif [[ -e {{ docker_dir }}/nextcloud-aio-nextcloud/kiwi.config.php ]]; then exit 1        # (tried again; not once the app left this machine)
+    fi
+    [[ $0 != "$KEEP/linked.sh" ]] || { systemctl disable "$LATER" 2>/dev/null || true; rm -rf "/etc/systemd/system/$LATER" "$KEEP"; }
+    exit 0
+fi
+
+# linked again before that ran
+if [[ -e /etc/systemd/system/$LATER ]]; then systemctl disable --now "$LATER" 2>/dev/null || true; rm -rf "/etc/systemd/system/$LATER" "$KEEP"; fi
+for _ in {1..360}; do in_nc true 2>/dev/null && break; sleep "${KIWI_WAIT:-5}"; done
+[[ $(in_nc cat "$MARK" 2>/dev/null || true) != "$WANT" ]] || exit 0
+up 360 || { echo "kiwi: Nextcloud is not up: the name it signs with is set later" >&2; exit 1; }
+occ config:app:set core ocm_signed_request_identity_external --lazy --type=string --value="$NAME" >/dev/null
+forget
+in_nc sh -c 'printf "%s\n" "$1" > "$2"' sh "$WANT" "$MARK"
+echo "kiwi: Nextcloud signs as $NAME"

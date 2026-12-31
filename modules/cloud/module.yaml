@@ -4,7 +4,7 @@ module:
   name: cloud
   title: Files (Nextcloud)
   summary: "Files, calendar and contacts (Nextcloud)"
-  version: 2.9.0
+  version: 2.10.0
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -38,6 +38,8 @@ templates:
   apache_start: apache-start.sh.j2
   talk_script: cloud-talk.sh.j2
   talk_service: kn-cloud-talk.service.j2
+  linked_script: cloud-linked.sh.j2
+  linked_service: kn-cloud-linked.service.j2
   retention_script: cloud-retention.sh.j2
   retention_service: kn-cloud-retention.service.j2
 
@@ -52,6 +54,8 @@ derived:
   nc_trash_days: "{{ trash_keep_days or (3650 if company else '') }}"
   nc_activity_days: "{{ activity_keep_days or (90 if company else '') }}"
   nc_log_rotate_mb: "{{ log_rotate_mb or (100 if company else '') }}"
+  # what linked networks with this network's own domain call this Nextcloud; empty: there is none
+  nc_outside: "{{ (nc_hostname or 'cloud.' ~ hostname)[:-(domain | length)] ~ outside_domain if linked_domains and outside_domain and (nc_hostname or 'cloud.' ~ hostname).endswith('.' ~ domain) else '' }}"
   nc_retention: "{{ 'yes' if nc_audit or nc_versions_days or nc_trash_days or nc_activity_days or nc_log_rotate_mb else '' }}"
 
 outputs:
@@ -70,6 +74,9 @@ outputs:
   # what Nextcloud keeps and for how long (company, audit_log, the *_keep_days, log_rotate_mb)
   retention_script: { path: "kiwi/cloud-retention.sh", mode: 0755, when: nc_retention }
   retention_service: { kind: host_unit, name: kn-cloud-retention.service, when: nc_retention }
+  # the name it signs with towards linked networks that have this network's own domain, and its end with the link
+  linked_script: { path: "kiwi/cloud-linked.sh", mode: 0755, when: nc_outside }
+  linked_service: { kind: host_unit, name: kn-cloud-linked.service, when: nc_outside }
   # the network's accounts sign people in here (kiwi-server accounts connect)
   accounts_script: { path: "kiwi/cloud-accounts.sh", mode: 0700, when: any_accounts }
   accounts_env: { path: "kiwi/cloud-accounts.env", mode: 0600, when: any_accounts }

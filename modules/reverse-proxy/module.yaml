@@ -4,7 +4,7 @@ module:
   name: reverse-proxy
   title: Reverse proxy (nginx)
   summary: "Opens the apps by name, with https"
-  version: 1.6.1
+  version: 1.6.2
   description: "nginx with TLS — one server block per service the other apps announce; certificates from the network's CA unless you bring your own. On a master it lives inside the WireGuard server's network namespace: the admin services get names, reachable from the VPN only"
   category: core
   node_types: [master, node]
@@ -41,6 +41,8 @@ firewall:
 derived:
   web_logs: "{{ 'yes' if public_names or exposed.names or exposed.ports else '' }}"
   logs_kept: "{{ 'yes' if logs_days | int > 0 else '' }}"
+  # nginx starts through start.sh: a stand-in for a public name without a certificate yet, the key for alias_chains
+  own_start: "{{ 'yes' if public_names or alias_chains else '' }}"
   # a log file past this many MB keeps its last lines (hourly): a master in RAM keeps them in memory
   logs_cap_mb: "50"
 
@@ -50,18 +52,22 @@ validate:
   - { when: "public and not network_mode and not via", error: "reverse-proxy.public on a node needs a master. Add a master so kiwi-server can set via." }
   - { when: "via | as_list | reject('ipv4_address') | list", error: "Set reverse-proxy.via to one VPN IPv4 address or a list of them." }
   - { when: "module_config.get('onion', {}).get('tls') and not onion_fullchain_present", error: "onion.tls needs a certificate for the .onion addresses: kiwi-server issues one from the network's CA (reverse-proxy.onion_fullchain, onion_privkey)" }
+  - { when: "alias_chains and not (alias_fullchain_present and tls_privkey_present)", error: "reverse-proxy.alias_chains goes with alias_fullchain and tls_privkey" }
+  - { when: "alias_chains and (alias_chains | list | reject('ipv4_address') | list)", error: "reverse-proxy.alias_chains: each key is the IPv4 address that a linked network's connections come from" }
+  - { when: "alias_chains and (alias_chains.values() | reject('match', '-----BEGIN CERTIFICATE-----') | list)", error: "reverse-proxy.alias_chains: each value is a certificate chain (PEM)" }
   - { when: "public and not public_names", error: "reverse-proxy.public: no site has a name outside the network's domain (hub_domain, relay_domain)" }
 
 # asked on the machine before an apply writes anything: would nginx start with what comes? One
 # that refuses its config does not start again, and every site of the machine is gone with it
 preflight:
   - service: "{{ container_prefix }}-nginx"
-    run: "{% if public_names %}/bin/sh /etc/nginx/start.sh{% else %}nginx -t{% endif %}"
+    run: "{% if own_start %}/bin/sh /etc/nginx/start.sh{% else %}nginx -t{% endif %}"
 
 templates:
   compose: docker-compose.yml.j2
   nginx: nginx.conf.j2
   nginx_start: start.sh.j2
+  alias_chain: alias-chain.pem.j2
   acme_script: acme.sh.j2
   acme_service: acme.service.j2
   acme_timer: acme.timer.j2
@@ -79,7 +85,9 @@ outputs:
   onion_fullchain: { path: "{{ container_prefix }}-nginx/onion-fullchain.pem", mode: 0644 }
   alias_fullchain: { path: "{{ container_prefix }}-nginx/alias-fullchain.pem", mode: 0644 }
   onion_privkey: { path: "{{ container_prefix }}-nginx/onion-privkey.pem", mode: 0600 }
-  nginx_start: { path: "{{ container_prefix }}-nginx/start.sh", mode: 0755, when: public_names }
+  # (beside the others, where a changed .pem is taken with a reload)
+  alias_chain: { path: "{{ container_prefix }}-nginx/alias-{{ item }}.pem", mode: 0644, each: alias_chains }
+  nginx_start: { path: "{{ container_prefix }}-nginx/start.sh", mode: 0755, when: own_start }
   acme_script: { path: "kiwi/acme.sh", mode: 0755, when: public_names }
   acme_service: { kind: host_unit, name: "{{ container_prefix }}-acme.service", when: public_names }
   logs_service: { kind: host_unit, name: "{{ container_prefix }}-nginx-logs.service" }
@@ -183,6 +191,17 @@ settings:
     group: Generated
     label: Certificate for a linked network's name of this machine
     help: "Filled in by kiwi-server federate when a linked network has this network's domain and sees it under another name (federation.alias): a certificate the linked network's CA signed for this machine's names under that name, with this machine's own key (tls_privkey). Its devices trust it without importing anything of this network."
+  - key: alias_chains
+    type: object
+    group: Generated
+    label: Certificates for that name, one per linked network
+    help: "Filled in by kiwi-server when several linked networks have this network's domain: the VPN address their connections come from -> the certificate that network's own CA signed. Anyone else gets alias_fullchain."
+    default: {}
+  - key: alias_key
+    group: Generated
+    label: The key those certificates are for
+    help: "Filled in by kiwi-server with alias_chains: a fingerprint of this machine's public key. With a new key the web server restarts."
+    default: ""
   - key: onion_privkey
     type: file
     group: Generated

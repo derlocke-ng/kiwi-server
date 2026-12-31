@@ -281,10 +281,15 @@ cut_off() {
 {% if other_master or maps or exits %}
 {# The container's reverse-path check is a loose one with these links (docker-compose.yml): a machine comes in on wg0 or over a link.
    WireGuard itself ties each source to its peer on all of them #}
-# on the stack network nothing has an address of the VPN
-{% for net in [mesh_subnet, phones_subnet] if net %}
+{# Not a translated one's real range: only rules on wg-fed read it, and it can be the stack network's own (often why it is translated) #}
+# on the stack network nothing has an address of the VPN, nor of a linked network as it is seen here; its own containers keep theirs
+{% set linked = (federation or {}).values() | reject('in', maps) | list %}
+{% for range in ([mesh_subnet, phones_subnet] + linked | map(attribute='mesh') | map('network') | list
+                 + maps | map(attribute='seen_as.mesh') | map('network') | list) | select | unique %}
+{% for net in range | link_ranges({}, exclude=docker_subnet) %}
 filter -A KIWI_INPUT -i eth0 -s {{ net }} -j DROP
 filter -A KIWI_FORWARD -i eth0 -s {{ net }} -j DROP
+{% endfor %}
 {% endfor %}
 {% endif %}
 {% endmacro %}

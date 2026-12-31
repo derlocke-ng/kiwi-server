@@ -3,8 +3,9 @@ services:
   {{ container_prefix }}-auth:
     image: {{ image }}
     container_name: {{ container_prefix }}-auth
-    # the image's own user: the data directory belongs to it
+    # Only the image's own user can run its entrypoint and enter /srv.
     user: "1000:1000"
+    x-kiwi-check: /usr/bin/bash {{ (docker_dir ~ '/' ~ container_prefix ~ '-auth/owner.sh') | shquote }} 1000 data
     environment:
       - APP_NAME={{ title }}
       - APP_KEY={{ app_key }}

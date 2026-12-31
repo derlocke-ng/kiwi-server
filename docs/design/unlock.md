@@ -247,9 +247,15 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   before goes when that machine is bound anew (`done`); the old general keys go at the end, never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
   rotation: Kiwi Agent binds a PC anew only while its key answers.
 - A power cut in the middle of a new binding leaves two of them on the disk. The next apply keeps one that opens the disk and removes
-  the others before it makes a new one: a header of 16 KB has no room for a third. The first binding of a data disk that is not proven
-  is removed, and the disk keeps its key file until the next apply. A LUKS1 disk without a binding makes `clevis luks list` fail: it
-  counts as one without a binding (`unlock.BINDS`); any other disk that cannot be read is left as it is.
+  the others before it makes a new one: a header of 16 KB has no room for a third. Where the bindings cannot be
+  listed after that, no other one is made.
+- A data disk's Tang servers are asked first, with a value sealed by the new policy (`tang_answers`): while a required one is away, no
+  binding is made and the header is not written, however often the control node tries again. They answer for the machine for these two
+  minutes, also beside a Tang server that reaches it by a forwarded port alone. A first binding that is not proven after all is removed.
+  Without a proven one the disk keeps its key file until the next apply. (The machine agent and Kiwi Agent do not ask first.)
+- A LUKS1 disk without a binding makes `clevis luks list` fail: it counts as one without a binding (`unlock.BINDS`); any other disk that
+  cannot be read is left as it is. The header of a LUKS1 system disk has no tokens, so its apply cannot note the keys of its binding:
+  the machine agent takes a binding with the right Tang servers for right at its first look, and notes the keys then.
 - A Tang server that stands twice in `unlock.rings` counts once (`config.disk_unlock`); a number of required servers that was right
   only with the repeat becomes the number of servers there are. The file is left as it is; a changed list with a repeat is refused.
 - The general key stays for the control node's secret store (`unlock.control`).
@@ -421,7 +427,8 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
   policy (`unlock.hold`). An agent older than 75 still takes a missing policy for no Tang servers. It gets its profile all the same, and
   with it the newer agent: held back, it would get no VPN change either until the policy is known, which can take until a person corrects
   the settings (a Tang server that no machine runs, more required than named, no static address and no `unlock.via`).
-- Before a new binding Kiwi Agent notes the disk's key slots and the policy (`unlock.before`). After a power cut in the middle it keeps the
+- Before a new binding Kiwi Agent notes the disk's key slots, the policy and the binding to be replaced (`unlock.before`). The note goes
+  only when one binding is left, also after a Clevis call that failed. After a power cut in the middle it keeps the
   new binding when the old one is gone, or when its Tang servers open the disk now; else the old one, when that opens it. When neither
   does, both stay, and it asks again after five minutes. Where the disk was unbound and only the notes are left, they go. While a profile
   is applied, none counts as applied: one that was interrupted is applied again.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.453.0 — Boot SSH only where it is needed, and repairs for Kiwi Server, sync, accounts and the VPN
 
 - Two VPN masters now take turns restarting and updating even when neither runs Pi-hole.
 - Admins can create an account while adding a device or controller and set or change its **Display name**.

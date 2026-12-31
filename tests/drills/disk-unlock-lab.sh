@@ -17,7 +17,7 @@
 #   tests/drills/disk-unlock-lab.sh core_way   the same machine: a new way to its Tang server, a power cut while Boot SSH is only staged
 #   tests/drills/disk-unlock-lab.sh net_up     after `up`: the same machines as a whole network by real applies, without a master, with a
 #                                            control node on PREFIX-ctl (SUBNET.40) that runs this checkout; then these steps, on its page:
-#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_unbind
+#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind
 #   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
@@ -526,7 +526,7 @@ print(json.dumps(clientagent.unlock_tree(P + '-pc', fleet.raw['clients'][P + '-p
     unlocked; kiwi unlock "$L/fleet.yaml" $P-m --bind --quiet 2>&1 | sed 's/^/    /'
 }
 
-NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_unbind"        # (a network with its control node: net_up first)
+NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind"        # (a network with its control node: net_up first)
 STEPS="bound boot_ssh boot_ssh_gone boot_ssh_way boot_ssh_switch automatic on_demand data_locked unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two two_proof two_rotate rotate rotate_one removed data_disk groups"
 
 # ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
@@ -1723,6 +1723,7 @@ step_data_new() {
     data_attach; mounts_m "['$DD /mnt/data ext4']"; MOST=20000 LINES_SAID=2 apply_page m; say "     the page: $(data_said)"
     s=$(data_slots); [ -z "$s" ] && [ "$(data_files)" != 0 ]; check $? "no binding that is not proven (slots: ${s:-none}), its key file stays ($(data_files))"
     on $M 'mountpoint -q /mnt/data && echo kiwi-data > /mnt/data/proof && sync'; check $? "it is there and takes a file"
+    a=$(header_sum); MOST=20000 LINES_SAID=1 apply_page m >/dev/null; b=$(header_sum); [ -n "$a" ] && [ "$a" = "$b" ]; check $? "another Apply while t2 is away writes nothing to its LUKS header"
     t2_net there; MOST=20000 LINES_SAID=2 apply_page m; check $? "t2 is back, an Apply"; say "     the page: $(data_said)"
     s=$(data_slots); [ "$(wc -w <<< "$s")" = 1 ] && [ "$(kids_of $DD | wc -w)" = 4 ]; check $? "bound once, to both with the emergency key (slot $s)"
     [ "$(data_files)" = 0 ]; check $? "its key file is gone"
@@ -1891,6 +1892,15 @@ step_pc_unbound_cut() {
 }
 pc_unnoted() { pc_now; [ "$(pc 'cat /var/lib/kiwi-client/unlock.slot 2>/dev/null; clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | wc -l')" = 0 ] || pc_one; }
 
+step_pc_bound_cut() {
+    say "== A PC goes off as soon as its person has bound it"
+    local ON_CTL=1 o
+    pc_no_rings; o=$(within 400 pc_free); check $? "before: no binding ($o): $(pc_state)"
+    pc_rings "'t2'"; o=$(within 300 pc_waits); check $? "its settings name t2 ($o)"
+    pc_binds; o=$(pc_starts); check $? "a power cut at once: it starts without a password ($o)"
+    pc '[ "$(cat /var/lib/kiwi-client/unlock.slot)" = "$(clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | cut -d: -f1)" ]'
+    check $? "its agent knows the binding: $(pc_state)"
+}
 step_pc_unbind() {
     say "== The PC's settings name no Tang server any more"
     local ON_CTL=1 s

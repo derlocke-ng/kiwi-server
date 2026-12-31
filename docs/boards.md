@@ -42,8 +42,8 @@ On the control page or in Kiwi Server:
 
 The first apply replaces the one-time LUKS password and grows the encrypted
 volume to the card's size. If the board has Tang servers, it also binds the
-disk to them with Clevis. The board keeps Boot SSH through setup. Where Tang
-can unlock it on its own, the first Apply after a start that Tang unlocked turns
+disk to them with Clevis. The board keeps Boot SSH through setup. Where Tang on
+its LAN unlocks every start, the first Apply after a start that Tang unlocked turns
 Boot SSH off. To keep it on, use the switch in **Disk unlock**.
 The board's settings under **Armbian** include *LUKS encryption*,
 *Built on*, *Build version* and *Build kernel*.

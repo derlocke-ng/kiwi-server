@@ -605,7 +605,7 @@ class TestSafeApply(Near):
     def test_the_last_controllers_key_goes_out_of_a_boot_system_that_was_being_made(self):
         """Its only controller went while its new boot system waited for a start: nothing on record named that key, and no job wrote it out."""
         h = self.host(ssh=True)
-        for word, due in (("there", False), ("gone", False), ("", False), ("install", True), ("keys", True), ("try", True)):
+        for word, due in (("there", False), ("gone", True), ("", False), ("install", True), ("keys", True), ("try", True)):
             unlock._boot_ssh_is(h, word)
             self.assertEqual("client" in unlock.boot_keys_left(h.fleet, ["client"]), due, word)
 
@@ -697,6 +697,39 @@ class TestSafeApply(Near):
         with mock.patch.object(util, "warn"), mock.patch.object(cli, "data_disk_keys"):
             cli.tang_away(h, "t", {}, util.KiwiError("silent"))
         self.assertEqual(unlock.not_as_set(h), ["Boot SSH"])
+
+    def test_its_tang_server_lost_its_keys(self):
+        """Installed anew without them: the same way, and nothing opens it until it is bound anew. Boot SSH is back before that, and one that
+        could not be made holds nothing up: what the disk is bound to opens nothing."""
+        for failed in (None, util.KiwiError("full")):
+            h = self.host()
+            unlock._boot_ssh_is(h, "gone")
+            tangkeys.applied_now(h.fleet, "client", tangkeys.named_on(h.fleet, h.cfg["unlock"]))
+            with mock.patch.object(util, "warn"):
+                tangkeys._lost(h.fleet, h.cfg["unlock"]["rings"][0], ["client"])
+            self.assertTrue(unlock.another_way(h, "t", {}))
+            order = []
+
+            def install(*_a, failed=failed, order=order):
+                order.append("Boot SSH")
+                if failed:
+                    raise failed
+                return b"ssh-ed25519 AAAAboot", []
+
+            def run(tgt, script, data=None, order=order, **kw):
+                if script == unlock.BIND_SCRIPT:
+                    order.append("bound")
+                    return b""
+                return self.run_remote(tgt, script, data, **kw)
+            self.install.side_effect = install
+            with mock.patch.object(unlock, "_right", side_effect=lambda listing, tree: "bound" in order), \
+                    mock.patch.object(unlock.remote, "run", run), mock.patch.object(util, "warn") as warn:
+                self.assertTrue(unlock.bind(h, "t", {}))
+            self.assertEqual(order[:2], ["Boot SSH", "bound"])
+            self.assertEqual(tangkeys.lost(h.fleet, "client"), 0)
+            self.assertEqual(self.word(h), "try" if failed else "there")
+            self.assertEqual(unlock.not_as_set(h), ["Boot SSH"] if failed else [], str(warn.call_args_list))
+            self.install.side_effect = None
 
     def test_switch_off_does_not_need_proof(self):
         h = self.host(ssh=False)

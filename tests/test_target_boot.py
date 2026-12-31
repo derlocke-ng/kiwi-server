@@ -101,7 +101,7 @@ class TargetBoot(unittest.TestCase):
             with mock.patch.object(boot, "remove", return_value=(b"", [])) as remove, \
                     mock.patch.object(unlock.bootrelay, "no_boot_ssh"):
                 self.assertFalse(unlock.boot_ssh_off(h, "target"))
-                remove.assert_called_once_with(h, "target", None)
+                remove.assert_called_once_with(h, "target", None, "rm -f %s\n" % unlock.BOOT_SSH_OUT)
 
     def test_clevis_and_network_stay_on_the_right_side_of_binding(self):
         for name in DROPBEAR + OPENSSH:

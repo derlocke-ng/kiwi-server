@@ -110,6 +110,15 @@ class TestTheScriptInTheContainer(unittest.TestCase):
         self.s = Sandbox(self)
         self.s.t("keys", "quince", "papaya", "quince.now")
 
+    def test_it_says_which_key_it_has_made_just_now(self):
+        said = lambda *names: [ln.split()[1] for ln in self.s.t("keys", *names).stdout.splitlines() if ln.startswith("made ")]
+        self.assertEqual(said("quince", "lime", "quince.now"), ["lime"])
+        self.s.t("new", "quince")
+        self.assertEqual(said("quince", "lime"), [])        # (a rotation: the key before still answers)
+        shutil.rmtree(os.path.join(self.s.db(), "machines"))
+        os.makedirs(os.path.join(self.s.db(), "machines"))
+        self.assertEqual(said("quince", "lime"), ["quince", "lime"])
+
     def test_repeated_number_with_different_contents_replaces_the_list(self):
         self.s.t("may", "4", "quince")
         self.s.t("may", "4", "papaya")
@@ -742,6 +751,31 @@ class TestWhoMay(unittest.TestCase):
                     tangkeys.advs(f, lime, "infra", ["quince"])
                 self.assertEqual(tangkeys._known(f), {})
 
+    def test_a_tang_server_installed_anew_without_its_keys_is_noted(self):
+        """The disks that are bound to it do not open with it any more, and nobody but their LUKS passwords can bind them anew."""
+        f = self.fleet(quince={"rings": ["infra"]}, papaya={"rings": ["home"]}, sloe={"rings": ["infra"]})
+        lime = f.hosts["lime"]
+        tangkeys.keep_applied(f)
+        answers = "key quince t {}\nkey sloe t {}\nkey papaya t {}\nkey fig t {}\nkey quince.now t {}\n"
+        names = ["quince", "sloe", "papaya", "fig", "quince.now"]
+        with mock.patch.object(tangkeys, "ask", return_value="made sloe\n" + answers):
+            tangkeys.advs(f, lime, "infra", names)
+        self.assertEqual(tangkeys.lost(f, "sloe"), 0)                   # (its first key there)
+        renewed = answers.replace("{}", '{"n":1}')
+        with mock.patch.object(tangkeys, "ask", return_value=renewed):
+            tangkeys.advs(f, lime, "infra", names, fresh=True)
+        self.assertEqual(tangkeys.lost(f, "quince"), 0)                 # (a rotation)
+        with mock.patch.object(tangkeys, "ask", return_value="made quince\nmade papaya\nmade fig\nmade quince.now\n" + answers), \
+                mock.patch.object(util, "warn") as warn, mock.patch.object(tangkeys.time, "time", return_value=1800000000.5):
+            tangkeys.advs(f, lime, "infra", names, fresh=True)
+        warn.assert_called_once()
+        self.assertEqual({n: tangkeys.lost(f, n) for n in ("quince", "sloe", "papaya", "fig")}, {"quince": 1800000000, "sloe": 0, "papaya": 0, "fig": 0})
+        self.assertEqual(tangkeys.applied(f)["quince"], {"rings": ["infra"], "threshold": 1})
+        tangkeys.keep_applied(f)                                        # (a Save: it is still so)
+        self.assertEqual(tangkeys.lost(f, "quince"), 1800000000)
+        tangkeys.applied_now(f, "quince", tangkeys.named_on(f, f.hosts["quince"].cfg["unlock"]))
+        self.assertEqual(tangkeys.lost(f, "quince"), 0)
+
     def test_fresh_advertisements_are_reused_and_unchanged_ones_not_rewritten(self):
         f = self.fleet()
         lime = f.hosts["lime"]
@@ -1311,7 +1345,7 @@ esac
 
     def test_the_forwarded_ring_can_answer_for_the_proof(self):
         from kiwiserver import unlock
-        h = types.SimpleNamespace(name="lime", fleet=object(),
+        h = types.SimpleNamespace(name="lime", fleet=types.SimpleNamespace(resolve_path=lambda rel: "/nowhere/" + rel),
                                   cfg={"unlock": {"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}})
         listing = """device /dev/vda3
 1: sss '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}'
@@ -1352,7 +1386,8 @@ esac
 
     def apply(self, before, room, passes=True, required=1, force=False):
         from kiwiserver import unlock
-        h = types.SimpleNamespace(name="lime", target="ucore", fleet=object(), relay_urls={"home": ["http://second"]},
+        h = types.SimpleNamespace(name="lime", target="ucore", fleet=types.SimpleNamespace(hosts={}, resolve_path=lambda rel: "/nowhere/" + rel),
+                                  relay_urls={"home": ["http://second"]},
                                   cfg={"unlock": {"rings": ["home", "other"][:required], "threshold": required}})
         main = [{"url": "http://first", "adv": {}}, {"url": "http://other", "adv": {}}][:required]
         now = [dict(p, adv={"emergency": True}) for p in main] if required > 1 else None

@@ -377,6 +377,7 @@ class Taker:
             shutil.rmtree(tmp, ignore_errors=True)
 
     def _run(self, tmp, net, password, got, anyway, identity, device):
+        from . import fleetstate, unlock
         handed, said, number = False, {}, None
         try:
             self.step = "Asking %s" % (got["control"] or "the control node")
@@ -404,6 +405,8 @@ class Taker:
                     raise KiwiError("the newest network data does not open with this password: was it changed a moment ago?")
                 config.Fleet.load(os.path.join(source, "fleet.yaml"))
             files = laid(source)
+            if not handed and fleetstate.FILE in files:     # (as old as its last copy: Boot SSH may have gone since. What is handed over is of now)
+                files[fleetstate.FILE] = fleetstate.restored(files[fleetstate.FILE], (unlock.BOOT_SSH,))
             old = said.get("old") or got["control"]
             if old and old != self.me:
                 files[chargemod.HOLDERS] = (json.dumps({old: {"urls": said.get("urls") or [got["url"]], "at": said.get("at") or [],

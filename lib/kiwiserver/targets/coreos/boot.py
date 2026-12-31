@@ -63,6 +63,7 @@ if [ -n "${MARK:-}" ] && [ "$(cat $mf 2>/dev/null)" = "$MARK" ] && [ -f /etc/ssh
         && [ "$(cat /etc/dracut-sshd/authorized_keys 2>/dev/null)" = "$keys" ] && [ -s /etc/dracut-sshd/kiwi-sum ] \
         && case $(field "$nx" initramfs-args) in *"kiwi-boot-$(cat /etc/dracut-sshd/kiwi-sum)"*) true ;; *) false ;; esac; then
     deployment_state "$nx"
+    booted_state "$(cat /etc/dracut-sshd/kiwi-sum)"
     echo boot-asis
     cut -d' ' -f1,2 /etc/ssh/dracut_ssh_host_ed25519_key.pub
     # KIWI_RELAY_SAY
@@ -170,6 +171,7 @@ if [ -n "${MARK:-}" ]; then mkdir -p /etc/kiwi-server; printf %s "$MARK" > $mf; 
 # KIWI_RELAY_SAY
 cut -d' ' -f1,2 $k.pub
 deployment_state "$(next_deployment)"
+booted_state "$sum"
 '''
 
 # CoreOS: the same time limits for the unlock in its initramfs, and the hardware watchdog
@@ -227,6 +229,22 @@ field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\[\([^]]*\)\].*/\1/p"; }
 # A staged change, or no answer, says nothing about the running boot system.
 deployment_state() {
     case $1 in *'"booted":true'*) ;; *) echo boot-pending ;; esac
+}
+# ...the deployment that runs does, by its own arguments: an OS update is staged for weeks on a machine nobody restarts.
+# SUM: its boot system has exactly this Boot SSH ("boot-running"), or an older one. Without it: "boot-clean", it has none
+booted_state() {
+    local n got args
+    for n in 0 1 2 3 4; do
+        got=$(rpm-ostree status --jsonpath "\$.deployments[$n]" 2>/dev/null | tr -d ' \n') || return 0
+        case $got in '[{'*'"booted":true'*'}]') break ;; '[{'*'}]') got= ;; *) return 0 ;; esac
+    done
+    [ -n "$got" ] || return 0
+    args=$(field "$got" initramfs-args)
+    if [ -n "${1:-}" ]; then
+        case $args in *"kiwi-boot-$1"[!0-9a-f]*|*"kiwi-boot-$1") echo boot-running ;; *kiwi-boot-*) echo boot-older ;; esac
+    else
+        case $(field "$got" requested-packages)$args in *'"dracut-sshd"'*|*kiwi-boot-*) ;; *) echo boot-clean ;; esac
+    fi
 }
 '''
 PREPARE_DRACUT_SSHD = NEXT_DEPLOYMENT + PREPARE_DRACUT_SSHD
@@ -313,7 +331,7 @@ esac
 layered() { case $(field "$1" requested-packages) in *'"dracut-sshd"'*) true ;; *) false ;; esac; }
 if layered "$nx"; then there=1; fi
 for f in $d $k $k.pub $r $mf; do if [ -e "$f" ]; then there=1; fi; done
-[ -n "$there" ] || { deployment_state "$nx"; exit 0; }
+[ -n "$there" ] || { deployment_state "$nx"; booted_state; exit 0; }
 if [ -n "$regen" ] && ! out=$(ostree_waits initramfs --disable 2>&1); then
     case $out in *"already disabled"*) ;; *) printf '%s\n' "$out" >&2; exit 1 ;; esac
 fi
@@ -346,9 +364,9 @@ def install_ssh(host, tgt, script, keys, images):
     return remote.run(tgt, script, keys), []
 
 
-def remove(host, tgt, images):
+def remove(host, tgt, images, first=""):
     from ... import bootrelay, remote
-    out = remote.run(tgt, REMOVE_DRACUT_SSHD.replace("@ON_MACHINE@", bootrelay.ON_MACHINE))
+    out = remote.run(tgt, first + REMOVE_DRACUT_SSHD.replace("@ON_MACHINE@", bootrelay.ON_MACHINE))
     removal_warning(host, out)
     return out, []
 

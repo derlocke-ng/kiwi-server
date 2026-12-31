@@ -361,7 +361,7 @@ class TestTheCommand(Net):
         key = unlock.CONTROLLER_KEYS
         util.write_text(self.f.resolve_path(key), json.dumps({"pixel": KEYS[0]}))
         self.has(*self.HOSTS, keys=KEYS[:1])
-        for word, due in (("there", False), ("gone", False), ("try", True), ("install", True), ("keys", True), ("replace", False)):
+        for word, due in (("there", False), ("gone", True), ("try", True), ("install", True), ("keys", True), ("replace", False)):
             unlock._boot_ssh_is(self.f.hosts["lime"], word)
             self.assertEqual(unlock.boot_keys_left(self.f, self.HOSTS), {"lime": {"go": [], "come": []}} if due else {}, word)
 
@@ -416,7 +416,7 @@ class TestTheRecords(tk.Base):
             self.enterContext(p)
 
     def machine(self, tgt, script, keys=b"", **kw):
-        self.wrote[tgt] = keys.decode()
+        self.wrote[tgt] = keys.decode() or self.wrote.get(tgt, "")
         self.asked.wait(10)                         # (every boot system is made: now all of them are written down at once)
         return b"ssh-ed25519 AAAAof%s\ndropbear 2024.86\n" % tgt.encode()
 

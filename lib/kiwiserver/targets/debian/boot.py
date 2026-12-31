@@ -102,12 +102,14 @@ def install_ssh(host, tgt, script, keys, images):
     return raw, unlock.images_said(host, raw, images)[0]
 
 
-def remove(host, tgt, images):
+def remove(host, tgt, images, first=""):
     from ... import bootrelay, unlock
     from . import initramfs as it
     script = (it.REMOVE_DROPBEAR.replace("@ON_MACHINE@", bootrelay.ON_MACHINE)
               .replace("@LOOPBACK@", it.LOOPBACK_PATH).replace("@POST_UPDATE@", bootrelay.POST_UPDATE_PATH))
-    out = unlock._boot_run(host, tgt, script)
+    out = unlock._boot_run(host, tgt, first + script)
+    if b"bound-anew" in out.splitlines():       # (nothing was looked at)
+        return out, []
     purge = removal_warning(host, out)
     left, default = unlock.images_said(host, out, images) if b"image " in out else (["-"] if purge is not None else [], True)
     host._boot_left = (left or (["dropbear-initramfs"] if purge is not None else []), default)

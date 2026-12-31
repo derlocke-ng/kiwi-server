@@ -10,6 +10,71 @@ from . import fleettext, util
 from .util import KiwiError
 
 
+def holders(fleet):
+    """{Tang server: the machine that runs it}, by the network's settings."""
+    from . import config
+    out = {}
+    for h in fleet.hosts.values():
+        for r in config.serves_rings(h):
+            out.setdefault(r, h.name)
+    return out
+
+
+def moving(fleet):
+    """What a change of the Tang servers still has to do, by the record of each disk's last binding (tangkeys.APPLIED): (the machines that
+    get a Tang server for it, the machines whose disk is to be bound anew, {a machine that gives one up: the machines whose disk cannot open
+    without it yet}, {the same: those of them that are bound anew to another Tang server on that same machine}). All empty: none. A
+    disk that has no binding on record has none to lose."""
+    from . import tangkeys
+    now, get, anew, gives, same = holders(fleet), set(), set(), {}, {}
+    for n, was in sorted(tangkeys.bound_to(fleet).items()):
+        h, on = fleet.hosts.get(n), was["on"]
+        if h is None:
+            continue
+        want = tangkeys.named_on(fleet, h.cfg.get("unlock"))
+        new = {m for r, m in (want.get("on") or {}).items() if on.get(r) != m}
+        if tangkeys.binding(want) == tangkeys.binding(was) and all(on.get(r, m) == m for r, m in (want.get("on") or {}).items()):
+            continue
+        anew.add(n)
+        get |= new
+        lost = {m for r, m in on.items() if m in fleet.hosts and now.get(r) != m}
+        if len([r for r in was["rings"] if r in now and on.get(r, now[r]) == now[r]]) < was["threshold"]:
+            for m in lost:
+                gives.setdefault(m, []).append(n)
+                if m in new:
+                    same.setdefault(m, []).append(n)
+    return get, anew, gives, same
+
+
+def opened_only_by(fleet, name):
+    """The machines whose disk cannot open once this machine's Tang servers are gone: by the record of its last binding, else by its
+    settings."""
+    from . import tangkeys
+    now, known, out = holders(fleet), tangkeys.bound_to(fleet), []
+    for h in sorted(fleet.hosts.values(), key=lambda x: x.name):
+        was = known.get(h.name) or dict({"on": {}}, **tangkeys.named_on(fleet, h.cfg.get("unlock")))
+        its = [r for r in was["rings"] if was["on"].get(r, now.get(r)) == name]
+        if h.name != name and its and len(was["rings"]) - len(its) < was["threshold"]:
+            out.append(h.name)
+    return out
+
+
+def unlocks_yet(fleet, name, follows=lambda n: False):
+    """The machines whose disk opens only with a Tang server that this machine gives up: taken away now, nothing opened them at their next
+    start. One that is bound anew to another Tang server of this same machine can only follow it: not named where it does (`follows`)."""
+    _get, _anew, gives, same = moving(fleet)
+    return [n for n in gives.get(name) or [] if n not in (same.get(name) or []) or not follows(n)]
+
+
+def in_turn(fleet, hosts):
+    """These machines in up to three groups that go one after the other: every machine that no change of the Tang servers holds back, those
+    whose disk is bound anew then, and last those that give up a Tang server that a disk still opens with."""
+    get, anew, gives, _same = moving(fleet) if fleet is not None else (set(), set(), {}, {})
+    last = [h for h in hosts if h.name in gives and h.name not in get]
+    then = [h for h in hosts if h.name in anew - get and h not in last]
+    return [g for g in ([h for h in hosts if h not in last and h not in then], then, last) if g]
+
+
 def container(server, ring):
     """The ring's container on its machine (the tang module's name for it)."""
     from kiwimodules.modules import PREFIX

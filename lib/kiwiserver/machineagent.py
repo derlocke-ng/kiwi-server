@@ -417,7 +417,7 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 ''' + luks.TANG_ROOM + r'''# One sum and retry time per disk. Only a full header needs an Apply.
 ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
     local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u want_w have_t have_u have_w want_s have_s tmp fresh
-    local tried=${3%.sum}.tried last delay why tree
+    local tried=${3%.sum}.tried last delay why tree same= first=
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
     listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
@@ -438,9 +438,11 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
         rm -f "$tried"
         return 0
     fi
-    # Boot SSH is not known to be there: new keys for exactly the way it is bound now, and nothing else
-    if [ -n "${4:-}" ] && [ "${f##*/}" = keys.json ] && ! { [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] \
-            && [ "$have_u" = "$want_u" ] && [ -n "$want_w" ] && [ "$have_w" = "$want_w" ]; }; then
+    # Boot SSH is not known to be there, or was taken out here (unlock.BOOT_SSH_OUT): new keys for exactly the way it is bound now, and
+    # nothing else
+    [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] && [ -n "$want_w" ] \
+        && [ "$have_w" = "$want_w" ] && same=1
+    if [ -n "${4:-}" ] && [ -z "$same" ] && { [ "${f##*/}" = keys.json ] || [ -e "$eng/boot-ssh.out" ]; }; then
         ring_why="Its Tang binding changes, and its Boot SSH is not confirmed. Run Apply: it looks at Boot SSH first."
         return 1
     fi
@@ -462,7 +464,7 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
         : > "$tmp/key"
     done
     if [ ! -s "$tmp/key" ]; then
-        ring_why="Its new Tang binding waits: the Tang servers of the old one do not answer now."
+        ring_why="Its new Tang binding waits: the old one does not open the disk now. Until it does, a restart needs its LUKS password."
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
     tree=$(cat "$f")
@@ -472,7 +474,14 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     }
     # (before it changes: this start was not opened by the binding that is there from then on, unlock.OPENED_BY_TANG)
+    [ -z "${4:-}" ] || [ -e "$KIWI_BOUND_ANEW" ] || first=1
     [ -z "${4:-}" ] || { mkdir -p "${KIWI_BOUND_ANEW%/*}" && : > "$KIWI_BOUND_ANEW"; } || { rm -rf "$tmp"; return 1; }
+    # (and Boot SSH may just have begun to go, by the start that the old one opened: whoever takes it out writes that first, then looks here)
+    if [ -n "${4:-}" ] && [ -z "$same" ] && [ -e "$eng/boot-ssh.out" ]; then
+        [ -z "$first" ] || rm -f "$KIWI_BOUND_ANEW"
+        ring_why="Its Tang binding changes, and its Boot SSH is not confirmed. Run Apply: it looks at Boot SSH first."
+        rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
+    fi
     rm -f "${sum%.sum}.way"
     if ! LC_ALL=C clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$tree" > "$tmp/log" 2>&1; then
         if grep -Eiq 'no free (key|token) ?slot|all key ?slots (are )?full|header (is )?full|no space for (a )?new keyslot|not enough space in (the )?(LUKS )?(header|metadata)' "$tmp/log"; then

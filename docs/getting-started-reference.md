@@ -49,8 +49,9 @@ wrong codes, restart from the stick to try again.
   machine's screen or use *Unlock disk* in Kiwi on the same network if *Boot SSH*
   is on. Updates on a machine that needs its password take effect when you reboot it.
 - Kiwi keeps *Boot SSH* on for the control node and for machines that need it
-  to unlock. Where Tang can unlock the disk on its own, the first Apply after a
-  start that Tang unlocked turns Boot SSH off. To keep it on, use the switch in
+  to unlock, *On demand* and *Planned restarts* among them. Where Tang on the
+  same LAN unlocks every start, the first Apply after a start that Tang unlocked
+  turns Boot SSH off. To keep it on, use the switch in
   *Disk unlock*.
 - When an install stops, the page says why, with what the installer said.
 - A machine that is installed already: it starts that system and says to take

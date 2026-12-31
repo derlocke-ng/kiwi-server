@@ -5221,8 +5221,8 @@ class TestSetup(Base):
             self.assertEqual(rc, 0, err)
             quince = yaml.safe_load(util.read_text(path))["hosts"]["quince"]
             self.assertEqual((quince["debian"], quince.get("unlock")), ({"encrypt": True}, unlock), name)
-            # (home: the two unlock each other, so both have it)
-            self.assertEqual(config.Fleet.load(path).hosts["quince"].boot_ssh_reason, {"home": "circle", "away": ""}.get(name, "no-tang"))
+            # (home: the two unlock each other, so both have it. away: a master's gate may not know it at its start)
+            self.assertEqual(config.Fleet.load(path).hosts["quince"].boot_ssh_reason, {"home": "circle", "away": "tunnel"}.get(name, "no-tang"))
             self.assertEqual(errors(path), [], name)
         added = setupmod.add_home_machine(path, "minimal", "192.168.1.32", "fig", "debian")        # the page's Add a machine
         fig = yaml.safe_load(util.read_text(path))["hosts"][added]
@@ -7067,7 +7067,34 @@ fi
         # (bound anew: this start says nothing of the binding that is there now, unlock.OPENED_BY_TANG)
         self.assertTrue(os.path.exists(anew))
         self.assertEqual((go(bound(1, a))[1], util.read_text(seen).strip()), ([], unlock.way_print(plain)))
-        for x in (os.path.join(folder, "keys.json"), way, seen, summed, anew, os.path.join(eng, "rings")):
+        os.unlink(os.path.join(folder, "keys.json"))
+        # Boot SSH was taken out on this machine (unlock.BOOT_SSH_OUT), and the files its agent has are from before that: the same
+        out = os.path.join(eng, "boot-ssh.out")
+        write(out, "")
+        write(way, unlock.way_print(ways["two"]) + "\n")
+        os.unlink(anew)
+        old, new_way = bound(1, a), json.dumps(ways["two"], separators=(",", ":"), sort_keys=True)
+        write(os.path.join(folder, "tree.json"), new_way + "\n")
+        said, log = go(old)
+        self.assertEqual((log, os.path.exists(anew)), ([], False))
+        self.assertIn("Run Apply", said)
+        # ... or goes right then: seen after the agent has noted its new binding, before it changes the disk
+        os.unlink(out)
+        tool = util.read_text(os.path.join(bin_, "clevis"))
+        write(os.path.join(bin_, "clevis"), tool.replace('"luks pass") ', '"luks pass") : > "%s"; ' % out))
+        said, log = go(old)
+        self.assertEqual((log, os.path.exists(anew)), ([], False))
+        self.assertIn("Run Apply", said)
+        self.assertEqual(util.read_text(seen).strip(), unlock.way_print(plain))
+        write(anew, "")                                                         # (noted by one before it, that did change the disk)
+        os.unlink(out)
+        os.utime(os.path.join(eng, "rings.tried"), (1, 1))
+        self.assertEqual((go(old)[1], os.path.exists(anew)), ([], True))
+        write(os.path.join(folder, "tree.json"), json.dumps(unlock.tree_of([{"url": a, "adv": {"new": 2}}], 1), separators=(",", ":"), sort_keys=True) + "\n")
+        write(way, unlock.way_print(plain) + "\n")                              # new keys for the way it is bound now: those are bound
+        self.assertEqual(go(old)[1][-1], "unbind 1")
+        write(os.path.join(bin_, "clevis"), tool)
+        for x in (out, way, seen, summed, anew, os.path.join(eng, "rings")):
             os.unlink(x)
         tree(1, a)
         self.assertEqual(go(bound(1, a)), ("ok", []))                           # bound as named: nothing to do

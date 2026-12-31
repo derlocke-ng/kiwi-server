@@ -2085,6 +2085,59 @@ def file_without(fleet, name, unlocks, roles=None):
     return text
 
 
+def need_a_way_in(fleet, name, after=None):
+    """[machine] whose disk opens only with this machine's Tang servers, and whose boot system is not known to have Boot SSH: gone the moment
+    those are. `after`: the network without it. Not one whose Boot SSH a person switched off, or that has no boot system for it."""
+    from . import rings as ringsmod
+    hosts = (after or fleet).hosts
+    return [hosts[n] for n in ringsmod.opened_only_by(fleet, name) if n in hosts and hosts[n].boot_ssh_disk
+            and not (hosts[n].boot_ssh_reason == "set" and not hosts[n].cfg["unlock"].get("ssh"))
+            and unlock.boot_ssh_word(fleet, n)[0] not in (unlock.THERE, "keys", "install")]
+
+
+def without_a_way_in(fleet, name):
+    """Those of need_a_way_in that do not answer now: nobody can give them Boot SSH before the Tang server goes."""
+    from concurrent.futures import ThreadPoolExecutor
+    asked = need_a_way_in(fleet, name)
+    if not asked:
+        return []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [h.name for h, tgt in zip(asked, pool.map(remote.answering, asked)) if not tgt]
+
+
+def dark_said(names, asked=False):
+    """What a person reads of them before (`asked`) and in the job."""
+    return "%s %s Boot SSH: %s until an Apply" % (
+        ", ".join(names), ("does not answer now and gets no" if len(names) == 1 else "do not answer now and get no") if asked else "did not get back its"
+        if len(names) == 1 else "did not get back their", "it waits at its screen" if len(names) == 1 else "they wait at their screens")
+
+
+def way_in_first(fleet, text, name):
+    """Boot SSH into each machine that only this one's Tang servers open, before they go: from then on its LUKS password is what opens it,
+    and Unlock disk brings that over Boot SSH. [those that could not get it]. `text`: the network's file without this machine."""
+    from concurrent.futures import ThreadPoolExecutor
+    import yaml
+
+    def one(h):
+        try:
+            tgt = remote.reach(h)
+            unlock.forget_images(h)
+            unlock.boot_ssh(h, tgt)
+            if unlock.images_left(h)[1]:
+                raise KiwiError("a boot image could not be updated")
+        except KiwiError as e:
+            util.warn("%s: Boot SSH was not installed (%s)" % (h.name, str(e).splitlines()[-1][:160]))
+            return False
+        util.say("%s: Boot SSH is back: %s unlocked it, and its LUKS password does from now on%s"
+                 % (h.name, name, ". It has Boot SSH from its next reboot on" if h.boot_ssh_next else ""))
+        return True
+    todo = need_a_way_in(fleet, name, config.Fleet(fleet.path, yaml.safe_load(text)))
+    if not todo:
+        return []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [h.name for h, fine in zip(todo, pool.map(one, todo)) if not fine]
+
+
 # the files of the secret store that are one machine's alone, by its name: its AI server's API key, its own VPN account at Riseup, and
 # its SSH keys as an opener, as a voter for a standby and as the one that keeps an app ready
 OF_A_MACHINE = ("secrets/ai/%s.key", "secrets/riseup/%s.ovpn", "secrets/openers/%s_ed25519", "secrets/openers/%s_ed25519.pub",
@@ -2121,7 +2174,7 @@ def cmd_remove(args):
         unlocks, words = ringsmod.without(fleet, h, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
     except KiwiError as e:
         unlocks, words = {}, ["whether it unlocked other machines could not be worked out: %s" % e]
-    file_without(fleet, name, unlocks, roles)
+    text = file_without(fleet, name, unlocks, roles)
     # (not the first of two masters in use: the devices' own configs are the ones it issued)
     first = len(fleet.masters()) > 1 and name == fleet.masters()[0].name
     vpn_files = mastersmod.files_of(fleet, name) if is_master(h) and name not in [m.name for m in fleet.masters()[:1]] else []
@@ -2161,6 +2214,9 @@ def cmd_remove(args):
     elif not args.yes:
         if not sys.stdin.isatty():
             raise KiwiError("this takes %s out of the network for good: add --yes to go ahead" % name)
+        dark = without_a_way_in(fleet, name)
+        if dark:
+            util.warn(dark_said(dark, asked=True))
         if input("%s leaves the network for good. Type its name to go ahead: " % name).strip() != name:
             raise KiwiError("not confirmed, nothing touched")
     def files_here():           # its built files on this computer: install media, and the rendered ones in the tmpfs
@@ -2174,6 +2230,9 @@ def cmd_remove(args):
             forward_to_control(fleet, "remove-erase", [name], ",".join(lose + ["seen-" + seen]), name) if erase is not None else forward_to_control(fleet, "remove", [name], "")):
         files_here()
         return 0
+    dark = way_in_first(fleet, text, name)      # (before its disks and its Tang keys go)
+    if dark:
+        util.warn(dark_said(dark))
     # first, while it can still be reached: cut off after this, the same command goes on with the rest
     was = wipe.record(fleet_state(fleet), h)
     rest = wipe.run(fleet, ms, h, asked=seen) if erase is not None else []
@@ -3787,6 +3846,10 @@ def since_apply(fleet, roles, r, skip=()):
     # that its agent brings do not (partstandby.STALE)
     for key in (partstandby.STALE, "apply_waiting", BOOT_LEFT):
         out += [n for n in st.get(key) or {} if n in fleet.hosts and n not in out and n not in skip]
+    # and what no script has: a disk not bound yet as its settings say (its Tang server runs on another machine now), Boot SSH that is to be back
+    from . import rings as ringsmod
+    more = ringsmod.moving(fleet)[1] | {h.name for h in fleet.hosts.values() if unlock.boot_ssh_missing(h)}
+    out += [n for n in sorted(more) if n in told and n not in out and n not in skip]
     return out, [n for n in newer if n not in out]
 
 
@@ -4359,10 +4422,13 @@ def cmd_pieces(args):
     hosts = fleet.select(args.hosts)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     zonemod.keep(fleet, roles, ms, args.out, r)
-    from . import rotate as rotatemod
+    from . import rings as ringsmod, rotate as rotatemod
     failed = []
+    reports = os.environ.get("KIWI_AGENT_REPORTS")
     for h in hosts:
         try:
+            if ringsmod.unlocks_yet(fleet, h.name, lambda n: bool(machineagent.fresh_report_at(reports, n))):
+                continue            # (its agent would take away what still opens a disk: it keeps what it has until that is bound anew)
             errs = check(fleet, roles, ms, [h], strict=False)
             if any(NOT_ENROLLED in e for e in errs):    # no place on the VPN yet: nothing to fetch yet, and nothing wrong
                 continue
@@ -7616,6 +7682,52 @@ def cmd_apply(args):
                           % (h.name, ", ".join(names), m.name, "it" if len(names) == 1 else "them"))
                 return True
         return False
+
+    def bind_ahead(h):
+        """Its disk bound to the Tang servers of its settings before its own apply, with nothing else of it changed: two machines that open
+        each other both give their Tang servers up, and neither could go first."""
+        try:
+            tgt = remote.reach(h)
+            try:
+                unlock.bind(h, tgt, servers) if unlock.wanted(h) else without_tang(h, tgt)
+            except KiwiError as e:
+                tang_away(h, tgt, servers, e)
+        except KiwiError as e:
+            util.warn("%s: %s" % (h.name, str(e).splitlines()[-1][:160]))
+
+    def unlocks_yet(h, later=()):
+        """Does this machine give up a Tang server that a disk still opens with? Said then, and it is left as it is: an apply of it took that
+        disk's only way away. Asked for by itself it is applied all the same: a person's word, a machine that is gone for good must not
+        keep it for ever. `later`: the machines whose turn comes with it or after it."""
+        from . import rings as ringsmod
+        alone, among = alone_asked or args.ssh, [x.name for x in hosts]
+
+        def follows(n):
+            return n in among and there(fleet.hosts[n])
+        still = [] if args.no_run else ringsmod.unlocks_yet(fleet, h.name, follows)
+        same = ringsmod.moving(fleet)[3].get(h.name) or [] if still else []
+        for n in [] if alone else [x.name for x in later if x.name in still and x.name not in same]:
+            bind_ahead(fleet.hosts[n])
+            still = ringsmod.unlocks_yet(fleet, h.name, follows)
+        if not still:
+            return False
+        names = ", ".join(still)
+        if alone:
+            util.warn(("%s gives up the Tang server that unlocks %s. Until %s is applied, its disk opens only with its LUKS password" % (h.name, names, names))
+                      if len(still) == 1 else
+                      "%s gives up the Tang server that unlocks %s. Until they are applied, their disks open only with their LUKS passwords" % (h.name, names))
+            return False
+        needed.append(h.name)
+        util.warn("%s is needed by %s: skipped, nothing changed there (its Tang server still unlocks %s. Apply %s first. If %s gone for good, "
+                  "apply %s alone)" % (h.name, names, names, names, "%s is" % names if len(still) == 1 else "they are", h.name))
+        return True
+
+    def there(h):
+        try:
+            remote.run(remote.reach(h), "true")
+        except KiwiError:
+            return False
+        return True
     # Only a person naming one master may apply it while the other one is away. Neither the machines left after
     # --changed and rendering nor the control node's own jobs say that anyone asked for it by itself.
     watching = getattr(args, "watching", False)
@@ -7641,6 +7753,9 @@ def cmd_apply(args):
         own_keys_heard(args, fleet, heard)
         applied = [n for n in heard if n not in away + alone + needed]
         mastersmod.applied(fleet, applied)
+        from . import tangkeys
+        for n in applied:
+            tangkeys.gave_up(fleet, n)
         if not moving and not os.environ.get(util.PARENT_SAVES):
             oauth.settle(fleet)
         accounts_again(args, fleet, roles, ms, set(applied), retry=False)
@@ -7815,6 +7930,8 @@ def cmd_apply(args):
                     util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"
                               % (h.name, ", ".join("%s %s" % (n, why) for n, why in sorted(gone.items())),
                                  " and ".join(sorted(gone)) + (" is" if len(gone) == 1 else " are")))
+                    continue
+                if unlocks_yet(h, todo[i:]):
                     continue
                 before, began = (carefulmod.heard(h, remote.reach(h)), time.time()) if mine else (None, 0)
                 if mine:
@@ -7995,6 +8112,9 @@ def cmd_apply(args):
     # role, image update or check after the role still protects the other master.
     untouched = set()
     for at, wave in enumerate(hosts_waves):
+        wave = [h for h in wave if not unlocks_yet(h, [x for w in hosts_waves[at:] for x in w])]
+        if not wave:
+            continue
         if len(wave) == 1 or args.ssh:
             for h in wave:
                 gone = carries_alone(h.name, [m.name for m in fleet.masters()], (set(failed) - untouched) | set(away + skipped))
@@ -8229,14 +8349,16 @@ def carries_alone(name, masters, broken):
 def apply_waves(fleet, roles, hosts):
     """The machines to apply in turns: the masters (and their standbys) one after the other; then the
     machines that answer for names or open disks (dns, tang), at once; then all the rest at once; the
-    control node that runs this last, as its apply restarts what runs it."""
-    me = os.environ.get("KIWI_CONTROL_HOST")
-    masters = [h for h in hosts if h.standby_of or (h.role in roles and roles[h.role].node_type == "master")]
-    rest = [h for h in hosts if h not in masters and h.name != me]
-    first = [h for h in rest if {"dns", "tang"} & set(h.modules or [])]
-    others = [h for h in rest if h not in first]
-    waves = [[h] for h in masters] + [first, others, [h for h in hosts if h.name == me]]
-    return [w for w in waves if w]
+    control node that runs this last, as its apply restarts what runs it. While Tang servers move, so in each of the turns of
+    rings.in_turn."""
+    from . import rings as ringsmod
+    me, waves = os.environ.get("KIWI_CONTROL_HOST"), []
+    for group in ringsmod.in_turn(fleet, [h for h in hosts if h.name != me]):
+        masters = [h for h in group if h.standby_of or (h.role in roles and roles[h.role].node_type == "master")]
+        rest = [h for h in group if h not in masters]
+        first = [h for h in rest if {"dns", "tang"} & set(h.modules or [])]
+        waves += [[h] for h in masters] + [first, [h for h in rest if h not in first]]
+    return [w for w in waves + [[h for h in hosts if h.name == me]] if w]
 
 
 def cmd_adopt(args):
@@ -10531,6 +10653,17 @@ def next_start_note(fleet, h, uptime, now):
     return [facts.Note("%s: %s%s" % (title, line[0].lower() + line[1:], ". " + info if info else ""), title, line, info)]
 
 
+def tang_stays_note(fleet, h):
+    """[its Tang server stays, though its settings give it up, for the disks that open with nothing else yet, as a note]."""
+    from . import rings as ringsmod
+    still = ringsmod.unlocks_yet(fleet, h.name)
+    if not still:
+        return []
+    names = facts.listed(still, 30)
+    return [facts.Note("its Tang server stays while it unlocks %s" % names, "Tang server", "Stays while it unlocks %s" % names,
+                       "Apply %s first. If %s gone for good, apply %s alone." % (names, "%s is" % names if len(still) == 1 else "they are", h.name))]
+
+
 def cmd_status(args):
     """What a running machine says: when its role was applied, what its stack
     is doing, and what is wrong with it. Every host at once, so one that is
@@ -10681,7 +10814,7 @@ def cmd_status(args):
         if h.name == os.environ.get("KIWI_CONTROL_HOST") and "KIWI_ADMIN_DEVICE" in os.environ:       # (Control.lone_admin_device)
             measured["admin_device"] = os.environ["KIWI_ADMIN_DEVICE"]
         state, problems, notes = facts.assess(measured, quiet=h.cfg.get("quiet") or [])
-        notes += next_start_note(fleet, h, measured.get("uptime"), came or time.time())
+        notes += next_start_note(fleet, h, measured.get("uptime"), came or time.time()) + tang_stays_note(fleet, h)
         if measured.get("image"):       # it runs from RAM: whether Update brings it a newer image, or one did not work there
             if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [],
                              renewmod.can(fleet, h)):
@@ -16355,7 +16488,10 @@ def cmd_unlock(args):
             try:
                 if not unlock.install_ssh(h):       # still running the deployment before Boot SSH was switched off
                     continue
-                if unlock._initramfs_ssh(h, remote.reach(h), servers, only_keys=True):      # (a kernel's boot system not made: said by its kernel)
+                tgt = remote.reach(h)
+                if unlock.boot_ssh_missing(h):      # (its network at boot went with it)
+                    unlock._ssh_network(h, tgt)
+                if unlock._initramfs_ssh(h, tgt, servers, only_keys=True):      # (a kernel's boot system not made: said by its kernel)
                     failed.append(h.name)
                 elif h.boot_ssh_next:
                     util.say("%s needs to restart before Kiwi can confirm its Boot SSH keys." % h.name)

@@ -11,7 +11,7 @@ from unittest import mock
 import test_kiwiserver as t
 import test_tang_keys
 import test_unlock_set as us
-from kiwiserver import cli, config, controlsync, form, tangkeys, ui, unlock, unlockset, util
+from kiwiserver import cli, config, controlsync, form, luks, tangkeys, ui, unlock, unlockset, util
 from kiwiserver.util import KiwiError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -313,6 +313,27 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
         self.assertEqual(self.settled, [1])
         self.assertEqual(self.lists(f), {"infra": ["fig"], "home": ["lychee"]})
         self.assertEqual(c.applied_tick(), [])              # (once)
+
+    def test_a_tang_server_that_lost_its_keys(self):
+        """Installed anew without them: the report of before says "ok" and the same Tang server. Only a binding since then ends it, by its agent
+        (another Tang server opened the disk for it) or by the control node, when the agent says that it cannot."""
+        f = us.network(self)
+        tangkeys.keep_applied(f)
+        with mock.patch.object(tangkeys.time, "time", return_value=1798000000), mock.patch.object(util, "warn"):
+            tangkeys._lost(f, "infra", ["lychee"])
+        url = "http://203.0.113.5:7500"
+        c = self.control(f)
+        with mock.patch.object(luks, "current_key", return_value="test-key"):
+            url = c._binds()["lychee"][0][0]
+        for said, bound, job in (("ok", False, False), ("bound 1797999999", False, False), ("waits Its new Tang binding waits.", False, True),
+                                 ("bound 1798000005", True, False)):
+            c = self.control(f, [{"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": [url], "rings_bind": said}}])
+            jobs = []
+            with mock.patch.object(luks, "current_key", return_value="test-key"), mock.patch.object(c, "_tang_there", lambda p: True), \
+                    mock.patch.object(c, "start", lambda action, hosts, user="", jobs=jobs: jobs.append((action, hosts)) or "job-1"):
+                c.bind_tick()
+            self.assertEqual(jobs, [("nbde-bind", ["lychee"])] if job else [], said)
+            self.assertEqual((c.applied_tick(), bool(tangkeys.lost(f, "lychee"))), (["lychee"] if bound else [], not bound), said)
 
     def test_a_second_save_before_the_bind_keeps_the_binding_its_disk_has(self):
         f = us.network(self)

@@ -2375,6 +2375,7 @@ class TestAsked(Base):
             h.provider.return_value = ""
         fleet = mock.Mock(path="/n/fleet.yaml", hosts=hosts)
         fleet.machine_mark.return_value = MARK
+        fleet.resolve_path = lambda rel: "/n/" + rel
         with mock.patch.object(wipe.recovery, "_resolved", return_value=hosts), mock.patch.object(remote, "run", run), \
                 mock.patch.object(remote, "answering", answering):
             return wipe.ask(fleet, {}, mock.Mock(), "quince", state={"copy": {"hosts": {"store": 1}}})

@@ -640,8 +640,9 @@ def order(fleet, roles, hosts, renderer, holds=holds, me=None):
     """The machines one after the other, the least important first: leaves, then the ones that answer
     for names or open disks (of a pair with a moving address the one that waits first), then standby
     masters, the masters, and the machine this runs on (`me`, the control node) last. A standby master that was a master in use until
-    lately comes after its first one: this apply takes its own keys from it (masters.changing)."""
-    from . import masters as mastersmod
+    lately comes after its first one: this apply takes its own keys from it (masters.changing). While Tang servers move, in the turns
+    of rings.in_turn."""
+    from . import masters as mastersmod, rings
 
     def master(h):
         return h.role in roles and roles[h.role].node_type == "master"
@@ -661,7 +662,8 @@ def order(fleet, roles, hosts, renderer, holds=holds, me=None):
             address = str(((h.role_settings_raw or {}).get("vip") or {}).get("address") or "").split("/")[0]
             holding[h.name] = bool(holds(h, address)) if address else False
     core.sort(key=lambda h: (1 if holding.get(h.name) else 0, h.name))
-    return sorted(leaves, key=lambda h: h.name) + core + [h for h in standbys if h not in late] + masters + [h for h in standbys if h in late] + mine
+    out = sorted(leaves, key=lambda h: h.name) + core + [h for h in standbys if h not in late] + masters + [h for h in standbys if h in late]
+    return [h for group in rings.in_turn(fleet, out) for h in group] + mine
 
 
 def network_names(renderer):

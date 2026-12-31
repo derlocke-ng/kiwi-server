@@ -4321,7 +4321,9 @@ def remove_place(q):
     name = q["host"]
     parts = [{"kind": "form", "title": "Remove", "do": "run:remove:" + name, "key": "remove", "info": REMOVE_INFO, "fields": [],
               "submit": dict(button("Remove", "run:remove:" + name, "destructive"),
-                             ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is.", "Remove"])}]
+                             ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is." + (
+                                 " %s then %s at %s screen until an Apply." % (facts.listed(q["dark"], 60), "waits" if len(q["dark"]) == 1 else "wait",
+                                                                              "its" if len(q["dark"]) == 1 else "their") if q.get("dark") else ""), "Remove"])}]
     place = {"key": "remove", "title": "Remove", "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
     if q.get("boot_copy"):
         parts.append({"kind": "note", "text": REMOVE_BOOT_COPY % q["boot_copy"], "links": []})

@@ -1079,12 +1079,13 @@ def boot_keys_left(fleet, names):
     """{machine: {"go": [who], "come": [who]}} of `names`: the boot systems that do not have the controllers' SSH keys of now, by the
     record of what each has (_initramfs_ssh writes it with every set-up of a boot system, so a machine installed anew or restored is
     judged by its new one). go: a key that went is still in it, by the controllers and devices it was of ("?": not known). One that was
-    being made is looked at again: it may have keys that are not on record yet, and only that look says that Boot SSH is there."""
+    being made is looked at again: it may have keys that are not on record yet, and only that look says that Boot SSH is there. One that
+    was taken out and is to be there now gets it back, whether there is a controller with a key or not (boot_ssh_missing)."""
     now = {key_print(k): n for n, k in controller_keys(fleet).items()}
     has, gone, out = _json_at(fleet, CONTROLLER_KEYS_IN), _json_at(fleet, CONTROLLER_KEYS_GONE), {}
     for m in names:
         there = set(has.get(m) or [])
-        if there != set(now) or boot_ssh_word(fleet, m)[0] in ("try", "install", "keys"):
+        if there != set(now) or boot_ssh_word(fleet, m)[0] in ("try", "install", "keys") or m in fleet.hosts and boot_ssh_missing(fleet.hosts[m]):
             whose = [gone.get(p) or {"name": "?"} for p in there - set(now)]
             out[m] = {"go": sorted({w[k] for w in whose for k in ("name", "device") if w.get(k)}), "come": sorted(now[p] for p in set(now) - there)}
     return out
@@ -1240,6 +1241,17 @@ def takes_password(host):
 # start an apply has to finish some of it (NEXT_START_APPLY; cli.next_start_note).
 BOOT_SSH = "boot_ssh"
 THERE, GONE = "there", "gone"
+# The same on the machine itself, for its agent: Boot SSH was taken out here because Tang does it alone. What the network remembers, and the
+# files the agent was given by it, can be older than that (a spare control node that took over with its copy, a file fetched right before):
+# with this mark it binds new keys only, whatever they say (machineagent.RINGS). Written before anything goes, and not taken away before Boot
+# SSH was seen in the boot system that runs. The agent notes a new binding before it makes one, and looks for the mark after that, so one of
+# the two always sees the other: a removal that finds a new binding leaves Boot SSH where it is
+BOOT_SSH_OUT = "/var/lib/kiwi-server/engine/boot-ssh.out"
+MARK_OUT = r'''
+out_mark=OUT_MARK new_mark=
+[ -e "$out_mark" ] || { new_mark=1; mkdir -p "${out_mark%/*}" && : > "$out_mark" && sync "$out_mark" "${out_mark%/*}"; } || { echo "$out_mark could not be written" >&2; exit 1; }
+if [ -e /run/kiwi-server/bound-anew ]; then [ -z "$new_mark" ] || rm -f "$out_mark"; echo bound-anew; exit 0; fi
+'''.replace("OUT_MARK", BOOT_SSH_OUT)
 NEXT_START_WORDS = {
     "install": ("Boot SSH", "Starts with its next reboot", ""),
     "keys": ("Boot SSH", "Updated with its next reboot", ""),
@@ -1297,6 +1309,12 @@ def next_start(fleet, name):
     """(what waits for the machine's next start: a key of NEXT_START_WORDS, since when), or ("", 0)."""
     word, since = boot_ssh_word(fleet, name)
     return (word, since) if word in NEXT_START_WORDS else ("", 0)
+
+
+def boot_ssh_missing(host):
+    """Is Boot SSH to be there whatever Tang does, and an apply took it out, or began to? A spare that became the control node, the last Tang
+    server gone, At boot no longer Automatic: no apply may come for weeks."""
+    return host.boot_ssh_disk and bool(host.cfg["unlock"].get("ssh")) and boot_ssh_word(host.fleet, host.name)[0] in (GONE, "off", "out")
 
 
 def agent_may_move(host):
@@ -1406,7 +1424,8 @@ def _initramfs_ssh(host, tgt, servers=None, images=None, only_keys=False):
     if not key:
         raise KiwiError("%s: the initramfs has no SSH host key" % host.name)
     said = next((ln.split(None, 1)[1].strip() for ln in out if ln.startswith("dropbear ") and len(ln.split()) > 1), "")
-    waits = "boot-pending" in out
+    # (running: what is staged is an OS update, and the boot system of now has exactly this already)
+    waits = "boot-pending" in out and "boot-running" not in out
     with _recording(host.fleet):
         if said:                # which key exchanges its boot system offers (the unlock kit's `pq`)
             got = _json_whole(host.fleet, BOOT_DROPBEAR)
@@ -1434,9 +1453,11 @@ def _initramfs_ssh(host, tgt, servers=None, images=None, only_keys=False):
         elif only_keys and had in OLD_WAY_STAYS:
             host.boot_ssh_next = had
         else:
-            _boot_ssh_next(host, "keys" if had in (THERE, "keys") else "install")
+            _boot_ssh_next(host, "keys" if had in (THERE, "keys") or "boot-older" in out else "install")
     elif not left or not images_left(host)[1]:          # (an older kernel's that was not made: only a person at its screen starts it)
         if not (only_keys and had in OLD_WAY_STAYS):
+            if had != THERE:                            # (before the word: cut off between the two, the next look does both again)
+                remote.run(tgt, "rm -f " + BOOT_SSH_OUT)
             _boot_ssh_is(host, THERE)
     # its tunnel key on record, and on the masters it dials (backlog 209)
     bootrelay.took(host, out, relay)
@@ -1556,9 +1577,11 @@ def _ways_of(host, servers):
 
 
 def another_way(host, tgt, servers):
-    """Does its disk open otherwise than its settings say: with other Tang servers, at other addresses, with another number of them, or with
-    none of them? By its disk; by the record of its last binding where the disk or the settings' way cannot be told."""
+    """Does its disk open otherwise than its settings say: with other Tang servers, at other addresses, with another number of them, with
+    keys that its Tang server lost, or with none of them? By its disk; by the record of its last binding where the disk or the settings' way cannot be told."""
     from . import tangkeys
+    if tangkeys.lost(host.fleet, host.name):
+        return True
     trees = _ways_of(host, servers)
     try:
         listing = _listing(host, tgt, luks.current_key(host))
@@ -1604,13 +1627,19 @@ def boot_ssh_off(host, tgt, images=None, proven=False):
     try:
         if had not in (GONE, "out"):    # (out before: only looked at again, and a look that fails brings nothing back)
             _boot_ssh_is(host, "off")
-        out, left = boot.remove(host, tgt, images)
+        out, left = boot.remove(host, tgt, images, MARK_OUT if proven else "rm -f %s\n" % BOOT_SSH_OUT)
         went = b"removed" in out.splitlines()
     except KiwiError as e:
         host.boot_ssh_failed = True
         util.warn("%s: its Boot SSH is off, but still in its boot system: %s. The next apply tries again" % (host.name, str(e).splitlines()[-1][:160]))
         return False
-    if b"boot-pending" in out.splitlines():
+    if b"bound-anew" in out.splitlines():       # (its agent bound it since that start was looked at: that binding has opened none)
+        if had == THERE:
+            _boot_ssh_is(host, THERE)
+        if had != GONE:
+            util.say("%s: Boot SSH stays until Tang has unlocked the disk at a start: it was bound anew just now" % host.name)
+        return False
+    if b"boot-pending" in out.splitlines() and b"boot-clean" not in out.splitlines():      # (clean: the staged one is an OS update)
         if went or had != GONE:         # (a deployment of before that is back has it, whatever was seen before)
             _boot_ssh_next(host, "out")
         if went:
@@ -1756,7 +1785,7 @@ def bind(host, tgt, servers, force=False):
         raise KiwiError("%s: its data disk at %s is still bound to the old Tang keys: %s" % (host.name, there[0], got.get(there[0]) or "not looked at"))
     if not left:
         from . import tangkeys
-        tangkeys.applied_now(host.fleet, host.name, tangkeys.binding(host.cfg["unlock"]))
+        tangkeys.applied_now(host.fleet, host.name, tangkeys.named_on(host.fleet, host.cfg["unlock"]))
     if alone:
         removed = False
         # (out before: looked at again, as with the switch off. A deployment of before that is back has it, with the keys of then)
@@ -2234,7 +2263,9 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
     keep = bool(old) and not force and any(_right(listing, t) for t in singles)
     go = _other_ways(listing, (wanted_tree,) + tuple(singles))
     ssh = bool(host.cfg["unlock"].get("ssh"))
-    if install_ssh(host) and (go or not old and _boot_ssh_out(host)):
+    # (its Tang server was installed anew without its keys: new ones for the same way, and none that opens it until then)
+    dead = bool(tangkeys.lost(host.fleet, host.name))
+    if install_ssh(host) and (go or (dead or not old) and _boot_ssh_out(host)):
         # no start has shown that its boot system reaches them there: until one has, Boot SSH is the way in. It has to be there before
         # an old way goes, a Tang binding or its TPM's, and in the boot system that runs too: a power cut brings that one back
         if not ssh:
@@ -2245,7 +2276,10 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None, singles=(), 
             except BootSSHFailed as e:
                 failed = e
         tpm = all(b[2] == ["tpm2"] for b in go)
-        if failed and (go or not ssh):          # (nothing to lose, and switched on: bound, and tried again by the next apply)
+        if failed and dead and not go:          # (what it is bound to opens nothing: bound all the same, and Boot SSH tried again)
+            host.boot_ssh_failed = True
+            util.warn("%s: %s" % (host.name, str(failed).splitlines()[-1][:200]))
+        elif failed and (go or not ssh):        # (nothing to lose, and switched on: bound, and tried again by the next apply)
             raise BootSSHFailed("%s%s" % ("" if not go else TPM_STAYS if tpm else "The old Tang binding stays. ", failed)) from failed
         if go and not boot_ssh_there(host):
             _boot_ssh_next(host, "tpm" if tpm else "replace")

@@ -11460,9 +11460,9 @@ class Control:
                 for k, v in took.items():
                     pins.setdefault(k, v)
             secret = any("password" in k or "secret" in k or "token" in k or k.endswith("_key") for k in keys)
-            if any(k == "unlock" or k.startswith("unlock.") for k in keys):
-                # its disk stays bound to the Tang servers it names now until it is bound anew: noted before the file
-                # changes (tangkeys.allowed keeps them answering for it meanwhile)
+            if any({"unlock", "modules", "tang"} & set(k.split(".")) for k in keys):
+                # its disk stays bound to the Tang servers it names now, on the machines that run them now, until it is bound anew: noted
+                # before the file changes (tangkeys.allowed keeps them answering for it meanwhile, rings.moving the machine that gives one up)
                 from . import tangkeys
                 try:
                     was = config.Fleet.load(self.fleet_path)
@@ -13300,6 +13300,7 @@ class Control:
         now = self.clock() if now is None else now
         tried = self.__dict__.setdefault("_bind_tried", {})
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
+        kept = self._bound_to()
         for name, (urls, places, by_itself, since, finish) in sorted(self._binds().items()):
             row = rows.get(name) or {}
             seen = row.get("facts") or {}
@@ -13308,7 +13309,9 @@ class Control:
                 tried.pop(name, None)
                 continue
             disk, have = seen.get("encryption"), seen.get("tang_urls")
-            unbound = finish or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
+            # (its Tang server lost its keys and made new ones, tangkeys.lost: its agent cannot open the disk for them, only its password can)
+            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ")
+            unbound = finish or dead or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
             # password (unlock.data_disks; the binding of the system disk does both)
             unbound = unbound or (disk == "bound" and any(d.get("way") == "tang-file" and d.get("state") == "ok"
@@ -13334,30 +13337,42 @@ class Control:
         """A machine whose own agent bound its disk to the Tang servers its settings name (its report: the Tang URLs its disk
         is bound to, and "bound" or "ok"): that is its binding on record now, and the Tang servers it was bound to before no longer
         answer for it (tangkeys.allowed). An apply's bind notes it itself (unlock.bind). The machines whose record changed."""
-        import types
         from . import tangkeys
         if self.locked():
             return []
-        here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
-        kept = tangkeys.applied(here)
+        kept = self._bound_to()
         if not kept:
             return []
         rows = {h.get("host"): h.get("facts") or {} for h in (self.status() or {}).get("hosts") or []}
         changed = []
         for name, (want, urls) in sorted(self._wants().items()):
             seen = rows.get(name) or {}
-            if name not in kept or kept[name] == want or seen.get("tang_urls") is None:
+            if name not in kept or kept[name] == dict({"on": {}}, **want) or seen.get("tang_urls") is None:
                 continue
-            if set(seen["tang_urls"]) == set(urls) and str(seen.get("rings_bind") or "").startswith(("bound ", "ok")):
-                tangkeys.applied_now(here, name, want)
+            said = str(seen.get("rings_bind") or "")
+            if kept[name].get("lost"):          # (its report of before says "ok" too: only what it bound since then counts)
+                at = re.fullmatch(r"bound (\d{1,12})", said)
+                if not at or int(at[1]) < kept[name]["lost"]:
+                    continue
+            if set(seen["tang_urls"]) == set(urls) and said.startswith(("bound ", "ok")):
+                tangkeys.applied_now(self._here(), name, want)
                 changed.append(name)
         if changed:
             self._settle_tang()
         return changed
 
+    def _here(self):
+        import types
+        return types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
+
+    def _bound_to(self):
+        """What each disk is bound to, as the record has it (tangkeys.bound_to)."""
+        from . import tangkeys
+        return tangkeys.bound_to(self._here())
+
     def _wants(self):
-        """{machine: (the binding its settings name, [its Tang URLs])} for those with a binding on record; kept while the
-        fleet's files stay. Not one whose Tang URL cannot be said (a forwarded one, its own): an apply's bind notes those."""
+        """{machine: (the binding its settings name, and on which machines (tangkeys.named_on), [its Tang URLs])} for those with a binding
+        on record; kept while the fleet's files stay. Not one whose Tang URL cannot be said (a forwarded one, its own): an apply's bind notes those."""
         from . import cli, config, roles as rolesmod, tangkeys, unlock
 
         def read():
@@ -13371,7 +13386,7 @@ class Control:
             for h in fleet.hosts.values():
                 if h.name not in kept:
                     continue
-                want = tangkeys.binding(h.cfg.get("unlock"))
+                want = tangkeys.named_on(fleet, h.cfg.get("unlock"))
                 try:
                     urls = [unlock.url(h, r, *servers[r]) for r in want["rings"] if not isinstance(servers[r][0], unlock.OperatorRing)
                             and servers[r][0] is not h]

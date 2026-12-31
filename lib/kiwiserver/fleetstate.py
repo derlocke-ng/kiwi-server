@@ -63,15 +63,16 @@ def read(fleet_dir, strict=False):
     return {}
 
 
-def restored(data):
+def restored(data, without=NOT_RESTORED):
     """A network backup's record (bytes), for the network made again from it: without the hours that a VPN group was Automatic for (Disk
     unlock). Somebody may have stopped them since that backup. And without what was seen of the machines' boot systems (unlock.BOOT_SSH):
-    a Boot SSH that has gone since would count as a way in."""
+    a Boot SSH that has gone since would count as a way in. `without`: what goes (a spare control node that takes over with its own copy
+    loses only that)."""
     try:
         state = json.loads(data)
     except ValueError:
         return data
-    if not isinstance(state, dict) or not [1 for k in NOT_RESTORED if state.pop(k, None) is not None]:
+    if not isinstance(state, dict) or not [1 for k in without if state.pop(k, None) is not None]:
         return data
     return (json.dumps(state, indent=1, sort_keys=True) + "\n").encode()
 

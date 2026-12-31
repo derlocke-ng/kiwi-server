@@ -80,7 +80,8 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   not answer are named: they wait at their screens until an apply.
   **A Tang server that was installed anew without its keys** makes new ones and says so (`made` in `tangkeys.SCRIPT`). The disks
   bound to it are noted (`lost`). Their agents cannot open them for a new binding and report that, and the control node then
-  puts Boot SSH back and binds them with their LUKS passwords (`Control.bind_tick`).
+  puts Boot SSH back and binds them with their LUKS passwords (`Control.bind_tick`). One that lost its keys without an apply is
+  seen in its report: it is to answer for a machine always and has no key for it (`Control._keyless`).
   The machine's own agent, which binds its disk to other Tang servers by itself, does not unless Boot SSH is there
   (`unlock.agent_may_move`): the control node does it then, Boot SSH first. It still binds new Tang keys, for exactly the way the
   disk is bound now: servers, addresses, threshold and emergency key. What the control node remembers, and the files that it gave

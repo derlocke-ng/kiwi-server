@@ -13336,7 +13336,7 @@ class Control:
                 continue
             disk, have = seen.get("encryption"), seen.get("tang_urls")
             # (its Tang server lost its keys and made new ones, tangkeys.lost: its agent cannot open the disk for them, only its password can)
-            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ")
+            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows)
             unbound = finish or dead or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
             # password (unlock.data_disks; the binding of the system disk does both)
@@ -13358,6 +13358,20 @@ class Control:
                 return None
             return jid
         return None
+
+    @staticmethod
+    def _keyless(name, kept, rows):
+        """Does the report of a Tang server that this machine's disk is bound to say that it has no key for it: it is to answer for it
+        always, and does not (tang_said)? Its folder was emptied, or came back from a backup without it. Nobody asks it for a key until the
+        network changes, and without Boot SSH the machine would wait at its next start. The bind has it make one (tangkeys.advs)."""
+        on = kept.get(name) or {}
+        for ring in on.get("rings") or []:
+            for server, row in rows.items():
+                said = ((row.get("facts") or {}).get("tang_said") or {}).get(ring) or {}
+                if (on.get("on") or {}).get(ring, server) == server and row.get("state") in ("ok", "warn", "bad") \
+                        and name in (said.get("always") or []) and name not in (said.get("now") or []):
+                    return True
+        return False
 
     def applied_tick(self):
         """A machine whose own agent bound its disk to the Tang servers its settings name (its report: the Tang URLs its disk

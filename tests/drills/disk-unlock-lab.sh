@@ -1461,11 +1461,12 @@ t1_to() {       # tang|tang2: the settings let t1 run there (t2 stays on tang2)
 runs_t1() { on "$1" "podman ps --format '{{.Names}}'" | grep -qx kn-tang-t1; }
 step_ring_moves() {
     say "== The Tang server t1 moves to another machine with Apply all"
-    local ON_CTL=1 o s
+    local ON_CTL=1 o s a k
     settled; s=$(gone); check $? "Boot SSH is out ($s); bound to $(bound_urls $M)"
     t1_to tang2; MOST=20000 LINES_SAID=30 apply_page ctl tang tang2 m; check $? "Apply all is done"
     runs_t1 $T2 && ! runs_t1 $T1; check $? "t1 runs on $P-tang2 and no more on $P-tang"
-    [ "$(bound_urls $M)" = "http://$T2:7501 " ] && [ "$(kids_m)" = "$(key_of $T2 t1)" ]; check $? "$P-m is bound to its own key there ($(bound_urls $M))"
+    s=$(bound_urls $M) a=$(kids_m) k=$(key_of $T2 t1)
+    [ "$s" = "http://$T2:7501 " ] && [ -n "$k" ] && [ "$a" = "$k" ]; check $? "$P-m is bound to its own key there ($s, ${a:0:12}…, there: ${k:0:12}…)"
     s=$(there); check $? "Boot SSH is back until Tang opened it at a start ($s)"
     o=$(tang_start) && by_tang; check $? "a power cut: t1 on $P-tang2 opened it ($o)"
 
@@ -1506,7 +1507,8 @@ step_ring_lost() {
     settled; s=$(gone); check $? "Boot SSH is out ($s)"
     t=$(key_of $T1 t1)
     on $T1 'd=$(podman inspect -f "{{range .Mounts}}{{if eq .Destination \"/db\"}}{{.Source}}{{end}}{{end}}" kn-tang-t1); case $d in */kn-tang/t1) ;; *) exit 1 ;; esac
-        podman stop -t 2 kn-tang-t1 >/dev/null; find "$d" -mindepth 1 -delete; podman start kn-tang-t1 >/dev/null'; check $? "t1's folder is emptied, t1 runs again"
+        podman stop -t 2 kn-tang-t1 >/dev/null; find "$d" -mindepth 1 -delete' && within 90 on $T1 'podman exec kn-tang-t1 true 2>/dev/null' >/dev/null
+    check $? "t1's folder is emptied, t1 runs again"        # (its machine starts a stopped container itself)
     o=$(within 1200 new_key_bound "$t"); check $? "bound to the new key, nobody pressed anything ($o)"
     page jobs 6
     n=$(key_of $T1 t1); [ -n "$n" ] && [ "$n" != "$t" ]; check $? "its key on t1: ${t:0:12}… -> ${n:0:12}…"

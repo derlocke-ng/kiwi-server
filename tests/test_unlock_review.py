@@ -335,6 +335,27 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
             self.assertEqual(jobs, [("nbde-bind", ["lychee"])] if job else [], said)
             self.assertEqual((c.applied_tick(), bool(tangkeys.lost(f, "lychee"))), (["lychee"] if bound else [], not bound), said)
 
+    def test_a_tang_server_whose_keys_went_without_an_apply(self):
+        """Its folder was emptied: nobody asked it for a key until the network changed, and the disk of a machine without Boot SSH would have
+        waited at its next start (the lab, 31 Dec 2026). Its report says it: it is to answer for that machine, and has no key for it."""
+        f = us.network(self)
+        tangkeys.keep_applied(f)
+        with mock.patch.object(luks, "current_key", return_value="test-key"):
+            url = self.control(f)._binds()["lychee"][0][0]
+        on = tangkeys.bound_to(f)["lychee"]
+        ring = on["rings"][0]
+        server = (on.get("on") or {}).get(ring) or "papaya"
+        for always, now, there, job in ((["lychee"], ["lychee"], server, False), (["lychee"], [], server, True), ([], [], server, False),
+                                        (["fig"], [], server, False), (["lychee"], [], "fig", False)):
+            c = self.control(f, [{"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": [url], "rings_bind": "ok"}},
+                                 {"host": there, "state": "ok", "facts": {"tang_said": {ring: {"silent": False, "always": always, "now": now, "n": 5}}}}])
+            jobs = []
+            with mock.patch.object(luks, "current_key", return_value="test-key"), mock.patch.object(c, "_tang_there", lambda p: True), \
+                    mock.patch.object(c, "start", lambda action, hosts, user="", jobs=jobs: jobs.append((action, hosts)) or "job-1"):
+                c.bind_tick()
+                c.bind_tick()           # (its report of before the bind: not again at once)
+            self.assertEqual(jobs, [("nbde-bind", ["lychee"])] if job else [], (always, now, there))
+
     def test_a_second_save_before_the_bind_keeps_the_binding_its_disk_has(self):
         f = us.network(self)
         c = self.control(f)

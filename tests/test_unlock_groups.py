@@ -619,10 +619,30 @@ class TestTheRows(Network):
         self.give(f, "secure-dev", 0)
         self.assertIn("123@0", self.allowed(f))
 
+    def test_a_repeated_server_counts_once_in_the_disk_records(self):
+        from kiwiserver import machtable
+        old = {"rings": ["home", "home"], "threshold": 2}
+        f = self.network(pcs={"dev-1": ("10.8.20.2", old)})
+        saved = machtable.desk_settings({"unlock": old}, rings=["home"], network_rings=["home"])
+        for block in (tangkeys.blocks(f)["dev-1"], tangkeys.binding(old), saved["unlock"]):
+            with self.subTest(block=block):
+                self.assertEqual((block["rings"], block["threshold"]), (["home"], 1))
+        shown = controlmod.Control.desk_settings_now(mock.Mock(fleet_path=f.path), "dev-1")
+        self.assertEqual(shown["settings"]["rings"], ["home"])
+        self.assertEqual(old["rings"], ["home", "home"])
+
+    def test_removing_a_server_cannot_count_the_one_left_twice(self):
+        f = self.network(lychee={"rings": ["home", "home", "infra"], "threshold": 2})
+        server = f.hosts["papaya"]
+        changes, warnings = rings.without(f, server, {"infra": (server, 7500)})
+        self.assertNotIn("lychee", changes)
+        self.assertTrue(any("lychee needs 2 Tang servers" in line for line in warnings))
+
     def test_how_many_tang_servers_its_disk_needs(self):
         """As its disk is bound (clientagent.unlock_tree): all that it names, unless its settings say fewer."""
         for more, off, can in (({}, ["infra"], False), ({}, [], True), ({"threshold": 1}, ["infra"], True), ({"threshold": 1}, ["infra", "home"], False),
-                               ({"rings": ["infra", "gone"]}, [], False)):
+                               ({"rings": ["infra", "gone"]}, [], False),
+                               ({"rings": ["home", "home", "infra"], "threshold": 2}, ["infra"], False)):
             f = self.network(pcs={"dev-1": ("10.8.20.2", dict({"rings": ["infra", "home"], "at_boot": "on-demand"}, **more))})
             servers = unlock.ring_servers(f, lambda h: rolesmod.resolve_settings(self.roles[h.role], h, self.ms))
             for ring in off:

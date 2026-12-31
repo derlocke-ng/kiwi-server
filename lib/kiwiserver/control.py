@@ -13399,13 +13399,14 @@ class Control:
         binds the disk without an apply. Where the machine agent can replace a binding itself (cli.ring_tree_files),
         this leaves it alone; without Boot SSH the agent does not (unlock.agent_may_move). And what an apply left waiting for a start of the
         machine is finished after it (unlock.NEXT_START_APPLY), with Tang servers or without. The job, or None."""
+        from . import tangkeys
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
         tried = self.__dict__.setdefault("_bind_tried", {})
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
-        kept = self._bound_to()
-        for name, (urls, places, by_itself, since, finish) in sorted(self._binds().items()):
+        kept, heard = self._bound_to(), tangkeys.heard(self._here())
+        for name, (urls, places, by_itself, since, finish, emergency) in sorted(self._binds().items()):
             row = rows.get(name) or {}
             seen = row.get("facts") or {}
             # (Boot SSH has to start once first: not asked before that start, and at once after it)
@@ -13414,7 +13415,7 @@ class Control:
                 continue
             disk, have = seen.get("encryption"), seen.get("tang_urls")
             # (its Tang server lost its keys and made new ones, tangkeys.lost: its agent cannot open the disk for them, only its password can)
-            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows)
+            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows, heard, emergency)
             unbound = finish or dead or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
             # password (unlock.data_disks; the binding of the system disk does both)
@@ -13438,16 +13439,22 @@ class Control:
         return None
 
     @staticmethod
-    def _keyless(name, kept, rows):
+    def _keyless(name, kept, rows, heard, emergency):
         """Does the report of a Tang server that this machine's disk is bound to say that it has no key for it: it is to answer for it
-        always, and does not (tang_said)? Its folder was emptied, or came back from a backup without it. Nobody asks it for a key until the
-        network changes, and without Boot SSH the machine would wait at its next start. The bind has it make one (tangkeys.advs)."""
+        always, and does not (tang_said), or it names its keys, and this one is not among them (On demand it is silent, with the key or
+        without)? Its folder was emptied, or came back from a backup without it. Nobody asks it for a key until the network changes, and
+        without Boot SSH the machine would wait at its next start. The bind has it make one (tangkeys.advs). A PC's is asked for with
+        its profile, every five minutes (_client_unlock). `emergency`: is its disk to have an emergency key? One that is known from before
+        and not used now is asked for by no bind: missing for ever."""
+        from . import tangkeys
         on = kept.get(name) or {}
+        names = [name] + ([name + tangkeys.NOW] if emergency and on.get("threshold", 1) > 1 else [])
         for ring in on.get("rings") or []:
             for server, row in rows.items():
                 said = ((row.get("facts") or {}).get("tang_said") or {}).get(ring) or {}
                 if (on.get("on") or {}).get(ring, server) == server and row.get("state") in ("ok", "warn", "bad") \
-                        and name in (said.get("always") or []) and name not in (said.get("now") or []):
+                        and (name in (said.get("always") or []) and name not in (said.get("now") or [])
+                             or tangkeys.missing(heard, server, ring, names, said)):
                     return True
         return False
 
@@ -13517,7 +13524,8 @@ class Control:
 
     def _binds(self):
         """{machine: ([the Tang URLs its disk is to be bound to], [where each answers: [(address, port)]], does its own agent
-        bind it again, since when it waits for its next start or 0, does an apply's step wait for that start)} for the machines that open
+        bind it again, since when it waits for its next start or 0, does an apply's step wait for that start, is its disk to have an
+        emergency key)} for the machines that open
         with Tang servers, and those with such a step; kept while the fleet's files stay."""
         from . import cli, config, luks, remote, roles as rolesmod, unlock
 
@@ -13533,7 +13541,7 @@ class Control:
                 waits, since = unlock.next_start(fleet, h.name)
                 finish = waits in unlock.NEXT_START_APPLY
                 if finish:
-                    out[h.name] = ([], [], False, since, True)
+                    out[h.name] = ([], [], False, since, True, False)
                 rings = [str(r) for r in cfg.get("rings") or []]
                 if not unlock.wanted(h) or any(r not in servers or servers[r][0] is h or isinstance(servers[r][0], unlock.OperatorRing)
                                                for r in rings):
@@ -13543,7 +13551,7 @@ class Control:
                 except KiwiError:           # (no way to one at boot: its settings say so)
                     continue
                 out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
-                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), since, finish)
+                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), since, finish, unlock.emergency(h))
             return out
         return self._read_once("binds", read)
 
@@ -13890,7 +13898,8 @@ class Control:
             linked = [fedmod.seen(x)[1] for x in fedmod.partners(fleet.dir).values() if fedmod.seen(x)[1] and fedmod.seen(x)[1] != domain]
             block = clientagent.names(fleet).get(name) or {}
             managed = clientagent.managed_of(block, self._accounts_url(fleet)) if block.get("kind") == "managed" else None
-            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, agent,
+            policy = self._client_unlock(fleet, name)
+            body = clientagent.profile(fleet, name, linked, policy, managed, agent,
                                        page=(machineagent.url(fleet, self._modules()), machineagent.addresses(fleet)))
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
         # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
@@ -13900,24 +13909,28 @@ class Control:
         return got["body"].encode(), got["sum"]
 
     def _client_unlock(self, fleet, name):
-        """The clevis policy of a client's disk, or None: from `kiwi-server client policy` (it asks the
-        rings' machines over SSH). Its last good answer is kept: a switch ring that is stopped
+        """The disk policy, UNBIND for no rings, or None when unknown. `kiwi-server client policy` asks the
+        rings' machines over SSH. Its last good answer is kept: a switch ring that is stopped
         (auto-unlock off) answers nothing, and the policy stays what it was."""
         from . import clientagent
-        if not ((clientagent.names(fleet).get(name) or {}).get("unlock") or {}).get("rings"):
+        block = clientagent.names(fleet).get(name)
+        if block is None:
             return None
-        keep = os.path.join(self.run, "client-unlock", name + ".json")
-        r = subprocess.run(list(self.kiwi) + ["client", "policy", self.fleet_path, name], capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=120, env=self._app_env())
+        if not (block.get("unlock") or {}).get("rings"):
+            return clientagent.UNBIND
+        keep, why = os.path.join(self.run, "client-unlock", name + ".json"), "no answer"
         try:
+            r = subprocess.run(list(self.kiwi) + ["client", "policy", self.fleet_path, name], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=120, env=self._app_env())
             got = json.loads(r.stdout) if r.returncode == 0 else None
-        except ValueError:
+            why = ((r.stderr or "").strip().splitlines() or [why])[-1][:200]
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             got = None
         try:
             kept = json.loads(util.read_text(keep))
         except (OSError, ValueError):
             kept = None
-        if got:
+        if isinstance(got, dict) and got:
             # a ring signs its advertisement anew each time it is asked (ECDSA): the same keys, other bytes. The
             # policy it is part of stays the one kept while its rings and their keys are the same, else every
             # profile was another and the computer bound its disk anew every five minutes (lab, 7 Dec 2026)
@@ -13926,13 +13939,10 @@ class Control:
             os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
             util.write_text(keep, json.dumps(got) + "\n", 0o600)
             return got
-        try:
-            if kept is None:
-                raise ValueError("none kept")
+        if isinstance(kept, dict) and kept:
             return kept
-        except (OSError, ValueError):
-            util.warn("control: the Clevis policy of %s: %s" % (name, ((r.stderr or "").strip().splitlines() or ["no answer"])[-1][:200]))
-            return None
+        util.warn("The disk policy for %s is unavailable. Its current binding stays. %s" % (name, why))
+        return None
 
     def client_profile(self, name, when, held, sign):
         """(profile, its signature) for a client that asks with its own key; else (None, why not). What is in it (a new LUKS
@@ -14111,7 +14121,7 @@ class Control:
     def desk_settings_now(self, name):
         """A desktop's settings as its Settings show them: {managed, tunnel, tunnel_choice, rings, apps, auto_connect}
         (`tunnel` "" on a desktop that is not managed: its person picks it), and the network's Tang servers it can be bound to."""
-        from . import clientagent, machtable
+        from . import clientagent, config, machtable
         import yaml
         data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
         raw = data.get("clients") or {}
@@ -14119,7 +14129,7 @@ class Control:
             raise KiwiError("no desktop called %s" % name)
         block = raw[name] if isinstance(raw[name], dict) else {}
         managed = block.get("kind") == "managed"
-        un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
+        un = config.disk_unlock(block["unlock"]) if isinstance(block.get("unlock"), dict) else {}
         tunnel, choice = clientagent.tunnel_shown(block) or ("", False)
         return {"settings": {"managed": managed, "tunnel": tunnel, "tunnel_choice": choice,
                              "rings": [str(r) for r in un.get("rings") or []], "apps": clientagent.app_ids(block.get("apps")) if managed else [],

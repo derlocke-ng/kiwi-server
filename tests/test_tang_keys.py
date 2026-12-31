@@ -2,8 +2,10 @@
 lists, and the scripts in the Tang server's container and on its machine, run here with stand-ins for jose, the container runtime
 and systemd."""
 import base64
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -236,6 +238,28 @@ class TestTheScriptInTheContainer(unittest.TestCase):
 
     def test_silent_without_a_list_or_any_active_keys(self):
         self.assertEqual(self.s.t("said").stdout.strip(), "silent now: n:0")
+
+    def test_its_machines_report_names_the_keys_it_has(self):
+        """Those it is silent for too, and the one before in a rotation. A list that was cut off, or a script from before, names none."""
+        from kiwiserver import facts
+
+        def report():
+            said = self.s.h("rt", "kn-tang-infra", "0", "said", "keys").stdout.strip()
+            return facts.parse("tang_said=infra " + said, local_now=1798000000)["tang_said"]["infra"]
+        self.assertIn("0 said keys", facts.PROBE)
+        self.s.t("new", "quince")
+        self.assertEqual(report()["now"], [])
+        self.assertIn("old quince", self.s.t("keys", "quince").stdout.splitlines())
+        self.assertEqual((report()["keys"], report()["at"]), ({n: util.read_text(os.path.join(self.s.db(), "machines", n + ".thp")).strip()[:16]
+                                                               for n in ("papaya", "quince", "quince.old", "quince.now")}, 1798000000))
+        self.s.t("done", "quince")
+        self.assertNotIn("quince.old", report()["keys"])
+        self.assertNotIn("old quince", self.s.t("keys", "quince").stdout.splitlines())
+        shutil.rmtree(os.path.join(self.s.db(), "machines"))
+        self.assertEqual(report()["keys"], {})
+        for cut in ("", " keys:", " keys:quince:" + "x" * 16 + ",", " keys:quince:" + "x" * 9, " keys:quince:short,."):
+            got = facts.parse("tang_said=infra silent now: n:3" + cut)["tang_said"]["infra"]
+            self.assertEqual((got["n"], "keys" in got, "at" in got), (3, False, False), cut)
 
     def test_a_server_with_no_thumbprints_names_nobody(self):
         empty = Sandbox(self)
@@ -781,6 +805,50 @@ class TestWhoMay(unittest.TestCase):
         with mock.patch.object(tangkeys, "ask", return_value="made quince\n" + renewed):      # it moved back, and the disk opens with the one between
             tangkeys.advs(f, lime, "infra", names, fresh=True)
         self.assertEqual(tangkeys.lost(f, "quince"), 0)
+
+    # made by jose 14 in our Tang image: `jose jwk pub`, `jose jwk thp`
+    KEY = {"alg": "ECMR", "crv": "P-521", "key_ops": ["deriveKey"], "kty": "EC",
+           "x": "AWqVjSw2eZCOjG5XFqnOLwITAuwl-S0wd_Xvv7DW9xnHnosmR01Xa-nNHccMVXUxffFPgJZ4xYzCgykoVCfGy2hn",
+           "y": "AfPmvOyVy5uK2AOtQxF0RpuaPu9YCoWv5qnkazuYvyFUwj7xqBfUtLC3EAjRMWSXhkaBqUPh1TH5dd27urM4nUgN"}
+    THUMB = "hxoU32r_vOMD7_WC3g-MQSondxXb8xWbECQ_FjFMwS4"
+
+    def test_which_keys_are_missing(self):
+        import fake_token
+        f = self.fleet()
+        path = f.resolve_path(tangkeys.ADVS)
+        adv = json.dumps({"payload": fake_token.b64({"keys": [{"alg": "ES512", "crv": "P-521", "key_ops": ["verify"], "kty": "EC", "x": "s", "y": "s"}, self.KEY]})})
+        mine, other, heard = self.THUMB[:16], "x" * 16, 1798000000
+
+        def missing(known, keys, at=heard + 121, names=("quince", "quince.now")):
+            util.write_text(path, json.dumps({"lime/infra": known}))
+            os.utime(path, (heard, heard))
+            return tangkeys.missing(tangkeys.heard(f), "lime", "infra", names, {} if keys is None else {"keys": keys, "at": at})
+        for known, keys, lost in (
+                ({"quince": adv}, {"quince": mine}, False), ({"quince": adv}, {}, True), ({"quince": adv}, {"quince": other}, True),
+                ({"quince": adv}, {"quince": other, "quince.old": mine}, False),            # a rotation under way: the one before is there
+                ({"quince": adv}, None, False),                                             # a script from before, or its list cut off
+                ({}, {}, False), ({"quince": "no key"}, {}, False),                         # never heard from it, or not readable
+                ({"quince": adv, "quince.now": adv}, {"quince": mine}, True),               # its emergency key is gone
+                ({"quince": adv, "quince.now": adv}, {"quince": mine, "quince.now": other, "quince.now.old": mine}, False),
+                ({"fig": adv, "quince": adv}, {"quince": mine}, False)):
+            self.assertEqual(missing(known, keys), lost, (known, keys))
+        self.assertFalse(missing({"quince": adv, "quince.now": adv}, {"quince": mine}, names=["quince"]))       # (no emergency key in use)
+        # (a rotation or a new machine a moment ago: its machine's report was from before)
+        for at, lost in ((heard - 5, False), (heard + 30, False), (heard + 119, False), (heard + 120, True)):
+            self.assertEqual(missing({"quince": adv}, {}, at), lost, at)
+        os.unlink(path)
+        self.assertFalse(tangkeys.missing(tangkeys.heard(f), "lime", "infra", ["quince"], {"keys": {}, "at": heard + 9999}))
+
+    def test_a_tang_server_with_the_keys_of_an_older_backup(self):
+        """It made none, and has other ones than the machine's disk is bound to. In a rotation the one before is beside the new one."""
+        from test_datadisk_swapped import adv
+        f = self.fleet(quince={"rings": ["infra"]})
+        lime = f.hosts["lime"]
+        tangkeys.keep_applied(f)
+        for key, before, lost in (("first", "", False), ("second", "old quince\n", False), ("second", "", False), ("older", "", True)):
+            with mock.patch.object(tangkeys, "ask", return_value=before + "key quince t " + json.dumps(adv(key))), mock.patch.object(util, "warn") as warn:
+                tangkeys.advs(f, lime, "infra", ["quince"], fresh=True)
+            self.assertEqual((bool(tangkeys.lost(f, "quince")), warn.called), (lost, lost), key)
 
     def test_fresh_advertisements_are_reused_and_unchanged_ones_not_rewritten(self):
         f = self.fleet()
@@ -1456,8 +1524,10 @@ esac
                 error.status = got.returncode
                 raise error
             return got.stdout
-        listing = "device /dev/vda3\n1: sss '%s'\n"
-        with mock.patch.object(unlock, "_listing", side_effect=[listing % json.dumps(before), listing % json.dumps(plain)]), \
+        protected = lambda tree: fake_token.b64(fake_token.head(tree))         # noqa: E731
+        listing = lambda tree: "device /dev/vda3\n1: sss '%s'\ntoken %s\n" % (json.dumps(tree), json.dumps(     # noqa: E731
+            {"type": "clevis", "keyslots": ["1"], "jwe": {"protected": protected(tree)}}))
+        with mock.patch.object(unlock, "_listing", side_effect=[listing(before), listing(plain)]), \
                 mock.patch.object(unlock, "_bound_keys", lambda s: {"1": unlock._sig(json.loads(s.split("'")[1]), keys=True)}), \
                 mock.patch.object(unlock, "_coreos_key"), mock.patch.object(unlock.luks, "current_key", return_value="k"), \
                 mock.patch.object(unlock, "pins", pins), mock.patch.object(unlock, "leash_script", return_value="leash"), \
@@ -1471,7 +1541,14 @@ esac
             self.assertIn(script, ran)
         # (its agent binds new keys only for exactly the way the disk is bound now: the one that stayed, or the one of the two that fits)
         got, = [s for s in ran if s.endswith(unlock.INSTALL_RINGS_ANSWER)]
-        self.assertEqual(got.splitlines()[0], "KIWI_WAY=" + unlock.way_print(plain if changed or room is False and required > 1 else before))
+        # (... and leaves that very binding alone: it knows it by the keys it is made with and by its token)
+        on = plain if changed or room is False and required > 1 else before
+        noted = lambda x: hashlib.sha256(x.encode()).hexdigest()[:32]           # noqa: E731
+        way, keys, token = re.fullmatch(r"KIWI_WAY=(\w{32}) KIWI_BOUND='(?:(\w{32}) (\w{32}))?'", got.splitlines()[0]).groups()
+        self.assertEqual((way, token), (unlock.way_print(on), noted(protected(plain if changed else before))))
+        # (one route of two that stayed is noted as that one: its agent, which is to bind both, does not take it for them)
+        trees = [unlock.tree_of(pins(h, {}), required, pins(h, {}, key="now") if now else None, route=r) for r in (None, 0, -1)]
+        self.assertEqual({unlock.way_print(t): noted(unlock.tree_text(t)) for t in trees}[way], keys)
         ssh.assert_called_once()
         disks.assert_called_once()
         applied.assert_called_once()

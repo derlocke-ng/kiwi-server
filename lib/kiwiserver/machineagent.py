@@ -416,25 +416,35 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 }
 ''' + luks.TANG_ROOM + r'''# One sum and retry time per disk. Only a full header needs an Apply.
 ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
-    local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u want_w have_t have_u have_w want_s have_s tmp fresh
+    local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u want_w have_t have_u have_w want_s have_s have_n have_k tmp fresh
     local tried=${3%.sum}.tried last delay why tree same= first=
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
-    listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
+    listing=$(clevis luks list -d "$dev" 2>/dev/null) || { ring_why="Clevis could not list the disk bindings."; return 1; }
+    listing=$(printf '%s\n' "$listing" | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
     have_t=$(printf '%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
     have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')
     want_t=$(sed -n 's/.*"t":\([0-9]*\)}$/\1/p' "$f" | tail -n 1)          # (sorted keys: the outer threshold is last)
     want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
-    # the keys too (a machine's own key on each Tang server, tangkeys.py): the tree it bound last. One bound by an apply counts
-    # as this one the first time
+    # the keys too (a machine's own key on each Tang server, tangkeys.py): the tree it bound last
     want_s=$(tr -d '\n' < "$f" | sha256sum | cut -c1-32); have_s=$(cat "$sum" 2>/dev/null)
     # and the way as a whole (how many of which must answer, the emergency key beside them), which Clevis's list does not show: as
     # the apply or the agent that bound it left it
     want_w=$(cat "${f%/*}/way" 2>/dev/null); have_w=$(cat "${sum%.sum}.way" 2>/dev/null)
     if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] \
             && { [ -z "$have_w" ] || [ -z "$want_w" ] || [ "$have_w" = "$want_w" ]; } \
-            && { [ -z "$have_s" ] || [ "$have_s" = "$want_s" ]; }; then
+            && { [ "$have_s" = "$want_s" ] || { [ -z "$have_s" ] && luks1 "$dev"; }; }; then
+        # (a LUKS1 disk has no tokens in its header: the apply that bound it could not note the keys, bound_note. The first look takes them as right)
         [ -n "$have_s" ] || echo "$want_s" > "$sum"
+        rm -f "$tried"
+        return 0
+    fi
+    # ...or the one an apply bound: it noted these keys and the very token that holds them (unlock.bound_note). No Tang server is asked: one
+    # may be silent for this machine now. Without that note, or with another token on the disk, nothing here says which keys those are:
+    # bound anew
+    read -r have_n have_k 2>/dev/null < "${sum%.sum}.bound" || have_n=
+    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_n" = "$want_s" ] && [ -n "$have_k" ] && [ "$(token_sum "$dev" "${slots% }")" = "$have_k" ]; then
+        echo "$want_s" > "$sum"; [ -z "$want_w" ] || echo "$want_w" > "${sum%.sum}.way"
         rm -f "$tried"
         return 0
     fi

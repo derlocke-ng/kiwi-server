@@ -7174,6 +7174,8 @@ fi
         for x in (out, way, seen, summed, anew, os.path.join(eng, "rings")):
             os.unlink(x)
         tree(1, a)
+        self.assertEqual(go(bound(1, a))[1][-1], "unbind 1")                    # nobody noted with which keys it is bound: anew, once
+        os.unlink(os.path.join(eng, "rings"))
         self.assertEqual(go(bound(1, a)), ("ok", []))                           # bound as named: nothing to do
         new = tree(1, b)                                                        # its Tang server moved to the master
         said, log = go(bound(1, a))
@@ -9274,7 +9276,7 @@ class TestNoLockout(Base):
     """A machine does not restart for updates while its unlock rings do not answer, and one
     that hangs is reset by its hardware watchdog. Both seen for real in one night."""
 
-    def answer(self, slots, up, luks=True, opens=None):
+    def answer(self, slots, up, luks=True, opens=None, policy=None, required=False):
         """The exit code and words of the check, with `slots` as clevis lists them and the
         rings in `up` answering. `opens`: clevis-luks-pass is there, and it gives the key for these slots."""
         d = os.path.join(self.tmp, "bin")
@@ -9283,9 +9285,16 @@ class TestNoLockout(Base):
         os.makedirs(d, exist_ok=True)
         write(os.path.join(d, "findmnt"), "#!/bin/sh\necho %s\n" % ("/dev/mapper/root" if luks else "/dev/sda1"))
         write(os.path.join(d, "lsblk"), "#!/bin/sh\n%s\n" % ("echo '/dev/mapper/root crypt'; echo '/dev/sda2 part'" if luks else "echo '/dev/sda1 part'"))
-        write(os.path.join(d, "clevis"), "#!/bin/sh\nif [ \"$1 $2\" = 'luks pass' ]; then\n"
-                                          "  for a; do s=$a; done; case ' %s ' in *\" $s \"*) echo thekey; exit 0 ;; esac; exit 1\nfi\n"
-                                          "cat <<'X'\n%s\nX\n" % (" ".join(opens or []), "\n".join(slots)))
+        part = fake_token.token(policy["pins"]["sss"][0]) if policy else ""
+        fake_token.reader(d, '[ "$2" = 1 ] && echo %s' % fake_token.token(policy) if policy else "return 1")
+        write(os.path.join(d, "clevis"), """#!/bin/sh
+if [ "$1" = decrypt ]; then [ "$(cat)" = "%s" ] && %s; exit; fi
+if [ "$1 $2" = 'luks pass' ]; then
+    for a; do s=$a; done; case ' %s ' in *" $s "*) echo thekey; exit 0 ;; esac; exit 1
+fi
+%s
+""" % (part, "true" if required else "false", " ".join(opens or []),
+       "exit 1" if slots is None else "cat <<'X'\n%s\nX" % "\n".join(slots)))
         if opens is not None:
             write(os.path.join(d, "clevis-luks-pass"), "#!/bin/sh\nexit 0\n")
             os.chmod(os.path.join(d, "clevis-luks-pass"), 0o755)
@@ -9298,6 +9307,26 @@ class TestNoLockout(Base):
         write(script, unlock.RINGS_ANSWER)
         r = subprocess.run(["sh", script], capture_output=True, text=True, env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
         return r.returncode, r.stdout + r.stderr
+
+    def test_a_restart_needs_the_required_servers_alone(self):
+        pins = [{"url": u, "adv": {}} for u in ("http://one", "http://two")]
+        tree = unlock.tree_of(pins, 2, pins[:1])
+        slot = "1: sss '%s'" % json.dumps(fake_token.shown(tree), separators=(",", ":"))
+        for required in (False, True):
+            with self.subTest(required=required):
+                rc, said = self.answer([slot], [], opens=["1"], policy=tree, required=required)
+                self.assertEqual(rc, 0 if required else 1)
+                self.assertNotIn("thekey", said)
+        opener = os.path.join(self.tmp, "opener")
+        write(opener, str(int(time.time())))
+        with mock.patch.dict(os.environ, {"KIWI_OPENER": opener}):
+            forwarded = slot.replace("http://one", "http://127.0.0.1:7500")
+            self.assertEqual(self.answer([forwarded], [], opens=["1"], policy=tree)[0], 1)
+        for listing in ([slot], None):
+            with self.subTest(listing=listing):
+                rc, said = self.answer(listing, [], opens=["1"])
+                self.assertEqual(rc, 0)
+                self.assertIn("could not be checked", said)
 
     def test_no_restart_while_the_rings_do_not_answer(self):
         one = ['1: sss \'{"t":1,"pins":{"tang":[{"url":"http://192.168.2.30:7500"}]}}\'']
@@ -35200,7 +35229,7 @@ class TestDesktopLuksPassword(Base):
         current = clientagent.disk_sum(clientagent.disk_password(f, "desk"))
         signing = clientagent.SIGNING % "desk"
         f.change_pins(lambda p: p.update({clientagent.HAD_DISK % "desk": current, signing: "first"}))
-        report = {"name": "desk", "state": "on", "facts": {"agent": str(clientagent.RETIRE_AGENT - 1), "disk": current}}
+        report = {"name": "desk", "state": "on", "facts": {"agent": "74", "disk": current}}
         self.assertEqual(clientagent.disk_retirement(f, "desk", report["facts"]), ({}, b""))
         self.assertIn("update", clientagent.disk_waits(f, reports=[report])["desk"])
         report["facts"]["agent"] = str(clientagent.RETIRE_AGENT)

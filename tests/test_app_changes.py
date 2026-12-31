@@ -596,6 +596,20 @@ class TestAppSave(unittest.TestCase):
         win.open_path(other, sync=False)
         check("Kiwi Server", other, None)
 
+    def test_save_rejects_repeated_tang_servers(self):
+        from test_app_places import bind
+        for scope in ("defaults", "papaya"):
+            with self.subTest(scope=scope):
+                win = mock.Mock(doc=self.ns["FleetDoc"](self.path), saving=False)
+                win.writing.return_value = ""
+                win.save_on_node.return_value = ("file", "")
+                bind(win, dict(self.ns, KiwiError=KiwiError), "Window", "save")
+                win.doc.set(scope, ("unlock", "rings"), ["home", "home"])
+                self.assertFalse(win.save())
+                win.show_wrong.assert_called_once_with(scope, {"unlock.rings": "List each Tang server only once."})
+                win.save_on_node.assert_not_called()
+                self.assertEqual(yaml.safe_load(util.read_text(self.path)), NET)
+
     def test_network_label_save(self):
         from test_app_places import bind
         win = mock.Mock(doc=self.ns["FleetDoc"](self.path), saving=False)

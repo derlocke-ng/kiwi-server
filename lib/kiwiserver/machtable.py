@@ -230,10 +230,13 @@ def desk_settings(block, managed=None, tunnel=None, choice=None, rings=None, net
         else:
             b.pop("apps", None)
     if rings is not None:
+        from . import config
+        if why := config.repeated_tang(rings):
+            raise KiwiError(why)
         bad = [r for r in rings if r not in network_rings]
         if bad:
             raise KiwiError("no Tang server called %s in this network" % ", ".join(bad))
-        u = dict(b.get("unlock") or {}) if isinstance(b.get("unlock"), dict) else {}
+        u = dict(config.disk_unlock(b["unlock"])) if isinstance(b.get("unlock"), dict) else {}
         if rings:
             u["rings"] = [r for r in network_rings if r in rings]
             b["unlock"] = u

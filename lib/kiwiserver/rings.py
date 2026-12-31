@@ -196,11 +196,12 @@ def without(fleet, server, servers):
     [what a person has to know]). A Tang server that nobody runs unlocks nothing, and no disk could be bound any more while it
     is named. Where fewer are left than must answer (unlock.threshold), that is the owner's to decide: said, not changed."""
     import yaml
+    from . import config
     raw = yaml.safe_load(util.read_text(fleet.path)).get("hosts") or {}
     gone = [r for r, (s, _p) in servers.items() if s is server]
     out, words = {}, []
     for h in sorted(fleet.hosts.values(), key=lambda x: x.name):
-        block = dict((raw.get(h.name) or {}).get("unlock") or {})
+        block = config.disk_unlock(dict((raw.get(h.name) or {}).get("unlock") or {}))
         if h is server or not gone:
             continue
         names, need = [str(r) for r in block.get("rings") or []], int(block.get("threshold") or 1)

@@ -81,7 +81,16 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   **A Tang server that was installed anew without its keys** makes new ones and says so (`made` in `tangkeys.SCRIPT`). The disks
   bound to it are noted (`lost`). Their agents cannot open them for a new binding and report that, and the control node then
   puts Boot SSH back and binds them with their LUKS passwords (`Control.bind_tick`). One that lost its keys without an apply is
-  seen in its report: it is to answer for a machine always and has no key for it (`Control._keyless`).
+  seen in its report: it is to answer for a machine always and has no key for it, or the list of the keys it has lacks that
+  machine's (`said keys` in `tangkeys.SCRIPT`; On demand it is silent with the key and without it). Each key is named there by the
+  first 16 characters of its thumbprint. A list that was cut off says nothing, nor does one from less than two minutes after the
+  control node heard a key, nor a Tang server that does not answer; in a rotation the key before is still on the list. The
+  emergency key counts only while the disk is bound with one: nobody asks for one from before again, so it would be missed for ever
+  (`Control._keyless`, `tangkeys.missing`). A PC's key is asked for with its profile, every five minutes, and made then.
+  An apply notes on the machine which keys it bound each disk to, and the sum of the token that it saw there afterwards
+  (`unlock.bound_note`, `rings.bound`). The machine's agent leaves such a binding alone and asks no Tang server about it, which may
+  be silent for that machine: before, it bound the same keys once more, and On demand it said that a restart needs the LUKS password.
+  With another token on the disk, or without that note, it binds anew.
   The machine's own agent, which binds its disk to other Tang servers by itself, does not unless Boot SSH is there
   (`unlock.agent_may_move`): the control node does it then, Boot SSH first. It still binds new Tang keys, for exactly the way the
   disk is bound now: servers, addresses, threshold and emergency key. What the control node remembers, and the files that it gave
@@ -237,6 +246,18 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   binding goes only when that part opens. The control node's scripts, the machine agent and Kiwi Agent do the same. The key
   before goes when that machine is bound anew (`done`); the old general keys go at the end, never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
   rotation: Kiwi Agent binds a PC anew only while its key answers.
+- A power cut in the middle of a new binding leaves two of them on the disk. The next apply keeps one that opens the disk and removes
+  the others before it makes a new one: a header of 16 KB has no room for a third. Where the bindings cannot be
+  listed after that, no other one is made.
+- A data disk's Tang servers are asked first, with a value sealed by the new policy (`tang_answers`): while a required one is away, no
+  binding is made and the header is not written, however often the control node tries again. They answer for the machine for these two
+  minutes, also beside a Tang server that reaches it by a forwarded port alone. A first binding that is not proven after all is removed.
+  Without a proven one the disk keeps its key file until the next apply. (The machine agent and Kiwi Agent do not ask first.)
+- A LUKS1 disk without a binding makes `clevis luks list` fail: it counts as one without a binding (`unlock.BINDS`); any other disk that
+  cannot be read is left as it is. The header of a LUKS1 system disk has no tokens, so its apply cannot note the keys of its binding:
+  the machine agent takes a binding with the right Tang servers for right at its first look, and notes the keys then.
+- A Tang server that stands twice in `unlock.rings` counts once (`config.disk_unlock`); a number of required servers that was right
+  only with the repeat becomes the number of servers there are. The file is left as it is; a changed list with a repeat is refused.
 - The general key stays for the control node's secret store (`unlock.control`).
 
 Tried on 25 December 2026 with our Tang image and Clevis: a key out answers nothing at once, without a restart; back in, the
@@ -398,7 +419,22 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
 - Several required Tang servers on machines that must be up for the PC to boot say "everything runs": a missing one makes it wait,
   and Unlock disk opens it anyway.
 - Kiwi Agent binds the disk and keeps the binding right (`clientagent.unlock_tree`). It takes no part in when the PC may unlock:
-  that is the Tang servers' folder.
+  that is the Tang servers' folder. Where its Tang servers lost their keys, the old binding opens the disk no more: it binds with
+  the LUKS password that the network keeps for a managed PC, once the new keys answer. Another PC's person binds it once more
+  (`kiwi-client-agent bind`).
+- Kiwi Agent removes a PC's binding only when its profile says so (`unbind yes`: no Tang servers in its settings). A profile without a
+  policy means that the control node could not work it out: the binding stays, and no new one is made before the next profile with a
+  policy (`unlock.hold`). An agent older than 75 still takes a missing policy for no Tang servers. It gets its profile all the same, and
+  with it the newer agent: held back, it would get no VPN change either until the policy is known, which can take until a person corrects
+  the settings (a Tang server that no machine runs, more required than named, no static address and no `unlock.via`).
+- Before a new binding Kiwi Agent notes the disk's key slots, the policy and the binding to be replaced (`unlock.before`). The note goes
+  only when one binding is left, also after a Clevis call that failed. After a power cut in the middle it keeps the
+  new binding when the old one is gone, or when its Tang servers open the disk now; else the old one, when that opens it. When neither
+  does, both stay, and it asks again after five minutes. Where the disk was unbound and only the notes are left, they go. While a profile
+  is applied, none counts as applied: one that was interrupted is applied again.
+- Not solved: a PC's Tang server that its settings no longer name stops answering for it at once, before the PC has its new binding; and
+  with a LUKS header of 16 KB two required servers with the emergency key leave no room for a new binding, so the old one stays
+  (seen together in the lab, 31 December 2026: the PC then asks for its LUKS password). Installs since 30 December have a larger header.
 - Away from home a laptop reaches no Tang server and asks for its LUKS password. Tang is the standard for a PC too; Boot SSH is
   to be a switch for each PC, off by default (decided 30 December 2026, not built yet: a PC has no Boot SSH today). The switch
   says what it means for a stolen laptop: its boot partition is not encrypted.

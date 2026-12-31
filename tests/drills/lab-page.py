@@ -4,6 +4,7 @@
   lab-page.py post PATH [FIELD=VALUE...]                                a form of the page: where it leads, or what it says; a task is waited for
   lab-page.py jobs [N]                                                  the last N tasks: when, what, for which machines, how it ended
   lab-page.py say PATH                                                  the page's words
+  lab-page.py find PATH REGEX                                           a form with nothing in it, and only what matches in the answer (a one-time code)
 """
 import glob
 import html
@@ -81,7 +82,7 @@ if what == "run":
     form += [("action", rest[0])] + [tuple(x.split("=", 1)) if "=" in x else ("host", x) for x in rest[1:]]
     path = "/run"
 else:
-    form += [tuple(x.split("=", 1)) for x in rest[1:]]
+    form += [tuple(x.split("=", 1)) for x in rest[1:] if what != "find"]
     path = rest[0]
 s, h, body = ask(path, form, cookie)
 where = h.get("location") or ""
@@ -89,5 +90,9 @@ if "/jobs/" in where:
     sys.exit(ended(where))
 if s in (302, 303):
     s, h, body = ask(where, cookie=cookie)
+if what == "find":
+    got = re.search(rest[1], plain(body))
+    print(got.group(0) if got else "", end="")
+    sys.exit(0 if got else 1)
 said = [plain(x) for x in re.findall(r'class="[^"]*(?:err|bad|warn|alert|toast)[^"]*"[^>]*>(.*?)</(?:div|p|section)', body, flags=re.S)]
 print("page %s %s: %s" % (s, where, " | ".join(x for x in said if x)[:900] or plain(body)[:600]))

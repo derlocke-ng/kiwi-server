@@ -392,6 +392,32 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
             self.assertEqual([t - times[0] for t in times], [0, 1800, 5400, 12600], mode)      # (while it does not work: less and less often)
             self.assertEqual(start.call_args_list, [mock.call("nbde-bind", ["lychee"], user="control")] * 4)
 
+    def test_an_emergency_key_that_is_not_used_any_more_is_not_missed(self):
+        """Two Tang servers, both required before and one of them now. One lost its keys, and no bind asks it for the emergency key again: seen in
+        the lab (31 Dec 2026) as a binding with nothing to do, half an hour after half an hour."""
+        import json
+        import fake_token
+        from test_tang_keys import TestWhoMay
+        adv, base = json.dumps({"payload": fake_token.b64({"keys": [TestWhoMay.KEY]})}), 1798000000
+        for bound, wanted, lost in ((1, 1, False), (2, 2, True), (2, 1, False), (1, 2, False)):
+            f = us.network(self, lychee={"rings": ["infra", "home"], "threshold": bound})
+            if os.path.exists(f.resolve_path(tangkeys.APPLIED)):
+                os.unlink(f.resolve_path(tangkeys.APPLIED))
+            tangkeys.keep_applied(f)
+            f.hosts["lychee"].cfg["unlock"]["threshold"] = wanted
+            util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"papaya/infra": {"lychee": adv, "lychee.now": adv}}))
+            os.utime(f.resolve_path(tangkeys.ADVS), (base, base))
+            c = self.control(f, [])
+            c.status = lambda: {"hosts": [
+                {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": c._binds()["lychee"][0], "rings_bind": "ok"}},
+                {"host": "papaya", "state": "ok", "facts": {"tang_said": {"infra": {"always": ["lychee"], "now": ["lychee"], "at": base + 300,
+                                                                                   "keys": {"lychee": TestWhoMay.THUMB[:16]}}}}}]}
+            with mock.patch.object(config.Fleet, "load", return_value=f), mock.patch.object(c, "_tang_there", return_value=True), \
+                    mock.patch.object(c, "start", return_value="job") as start:
+                times = [t for t in range(base + 300, base + 300 + 4 * 3600, 60) if c.bind_tick(now=t)]
+            self.assertEqual(bool(times), lost, (bound, wanted))
+            self.assertEqual(start.called, lost)
+
     def test_a_pcs_key_is_asked_for_every_five_minutes(self):
         """With its profile: a Tang server that lost it makes a new one then, and the policy is another. Its reports in between ask nobody."""
         import time as clock

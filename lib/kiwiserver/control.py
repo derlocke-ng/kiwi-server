@@ -13339,7 +13339,7 @@ class Control:
         tried = self.__dict__.setdefault("_bind_tried", {})
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
         kept, heard = self._bound_to(), tangkeys.heard(self._here())
-        for name, (urls, places, by_itself, since, finish) in sorted(self._binds().items()):
+        for name, (urls, places, by_itself, since, finish, emergency) in sorted(self._binds().items()):
             row = rows.get(name) or {}
             seen = row.get("facts") or {}
             # (Boot SSH has to start once first: not asked before that start, and at once after it)
@@ -13348,7 +13348,7 @@ class Control:
                 continue
             disk, have = seen.get("encryption"), seen.get("tang_urls")
             # (its Tang server lost its keys and made new ones, tangkeys.lost: its agent cannot open the disk for them, only its password can)
-            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows, heard)
+            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows, heard, emergency)
             unbound = finish or dead or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
             # password (unlock.data_disks; the binding of the system disk does both)
@@ -13372,20 +13372,22 @@ class Control:
         return None
 
     @staticmethod
-    def _keyless(name, kept, rows, heard):
+    def _keyless(name, kept, rows, heard, emergency):
         """Does the report of a Tang server that this machine's disk is bound to say that it has no key for it: it is to answer for it
         always, and does not (tang_said), or it names its keys, and this one is not among them (On demand it is silent, with the key or
         without)? Its folder was emptied, or came back from a backup without it. Nobody asks it for a key until the network changes, and
         without Boot SSH the machine would wait at its next start. The bind has it make one (tangkeys.advs). A PC's is asked for with
-        its profile, every five minutes (_client_unlock)."""
+        its profile, every five minutes (_client_unlock). `emergency`: is its disk to have an emergency key? One that is known from before
+        and not used now is asked for by no bind: missing for ever."""
         from . import tangkeys
         on = kept.get(name) or {}
+        names = [name] + ([name + tangkeys.NOW] if emergency and on.get("threshold", 1) > 1 else [])
         for ring in on.get("rings") or []:
             for server, row in rows.items():
                 said = ((row.get("facts") or {}).get("tang_said") or {}).get(ring) or {}
                 if (on.get("on") or {}).get(ring, server) == server and row.get("state") in ("ok", "warn", "bad") \
                         and (name in (said.get("always") or []) and name not in (said.get("now") or [])
-                             or tangkeys.missing(heard, server, ring, name, said)):
+                             or tangkeys.missing(heard, server, ring, names, said)):
                     return True
         return False
 
@@ -13455,7 +13457,8 @@ class Control:
 
     def _binds(self):
         """{machine: ([the Tang URLs its disk is to be bound to], [where each answers: [(address, port)]], does its own agent
-        bind it again, since when it waits for its next start or 0, does an apply's step wait for that start)} for the machines that open
+        bind it again, since when it waits for its next start or 0, does an apply's step wait for that start, is its disk to have an
+        emergency key)} for the machines that open
         with Tang servers, and those with such a step; kept while the fleet's files stay."""
         from . import cli, config, luks, remote, roles as rolesmod, unlock
 
@@ -13471,7 +13474,7 @@ class Control:
                 waits, since = unlock.next_start(fleet, h.name)
                 finish = waits in unlock.NEXT_START_APPLY
                 if finish:
-                    out[h.name] = ([], [], False, since, True)
+                    out[h.name] = ([], [], False, since, True, False)
                 rings = [str(r) for r in cfg.get("rings") or []]
                 if not unlock.wanted(h) or any(r not in servers or servers[r][0] is h or isinstance(servers[r][0], unlock.OperatorRing)
                                                for r in rings):
@@ -13481,7 +13484,7 @@ class Control:
                 except KiwiError:           # (no way to one at boot: its settings say so)
                     continue
                 out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
-                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), since, finish)
+                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), since, finish, unlock.emergency(h))
             return out
         return self._read_once("binds", read)
 

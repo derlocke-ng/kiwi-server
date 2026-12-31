@@ -1668,8 +1668,10 @@ step_tang_lost() {
         say "-- $mode, one of two required, t2 $t2"
         t2_net there; way_m $mode 1; check $? "bound to both ($(kids_m | wc -w) keys), Boot SSH out"
         [ $t2 = there ] || t2_net away; check $? "t2 is $t2 for the machine"
-        sleep 150       # (a report from after the last binding: without one the control node takes this for the same trouble, and waits half an hour)
-        t=$(key_of $T1 t1); b=$(binds_run); lose_t1; check $? "t1's folder is emptied, t1 runs again"
+        # (a report from after the last binding: without one the control node takes this for the same trouble, and waits half an hour. Three
+        # minutes also show an emergency key from before that nothing uses now: once it was missed on t1 again and again)
+        b=$(binds_run); sleep 190; [ "$b" = "$(binds_run)" ]; check $? "nothing is wrong: the control node starts no binding"
+        t=$(key_of $T1 t1); lose_t1; check $? "t1's folder is emptied, t1 runs again"
         o=$(within 1200 new_key_in "$t"); check $? "bound to its new key on t1 ($o)"
         say "     Boot SSH: $(recorded); $(images_ssh)"
         o=$(still 200); check $? "after it: $o"; noted; check $? "...and the binding is the control node's own"

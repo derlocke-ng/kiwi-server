@@ -518,13 +518,13 @@ def heard(fleet):
         return {}, 0
 
 
-def missing(last, server, ring, name, said):
-    """Has this Tang server lost the key that this machine's disk was bound to, or that of its emergency key? `said`: its word in its
+def missing(last, server, ring, names, said):
+    """Has this Tang server lost one of these keys (a machine's, and its emergency key where its disk is bound with one)? `said`: its word in its
     machine's report (facts.py): "keys", {name: a thumbprint's beginning} of all it has. Without them it did not say. `last`: heard(). A
     rotation keeps the key before beside the new one, and one that was never heard is not known to be lost."""
     known, since, keys = last[0].get("%s/%s" % (server, ring)) or {}, last[1], said.get("keys")
     return keys is not None and said.get("at", 0) >= since and any(
-        had and had.isdisjoint((keys.get(n), keys.get(n + OLD))) for n in (name, name + NOW) for had in [_thumbs(known.get(n) or "")])
+        had and had.isdisjoint((keys.get(n), keys.get(n + OLD))) for n in names for had in [_thumbs(known.get(n) or "")])
 
 
 def advs(fleet, server, ring, names, fresh=False):

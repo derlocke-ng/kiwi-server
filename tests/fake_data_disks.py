@@ -152,10 +152,8 @@ def cryptsetup(args, s):
         print("Metadata area: %d [bytes]" % d.get("area", 16384))
         print(json.dumps({"slots": sorted(d["slots"]), "clevis": sorted(d["clevis"])}))
         print("Keyslots:" + "".join("\n  %s: luks2" % n for n in sorted(d["slots"])))
-        tokens = sorted(n for n, c in d["clevis"].items() if "tree" in c)
-        if tokens:
-            print("Tokens:" + "".join("\n  %s: clevis\n\tKeyslot:    %s" % (n, n) for n in tokens))
-            print("Digests:")
+        print("Tokens:" + "".join("\n  %s: clevis\n\tKeyslot:    %s" % (n, n) for n in sorted(d["clevis"])))
+        print("Digests:")
         return 0
     return 1
 

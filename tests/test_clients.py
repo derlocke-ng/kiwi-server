@@ -880,6 +880,54 @@ esac
                 self.assertEqual((self.read("state/unlock.slot").strip(), self.read("slots")), (slot, slot + ": sss {}\n"))
                 self.assertIn("The new binding did not open the disk from here. The old binding stays.", self.read("logged"))     # (the first time)
 
+    def test_only_explicit_removal_unbinds_a_pc(self):
+        import hashlib
+        from kiwiserver import control
+        self.clevis_stub()
+        self.w("slots", "2: sss {}\n")
+        self.script = self.script.replace("/dev/disk/by-uuid/", self.t + "/")
+        self.w("abc", "")
+        state = {"slot": "2\n", "sum": "older", "json": json.dumps(fake_token.ONE), "uuid": "abc"}
+        for k, v in state.items():
+            self.w("state/unlock." + k, v)
+        block = {"install": {"disk_key": "own"}, "unlock": {"rings": ["infra"]}}
+        fleet = FakeFleet({"desk": block})
+        fleet.defaults = {}
+        fleet.resolve_path = lambda path: os.path.join(self.t, path)
+        c = mock.Mock(run=self.t, kiwi=["kiwi-server"], fleet_dir=self.t, fleet_path=self.t + "/fleet.yaml")
+
+        def give(body):
+            self.w("profile", body.decode())
+            self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
+            self.answer("profile " + hashlib.sha256(body).hexdigest())
+            self.run_agent()
+
+        with mock.patch.object(subprocess, "run", return_value=mock.Mock(returncode=1, stderr="offline")):
+            unknown = control.Control._client_unlock(c, fleet, "desk")
+        give(clientagent.profile(fleet, "desk", unlock=unknown, agent=clientagent.VERSION))
+        self.run_agent()    # A pending retry also waits for a known policy.
+        self.assertEqual(self.read("clevis"), "")
+        self.assertEqual({k: self.read("state/unlock." + k) for k in state}, state)
+        for line in (b"", b"unlock !!\n"):
+            give(self.profile + line)
+            self.assertEqual(self.read("state/unlock.slot"), "2\n")
+        block["unlock"]["rings"] = []
+        off = control.Control._client_unlock(c, fleet, "desk")
+        self.assertIsNot(off, unknown)
+        remove = clientagent.profile(fleet, "desk", unlock=off, agent=clientagent.VERSION)
+        os.unlink(self.t + "/abc")
+        give(remove)
+        self.assertEqual({k: self.read("state/unlock." + k) for k in state}, state)
+        self.w("abc", "")
+        tool = self.read("bin/clevis")
+        self.w("bin/clevis", "exit 1\n", 0o755)
+        give(self.profile + b"unbind yes\n")
+        self.assertEqual({k: self.read("state/unlock." + k) for k in state}, state)
+        self.w("bin/clevis", tool, 0o755)
+        give(remove)
+        self.assertIn("luks unbind -d " + self.t + "/abc -s 2", self.read("clevis"))
+        self.assertEqual(self.read("state/unlock.slot"), "")
+
     def test_a_bound_disk_follows_its_policy_without_a_passphrase(self):
         self.clevis_stub()
         self.w("state/unlock.slot", "1\n")
@@ -893,11 +941,11 @@ esac
         self.assertIn("luks unbind -d /dev/vda3 -s 1 -f", said)
         self.assertEqual(self.read("state/unlock.slot").strip(), "2")
         # the policy taken away: the disk is unbound, its passphrase stays
-        self.with_unlock("")
-        self.w("profile", self.profile.decode())
-        self.w("profile.sign", desktop_keys.answer("profile", "desk", self.profile))
         import hashlib
-        self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
+        body = self.profile + b"unbind yes\n"
+        self.w("profile", body.decode())
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
         self.run_agent()
         self.assertIn("luks unbind -d /dev/vda3 -s 2 -f", self.read("clevis"))
         self.assertEqual(self.read("state/unlock.slot"), "")
@@ -1289,6 +1337,10 @@ esac
         facts = lambda server, ring, key: json.dumps({"ring": ring, "key": key})      # noqa: E731  (the PC's own key there)
         self.assertIsNone(clientagent.unlock_tree("desk", {}, servers, facts))
         tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home", "infra"]}}, servers, facts)
+        for extra in ({}, {"threshold": 2}, {"threshold": 3}, {"threshold": " 3 "}):
+            with self.subTest(extra=extra):
+                u = dict(extra, rings=["home", "home", "infra"])
+                self.assertEqual(clientagent.unlock_tree("desk", {"unlock": u}, servers, facts), tree)
         both = {"t": 2, "pins": {"tang": [{"url": "http://192.168.2.64:7500", "adv": {"ring": "home", "key": "desk"}},
                                           {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra", "key": "desk"}}]}}
         # both required: those, or its emergency key on any one of them (after Unlock disk only)
@@ -1556,6 +1608,20 @@ class TestClientAgent(unittest.TestCase):
 
 
 class TestDiskPolicyIsSteady(unittest.TestCase):
+    def test_an_older_agent_cannot_receive_an_unknown_policy_as_removal(self):
+        from kiwiserver import control
+        fleet = FakeFleet({"desk": {"unlock": {"rings": ["infra"]}}})
+        fleet.defaults, fleet.dir = {}, "."
+        fleet.resolve_path = lambda path: path
+        c = mock.Mock()
+        c._desk_facts.return_value = {"agent": "74"}
+        c._read_once.side_effect = lambda name, make, **kw: make()
+        c._client_unlock.return_value = None
+        with mock.patch("kiwiserver.config.Fleet.load", return_value=fleet), mock.patch("kiwiserver.federation.partners", return_value={}), \
+                mock.patch.object(machineagent, "url", return_value=""), mock.patch.object(machineagent, "addresses", return_value=[]):
+            with self.assertRaisesRegex(KiwiError, "policy"):
+                control.Control._client_profile(c, "desk")
+
     def test_a_ring_that_signs_anew_does_not_change_the_policy(self):
         """A ring signs its advertisement anew each time (ECDSA): the policy served stays the one kept while the
         rings and their keys are the same (lab, 7 Dec 2026: a desktop bound its disk anew every five minutes)."""
@@ -1582,6 +1648,9 @@ class TestDiskPolicyIsSteady(unittest.TestCase):
             answers.append(policy("sig-b"))                          # the same keys, signed anew
             self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), first)
             answers.append(policy("sig-c", payload="keys-2"))       # the ring has new keys: the new policy
+            self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), policy("sig-c", payload="keys-2"))
+        with mock.patch.object(controlmod.subprocess, "run", side_effect=subprocess.TimeoutExpired("policy", 120)), \
+                mock.patch("kiwiserver.clientagent.names", lambda f: {"desk": {"unlock": {"rings": ["infra"]}}}):
             self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), policy("sig-c", payload="keys-2"))
 
 

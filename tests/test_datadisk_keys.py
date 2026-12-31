@@ -268,6 +268,49 @@ class OnTheMachine(unittest.TestCase):
 class TestTheKeySlots(OnTheMachine):
     """unlock.DATA_SCRIPT: after the role, each encrypted data disk gets the key slots its machine's way asks for."""
 
+    def test_listing_failures_cannot_complete_a_disk_rotation(self):
+        at = self.p("data")
+        self.table((at, "uuid-a", "tang"))
+        tool = os.path.join(self.t, "bin", "clevis")
+        normal = util.read_text(tool)
+        old = {"1": {"cfg": json.dumps(TREE), "tree": TREE, "key": "old"}}
+        for when, fault in (("before", "exit 1"), ("before", "exit 0"), ("before", "echo '1: sss {}'; exit 1"),
+                            ("after", "echo '2: sss {}'; exit 1"), ("after", "exit 0"), ("after", "echo '3: sss {}'")):
+            with self.subTest(when=when, fault=fault):
+                self.put(a={"slots": [PW, "old"], "clevis": old})
+                write(tool, normal.replace("exec ", '''
+if [ "$2" = list ]; then
+    if [ -e "$FAKE_LUKS.seen" ]; then when=after; else when=before; touch "$FAKE_LUKS.seen"; fi
+    if [ "$when" = %s ]; then %s; fi
+fi
+exec ''' % (when, fault)))
+                said = self.run_slots([(at, "tang", "stale")])[at]
+                os.remove(self.state + ".seen")
+                self.assertFalse({"bound", "bound now"} & set(said), said)
+                self.assertTrue(self.opens("a", "old"))
+                if when == "before":
+                    self.assertEqual(self.disk("a")["clevis"], old)
+
+    def test_first_binding_requires_proof_even_without_a_key_file(self):
+        at = self.p("data")
+        self.table((at, "uuid-a", "tang"))
+        self.put(a={"slots": [PW]})
+        self.servers(dead=[B], now=[A])
+        said = self.run_slots([(at, "tang", "-")], tree=EMERGENCY)[at]
+        self.assertFalse({"bound", "bound now"} & set(said), said)
+        self.assertTrue(self.opens("a", PW))
+        self.assertTrue(self.calls("clevis decrypt"))
+
+    def test_failed_listing_cannot_unbind_a_disk_with_a_key_file(self):
+        at = self.p("data")
+        self.table((at, "uuid-a", "file"))
+        self.put(a={"slots": [PW, "old"], "clevis": {"1": {"cfg": json.dumps(TREE), "key": "old"}}})
+        write(os.path.join(self.t, "bin", "clevis"), '#!/bin/sh\nif [ "$2" = list ]; then echo "1: sss {}"; exit 1; fi\n'
+              + util.read_text(os.path.join(self.t, "bin", "clevis")))
+        said = self.run_slots([(at, "file", util.b64("file"))], tree=None)[at]
+        self.assertNotIn("file", said)
+        self.assertTrue(self.opens("a", "old"))
+
     def test_the_emergency_key_alone_replaces_nothing(self):
         """Two Tang servers required: neither the old binding of a data disk nor its key file goes while the emergency key of one of them is all
         that opens the new one."""
@@ -330,7 +373,7 @@ class TestTheKeySlots(OnTheMachine):
                 mock.patch.object(unlock, "pins", return_value=pins), mock.patch("kiwiserver.tangkeys.lend"), \
                 mock.patch("kiwiserver.tangkeys.unlend"), mock.patch.object(util, "warn") as warn:
             self.put(tang=False)      # the extra way fits but the proof fails
-            self.assertEqual(unlock.data_disks(h, "t", servers={}), {at: "bound"})
+            self.assertTrue(unlock.data_disks(h, "t", servers={})[at].startswith("waits "))
             self.assertEqual(self.disk("a"), before)
             self.put(tang=True)
             write(clevis, tool.replace("exec ", 'case "$*" in *second*) head -c 15000 /dev/zero | tr "\\0" x; exit 0 ;; esac\nexec '))
@@ -484,12 +527,25 @@ class TestTheKeySlots(OnTheMachine):
         self.assertTrue(self.opens("a", "key-from-the-seed") and self.opens("a", PW))
         self.assertEqual(util.read_text(self.key_file(self.p("data"))), "key-from-the-seed")
 
+    def test_password_only_can_still_use_an_existing_binding(self):
+        at = self.p("data")
+        self.table((at, "uuid-a", "tang"))
+        self.put(a={"slots": ["old"], "clevis": {"0": {"cfg": json.dumps(TREE), "key": "old"}}})
+        tool = os.path.join(self.t, "bin", "clevis")
+        normal = util.read_text(tool)
+        write(tool, normal.replace("exec ", 'if [ "$2" = list ]; then echo "0: sss {}"; exit 1; fi\nexec '))
+        self.assertEqual(self.run_slots([(at, "password", "-")], tree=None)[at], ["locked"])
+        write(tool, normal)
+        self.assertEqual(self.run_slots([(at, "password", "-")], tree=None)[at], ["password added", "password"])
+        self.assertTrue(self.opens("a", "old") and self.opens("a", PW))
+
     def test_rotate_luks_puts_the_new_password_in_place_of_the_old_one(self):
         self.put(a={"slots": ["key-file", OLD]}, b={"slots": [OLD, PW]}, c={"slots": [PW]})
         self.key_file(self.p("data"), "key-file")
         self.table((self.p("data"), "uuid-a", "file"), (self.p("data2"), "uuid-b", "tang"), (self.p("data3"), "uuid-c", "tang"))
         rows = [(at, "password", "-") for at in (self.p("data"), self.p("data2"), self.p("data3"))]
         said = self.run_slots(rows, old=[OLD], tree=None)
+        self.assertEqual(self.calls("clevis"), [])
         self.assertEqual(said, {self.p("data"): ["password replaced", "password"], self.p("data2"): ["password replaced", "password"],
                                 self.p("data3"): ["password"]})
         for name in "abc":
@@ -654,6 +710,15 @@ class TestTheAgent(OnTheMachine):
 
     def urls(self, name):
         return sorted(p["url"] for c in self.disk(name)["clevis"].values() for p in json.loads(c["cfg"])["pins"]["tang"])
+
+    def test_failed_listing_cannot_confirm_the_data_disk(self):
+        self.system("system")
+        self.table((self.p("data"), "uuid-data", "tang"))
+        cfg = json.dumps(TREE, separators=(",", ":"))
+        self.put(**{n: {"slots": [PW, "old"], "clevis": {"1": {"cfg": cfg, "key": "old"}}} for n in ("system", "data")})
+        tool = os.path.join(self.t, "bin", "clevis")
+        write(tool, util.read_text(tool).replace("exec ", "") + 'case "$*" in *"luks list"*data) exit 1 ;; esac\n')
+        self.assertTrue(self.rings([URL]).startswith("waits "))
 
     def test_the_emergency_key_alone_moves_no_disk(self):
         """Two Tang servers required: neither disk goes to its new binding while the emergency key of one is all that opens it."""

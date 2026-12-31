@@ -69,18 +69,21 @@ tang_fits() (
 # Print a slot only if exactly one new sss binding appeared. An ambiguous
 # result is never proof and never permission to remove either slot.
 new_sss_slot() {
-    clevis luks list -d "$1" </dev/null 2>/dev/null | awk -v old=" $2 " '
+    local listed
+    listed=$(clevis luks list -d "$1" </dev/null 2>/dev/null) || return 0
+    printf '%s\n' "$listed" | awk -v old=" $2 " '
         /^[0-9]+: sss / {s=$1; sub(":", "", s); if (!index(old, " " s " ")) {fresh=s; n++}}
         END {if (n==1) print fresh}'
 }
-# Clevis gives a slot's key and does not say which part of its policy did. With an emergency key a disk opens with all the Tang servers it
+'''
+REQUIRED_OPEN = r'''# Clevis gives a slot's key and does not say which part of its policy did. With an emergency key a disk opens with all the Tang servers it
 # requires, or with that key on any one of them (unlock.tree_of). So the required part is asked alone: its share comes out of the token
 # only when enough of them answer. It is the part that needs more than one server: with one required there is no emergency key (tree_of),
 # and the slot's key is the proof. A policy without that choice has nothing to ask; one that cannot be read is no proof.
-required_open() (       # DEVICE SLOT
+required_open() (       # DEVICE SLOT. Status 2 means the token could not be read.
     said() { h=${1%%.*}; case $((${#h} % 4)) in 2) h=$h== ;; 3) h=$h= ;; esac; printf %s "$h" | tr -- '-_' '+/' | base64 -d 2>/dev/null; }
     need() { printf %s "$1" | sed -n 's/.*"t"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p'; }
-    jwe=$(bash -c '. clevis-luks-common-functions && clevis_luks_read_slot "$1" "$2"' - "$1" "$2" </dev/null 2>/dev/null) || exit 1
+    jwe=$(bash -c '. clevis-luks-common-functions && clevis_luks_read_slot "$1" "$2"' - "$1" "$2" </dev/null 2>/dev/null) || exit 2
     head=$(said "$jwe") || exit 1; case $head in *'"clevis"'*'"pin"'*'}') ;; *) exit 1 ;; esac      # (whole: cut short it proves nothing)
     case $head in *'"sss"'*) ;; *) exit 0 ;; esac
     [ -n "$(need "$head")" ] || exit 1
@@ -98,7 +101,8 @@ required_open() (       # DEVICE SLOT
     done
     [ -z "$asked" ]
 )
-no_room="The new binding does not fit the LUKS header."
+'''
+TANG_ROOM += REQUIRED_OPEN + r'''no_room="The new binding does not fit the LUKS header."
 unknown_room="The space needed in the LUKS header could not be checked."
 '''
 

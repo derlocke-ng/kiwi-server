@@ -13828,7 +13828,10 @@ class Control:
             linked = [fedmod.seen(x)[1] for x in fedmod.partners(fleet.dir).values() if fedmod.seen(x)[1] and fedmod.seen(x)[1] != domain]
             block = clientagent.names(fleet).get(name) or {}
             managed = clientagent.managed_of(block, self._accounts_url(fleet)) if block.get("kind") == "managed" else None
-            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, agent,
+            policy = self._client_unlock(fleet, name)
+            if policy is None and (agent or 0) < 75:  # Older agents unbind when the line is missing.
+                raise KiwiError("The disk policy is unavailable. The computer keeps its current profile.")
+            body = clientagent.profile(fleet, name, linked, policy, managed, agent,
                                        page=(machineagent.url(fleet, self._modules()), machineagent.addresses(fleet)))
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
         # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
@@ -13838,24 +13841,27 @@ class Control:
         return got["body"].encode(), got["sum"]
 
     def _client_unlock(self, fleet, name):
-        """The clevis policy of a client's disk, or None: from `kiwi-server client policy` (it asks the
-        rings' machines over SSH). Its last good answer is kept: a switch ring that is stopped
+        """The disk policy, UNBIND for no rings, or None when unknown. `kiwi-server client policy` asks the
+        rings' machines over SSH. Its last good answer is kept: a switch ring that is stopped
         (auto-unlock off) answers nothing, and the policy stays what it was."""
         from . import clientagent
-        if not ((clientagent.names(fleet).get(name) or {}).get("unlock") or {}).get("rings"):
+        block = clientagent.names(fleet).get(name)
+        if block is None:
             return None
+        if not (block.get("unlock") or {}).get("rings"):
+            return clientagent.UNBIND
         keep = os.path.join(self.run, "client-unlock", name + ".json")
-        r = subprocess.run(list(self.kiwi) + ["client", "policy", self.fleet_path, name], capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=120, env=self._app_env())
         try:
+            r = subprocess.run(list(self.kiwi) + ["client", "policy", self.fleet_path, name], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=120, env=self._app_env())
             got = json.loads(r.stdout) if r.returncode == 0 else None
-        except ValueError:
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             got = None
         try:
             kept = json.loads(util.read_text(keep))
         except (OSError, ValueError):
             kept = None
-        if got:
+        if isinstance(got, dict) and got:
             # a ring signs its advertisement anew each time it is asked (ECDSA): the same keys, other bytes. The
             # policy it is part of stays the one kept while its rings and their keys are the same, else every
             # profile was another and the computer bound its disk anew every five minutes (lab, 7 Dec 2026)
@@ -13864,13 +13870,10 @@ class Control:
             os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
             util.write_text(keep, json.dumps(got) + "\n", 0o600)
             return got
-        try:
-            if kept is None:
-                raise ValueError("none kept")
+        if isinstance(kept, dict) and kept:
             return kept
-        except (OSError, ValueError):
-            util.warn("control: the Clevis policy of %s: %s" % (name, ((r.stderr or "").strip().splitlines() or ["no answer"])[-1][:200]))
-            return None
+        util.warn("The disk policy for %s is unavailable. Its current binding stays." % name)
+        return None
 
     def client_profile(self, name, when, held, sign):
         """(profile, its signature) for a client that asks with its own key; else (None, why not). What is in it (a new LUKS
@@ -14049,7 +14052,7 @@ class Control:
     def desk_settings_now(self, name):
         """A desktop's settings as its Settings show them: {managed, tunnel, tunnel_choice, rings, apps, auto_connect}
         (`tunnel` "" on a desktop that is not managed: its person picks it), and the network's Tang servers it can be bound to."""
-        from . import clientagent, machtable
+        from . import clientagent, config, machtable
         import yaml
         data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
         raw = data.get("clients") or {}
@@ -14057,7 +14060,7 @@ class Control:
             raise KiwiError("no desktop called %s" % name)
         block = raw[name] if isinstance(raw[name], dict) else {}
         managed = block.get("kind") == "managed"
-        un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
+        un = config.disk_unlock(block["unlock"]) if isinstance(block.get("unlock"), dict) else {}
         tunnel, choice = clientagent.tunnel_shown(block) or ("", False)
         return {"settings": {"managed": managed, "tunnel": tunnel, "tunnel_choice": choice,
                              "rings": [str(r) for r in un.get("rings") or []], "apps": clientagent.app_ids(block.get("apps")) if managed else [],

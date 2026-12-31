@@ -21,7 +21,7 @@ import shlex
 import threading
 import time
 
-from . import remote, unitsh, util
+from . import config, remote, unitsh, util
 from .util import KiwiError
 
 NOW, OLD = ".now", ".old"
@@ -747,14 +747,15 @@ def blocks(fleet, every=False):
     out = {h.name: h.cfg.get("unlock") or {} for h in fleet.hosts.values()}
     for n, b in ((getattr(fleet, "raw", None) or {}).get("clients") or {}).items():
         if isinstance(b, dict) and isinstance(b.get("unlock"), dict):
-            out.setdefault(str(n), b["unlock"])
+            out.setdefault(str(n), config.disk_unlock(b["unlock"]))
     return {n: u for n, u in out.items() if every or u.get("rings")}
 
 
 def binding(unlock):
     """{rings, threshold} of an `unlock` block: the binding it names."""
-    rings = [str(r) for r in (unlock or {}).get("rings") or []]
-    return {"rings": rings, "threshold": int((unlock or {}).get("threshold") or 1) if rings else 0}
+    unlock = config.disk_unlock(unlock or {})
+    rings = [str(r) for r in unlock.get("rings") or []]
+    return {"rings": rings, "threshold": int(unlock.get("threshold") or 1) if rings else 0}
 
 
 def _bound_to(got):

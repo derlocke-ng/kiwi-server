@@ -463,6 +463,29 @@ def dns_servers(net):
     return [str(d) for d in (net or {}).get("dns") or []] or ([str(net["gateway"])] if (net or {}).get("gateway") else [])
 
 
+def repeated_tang(rings):
+    """Refuse a new duplicate at Save. Existing files are read by disk_unlock."""
+    if isinstance(rings, list) and len(set(map(str, rings))) != len(rings):
+        return "List each Tang server only once."
+    return ""
+
+
+def disk_unlock(settings):
+    """Count each server once without editing the file or invalidating an existing threshold."""
+    rings = settings.get("rings")
+    if not repeated_tang(rings):
+        return settings
+    unique = list(dict.fromkeys(map(str, rings)))
+    out = dict(settings, rings=unique)
+    try:
+        need = int(settings.get("threshold"))
+    except (TypeError, ValueError, OverflowError):
+        return out
+    if len(unique) < need <= len(rings):
+        out["threshold"] = len(unique)
+    return out
+
+
 class Host:
     """One resolved machine: defaults merged with its overrides, plus the
     values computed from them (hostname, password hash, assigned address)."""
@@ -481,7 +504,7 @@ class Host:
         self.target = str(c.get("target") or "")
         self.role = str(c.get("role") or "")
         # Keep the disk check here, in the same order as the other settings. The choice needs the whole fleet.
-        c["unlock"] = dict(c["unlock"])
+        c["unlock"] = disk_unlock(dict(c["unlock"]))
         self.boot_ssh_disk = bool(systems.get(self.target).boot.SERVER) and self._disk_encrypted()
         # (an apply: its Boot SSH could not be put in or taken out; and what waits for its next start, unlock.next_start)
         self.boot_ssh_failed, self.boot_ssh_next = False, ""

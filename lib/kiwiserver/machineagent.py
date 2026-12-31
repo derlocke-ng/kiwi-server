@@ -419,7 +419,8 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
     local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u want_w have_t have_u have_w want_s have_s tmp fresh
     local tried=${3%.sum}.tried last delay why tree same= first=
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
-    listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
+    listing=$(clevis luks list -d "$dev" 2>/dev/null) || { ring_why="Clevis could not list the disk bindings."; return 1; }
+    listing=$(printf '%s\n' "$listing" | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
     have_t=$(printf '%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
     have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')

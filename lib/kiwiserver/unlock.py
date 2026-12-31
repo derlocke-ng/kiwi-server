@@ -235,16 +235,24 @@ RINGS_ANSWER = r'''#!/bin/sh
 # so: a Tang server whose own machine restarts in the same window is back in minutes, and the restart waited a week.
 KIWI_OPENER_THERE
 KIWI_OWN_DISKS
+KIWI_REQUIRED_OPEN
 if [ "${2:-}" = window ] && SELF_SWITCH; then exit 0; fi
 check() {
 self=$(SELF_READY) || self=
 for disk in $(boot_disks); do
     [ "$disk" != "$(readlink -f "${self:-/}")" ] || continue
-    list=$(clevis luks list -d "$disk" 2>/dev/null | grep tang) || continue
+    list=$(clevis luks list -d "$disk" 2>/dev/null) || echo "The disk bindings could not be checked." >&2
+    list=$(printf '%s\n' "$list" | grep tang) || continue
     fine=0
     for slot in $(printf '%s\n' "$list" | cut -d: -f1); do
         if command -v clevis-luks-pass >/dev/null 2>&1; then
-            if timeout 40 clevis luks pass -d "$disk" -s "$slot" >/dev/null 2>&1; then fine=1; break; fi
+            timeout 40 clevis luks pass -d "$disk" -s "$slot" >/dev/null 2>&1 || continue
+            if required_open "$disk" "$slot"; then fine=1; break
+            elif [ "$?" = 2 ]; then
+                echo "The required Tang servers could not be checked separately. Clevis returned the disk key." >&2
+                fine=1; break
+            fi
+            fine=failed    # A forwarded server cannot override a failed proof.
         else
             line=$(printf '%s\n' "$list" | grep "^$slot:")
             # The emergency key and the ways through the masters have t=1. The largest t is Required.
@@ -299,7 +307,7 @@ if [ -n "$asked" ]; then
 fi
 exit 0
 '''.replace("KIWI_OPENER_THERE\n", OPENER).replace("TANG_ASK", "/run/kiwi-server/tang.ask").replace("KIWI_OWN_DISKS\n", atrest.OWN_DISKS) \
-    .replace("SELF_READY", selfunlock.READY).replace("SELF_SWITCH", selfunlock.SWITCH)
+    .replace("SELF_READY", selfunlock.READY).replace("SELF_SWITCH", selfunlock.SWITCH).replace("KIWI_REQUIRED_OPEN\n", luks.REQUIRED_OPEN)
 INSTALL_RINGS_ANSWER = ("set -eu\n" + unitsh.PRELUDE + r'''
 install -d /usr/local/sbin
 cat > %(path)s.new
@@ -1906,9 +1914,20 @@ while read -r at way key <&3; do
     kf=/etc/kiwi-server/disks/$name.key
     opens() { cryptsetup open --test-passphrase --key-file="$1" ${2:+--key-slot "$2"} "$dev" >/dev/null 2>&1; }
     same() { [ -e "$1" ] && [ -e "$2" ] && [ "$(sha256sum < "$1")" = "$(sha256sum < "$2")" ]; }
+    # Only a complete LUKS2 token section can confirm an empty list on a new disk.
+    listing=
+    if [ "$way" = tang ] || { [ "$way" = file ] && command -v clevis >/dev/null; }; then
+        listing=$(clevis luks list -d "$dev" 2>/dev/null) || { echo "data $at failed The disk bindings could not be listed."; continue; }
+        if ! printf '%%s\n' "$listing" | grep -qE '^[0-9]+: '; then
+            header=$(LC_ALL=C cryptsetup luksDump "$dev" 2>/dev/null) &&
+                printf '%%s\n' "$header" | awk '/^Tokens:/ {t=1} /^Digests:/ && t {d=1}
+                    t && $2=="clevis" {c=1} END {exit (!d || c)}' ||
+                { echo "data $at failed The bindings in the LUKS header could not be checked."; continue; }
+        fi
+    fi
     by_tang() {     # [SLOT]: the key its Tang servers give for it (in that slot), from this machine, now: into $d/cl
         : > "$d/cl"
-        for x in ${1:-$(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p')}; do
+        for x in ${1:-$sss}; do
             # (the last line: cryptsetup's warning on a machine low on memory comes before the key, ADD_KEY_SCRIPT)
             timeout 40 clevis luks pass -d "$dev" -s "$x" 2>/dev/null > "$d/said" && tail -n 1 "$d/said" > "$d/cl" && [ -s "$d/cl" ] && opens "$d/cl" "$x" && return 0
             : > "$d/cl"
@@ -1931,6 +1950,10 @@ while read -r at way key <&3; do
         echo "data $at password replaced"
     done
     if [ -z "$auth" ] && [ -s "$kf" ] && opens "$kf"; then auth=$kf; fi
+    if [ -z "$auth" ] && [ "$way" = password ]; then
+        listing=$(clevis luks list -d "$dev" 2>/dev/null) || { echo "data $at locked"; continue; }
+    fi
+    sss=$(printf '%%s\n' "$listing" | sed -n 's/^\([0-9][0-9]*\): sss .*/\1/p')
     if [ -z "$auth" ] && by_tang; then auth=$d/cl; fi
     [ -n "$auth" ] || { echo "data $at locked"; continue; }
     if [ -s "$d/pw" ] && [ "$auth" != "$d/pw" ]; then
@@ -1943,11 +1966,10 @@ while read -r at way key <&3; do
         echo "data $at password"
     elif [ "$way" = tang ]; then
         [ -n "$tree" ] || { echo "data $at waits its Tang servers were not asked"; continue; }
-        listing=$(clevis luks list -d "$dev" 2>/dev/null)
         slots=$(printf '%%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
         have_t=$(printf '%%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
         have_u=$(printf '%%s\n' "$listing" | grep -o '"url":"[^"]*"' | cut -d'"' -f4 | LC_ALL=C sort -u | tr '\n' ' ')
-        stale=
+        stale=; short=
         if [ "$key" = stale ] || [ "$(printf '%%s' "$slots" | wc -w)" != 1 ] || [ "$have_t" != "$want_t" ] || [ "$have_u" != "$want_u" ]; then stale=1
         elif [ "$key" = right ]; then
             :   # (bound to the keys wanted, as its token says: a Tang server may be silent for this machine now, by its At boot)
@@ -1958,7 +1980,7 @@ while read -r at way key <&3; do
             [ -n "$stale" ] || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
         fi
         if [ -n "$stale" ]; then
-            take=$tree; short=
+            take=$tree
             tang_fits "$dev" "$tree" || {
                 [ "$?" = 4 ] || { echo "data $at failed $unknown_room"; continue; }
                 if [ "$key" = plain ]; then stale=
@@ -1975,20 +1997,24 @@ while read -r at way key <&3; do
             if [ -n "$stale" ] && ! clevis luks bind -y -k "$auth" -d "$dev" sss "$take" >/dev/null 2>"$d/err"; then
                 echo "data $at failed it was not bound to the Tang servers: $(tail -n 1 "$d/err" | cut -c1-120)"; continue
             fi
-            [ -z "$short" ] || echo "data $at one way only"
         fi
         if [ -n "$stale" ]; then
-            # the bindings it had go only when the new one gave the key; else the new one goes, and the next run tries again
             fresh=$(new_sss_slot "$dev" "$slots")
-            if [ -n "$slots" ] && ! { [ -n "$fresh" ] && by_required "$fresh"; }; then
-                [ -n "$fresh" ] && clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
-                [ "$key" = plain ] || { echo "data $at waits its new Tang servers do not give its key from this machine now"; continue; }
-                echo "data $at one way only"
-            else
-                for slot in $slots; do clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || true; done
-                echo "data $at bound now"
+            [ -n "$fresh" ] || { echo "data $at failed The new slot could not be identified."; continue; }
+            if ! by_required "$fresh"; then
+                if [ -z "$slots" ] && [ -s "$kf" ]; then
+                    echo "data $at waits its Tang servers do not give its key from this machine now"
+                else
+                    clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
+                    echo "data $at waits its new Tang servers do not give its key from this machine now"
+                fi
+                continue
             fi
+            sss=$fresh
+            for slot in $slots; do clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || true; done
+            echo "data $at bound now"
         fi
+        [ -z "$short" ] || echo "data $at one way only"
         if [ -s "$kf" ]; then
             [ -s "$d/pw" ] || { echo "data $at waits the machine has no LUKS password on record"; continue; }
             by_required || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
@@ -2020,7 +2046,7 @@ while read -r at way key <&3; do
         [ -s "$kf" ] && opens "$kf" || { echo "data $at waits its key file does not open it"; continue; }
         own=/etc/kiwi-server/disks/$uuid.key       # (what the machine made while it had Tang servers)
         if [ -s "$own" ] && { same "$own" "$kf" || ! opens "$own" || cryptsetup luksRemoveKey --batch-mode "$dev" "$own"; }; then rm -f "$own"; fi
-        for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): \(sss\|tang\) .*/\1/p'); do
+        for slot in $(printf '%%s\n' "$listing" | sed -n 's/^\([0-9]*\): \(sss\|tang\) .*/\1/p'); do
             clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 && echo "data $at unbound"
         done
         echo "data $at file"
@@ -3266,10 +3292,10 @@ def group_rows(fleet, servers):
     """The VPN groups that have PCs or laptops with Kiwi Agent, for Disk unlock (backlog 460): [{name, at_boot: the group's own
     ("": none), members: [{name, rings: Tang servers its disk is bound to, off: too few of them are on, acts}]}]. Machines are never in
     it. groups_now() adds what changes by the minute."""
-    from . import rings as ringsmod, tangkeys
+    from . import config, rings as ringsmod, tangkeys
     modes, blocks, out = tangkeys.group_modes(fleet), tangkeys.clients(fleet), {}
     for name, groups in sorted(tangkeys.computers(fleet).items()):
-        u = blocks[name].get("unlock") if isinstance(blocks[name].get("unlock"), dict) else {}
+        u = config.disk_unlock(blocks[name]["unlock"]) if isinstance(blocks[name].get("unlock"), dict) else {}
         named = [str(r) for r in u.get("rings") or []]
         rings = [r for r in named if r in servers]
         on = [r for r in rings if not ringsmod.is_stopped(servers, r)]

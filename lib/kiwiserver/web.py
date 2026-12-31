@@ -9516,7 +9516,10 @@ def make_app(control: Control):
         if lay is not None:
             for b in lay["boxes"]:
                 b["to"] = picture_goes(b)
-        return uimod.home_json(net, lay)
+        home = uimod.home_json(net, lay)
+        act = page_act(net, "/", role(request))         # (without what its role may not do, as the page leaves it out)
+        home["shortcuts"] = [x for x in home["shortcuts"] if act(x["to"]) or x["to"] not in act.refused]
+        return home
 
     @app.get("/api/services")
     def api_services(request: Request):

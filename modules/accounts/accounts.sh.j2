@@ -140,7 +140,7 @@ link_noted() {      # NAME SECONDS
 ways() {            # NAME, with its `credential status` and `person get` in $work: a sum over what it can log in with, no word of it is told.
     # Nothing where that is not known whole, or while a link is open. Kanidm names a passkey by its label alone, and another one can
     # have the same: the last link counts too, so that what came by it is new
-    until=$(sed -n "s/^$1 \([0-9]*\)$/\1/p" "$links" 2>/dev/null) || until=
+    until=; [ ! -e "$links" ] || until=$(sed -n "s/^$1 \([0-9]*\)$/\1/p" "$links" 2>/dev/null) || return 0
     [ "${until:-0}" -le "$(date +%s)" ] || return 0
     case $(grep -c '^uuid: ' "$work/status") in
         0) [ ! -s "$work/status" ] && ! grep -q '^primary_credential: ' "$work/who" || return 0 ;;
@@ -149,7 +149,7 @@ ways() {            # NAME, with its `credential status` and `person get` in $wo
     esac
     { cat "$work/status"; grep -E '^(attested_)?passkeys: ' "$work/who" | LC_ALL=C sort; } > "$work/ways"
     [ -s "$work/ways" ] || return 0
-    { cat "$work/ways"; echo "link $until"; } | sha256sum | cut -d' ' -f1
+    { grep '^uuid: ' "$work/who" || true; cat "$work/ways"; echo "link $until"; } | sha256sum | cut -d' ' -f1
 }
 not_admins() {      # kiwi_not_admin: every person who is not in admins
     k group get kiwi_not_admin 2>&1 | grep -q "name: kiwi_not_admin" || k group create kiwi_not_admin >/dev/null 2>&1
@@ -255,7 +255,7 @@ no_consent() {      # CLIENT, one of the network's own: no page "Consent to Proc
     grep -qx Success "$work/consent" || echo "accounts: Kanidm keeps its consent page for $1: $(tail -1 "$work/consent")" >&2
 }
 token() {   # the link's token, out of what Kanidm prints
-{% if internal %}    link_noted "$1" "${2:-86400}" || echo "accounts: the link of $1 could not be written down" >&2
+{% if internal %}    link_noted "$1" "${2:-86400}" || { echo "accounts: the link of $1 could not be written down, so none was made" >&2; return 0; }
 {% endif %}    k person credential create-reset-token "$1" --ttl "${2:-86400}" 2>/dev/null | grep -o 'token=[A-Za-z0-9_-]*' | head -1 | cut -d= -f2
 }
 # The names of deleted accounts, "NAME DAY ID" a line. The apps know people by the id, so the earlier person's data is found by it;
@@ -287,7 +287,7 @@ case "${1:-}" in
         printf '{"name": "%s", "link": "%s", "used": "%s"}\n' "$2" "$t" "$(used_until "$2")" ;;       # (used: until that day)
     reset)
         name_ok "$2"; t=$(token "$2")
-        [ -n "$t" ] || { echo "accounts: no account $2" >&2; exit 3; }
+        [ -n "$t" ] || { ! is_person "$2" || exit 4; echo "accounts: no account $2" >&2; exit 3; }
         printf '{"name": "%s", "link": "%s%s"}\n' "$2" "$link" "$t" ;;
     list)       # a JSON list of the accounts as Kanidm says them
         k person list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;

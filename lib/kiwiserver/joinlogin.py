@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from dataclasses import dataclass, field
 
 from . import emergencylogin, pagelock, store as storemod, util
@@ -80,7 +81,7 @@ class JoinLogins:
         self._lock, self._asks, self._going = threading.RLock(), {}, threading.Lock()
         self._unsaved, self._odd_keys, self._looked = None, {}, -1e9
         self._factors_path = os.path.join(control.dir, "factors.json")
-        self._factors_looked = -1e9
+        self._factors_looked, self._factors_new, self.ticks = -1e9, {}, time.monotonic
         self._know(self.kept())
 
     def _know(self, got):
@@ -158,6 +159,7 @@ class JoinLogins:
                     return {}
                 if rows.get(name, {}).get("sum") != value:
                     rows[name] = {"sum": value, "since": now}
+                    self._factors_new[name] = value, self.ticks()
             if rows != before:
                 util.write_text(self._factors_path, json.dumps(rows, sort_keys=True) + "\n", 0o600)
             return rows
@@ -346,7 +348,9 @@ class JoinLogins:
                     and value and not self.c.page_settings()[2][1]:
                 known = self.note_factors({person: value}).get(person)
                 if got["strong"] and known and known["sum"] == value:
-                    return self.c.clock() - known["since"] >= 86400, credential, value
+                    seen, at = self._factors_new.get(person, ("", 0))       # (a clock set forward makes nothing a day older)
+                    day = self.c.clock() - known["since"] >= 86400 and (seen != value or self.ticks() - at >= 86400)
+                    return day, credential, value
             return False, credential, ""
         except (KiwiError, OSError, ValueError, AttributeError, TypeError) as e:
             factor_warning(person, e)

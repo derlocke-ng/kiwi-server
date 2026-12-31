@@ -164,7 +164,8 @@ esac
             self.assertFalse(login(password, *keys)["strong"])
             sums = [login(status, *extra)["factors"] for status, extra in (
                 (totp, keys), (password, keys), ("", keys), (totp.replace("9cd0", "7cd0"), keys),
-                (totp.replace("totp:", "security keys:"), keys), (totp, keys[:2]), (totp, ("passkeys: desk", *keys[1:])))]
+                (totp.replace("totp:", "security keys:"), keys), (totp, keys[:2]), (totp, ("passkeys: desk", *keys[1:])),
+                (totp, (*keys, "uuid: 11111111-2222-3333-4444-555555555555")))]        # (another account of the name)
             self.assertEqual(len(set(sums)), len(sums))
             self.assertNotIn("", sums)
             for status, extra in (("totp:\n", keys), (password + password, keys), ("", ("primary_credential: primary", *keys)), ("", ())):
@@ -183,6 +184,14 @@ esac
             self.assertRegex(links.read_text(), r"^mira \d+\n$")
             self.assertAlmostEqual(int(links.read_text().split()[1]), time.time() + 86400, delta=60)
             self.assertEqual(login(totp, *keys)["factors"], "")
+            # the links cannot be read or written: nothing is known, and no link is made that nobody could tell of later
+            links.unlink()
+            links.mkdir()
+            self.assertEqual((login(totp, *keys)["factors"], login(totp, *keys)["strong"]), ("", False))
+            none = subprocess.run(["sh", "-s", "reset", "mira"], text=True, input=script, env=dict(os.environ, KIWI_ACCOUNTS_LOCK="1", WHO=admin), capture_output=True)
+            self.assertEqual((none.returncode, none.stdout), (4, ""), none.stderr)
+            self.assertIn("the link of mira could not be written down, so none was made", none.stderr)
+            self.assertNotIn("no account", none.stderr)
 
 
 class SwitchBase(tk.WebBase):

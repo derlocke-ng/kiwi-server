@@ -382,13 +382,17 @@ class TestJoins(Joins):
         self.assertTrue(joins.factor("mira")[0])
 
     def test_a_change_seen_between_ticks_also_starts_the_day_again(self):
-        answer = self.optional_factor()
+        answer, ticks = self.optional_factor(), [5.0]
+        self.c.join_logins.ticks = lambda: ticks[0]
         answer.update(factors="b" * 64)
         ident = self.waits()
         self.assertEqual(self.state(ident).get("reason"), "new-factor")
         answer.update(factors="a" * 64)
         self.waits(name="tab")
         self.later(1440)
+        ticks[0] += 86399
+        self.waits(name="desk")                 # (the clock says a day, and was set forward)
+        ticks[0] += 1
         self.adds(self.ident(name="pad"))
         self.assertEqual(self.comes_in("pad"), "admin")
 
@@ -1143,6 +1147,7 @@ class TestOnePassword(Joins):
         report = dict(people=[person], required=False, enrolled=[], sums={"mira": "a" * 64})
         login = dict(name="mira", required=False, second_factor=False, credential="", strong=True, factors=report["sums"]["mira"])
         c.accounts = mock.Mock(side_effect=[report, login, login])
+        c.join_logins.ticks = c.clock           # (a whole day goes by, and no clock is set)
         c.roles_tick()
         self.later(1440)
         self.adds(self.ident())

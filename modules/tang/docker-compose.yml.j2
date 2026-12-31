@@ -17,8 +17,8 @@ services:
     ports:
       - "{{ port }}:7500"
 {% endif %}
-{% if ring in stopped %}
-    profiles: [kiwi-ready]
+{% if stopped_profile and ring in stopped %}
+    profiles: [{{ stopped_profile }}]
     restart: "no"
 {% else %}
     restart: unless-stopped

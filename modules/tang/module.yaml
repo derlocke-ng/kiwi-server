@@ -4,7 +4,7 @@ module:
   name: tang
   title: Tang server (NBDE)
   summary: "Unlocks your other machines' disks at boot"
-  version: 1.0.3
+  version: 1.0.4
   description: "Tang servers for NBDE (Network-Bound Disk Encryption), which let the network's encrypted machines unlock at boot without anyone typing a LUKS password. Each Tang server has Tang keys of its own; a machine's unlock: block says which Tang servers its Clevis binding uses."
   category: security
   node_types: [node, master]
@@ -51,7 +51,9 @@ settings:
   - key: stopped
     type: list
     label: Stopped Tang servers
-    help: "Tang servers that answer nobody now (automated unlocking off, kiwi-server's NBDE): a machine whose own Tang server is stopped waits for its LUKS password at boot. kiwi-server switches them; written here so an apply keeps them stopped."
+    help: >-
+      A standalone machine keeps these rings ready without starting them.
+      In a fleet, kiwi-server keeps them running with an empty machine list so you can still use Unlock disk.
     default: []
   - key: image
     group: Advanced

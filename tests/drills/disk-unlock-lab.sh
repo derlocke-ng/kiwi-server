@@ -1848,7 +1848,7 @@ import yaml
 raw = yaml.safe_load(open(fleet.path)); raw['clients'][P + '-pc'].pop('unlock', None)
 util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"
     s=$(within 400 pc_free); check $? "its agent unbinds its disk ($s): $(pc_state)"
-    ! pc "ls /var/lib/kiwi-client | grep -q '^unlock\.[a-z]*$' && ls /var/lib/kiwi-client | grep '^unlock' | grep -v told"; check $? "and keeps no file of it"
+    ! pc "ls /var/lib/kiwi-client | grep '^unlock' | grep -vE 'told|tried'"; check $? "and keeps no file of it"
 }
 pc_free() { pc_now; [ -z "$(pc 'clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1)')" ]; }
 

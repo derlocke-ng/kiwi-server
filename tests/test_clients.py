@@ -987,11 +987,13 @@ esac
         self.w("state/unlock.slot", "1\n")
         self.w("state/unlock.sum", "an-older-policy\n")
         self.with_unlock('{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}')
-        # (its new slot is on the disk before the slots from before are forgotten: a power cut brought the old number back)
-        self.w("bin/sync", '#!/bin/sh\ncase "$*" in *unlock.slot) echo "$(cat "%s/state/unlock.slot") $(ls "%s/state" | grep -c "^unlock.before$")" >> "%s/synced" ;; esac\n'
-               % (self.t, self.t, self.t), 0o755)
+        # (its new slot is on the disk before the slots from before are forgotten: a power cut brought the old number back. And while a profile
+        # is applied, the one before does not count as applied)
+        self.w("state/profile.sum", "an-older-profile\n")
+        self.w("bin/sync", '#!/bin/sh\ncase "$*" in *unlock.slot) cd "%s/state"; echo "$(cat unlock.slot)" $(ls unlock.before profile.sum 2>/dev/null) >> ../synced ;; esac\n'
+               % self.t, 0o755)
         self.run_agent()
-        self.assertEqual(self.read("synced"), "2 1\n")
+        self.assertEqual(self.read("synced"), "2 unlock.before\n")
         said = self.read("clevis")
         self.assertIn("luks pass -d /dev/vda3 -s 1", said)
         self.assertIn("luks bind -y -k - -d /dev/vda3 sss", said)

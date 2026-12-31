@@ -2691,6 +2691,9 @@ profile() {     # the profile from the control node, signed for this computer; a
         if [ -n "$ak" ] && [ "$ak" != "$held" ]; then (umask 077; printf '%%s' "$ak" > "$d/answers.pub.new") && put "$d/answers.pub" && AGAIN=1; fi
         page_said "$p"
         NETWORK=$(sed -n 's/^network //p' "$p" | tr -cd 'a-z0-9-'); NETWORK=${NETWORK:-kiwi}
+        # (while it is applied, none counts as applied: shut off in the middle, half of it was in place and the sum was the one before's. The
+        # settings taken back then brought that one again, and this computer kept the half: lab, 31 Dec 2026)
+        rm -f "$st/profile.sum"; sync -f "$st" 2>/dev/null
         if ! apply "$p"; then PROFILE_WHY="the profile could not be applied"
         elif [ -n "$DISK_WAITS" ]; then PROFILE_WHY="the disk still needs its new LUKS password"
         elif echo "$sum" > "$st/profile.sum"; then rc=0; say "its profile is applied (${sum:0:12})"

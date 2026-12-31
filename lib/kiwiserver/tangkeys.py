@@ -509,19 +509,21 @@ def _thumbs(adv):
     return out
 
 
-def missing(fleet, server, ring, name, said):
-    """Has this Tang server lost the key that this machine's disk was bound to, or that of its emergency key? `said`: its word in its
-    machine's report (facts.py): "keys", {name: a thumbprint's beginning} of all it has. Without them it did not say. Against the
-    advertisements heard from it last: a rotation keeps the key before beside the new one, a report from before the last word (ADVS was
-    written since, or less than two minutes before it came) says nothing, and one that was never heard is not known to be lost."""
-    keys = said.get("keys")
+def heard(fleet):
+    """(what each Tang server advertised last, from when on a machine's report says something about it: one that came less than two minutes
+    after the last word may be from before a new key), for `missing`."""
     try:
-        if keys is None or said.get("at", 0) < os.path.getmtime(fleet.resolve_path(ADVS)) + 120:
-            return False
+        return _known(fleet), os.path.getmtime(fleet.resolve_path(ADVS)) + 120
     except OSError:
-        return False
-    known = _known(fleet).get("%s/%s" % (server, ring)) or {}
-    return any(
+        return {}, 0
+
+
+def missing(last, server, ring, name, said):
+    """Has this Tang server lost the key that this machine's disk was bound to, or that of its emergency key? `said`: its word in its
+    machine's report (facts.py): "keys", {name: a thumbprint's beginning} of all it has. Without them it did not say. `last`: heard(). A
+    rotation keeps the key before beside the new one, and one that was never heard is not known to be lost."""
+    known, since, keys = last[0].get("%s/%s" % (server, ring)) or {}, last[1], said.get("keys")
+    return keys is not None and said.get("at", 0) >= since and any(
         had and had.isdisjoint((keys.get(n), keys.get(n + OLD))) for n in (name, name + NOW) for had in [_thumbs(known.get(n) or "")])
 
 

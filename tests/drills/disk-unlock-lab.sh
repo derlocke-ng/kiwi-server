@@ -1638,7 +1638,9 @@ boot_only() {   # SECONDS: its system does not come within, whether its boot sys
 step_tang_keep() {
     say "== A binding that an Apply made is left alone by the machine's agent"
     local ON_CTL=1 o s n k mode
-    rings_on "hosts[P + '-m']['unlock'].update(rings=['t1'], threshold=1, at_boot='automatic', minutes=5)"; apply_page m >/dev/null; settled; check $? "bound to t1 alone, Boot SSH out"
+    rings_on "hosts[P + '-m']['unlock'].update(rings=['t1'], threshold=1, at_boot='automatic', minutes=5)"; apply_page m >/dev/null
+    page run rotate-ring module=t1 >/dev/null       # (a rotation that an earlier step left half done ends with this one)
+    settled; check $? "bound to t1 alone, Boot SSH out"
     rings_on "hosts[P + '-m']['unlock'].update(rings=['t1', 't2'], threshold=2)"; apply_page m >/dev/null; keys_there 4; check $? "an Apply bound it to both, with the emergency key ($(kids_m | wc -w) keys)"
     s=$(there); check $? "Boot SSH is back for it ($s)"
     o=$(tang_start) && by_tang; check $? "a power cut right after that Apply: Tang opened it ($o)"

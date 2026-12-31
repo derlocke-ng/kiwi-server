@@ -13332,12 +13332,13 @@ class Control:
         binds the disk without an apply. Where the machine agent can replace a binding itself (cli.ring_tree_files),
         this leaves it alone; without Boot SSH the agent does not (unlock.agent_may_move). And what an apply left waiting for a start of the
         machine is finished after it (unlock.NEXT_START_APPLY), with Tang servers or without. The job, or None."""
+        from . import tangkeys
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
         tried = self.__dict__.setdefault("_bind_tried", {})
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
-        kept = self._bound_to()
+        kept, heard = self._bound_to(), tangkeys.heard(self._here())
         for name, (urls, places, by_itself, since, finish) in sorted(self._binds().items()):
             row = rows.get(name) or {}
             seen = row.get("facts") or {}
@@ -13347,7 +13348,7 @@ class Control:
                 continue
             disk, have = seen.get("encryption"), seen.get("tang_urls")
             # (its Tang server lost its keys and made new ones, tangkeys.lost: its agent cannot open the disk for them, only its password can)
-            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows)
+            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows, heard)
             unbound = finish or dead or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
             # password (unlock.data_disks; the binding of the system disk does both)
@@ -13370,7 +13371,8 @@ class Control:
             return jid
         return None
 
-    def _keyless(self, name, kept, rows):
+    @staticmethod
+    def _keyless(name, kept, rows, heard):
         """Does the report of a Tang server that this machine's disk is bound to say that it has no key for it: it is to answer for it
         always, and does not (tang_said), or it names its keys, and this one is not among them (On demand it is silent, with the key or
         without)? Its folder was emptied, or came back from a backup without it. Nobody asks it for a key until the network changes, and
@@ -13383,7 +13385,7 @@ class Control:
                 said = ((row.get("facts") or {}).get("tang_said") or {}).get(ring) or {}
                 if (on.get("on") or {}).get(ring, server) == server and row.get("state") in ("ok", "warn", "bad") \
                         and (name in (said.get("always") or []) and name not in (said.get("now") or [])
-                             or tangkeys.missing(self._here(), server, ring, name, said)):
+                             or tangkeys.missing(heard, server, ring, name, said)):
                     return True
         return False
 

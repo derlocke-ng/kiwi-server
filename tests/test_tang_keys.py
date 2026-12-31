@@ -818,10 +818,10 @@ class TestWhoMay(unittest.TestCase):
         adv = json.dumps({"payload": fake_token.b64({"keys": [{"alg": "ES512", "crv": "P-521", "key_ops": ["verify"], "kty": "EC", "x": "s", "y": "s"}, self.KEY]})})
         mine, other, heard = self.THUMB[:16], "x" * 16, 1798000000
 
-        def missing(known, keys, at=heard + 121, **more):
+        def missing(known, keys, at=heard + 121):
             util.write_text(path, json.dumps({"lime/infra": known}))
             os.utime(path, (heard, heard))
-            return tangkeys.missing(f, "lime", "infra", "quince", dict({} if keys is None else {"keys": keys, "at": at}, **more))
+            return tangkeys.missing(tangkeys.heard(f), "lime", "infra", "quince", {} if keys is None else {"keys": keys, "at": at})
         for known, keys, lost in (
                 ({"quince": adv}, {"quince": mine}, False), ({"quince": adv}, {}, True), ({"quince": adv}, {"quince": other}, True),
                 ({"quince": adv}, {"quince": other, "quince.old": mine}, False),            # a rotation under way: the one before is there
@@ -835,7 +835,7 @@ class TestWhoMay(unittest.TestCase):
         for at, lost in ((heard - 5, False), (heard + 30, False), (heard + 119, False), (heard + 120, True)):
             self.assertEqual(missing({"quince": adv}, {}, at), lost, at)
         os.unlink(path)
-        self.assertFalse(tangkeys.missing(f, "lime", "infra", "quince", {"keys": {}, "at": heard + 9999}))
+        self.assertFalse(tangkeys.missing(tangkeys.heard(f), "lime", "infra", "quince", {"keys": {}, "at": heard + 9999}))
 
     def test_a_tang_server_with_the_keys_of_an_older_backup(self):
         """It made none, and has other ones than the machine's disk is bound to. In a rotation the one before is beside the new one."""

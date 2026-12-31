@@ -124,6 +124,23 @@ class PersonsTest(WebBase):
         self.assertTrue(self.c.roles_on())
         self.assertNotEqual(self.call("evas-phone", "GET", "/api/controllers")[0], 200)
 
+    def test_a_controller_let_in_while_installed_accounts_are_silent_gets_its_role_when_they_answer(self):
+        """Installed accounts that do not answer yet say nobody's groups: a new controller has no role, not every right, and needs nobody's
+        hand once they do answer."""
+        self.accounts()
+        read, self.c.accounts_read = self.c.accounts_read, mock.Mock(side_effect=KiwiError("no answer"))
+        with self.c.lock:
+            self.c._let_in("evas-phone", storemod.keygen(self.c.store.pq())[1], {"whose": "eva"})
+        self.assertEqual(self.c.controller_persons().get("evas-phone"), "eva")
+        with self.assertRaises(KiwiError):
+            self.c.roles_tick(now=True)
+        self.assertNotEqual(self.call("evas-phone", "GET", "/api/controllers")[0], 200)
+        self.people = PEOPLE + [{"name": ["eva"], "displayname": ["Eva"], "memberof": ["admins@id.papaya.example"], "uuid": ["0e"]}]
+        self.c.accounts_read = read
+        self.c.roles_tick(now=True)
+        self.assertEqual(self.c.role_of("evas-phone", controller=True), "admin")
+        self.assertEqual(self.call("evas-phone", "GET", "/api/controllers")[0], 200)
+
     def test_one_admin_without_accounts_gets_no_question(self):
         self.assertFalse(self.p.asks())
         self.assertEqual((self.p.choices(), self.p.choices("thinkpad", controller=True)), (None, None))

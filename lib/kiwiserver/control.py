@@ -13837,8 +13837,6 @@ class Control:
             block = clientagent.names(fleet).get(name) or {}
             managed = clientagent.managed_of(block, self._accounts_url(fleet)) if block.get("kind") == "managed" else None
             policy = self._client_unlock(fleet, name)
-            if policy is None and (agent or 0) < clientagent.UNBINDS:    # (an older one unbinds when the line is missing)
-                raise KiwiError("The disk policy is unavailable. The computer keeps its current profile.")
             body = clientagent.profile(fleet, name, linked, policy, managed, agent,
                                        page=(machineagent.url(fleet, self._modules()), machineagent.addresses(fleet)))
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
@@ -13858,11 +13856,12 @@ class Control:
             return None
         if not (block.get("unlock") or {}).get("rings"):
             return clientagent.UNBIND
-        keep = os.path.join(self.run, "client-unlock", name + ".json")
+        keep, why = os.path.join(self.run, "client-unlock", name + ".json"), "no answer"
         try:
             r = subprocess.run(list(self.kiwi) + ["client", "policy", self.fleet_path, name], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=120, env=self._app_env())
             got = json.loads(r.stdout) if r.returncode == 0 else None
+            why = ((r.stderr or "").strip().splitlines() or [why])[-1][:200]
         except (OSError, ValueError, subprocess.TimeoutExpired):
             got = None
         try:
@@ -13880,7 +13879,7 @@ class Control:
             return got
         if isinstance(kept, dict) and kept:
             return kept
-        util.warn("The disk policy for %s is unavailable. Its current binding stays." % name)
+        util.warn("The disk policy for %s is unavailable. Its current binding stays. %s" % (name, why))
         return None
 
     def client_profile(self, name, when, held, sign):

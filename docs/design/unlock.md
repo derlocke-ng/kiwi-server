@@ -418,10 +418,13 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
   (`kiwi-client-agent bind`).
 - Kiwi Agent removes a PC's binding only when its profile says so (`unbind yes`: no Tang servers in its settings). A profile without a
   policy means that the control node could not work it out: the binding stays, and no new one is made before the next profile with a
-  policy (`unlock.hold`). An agent older than 75 takes a missing policy for no Tang servers, so it gets no profile at all until the policy is known.
-- Before a new binding Kiwi Agent notes the disk's key slots (`unlock.before`). After a power cut in the middle it removes what that binding
-  left, or takes it as the binding when the old one is gone already. While a profile is applied, none counts as applied: one that was
-  interrupted is applied again.
+  policy (`unlock.hold`). An agent older than 75 still takes a missing policy for no Tang servers. It gets its profile all the same, and
+  with it the newer agent: held back, it would get no VPN change either until the policy is known, which can take until a person corrects
+  the settings (a Tang server that no machine runs, more required than named, no static address and no `unlock.via`).
+- Before a new binding Kiwi Agent notes the disk's key slots and the policy (`unlock.before`). After a power cut in the middle it keeps the
+  new binding when the old one is gone, or when its Tang servers open the disk now; else the old one, when that opens it. When neither
+  does, both stay, and it asks again after five minutes. Where the disk was unbound and only the notes are left, they go. While a profile
+  is applied, none counts as applied: one that was interrupted is applied again.
 - Not solved: a PC's Tang server that its settings no longer name stops answering for it at once, before the PC has its new binding; and
   with a LUKS header of 16 KB two required servers with the emergency key leave no room for a new binding, so the old one stays
   (seen together in the lab, 31 December 2026: the PC then asks for its LUKS password). Installs since 30 December have a larger header.

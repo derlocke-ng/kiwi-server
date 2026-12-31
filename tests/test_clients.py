@@ -1,6 +1,7 @@
 """People's computers as clients (docs/design/clients.md): the client agent's script run for real
 against a stand-in curl, its facts, its signature both sides make, and what the install script
 carries (never the key)."""
+import base64
 import hashlib
 import json
 import os
@@ -598,13 +599,18 @@ luksDump)
     if [ "$2" = --dump-json-metadata ]; then
         echo '{"keyslots":{},"tokens":{}}'
         [ ! -e %(t)s/full ] || head -c 12000 /dev/zero | tr '\\0' x
-    else echo "Metadata area: 16384 [bytes]"; printf 'Version: 2\\nKeyslots:\\n  0: luks2\\n  2: luks2\\nTokens:\\nDigests:\\n'; fi ;;
+    else
+        [ ! -e %(t)s/unreadable ] || exit 1
+        echo "Metadata area: 16384 [bytes]"; printf 'Version: 2\\nKeyslots:\\n  0: luks2\\n'; sed 's/:.*/: luks2/; s/^/  /' %(t)s/slots
+        echo Tokens:; sed 's/:.*//; s/^/\\tKeyslot:    /' %(t)s/slots; echo Digests:
+    fi ;;
 open) [ ! -e %(t)s/no-proof ] && [ "$4" = 2 ] && [ "$(cat)" = the-old-key ] ;;
 *) exit 1 ;;
 esac
 """ % {"t": self.t}, 0o755)
         self.w("bin/clevis", 'echo "clevis $*" >> %(t)s/clevis\n'
-               'case "$1 $2" in "encrypt sss") echo jwe ;; "luks list") cat %(t)s/slots ;; "luks pass") echo the-old-key ;;'
+               'case "$1 $2" in "encrypt sss") echo jwe ;; "luks list") cat %(t)s/slots ;;'
+               ' "luks pass") [ ! -e %(t)s/opens ] || grep -qx "$6" %(t)s/opens || exit 1; echo the-old-key ;;'
                ' "luks bind") cat > %(t)s/bind-key; echo "2: sss {}" >> %(t)s/slots; if [ -e %(t)s/extra ]; then echo "3: sss {}" >> %(t)s/slots; fi ;;'
                ' "luks unbind") grep -v "^$6:" %(t)s/slots > %(t)s/slots.new; mv %(t)s/slots.new %(t)s/slots ;; esac\n' % {"t": self.t}, 0o755)
         fake_token.reader(self.t + "/bin", "cat %s/token" % self.t)
@@ -934,27 +940,75 @@ esac
         self.assertEqual(self.read("state/unlock.slot"), "")
 
     def test_shut_off_in_the_middle_of_a_new_binding(self):
-        """Both bindings stayed on the disk, and with a header of 16 KB it took no new one any more; or the old one was gone and the new one's
-        number not noted, and nothing opened the slot it knew (both seen with the real Clevis, 31 Dec 2026)."""
+        """Both bindings are on the disk, and with a header of 16 KB it takes no third; or the old one is gone and the number of the new one is not
+        noted (both seen with the real Clevis, 31 Dec 2026). What opens the disk now stays, the new one first: the old Tang server may be
+        what went away."""
         policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}'
-        for disk, noted, before, left in (("1 2", "1", "1", "2"), ("2", "1", "1", "2"), ("2", "2", "1", "2"),      # (its new one is slot 2 in each case)
-                                          ("1 2", "1", "1 2", "1 2")):                                          # (2 was there before: a person's own)
-            with self.subTest(disk=disk, noted=noted, before=before):
+        now = hashlib.sha256(policy.encode()).hexdigest()
+        for disk, noted, before, opens, left, slot, bound, made in (       # (its new one is slot 2 in each case)
+                ("1 2", "1", "1", "2", "2", "2", now, False),              # the old Tang server is gone
+                ("1 2", "1", "1", "1 2", "2", "2", now, False),
+                ("1 2", "1", "1", "1", "1", "1", "older", True),           # not proven: it goes, and another one is tried
+                ("1 2", "1", "1", "", "1 2", "1", "older", False),         # neither answers: both stay
+                ("2", "1", "1", "", "2", "2", now, False),                 # the old one went, after the proof
+                ("2", "2", "1", "", "2", "2", now, False),
+                ("1 2", "1", "1 2", "1 2", "1 2", "1", now, False)):       # (2 was there before: a person's own)
+            with self.subTest(disk=disk, noted=noted, before=before, opens=opens):
                 self.clevis_stub()
                 self.w("slots", "".join("%s: sss {}\n" % n for n in disk.split()))
+                self.w("opens", opens.replace(" ", "\n") + "\n")
                 self.w("clevis", "")
                 self.w("state/unlock.slot", noted + "\n")
-                self.w("state/unlock.sum", "an-older-policy\n" if before == "1" else hashlib.sha256(policy.encode()).hexdigest() + "\n")
-                self.w("state/unlock.before", before + "\n")
+                self.w("state/unlock.sum", (now if noted == "2" or before == "1 2" else "older") + "\n")
+                self.w("state/unlock.before", "%s \n%s\n" % (before, now))
                 self.with_unlock(policy)
                 if os.path.exists(self.t + "/state/profile.sum"):
                     os.unlink(self.t + "/state/profile.sum")
                 self.run_agent()
                 said = self.read("clevis")
-                self.assertEqual("-s 2 -f" in said.split("luks bind")[0], (disk, before) == ("1 2", "1"), said)     # (not proven: it goes first)
-                self.assertFalse(os.path.exists(self.t + "/state/unlock.before"))
-                self.assertIn("2: sss", self.read("slots"))
-                self.assertEqual("luks bind" in said, before == "1")
+                self.assertEqual((self.read("slots").replace(": sss {}\n", " ").strip(), self.read("state/unlock.slot").strip(),
+                                  self.read("state/unlock.sum").strip()), (left, slot, bound), said)
+                self.assertEqual("luks bind" in said, made)
+                self.assertEqual(os.path.exists(self.t + "/state/unlock.before"), left == "1 2" and before == "1")
+        # neither answered: asked again after five minutes, not with every report
+        self.w("slots", "1: sss {}\n2: sss {}\n")
+        self.w("state/unlock.before", "1 \n%s\n" % now)
+        self.w("state/unlock.sum", now + "\n")        # (its settings were put back meanwhile)
+        self.w("state/unlock.tried", "")
+        self.w("opens", "2\n")
+        self.w("clevis", "")
+        self.run_agent()
+        self.assertEqual(self.read("clevis"), "")
+        os.utime(self.t + "/state/unlock.tried", (1, 1))
+        self.run_agent()
+        self.assertEqual((self.read("slots"), self.read("state/unlock.slot")), ("2: sss {}\n", "2\n"))
+
+    def test_shut_off_right_after_the_disk_was_unbound(self):
+        """The binding is gone, its notes are not: they were kept for ever, and the same policy given back was taken for bound."""
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}'
+        notes = {"slot": "1\n", "sum": hashlib.sha256(policy.encode()).hexdigest() + "\n", "json": policy, "uuid": "abc\n"}
+
+        def give(body):
+            self.w("profile", body.decode())
+            self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
+            self.answer("profile " + hashlib.sha256(body).hexdigest())
+            self.run_agent()
+        for back in (False, True):
+            with self.subTest(policy_given_back=back):
+                self.clevis_stub()
+                self.script = self.script.replace("/dev/disk/by-uuid/", self.t + "/")
+                self.w("abc", "")
+                self.w("slots", "")
+                for k, v in notes.items():
+                    self.w("state/unlock." + k, v)
+                self.w("unreadable", "")        # (a header that cannot be read is no proof)
+                give(self.profile + (b"unbind yes\n#1\n" if not back else b"unlock " + base64.b64encode(policy.encode()) + b"\n#1\n"))
+                self.assertEqual({k: self.read("state/unlock." + k) for k in notes}, notes)
+                os.unlink(self.t + "/unreadable")
+                give(self.profile + (b"unbind yes\n" if not back else b"unlock " + base64.b64encode(policy.encode()) + b"\n"))
+                self.assertEqual([self.read("state/unlock." + k) for k in ("slot", "sum", "uuid")], ["", "", ""])
+                self.assertEqual(self.read("state/unlock.json"), policy if back else "")
+                self.assertNotIn("luks unbind", self.read("clevis"))
 
     def test_a_disk_whose_tang_server_lost_its_key(self):
         """Its binding opens it no more. The LUKS password that the network keeps does, once the new policy's Tang servers answer for this
@@ -1668,19 +1722,27 @@ class TestClientAgent(unittest.TestCase):
 
 
 class TestDiskPolicyIsSteady(unittest.TestCase):
-    def test_an_older_agent_cannot_receive_an_unknown_policy_as_removal(self):
+    def test_a_pc_whose_policy_is_unknown_gets_the_rest_of_its_profile(self):
+        """An agent before 75 too: held back, it would get no newer agent, no VPN change and no kill switch until the policy is known, which
+        may take until a person corrects the settings. (Agent 75 keeps its binding without the line: test_only_explicit_removal_unbinds_a_pc.)"""
         from kiwiserver import control
         fleet = FakeFleet({"desk": {"unlock": {"rings": ["infra"]}}})
         fleet.defaults, fleet.dir = {}, "."
         fleet.resolve_path = lambda path: path
         c = mock.Mock()
-        c._desk_facts.return_value = {"agent": "74"}
         c._read_once.side_effect = lambda name, make, **kw: make()
-        c._client_unlock.return_value = None
         with mock.patch("kiwiserver.config.Fleet.load", return_value=fleet), mock.patch("kiwiserver.federation.partners", return_value={}), \
                 mock.patch.object(machineagent, "url", return_value=""), mock.patch.object(machineagent, "addresses", return_value=[]):
-            with self.assertRaisesRegex(KiwiError, "policy"):
-                control.Control._client_profile(c, "desk")
+            for agent in ("74", "75"):
+                c._desk_facts.return_value = {"agent": agent}
+                got = []
+                for policy in ({"t": 1, "pins": {}}, None):
+                    c._client_unlock.return_value = policy
+                    got.append(control.Control._client_profile(c, "desk")[0].decode().splitlines())
+                self.assertEqual([x for x in got[0] if not x.startswith("unlock ")], got[1])
+                self.assertEqual(len(got[0]), len(got[1]) + 1)
+                self.assertNotIn("unbind yes", got[1])
+                self.assertIn("agent_version %d" % clientagent.VERSION, got[1])
 
     def test_a_ring_that_signs_anew_does_not_change_the_policy(self):
         """A ring signs its advertisement anew each time (ECDSA): the policy served stays the one kept while the

@@ -308,6 +308,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         def cut(a, b):
             return s[s.index(a):s.index(b)]
         return ("st=/var/lib/kiwi-client; mkdir -p $st; err=/root/err; NETKEY=\nsay() { echo \"said: $*\" >> /root/said; }; disksay() { say \"$@\"; }\n" + c.RETIRE + k.luks.TANG_ROOM
+                + re.search(r"^put\(\) .*\n", s, re.M).group(0)
                 + cut("luks() {", 'if [ "${1:-}" = prove-disk ]') + cut("unlocked() {", "toml_list() {"))
 
     def build(self, system, parts):
@@ -315,7 +316,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         if "base" in parts:
             self.sh("cd %s; rm -f %s-base.qcow2; qemu-img create -q -f qcow2 %s-base.qcow2 5G" % (D, system, system))
         self.world("back now")
-        adv = {n: self.world("t %s keys quince" % n).strip().split(" ", 3)[3] for n in ("home", "public")}
+        adv = {n: self.world("t %s keys quince" % n).strip().splitlines()[-1].split(" ", 3)[3] for n in ("home", "public")}
         policy = {"home": '{"t":1,"pins":{"tang":[{"url":"http://192.168.50.30:7500","adv":%s}]}}' % adv["home"],
                   "away": '{"t":1,"pins":{"tang":[{"url":"http://vpn.example.org:%d","adv":%s}]}}' % (PORT, adv["public"])}
         for what in parts:

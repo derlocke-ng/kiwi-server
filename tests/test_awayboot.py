@@ -254,7 +254,7 @@ class TestTheLoop(unittest.TestCase):
         self.w("bin/ip", '#!/bin/sh\ncase "$*" in "-6 -o addr show"*) echo "2: enp1s0 inet6 2001:db8::77/64 scope global" ;; esac\n')
         for f in ("home", "opens.1", "opens.31"):
             self.w(f, "")
-        self.run_loop("nm", seconds=3)
+        self.run_loop("nm", until="asked")
         self.assertEqual(self.read("asked").split(), ["1"])
         self.assertEqual(self.read("probed").split(), ["http://[2001:db8::30]:7500/adv"])
 
@@ -262,7 +262,7 @@ class TestTheLoop(unittest.TestCase):
         self.ask()
         self.w("bin/ip", '#!/bin/sh\ncase "$*" in "-6 route show default") echo "default via fe80::1 dev enp1s0" ;; esac\n')
         self.w("opens.31", "")
-        self.run_loop("nm", seconds=3)
+        self.run_loop("nm", until="asked")
         self.assertEqual(self.read("asked").split(), ["31"])
 
     def test_networkmanager_is_started_once(self):

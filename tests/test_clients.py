@@ -1789,12 +1789,12 @@ class TestDiskPolicyIsSteady(unittest.TestCase):
             for agent in ("74", "75"):
                 c._desk_facts.return_value = {"agent": agent}
                 got = []
-                for policy in ({"t": 1, "pins": {}}, None):
-                    c._client_unlock.return_value = policy
+                for policy in ({"t": 1, "pins": {}}, None):         # (and the one for away from home is not known either)
+                    c._client_unlock.side_effect = lambda fleet, name, away=False: None if away else policy
                     got.append(control.Control._client_profile(c, "desk")[0].decode().splitlines())
                 self.assertEqual([x for x in got[0] if not x.startswith("unlock ")], got[1])
                 self.assertEqual(len(got[0]), len(got[1]) + 1)
-                self.assertNotIn("unbind yes", got[1])
+                self.assertFalse([x for x in got[1] if x.startswith("unbind")])
                 self.assertIn("agent_version %d" % clientagent.VERSION, got[1])
 
     def test_a_ring_that_signs_anew_does_not_change_the_policy(self):

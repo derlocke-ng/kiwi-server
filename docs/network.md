@@ -22,6 +22,10 @@ While the VPN client restarts, Internet access through it stops. To keep the dev
 
 ## Names
 
+Setup asks for **Network name** first. Leave the advanced **Name ending** blank to use the name under `.internal`.
+For example, *Blue Hill* gives `blue-hill.internal`. With no name you get `home`. You can always type your own domain.
+`.internal` is reserved for private networks. `.home`, `.corp` and `.mail` are not given out today.
+
 Every service has a name such as `cloud.papaya.home`: the app, the machine, and your network's ending. Your network answers these names
 itself and blocks advertising and tracking on the way. The connection is encrypted, with a certificate from your network's own authority.
 
@@ -63,14 +67,17 @@ whatever router it is behind. Machines at two sites can keep each other's backup
 
 Two Kiwi networks, yours and a partner's, can open single services to each other. Each keeps its own master, keys and administrators.
 
-1. Under **Linked networks → Link a network**, press **Save…** beside *Link file*. Exchange files with the other admin.
-2. Each of you opens the other's file under *Their link file* and presses **Link network**. If *Return to* appears,
-   download that file now and send it back for the other admin to import the same way.
-3. Enter the services to share under **Shared here** or select them under **Access rules**. Save and apply the changes
-   on the machines listed on each side. If the other network offers a [CA certificate](network-reference.md#a-linked-networks-certificates-on-your-devices), import it on your devices.
+The first link file gives your network a permanent outside name such as `blue-hill-k7m4`.
+It includes a short form of your network name and four random characters.
+Two networks can share the same name, domain, folder and VPN subnet.
+If both use `home`, your `papaya.home` stays yours. You reach the other one as `papaya.blue-hill-k7m4.internal`.
+Kiwi adds a number if that name is taken. Existing links keep their names.
 
-4. Each device that opens a service of the other network imports that network's CA certificate once: **Linked networks**, **CA certificate**.
-   It can sign that network's names only. Without it, the browser warns.
+1. Open **Linked networks → Link a network**. Press **Save…** beside *Link file*. Exchange files with the other admin.
+2. Open the other file under *Their link file* and press **Link network**.
+   If *Return to* appears, download that file and send it back. The other admin imports it the same way.
+3. Choose services under **Shared here** or **Access rules**. Save and apply the changes on both sides.
+4. Import the [CA certificate](network-reference.md#a-linked-networks-certificates-on-your-devices) on each device if offered.
 
 Your phone then opens a service of the other network by its name. You can even use the other network's way to the Internet.
 

@@ -455,11 +455,34 @@ class TestLinkInviteOnTheNode(NodeBase):
             rc, out, err = self.run_cli("link", self.copy, "--invite", self.out)
         self.assertEqual(rc, 0, err)
         self.assertEqual(util.read_text(self.out), self.card)
-        self.assertIn("kiwi's link file: %s. The other network's admin takes it with: kiwi-server link THEIR-NETWORK "
-                      "--accept mine.card.yaml" % self.out, out + err)
-        self.assertEqual(self.steps, ["push", "invite"])          # nothing changes there: nothing to pull
+        self.assertIn("Kiwi saved the link file for kiwi in %s." % self.out, out + err)
+        self.assertIn("kiwi-server link THEIR-NETWORK --accept mine.card.yaml", out + err)
+        self.assertEqual(self.steps, ["push", "invite", "pull"])
         self.assertEqual(util.read_text(self.copy), before)
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.copy), "secrets", "ca")))    # no CA made here
+
+    def test_two_fleet_link_uses_the_nodes_name_even_before_the_copy_catches_up(self):
+        other = self.network("other", remote=False)
+        write(os.path.join(os.path.dirname(other), "secrets", "seed"), "U" * 32)
+        with mock.patch.object(controlsync, "link_invite_api", return_value=self.card):
+            rc, out, err = self.run_cli("link", self.copy, other)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("kiwi", fedmod.partners(os.path.dirname(other)))
+
+    def test_first_accept_returns_the_nodes_files_without_making_a_name_here(self):
+        before = util.read_text(self.copy)
+        theirs = os.path.join(self.tmp, "theirs.yaml")
+        write(theirs, self.card)
+        reply = fedmod.card_text("home-abcd", yaml.safe_load(self.card))
+        signed = {"file": "home-abcd.signed-for-kiwi.yaml", "text": "from the control node"}
+        with mock.patch.object(controlsync, "link_accept_api", return_value={"network": "kiwi", "signed": signed}), \
+                mock.patch.object(controlsync, "link_invite_api", return_value=reply):
+            rc, out, err = self.run_cli("link", self.copy, "--accept", theirs)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(util.read_text(self.copy), before)
+        self.assertEqual(util.read_text(os.path.join(self.tmp, "home-abcd.card.yaml")), reply)
+        self.assertEqual(util.read_text(os.path.join(self.tmp, signed["file"])), signed["text"])
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.copy), "secrets", "ca")))
 
     def test_a_control_node_that_does_not_answer_writes_nothing(self):
         with mock.patch.object(controlsync, "link_invite_api", mock.Mock(side_effect=SILENT)):

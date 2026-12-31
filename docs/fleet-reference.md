@@ -179,18 +179,17 @@ not set; when both are given and differ, `validate` warns.
 
 ## Names and the domain
 
-Set `defaults.network_label` to a private name of up to 40 characters on one line, or leave it blank.
-You can change it without running **Apply** or changing the name linked networks use.
+Set `defaults.network_label` to a name of up to 40 characters on one line, or leave it blank.
+The first link file uses a short form of that name for `defaults.outside_name`.
+You can change the display name later without running **Apply** or changing the outside name.
 
-Names are `service.hostname.domain`, and the domain is yours to choose:
-`kiwi-server init` and Kiwi Server ask when they create a network, and `home`
-is the fallback. `validate` says when a choice is a bad one:
+Setup uses the network name for the domain unless you type a domain yourself.
+For example, *Blue Hill* gives `blue-hill.internal`. With neither answer, the domain is `home`.
+Services use names like `cloud.papaya.blue-hill.internal`.
 
-- `.home`, `.corp` and `.mail` are strings ICANN will not delegate as public
-  top-level domains, and `.internal` is reserved for private use. A name under
-  them can never leak to a public registry or be registered by a stranger
-  with a browser-trusted certificate.
-- `.kiwi`, `.dev` and every two-letter domain are public, so they can.
+- `.internal` is reserved for private networks.
+- `.home`, `.corp` and `.mail` are not given out today.
+- `.kiwi` and `.dev` are public. Others can register names under them.
 - `.local` is mDNS and never reaches a DNS server on Apple devices.
 - `.lan` is what OpenWrt and many routers call their own LAN, so a router
   then answers it itself instead of forwarding the network's names.

@@ -15,6 +15,7 @@ every machine; every machine's certificate is issued again by the new one; the o
 everything trusts the new one (finish). kiwiCA.pem is then the new CA's certificate followed by the
 old one's: what is trusted. The first certificate in it is the one that signs.
 """
+import hashlib
 import os
 import re
 import ssl
@@ -141,7 +142,7 @@ def _ca_argv(key, subject, days, domains, digest):
     return argv
 
 
-def _ensure_ca(ca_dir, days=DAYS, name_constraints=(), key_type=None):
+def _ensure_ca(ca_dir, days=DAYS, name_constraints=(), key_type=None, subject=CA_SUBJECT):
     """kiwiCA.key / kiwiCA.pem in ca_dir, created on first use. With name
     constraints the CA can only sign names under the given domains — a
     stolen kiwiCA.key is then worthless for anything else, which matters
@@ -160,9 +161,12 @@ def _ensure_ca(ca_dir, days=DAYS, name_constraints=(), key_type=None):
     util.guard_store_dir(ca_dir)        # a locked store: no new CA in a folder on disk (23 Nov 2026)
     kind, domains = ca_key_kind(key_type), constraint_domains(name_constraints)        # refused before a key is made
     util.make_folder(ca_dir)
-    util.say("creating the network's CA in %s (keep kiwiCA.key private, import kiwiCA.pem on your devices)" % ca_dir)
+    if subject == CA_SUBJECT:
+        util.say("creating the network's CA in %s (keep kiwiCA.key private, import kiwiCA.pem on your devices)" % ca_dir)
+    else:
+        util.say("Kiwi is creating a separate CA for %s." % domains[0])
     _new_key(key + ".new", kind)
-    argv = _ca_argv(key + ".new", CA_SUBJECT, days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else [])
+    argv = _ca_argv(key + ".new", subject, days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else [])
     util.write_text(pem, _openssl(argv).stdout, 0o644)
     util.settle(key + ".new", key)
     return key, pem
@@ -489,6 +493,22 @@ def _sign_ca_key(issuer_key, issuer_pem, subject_pem, subject_key, domains, days
                         ("nameConstraints=critical,%s\n" % _permitted(domains) if domains else ""))
         _openssl(["x509", "-req", "-in", csr, "-CA", issuer_pem, "-CAkey", issuer_key, "-CAcreateserial",
                   "-days", str(days)] + _digest(issuer_key) + ["-extfile", ext, "-out", out])
+
+
+def link_ca(parent, folder, alias, days, kind):
+    """A separate trust anchor for exactly one alias. The cross certificate proves whose key it is
+    to the other network. Clients trust only the restricted anchor, never a broader network CA."""
+    with util.dir_lock(parent), util.dir_lock(folder):
+        key, pem = _ensure_ca(folder, days, [alias], kind, CA_SUBJECT + " link " + hashlib.sha256(alias.encode()).hexdigest()[:16])
+        root = util.read_text(pem)
+        if ca_permitted(root) != [alias]:
+            raise KiwiError("The link certificate does not cover the expected name.")
+        proof = os.path.join(folder, "proof.pem")
+        issuer = os.path.join(parent, "kiwiCA.pem")
+        if not os.path.isfile(proof) or not signed_by(util.read_text(proof), first_cert(util.read_text(issuer))):
+            _sign_ca_key(os.path.join(parent, "kiwiCA.key"), issuer, root, key, [alias], days, proof + ".new")
+            util.settle(proof + ".new", proof)
+        return root
 
 
 def _reissue(ca_dir, label):

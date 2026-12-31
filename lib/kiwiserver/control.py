@@ -8562,6 +8562,7 @@ class Control:
         out = {}
         for name, p in self.federation().items():
             try:
+                p = fedmod.device_ca(p)
                 ok, why = fedmod.ca_offer(p, own, certs.ca_permitted(p["ca"]) if p.get("ca") else [], side="page")
             except KiwiError as e:
                 ok, why = False, "its CA could not be read: %s" % e
@@ -8577,21 +8578,17 @@ class Control:
 
     def federation_card(self):
         """This network's card for a network someone else runs (`federate --invite`): its master's
-        address, its link key (the public one), its mesh and its names. Nothing changes."""
-        import shutil
+        address, its link key (the public one), its mesh and its names."""
         import tempfile
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        tmp = tempfile.mkdtemp(dir=self.run)
-        try:
+        with self.lock, tempfile.TemporaryDirectory(dir=self.run) as tmp:
             path = os.path.join(tmp, "card.yaml")
             r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--invite", path], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
             if r.returncode or not os.path.isfile(path):        # (in words: a command it names is the command line's)
                 raise util.failed(r.stderr, "the link file could not be made")
             return util.read_text(path)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
     def take_card(self, text, user="admin"):
         """Another network's card, taken (`federate --accept`): it is a partner from now on, and

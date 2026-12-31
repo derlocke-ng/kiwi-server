@@ -10,7 +10,7 @@ import yaml
 
 import test_kiwiserver as ks
 from kiwimodules import resolver
-from kiwiserver import cli, control, privacy, setup, tangkeys, turns, ui
+from kiwiserver import cli, control, federation, privacy, setup, tangkeys, turns, ui
 
 
 def examples(doc, key):
@@ -19,6 +19,12 @@ def examples(doc, key):
 
 
 class Examples(ks.Base):
+    def test_linked_names(self):
+        for doc in ("network", "network-reference"):
+            text = (Path(ks.ROOT) / "docs" / (doc + ".md")).read_text()
+            self.assertIn("`papaya.%s`" % federation.alias_domain("blue-hill-k7m4"), text)
+            self.assertIn("`blue-hill.internal`", text)
+
     def test_gateway(self):
         fleet = ks.TestManage.two_masters_gateway(self, ["mesh", "gateway", "vip"], vip=True)
         render = cli.Renderer(fleet, self.roles, os.path.join(self.tmp, "out"), None, self.ms)

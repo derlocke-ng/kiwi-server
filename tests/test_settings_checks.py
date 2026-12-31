@@ -24,6 +24,8 @@ class Settings(server.Base):
         found = form.groups({}, [], data)
         machine = next(g for g in found if g["id"] == "base:Machine")
         labels = {f["name"]: f["label"] for f in machine["fields"]}
+        domain = next(f for f in machine["fields"] if f["name"] == "domain")
+        self.assertIn(".internal is reserved for private networks.", domain["help"])
         self.assertEqual((labels["network_label"], labels["domain"]), ("Network name", "Domain"))
         self.assertFalse(any(f["name"] == "network_label" for g in form.groups({}, [], data, "fig") for f in g["fields"]))
         for text in ('家 < & " 🥝', "🥝" * 40, "x", ""):

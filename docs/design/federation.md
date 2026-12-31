@@ -8,12 +8,10 @@ exit) rides the same link since 2.91.0 (The exit, below).
 
 ## The link
 
-One WireGuard tunnel between the two masters on an interface of its own. The VPN server routes
-each machine's or device's address to it. The link carries the other network's VPN subnet,
-a /16. A small `federation` module: per linked network a WireGuard key
-pair, the linked network's master as endpoint, `AllowedIPs` its VPN subnet. VPN subnets never overlap: every network has its own
-/16 (10.9, 10.10, 10.11 …), and its own domain, since each side's DNS sends the other's domain
-to the other (`federate` refuses both).
+The masters communicate over a separate WireGuard interface.
+The VPN server routes each machine or device through the tunnel.
+Each partner has a key pair and a master endpoint. Its VPN subnet goes in `AllowedIPs`.
+A master translates a matching VPN subnet or domain at the link.
 
 ## What is shared
 
@@ -59,7 +57,8 @@ public: certificates, certificate requests and fingerprints.
 | `ca`, `cross` | this network's CA, and its cross certificate while a rotation is under way |
 | `trusts` | the fingerprint of the linked network's CA this network knows |
 | `machines`, `requests` | one domain on both sides: the machines here, and a certificate request for each one that needs a certificate for the name the other side gives it |
-| `signed`, `chain` | the certificates this network's CA signed for the other side's requests, those it does not have yet |
+| `alias` | This is the domain this network uses for the other side. |
+| `signed`, `chain` | This network sends the certificates its partner still needs and the proof for a separate signing key. |
 | `has`, `serves` | which of the other side's certificates are here, and which of them the machines' web servers show (`alias_cert` in each one's report; without a control node, whether the machine was applied since) |
 
 A report holds about 35 requests and 25 certificates at a time (RSA-4096); the next ones follow as soon as those
@@ -74,8 +73,8 @@ ten minutes), and the control node takes what is proven:
   the rotation ends it keeps the one before (`ca_was`), and goes back to it when the rotation is undone.
 - **A CA nothing proves** changes nothing. *Linked networks* says *Its CA changed: take its link
   file again*, and the audit log has it.
-- **A certificate for a machine here** as from a link file: signed by the linked network's CA, for the
-  machine's key now and its names there, and one a web server starts with.
+- **A machine certificate** must match the key and names, and the web server must be able to load it.
+  The partner's CA signs it directly or authenticates a signing key limited to the exact alias.
 - **Requests** are signed for the names this network gives the other one's machines, and no others.
 
 **A rotation of the CA, step by step.** One network rotates, the other one is linked to it:
@@ -288,12 +287,12 @@ kiwi2:
   domain: home
   seen_as:
     mesh: 10.209.0.0/16      # a free /16 here (not ours, not another partner's, not the LAN)
-    domain: kiwi2.home       # <their name>.<their domain>: inside their CA's name constraint
+    domain: kiwi2.internal
+  our_alias: kiwi.internal
 ```
 
-`federate` picks the alias (a free /16 at random, the linked network's name under the shared
-domain) and puts it in the link file, so the linked network learns how it is seen. Without a
-collision there is no `seen_as`, and everything stays as it is today.
+A new link uses the outside name under `.internal`. Existing aliases stay in place.
+The signed reply and the masters' reports carry the chosen alias, including a number if the first choice was taken.
 
 **Addresses.** A master translates only the connections it starts towards a linked network, into
 that network's real addresses: the wire carries the linked network's real address as destination
@@ -306,43 +305,19 @@ address of its alias for A, to its own real address: nothing to do there but its
 is in that space). The answer goes back untouched; A's conntrack undoes both mappings. The
 linked network's peer on `wg-fed` allows its real VPN subnet and its alias here.
 
-**Names.** A's Pi-hole forwards `kiwi2.home` to a small DNS proxy on A's master (it belongs to
-the link, one container): it asks B's DNS for `x.home` and gives back `x.kiwi2.home` with the
-address moved into `10.209`. Pi-hole's own address rewriting (`alias=`) cannot do it: it would
-change A's own names too.
+**Names.** A's Pi-hole sends queries for `kiwi2.internal` to the DNS proxy on A's master.
+It asks B for `x.home` and replies with `x.kiwi2.internal` and the translated address.
 
-**Certificates.** B adds the alias names to the certificates of what it shares with A
-(`cloud.papaya.kiwi2.home` beside `cloud.papaya.home`), built in 2.216.0. `federate` refuses an
-alias that is one of A's own host names.
-
-How A's devices come to trust B's certificates, two cases, decided on 19 November 2026:
-
-- *B has a domain of its own* (`internal`), built in 2.222.0: B's link file carries its CA
-  certificate, and `federate` keeps it in A's `federation.yaml` (`ca:`). A's devices may import
-  it as it is when its name constraint permits only B's domain or names below it, and nothing
-  of A's domain, above or below. Then A's control page offers it under *Linked networks* (with
-  its fingerprint), Kiwi Server's *Linked networks* saves it, `kiwi-server federate FLEET --ca B`
-  prints it, and `kiwi-server connect` puts it into this controller's browsers beside A's own. A
-  CA without a name constraint, or one that permits other names, is not offered, and the control
-  page says why. The CA stays out of the machines' settings.
-- *B has A's domain* (translated): B's CA is constrained to `home` too, so importing it would let
-  B sign A's own names. Instead A's CA signs B's alias names for the TLS keys of B's machines,
-  built in 2.226.0 for one admin: `federate A B` has A's CA sign `papaya.kiwi2.home` and
-  `*.papaya.kiwi2.home` for the TLS key of each of B's machines that has a certificate, into B's
-  `secrets/ca/hosts/<host>/alias-<A>.pem`. B's nginx (kiwi-modules 0.99.0) gives the alias names
-  a server block of their own with it (SNI), same rules and locations. A's devices trust it
-  through A's own CA; nothing of B's is imported. It is used only while it fits the machine's TLS
-  key: a certificate of B's own issued again brings a new TLS key, and nginx would not start with
-  the old one, so the render leaves it out and says to link again. A machine without a
-  certificate yet gets one after its first apply and a second `federate`. Since 2.227.0 a machine
-  keeps its TLS key when its own certificate is issued again, so what a linked network signed
-  still fits. Between two admins (2.227.0): each link file carries a certificate request per
-  machine (public: the TLS key's public half); the side that sees the other translated signs them
-  on `--accept` into `<it>.signed-for-<partner>.yaml`, which goes back and is taken with
-  `--accept` too, only for this network, signed by the CA in the linked network's link file, for
-  the machine's TLS key and its names. Between two control nodes the certificates go over the link and
-are signed again before they run out ([what the masters tell each
-other](#what-the-masters-tell-each-other)); no file has to go back.
+**Certificates.** If the domains differ, A can offer B's CA only when its constraints allow B's names and none of A's.
+For matching domains A signs the alias names for B's machine keys.
+If A's CA cannot sign those names, A makes a separate CA restricted to B's alias.
+A's devices import that certificate. A cross certificate proves to B that A vouched for the signing key.
+B checks the signature, key, names and constraints before accepting the certificate.
+B keeps the result in `secrets/ca/hosts/<host>/alias-<A>.pem`.
+B's nginx serves the alias certificate separately so the local admin pages keep their own valid certificate.
+It uses that certificate only while it is valid and matches the machine's TLS key.
+The [masters exchange requests](#what-the-masters-tell-each-other) to renew the certificates.
+See [Linked networks](../network-reference.md#linked-networks) for the file exchange.
 
 **What does not change.** `share` and `from` are written in the linked network's own words, as
 now; the TXT records, the Network map and Access rules show the alias names.

@@ -19,6 +19,7 @@ import os
 import sys
 import re
 import time
+import unicodedata
 import urllib.parse
 
 import yaml
@@ -227,7 +228,7 @@ DEFAULTS = {
 
 # The top-level label of the fleet's domain decides whether a name can leak or
 # be registered by a stranger:
-#   home corp mail   ICANN will not delegate these — too much private use already
+#   home corp mail   not given out today
 #   internal         reserved for private use (2024); arpa: home.arpa is the IETF's
 #   test             reserved for testing, never delegated
 #   local            mDNS (RFC 6762): Apple devices and systemd-resolved never ask a DNS server
@@ -260,6 +261,17 @@ def network_label(value):
     return value
 
 
+def dns_label(name):
+    """The short label shared by setup and link files. An empty label needs a fallback."""
+    name = unicodedata.normalize("NFC", name).casefold().translate(str.maketrans({
+        "ä": "ae", "ö": "oe", "ü": "ue", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l"}))
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+    return re.sub("[^a-z0-9]+", "-", plain).strip("-")[:20].rstrip("-")
+
+
+DOMAIN_HELP = ".internal is reserved for private networks. .home, .corp and .mail are not given out today."
+
+
 def domain_advice(domain):
     """(level, message) about a fleet domain, or None when it is a safe choice."""
     d = str(domain or "").strip().strip(".").lower()
@@ -269,19 +281,18 @@ def domain_advice(domain):
     if tld in PRIVATE_TLDS:
         return None
     if tld == "local":
-        return ("error", "domain %r: .local is mDNS — Apple devices and systemd-resolved never ask a DNS "
-                         "server for it; use .home (the default), .internal, .corp or .mail" % d)
+        return ("error", "The ending .local is mDNS. Apple devices and systemd-resolved do not ask your DNS server for it. "
+                         "Use .internal instead.")
     if tld == "lan":
         return ("warning", "domain %r: .lan is what OpenWrt and many routers use for their own LAN names; "
                            "such a router answers *.lan itself and never forwards the network's names to the "
                            "master unless its local domain is changed" % d)
     if public_domain(d):
-        return ("warning", "domain %r: .%s is a public top-level domain — a lookup that escapes the VPN "
-                           "reaches its registry, and anyone can register %s with a browser-trusted "
-                           "certificate; .home, .internal, .corp and .mail can never be delegated" % (d, tld, d))
-    return ("warning", "domain %r: .%s is not reserved for private use — if it is ever delegated as a "
-                       "public TLD the network's names can leak or be registered by others; .home, .internal, "
-                       ".corp and .mail are safe" % (d, tld))
+        return ("warning", ".%s is a public top-level domain. DNS requests outside the VPN can reveal your names. "
+                           "Others can register names there and get certificates for them. " % tld + DOMAIN_HELP)
+    return ("warning", ".%s is not reserved for private use. If it becomes public, others could register your names. " % tld
+            + DOMAIN_HELP)
+
 
 # Lists where a host ADDS to the defaults instead of replacing them.
 EXTEND_LISTS = {("admin", "ssh_keys")} | {(s.BLOCK, key) for s in _BLOCKS for key in s.EXTEND}
@@ -304,7 +315,7 @@ def unknown_keys(block, roles, where):
         return []
     known = set(DEFAULTS) | set(roles or ())
     if where == "defaults":
-        known.add("network_label")
+        known.update(("network_label", "outside_name"))
     errs = []
     for k in block:
         if k in known:
@@ -932,6 +943,7 @@ class Fleet:
         # A display name belongs to the fleet alone. No machine inherits it.
         defaults = _sections(self.defaults_raw, "defaults")
         label = defaults.pop("network_label", None)
+        defaults.pop("outside_name", None)
         self.defaults = deep_merge(DEFAULTS, defaults)
         # These are read from the defaults alone. An empty value has always meant there is nothing to do.
         for key in ("recovery", "lan"):

@@ -15,7 +15,8 @@
       internet: true                 # … which that partner allows with this, in its own file
       seen_as:                       # only when its mesh or domain is this network's own:
         mesh: 10.209.0.0/16          #   how it is seen here (federate picks a free /16) …
-        domain: kiwi2.home           #   … and its names (<its name>.<its domain>)
+        domain: kiwi2.internal       #   … and its names here
+      our_alias: kiwi.internal       # how that network sees this one
       ca: |                          # its CA's certificate, from its card: offered to this
         -----BEGIN CERTIFICATE-----  #   network's devices when it can sign only its own names
         ...
@@ -34,6 +35,7 @@ import hashlib
 import ipaddress
 import os
 import re
+import secrets
 
 import yaml
 
@@ -42,7 +44,7 @@ from .util import KiwiError
 
 FILE = "federation.yaml"
 KEYS = ("endpoint", "public_key", "mesh", "domain", "dns", "share", "from", "as", "exit", "internet", "groups", "seen_as", "ca",
-        "ca_was", "ca_since", "ended")
+        "ca_was", "ca_since", "ended", "our_alias", "alias_ca")
 
 _P = 2 ** 255 - 19
 
@@ -193,11 +195,54 @@ def alias_label(name):
     return re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-") or "partner"
 
 
+def alias_domain(name, number=1):
+    """The first choice is the outside name. Leave room for a number even on older long names."""
+    suffix = "" if number == 1 else "-%d" % number
+    return alias_label(name)[:63 - len(suffix)].rstrip("-") + suffix + ".internal"
+
+
+def numbered_alias(name, alias):
+    number = re.search(r"-([1-9][0-9]{0,8})\.internal$", str(alias))
+    return bool(number and int(number[1]) >= 2 and alias == alias_domain(name, int(number[1])))
+
+
+def initial_alias(name, domain):
+    """Both networks already know that the shared domain is taken."""
+    first = alias_domain(name)
+    return alias_domain(name, 2) if first == domain.lower().strip(".") else first
+
+
 def our_alias(name, domain, found):
-    """How partners with this network's own domain see it: <its name>.<domain>; None when none has."""
-    if any(str(p.get("domain") or "").lower() == str(domain).lower() for p in found.values()):
-        return "%s.%s" % (alias_label(name), domain)
+    """A new link records both directions. An older link used the shared domain."""
+    for partner, p in found.items():
+        if str(p.get("domain") or "").lower() == str(domain).lower():
+            if p.get("our_alias"):
+                return p["our_alias"]
+            other = (p.get("seen_as") or {}).get("domain")
+            if other == alias_domain(partner):
+                return initial_alias(name, domain)
+            return "%s.%s" % (alias_label(name), domain)
     return None
+
+
+def take_alias(fleet, partner, entry, alias):
+    """A partner may number our outside name if its first choice was taken. It cannot pick another domain."""
+    domain = str(fleet.defaults.get("domain") or "home")
+    name = network_name(fleet.dir, domain)
+    current = our_alias(name, domain, {partner: entry})
+    if not alias or alias == current:
+        return current
+    if (current != initial_alias(name, domain) or not numbered_alias(name, alias)
+            or alias in own_domains(fleet) or alias in [h.hostname.lower() for h in fleet.hosts.values()]):
+        raise KiwiError("The other network sent an unexpected name for this network.")
+    return alias
+
+
+def save_alias(fleet, partner, alias):
+    data = _links(fleet.dir)
+    if data[partner].get("our_alias") != alias:
+        data[partner]["our_alias"] = alias
+        util.write_text(fleet.resolve_path(FILE), dump(data), 0o644)
 
 
 def _links(fleet_dir):
@@ -209,12 +254,30 @@ def _links(fleet_dir):
     return data if isinstance(data, dict) else {}
 
 
-def network_name(fleet_dir, domain=""):
-    """This network's name in its link files. A linked network knows it by it (as <name>.<domain> when it has
-    this network's domain, and signs its machines' names under it), so once linked it stays: each link keeps
-    the name it was made with (our_name); links made before that kept none: its folder's, as then. Not linked
-    yet: its folder's (~/kiwi2: kiwi2), unless the network has a control node, whose folder (/fleet) says
-    nothing of it: its domain's first label then, on the node and on its computers alike."""
+def ensure_name(fleet):
+    """Only link writers call this. Read again under the lock in case another writer got there first."""
+    from . import fleettext
+    with util.dir_lock(fleet.dir, None):
+        text = util.read_text(fleet.path)
+        data = yaml.safe_load(text)
+        defaults = dict(data.get("defaults") or {})
+        if defaults.get("outside_name"):
+            if not _NAME.fullmatch(str(defaults["outside_name"])):
+                raise KiwiError("The outside name in the fleet file is invalid.")
+            return str(defaults["outside_name"])
+        domain = str(defaults.get("domain") or "home").strip(".").split(".")[0]
+        label = config.dns_label(config.network_label(defaults.get("network_label"))) or config.dns_label(domain) or "home"
+        name = label + "-" + "".join(secrets.choice("abcdefghjkmnpqrstuvwx23456789") for _ in range(4))
+        updated = fleettext.put(text, ["defaults", "outside_name"], name)
+        if updated is None:
+            data["defaults"] = dict(defaults, outside_name=name)
+            updated = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1000)
+        util.write_text(fleet.path, updated, 0o600)
+        return name
+
+
+def network_name(fleet_dir, domain="", outside=None):
+    """Read the name without making one. Links made before our_name used the folder."""
     folder = os.path.basename(os.path.abspath(fleet_dir).rstrip("/"))
     links = _links(fleet_dir)
     kept = [str(x["our_name"]) for x in links.values() if isinstance(x, dict) and x.get("our_name")
@@ -223,6 +286,13 @@ def network_name(fleet_dir, domain=""):
         return max(kept, key=kept.count)        # one name in every link; else the most common, the first of those
     if links:
         return folder
+    if outside is None:
+        path = os.path.join(fleet_dir, "fleet.yaml")
+        if os.path.isfile(path):
+            defaults = (yaml.safe_load(util.read_text(path)) or {}).get("defaults") or {}
+            outside = defaults.get("outside_name")
+    if outside and _NAME.fullmatch(str(outside)):
+        return str(outside)
     if os.environ.get("KIWI_CONTROL_HOST") or fleetstate.kept_elsewhere(fleet_dir):
         label = str(domain or "").strip(".").split(".")[0].lower()
         if LABEL.fullmatch(label):
@@ -305,8 +375,7 @@ def field_problems(name, spec, card=True):
 
     numbers = r"0-9A-Fa-f.:/\[\]"
     if not (_NAME.fullmatch(name if isinstance(name, str) else "") if card else only(r"A-Za-z0-9._-", name)):
-        bad.append("its name is made of letters, digits, dots, dashes and underscores (a network's name is its "
-                   "folder's: the other side renames it)")
+        bad.append("Its name can contain letters, digits, dots, dashes and underscores.")
     endpoint = spec.get("endpoint")
     if not ((_address(endpoint) or _HOST.fullmatch(endpoint if isinstance(endpoint, str) else "")) if card
             else only(r"A-Za-z0-9.:_\[\]-", endpoint)):
@@ -335,7 +404,9 @@ def field_problems(name, spec, card=True):
                             or (not unset(seen.get("mesh")) and not only(numbers, seen["mesh"]))
                             or (not unset(seen.get("domain")) and not only(r"A-Za-z0-9._-", seen["domain"]))):
         bad.append("seen_as is {mesh: a VPN subnet, domain: a name ending}")
-    for k in ("ca", "ca_was"):
+    if not card and spec.get("our_alias") and not (isinstance(spec["our_alias"], str) and _HOST.fullmatch(spec["our_alias"])):
+        bad.append("The alias must be a domain.")
+    for k in ("ca", "ca_was", "alias_ca"):
         ca = spec.get(k)
         if not unset(ca) and (not only(r"A-Za-z0-9+/=\n -", ca) or (card and not ca.startswith("-----BEGIN CERTIFICATE-----"))):
             bad.append("%s is not a certificate" % k)
@@ -420,6 +491,14 @@ def ca_offer(entry, own_domain, permitted, side="cli"):
     return True, "it can sign names under .%s only" % ", .".join(permitted)
 
 
+def device_ca(entry):
+    """A local alias CA replaces the partner CA only for devices. The usual offer checks still apply."""
+    alias = (entry.get("seen_as") or {}).get("domain")
+    if entry.get("alias_ca") and alias and alias.endswith(".internal"):
+        return dict(entry, domain=alias, ca=entry["alias_ca"], ca_was=None)
+    return entry
+
+
 def for_nodes(found, own_domain, ranges=()):
     """What a node needs to ask a linked network's services itself (StackSpec.linked in kiwi-modules), as Nextcloud does for a
     share between two clouds: the VPN subnet it sees the network at, and its CA where `ca_offer` offers it; while that CA
@@ -428,6 +507,7 @@ def for_nodes(found, own_domain, ranges=()):
     from . import certs
     out = []
     for name, p in sorted((found or {}).items()):
+        p = device_ca(p)
         cas = []
         for pem in (p.get("ca"), p.get("ca_was")):
             try:
@@ -545,11 +625,12 @@ def inject(fleet_dir, data):
                 block[app] = {k: v for k, v in there.items() if k != "federation"}
     if not found:
         return
-    for p in found.values():                # the partner's CA is for this network's devices, not its machines
-        for k in ("ca", "ca_was", "ca_since", "ended"):
-            p.pop(k, None)
     defaults = data.get("defaults") or {}
     domain = defaults.get("domain") or "home"
+    alias = our_alias(network_name(fleet_dir, domain), domain, found)
+    for p in found.values():                # the partner's CA is for this network's devices, not its machines
+        for k in ("ca", "ca_was", "ca_since", "ended", "our_alias", "alias_ca"):
+            p.pop(k, None)
     mesh = (defaults.get("master") or {}).get("mesh_subnet") or "10.8.0.0/16"
     masters = [cfg.get("master") or {} for cfg in (data.get("hosts") or {}).values() if isinstance(cfg, dict)
                and (cfg.get("role") or defaults.get("role")) == "master"]
@@ -564,7 +645,6 @@ def inject(fleet_dir, data):
             # this master's own address on the link: one the partner does not have itself
             sa["link"] = str(ipaddress.ip_address(int(ipaddress.ip_network(mesh, strict=False).broadcast_address) - 1))
             p["seen_as"] = sa
-    alias = our_alias(network_name(fleet_dir, domain), domain, found)
     for name, cfg in (data.get("hosts") or {}).items():
         if not isinstance(cfg, dict):
             continue
@@ -578,7 +658,7 @@ def inject(fleet_dir, data):
             block["vpn-server"] = dict(block["vpn-server"] or {}, federation=found)
         else:
             rules = node_rules(found, name, domain)
-            if alias:                    # a partner sees this network as <its name>.<domain>: its nginx answers that too
+            if alias:
                 rules = dict(rules or {}, alias={"domain": domain, "as": alias})
             if rules:
                 block["reverse-proxy"] = dict(block.get("reverse-proxy") or {}, federation=rules)
@@ -609,11 +689,14 @@ def card_text(name, entry, requests=None):
 LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
 
-def signed_text(by, them, certs):
+def signed_text(by, them, certs, alias=None):
     """What a network sends back to a partner whose machines' names it signed: {machine: fullchain}."""
+    data = {"federation-signed": 1, "by": by, "for": them, "certs": dict(sorted(certs.items()))}
+    if alias:
+        data["alias"] = alias
     return ("# %s's certificates for %s's machines, as %s calls them (kiwi-server link NETWORK --accept THIS). "
             "Nothing secret.\n" % (by, them, by)
-            + yaml.dump({"federation-signed": 1, "by": by, "for": them, "certs": dict(sorted(certs.items()))},
+            + yaml.dump(data,
                         Dumper=_Dumper, sort_keys=False, default_flow_style=None, allow_unicode=True))
 
 

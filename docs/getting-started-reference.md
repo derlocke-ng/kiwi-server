@@ -85,9 +85,10 @@ kiwi-server next                # does the next step and says what it did; run i
 
 `init` first lists the requirements: a master (the one machine reachable from
 the Internet, usually a small rented server), a machine on site for your
-files, a USB stick. Then it asks five things: where the master runs, its
-public IP address, how your devices reach the Internet, what the
-machine on site does, and where backups go. "No master yet"
+files, a USB stick. It asks for the network name first.
+Leave the advanced domain blank to use a name like `blue-hill.internal` for *Blue Hill*, or `home` without a name.
+Next it asks where the master runs, its public IP address and how devices reach the Internet.
+Then you choose what the machine on site does and where backups go. "No master yet"
 is an answer too: the machines on site then answer at their own addresses,
 on site only, and the first one answers for their names. A master can come
 later ([A network without a master](design/no-master.md)). Everything else

@@ -33,9 +33,8 @@ defaults:
   target: ucore
   role: bare
   domain: home                      # host "papaya" becomes papaya.home unless hostname: is set.
-                                    # .home is never delegated as a public TLD (.kiwi is one,
-                                    # and anyone can register papaya.kiwi); .internal is the
-                                    # reserved alternative. Names are service.hostname.home.
+                                    # .internal is reserved for private networks.
+                                    # .home, .corp and .mail are not given out today.
   timezone: Europe/Berlin
   locale: en_US.UTF-8
   keyboard: de

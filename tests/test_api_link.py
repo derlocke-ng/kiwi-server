@@ -19,7 +19,7 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import ROOT, StoreBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import control as controlmod, federation as fedmod, fleettext, util  # noqa: E402
+from kiwiserver import control as controlmod, federation as fedmod, fleettext, store, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 PW = "a long enough password"
@@ -105,6 +105,10 @@ class TestLinkApi(StoreBase):
 
     def fleet_file(self):
         return yaml.safe_load(util.read_text(os.path.realpath(self.c.fleet_path)))
+
+    def saved_name(self):
+        data = store.decrypt_file(self.c._key(), os.path.join(self.dir, "fleet.yaml.age"))
+        return yaml.safe_load(data)["defaults"].get("outside_name")
 
     def audit(self, n=1):
         return [(e["user"], e["what"]) for e in self.c.audit_tail(n)]
@@ -207,6 +211,53 @@ class TestLinkApi(StoreBase):
         self.assertNotIn("clients", self.fleet_file())
 
     # ---- this network's link file ------------------------------------------------------------------------------
+    def test_equal_networks_exchange_files_and_sign_both_ways(self):
+        import copy
+        from kiwiserver import certs, config, linkinfo, web
+
+        other = copy.copy(self)
+        other.dir = os.path.join(self.tmp, "other", "node")
+        os.makedirs(other.dir)
+        other.c = controlmod.Control(os.path.join(other.dir, "fleet.yaml"), run_dir=os.path.join(self.tmp, "other-ram"),
+                                     kiwi_cmd=[sys.executable, "-c", KIWI])
+        self.enterContext(mock.patch.object(other.c, "controller", lambda t: "phone" if t == "tok" else None))
+        other.server, port = serve_app(self, web.make_app(other.c), log_level="error")
+        other.url = "http://127.0.0.1:%d" % port
+
+        def post(node, path, body=None):
+            code, out, _headers = node.call("POST", "/api/federation/" + path, body)
+            self.assertEqual(code, 200, out)
+            return out
+
+        for node in (self, other):
+            node.network(dict(WITH_MASTER, domain="home", network_label="Hütte", **{"nodes.0.name": "mango"}))
+            self.assertEqual(node.page("/federation")[0], 200)
+            self.assertEqual(node.call("GET", "/api/federation")[0], 200)
+            self.assertNotIn("outside_name", node.fleet_file()["defaults"])
+            f = config.Fleet.load(node.c.fleet_path)
+            certs.ensure_host_cert(linkinfo.ca_dir(f), "mango.home")
+            node.card = post(node, "invite")["card"]
+            node.name = node.fleet_file()["defaults"]["outside_name"]
+            self.assertEqual(yaml.safe_load(node.card)["name"], node.name)
+            self.assertRegex(node.name, r"^huette-[a-z2-9]{4}$")
+        self.assertNotEqual(self.name, other.name)
+        for node, peer in ((self, other), (other, self)):
+            row = post(node, "accept", {"card": peer.card})
+            self.assertEqual(row["domain"], peer.name + ".internal")
+            self.assertIn(row["domain"], node.page("/federation")[1])
+            self.assertNotEqual(row["mesh"], "10.141.0.0/16")
+            peer.reply = row["signed"]["text"]
+            self.assertTrue(certs.signed_by(yaml.safe_load(peer.reply)["certs"]["mango"], row["ca"]))
+        for node, peer in ((self, other), (other, self)):
+            post(node, "accept", {"card": node.reply})
+            f = config.Fleet.load(node.c.fleet_path)
+            self.assertEqual(linkinfo.told(f)[peer.name]["requests"], {})
+            self.assertIn("mango." + node.name + ".internal", certs.cert_names(linkinfo.alias_path(f, peer.name, "mango")))
+            post(node, "end", {"name": peer.name})
+            self.assertFalse(node.c.federation())
+            self.assertEqual(yaml.safe_load(post(node, "invite")["card"])["name"], node.name)
+            self.assertEqual(post(node, "accept", {"card": peer.card})["domain"], peer.name + ".internal")
+
     def test_the_link_file_is_the_pages(self):
         self.network()
         before = self.c.audit_tail(50)
@@ -216,7 +267,8 @@ class TestLinkApi(StoreBase):
         self.assertIsNone(out["until"])
         self.assertEqual(headers.get("Cache-Control"), "no-store")
         card = yaml.safe_load(out["card"])
-        self.assertEqual((card["federation"], card["name"], card["endpoint"]), (1, "node", "203.0.113.7"))
+        self.assertEqual((card["federation"], card["name"], card["endpoint"]), (1, self.fleet_file()["defaults"]["outside_name"], "203.0.113.7"))
+        self.assertEqual(self.saved_name(), card["name"])
         self.assertEqual(fedmod.field_problems(card["name"], card), [])
         self.assertNotIn("PRIVATE", out["card"])
         self.assertNotIn("secret", out["card"].split("\n", 1)[1].lower())                # the link key's public half
@@ -225,7 +277,7 @@ class TestLinkApi(StoreBase):
         self.assertEqual(self.call("POST", "/api/federation/invite", {})[0], 200)
         st, out, _h = self.call("POST", "/api/federation/invite", {"name": "x", "share": ["mango"]})
         self.assertEqual((st, sorted(out["wrong"])), (400, ["name", "share"]))
-        self.assertEqual(self.c.audit_tail(50), before)                                   # nothing changes, nothing to log
+        self.assertEqual(self.c.audit_tail(50), before)
         self.no_leftovers()
 
     def test_a_network_without_a_master_has_no_link_file(self):
@@ -235,18 +287,15 @@ class TestLinkApi(StoreBase):
         self.assertIn("needs exactly one master", out["error"])
 
     # ---- their link file ---------------------------------------------------------------------------------------
-    def test_a_taken_name_tells_the_controller_which_network_has_it(self):
+    def test_a_taken_name_gets_a_number(self):
         self.network()
         path, domain = "/api/federation/accept", self.fleet_file()["defaults"]["domain"]
         self.assertEqual(self.call("POST", path, {"card": their_card("My_Net", domain=domain)})[0], 200)
         third = their_card("my-net", domain=domain, mesh="10.78.0.0/16", endpoint="192.0.2.4", public_key=key(9))
         st, out, _h = self.call("POST", path, {"card": third, "again": True})
-        self.assertEqual(st, 400, out)
-        self.assertIn("My_Net", out["wrong"]["card"])
-        self.assertIn("my-net." + domain, out["error"])
-        self.assertIn("different name", out["error"])
-        self.assertNotIn(self.dir, out["error"])
-        self.assertEqual(list(self.c.federation()), ["My_Net"])
+        self.assertEqual(st, 200, out)
+        self.assertEqual(out["domain"], "my-net-2.internal")
+        self.assertEqual(list(self.c.federation()), ["My_Net", "my-net"])
 
     def test_an_empty_list_turns_a_groups_exit_off(self):
         self.network()
@@ -275,6 +324,10 @@ class TestLinkApi(StoreBase):
         self.assertNotIn(self.c.fleet_dir, said)
         self.assertEqual(said_cli_only(out["said"]), [])
         self.assertEqual(self.audit(), [("phone", "linked with another network (its link file taken)")])
+        outside = self.fleet_file()["defaults"]["outside_name"]
+        self.assertEqual(self.saved_name(), outside)
+        self.assertRegex(outside, "^home-[a-z2-9]{4}$")
+        self.assertEqual(fedmod.network_name(self.c.fleet_dir), outside)
         self.assertEqual(fedmod.partners(self.c.fleet_dir)["kiwi2"]["endpoint"], "198.51.100.9")
         self.no_leftovers()
         # linked already: said, nothing taken; with again, its link file again (a new address), what is set here kept
@@ -357,12 +410,14 @@ class TestLinkApi(StoreBase):
         for body, field in (({}, "card"), ({"card": "  "}, "card"), ({"card": 5}, "card"), ({"card": "x", "share": []}, "share")):
             st, out, _h = self.call("POST", "/api/federation/accept", body)
             self.assertEqual((st, field in out["wrong"]), (400, True), (body, out))
+        own = self.call("POST", "/api/federation/invite")[1]["card"]
+        mine = yaml.safe_load(own)["name"]
         for text, said in (("something else", "not a link file"),
                            (their_card(endpoint="203.0.113.7;id"), "endpoint is its master's address or name"),
                            ("federation: 1\nname: kiwi2\nmesh: 10.77.0.0/16\n", "the link file lacks endpoint, public_key"),
-                           (their_card("node"), "a network called node, as this one"),
-                           (yaml.safe_dump({"federation-signed": 1, "by": "nobody", "for": "node", "certs": {}}),
-                            "nobody is not a linked network of node")):
+                           (own, "This link file is your own network's. Take the other network's."),
+                           (yaml.safe_dump({"federation-signed": 1, "by": "nobody", "for": mine, "certs": {}}),
+                            "nobody is not a linked network of " + mine)):
             st, out, _h = self.call("POST", "/api/federation/accept", {"card": text})
             self.assertEqual(st, 400, (text, out))
             self.assertIn(said, out["error"])

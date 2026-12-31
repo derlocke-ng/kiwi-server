@@ -40,11 +40,13 @@ class TestPause(unittest.TestCase):
     """The app is let go on every way out of the read (25 Dec 2026: the standby lost its power in the middle of one, and the app
     stood still for more than a quarter of an hour)."""
     ASK = "rsync --server --sender -logDtpre.iLsfxCIvu --timeout=120 --numeric-ids . /srv/db/"
+    # (the sender and its guard may let an app go in the same moment: a state is there as a whole or not yet, never an empty file)
     PODMAN = """#!/bin/bash
 f=%(tmp)s/is.$2
+is() { echo "$1" > "$f.$$" && mv "$f.$$" "$f" && date +%%s%%N >> "$f.log"; }
 case $1 in
-pause) [ "$(cat "$f")" = running ] || exit 1; echo paused > "$f"; date +%%s%%N >> "$f.log" ;;
-unpause) [ "$(cat "$f")" = paused ] || exit 1; echo running > "$f"; date +%%s%%N >> "$f.log" ;;
+pause) [ "$(cat "$f")" = running ] || exit 1; is paused ;;
+unpause) [ "$(cat "$f")" = paused ] || exit 1; is running ;;
 inspect) cat "%(tmp)s/is.${@: -1}" ;;
 esac
 """
@@ -132,7 +134,6 @@ open("%(tmp)s/done", "w").close()
     def test_the_other_side_is_gone(self):
         p = self.read("hangs")
         _out, err = p.communicate(timeout=20)
-        # (once in CI on 26 Dec 2026 kn-web was '' here, not reproduced in 45 runs: what each stand-in did and when, for the next time)
         self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]), self.what_was_done(err))
         self.assertLess(self.stood(), 7)
         self.assertIn("the copy was ended, the app goes on: nothing moved for 2 seconds", err)

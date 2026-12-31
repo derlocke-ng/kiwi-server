@@ -1,4 +1,4 @@
-"""Kiwi Agent (74): a laptop's disk has a LUKS slot of its own for away from home, beside the one for home (docs/design/unlock.md, "Away from
+"""Kiwi Agent (76): a laptop's disk has a LUKS slot of its own for away from home, beside the one for home (docs/design/unlock.md, "Away from
 home"). A disk of its own here: its slots with their keys, and a clevis that asks its Tang servers."""
 import base64
 import hashlib
@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import desktop_keys
+import fake_token
 import test_clients
 from kiwiserver import away, clientagent, control, luks
 from test_unlock_away import PORT, Base as Network
@@ -26,38 +27,46 @@ AWAY_2 = {"t": 1, "pins": {"tang": [{"url": "http://vpn.example.org:%s" % PORT, 
 
 DISK = r'''#!%(python)s
 import json, os, sys
+sys.path.insert(0, "%(tests)s")
+import fake_token
 at, a = "%(t)s", sys.argv[1:]
 there = lambda n: os.path.exists(os.path.join(at, n))
 disk = json.load(open(at + "/slots"))
 size = int(open(at + "/size").read()) if there("size") else 3
 opt = lambda k: a[a.index(k) + 1] if k in a else None
 def keep(): json.dump(disk, open(at + "/slots", "w"))
+def cut(what):       # (a power cut right after it)
+    if there("cut." + what): os.remove(at + "/cut." + what); os.kill(os.getppid(), 9)
 if a[0] == "encrypt":
     print("j" * size)
 elif a[0] == "luks" and a[1] == "list":
     if there("no.list"): sys.exit(1)
     for n in sorted(disk, key=int):
-        if disk[n][1]: print("%%s: sss '%%s'" %% (n, json.dumps(disk[n][1])))
+        if disk[n][1]: print("%%s: sss '%%s'" %% (n, json.dumps(fake_token.shown(disk[n][1]))))
 elif a[0] == "luks" and a[1] == "pass":
     key, cfg = disk[opt("-s")]
     open(at + "/asked", "a").write(cfg["pins"]["tang"][0]["url"] + "\n")
-    if there("silent") or "vpn.example.org" in json.dumps(cfg): sys.exit(1)      # (nobody opened the one for away from home)
+    if "vpn.example.org" in json.dumps(cfg) and not there("public"): sys.exit(1)      # (nobody opened the one for away from home)
+    if "vpn.example.org" not in json.dumps(cfg) and (there("silent") or there("silent." + opt("-s"))): sys.exit(1)
     print(key)
 elif a[0] == "luks" and a[1] == "bind":
     if there("refuses") or sys.stdin.read() not in [k for k, _c in disk.values()]: sys.exit("no key available")
     n = opt("-s") or str(next(i for i in range(32) if str(i) not in disk))
     if n in disk: sys.exit("slot in use")
     disk[n] = ["key-%%s-%%d" %% (n, len(open(at + "/bound").readlines()) if there("bound") else 0), json.loads(a[-1])]
-    open(at + "/bound", "a").write(n + "\n"); keep()
+    open(at + "/bound", "a").write(n + "\n"); keep(); cut("bind")
 elif a[0] == "luks" and a[1] == "unbind":
     if there("keeps") or there("keeps." + opt("-s")): sys.exit(1)
-    del disk[opt("-s")]; keep()
+    del disk[opt("-s")]; keep(); cut("unbind")
+elif a[0] == "read-slot":
+    print(fake_token.token(disk[a[2]][1]))
 elif a[0] == "luksDump":
     if "--dump-json-metadata" in a:
         body = json.dumps({"keyslots": {}, "tokens": {}})
         print(body + "x" * (600 + sum(size + 448 for k, c in disk.values() if c) - len(body)))
     else:
-        print("Version: 2\nMetadata area: 16384 [bytes]\nKeyslots:\n" + "".join("  %%s: luks2\n\tKey: 512 bits\n" %% n for n in sorted(disk, key=int)) + "Tokens:\nDigests:")
+        print("Version: 2\nMetadata area: 16384 [bytes]\nKeyslots:\n" + "".join("  %%s: luks2\n\tKey: 512 bits\n" %% n for n in sorted(disk, key=int)) + "Tokens:\n" +
+              "".join("  %%s: clevis\n\tKeyslot:    %%s\n" %% (n, n) for n in sorted(disk, key=int) if disk[n][1]) + "Digests:")
 elif a[0] == "luksUUID":
     print("abcd-1234")
 elif a[0] == "open":
@@ -74,7 +83,8 @@ class TestTheDisk(Agent):
     def setUp(self):
         super().setUp()
         for name in ("clevis", "cryptsetup"):
-            self.w("bin/" + name, DISK % {"t": self.t, "python": sys.executable}, 0o755)
+            self.w("bin/" + name, DISK % {"t": self.t, "python": sys.executable, "tests": os.path.dirname(os.path.abspath(__file__))}, 0o755)
+        fake_token.reader(self.t + "/bin", 'clevis read-slot "$1" "$2"')
         self.w("bin/lsblk", "#!/bin/sh\necho '/dev/vda3 crypto_LUKS'\n", 0o755)
         self.w("bin/findmnt", "#!/bin/sh\nexit 1\n", 0o755)
         os.remove(self.t + "/bin/rpm-ostree")
@@ -92,11 +102,14 @@ class TestTheDisk(Agent):
             self.w("slots", json.dumps(slots))
         return {n: (json.loads(json.dumps(c))["pins"]["tang"][0]["adv"]["payload"] if c else "password") for n, (_k, c) in json.loads(self.read("slots")).items()}
 
-    def profiled(self, home=HOME, away=None, key="", rc=0):
+    def profiled(self, home=HOME, away=None, key="", rc=0, known=True):
+        """`known`: False, where the control node could not work out a policy that is None."""
         body = self.profile.decode()
-        for word, p in (("unlock", home), ("unlock_away", away)):
+        for word, p, none in (("unlock", home, "unbind"), ("unlock_away", away, "unbind_away")):
             if p:
                 body += "%s %s\n" % (word, base64.b64encode(self.text(p).encode()).decode())
+            elif known:
+                body += "%s yes\n" % none
         body = (body + ("disk_password %s\n" % key if key else "")).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
@@ -156,6 +169,75 @@ class TestTheDisk(Agent):
         self.profiled()
         self.assertEqual((self.disk(), self.read("state/away.json"), self.facts().get("away_to")), ({"0": "password", "1": "home"}, "", None))
         self.assertIn("no longer unlocks away from home", self.read("logged"))
+
+    def test_a_policy_that_is_not_known_changes_nothing(self):
+        """The control node could not read the Tang servers' keys: that is no switch that went off."""
+        self.profiled(away=AWAY)
+        for home in (HOME, None):
+            self.profiled(home=home, known=False)
+            self.assertEqual((self.disk(), self.read("state/away.slot")), ({"0": "password", "1": "home", "31": "away"}, "31\n"))
+        self.assertEqual(self.read("bound").split(), ["31"])
+
+    def test_what_a_new_binding_for_home_left_is_never_the_one_for_away(self):
+        """The note of a cut names the slots from before it. The one for away from home came later: its public part answers (Automatic), so it was
+        taken for the home's, and the home's went."""
+        for silent, left, home in (("silent.1", ["2"], "2"), ("silent.2", ["1"], "1"), ("silent", ["1", "2"], "1")):
+            with self.subTest(silent=silent):
+                self.disk({"0": ["my-own", None], "1": ["key-home", HOME], "2": ["key-new", HOME_2], "31": ["key-away", AWAY]})
+                for f, text in {"unlock.slot": "1", "unlock.sum": "older", "unlock.before": "1 \n%s\n1" % hashlib.sha256(self.text(HOME_2).encode()).hexdigest(),
+                                "away.slot": "31", "away.sum": hashlib.sha256(self.text(AWAY).encode()).hexdigest(), "away.json": self.text(AWAY)}.items():
+                    self.w("state/" + f, text + "\n" * (f != "away.json"))
+                self.w("public", "")
+                self.w(silent, "")
+                self.profiled(home=HOME_2, away=AWAY)
+                os.remove(self.t + "/" + silent)
+                have = self.disk()
+                self.assertEqual((have["0"], have["31"], self.read("state/away.slot")), ("password", "away", "31\n"))
+                self.assertEqual((sorted(set(have) - {"0", "31"}), self.read("state/unlock.slot")), (left, home + "\n"))
+
+    def test_the_slot_for_away_is_no_other_way_in(self):
+        """Its key answers nobody On demand, and it goes with its switch: a disk with nothing else keeps its binding for home."""
+        self.disk({"1": ["key-home", HOME], "31": ["key-away", AWAY]})
+        self.w("state/away.slot", "31\n")
+        self.w("keeps.31", "")
+        self.profiled(home=None)
+        self.assertEqual(self.disk(), {"1": "home", "31": "away"})
+        self.assertIn("another way to open it could not be confirmed", self.read("logged"))
+
+    def test_the_slot_for_away_proves_nothing(self):
+        """The network's old LUKS password goes off a disk only when another way in is proven."""
+        self.disk({"0": ["the-old-one", None], "1": ["key-home", HOME], "31": ["key-away", AWAY]})
+        self.w("state/away.slot", "31\n")
+        self.w("public", "")
+        def proof():
+            code = "st=%s/state dev=/dev/vda3 current=own drop=([0]=x) KIWI_CLEVIS_WAIT=5\n%s\nhead=$(cryptsetup luksDump $dev); active=$(disk_slots <<< \"$head\")\n" \
+                   "disk_proof '' && echo $survivor" % (self.t, clientagent.RETIRE)
+            return subprocess.run(["bash", "-c", code], capture_output=True, text=True, env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"])).stdout
+        self.assertEqual(proof(), "1\n")
+        self.w("silent", "")
+        self.assertEqual(proof(), "")
+
+    def test_a_power_cut_while_it_is_bound(self):
+        self.w("cut.bind", "")
+        self.profiled(away=AWAY, rc=-9)
+        self.assertEqual((self.disk()["31"], self.read("state/away.slot"), self.read("state/away.rollback")), ("away", "", "31\n"))
+        self.later()
+        self.run_agent()
+        self.run_agent()
+        self.assertEqual((self.disk(), self.read("state/away.slot"), self.read("state/away.rollback")),
+                         ({"0": "password", "1": "home", "31": "away"}, "31\n", ""))
+
+    def test_a_power_cut_after_the_one_before_went(self):
+        """Its old number is free then, so the next one gets it: that is no old one to be removed."""
+        self.profiled(away=AWAY)
+        self.w("cut.unbind", "")
+        self.profiled(away=AWAY_2, rc=-9)
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "30": "away-new"})
+        self.later()
+        self.run_agent()
+        self.run_agent()
+        self.assertEqual((self.disk(), self.read("state/away.slot"), self.facts()["away_to"]),
+                         ({"0": "password", "1": "home", "31": "away-new"}, "31\n", hashlib.sha256(self.text(AWAY_2).encode()).hexdigest()[:12]))
 
     def test_an_os_image_without_the_part_gets_no_slot(self):
         """Clevis there asks for both slots in turn, the first time before there is a network: at home the public port opened the disk (lab)."""
@@ -406,10 +488,12 @@ class TestThePolicy(Network):
         f = self.public()
         lines = clientagent.profile(f, "dev-1", unlock=HOME, away=AWAY).decode().splitlines()
         self.assertEqual([json.loads(base64.b64decode(x.split(" ")[1])) for x in lines if x.startswith("unlock")], [HOME, AWAY])
-        self.assertFalse([x for x in clientagent.profile(f, "dev-1", away=AWAY).decode().splitlines() if x.startswith("unlock")])
+        none = clientagent.UNBIND       # (none: said. Not known: no line, and nothing changes on the disk)
+        for home, off, want in ((None, AWAY, []), (none, AWAY, ["unbind yes"]), (HOME, none, ["unbind_away yes"]), (none, none, ["unbind yes", "unbind_away yes"]), (HOME, None, [])):
+            self.assertEqual([x for x in clientagent.profile(f, "dev-1", unlock=home, away=off).decode().splitlines() if x.startswith(("unbind", "unlock_away"))], want)
 
     def test_the_control_node_keeps_the_last_answer_but_takes_none_for_none(self):
-        c, f = mock.Mock(run=self.tmp, fleet_path="x", fleet_dir=self.tmp, kiwi=["kiwi-server"]), self.public()
+        c, f, none = mock.Mock(run=self.tmp, fleet_path="x", fleet_dir=self.tmp, kiwi=["kiwi-server"]), self.public(), clientagent.UNBIND
         said = []
 
         def run(argv, **_k):
@@ -419,8 +503,11 @@ class TestThePolicy(Network):
         ask = lambda: control.Control._client_unlock(c, f, "dev-1", away=True)       # noqa: E731
         with mock.patch.object(control.subprocess, "run", run):
             said += [(0, json.dumps(AWAY)), (1, ""), (0, "{}")]
-            self.assertEqual([ask(), ask(), ask()], [AWAY, AWAY, None])
-            self.assertIsNone(control.Control._client_unlock(c, f, "dev-book", away=True))
+            self.assertEqual([ask(), ask(), ask()], [AWAY, AWAY, none])
+            self.assertIs(control.Control._client_unlock(c, f, "dev-book", away=True), none)
+            os.remove(os.path.join(self.tmp, "client-unlock", "dev-1.away.json"))
+            said += [(1, "")]
+            self.assertIsNone(ask())                    # (nothing heard yet, no answer now: not known)
 
 
 if __name__ == "__main__":

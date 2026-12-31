@@ -4533,7 +4533,7 @@ def profile(fleet, name, linked=(), unlock=None, managed=None, agent=None, page=
         lines.append("unlock " + base64.b64encode(policy_bytes(unlock)).decode())
     if away is UNBIND:  # the same for away from home, a slot of its own (away.policy; agent 76)
         lines.append("unbind_away yes")
-    elif away and unlock is not UNBIND:
+    elif away and unlock and unlock is not UNBIND:
         lines.append("unlock_away " + base64.b64encode(policy_bytes(away)).decode())
     if disk_by_network(names(fleet).get(name) or {}):
         # its LUKS password, which the network keeps: the agent binds the rings with it, so nobody types anything

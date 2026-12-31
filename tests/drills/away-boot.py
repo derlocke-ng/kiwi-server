@@ -11,8 +11,8 @@ of the Tang server behind it, with the real Tang image and the key script of kiw
     away-boot.py [--host lemlab] run debian|fedora [CASE ...] [--runs 3]
     away-boot.py [--host lemlab] down                                   everything of lk461 gone, the images too
 
-Needs a VM host that `ssh HOST` reaches as root, with libvirt, socat, xorriso and 15 GB; there IMG/debian-13-generic-amd64.qcow2 (cloud.debian.org, checked)
-and ../kiwi-lab/fedora-45.qcow2, and here the module's Tang image in podman's store. The phone is QEMU's usb-net card (driver cdc_ether)."""
+Needs a VM host that `ssh HOST` reaches as root, with libvirt, socat, xorriso and 15 GB; there ../kiwi-lab/debian-13.qcow2 (Debian's image for clouds: the laptop
+gets the normal kernel as a package, for its cards) and ../kiwi-lab/fedora-45.qcow2, and here the module's Tang image in podman's store. The phone is QEMU's usb-net card (driver cdc_ether)."""
 import argparse
 import json
 import os
@@ -29,7 +29,7 @@ PORT = 7675
 NETS = {"lk461-nat": "<forward mode='nat'/><bridge name='lk461n' stp='off' delay='0'/><ip address='192.168.146.1' netmask='255.255.255.0'>"
                      "<dhcp><range start='192.168.146.10' end='192.168.146.90'/></dhcp></ip>",
         "lk461-cable": "<bridge name='lk461c' stp='off' delay='0'/>", "lk461-usb": "<bridge name='lk461u' stp='off' delay='0'/>"}
-IMAGES = {"debian": D + "/img/debian-13-generic-amd64.qcow2", "fedora": os.path.dirname(D) + "/kiwi-lab/fedora-45.qcow2"}
+IMAGES = {"debian": os.path.dirname(D) + "/kiwi-lab/debian-13.qcow2", "fedora": os.path.dirname(D) + "/kiwi-lab/fedora-45.qcow2"}
 
 WORLD = r'''#!/bin/bash
 # world knocks: the connections to the public port so far. world internet on|off|nomaster (the master's packets are dropped, names are answered). world cable home|hotel|none|off (none: a cable in, and no DHCP), world phone on|off, world home|public on|off, world t home|public ARGS (the key script), world asked home|public
@@ -83,7 +83,7 @@ sleep 3
 
 # In the build VM: its own system copied onto the laptop's LUKS disk, then Kiwi Agent's functions in there
 BUILD = {"debian": r'''export DEBIAN_FRONTEND=noninteractive
-command -v clevis >/dev/null || { apt-get -q update >/dev/null; apt-get -q -y install cryptsetup-initramfs clevis clevis-luks clevis-initramfs rsync busybox jq >/dev/null; apt-get clean; }
+command -v clevis >/dev/null || { apt-get -q update >/dev/null; apt-get -q -y install linux-image-amd64 cryptsetup-initramfs clevis clevis-luks clevis-initramfs rsync busybox jq >/dev/null; apt-get clean; }
 ''', "fedora": r'''command -v clevis >/dev/null || { dnf -q -y --setopt=install_weak_deps=False install clevis clevis-luks clevis-dracut cryptsetup rsync dracut-network jq NetworkManager procps-ng >/dev/null 2>&1
 dnf -q clean all >/dev/null; }
 K=$(uname -r); rpm -q "kernel-modules-$K" >/dev/null 2>&1 || dnf -q -y --setopt=install_weak_deps=False install "kernel-modules-$K" >/dev/null 2>&1 || true
@@ -91,7 +91,7 @@ K=$(uname -r); rpm -q "kernel-modules-$K" >/dev/null 2>&1 || dnf -q -y --setopt=
 BASE = r'''set -eu
 cloud-init status --wait >/dev/null 2>&1 || true
 @INSTALL@
-L=/dev/disk/by-id/virtio-lk461lap; K=$(uname -r)
+L=/dev/disk/by-id/virtio-lk461lap; K=$(ls /lib/modules | grep -v cloud | sort -V | tail -n 1)
 if [ "$1" = base ]; then
     cryptsetup luksFormat -q --type luks2 --key-file /root/pw $L; cryptsetup open --key-file /root/pw $L lap; mkfs.ext4 -q /dev/mapper/lap
     mkdir -p /mnt/r; mount /dev/mapper/lap /mnt/r

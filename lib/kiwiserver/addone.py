@@ -147,8 +147,9 @@ def person_field(people, controller=False, there=False, managed=False):
     out = [dict(f, type="choice", choices=[{"value": v, "label": label} for v, label in first + list(people["names"]) + last])]
     if create:
         out += [dict(name="new_account", label="Account name", type="text", pattern=scim.NAME.pattern,
-                     required=True, default="", when="new_account"),
-                dict(name="display", label="Display name", type="text", help=DISPLAY_HELP, required=False, default="", when="new_account")]
+                     required=True, default="", when="new_account", placeholder="carla"),
+                dict(name="display", label="Display name", type="text", help=DISPLAY_HELP, required=False, default="", when="new_account",
+                     placeholder="Carla Berg")]
         if not managed:
             out.append(dict(name="role", label="Role", type="choice", default="", required=True, when="new_controller",
                             help="Tech opens the terminal and KVM of managed desktops. On the control page Tech is a Viewer.",

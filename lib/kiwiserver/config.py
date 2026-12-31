@@ -509,6 +509,7 @@ class Host:
         # (an apply: its Boot SSH could not be put in or taken out; and what waits for its next start, unlock.next_start)
         self.boot_ssh_failed, self.boot_ssh_next = False, ""
         self.bound_way = ""         # (after its binding: unlock.way_print of what is on its disk now)
+        self.bound_note = ""        # (...and unlock.bound_note)
         for where, block in (("defaults.%s" % self.role, fleet.defaults.get(self.role)),
                              ("hosts.%s.%s" % (name, self.role), overrides.get(self.role))):
             if self.role and block is not None and not isinstance(block, dict):      # (`node: cloud`: a Python error)

@@ -78,6 +78,8 @@ LIMIT = 64 * 1024
 # 71: check the space for a Tang binding and prove its replacement before removing it
 # 72: the network's old LUKS password goes off the disk only once another way in is proven, and the agent says so
 # 73: the signed disk reply can also carry passwords in groups of five
+# 75: a disk whose Tang server lost its keys is bound anew with the LUKS password that the network keeps; only "unbind yes" unbinds it, and
+# the network's old LUKS password goes only where the required Tang servers open the disk
 VERSION = 75        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
@@ -682,7 +684,7 @@ unlocked() {    # POLICY or an explicit request to unbind
             clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1 || return 0
             say "The profile no longer requests Tang servers. The disk binding was removed."
         fi
-        rm -f "$st/unlock.json" "$st/unlock.slot" "$st/unlock.sum" "$st/unlock.uuid"; return 0
+        rm -f "$st/unlock.json" "$st/unlock.slot" "$st/unlock.sum" "$st/unlock.uuid" "$st/unlock.hold" "$st/unlock.before"; return 0
     fi
     rm -f "$st/unlock.hold"
     printf '%%s' "$cfg" > "$st/unlock.json"
@@ -693,23 +695,40 @@ unlocked() {    # POLICY or an explicit request to unbind
         [ -f "$st/unlock.told" ] || [ -n "${NETKEY:-}" ] || { say "its disk waits for its Clevis binding to the network's Tang servers: sudo kiwi-client-agent bind, once, at the computer (it asks for the disk's LUKS password)"; : > "$st/unlock.told"; }
         return 0
     fi
+    # Shut off in the middle of a new binding: the slot it made then is not among those that it noted before. While the old one is there the new
+    # one is not proven, and goes (with both there was no room for another any more); else it was, and is the one
+    if [ -s "$st/unlock.before" ] && before=$(slots "$dev" | tr '\n' ' ') && [ -n "$before" ]; then
+        for new in $before; do
+            [[ " $(cat "$st/unlock.before") $slot " != *" $new "* ]] || continue
+            if [[ " $before" == *" $slot "* ]]; then clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1
+            else slot=$new; echo "$slot" > "$st/unlock.slot"; fi
+        done
+        rm -f "$st/unlock.before"
+    fi
     [ "$sum" = "$(cat "$st/unlock.sum" 2>/dev/null)" ] && return 0
     # the policy changed (another ring, a new key): bound anew from the binding it has, no passphrase;
     # its rings must answer now, else it is tried again with the next report
     # (20 s: servers that cannot be reached held every report for over two minutes, 19 Dec 2026)
     : > "$st/unlock.tried"
-    key=$(tang_password "$dev" "$slot") || { say "its disk's new Clevis policy waits: its Tang servers do not answer now"; return 0; }
+    # What it is bound to may open it no more (a Tang server installed anew, without its keys): then with the LUKS password that the network
+    # keeps here, once the Tang servers of the new policy answer for this computer. The new binding has to open it all the same
+    key=$(tang_password "$dev" "$slot") || {
+        [ -s "$st/disk.key" ] && printf x | clevis encrypt sss "$cfg" -y 2>/dev/null | timeout "${KIWI_CLEVIS_WAIT:-20}" clevis decrypt >/dev/null 2>&1 \
+            && cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" </dev/null >/dev/null 2>&1 && key=$(cat "$st/disk.key")
+    } || { say "its disk's new Clevis policy waits: its Tang servers do not open the disk now"; return 0; }
     tang_fits "$dev" "$cfg" || {
         if [ "$?" = 4 ]; then say "$no_room The old binding stays."; else say "$unknown_room The old binding stays."; fi
         return 0
     }
     before=$(slots "$dev" | tr '\n' ' ')
+    echo "$before" > "$st/unlock.before.new" && put "$st/unlock.before" || return 0
     if printf '%%s' "$key" | clevis luks bind -y -k - -d "$dev" sss "$cfg" >/dev/null 2>"$err"; then
         new=$(new_sss_slot "$dev" "$before $slot")
         if [ -z "$new" ] ||
            ! proof=$(tang_password "$dev" "$new") ||
            ! printf '%%s' "$proof" | disk_test "$new" || ! required_open "$dev" "$new"; then
             [ -z "$new" ] || clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1
+            rm -f "$st/unlock.before"
             say "The new binding did not open the disk from here. The old binding stays."
             return 0
         fi
@@ -719,6 +738,7 @@ unlocked() {    # POLICY or an explicit request to unbind
     else
         say "its disk could not be bound anew: $(tr '\n' ' ' < "$err" | cut -c1-160)"
     fi
+    rm -f "$st/unlock.before"
     key=
 }
 toml_list() { printf '%%s' "$1" | tr ',' '\n' | grep -v '^$' | sed 's/.*/"&"/' | paste -sd, - | sed 's/,/, /g; s/^/[/; s/$/]/'; }
@@ -2441,7 +2461,7 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     if policy=$(sed -n 's/^unlock //p' "$p" | base64 -d 2>/dev/null) && [ -n "$policy" ]; then
         unlocked "$policy"
     else
-        : > "$st/unlock.hold"    # Do not retry a previous policy while this one is unknown.
+        [ ! -s "$st/unlock.json" ] || : > "$st/unlock.hold"     # (the policy before is not tried again while this one is not known)
         grep -qx 'unbind yes' "$p" && unlocked "" unbind
     fi
     disk_network "$p"
@@ -3962,6 +3982,7 @@ DISK_DOTS = ".luks/dots/%s"     # first step with dots, absent until a new passw
 
 DISK_AGENT = 27     # the agent that gives its disk a new LUKS password itself (disk_network); older ones keep theirs
 RETIRE_AGENT = 75   # Retirement needs proof without the emergency key.
+UNBINDS = 75        # the first that unbinds its disk on "unbind yes" alone, not on a profile without a policy
 
 
 def disk_step(fleet, name):

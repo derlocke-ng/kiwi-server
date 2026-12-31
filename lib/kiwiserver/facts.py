@@ -242,7 +242,7 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         tp=$("$rt" exec "$c" printenv TANG_PORT 2>/dev/null); case $tp in ""|*[!0-9]*) tp=7500 ;; esac
         kv tang_keys "${c#k?-tang-} $(timeout 10 "$rt" exec "$c" tang-show-keys "$tp" 2>/dev/null | grep -E '^[A-Za-z0-9_-]{20,}$' | tr '\n' ',' | sed 's/,$//')"
         # whom it answers for: its list's number, and the machines open now (tangkeys.PATH, SCRIPT's `said`)
-        [ ! -x /usr/local/sbin/kiwi-tang-keys ] || kv tang_said "${c#k?-tang-} $(timeout 10 /usr/local/sbin/kiwi-tang-keys "$rt" "$c" 0 said 2>/dev/null | head -n 1 | cut -c1-2000)"
+        [ ! -x /usr/local/sbin/kiwi-tang-keys ] || kv tang_said "${c#k?-tang-} $(timeout 10 /usr/local/sbin/kiwi-tang-keys "$rt" "$c" 0 said keys 2>/dev/null | head -n 1 | cut -c1-20000)"
         # ...and the machines whose boot system asked in the last minutes and got no answer: they wait for unlock now
         # tangd's log cannot say which request got which answer: its lines are cut by jose's errors and by other requests (seen
         # in the lab, 25 Dec 2026), and every request names every key whose link leads nowhere. So: the keys asked for in these
@@ -887,10 +887,13 @@ def parse(data, local_now=None):
                 tang_asks |= {x for x in who.strip().split(",") if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", x)}
         elif key == "tang_said":
             ring, _, said = value.partition(" ")
+            said, _, has = said.partition(" keys:")
             got = re.fullmatch(r"(?:always:([a-z0-9.,-]*)|silent) now:([a-z0-9.,-]*) n:([0-9]{1,16})", said.strip())
             if re.fullmatch(r"[a-z0-9-]+", ring) and got and len(tang_said) < 20:
                 tang_said[ring] = {"silent": got.group(1) is None, "always": [x for x in (got.group(1) or "").split(",") if x],
                                    "now": [x for x in got.group(2).split(",") if x], "n": int(got.group(3))}
+                if re.fullmatch(r"([a-z0-9.-]{1,72}:[A-Za-z0-9_-]{16},)*\.", has):       # (without its end: cut off, or a script from before)
+                    tang_said[ring].update(keys=dict(x.split(":") for x in has.split(",")[:-1]), at=here_now)
         elif key == "tang_keys":
             ring, _, prints = value.partition(" ")
             if re.fullmatch(r"[a-z0-9-]+", ring):

@@ -291,6 +291,35 @@ exec ''' % (when, fault)))
                 if when == "before":
                     self.assertEqual(self.disk("a")["clevis"], old)
 
+    def test_a_luks1_disk_gets_its_first_binding(self):
+        """Clevis lists a LUKS1 disk without a binding with exit status 1 (tried on Debian 13, Ubuntu 26.04 and Fedora 45): it has none, and is
+        not one that could not be read. A new LUKS2 disk: exit status 0, and nothing said."""
+        at = self.p("data")
+        for kind in (True, 1):
+            with self.subTest(luks=kind):
+                self.table((at, "uuid-a", "tang"))
+                self.put(a={"slots": [PW], "luks": kind})
+                self.assertEqual(self.run_slots([(at, "tang", "-")])[at][-2:], ["bound now", "bound"])
+                self.assertEqual(len(self.disk("a")["clevis"]), 1)
+                self.table((at, "uuid-a", "file"))
+                self.put(a={"slots": [PW], "luks": kind})
+                self.assertEqual(self.run_slots([(at, "file", util.b64("file"))], tree=None)[at][-1], "file")
+
+    def test_a_cut_between_the_new_binding_and_the_end_of_the_old_one(self):
+        """Both are on the disk then. In a header of 16 KB there is no room for a third: every later apply said so, and changed nothing (seen with
+        the real Clevis on 31 Dec 2026). One that opens the disk stays, the other makes room."""
+        at = self.p("data")
+        self.table((at, "uuid-a", "tang"))
+        cfg = json.dumps(TREE, separators=(",", ":"))
+        both = {n: {"cfg": cfg, "tree": TREE, "key": k} for n, k in (("1", "one"), ("2", "two"))}
+        for tang, left in ((True, 1), (False, 2)):      # (none answers: both stay, and it says so)
+            with self.subTest(tang=tang):
+                self.put(tang=tang, a={"slots": [PW, "one", "two"], "clevis": both, "each": 5500})
+                said = self.run_slots([(at, "tang", "stale")])[at]
+                self.assertEqual(said[-1], "bound" if tang else "failed The new binding does not fit the LUKS header.")
+                self.assertEqual(len(self.disk("a")["clevis"]), left)
+                self.assertTrue(self.opens("a", PW))
+
     def test_first_binding_requires_proof_even_without_a_key_file(self):
         at = self.p("data")
         self.table((at, "uuid-a", "tang"))
@@ -328,8 +357,9 @@ exec ''' % (when, fault)))
                 kf = self.key_file(at, "file")
                 self.put(a={"slots": [PW, "file"], "clevis": {}})
                 said = self.run_slots([(at, "tang", "-")], tree=EMERGENCY)[at]
-                self.assertEqual(said[-1], "bound" if bound else "waits its Tang servers do not give its key from this machine now")
+                self.assertEqual(said[-1], "bound" if bound else "waits its new Tang servers do not give its key from this machine now")
                 self.assertEqual((os.path.exists(kf), self.opens("a", "file")), (not bound, not bound))
+                self.assertEqual(len(self.disk("a")["clevis"]), int(bound))
 
     def test_a_disk_is_named_as_the_settings_name_it(self):
         """/mnt is a link to /var/mnt on CoreOS: the answer named the disk by the real path, and whoever asked did not find it."""
@@ -420,11 +450,12 @@ exec ''' % (when, fault)))
         kf = self.key_file(self.p("data"), "made-on-the-machine")
         self.table((self.p("data"), "uuid-a", "tang"))
         said = self.run_slots([(self.p("data"), "tang", "-")])
-        self.assertEqual(said[self.p("data")][-1], "waits its Tang servers do not give its key from this machine now")
+        self.assertEqual(said[self.p("data")][-1], "waits its new Tang servers do not give its key from this machine now")
         self.assertTrue(os.path.exists(kf) and self.opens("a", "made-on-the-machine") and self.opens("a", PW))
-        self.assertEqual(len(self.disk("a")["clevis"]), 1)
+        # (the binding goes again: the next apply took it for right, had no Tang server answer for a machine On demand, and the key file stayed for good)
+        self.assertEqual(len(self.disk("a")["clevis"]), 0)
         self.put(tang=True)
-        self.assertEqual(self.run_slots([(self.p("data"), "tang", "-")])[self.p("data")], ["bound"])
+        self.assertEqual(self.run_slots([(self.p("data"), "tang", "-")])[self.p("data")][-2:], ["bound now", "bound"])
         self.assertFalse(os.path.exists(kf) or self.opens("a", "made-on-the-machine"))
         self.assertEqual(len(self.disk("a")["clevis"]), 1)                      # bound once, not twice
 
@@ -720,6 +751,92 @@ class TestTheAgent(OnTheMachine):
         write(tool, util.read_text(tool).replace("exec ", "") + 'case "$*" in *"luks list"*data) exit 1 ;; esac\n')
         self.assertTrue(self.rings([URL]).startswith("waits "))
 
+    def applied(self, have, note=None, last=""):
+        """Its system disk as an apply left it, bound to `have`, with the note of that binding (`note`: of another one). `last`: the sum its agent
+        noted last. Its Tang servers are silent for it from then on, as On demand."""
+        def bound(tree, key):
+            self.put(system={"slots": [PW, key], "clevis": {"1": {"tree": tree, "cfg": json.dumps(fake_token.shown(tree), separators=(",", ":")), "key": key}}})
+            r = subprocess.run(["sh", "-c", self.here(unlock.LIST_SCRIPT)], input=PW + "\n\n", env=self.env, capture_output=True, text=True)
+            return unlock.bound_note(r.stdout, tree)
+        eng = os.path.join(self.t, "engine")
+        shutil.rmtree(eng, ignore_errors=True)
+        os.makedirs(eng)
+        self.system("system")
+        said = bound(note or have, "its")
+        self.assertRegex(said, "^[0-9a-f]{32} [0-9a-f]{32}$")
+        bound(have, "its")
+        write(os.path.join(eng, "rings.bound"), said + "\n")
+        if last:
+            write(os.path.join(eng, "rings.sum"), last + "\n")
+        s = json.loads(util.read_text(self.state))
+        write(self.state, json.dumps(dict(s, silent=True)))
+
+    def tree(self, *keys, need=2, urls=(A, B)):
+        from test_datadisk_swapped import adv
+        pins = lambda to: [{"url": u, "adv": adv(k)} for u, k in zip(urls, to)]       # noqa: E731
+        return unlock.tree_of(pins(keys[:2]), need, pins(keys[2:]) if keys[2:] else None)
+
+    def test_a_binding_that_an_apply_made_is_left_alone(self):
+        """It bound the same keys once more within a minute, and that start did not count for Boot SSH any more (the lab, 31 Dec 2026). A machine
+        On demand could not: its Tang servers are silent for it, and it said that a restart needs its LUKS password."""
+        want = self.tree("k1", "k2", "n1", "n2")
+        for last in ("the keys before", ""):
+            self.applied(want, last=last)
+            before = self.disk("system")
+            for _ in range(2):
+                self.assertEqual(self.rings([], want), "ok")
+            self.assertEqual(self.disk("system"), before)
+            self.assertFalse([c for c in self.calls("clevis luks") if " list " not in c and " read-slot " not in c])
+            self.assertFalse(os.path.exists(os.path.join(self.t, "anew")))
+            self.assertRegex(util.read_text(os.path.join(self.t, "engine", "rings.sum")), "^[0-9a-f]{32}\n$")
+
+    def test_only_that_very_binding_with_these_very_keys_is_left_alone(self):
+        """Taken for the wanted one by mistake, it would stay on keys that nobody has any more."""
+        want = self.tree("k1", "k2", "n1", "n2")
+        others = {"a key": self.tree("k1", "gone", "n1", "n2"), "the emergency key": self.tree("k1", "k2", "n1", "gone"), "how many": self.tree("k1", "k2", need=1),
+                  "no emergency key": self.tree("k1", "k2"), "the other's key": self.tree("k2", "k1", "n1", "n2"),
+                  "a server": self.tree("k1", "k2", "n1", "n2", urls=(A, URL))}
+        for what, have in others.items():
+            for note in (None, want):           # (its own note names other keys; the note of the wanted one names another token)
+                with self.subTest(what=what, note="of another binding" if note else "its own"):
+                    self.applied(have, note=note)
+                    before = self.disk("system")
+                    self.assertTrue(self.rings([], want).startswith("waits "))      # (silent: it cannot bind it anew now, and says so)
+                    self.assertEqual(self.disk("system"), before)
+                    self.servers()
+                    write(self.state, util.read_text(self.state).replace('"silent": true', '"silent": false'))
+                    os.unlink(os.path.join(self.t, "engine", "rings.tried"))
+                    self.assertEqual(self.rings([], want).split()[0], "bound")
+                    self.assertEqual([c["tree"] for c in self.disk("system")["clevis"].values()], [want])
+
+    def test_a_note_or_a_token_that_cannot_be_read_counts_for_nothing(self):
+        want = self.tree("k1", "k2")
+        reader = os.path.join(self.t, "bin", "clevis-luks-common-functions")
+        reads = util.read_text(reader)
+        for spoil in ("no note", "half a note", "no token", "an empty token"):
+            with self.subTest(spoil=spoil):
+                write(reader, reads)
+                self.applied(want)
+                note = os.path.join(self.t, "engine", "rings.bound")
+                if spoil == "no note":
+                    os.unlink(note)
+                elif spoil == "half a note":
+                    write(note, util.read_text(note).split()[0] + "\n")
+                else:
+                    fake_token.reader(os.path.join(self.t, "bin"), "false" if spoil == "no token" else "true")
+                self.assertTrue(self.rings([], want).startswith("waits "))
+
+    def test_what_clevis_said_of_a_binding_that_did_not_take_is_in_its_word(self):
+        want = self.tree("k1", "k2")
+        self.applied(self.tree("k0", "k2"))
+        self.servers()
+        write(self.state, util.read_text(self.state).replace('"silent": true', '"silent": false'))
+        clevis = os.path.join(self.t, "bin", "clevis")
+        write(clevis, util.read_text(clevis).replace("exec ", 'if [ "$2" = bind ]; then echo "Error: what is wrong here" >&2; exit 1; fi\nexec '))
+        before = self.disk("system")
+        self.assertEqual(self.rings([], want), "waits The new Tang binding did not take: Error: what is wrong here")
+        self.assertEqual(self.disk("system"), before)
+
     def test_the_emergency_key_alone_moves_no_disk(self):
         """Two Tang servers required: neither disk goes to its new binding while the emergency key of one is all that opens it."""
         old = {"1": {"cfg": '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}', "key": "old"}}
@@ -773,7 +890,9 @@ class TestTheAgent(OnTheMachine):
         self.system("system")
         self.table((self.p("data"), "uuid-data", "tang"))
         self.low_memory()                                                       # (a warning before the key: no part of it)
-        self.assertEqual(self.rings([a]), "ok")                                 # two bound disks, one of them the system's: no doubt
+        self.assertTrue(self.rings([a]).startswith("bound "))                   # two bound disks, one of them the system's: no doubt. (Nobody
+        os.unlink(os.path.join(self.t, "engine", "rings"))                      # noted with which keys: each is bound anew once, and left alone then)
+        self.assertEqual(self.rings([a]), "ok")
         self.assertEqual((self.urls("system"), self.urls("data")), ([a], [a]))
         clevis = os.path.join(self.t, "bin", "clevis")
         tool = util.read_text(clevis)

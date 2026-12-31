@@ -4415,7 +4415,7 @@ def ring_tree_files(fleet, roles, ms, h):
         tree = unlock.tree_of(pins(h.name), int(cfg.get("threshold") or 1), pins(h.name + ".now") if unlock.emergency(h) else None)
     except (KeyError, KiwiError, ValueError, TypeError):
         return {}
-    return {RING_TREE if unlock.agent_may_move(h) else RING_KEYS: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644),
+    return {RING_TREE if unlock.agent_may_move(h) else RING_KEYS: ((unlock.tree_text(tree) + "\n").encode(), 0o644),
             RING_WAY: ((unlock.way_print(tree) + "\n").encode(), 0o644)}
 
 

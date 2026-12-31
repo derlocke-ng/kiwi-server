@@ -6,6 +6,8 @@
 - Two VPN masters now take turns restarting and updating even when neither runs Pi-hole.
 - Admins can create an account while adding a device or controller and set or change its **Display name**.
 - **Two Tang servers required:** a disk keeps its old Tang binding until all the Tang servers that the new one requires have opened it. Before, an open emergency key was enough while one of them was away: the old binding went, and the machine could wait at its next start. This counts for servers, their data disks and PCs.
+- **At boot** *On demand* and *Planned restarts*: after new Tang keys and an Apply, a machine no longer says that its next restart needs the LUKS password. An Apply's binding is left as it is; before, the machine made the same one again a minute later.
+- **A Tang server that lost its keys** is noticed for machines *On demand* and with *Planned restarts* too, and their disks are bound to its new keys. A managed PC binds its disk to them with the LUKS password that the network keeps for it.
 - Stack: kiwi-modules 0.253.0.
 
 ## 2.453.0 — Boot SSH only where it is needed, and repairs for Kiwi Server, sync, accounts and the VPN

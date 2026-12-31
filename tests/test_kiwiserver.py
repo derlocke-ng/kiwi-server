@@ -7143,6 +7143,8 @@ fi
         for x in (out, way, seen, summed, anew, os.path.join(eng, "rings")):
             os.unlink(x)
         tree(1, a)
+        self.assertEqual(go(bound(1, a))[1][-1], "unbind 1")                    # nobody noted with which keys it is bound: anew, once
+        os.unlink(os.path.join(eng, "rings"))
         self.assertEqual(go(bound(1, a)), ("ok", []))                           # bound as named: nothing to do
         new = tree(1, b)                                                        # its Tang server moved to the master
         said, log = go(bound(1, a))

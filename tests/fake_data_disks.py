@@ -2,8 +2,8 @@
 """Stand-ins for the disk tools the data disks' scripts call (tests/test_datadisk_keys.py): cryptsetup, clevis, blkid,
 findfs, wipefs, mkfs.*, findmnt, mount and systemctl, as one program (its first argument: the tool). The disks are a JSON file
 ($FAKE_LUKS): {"disks": {DEVICE: {"uuid", "luks", "slots": {SLOT: sha256 of the key}, "clevis": {SLOT: {"cfg", "key"}},
-"fs", "open", "mounted", "content": bytes at its beginning that no tool knows, "size": its megabytes (1), "blocks": {MEGABYTE: bytes
-there that no tool knows}, "dump_fails": luksDump does}}, "tang": does a Tang server answer, "dead": [the URLs of those that do not],
+"luks": true, or 1 for LUKS1, "fs", "open", "mounted", "content": bytes at its beginning that no tool knows, "size": its megabytes (1), "blocks": {MEGABYTE: bytes
+there that no tool knows}, "dump_fails": luksDump does, "used": bytes of its metadata area in use, "each": ...and by each binding}}, "tang": does a Tang server answer, "dead": [the URLs of those that do not],
 "now": the URLs of the servers whose emergency key is open (then a binding opens as its whole policy says),
 "busy": does something use what is mounted, "silent": a Tang server answers, but not for this machine's keys (its At boot)}.
 A binding keeps the tree it was made with ("tree"): luksDump lists it among the tokens, and `cryptsetup token export` gives
@@ -147,7 +147,11 @@ def cryptsetup(args, s):
         if d.get("dump_fails"):
             return 1
         if "--dump-json-metadata" in args:
-            print(json.dumps({"keyslots": {}, "tokens": {}, "fill": "x" * d.get("used", 900)}))
+            print(json.dumps({"keyslots": {}, "tokens": {}, "fill": "x" * (d.get("used", 900) + d.get("each", 0) * len(d["clevis"]))}))
+            return 0
+        print("Version:       \t%d" % (2 if d["luks"] is True else 1))
+        if d["luks"] is not True:
+            print("Key Slot 0: ENABLED")
             return 0
         print("Metadata area: %d [bytes]" % d.get("area", 16384))
         print(json.dumps({"slots": sorted(d["slots"]), "clevis": sorted(d["clevis"])}))
@@ -172,6 +176,8 @@ def clevis(args, s):
     dev, slot, key, name = opt(args, "-d"), opt(args, "-s"), opt(args, "-k"), opt(args, "-n")
     d = disk(s, dev)
     if cmd == "list":
+        if d["luks"] is not True and not d["clevis"]:      # (so on Debian 13, Ubuntu 26.04 and Fedora 45: "The … device is not valid!")
+            return 1
         for k in sorted(d.get("clevis") or {}):
             print("%s: sss '%s'" % (k, d["clevis"][k]["cfg"]))
         return 0

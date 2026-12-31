@@ -3,7 +3,7 @@
 # subnet, the machines' names. One VM on the lab's host holds it all and is the Internet, the routers and the administrators'
 # computer; the networks' machines are VMs in it (nested KVM), so the lab's limits count one VM.
 #
-#   networks a, b: each the master `tarte` and the node `quince` (Pastebin, shared; 2FAuth, not); c: the same without 2FAuth, with a VPN subnet of its own
+#   networks a, b: each the master `tarte` and the node `quince` (Pastebin, shared; 2FAuth, not); c: the same with a VPN subnet of its own
 #   198.51.100.0/24 the Internet with the masters, 10.88.1.0/24 .2 .3 the sites behind NAT: nothing enters a site from outside
 #   a device of each network is a network namespace in the VM (dev-a, dev-b, dev-c), which trusts its own network's CA alone
 #
@@ -22,6 +22,7 @@
 #   tests/drills/two-names.sh control a|b        that network gets a control node (this checkout) on its node
 #   tests/drills/two-names.sh cloud a|b|c [IMAGES-FROM [LINKED]]   a Nextcloud on the network's node, with an account in it, open to the other network
 #   tests/drills/two-names.sh kept make|open|ended|gone  shares that last: made, read, looked at after `unlink`, ended; `clouds` says which names both Nextclouds have
+#   tests/drills/two-names.sh owner MACHINE      its 2FAuth, where another user has the ID 1000: the folders' owners, after an apply and a restart too
 #   tests/drills/two-names.sh same               a second apply of both nodes changes nothing of their Nextclouds
 #   tests/drills/two-names.sh share a|b|c [json|form [OTHER]]   that network's person shares a folder with the other's, who reads and writes in it, also once the token has run out
 #   tests/drills/two-names.sh kiwi NET ARGS... | on NET-MACHINE CMD | dev NET CMD | sh CMD | status | down
@@ -161,9 +162,9 @@ t_machines() {  # Debian 13 as a hoster or a stick leaves it; the lab's key and 
             printf 'version: 2\nethernets:\n  lan:\n    match: {name: \"e*\"}\n    addresses: [$a/24]\n    routes: [{to: default, via: ${a%.*}.1}]\n    nameservers: {addresses: [${a%.*}.1]}\n' > network-config
             xorriso -as mkisofs -quiet -output ../seed-$m.iso -volid cidata -joliet -rock user-data meta-data network-config 2>/dev/null; cd ..; rm -rf seed-$m; }
             printf 'MB=${MB[$m]}\nMAC=52:54:00:79:70:$(printf %02x $((16 * (${#MB[@]} + 1) + ${a##*.} + $(echo ${a%.*} | cut -d. -f3))))\nNET=$([ ${m:1} = m ] && echo out || echo ${m:0:1})\n' > $m.env; systemctl start vm@$m" || { check 1 "$m starts"; exit 1; }
-        wait_for 240 answers "$a"; check $? "$m answers at $a"
-        # (Debian's cloud image has a user with the ID 1000: core gets 1001 then, and 2FAuth, which runs as 1000, cannot write its folder)
-        h "runuser -u anna -- ssh -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/run/anna/first root@$a 'cloud-init status --wait >/dev/null; userdel -r debian 2>/dev/null; ! id debian >/dev/null 2>&1'"; check $? "$m has nobody at the ID 1000"; done; }
+        wait_for 240 answers "$a"; check $? "$m answers at $a"; h "ssh-keygen -q -f /run/anna/first -R $a 2>/dev/null; chown anna: /run/anna/first 2>/dev/null"     # (made anew: a new host key)
+        # (Debian's cloud image has a user with the ID 1000: core gets 1001, and 2FAuth, which runs as 1000, starts since kiwi-modules' authenticator 1.0.4)
+        h "runuser -u anna -- ssh -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/run/anna/first root@$a 'cloud-init status --wait >/dev/null; id -u debian | grep -qx 1000'"; check $? "$m has another user at the ID 1000"; done; }
 
 images() {      # FROM TO: what FROM has and TO will need, inside the lab and not from the Internet again
     h "S='ssh -o BatchMode=yes -o LogLevel=ERROR -o IdentitiesOnly=yes'; F=/home/anna/${1:0:1}/kiwi; Q=\"runuser -u anna -- \$S -i \$F/secrets/admin_ed25519 -o UserKnownHostsFile=\$F/secrets/known_hosts core@${IP[$1]} sudo\"
@@ -394,6 +395,13 @@ cloud_is() {    # MACHINE: which names its Nextcloud has, how many answers of ot
 t_same() {      # a second apply of both nodes: nothing of Nextcloud's restarts, and the script does not run
     # (how many answers of others it keeps changes by itself: they expire)
     local n x y; for n in ${*:-a b}; do x=$(cloud_is ${n}n | grep -v "^answers kept"); apply ${n}n; y=$(cloud_is ${n}n | grep -v "^answers kept"); [ "$x" = "$y" ] || diff <(echo "$x") <(echo "$y"); [ "$x" = "$y" ]; check $? "$n's Nextcloud is untouched by an apply without a change: $(tail -n 1 <<< "$x")"; done; }
+t_owner() {     # MACHINE: 2FAuth runs as 1000, core has 1001
+    local m=$1 x y see='d=$(ls -d /home/user/docker /home/core/docker 2>/dev/null | head -n 1)/kn-auth; echo "core is $(id -u core), 1000 is $(id -nu 1000)"; stat -c "%u:%g %a %n" $d $d/data $d/data/database.sqlite; stat -c "inside: %u:%g %a" $d/data/* | sort | uniq -c
+        echo "debian reads it: $(runuser -u debian -- ls $d/data 2>&1 | head -n 1)"' up='systemctl is-active -q kn-auth && podman inspect kn-auth --format "{{.State.Health.Status}}" | grep -qx healthy'
+    x=$(on $m "$see" </dev/null); say "SEEN $m:"; sed 's/^/    /' <<< "$x"; wait_for 120 on $m "$up"; check $? "$m's 2FAuth runs"
+    x=$(on $m "$see; podman inspect kn-auth --format {{.State.StartedAt}}" </dev/null); apply $m; y=$(on $m "$see; podman inspect kn-auth --format {{.State.StartedAt}}" </dev/null); [ "$x" = "$y" ]; check $? "a second apply changes nothing" || diff <(echo "$x") <(echo "$y")
+    h "systemctl restart vm@$m"; sleep 5; wait_for 240 answers ${IP[$m]}; wait_for 300 on $m "$up"; check $? "it runs after a restart of the machine"
+    y=$(on $m "$see" </dev/null); [ "$(sed '$d' <<< "$x")" = "$y" ]; check $? "the owners are the same" || diff <(sed '$d' <<< "$x") <(echo "$y"); }
 t_clouds() { local n; for n in ${*:-a b}; do say "SEEN ${n}n:"; cloud_is ${n}n | sed 's/^/    /'; done; }
 t_share() {     # a|b [json|form [OTHER]]: that network's person shares a folder with the other network's, who takes it, reads and writes in it (json: as Nextcloud's page asks for it)
     local n=$1 how=${2:-form} o f t d=drill$(date +%s) r id here there S=/ocs/v2.php/apps/files_sharing/api/v1; o=${3:-$([ $n = a ] && echo b || echo a)} f=${WHO[$n]} t=${WHO[$o]}
@@ -423,7 +431,7 @@ t_down() {      # the VM, its disks and its network: all that this drill made on
 t_status() { h 'free -m; swapon --show; df -h / /vms | cat; systemctl list-units --no-legend "vm@*"; ip netns; echo "ksm: $(($(cat /sys/kernel/mm/ksm/pages_sharing) / 256)) MB saved"; uptime'; vh "du -sh $D; $V list --all"; "$HOME/kiwi-dev/tools/lemroom.sh" 0 0; }
 
 case ${1:-} in
-host|code|machines|network|device|link|check|unlink|reboot|container|docker|three|ca|control|cloud|share|kept|same|clouds|down|status) c=$1; shift; "t_$c" "$@" ;;
+host|code|machines|network|device|link|check|unlink|reboot|container|docker|three|ca|control|cloud|share|kept|same|clouds|owner|down|status) c=$1; shift; "t_$c" "$@" ;;
 sh) shift; h "$@"; exit ;;
 on) shift; on "$@"; exit ;;
 kiwi) n=$2; shift 2; k "$@"; exit ;;

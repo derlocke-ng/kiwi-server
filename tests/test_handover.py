@@ -1290,8 +1290,10 @@ class StepsTest(Base):
     def test_enable_single_sign_on_asks_first_where_people_are(self):
         csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/accounts/offboard/carla")[1]).group(1)
         self.sign_on()                                                  # nobody has a user there: enabled at once
-        self.assertEqual(self.ask("/accounts/connect", {"name": "fig", "note": "paperless", "csrf": csrf})[0], 200)
-        self.assertEqual([a[0] for a in self.asked], ["users", "connect"])
+        code, to = self.ask("/accounts/connect", {"name": "fig", "note": "paperless", "csrf": csrf})
+        self.assertEqual((code, to.partition("?")[0]), (303, "/accounts"))
+        self.assertIn("Single sign-on for Paperless on fig is enabled. Apply that machine now", self.ask(to)[1])
+        self.assertEqual([a[0] for a in self.asked if a[0] in ("users", "connect")], ["users", "connect"])
         self.sign_on(carla={}, office={})
         self.asked.clear()
         self.assertEqual(self.ask("/accounts/connect", {"name": "fig", "note": "paperless", "csrf": csrf}), (303, "/accounts/sign-on/fig/paperless"))
@@ -1300,10 +1302,11 @@ class StepsTest(Base):
         for words in ("Users there now", "Which account takes over?", "38 documents", "Then apply fig.", "Paperless&#x27;s own admin", "Emergency", 'name="join:office"'):
             self.assertIn(words.replace("&#x27;", "'"), page.replace("&#x27;", "'").replace("&#39;", "'"))
         self.asked.clear()
-        code, said = self.ask("/accounts/sign-on/fig/paperless", {"join:carla": "carla", "join:office": "-", "csrf": csrf})
-        self.assertIn("Single sign-on for Paperless on fig is enabled", said)
+        code, to = self.ask("/accounts/sign-on/fig/paperless", {"join:carla": "carla", "join:office": "-", "csrf": csrf})
+        said = self.ask(to)[1]                                          # (Kiwi stayed on the form as if nothing had happened: 31 Dec 2026)
+        self.assertIn("Single sign-on for Paperless on fig is enabled. Apply that machine now", said)
         self.assertNotIn("starts with a new one", said)                 # (that was just asked)
-        self.assertEqual((code, [a for a in self.asked if a[0] in ("join", "connect")]), (200, [("join", "paperless@fig", "carla=carla", "office=-"), ("connect", "fig", "paperless")]))
+        self.assertEqual((code, to.partition("?")[0], [a for a in self.asked if a[0] in ("join", "connect")]), (303, "/accounts", [("join", "paperless@fig", "carla=carla", "office=-"), ("connect", "fig", "paperless")]))
         self.assertEqual(self.jobs, {})
         self.asked.clear()                                              # (`accounts join` of a controller: noted here, and not enabled by it)
         req = urllib.request.Request(self.url + "/api/accounts/sign-on/fig/paperless", data=json.dumps({"join": {"carla": "carla"}, "enable": False}).encode(), method="POST", headers={
@@ -1390,6 +1393,15 @@ class StepsTest(Base):
         rec = {"name": "carla", "steps": [step("over:git@fig", "Git (Forgejo)"), step("over:cloud@fig", "Files (Nextcloud)")], "hand": []}
         sheets = [p for p in ui.offboard_place({"name": "carla", "display": "", "record": rec})["parts"] if p["kind"] == "sheet"]
         self.assertEqual([[g["title"] for g in p["parts"]] for p in sheets], [["Hand over now"], [""]])
+
+    def test_a_user_of_the_apps_own_has_one_line(self):
+        """Paperless stood under Users in the apps and once more under By hand, each with a Done of its own (31 Dec 2026)."""
+        self.look = [{"key": "paperless@fig", "machine": "fig", "app": "paperless", "title": "Documents (Paperless)", "user": "", "has": "", "own": "carla", "error": "", "people": []}]
+        for users, keys in (([("fig", "paperless", "paper.fig.home")], ["user:fig/paperless"]), ([], ["local:paperless@fig"])):
+            with mock.patch.object(offboard.Offboarding, "_apps", lambda o, users=users: ([], [], users)):
+                hand = [h for h in offboard.Offboarding(self.c).view("carla")["hand"] if "paperless" in h["key"]]
+            self.assertEqual([h["key"] for h in hand], keys)
+            self.assertIn("ser carla", hand[0]["title"] + hand[0]["why"])       # (whose it is stands in the one that is left)
 
     def test_the_words_are_short(self):
         for rows in (self.look, [dict(x, user="a-rather-long-name-of-a-user-in-an-app", own="carla", has="123456 files, 12 calendars, 3 address books") for x in self.look]):

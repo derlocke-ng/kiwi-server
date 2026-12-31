@@ -2658,7 +2658,7 @@ def cmd_list(args):
         group_waits = None
         changed, newer, judged, asking, restored, release = None, None, "here", [], None, None
         from . import controlsync
-        if not os.environ.get("KIWI_CONTROL_HOST") and controlsync.remote_of(fleet.dir):
+        if not os.environ.get("KIWI_CONTROL_HOST") and not getattr(args, "here", False) and controlsync.remote_of(fleet.dir):
             try:                # (a network with a control node: it applies, so it says what waits)
                 got = controlsync.waiting_api(fleet.dir)
                 changed, newer, judged, asking = got["changed"], got["newer_release"], "control", got["asking"]
@@ -6229,7 +6229,10 @@ def secrets_store(args):
                 break
         if not st.is_open():
             key = st.identity(args.identity)
-            st.unlock(key)
+            try:
+                st.unlock(key)
+            except store.WrongKey as e:         # (Kiwi Server offers the recovery key for this one)
+                raise util.NamedError("store-key-wrong", str(e))
             if not args.identity and store.is_wrapped(store.keyring_get(st.store_id())):
                 store.remember_key(st.store_id(), key)      # its password once per unlock: gone when it locks
         auto = store.autolock()
@@ -18319,7 +18322,8 @@ def build_parser():
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
     s = sub("validate", cmd_validate); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s.add_argument("--reports", metavar="DIR", help="the folder with the machines' own reports, for unknown VPN peers")
-    sub("list", cmd_list).add_argument("fleet", metavar="network")
+    s = sub("list", cmd_list); s.add_argument("fleet", metavar="network")
+    s.add_argument("--here", action="store_true", help="what this controller knows, without asking the control node")
     s = sub("next", cmd_next); s.add_argument("fleet", metavar="network")
     s.add_argument("host", nargs="?", metavar="machine", help="this machine, also when it was set up before: it was installed anew")
     s.add_argument("--yes", action="store_true", help="do the step without asking first")

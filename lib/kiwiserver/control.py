@@ -8398,6 +8398,8 @@ class Control:
                     self.role_note(erased)
         if meta["action"] == "handover":
             self._handover_kept = None      # (what was read before it is not so any more)
+            if rc == 0 and any(w["app"] == meta.get("module") and w["machine"] in meta["hosts"] for w in (self.people_access() or {}).get("waiting") or []):
+                self.people_soon()          # (it answers again: App access says so now, not with the next look)
         if meta["action"] == "handover" and meta.get("step"):       # (the next one now, and the app ends them: not with the next minute's look)
             self.offboarding().soon(0)
         said = kept.get("summary") or {}
@@ -9521,6 +9523,10 @@ class Control:
         with self.accounts_alone() if told else contextlib.nullcontext():
             return self._accounts(argv, words, told, user)
 
+    def _fleet_anew(self):
+        with contextlib.suppress(KiwiError, OSError, ValueError, subprocess.SubprocessError):
+            self.fleet_info(fresh=True)
+
     ACCOUNTS_WAIT = 30          # seconds a request waits for another change of the accounts
 
     @contextlib.contextmanager
@@ -9555,6 +9561,8 @@ class Control:
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("factors", "login", "list", "invites", "requests", "where", "groups", "members"):
             self.accounts_anew()              # something changed: the page asks anew
+        if words[:1] in (["connect"], ["join"]):        # (its machine waits for an apply now: said soon, not with the next look)
+            threading.Thread(target=self._fleet_anew, daemon=True).start()
         if told:
             self.people_soon()
         from . import may
@@ -16504,6 +16512,13 @@ class Control:
         return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or []
                      if "control" in (h.get("modules") or [])), "")
 
+    @staticmethod
+    def _no_join_group(me, again, said):
+        """Between the master's first apply and its own the control node has no place on the VPN: what to do, not that no machine has its name."""
+        if "no machine called %s " % me in (said or ""):
+            return "%s is not on the VPN yet: apply %s, then %s." % (me, me, again)
+        return "the group of the one-time VPN keys was not made: %s" % util.failed(said, "?")
+
     def join_group(self, user="admin", media=""):
         """The group of the phones' one-time places on the VPN (access.JOIN_GROUP): it reaches this control
         page and nothing else (no other device, no Internet, no other admin page). Made the first time a phone's
@@ -16535,7 +16550,7 @@ class Control:
                                                       "--peers", "no", "--internet", "no", "--admin", "no"],
                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
                 if r.returncode:
-                    raise KiwiError("the group of the one-time VPN keys was not made: %s" % util.failed(r.stderr, "?"))
+                    raise KiwiError(self._no_join_group(me, again, r.stderr))
                 self.save_fleet()
             self.audit(user, "made the group %s: a machine's one-time VPN key reaches only this control page" % group)
             self.fleet_info(fresh=True)
@@ -16550,7 +16565,7 @@ class Control:
                                                       "--peers", "no", "--internet", "no", "--admin", "no"],
                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
                 if r.returncode:
-                    raise KiwiError("the group of the one-time VPN keys was not made: %s" % util.failed(r.stderr, "?"))
+                    raise KiwiError(self._no_join_group(me, again, r.stderr))
                 self.save_fleet()
             self.audit(user, "made the group %s: a %s one-time VPN key reaches only this control page"
                        % (group, "machine's" if media else "phone's"))

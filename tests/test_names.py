@@ -461,6 +461,23 @@ class TestNames(unittest.TestCase):
         self.assertEqual(store.unwrap(wrapped, "right one"), "AGE-SECRET-KEY-1XYZ")
         self.assertEqual(self.raised(store.unwrap, wrapped, "wrong one"), "key-password-wrong")
 
+    def test_store_key_missing(self):
+        """One of the two reasons for which Kiwi Server offers the recovery key, and no other (31 Dec 2026)."""
+        st = store.Store(self.tmp)
+        with mock.patch.object(store.Store, "recover_move", lambda s: None), mock.patch.object(store.Store, "store_id", lambda s: "x"), \
+                mock.patch.object(store, "keyring_get", lambda i: None), mock.patch.object(sys, "stdin", io.StringIO("")):
+            self.assertEqual(self.raised(st.identity), "store-key-missing")
+
+    def test_store_key_wrong(self):
+        """The keyring's key is another one: `secrets open` says so by name."""
+        path = os.path.join(self.tmp, "fleet.yaml")
+        util.write_text(path, "{}")
+        util.write_text(os.path.join(self.tmp, store.FILE), "x")
+        args = cli.build_parser().parse_args(["secrets", "unlock", path])
+        with mock.patch.object(store.Store, "is_open", lambda s: False), mock.patch.object(store.Store, "identity", lambda s, p=None: "KEY"), \
+                mock.patch.object(store.Store, "unlock", side_effect=store.WrongKey("that key does not open this secret store")):
+            self.assertEqual(self.raised(cli.secrets_store, args), "store-key-wrong")
+
     def test_changed_both_sides(self):
         with mock.patch("kiwiserver.merge.load_base", lambda d, k, name="": {}), \
                 mock.patch.object(controlsync, "_there_tree", lambda d, got, k: {"fleet.yaml": b"b"}), \

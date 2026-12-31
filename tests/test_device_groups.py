@@ -605,5 +605,16 @@ class Device(server.Base):
         self.assertIn("there is no VPN group kids", self.run_cli("validate", path, ok=False))
 
 
+class NotOnTheVpnYet(unittest.TestCase):
+    def test_a_controllers_code_before_the_control_nodes_own_apply_says_what_to_do(self):
+        """Kiwi's trial, 31 Dec 2026: "no machine called papaya (there is: none on the VPN yet)" told nobody what to do."""
+        from kiwiserver import control
+        with self.assertRaises(KiwiError) as e:
+            access.canon("control.papaya", [], "home")
+        self.assertEqual(control.Control._no_join_group("papaya", "make the code again", "error: %s" % e.exception),
+                         "papaya is not on the VPN yet: apply papaya, then make the code again.")
+        self.assertIn("a full disk", control.Control._no_join_group("papaya", "make the code again", "error: a full disk"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -368,7 +368,7 @@ NAME_WAIT = 3           # seconds a machine's name may take to resolve before it
 _slow = {}              # name: when no DNS server answered it in time (for a minute it is not asked again)
 
 
-def _lookup(name):
+def _lookup(name, wait=None):
     """The addresses a name resolves to ([]: no such name), or None when the DNS servers gave no answer within NAME_WAIT
     seconds. After a power cut at home every DNS server this computer knows waited too, and `ring` took 8 minutes before it
     reached a machine whose LAN address the network has (the simulated network, 26 Dec 2026): each try of the name waited
@@ -385,7 +385,7 @@ def _lookup(name):
             got.append([])
     t = threading.Thread(target=ask, daemon=True)
     t.start()
-    t.join(NAME_WAIT)
+    t.join(NAME_WAIT if wait is None else wait)
     if not got:
         _slow[name] = now
         return None
@@ -534,6 +534,7 @@ def reach(host, override=None):
     last = target(host)
     if not os.environ.get("KIWI_SSH_JUMP", "").strip() and leads_nowhere(address_of(last)):
         raise Unreachable(why or "%s does not answer, and its name leads nowhere from here: is it set up, and on?" % host.name)
+    led_elsewhere(host, last)
     if why:
         last = _LastResort(last)
         last.why = why
@@ -552,14 +553,51 @@ def answering(host):
     for p in ([port, 22] if port != 22 else [22]):      # 22 still, while a move to another port is under way
         for address in addresses(host):
             if _on_record(address, p) and _answers(address, p):
-                return with_port("%s@%s" % (user, address), p)
+                there = with_port("%s@%s" % (user, address), p)
+                try:
+                    led_elsewhere(host, there)
+                except Unreachable:
+                    continue            # (said by reach, when no other address answers)
+                return there
         for address in addresses(host)[1:]:     # met nowhere yet: one whose certificate the fleet's CA signed
             if _ca_known() and _answers(address, p) and _certified(with_port("%s@%s" % (user, address), p)):
                 return with_port("%s@%s" % (user, address), p)
     if not any(_on_record(a, p) for a in addresses(host) for p in {port, 22}):
         # met nowhere: its name is still worth a login (a fresh machine whose key is not on record)
-        return target(host) if any(_answers(a, port) for a in addresses(host)[:1]) else None
+        if any(_answers(a, port) for a in addresses(host)[:1]):
+            try:
+                led_elsewhere(host, target(host))
+            except KiwiError:
+                return None
+            return target(host)
     return None
+
+
+def _pinned(address, port):
+    """Is a host key itself on record for it? The network's CA stands there for every name of the network, and says nothing of a machine
+    without a certificate: its first key is taken as it comes (accept-new)."""
+    name = recorded_as(address, port)
+    if not name:
+        return False
+    r = subprocess.run(["ssh-keygen", "-F", name, "-f", KNOWN_HOSTS], capture_output=True, text=True)
+    return any(ln.strip() and not ln.startswith(("#", "@")) for ln in (r.stdout or "").splitlines())
+
+
+def led_elsewhere(host, tgt):
+    """A machine never met here, whose name this computer's SSH config sends to an address its network does not name: it can be another
+    network's machine of the same name, and the config has the key to it. A drill's made-up master wrote its VPN data onto a live one
+    that way (24 Dec 2026). A person who means it gives the address (--ssh)."""
+    if any(_pinned(a, p) for a in addresses(host) for p in {ssh_port(host), 22}):
+        return              # (its host key is on record, and ssh asks for that one)
+    try:
+        r = subprocess.run(["ssh", "-G"] + ssh_opts(tgt=tgt) + [tgt], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        there = next((ln.split(None, 1)[1].strip() for ln in (r.stdout or "").splitlines() if ln.startswith("hostname ")), "")
+    except (OSError, subprocess.TimeoutExpired, AttributeError, IndexError, TypeError):
+        return
+    name = address_of(tgt)
+    if there and there.lower() != name.lower() and there not in addresses(host) and not (_ca_known() and _certified(tgt)):
+        raise Unreachable("This computer's SSH config sends %s to %s, which is not an address of %s in this network. Nothing was sent. "
+                          "If it is right: --ssh %s@%s" % (name, there, host.name, host.admin["user"], there))
 
 
 def remote_port_answers(override, port):

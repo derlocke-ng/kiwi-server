@@ -9751,7 +9751,7 @@ def make_app(control: Control):
             return went(request, "/accounts", error=str(e))
         if jid:
             return RedirectResponse("/jobs/%s" % jid, status_code=303)
-        return accounts_page(request, shown=shown)
+        return went(request, "/accounts", told(shown))
 
     @app.get("/api/accounts/sign-on/{host}/{app}")
     def api_sign_on(request: Request, host: str, app: str):
@@ -9966,6 +9966,10 @@ def make_app(control: Control):
                     if module in uimod.SIGN_ON_USERS else ""}
         raise KiwiError("not a thing to do here")
 
+    def told(shown):
+        """What accounts_act answers without a code or a link in it, as the sentences at the page's top: what is on now, and what is next."""
+        return " ".join(x if x.endswith(".") else x + "." for x in (shown.get("title"), shown.get("text"), shown.get("note")) if x)
+
     last_asked = {}                         # {(who, account): when it was told that this account is the last admin}
 
     def last_admin_first(name, who, sure, came):
@@ -10031,6 +10035,8 @@ def make_app(control: Control):
             shown, said = accounts_done(what, u, name, note, last=last == "1", hint=hint, uses=uses, days=days)
         except KiwiError as e:
             return accounts_page(request, error=str(e))     # (drawn anew: its question names the last admin of now)
+        if shown and not shown.get("value"):        # (nothing to copy: a sentence, which Kiwi gets too)
+            return went(request, "/accounts", told(shown))
         return accounts_page(request, shown=shown) if shown else went(request, "/accounts", said)
 
     @app.get("/api/accounts")

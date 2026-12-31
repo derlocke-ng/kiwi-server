@@ -1762,24 +1762,27 @@ step_pc_up() {
     say "== A PC with Kiwi Agent, its disk bound to t1 and t2"
     local ON_CTL=1 s
     host "$V start $P-n >/dev/null 2>&1"; M=$PC opens 200 >/dev/null; check $? "the VM runs"
-    { on $CTL "podman exec kn-control sh -c 'cat /fleet/secrets/luks/$P-n.key'"; echo; echo "$PW"; } | pc 'IFS= read -r a; IFS= read -r x; IFS= read -r b || b=$x; [ -n "$b" ] || b=$x; umask 077; d=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1)
+    # (a light key slot in place of its own: that one needs more than 1 GB of memory, and such a VM may have no more)
+    { echo "$PW"; on $CTL "podman exec kn-control sh -c 'cat /fleet/secrets/luks/$P-n.key'"; echo; } | pc 'IFS= read -r b; IFS= read -r a; umask 077; d=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1)
         systemctl disable --now kiwi-agent.timer kiwi-agent.service >/dev/null 2>&1; rm -rf /var/lib/kiwi-server/engine
         for s in $(clevis luks list -d $d | cut -d: -f1); do clevis luks unbind -f -d $d -s $s; done
-        printf %s "$a" > /run/a; printf %s "$b" > /run/b; cryptsetup open --test-passphrase --key-file /run/b $d 2>/dev/null || cryptsetup luksAddKey -q --key-file /run/a $d /run/b; r=$?; rm -f /run/a /run/b; exit $r'
-    check $? "a machine of the network no more: its bindings are gone, the lab's LUKS password opens it"
+        printf %s "$a" > /run/a; printf %s "$b" > /run/b
+        if cryptsetup open --test-passphrase --key-file /run/a $d; then cryptsetup luksAddKey -q --pbkdf pbkdf2 --key-file /run/a $d /run/b && cryptsetup luksRemoveKey -q $d /run/a; fi
+        cryptsetup open --test-passphrase --key-file /run/b $d; r=$?; rm -f /run/a /run/b; exit $r'
+    check $? "a machine of the network no more: its bindings are gone, the lab's LUKS password alone opens it"
     kpy "
 import yaml
 raw = yaml.safe_load(open(fleet.path)); raw['hosts'].pop(P + '-n', None)
 util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"
-    kiwi client add "$L/fleet.yaml" $P-pc > "$L/pc.txt" 2>&1; check $? "$P-pc is a computer of the network"; rm -f "$L/pc.txt"
+    kiwi client add "$L/fleet.yaml" $P-pc > "$L/pc.txt" 2>&1 || grep -q "is a desktop already" "$L/pc.txt"; check $? "$P-pc is a computer of the network"; rm -f "$L/pc.txt"
     kpy "
 import yaml
 raw = yaml.safe_load(open(fleet.path)); raw['clients'][P + '-pc'] = dict(raw['clients'].get(P + '-pc') or {}, unlock={'rings': ['t1', 't2']})
 util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"
-    kpy "
-from kiwiserver import clientagent, machineagent
-print(clientagent.install_script(fleet, P + '-pc', machineagent.url(fleet, ms), util.read_text(fleet.resolve_path('secrets/ca/kiwiCA.pem'))))" | pc "sh -s >/run/pc.log 2>&1"
-    check $? "Kiwi Agent is on it"; pc "grep -q control.home /etc/hosts || echo '$CTL control.home' >> /etc/hosts"
+    # its enrolment code from its page, used as its person's Kiwi Agent would (the code is on no screen here)
+    LINES_SAID=0 page find /desktops/$P-pc/join '([0-9A-Z]{5}-){4}[0-9A-Z]{5}'; { cat "$L/page.txt"; echo; } | pc "umask 077; IFS= read -r code; grep -q ' control.home' /etc/hosts || echo '$CTL control.home' >> /etc/hosts
+        curl -sS --fail --cacert /usr/local/share/ca-certificates/kiwiCA.crt https://control.home/api/client/join/\$code > /run/pc.sh && bash /run/pc.sh > /run/pc.log 2>&1 </dev/null; r=\$?; rm -f /run/pc.sh; exit \$r"
+    check $? "Kiwi Agent is on it, enrolled"; rm -f "$L/page.txt"
     s=$(within 300 pc_waits); check $? "its agent has its profile with the Clevis policy ($s)"
     printf '%s' "$PW" | pc "/usr/local/sbin/kiwi-client-agent bind --stdin >/run/pc.log 2>&1"; check $? "its person binds it: $(pc_state)"
     within 200 pc_always >/dev/null; s=$(pc_starts); check $? "a power cut: it starts without a password ($s)"
@@ -1810,19 +1813,23 @@ step_lookup() {
 pc_right() { pc_now; local s; s=$(pc_state); [[ $s == *"hold no, agent 75"* ]]; }
 
 step_pc_cut() {
-    say "== A PC goes off in the middle of a new binding (Rotate keys of t1)"
-    local ON_CTL=1 at s o a
+    say "== A PC goes off in the middle of a new binding (its settings name another number of Tang servers it needs; Rotate keys leaves a PC's)"
+    local ON_CTL=1 at s o a need=2
     for at in ${CUTS:-bind unbind}; do
         pc "systemctl stop kiwi-client-agent.timer"; a=$(pc_state)
         M=$PC cutter "$at" any
-        page run rotate-ring module=t1 >/dev/null; o=$(M=$PC boot_id)
-        for i in $(seq 25); do pc_now; [ "$(M=$PC boot_id)" = "$o" ] || break; sleep 15; done
+        need=$((3 - need)); pc_needs $need; o=$(M=$PC boot_id)
+        for i in $(seq 30); do pc_now; s=$(M=$PC boot_id); [ -z "$s" ] || [ "$s" = "$o" ] || break; [ -n "$s" ] || break; sleep 15; done
         s=$(M=$PC opens 200 "$o"); check $? "off at $at: it starts without a password ($s): $(pc_state)"
         M=$PC cutter ""
         s=$(within 700 pc_one); check $? "   one binding, the one its agent knows ($s): $a -> $(pc_state)"
         o=$(pc_starts); check $? "   a power cut: it starts without a password ($o)"
     done
 }
+pc_needs() { kpy "
+import yaml
+raw = yaml.safe_load(open(fleet.path)); raw['clients'][P + '-pc']['unlock'] = {'rings': ['t1', 't2'], 'threshold': $1}
+util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"; }
 pc_one() { pc_now; pc 's=/var/lib/kiwi-client; [ "$(clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | cut -d: -f1)" = "$(cat $s/unlock.slot)" ] && [ "$(sha256sum < $s/unlock.json | cut -d" " -f1)" = "$(cat $s/unlock.sum)" ] && [ ! -e $s/unlock.before ]'; }
 
 step_pc_unbind() {

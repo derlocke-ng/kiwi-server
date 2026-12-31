@@ -107,7 +107,7 @@ class TestRemoteHang(unittest.TestCase):
         for code, error, words in ((124, b"", "timed out"), (1, b"bash: connect: Connection refused", "refused")):
             with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, b"", error)) as probe:
                 target = remote.reach(h)
-                self.assertIn("/dev/tcp/192.168.9.9/22", probe.call_args.args[0][-1])
+                self.assertTrue([c for c in probe.call_args_list if "/dev/tcp/192.168.9.9/22" in c.args[0][-1]])     # (what ssh makes of the name is asked too)
                 with self.assertRaises(remote.Unreachable) as got:
                     remote._fail(target, subprocess.CompletedProcess([], 255, b"", b"channel 0: open failed: connect failed: Name or service not known"))
                 self.assertIn("192.168.9.9", str(got.exception))

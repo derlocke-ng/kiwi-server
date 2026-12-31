@@ -8788,6 +8788,8 @@ class Window(Adw.ApplicationWindow):
         self.computer_why = ""          # why there is no such answer
         self.open_computer = None       # the computer whose entry under Devices opens next
         self.on_network = None    # do the network's names open from this computer? None: not looked yet
+        self._listed = ""               # the network whose list was asked for last (poll)
+        self._asks_beside = set()       # the networks whose names and control node are being asked (poll)
         self.last_seen = {}       # host: when it last answered
         self.store = {}           # `secrets status --porcelain`
         self.checked = None       # when the machines last answered
@@ -15601,9 +15603,12 @@ class Window(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def store_did_not_open(self, action, text):
-        """What `secrets open`/`close` said when it failed; a store that did not open is offered the recovery key."""
+        """What `secrets open`/`close` said when it failed. The recovery key is offered where this computer's own key is missing or does
+        not fit, and only there: it was asked for when something else was in the way (31 Dec 2026)."""
         if action != "unlock":
             return self.alert("The secret store did not close", text.strip())
+        if not told(text, text, ("store-key-missing", "store-key-wrong"), "no key in the keyring", "does not open this secret store"):
+            return self.alert("Store not opened", text.strip())
         dlg = Adw.AlertDialog(heading="Store not opened",
                               body="%s\n\nYour recovery key opens it as well." % text.strip())
         dlg.add_response("close", "Close")
@@ -15650,7 +15655,7 @@ class Window(Adw.ApplicationWindow):
             if rc != 0:
                 self.alert("Store not opened", "%s\n\nIs it this network's recovery key?" % said)
             else:
-                self.store = dict(self.store or {}, open=True)
+                self.store = dict(self.store or {}, store=True, open=True)
                 self.toast("The secret store is open")
             self.poll()
             return False
@@ -15659,10 +15664,11 @@ class Window(Adw.ApplicationWindow):
 
     def toggle_store(self, then=None):
         """Open or close this computer's copy. `then`: once it is open."""
-        if not (self.store or {}).get("store"):
-            return self.protect()
-        action = "unlock" if self.locked() else "lock"
         path = self.doc.path
+        # (not asked yet, right after the network was read again, is no "not protected": Protect was run on an encrypted store, 31 Dec 2026)
+        if not (self.store or {}).get("store") and not (path and os.path.exists(os.path.join(self.doc.dir, "secrets.age"))):
+            return self.protect()
+        action = "lock" if (self.store or {}).get("store") and not self.locked() else "unlock"
 
         def worker(password=None):
             args = ["secrets", action, path] + (["--password-stdin"] if password is not None else [])
@@ -15679,7 +15685,7 @@ class Window(Adw.ApplicationWindow):
             if rc != 0:
                 self.store_did_not_open(action, text)
             elif action == "unlock":
-                self.store = dict(self.store or {}, open=True)
+                self.store = dict(self.store or {}, store=True, open=True)
                 if getattr(self, "_sync_waits", False):        # what waited for the store
                     self._sync_waits = False
                     self.sync()
@@ -15906,7 +15912,35 @@ class Window(Adw.ApplicationWindow):
                 GLib.idle_add(self.answer_fleet, gen, store, None, "")
                 GLib.idle_add(self.answer_machines, gen, None)
                 return
+            if self._listed != path and os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):
+                known, _err = ask(["list", path, "--porcelain", "--here"])      # (just opened: what is known here, before the control node is asked)
+                if known:
+                    GLib.idle_add(self.answer_fleet, gen, store, known, "")
             listing, err = ask(["list", path, "--porcelain"])
+            self._listed = path
+            GLib.idle_add(self.answer_fleet, gen, store, listing, err)      # (at once: what is known waits for no machine and no name server)
+            if path not in self._asks_beside:       # (one at a time for each network)
+                self._asks_beside.add(path)
+                threading.Thread(target=beside, args=(listing,), daemon=True).start()
+            if isinstance(self.doc.data.get("clients"), dict) and self.doc.data["clients"] and self.doc.path == path:
+                # the desktops, for the Machines table: what the control node last heard of each
+                got, cerr = ask(["client", "list", path, "--porcelain"], 60)
+                GLib.idle_add(self.answer_computers, gen, got, cerr)
+            GLib.idle_add(self.answer_machines, gen, self.look(gen, path))
+
+        def beside(listing):
+            """What the machines' rows do not wait for. With the VPN away each name took its DNS server's 10 seconds before the
+            window showed anything (31 Dec 2026)."""
+            try:
+                sites_open(listing)
+                if os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):       # (to a control node)
+                    GLib.idle_add(self.answer_reset, gen, ask(["control", "credential-reset", path, "--porcelain"], 60)[0])
+                    GLib.idle_add(self.answer_logins, gen, ask(["control", "emergency-logins", path, "--porcelain"], 60)[0])
+                    GLib.idle_add(self.answer_joining, gen, ask(["control", "joins", path, "--porcelain"], 60)[0])
+            finally:
+                self._asks_beside.discard(path)
+
+        def sites_open(listing):
             # the services open by name, and only from a device on the network: is this computer one?
             # (a name that resolves is not enough: some resolvers answer every name with something)
             # (only the network's own names: a public one, a relay's, opens from anywhere)
@@ -15920,18 +15954,15 @@ class Window(Adw.ApplicationWindow):
                         return True
                     except OSError:
                         return False
-                self.on_network = any(opens(n) for n in sites[:3])
-            GLib.idle_add(self.answer_fleet, gen, store, listing, err)
-            if os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):       # (to a control node)
-                GLib.idle_add(self.answer_reset, gen, ask(["control", "credential-reset", path, "--porcelain"], 60)[0])
-                GLib.idle_add(self.answer_logins, gen, ask(["control", "emergency-logins", path, "--porcelain"], 60)[0])
-                GLib.idle_add(self.answer_joining, gen, ask(["control", "joins", path, "--porcelain"], 60)[0])
-            if isinstance(self.doc.data.get("clients"), dict) and self.doc.data["clients"] and self.doc.path == path:
-                # the desktops, for the Machines table: what the control node last heard of each
-                got, cerr = ask(["client", "list", path, "--porcelain"], 60)
-                GLib.idle_add(self.answer_computers, gen, got, cerr)
-            GLib.idle_add(self.answer_machines, gen, self.look(gen, path))
+                GLib.idle_add(self.answer_on_network, gen, any(opens(n) for n in sites[:3]))
         threading.Thread(target=worker, daemon=True).start()
+
+    def answer_on_network(self, gen, on):
+        if gen == self.generation and on != self.on_network:
+            self.on_network = on
+            self.update_rows()
+            self.render_current()
+        return False
 
     def answer_fleet(self, gen, store, listing, err):
         if gen != self.generation:

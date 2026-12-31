@@ -6118,7 +6118,7 @@ def role_menu(p, last="", warning=""):
 
 
 LOSES = "Their public links close, and what they shared in Nextcloud stops for colleagues too: hand it over first."
-OPEN_INFO = ("The account is off. What an app keeps apart from it stays until you end it there. Looked at once a day.")
+OPEN_INFO = "What an app keeps apart from the account stays until you end it there. Asked once a day, without an answer every 5 minutes."
 
 
 def access_rows(a):

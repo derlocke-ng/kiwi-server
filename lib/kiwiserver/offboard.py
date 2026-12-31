@@ -132,7 +132,7 @@ def rotations(all_data, seen, rot, disks, desks=(), unset=False):
 
 
 def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept=(), added=None, desks=None, others=(), offsite=(),
-            password=True, own=(), api=(), users=()):
+            password=True, own=(), api=(), users=(), whose=None):
     """What only a person can change: [{key, title, why, do}]. `keys`: the names of the SSH keys somebody put into the
     settings (admin.ssh_keys): the rotation leaves them in, and one of them may be this person's own. `apps`, `kept`:
     the apps whose own admin password no rotation changes, and the other generated secrets none changes (rotate.kept),
@@ -141,7 +141,7 @@ def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept
     the provider's, and was in the data they held. `password`: does the network have one? `own`: [(machine, app)] whose admin
     password somebody set in the app (rotate.theirs); `api`: [(machine, app, its web address)] of API_KEYS; `users`: the same of the
     apps whose users are not the accounts app's (OWN_USERS), a group of their own (`group`: "users") that names the API keys itself.
-    `desks`: {desktop: why it is on the list}. `open`: what the line's button says, where that is not Open."""
+    `whose`: {(machine, app): their user there}, where the app was asked. `desks`: {desktop: why it is on the list}. `open`: what the line's button says, where that is not Open."""
     admins = all_data or seen["logins"]         # (they could log in to the apps as their admin)
     out = []
     if keys:
@@ -167,8 +167,8 @@ def by_hand(all_data, seen, admin, shared, jabber, token, keys=(), apps=(), kept
     for h, a in own if admins else ():
         out.append(own_word(h, a))
     for h, a, at in users:
-        out.append({"key": "user:%s/%s" % (h, a), "group": "users", "title": titles.title(a), "why": at or h, "do": "https://" + at if at else "logins:%s" % h,
-                    "open": "Open %s" % OWN_USERS[a] if at else "Open"})
+        out.append({"key": "user:%s/%s" % (h, a), "group": "users", "title": titles.title(a), "why": short("User %s" % whose[(h, a)], at or h) if whose and (h, a) in whose else at or h,
+                    "do": "https://" + at if at else "logins:%s" % h, "open": "Open %s" % OWN_USERS[a] if at else "Open"})
     for h, a, at in api if admins else ():
         if (h, a, at) not in users:         # (its line among the users says it: USERS_INFO)
             out.append({"key": "api:%s/%s" % (h, a), "title": titles.title(a), "why": "Delete API keys made as its admin", "do": "https://" + at if at else "logins:%s" % h,
@@ -303,6 +303,7 @@ class Offboarding:
         take, take_error = self._take(name)
         # (what there is of theirs in it is known, and the user goes with it; one of Immich's own has to be ended there by hand)
         asked = {x["key"] for x in take if x["user"] and not x["error"] and x["app"] in handover.GIVES}
+        users = [x for x in users if "%s@%s" % (x[1], x[0]) not in asked]
         desks_theirs = {d: "Desktop they added on %s" % day for d, day in seen["desktops"].items() if d in desktops and d not in said}
         desks_theirs.update({d: "Their desktop" for d in things["devices"] if d in desktops})
         return {"name": name, "display": person.get("display") or name, "account": account is not None, "record": None, "admin": bool(person.get("admin")),
@@ -319,14 +320,14 @@ class Offboarding:
                 "devices": [d for d in devices if d in theirs or d in things["devices"]],
                 "take": take, "take_error": take_error,
                 "steps": rotations(all_data, seen, self.c.rotation(), machines + desks, desks, bool([n for n in unset if persons.get(n) != self.c.NOBODY])),
-                "hand": self._own_there(take, account is None) + by_hand(all_data, seen, bool(person.get("admin")), shared, bool(person.get("jabber")),
+                "hand": self._own_there(take, account is None, {(h, a) for h, a, _at in users}) + by_hand(all_data, seen, bool(person.get("admin")), shared, bool(person.get("jabber")),
                                 any(os.path.isfile(os.path.join(self.c.fleet_dir, p.token_file())) for p in providers.PROVIDERS.values()), self._keys(), apps, kept,
                                 {d: day for d, day in seen["devices"].items() if d in devices and d not in theirs and d not in said},
                                 desks_theirs,
                                 [d for d in devices if d not in seen["devices"] and d not in have and d not in desktops and d not in said
                                  and not d.endswith("-join")],
-                                self._offsite() if all_data else (), self.c.network_mode() == "password", own, api,
-                                [x for x in users if "%s@%s" % (x[1], x[0]) not in asked])}
+                                self._offsite() if all_data else (), self.c.network_mode() == "password", own, api, users,
+                                {(x["machine"], x["app"]): x["own"] for x in take if x["own"]})}
 
     def _take(self, name):
         """(what is theirs in the apps and who could take it over, the apps that did not answer among them; "" or why nobody could be
@@ -344,15 +345,16 @@ class Offboarding:
         leaves = self.barred()[1]           # (nobody who is leaving takes over)
         return [dict(x, at=at.get((x["machine"], x["app"]), ""), people=[list(p) for p in x["people"] if p[0] not in leaves]) for x in rows], ""
 
-    def _own_there(self, take, alone):
-        """By hand, of what the apps said: what an app cannot hand over, and a second user of their name with a password of its own."""
+    def _own_there(self, take, alone, listed=()):
+        """By hand, of what the apps said: what an app cannot hand over, and a second user of their name with a password of its own.
+        `listed`: {(machine, app)} with a line among Users in the apps, which names that user."""
         out = []
         for x in take:
             app = handover.APPS[x["app"]]
             line = {"title": x["title"], "do": "https://" + x["at"] if x["at"] else "logins:" + x["machine"], "open": "Open %s" % app if x["at"] else "Open"}
             if x["user"] and x["app"] not in handover.GIVES:
                 out.append(dict(line, key="give:" + x["key"], group="take", why=short("%s: %s" % (x["has"], handover.BY_HAND[x["app"]]), handover.BY_HAND[x["app"]])))
-            if x["own"]:
+            if x["own"] and (x["machine"], x["app"]) not in listed:
                 out.append(dict(line, key="local:" + x["key"], title="%s user %s" % (app, x["own"]), why="Disable it: this user has its own password"))
         if not alone:
             at = self._addresses()

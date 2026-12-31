@@ -309,6 +309,7 @@ def node_digest(fleet_dir):
 VPN_ONLY = "%s opens on the VPN only: turn the VPN on. If it is on, the VPN group of this device may not open it"
 VPN_ONLY_MARK = b"content='vpn-only'"
 CONNECT_TAKES = 5       # seconds a control node gets to take a connection; what it is asked may take longer
+NAME_TAKES = 7          # ... and its name to resolve: more than one DNS server that is away costs (5), less than all of them do
 
 
 def _dial(address, timeout=None, *more):
@@ -316,6 +317,8 @@ def _dial(address, timeout=None, *more):
     an answer, 60 s, before its machines were asked from here (the owner's network, 24 Dec 2026: 94 s for 8 machines, and the
     app had given up at 90)."""
     limit = timeout if isinstance(timeout, (int, float)) else None
+    if remote._lookup(address[0], NAME_TAKES) is None:
+        raise socket.gaierror(socket.EAI_AGAIN, "no DNS server answers here")
     sock = socket.create_connection(address, min(limit, CONNECT_TAKES) if limit else CONNECT_TAKES, *more)
     sock.settimeout(limit)
     return sock

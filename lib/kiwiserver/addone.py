@@ -2,7 +2,7 @@
 owner, 8 Dec 2026: "just add what it is, smartphone or pc/laptop (managed/unmanaged)"). What it is
 comes first, then only what that kind needs:
 
-    phone     a smartphone. "May manage the network" ticked: one QR code for the Kiwi app (`phone_link`)
+    phone     a smartphone. *Controller* on: one QR code for the Kiwi app (`phone_link`)
               that puts the phone on the VPN and joins it as a controller (it may manage the network).
               Not ticked: its VPN config as a QR code (Kiwi's VPN, or the WireGuard app).
     desktop   a PC or laptop with the network's agent (Kiwi Agent): its join code, its install media.

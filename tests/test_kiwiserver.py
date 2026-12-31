@@ -30220,6 +30220,41 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(self.c.netboot_book.startswith(self.c.dir))          # on the disk; the installers in RAM
         self.assertTrue(self.c.netboot_dir.startswith(self.c.run))
 
+    @unittest.skipUnless(have("openssl"), "openssl not installed")
+    def test_no_pieces_from_before_a_change_after_a_task_that_gave_it(self):
+        """The network changed and an apply gave the change to a machine: until its pieces are made from the network as it is now, none are
+        named to its agent. It asks right after an apply, and ran the ones from before over it (the lab, 31 Dec 2026: a Tang server
+        that had moved there was gone again for five seconds, in which a disk was to be bound to it)."""
+        from kiwiserver import pieces
+        self.made()
+        fleet = config.Fleet.load(self.c.fleet_path)
+        name, other = [h.name for h in fleet.hosts.values() if h.role != "bare"][:2]
+        path = os.path.realpath(self.c.fleet_path)
+        self.c.publish(wait=True)
+        self.assertTrue(pieces.read_sums(self.c.pieces_dir, name))
+        made = self.c._made_at[name]
+
+        def task(action="apply", hosts=(name,), at=1, state="ok"):
+            job = {"id": "j", "action": action, "hosts": list(hosts), "state": state, "started": made + at if at is not None else None}
+            return mock.patch.object(self.c, "jobs", lambda *a: [job])
+        with mock.patch.object(self.c, "publish", lambda *a, **k: None):            # (the new ones are not made yet)
+            with task():
+                self.assertTrue(self.c.want(name))                                  # (nothing changed: the same as the apply gave it)
+            util.write_text(path, util.read_text(path) + "\n# changed\n", 0o600)
+            for state in ("running", "ok", "failed"):
+                with self.subTest(state=state), task(state=state):
+                    self.assertIsNone(self.c.want(name))
+                    self.assertFalse(self.c._older_than_its_task(other))
+            for hosts, action, at, want in (((), "rotate-ring", 1, False), ((name, other), "apply", 1, False), ((name,), "status", 1, True),
+                                            ((name,), "apply", -1, True), ((name,), "apply", None, True)):
+                with self.subTest(action=action, hosts=hosts, at=at), task(action, hosts, at):
+                    self.assertEqual(bool(self.c.want(name)), want)
+        with task(at=0):
+            self.c.publish(wait=True)
+            self.assertGreater(self.c._made_at[name], made)
+            util.write_text(path, util.read_text(path) + "\n# and again\n", 0o600)
+            self.assertTrue(self.c.want(name))                                      # (made since that task began: they have what it gave)
+
     @unittest.skipUnless(have("openssl") and have("curl") and have("flock") and have("logger"), "openssl, curl, flock or logger not installed")
     def test_a_machine_fetches_its_pieces_and_applies_them_by_itself(self):
         """docs/design/engine.md, step 2: the control node keeps for each machine what it should run, as a

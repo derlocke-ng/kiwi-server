@@ -17,7 +17,7 @@
 #   tests/drills/disk-unlock-lab.sh core_way   the same machine: a new way to its Tang server, a power cut while Boot SSH is only staged
 #   tests/drills/disk-unlock-lab.sh net_up     after `up`: the same machines as a whole network by real applies, without a master, with a
 #                                            control node on PREFIX-ctl (SUBNET.40) that runs this checkout; then these steps, on its page:
-#                                            agent_keys emergency_start ring_moves giver_alone ring_lost add_page
+#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost add_page
 #   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
@@ -1431,25 +1431,29 @@ has_tree() { [[ $(pieces_have) == *tree.json* ]]; }
 
 step_emergency_start() {
     say "== Two Tang servers required, a start opened by the emergency key: Boot SSH stays after it (771)"
-    local ON_CTL=1 o s w
+    local ON_CTL=1 o s w n
     settled || true
     rings_on "hosts[P + '-m']['unlock'].update(rings=['t1', 't2'], threshold=2)"
     apply_page m; check $? "Apply is done"
     s=$(there); check $? "Boot SSH is back ($s)"
-    on $T2 "podman stop -t 2 kn-tang-t2 >/dev/null"
-    cut m; w=$(waits 45); check $? "t2 is away, a power cut: it waits ($w)"
+    host "$V destroy $P-tang2 >/dev/null"         # (its container alone would be started again by its machine)
+    cut m; w=$(waits 45); check $? "t2's machine is off, a power cut: it waits ($w)"
     page run unlock $P-m; o=$(opens 120); check $? "Unlock disk: it runs ($o)"
-    on $M "journalctl -b -u systemd-cryptsetup@* -u clevis-luks-askpass* --no-pager -o cat 2>/dev/null | tail -n 3; cat /run/kiwi-opened 2>/dev/null" | sed 's/^/    /'
+    n=$(on $T1 "podman exec kn-tang-t1 cat /db/machines/$P-m.now.thp"); on $T1 "podman logs --since 1m kn-tang-t1 2>&1" | grep -q "POST /rec/$n"; check $? "...by its emergency key on t1 (asked for while t2 was off)"
+    host "$V start $P-tang2 >/dev/null"; answers $T2 200; within 200 t2_opens >/dev/null; check $? "t2 is back"
     apply_page m; s=$(there); check $? "an Apply after that start: Boot SSH stays ($s)"
     grep -o "Boot SSH stays until Tang.*" "$L/page.txt" | head -n 1 | sed 's/^/    /'
     grep -q "without its emergency key" "$L/page.txt"; check $? "...and it says why"
-    on $T2 "podman start kn-tang-t2 >/dev/null"; kiwi unlock "$L/fleet.yaml" --settle --quiet; closed_again 150
-    o=$(tang_start) && by_tang; check $? "t2 is back, a power cut: both opened it ($o)"
+    within 200 emergency_shut >/dev/null; check $? "the minutes of Unlock disk are over"
+    o=$(tang_start) && by_tang; check $? "a power cut: both opened it ($o)"
     apply_page m; s=$(gone); check $? "the next Apply takes Boot SSH out ($s)"
     rings_on "hosts[P + '-m']['unlock'].pop('threshold'); hosts[P + '-m']['unlock']['rings'] = ['t1']"
     apply_page m; check $? "bound to t1 alone again ($(bound_urls $M))"; settled
     o=$(tang_start) && by_tang; check $? "a power cut: t1 opened it ($o)"
 }
+
+t2_opens() { said $T2 t2 | grep -q "now:\([^ ]*,\)\?$P-m,"; }
+emergency_shut() { ! said | grep -q "$P-m.now,"; }
 
 t1_to() {       # tang|tang2: the settings let t1 run there (t2 stays on tang2)
     if [ "$1" = tang2 ]; then rings_on "hosts[P + '-tang']['node'].update(modules=[]); hosts[P + '-tang']['node'].pop('tang', None); hosts[P + '-tang2']['node']['tang'] = {'rings': {'t2': '7500', 't1': '7501'}}"
@@ -1551,6 +1555,7 @@ steps) echo $STEPS ;;
 nk) shift; net_fleet && nk "$@"; exit $? ;;          # kiwi-server on the administrator's copy of that network
 kpy) kpy "$(cat)"; exit $? ;;                        # Python there (stdin)
 page) shift; page "$@"; exit $? ;;
+image) own_control; check $? "the control node runs this checkout, its store open"; exit $fails ;;
 prove)
     for s in $STEPS; do "step_$s"; done
     say "$fails FAIL"; exit $fails ;;

@@ -50,7 +50,7 @@ window; the cross certificate covers it until then, and the finish waits for it.
 | The control page | `/api/ca` shows both | none |
 | Kiwi (the Android app) | `/api/ca` after each login, every half hour and when the registry names another CA; it takes a new CA only when the CA it trusts signed its cross certificate (kiwi-app 0.1.209) | a phone not opened during the whole overlap joins again |
 | Devices where a person imported `kiwiCA.pem` | by hand | they work through the cross certificate until *Finish* |
-| Linked networks | over the link, from control node to control node: the new CA, and the certificates this network signed for their machines ([what the masters tell each other](federation.md#what-the-masters-tell-each-other)) | a linked network without a control node takes a new link file before *Finish* |
+| Linked networks | over the link, from control node to control node: the new CA, and the certificates this network signed for their machines ([what the masters tell each other](federation.md#what-the-masters-tell-each-other)) | a linked network without a control node takes a new link file before *Finish*, applies its machines, then its master once more |
 
 ### The name constraint
 

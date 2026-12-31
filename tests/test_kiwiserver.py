@@ -322,7 +322,13 @@ class TestConfig(Base):
         self.assertTrue(any("tls.cert_days" in e for e in errs), errs)
 
     def test_domain_advice_and_fleet_findings(self):
-        self.assertIsNone(config.domain_advice("home"))
+        for ending in ("home", "internal", "corp", "mail"):
+            self.assertIsNone(config.domain_advice(ending))
+        for domain in ("dev", "madeup"):
+            message = config.domain_advice(domain)[1]
+            self.assertIn(".internal is reserved for private networks.", message)
+            self.assertIn(".home, .corp and .mail are not given out today.", message)
+            self.assertNotIn("never be delegated", message)
         self.assertIsNone(config.domain_advice("my.internal"))
         self.assertEqual(config.domain_advice("local")[0], "error")
         self.assertEqual(config.domain_advice("lan")[0], "warning")
@@ -5834,6 +5840,7 @@ class TestSetup(Base):
             return first
         key = cli.inputs_key(fleet, r.ms)
         self.assertEqual(change(lambda d: d["defaults"].update(network_label="Berg family")), ([], []))
+        self.assertEqual(change(lambda d: d["defaults"].update(outside_name="berg-family-abcd")), ([], []))
         renamed = config.Fleet.load(dest)
         self.assertEqual(cli.inputs_key(renamed, r.ms), key)
         self.assertNotIn("Berg family", str(cli.fleet_state(renamed)))
@@ -6618,7 +6625,7 @@ class TestSetup(Base):
         return a, " ".join("\n".join(said).split())          # (the lines are wrapped: compared as one text)
 
     def test_the_terminal_asks_little_and_enter_takes_the_suggestion(self):
-        a, said = self.ask(["",                    # the hub: at netcup
+        a, said = self.ask(["", "",                    # the hub: at netcup
                             "198.51.100.4", "",    # its address, the exit: its own connection
                             "", "", "", "",        # a machine on site: yes, files and passwords, its apps as they are, the address
                             "",                    # no second one
@@ -6639,7 +6646,7 @@ class TestSetup(Base):
         """Reviews of #1296: the terminal took "-" as an offsite password for "empty" and asked again, and a VPN key of
         blanks passed the check (make cuts blanks off a key, so it became empty). A password is taken as typed, "-" and
         blanks too; a key is checked without its blanks."""
-        typed = ["7", "2", "192.168.1.9", "vpn", "vpn.example.org", "", "", "3", "", "192.168.1.1", "10.0.0.5", "-", "n",
+        typed = ["", "7", "2", "192.168.1.9", "vpn", "vpn.example.org", "", "", "3", "", "192.168.1.1", "10.0.0.5", "-", "n",
                  "1", "2", "ftp://x", "sftp://box.example.org/kiwi", "u1"]       # (as the test below answers)
         for given in ("-", " pass word "):
             with self.subTest(given), mock.patch("getpass.getpass", side_effect=[given, "asked again"]):
@@ -6681,7 +6688,7 @@ class TestSetup(Base):
 
     def test_a_wrong_answer_is_asked_again_and_nothing_is_lost(self):
         with mock.patch("getpass.getpass", return_value="pw"):
-            a, said = self.ask(["12", "7",                      # no such choice, then: a rented server elsewhere
+            a, said = self.ask(["", "12", "7",                      # no such choice, then: a rented server elsewhere
                                 "192.168.1.9", "vpn", "vpn.example.org",    # an address at home, no name, a name
                                 "",
                                 "", "3", "", "192.168.1.1", "10.0.0.5", "-",    # a gateway: the router's address, another network, none
@@ -6700,7 +6707,7 @@ class TestSetup(Base):
         self.assertEqual((a["nodes"][0]["preset"], a["nodes"][0]["address"]), ("gateway", ""))
 
     def test_everything_is_asked_on_request_and_no_machine_at_home_is_said(self):
-        a, said = self.ask(["", "", "", "x" * 41, " Berg family ", "internal", "", "", "", "",
+        a, said = self.ask(["x" * 41, " Berg family ", "", "", "", "internal", "", "", "", "",
                             "8", "home.example.org", "", "parfait", "/dev/sda",
                             "n", "", ""], everything=True)                 # (Enter: At boot and the admin account as suggested)
         self.assertIn("Use at most 40 characters.", said)
@@ -6712,7 +6719,7 @@ class TestSetup(Base):
     def test_a_netcup_server_is_picked_from_a_list_instead_of_typed(self):
         rows = [{"id": 7, "address": "198.51.100.7", "label": "crumble · v2202 · 198.51.100.7"},
                 {"id": 9, "address": "198.51.100.9", "label": "trifle · v2203 · 198.51.100.9"}]
-        a, said = self.ask(["", "", "5", "2",              # netcup, sign in: yes, no such number, the second server
+        a, said = self.ask(["", "", "", "5", "2",              # netcup, sign in: yes, no such number, the second server
                             "", "n"],                      # the direct exit, no machine on site
                            lookup=lambda provider, show: (rows, "/run/x.token"))
         self.assertEqual((a["master_address"], a["provider_server"], a["provider_token"]), ("198.51.100.9", 9, "/run/x.token"))
@@ -6723,13 +6730,13 @@ class TestSetup(Base):
 
         def fails(provider, show):
             raise KiwiError("netcup is not reachable")
-        a, said = self.ask(["", "", "198.51.100.4", "", "n"], lookup=fails)      # then the address is typed after all
+        a, said = self.ask(["", "", "", "198.51.100.4", "", "n"], lookup=fails)      # then the address is typed after all
         self.assertIn("Type the address instead", said)
         self.assertEqual(a["master_address"], "198.51.100.4")
-        a, said = self.ask(["", "n", "198.51.100.4", "", "n"], lookup=fails)     # or the sign-in is declined
+        a, said = self.ask(["", "", "n", "198.51.100.4", "", "n"], lookup=fails)     # or the sign-in is declined
         self.assertEqual((a["master_address"], a.get("provider_server")), ("198.51.100.4", None))
         # the address typed one line too early, at the yes or no: asked again, not taken for a no
-        a, said = self.ask(["", "198.51.100.4", "n", "198.51.100.4", "", "n"], lookup=fails)
+        a, said = self.ask(["", "", "198.51.100.4", "n", "198.51.100.4", "", "n"], lookup=fails)
         self.assertIn("y or n, please", said)
         self.assertEqual(a["master_address"], "198.51.100.4")
 
@@ -6766,6 +6773,26 @@ class TestSetup(Base):
         self.assertEqual(setupmod.free_addresses("192.168.1.0/24", "192.168.1.1", want=3, run=run),
                          ["192.168.1.31/24", "192.168.1.33/24", "192.168.1.34/24"])
 
+    def test_the_network_name_suggests_the_domain(self):
+        for label, supplied, expected in (("  Große Hütte! ", "", "grosse-huette.internal"),
+                                          ("A" * 30, None, "a" * 20 + ".internal"), ("", "", "home"),
+                                          ("Berg", "home", "home"), ("Berg", "LAB.Corp", "lab.corp")):
+            answers = dict(self.ANSWERS, network_label=label, admin_key="~/.ssh/x.pub", domain=supplied)
+            if supplied is None:
+                del answers["domain"]
+            data = setupmod.make(answers, self.tmp)[0]["defaults"]
+            self.assertEqual(data["domain"], expected)
+            self.assertEqual(data["tls"]["name_constraints"], [expected])
+        typed = iter(["Berg", "", "", "", "", "", "", "", "", "8", "home.example.org", "", "parfait", "/dev/sda", "n", "", ""])
+        prompts = []
+        answers = setupmod.ask(self.FOUND, read=lambda p: prompts.append(p) or next(typed), show=lambda _: None, everything=True)
+        self.assertTrue(prompts[0].startswith("Network name"))
+        self.assertIn("Name ending [berg.internal]: ", prompts)
+        self.assertEqual(answers["domain"], "berg.internal")
+        answers, said = self.ask(["Berg", "", "198.51.100.4", "", "n"])
+        self.assertIn("berg.internal", said)
+        self.assertEqual(answers["domain"], "berg.internal")
+
     def test_network_label_in_answers(self):
         answers = os.path.join(self.tmp, "a.json")
         dest = os.path.join(self.tmp, "fleet.yaml")
@@ -6794,7 +6821,11 @@ class TestSetup(Base):
         self.assertNotIn("store", qs)                            # the keys are always encrypted
         self.assertEqual(qs["network_label"]["label"], "Network name")
         self.assertFalse(qs["network_label"].get("required"))
-        self.assertEqual(list(qs).index("network_label") + 1, list(qs).index("domain"))
+        self.assertEqual(next(iter(qs)), "network_label")
+        self.assertFalse(qs["network_label"].get("advanced"))
+        self.assertEqual(qs["domain"]["default"], "")
+        self.assertIn(".internal", qs["domain"]["help"])
+        self.assertIn("home", qs["domain"]["help"])
         self.assertTrue(qs["domain"]["advanced"] and qs["master_disk"]["advanced"])
         self.assertFalse(qs["master_address"].get("advanced"))
         self.assertEqual([st["id"] for st in d["steps"]], ["start", "master", "home", "backups", "keys"])
@@ -9451,7 +9482,7 @@ class TestFederation(Base):
         self.assertEqual(fedmod.node_rules(found, "lychee", "home")["deny"], ["10.9.255.2"])
 
     def test_federate_links_two_fleets_and_leaves_the_sharing_to_them(self):
-        a = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
+        a = self.fleet({"defaults": dict(self.base_defaults(outside_name="here-abcd"), master={"mesh_subnet": "10.9.0.0/16"}),
                         "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
         other = os.path.join(self.tmp, "other")
         os.makedirs(other)
@@ -9459,6 +9490,7 @@ class TestFederation(Base):
         with open(a.path) as fh:
             data = yaml.safe_load(fh)
         data["defaults"]["domain"] = a.defaults.get("domain")         # first the same domain as the other network
+        data["defaults"]["outside_name"] = "other-efgh"
         data["defaults"]["master"] = {"mesh_subnet": "10.10.0.0/16"}
         data["hosts"]["gate"]["master"]["vpn-server"]["wg_host"] = "198.51.100.9"
         for k in ("admin",):
@@ -9468,46 +9500,46 @@ class TestFederation(Base):
             shutil.copytree(os.path.join(self.tmp, d), os.path.join(other, d), dirs_exist_ok=True) if os.path.isdir(os.path.join(self.tmp, d)) else None
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path)
         self.assertEqual(rc, 0, err)                                                   # one domain: translated at the link
-        same = a.defaults.get("domain")
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["seen_as"], {"domain": "other." + same})
-        self.assertEqual(fedmod.partners(other)[os.path.basename(self.tmp)]["seen_as"],
-                         {"domain": "%s.%s" % (re.sub(r"[^a-z0-9-]", "-", os.path.basename(self.tmp).lower()).strip("-"), same)})
-        self.assertIn("seen here as other.%s, translated at the link" % same, err + out)
+        domain = a.defaults["domain"]
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["seen_as"], {"domain": "other-efgh." + domain})
+        self.assertEqual(fedmod.partners(other)["here-abcd"]["seen_as"], {"domain": "here-abcd." + domain})
+        self.assertIn("other-efgh." + domain, err + out)
+        data = yaml.safe_load(util.read_text(b_path))
         data["defaults"]["domain"] = "internal"
         write(b_path, yaml.safe_dump(data))
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path)
         self.assertEqual(rc, 0, err)
         with open(os.path.join(self.tmp, "federation.yaml")) as fh:
             mine = yaml.safe_load(fh)
-        partner = mine["other"]
+        partner = mine["other-efgh"]
         self.assertEqual((partner["mesh"], partner["domain"], partner["share"]), ("10.10.0.0/16", "internal", []))
         self.assertNotIn("seen_as", partner)                                           # different now: no alias any more
         loaded = config.Fleet.load(a.path)
-        self.assertEqual(loaded.hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]["as"], "10.9.255.1")
-        self.assertFalse(loaded.hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]["exit"])
+        self.assertEqual(loaded.hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]["as"], "10.9.255.1")
+        self.assertFalse(loaded.hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]["exit"])
         # the first network leaves through the second, over the link: it says so, the second allows it
-        mine_name = os.path.basename(self.tmp)
+        mine_name = "here-abcd"
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path, "--exit")
         self.assertEqual(rc, 0, err)
-        self.assertIn("exits through other, over their link", err + out)
-        self.assertEqual(fedmod.exit_through(self.tmp), "other")
+        self.assertIn("exits through other-efgh, over their link", err + out)
+        self.assertEqual(fedmod.exit_through(self.tmp), "other-efgh")
         self.assertTrue(fedmod.partners(other)[mine_name]["internet"])
         self.assertFalse(fedmod.partners(other)[mine_name]["exit"])
-        fed = config.Fleet.load(a.path).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]
+        fed = config.Fleet.load(a.path).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]
         self.assertEqual((fed["exit"], fed["internet"]), (True, False))
         rc, out, err = TestManage.run_cli(self, "validate", a.path)
-        self.assertIn("its devices exit through other, over the link", err + out)
+        self.assertIn("its devices exit through other-efgh, over the link", err + out)
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path)         # linking again keeps it
-        self.assertEqual(fedmod.exit_through(self.tmp), "other")
+        self.assertEqual(fedmod.exit_through(self.tmp), "other-efgh")
         # not through each other, and not through two
-        fedmod.set_flag(self.tmp, "other", "internet", True)
+        fedmod.set_flag(self.tmp, "other-efgh", "internet", True)
         with self.assertRaises(KiwiError) as e:
             fedmod.partners(self.tmp)
         self.assertIn("cannot leave through each other", str(e.exception))
-        fedmod.set_flag(self.tmp, "other", "internet", False)
+        fedmod.set_flag(self.tmp, "other-efgh", "internet", False)
         with open(os.path.join(self.tmp, "federation.yaml")) as fh:
             two = yaml.safe_load(fh)
-        two["third"] = dict(two["other"], mesh="10.11.0.0/16", exit=True)
+        two["third"] = dict(two["other-efgh"], mesh="10.11.0.0/16", exit=True)
         write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump(two))
         with self.assertRaises(KiwiError) as e:
             fedmod.partners(self.tmp)
@@ -9522,33 +9554,34 @@ class TestFederation(Base):
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path, "--exit", "family,devices")
         self.assertEqual(rc, 0, err)
         self.assertIn("groups family, devices exit through other", err + out)
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["exit"], ["family", "devices"])
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["exit"], ["family", "devices"])
         self.assertTrue(fedmod.partners(other)[mine_name]["internet"])
-        fed = config.Fleet.load(a.path).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]
+        fed = config.Fleet.load(a.path).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]
         self.assertEqual(fed["exit"], ["family", "devices"])
         rc, out, err = TestManage.run_cli(self, "validate", a.path)
         self.assertIn("its groups family, devices exit through other", err + out)
         with open(os.path.join(self.tmp, "federation.yaml")) as fh:
             bad = yaml.safe_load(fh)
-        bad["other"]["exit"] = ["fam ily"]
+        bad["other-efgh"]["exit"] = ["fam ily"]
         write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump(bad))
         with self.assertRaises(KiwiError) as e:
             fedmod.partners(self.tmp)
         self.assertIn("is not a group's name", str(e.exception))
-        bad["other"]["exit"] = ["family"]
+        bad["other-efgh"]["exit"] = ["family"]
         write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump(bad))
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path, "--no-exit")
         self.assertEqual(rc, 0, err)
         self.assertIsNone(fedmod.exit_through(self.tmp))
 
     def two_fleets(self):
-        a = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
+        a = self.fleet({"defaults": dict(self.base_defaults(outside_name="here-abcd"), master={"mesh_subnet": "10.9.0.0/16"}),
                         "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
         other = os.path.join(self.tmp, "other")
         os.makedirs(other)
         with open(a.path) as fh:
             data = yaml.safe_load(fh)
         data["defaults"]["domain"] = "internal"
+        data["defaults"]["outside_name"] = "other-efgh"
         data["defaults"]["master"] = {"mesh_subnet": "10.10.0.0/16"}
         data["hosts"]["gate"]["master"]["vpn-server"]["wg_host"] = "198.51.100.9"
         data["hosts"]["gate"]["master"]["vpn-server"]["groups"] = {"devices": {"subnet": "10.10.3.0/24"}}
@@ -9572,31 +9605,31 @@ class TestFederation(Base):
         rc, out, err = TestManage.run_cli(self, "federate", a, b)
         self.assertEqual(rc, 0, err)
         domain = data["defaults"]["domain"]
-        mine = fedmod.partners(self.tmp)["other"]["seen_as"]
-        self.assertEqual(mine["domain"], "other." + domain)
+        mine = fedmod.partners(self.tmp)["other-efgh"]["seen_as"]
+        self.assertEqual(mine["domain"], "other-efgh." + domain)
         self.assertRegex(mine["mesh"], r"^10\.\d+\.0\.0/16$")
         self.assertNotEqual(mine["mesh"], "10.9.0.0/16")
         name_a = fedmod.partners(other)
-        self.assertEqual(list(name_a.values())[0]["seen_as"]["domain"].split(".", 1)[1], domain)
+        self.assertEqual(list(name_a.values())[0]["seen_as"]["domain"], "here-abcd." + domain)
         # federate again: the alias stays the one it was
         self.assertEqual(TestManage.run_cli(self, "federate", a, b)[0], 0)
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["seen_as"], mine)
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["seen_as"], mine)
         # the master's link: the alias, the partner's DNS in it, an address of its own on the link
-        fed = config.Fleet.load(a).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]
+        fed = config.Fleet.load(a).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]
         self.assertEqual(fed["seen_as"]["dns"], mine["mesh"].replace(".0.0/16", ".0.1"))
         self.assertEqual(fedmod.moved("10.8.0.1", "10.9.0.0/16", mine["mesh"]), "10.8.0.1")      # not of it: as it is
         self.assertEqual(fed["seen_as"]["link"], "10.9.255.254")
         # what A's people see: the alias (devices' split configs, connect, the picture)
         linked = cli.linked_networks(config.Fleet.load(a))[0]
-        self.assertEqual((linked["mesh"], linked["domain"], linked["translated"]), (mine["mesh"], "other." + domain, True))
+        self.assertEqual((linked["mesh"], linked["domain"], linked["translated"]), (mine["mesh"], "other-efgh." + domain, True))
         # B shares papaya with A: papaya answers the name A gives it, and its certificate has it
         fedmod.set_share(other, list(name_a)[0], ["papaya"])
         fb = config.Fleet.load(b)
         rules = fb.hosts["papaya"].cfg["node"]["reverse-proxy"]["federation"]
-        self.assertEqual(rules["alias"], {"domain": domain, "as": "other." + domain})
+        self.assertEqual(rules["alias"], {"domain": domain, "as": "other-efgh." + domain})
         h = fb.hosts["papaya"]
         h.module_settings = {"reverse-proxy": {"federation": rules}}
-        self.assertEqual(cli.host_aliases(h), ["papaya.other." + domain])
+        self.assertEqual(cli.host_aliases(h), ["papaya.other-efgh." + domain])
         # A's CA signs papaya's names under that alias, for papaya's own key: A's devices trust them
         def render_papaya():
             fleet, roles, ms = cli.load(argparse.Namespace(fleet=b, roles_dir=None))
@@ -9606,10 +9639,10 @@ class TestFederation(Base):
         render_papaya()                                   # papaya's own certificate and key first
         rc, out, err = TestManage.run_cli(self, "federate", a, b)
         self.assertEqual(rc, 0, err)
-        self.assertIn("CA signed what its devices call other's machines (papaya", out + err)
+        self.assertIn("CA signed what its devices call other-efgh's machines (papaya", out + err)
         hostdir = os.path.join(other, "secrets", "ca", "hosts", "papaya." + domain)
         signed = os.path.join(hostdir, "alias-%s.pem" % list(name_a)[0])
-        self.assertEqual(sorted(certs.cert_names(signed)), ["*.papaya.other." + domain, "papaya.other." + domain])
+        self.assertEqual(sorted(certs.cert_names(signed)), ["*.papaya.other-efgh." + domain, "papaya.other-efgh." + domain])
         a_ca = os.path.join(self.tmp, "secrets", "ca", "kiwiCA.pem")
         self.assertEqual(subprocess.run(["openssl", "verify", "-CAfile", a_ca, signed], capture_output=True).returncode, 0)
         files = render_papaya()
@@ -9630,15 +9663,15 @@ class TestFederation(Base):
         a, b, other = self.two_fleets()
         rc, out, err = TestManage.run_cli(self, "federate", a, b)
         self.assertEqual(rc, 0, err)
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["groups"], {"devices": "10.10.3.0/24"})
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["groups"], {"devices": "10.10.3.0/24"})
         with open(os.path.join(self.tmp, "federation.yaml")) as fh:
             data = yaml.safe_load(fh)
-        data["other"]["from"] = ["devices", "10.10.0.3"]
+        data["other-efgh"]["from"] = ["devices", "10.10.0.3"]
         write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump(data))
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["from"], ["10.10.3.0/24", "10.10.0.3/32"])
-        for bad, said in (("family", "neither an address nor a group of other (its groups: devices"),
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["from"], ["10.10.3.0/24", "10.10.0.3/32"])
+        for bad, said in (("family", "neither an address nor a group of other-efgh (its groups: devices"),
                           ("10.9.0.5", "is not in its VPN subnet 10.10.0.0/16")):
-            data["other"]["from"] = [bad]
+            data["other-efgh"]["from"] = [bad]
             write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump(data))
             with self.assertRaises(KiwiError) as e:
                 fedmod.partners(self.tmp)
@@ -9683,10 +9716,10 @@ class TestFederation(Base):
         rc, out, err = TestManage.run_cli(self, "federate", a, b)
         self.assertEqual(rc, 0, err)
         self.assertIn("ca: |", util.read_text(os.path.join(self.tmp, "federation.yaml")))
-        rc, out, err = TestManage.run_cli(self, "federate", a, "--ca", "other")
+        rc, out, err = TestManage.run_cli(self, "federate", a, "--ca", "other-efgh")
         self.assertEqual(rc, 0, err)
         self.assertEqual(out.strip(), util.read_text(pem).strip())
-        fed = config.Fleet.load(a).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]
+        fed = config.Fleet.load(a).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]
         self.assertNotIn("ca", fed)                                         # for the devices, not the machines
         # a card without one keeps the CA there; one that may sign any name is not offered
         rc, out, err = TestManage.run_cli(self, "federate", b, "--invite", os.path.join(self.tmp, "o.card.yaml"))
@@ -9696,7 +9729,7 @@ class TestFederation(Base):
         certs.ensure_ca(ca_dir)
         rc, out, err = TestManage.run_cli(self, "federate", a, b)
         self.assertEqual(rc, 0, err)
-        rc, out, err = TestManage.run_cli(self, "federate", a, "--ca", "other")
+        rc, out, err = TestManage.run_cli(self, "federate", a, "--ca", "other-efgh")
         self.assertNotEqual(rc, 0)
         self.assertIn("not limited to its own names", err)
         rc, out, err = TestManage.run_cli(self, "federate", a, "--ca", "nobody")
@@ -9729,29 +9762,29 @@ class TestFederation(Base):
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=b, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out-b"), None, ms)
         r.bundle(fleet.hosts["papaya"], r.prepare(fleet.hosts["papaya"]))             # papaya's key and certificate
-        mine = os.path.basename(self.tmp)
+        mine = "here-abcd"
         card_a = os.path.join(self.tmp, "mine.card.yaml")
         self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card_a)[0], 0)
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card_a)
         self.assertEqual(rc, 0, err)
-        card_b = os.path.join(self.tmp, "other.card.yaml")
+        card_b = os.path.join(self.tmp, "other-efgh.card.yaml")
         self.assertEqual(sorted(yaml.safe_load(util.read_text(card_b))["requests"]), ["papaya"])
         self.assertNotIn("requests", util.read_text(os.path.join(other, "federation.yaml")))
         rc, out, err = TestManage.run_cli(self, "federate", a, "--accept", card_b)
         self.assertEqual(rc, 0, err)
-        signed = os.path.join(self.tmp, "%s.signed-for-other.yaml" % mine)
+        signed = os.path.join(self.tmp, "%s.signed-for-other-efgh.yaml" % mine)
         self.assertIn("--accept %s" % os.path.basename(signed), out + err)
         self.assertNotIn("PRIVATE", util.read_text(signed))
         # a file for someone else, or with a certificate for another key, is not taken
         bad = yaml.safe_load(util.read_text(signed))
         write(os.path.join(self.tmp, "x.yaml"), yaml.safe_dump(dict(bad, **{"for": "elsewhere"})))
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", os.path.join(self.tmp, "x.yaml"))
-        self.assertIn("for elsewhere, not for other", err)
+        self.assertIn("for elsewhere, not for other-efgh", err)
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", signed)
         self.assertEqual(rc, 0, err)
         kept = os.path.join(other, "secrets", "ca", "hosts", "papaya." + domain, "alias-%s.pem" % mine)
         self.assertTrue(certs.signed_by(util.read_text(kept), util.read_text(os.path.join(self.tmp, "secrets", "ca", "kiwiCA.pem"))))
-        self.assertIn("papaya.other." + domain, certs.cert_names(kept))
+        self.assertIn("papaya.other-efgh." + domain, certs.cert_names(kept))
         fedmod.set_share(other, mine, ["papaya"])
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=b, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out-b"), None, ms)
@@ -9760,7 +9793,7 @@ class TestFederation(Base):
         # papaya's key changed since the card: refused, and said why
         os.unlink(kept)
         bad["certs"]["papaya"] = certs.sign_for(os.path.join(self.tmp, "secrets", "ca"), os.path.join(self.tmp, "secrets", "ca", "kiwiCA.key"),
-                                                ["papaya.other." + domain, "*.papaya.other." + domain])
+                                                ["papaya.other-efgh." + domain, "*.papaya.other-efgh." + domain])
         write(os.path.join(self.tmp, "y.yaml"), yaml.safe_dump(bad))
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", os.path.join(self.tmp, "y.yaml"))
         self.assertNotEqual(rc, 0)
@@ -9774,33 +9807,31 @@ class TestFederation(Base):
         self.assertEqual(rc, 0, err)
         text = util.read_text(card)
         self.assertNotIn("secret", text.split("\n", 1)[1].lower())     # the link key's public half only
-        mine_name = os.path.basename(self.tmp)
+        mine_name = "here-abcd"
         self.assertEqual(yaml.safe_load(text)["name"], mine_name)
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card)          # the other operator
         self.assertEqual(rc, 0, err)
         self.assertEqual(fedmod.partners(other)[mine_name]["mesh"], "10.9.0.0/16")
-        answer = os.path.join(self.tmp, "other.card.yaml")                                 # their answer, beside it
+        answer = os.path.join(self.tmp, "other-efgh.card.yaml")                                 # their answer, beside it
         self.assertTrue(os.path.isfile(answer), out + err)
         rc, out, err = TestManage.run_cli(self, "federate", a, "--accept", answer)
         self.assertEqual(rc, 0, err)
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["groups"], {"devices": "10.10.3.0/24"})
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["endpoint"], "198.51.100.9")
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["groups"], {"devices": "10.10.3.0/24"})
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["endpoint"], "198.51.100.9")
         write(card, "name: x\n")
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card)
         self.assertNotEqual(rc, 0)
         self.assertIn("not a link file", err)
 
     def test_a_network_is_named_by_its_links_not_by_the_control_nodes_folder(self):
-        """Backlog 90: a control node keeps the network at /fleet/fleet.yaml, and its link file said `name: fleet`.
-        Not linked yet, a network is named after its folder, or with a control node after its domain's first label,
-        on the node and on its computers alike. Once linked the name stays (each link keeps it: our_name): a linked
-        network of its domain sees it as <name>.<domain> and signs its machines' names under it."""
+        """The control node and its copies remember the same name through a domain change."""
         a, b, other = self.two_fleets()
         node = os.path.join(self.tmp, "fleet")                         # a control node's folder
         shutil.copytree(self.tmp, node, ignore=lambda d, names: [n for n in names if n not in (os.path.basename(a), "secrets")]
                         if d == self.tmp else [])
         path = os.path.join(node, os.path.basename(a))
         data = yaml.safe_load(util.read_text(path))
+        del data["defaults"]["outside_name"]
         data["defaults"].update(domain="kiwi2.home", network_label="Private family")
         write(path, yaml.safe_dump(data))
         self.assertEqual(config.Fleet.load(path).network_label, "Private family")
@@ -9811,38 +9842,41 @@ class TestFederation(Base):
             rc, out, err = TestManage.run_cli(self, "federate", path, "--invite", card)
             self.assertEqual(rc, 0, err)
             self.assertNotIn("Private family", util.read_text(card))
-            self.assertEqual(yaml.safe_load(util.read_text(card))["name"], "kiwi2")         # its domain's, not "fleet"
+            outside = yaml.safe_load(util.read_text(card))["name"]
+            self.assertRegex(outside, "^private-family-[a-z2-9]{4}$")
             rc, out, err = TestManage.run_cli(self, "federate", path, "--accept", theirs)
             self.assertEqual(rc, 0, err)
-            self.assertIn("other is a linked network of kiwi2 now", out + err)
-            self.assertEqual(yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))["other"]["our_name"], "kiwi2")
+            self.assertIn("other-efgh is a linked network of %s now" % outside, out + err)
+            self.assertEqual(yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))["other-efgh"]["our_name"], outside)
             self.assertNotIn("Private family", util.read_text(os.path.join(node, "federation.yaml")))
             # the domain changes: the name the link was made with stays
+            data = yaml.safe_load(util.read_text(path))
             data["defaults"]["domain"] = "lab.home"
             write(path, yaml.safe_dump(data))
             self.assertEqual(TestManage.run_cli(self, "federate", path, "--invite", card)[0], 0)
-            self.assertEqual(yaml.safe_load(util.read_text(card))["name"], "kiwi2")
+            self.assertEqual(yaml.safe_load(util.read_text(card))["name"], outside)
         # a computer of that network (control/remote) names it as its control node does
         mine = os.path.join(self.tmp, "computer")
         os.makedirs(os.path.join(mine, "control"))
         write(os.path.join(mine, "control", "remote"), "{}")
-        self.assertEqual(fedmod.network_name(mine, "kiwi2.home"), "kiwi2")
+        shutil.copy(path, os.path.join(mine, "fleet.yaml"))
+        self.assertEqual(fedmod.network_name(mine, "kiwi2.home"), outside)
         # a partner of its domain sees it under that name: its nodes answer it
         links = yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))
-        links["other"]["domain"] = "lab.home"
+        links["other-efgh"]["domain"] = "lab.home"
         write(os.path.join(node, "federation.yaml"), yaml.safe_dump(links))
         raw = {"defaults": {"domain": "lab.home"}, "hosts": {"papaya": {"role": "node"}}}
         fedmod.inject(node, raw)
-        self.assertEqual(raw["hosts"]["papaya"]["node"]["reverse-proxy"]["federation"]["alias"], {"domain": "lab.home", "as": "kiwi2.lab.home"})
+        self.assertEqual(raw["hosts"]["papaya"]["node"]["reverse-proxy"]["federation"]["alias"], {"domain": "lab.home", "as": outside + ".lab.home"})
         # linked before names were kept: the folder's, as then; the next link keeps it in every one
-        del links["other"]["our_name"]
+        del links["other-efgh"]["our_name"]
         write(os.path.join(node, "federation.yaml"), yaml.safe_dump(links))
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "gate"}):
             self.assertEqual(fedmod.network_name(node, "lab.home"), "fleet")
-            third = dict(links["other"], mesh="10.11.0.0/16", endpoint="192.0.2.4")
+            third = dict(links["other-efgh"], mesh="10.11.0.0/16", endpoint="192.0.2.4")
             self.assertEqual(fedmod.write(node, "third", third, our_name=fedmod.network_name(node, "lab.home")), "third")
         kept = yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))
-        self.assertEqual({n: x["our_name"] for n, x in kept.items()}, {"other": "fleet", "third": "fleet"})
+        self.assertEqual({n: x["our_name"] for n, x in kept.items()}, {"other-efgh": "fleet", "third": "fleet"})
         fedmod.write(node, "third", dict(third, endpoint="192.0.2.5"), our_name="kiwi2")         # a link's own stays
         self.assertEqual(yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))["third"]["our_name"], "fleet")
 
@@ -9886,7 +9920,7 @@ class TestFederation(Base):
         # the honest card is taken as before
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card)
         self.assertEqual(rc, 0, err)
-        mine_name = os.path.basename(self.tmp)
+        mine_name = honest["name"]
         self.assertEqual(fedmod.partners(other)[mine_name]["mesh"], "10.9.0.0/16")
         # what was taken before cards were looked at, or written by hand, is said when the file is read
         stored = yaml.safe_load(util.read_text(os.path.join(other, fedmod.FILE)))
@@ -24063,12 +24097,7 @@ class TestWeb(WebBase):
         self.assertEqual([x["name"] for x in config.Fleet.load(f.path).module_sources], ["mine"])     # the folder: here
 
     def test_a_link_file_taken_on_a_copy_with_a_control_node_is_taken_there(self):
-        """The control node's data is the truth (authority.md §1b, step 2): `link --accept` of another network's link
-        file on a controller whose network has a control node is Link network there (POST /api/federation/accept, taken
-        again when linked already, as here); this copy is not edited. --invite writes the link file the control node
-        makes (backlog 5, step 2: tests/test_node_writes.py); the certificates a linked network sends back are taken
-        here, for the names it was given. Its name is the one the control node gives it too (backlog 90: its domain's,
-        not the folder's)."""
+        """The control node takes the link file. The controller writes the reply beside it."""
         f = self.copy_with_a_control_node({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
                                            "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
         before, sent = util.read_text(f.path), []
@@ -24077,22 +24106,25 @@ class TestWeb(WebBase):
                                                "mesh": "10.77.0.0/16", "domain": "internal", "dns": "10.77.0.1",
                                                "groups": {"devices": "10.77.3.0/24"}}))
         synced = []         # this copy goes there first, and follows after (the review of 13 Dec 2026)
+        def pull(d, n, **kw):
+            synced.append("pull")
+            data = yaml.safe_load(before)
+            data["defaults"]["outside_name"] = "kiwi-abcd"
+            write(f.path, yaml.safe_dump(data))
+
         with mock.patch.object(controlsync, "link_accept_api", lambda d, text, key=None: sent.append(text) or {"network": "kiwi2"}), \
                 mock.patch.object(controlsync, "push_api", lambda d, n, **kw: synced.append("push") or 0), \
-                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: synced.append("pull") or 0):
+                mock.patch.object(controlsync, "pull_api", pull):
             rc, out, err = self.run_cli("link", f.path, "--accept", card)
             self.assertEqual(rc, 0, err)
-            self.assertIn("kiwi2 is a linked network of kiwi now, on the control node", out + err)
-            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "kiwi.card.yaml")))           # this network's, for them
-            mine = os.path.join(self.tmp, "mine.card.yaml")
-            with mock.patch.dict(os.environ, {"KIWI_NO_FORWARD": "1"}):                       # (made here, as without one)
-                self.assertEqual(self.run_cli("link", f.path, "--invite", mine)[0], 0)
-            self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "kiwi")              # the domain's, as on the node
-            write(os.path.join(self.tmp, "signed.yaml"), yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "kiwi", "certs": {}}))
-            rc, out, err = self.run_cli("link", f.path, "--accept", os.path.join(self.tmp, "signed.yaml"))
-            self.assertIn("not a linked network of kiwi", err)                                 # (the copy here has none)
+            self.assertIn("kiwi2 is a linked network of kiwi-abcd now, on the control node", out + err)
+            mine = os.path.join(self.tmp, "kiwi-abcd.card.yaml")
+            self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "kiwi-abcd")
+            signed = os.path.join(self.tmp, "signed.yaml")
+            write(signed, yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "kiwi-abcd", "certs": {}}))
+            rc, out, err = self.run_cli("link", f.path, "--accept", signed)
+            self.assertIn("not a linked network of kiwi-abcd", err)
         self.assertEqual((sent, synced), ([util.read_text(card)], ["push", "pull"]))
-        self.assertEqual(util.read_text(f.path), before)
         self.assertFalse(os.path.exists(os.path.join(f.dir, fedmod.FILE)))
 
     def test_a_phone_sends_its_own_public_key(self):
@@ -27960,6 +27992,7 @@ class TestFirstRunPage(StoreBase):
         status, body, cookie = self.ask("/setup", dict(self.FORM, network_label=" Berg family ", password=self.PW, again=self.PW,
                                                        code=self.c.setup_code()))
         self.assertEqual(self.data()["defaults"]["network_label"], "Berg family")
+        self.assertEqual(self.data()["defaults"]["domain"], "berg-family.internal")
         self.assertEqual(status, 200)
         self.assertIn("AGE-SECRET-KEY-", body)                  # the recovery key, once
         self.assertTrue(cookie.startswith("kiwi_session="))
@@ -28764,7 +28797,7 @@ class TestFirstRunPage(StoreBase):
         text = util.read_text(os.path.join(self.dir, "fleet.yaml"))
         status, body, _ = self.change("/settings", cookie, {"f:domain": "local"})
         self.assertEqual(status, 200)
-        self.assertIn("Not saved: domain", body)
+        self.assertIn("Not saved: The ending .local is mDNS.", body)
         self.assertEqual(util.read_text(os.path.join(self.dir, "fleet.yaml")), text)
         status, where, _ = self.ask("/machines/add", {"csrf": _csrf, "preset": "cloud", "name": "fig"}, cookie=cookie)
         self.assertEqual((status, where.split("?answer=")[0]), (303, "/hosts/fig"))           # a machine can still be added

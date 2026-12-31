@@ -628,7 +628,7 @@ def link_end_api(fleet_dir, name, key=None):
 
 def link_invite_api(fleet_dir, key=None):
     """This network's link file, made by the control node as its *Download link file* does (POST
-    /api/federation/invite): from the node's data, not a copy (authority.md §1b, step 2). Its text; nothing changes."""
+    /api/federation/invite): from the node's data, not a copy (authority.md §1b, step 2). The first invite records the outside name."""
     api, _key = api_for(fleet_dir, key, timeout=180)
     status, out = api.call("POST", "/api/federation/invite", {})
     if status in (404, 405) and not (out or {}).get("error"):

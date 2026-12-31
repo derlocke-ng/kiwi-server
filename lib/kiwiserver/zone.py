@@ -308,6 +308,7 @@ def make(fleet, roles, ms, renderer=None):
     def under(name):
         return bool(domain) and (name == domain or name.endswith("." + domain))
     # dns.extra_records of every Pi-hole: names under the network's domain (one outside it is that Pi-hole's own)
+    own = set()
     for h in fleet.hosts.values():
         if h.standby_of or h.name in r.skipped or "dns" not in (h.modules or []):
             continue
@@ -318,7 +319,11 @@ def make(fleet, roles, ms, renderer=None):
             except ValueError:
                 continue
             if under(name):
+                own.add(name.lower())
                 lines.add(_line("A", name, NONE, NONE, ["extra"], [addr] * len(views)))
+    for name, addr in r.outside_records().items():
+        if name not in own:
+            lines.add(_line("A", name, NONE, NONE, ["extra"], [addr] * len(views)))
     # what a linked network asks this one's masters (docs/design/federation.md): its master, and what it opens
     txt = {}
     for i, m in enumerate(masters):

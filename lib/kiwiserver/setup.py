@@ -823,16 +823,16 @@ def questions(found=None):
                    "Found on this computer: time zone %s, keyboard %s, %s."
                    % (found["timezone"], found["keyboard"], lan)],
          "questions": [
+            {"id": "network_label", "label": "Network name", "default": "",
+             "help": "Use up to 40 characters or leave this blank. Linked networks see a short version of this name."},
             {"id": "timezone", "label": "Time zone", "default": found["timezone"], "advanced": True},
             {"id": "keyboard", "label": "Keyboard of the machines", "default": found["keyboard"], "advanced": True,
              "help": "de, us, fr …: it matters when you type on one of them."},
             {"id": "locale", "label": "Language of the machines", "default": found["locale"], "advanced": True,
              "help": "Like de_DE.UTF-8 or en_US.UTF-8."},
-            {"id": "network_label", "label": "Network name", "default": "", "advanced": True,
-             "help": "Give this network a name of up to 40 characters, or leave it blank."},
-            {"id": "domain", "label": "Name ending", "default": "home", "advanced": True,
-             "help": "Your machines are called <name>.home. Keep home unless you know you need another; internal, corp "
-                     "and mail are the other safe ones (not local)."},
+            {"id": "domain", "label": "Name ending", "default": "", "advanced": True,
+             "help": "Leave this empty to use the network name followed by .internal. "
+                     "For example, Blue Hill gives blue-hill.internal. Without a name, the ending is home."},
             {"id": "mesh", "label": "VPN subnet", "default": free_mesh(found["subnet"]), "advanced": True,
              "help": "10.X.0.0/16, X chosen at random: a network you link with one day needs another one. "
                      "Change it only if X is in use where you are."},
@@ -1005,6 +1005,14 @@ def master_problem(addr):
     return ""
 
 
+def _domain(a):
+    typed = str(a.get("domain") or "").strip()
+    if typed:
+        return typed.strip(".").lower()
+    label = config.dns_label(str(a.get("network_label") or ""))
+    return label + ".internal" if label else "home"
+
+
 def check(a):
     """{question id: what is wrong, in a sentence} for these answers; a machine's fields are
     `nodes.<number>.<field>`. Empty when all is well."""
@@ -1013,7 +1021,7 @@ def check(a):
         config.network_label(a.get("network_label"))
     except KiwiError as e:
         bad["network_label"] = str(e)
-    d = str(a.get("domain") or "home").strip(".").lower()
+    d = _domain(a)
     if not d or not all(config._LABEL.match(x) for x in d.split(".")):
         bad["domain"] = "The name ending is made of letters, digits and hyphens, like home or my.corp."
     else:
@@ -1161,7 +1169,7 @@ def _answers_valid(a):
     bad = check(a)
     if bad:
         raise KiwiError(next(iter(bad.values())))
-    return str(a.get("domain") or "home").strip(".").lower()
+    return _domain(a)
 
 
 def preset_modules(preset):
@@ -1655,6 +1663,10 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                 continue
             if q["id"] in answers:              # a lookup gave the answer already
                 continue
+            if q["id"] == "domain":
+                q = dict(q, default=_domain(answers))
+                if not everything:
+                    show("   Your machines will use the domain %s." % q["default"])
             if (q.get("advanced") and not everything) or (kind == "choice" and len(q["options"]) == 1):
                 answers[q["id"]] = q["options"][0]["value"] if kind == "choice" and len(q["options"]) == 1 else q.get("default", "")
                 continue

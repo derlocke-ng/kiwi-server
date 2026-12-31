@@ -75,8 +75,9 @@ kiwi-server secrets keep ~/kiwi/fleet.yaml
 
 ## Good to know
 
-- **The network's ending**, `home` above, is yours to choose. Take `home` or `internal`: nobody on the Internet can register
-  a name under them. Avoid `local`, which Apple devices treat differently, and `lan`, which many routers keep for themselves.
+- **The network's ending** is yours to choose. `.internal` is reserved for private networks.
+  `.home`, `.corp` and `.mail` are not given out today.
+  Avoid `.local`, which Apple devices treat differently, and `.lan`, which many routers keep for themselves.
 - **Addresses**: a machine takes the address your router gives it. To give it one yourself, write
   `network: { dhcp: false, address: 192.168.1.20/24, gateway: 192.168.1.1 }`.
 

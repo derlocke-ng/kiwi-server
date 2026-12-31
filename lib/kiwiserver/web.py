@@ -11347,7 +11347,7 @@ def make_app(control: Control):
         """{} -> {card, qr, until}: this network's link file, as *Download link file* gives it. `card` is the text the
         other network's admin pastes under *Link a new network*; `qr` the same as a QR code (SVG), "" when it is too
         long for one (a link file that carries the network's CA certificate is); `until` is null: a link file holds
-        nothing secret and does not run out. Nothing changes. 409: this network cannot be linked as it is (no master,
+        nothing secret and does not run out. The first invite records the outside name. 409: this network cannot be linked as it is (no master,
         the secret store closed), said."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)

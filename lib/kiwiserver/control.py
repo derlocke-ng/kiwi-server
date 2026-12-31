@@ -8632,21 +8632,19 @@ class Control:
 
     def federation_card(self):
         """This network's card for a network someone else runs (`federate --invite`): its master's
-        address, its link key (the public one), its mesh and its names. Nothing changes."""
-        import shutil
+        address, its link key (the public one), its mesh and its names. The first one writes the network's outside name into the fleet
+        file, under the lock; later ones change nothing and do not wait for a running job."""
         import tempfile
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        tmp = tempfile.mkdtemp(dir=self.run)
-        try:
+        named = ((yaml.safe_load(util.read_text(self.fleet_path)) or {}).get("defaults") or {}).get("outside_name")
+        with contextlib.nullcontext() if named else self.lock, tempfile.TemporaryDirectory(dir=self.run) as tmp:
             path = os.path.join(tmp, "card.yaml")
             r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--invite", path], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
             if r.returncode or not os.path.isfile(path):        # (in words: a command it names is the command line's)
                 raise util.failed(r.stderr, "the link file could not be made")
             return util.read_text(path)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
     def take_card(self, text, user="admin"):
         """Another network's card, taken (`federate --accept`): it is a partner from now on, and
@@ -15157,8 +15155,8 @@ class Control:
         """What each linked network said to this one's master, of its report: kept, and taken by the loop (links_tick)."""
         from . import facts, linkinfo
         body = facts.directives(body)
-        shows = linkinfo.SERVES.search(body.decode("utf-8", "replace")) if b"alias_cert=" in body else None
-        self._links_hears(("machine", name), shows and shows.group(1))     # (what this network tells its linked ones has it)
+        shows = linkinfo.SERVES.findall(body.decode("utf-8", "replace")) if b"alias_cert=" in body else None
+        self._links_hears(("machine", name), " ".join(shows) if shows else None)       # (what this network tells its linked ones has it)
         got = linkinfo.said(body)
         if not got or not any(h.get("name") == name and h.get("role") == "master" for h in (self.fleet_info() or {}).get("hosts") or []):
             return                          # (a master alone has the link: no other machine speaks for a linked network)

@@ -55,9 +55,11 @@ on() {          # MACHINE COMMAND: as root on it, by its network's own SSH key
     h "runuser -u anna -- $SSH -i $f/secrets/admin_ed25519 -o UserKnownHostsFile=$f/secrets/known_hosts core@${IP[$m]} $(printf %q "sudo bash -c $(printf %q "$*")")"; }
 dev() { local n=$1; shift; h "ip netns exec dev-$n bash -c $(printf %q "$*")"; }
 answers() { h "timeout 6 bash -c 'exec 3<>/dev/tcp/$1/22; head -c 4 <&3' 2>/dev/null | grep -q SSH"; }
-code() { (cd "$top" && git ls-files -z | tar c --null -T - 2>/dev/null) | h 'rm -rf /opt/kiwi; mkdir -p /opt/kiwi; tar x -C /opt/kiwi --no-same-owner'
-    # (KM=CHECKOUT: with the modules of a kiwi-modules checkout, before they are vendored here)
-    [ -z "${KM:-}" ] || (cd "$KM" && tar c modules lib/kiwimodules) | h 'rm -rf /opt/kiwi/modules /opt/kiwi/lib/kiwimodules; tar x -C /opt/kiwi --no-same-owner'; }
+tree() {        # this checkout as a tar (KM=CHECKOUT: with the modules of a kiwi-modules checkout, before they are vendored here)
+    local d; d=$(mktemp -d -p "$LOGS"); chmod 755 "$d"; (cd "$top" && git ls-files -z -- . "$@" | tar c --null -T - 2>/dev/null) | tar x -C "$d"
+    [ -z "${KM:-}" ] || { rm -rf "$d/modules" "$d/lib/kiwimodules"; (cd "$KM" && tar c --exclude __pycache__ modules lib/kiwimodules) | tar x -C "$d"; }
+    tar c -C "$d" .; rm -rf "$d"; }
+code() { tree | h 'rm -rf /opt/kiwi; mkdir -p /opt/kiwi; tar x -C /opt/kiwi --no-same-owner'; }
 t_code() { code; k --version; check $? "kiwi-server of this checkout runs in the lab's VM"; }
 
 t_host() {
@@ -300,7 +302,7 @@ t_ca() {        # X [Y]: a new CA for X, as its administrator rotates it; Y's na
     names $x $y; check $? "with the new CA alone the names open on both sides"; }
 
 own_control() { # NETWORK: its control node runs this checkout: the release's image with the checkout's files over it, by the same name
-    (cd "$top" && git ls-files -z -- . ':!tests' ':!docs' ':!gui' ':!notes' | tar c --null -T - 2>/dev/null) | on ${1}n 'set -e; i=$(podman images --format "{{.Repository}}:{{.Tag}}" | grep server-control | head -n 1)
+    tree ':!tests' ':!docs' ':!gui' ':!notes' | on ${1}n 'set -e; i=$(podman images --format "{{.Repository}}:{{.Tag}}" | grep server-control | head -n 1)
         d=$(mktemp -d -p /var/tmp); mkdir $d/t; tar x -C $d/t --no-same-owner; printf "FROM %s\nCOPY t /opt/kiwi-server\n" "$i" > $d/Containerfile
         podman build -q --pull=never -t "$i" $d >/dev/null; rm -rf $d; systemctl restart kn-control 2>/dev/null || podman restart kn-control >/dev/null'; }
 open_control() {        # NETWORK: on a plain disk its store is closed after each start, until its page gets the network password (made up, in RAM; on its own localhost)

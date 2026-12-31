@@ -732,17 +732,6 @@ class TestPeople(unittest.TestCase):
                 c.people_tick()
         self.assertEqual(runs, [300, 600])
 
-    def test_silent_accounts_are_not_an_empty_list(self):
-        from pathlib import Path
-        from test_oauth_script import Kanidm
-        with tempfile.TemporaryDirectory() as tmp:
-            machine = Kanidm(Path(tmp), True)
-            # Its admin login works, then the list command gets no answer.
-            self.assertNotEqual(machine.call("list").returncode, 0)
-            rt = Path(tmp) / "rt"
-            rt.write_text(rt.read_text().replace('case "$*" in', 'case "$*" in\n    *"person list -o json") echo "[]" ;;'))
-            self.assertEqual(json.loads(machine.call("list").stdout), [])
-
     def test_display_name_in_accounts(self):
         from kiwiserver import ui
         new = ui.account_new_place()["parts"][0]

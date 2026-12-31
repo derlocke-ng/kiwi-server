@@ -151,7 +151,7 @@ def person_field(people, controller=False, there=False, managed=False):
                 dict(name="display", label="Display name", type="text", help=DISPLAY_HELP, required=False, default="", when="new_account")]
         if not managed:
             out.append(dict(name="role", label="Role", type="choice", default="", required=True, when="new_controller",
-                            sub="Tech includes Viewer on the control page.", help="Tech gives terminal and KVM access on managed desktops.",
+                            help="Tech opens the terminal and KVM of managed desktops. On the control page Tech is a Viewer.",
                             choices=[{"value": v, "label": label} for v, label in [("", "Choose…")] + ACCOUNT_ROLES]))
     return out
 
@@ -165,11 +165,14 @@ def fields(way, groups=(), pick="", name="", alone=False, people=None):
     phone, agent = way == "phone", way in ("desktop", "managed")
     out = [f("name", "Name", "text", default=name, required=True, pattern="[a-z0-9][a-z0-9-]*",
              placeholder="annas-phone" if phone else "work-laptop" if way == "vpn" else "annas-laptop",
-             **({"most": 28} if phone else {}))] + person_field(people, managed=way == "managed")
+             **({"most": 28} if phone else {}))]
+    whose = person_field(people, managed=way == "managed")
+    out += [x for x in whose if x["name"] != "role"]
     if way != "managed":
         says, may = manage_says(groups)
         out.append(f("manage", MANAGE, "check", MANAGE_INFO_PHONE if phone else MANAGE_INFO_PC, phone and opens_admin(groups, pick),
                      sub=says, **({} if may else {"shut": True})))
+        out += [x for x in whose if x["name"] == "role"]        # (shown while Controller is on: right under it)
     if agent and not alone:
         out.append(f("vpn", "On the VPN", "check", ON_VPN_INFO, True))
     if groups:

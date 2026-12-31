@@ -526,7 +526,7 @@ print(json.dumps(clientagent.unlock_tree(P + '-pc', fleet.raw['clients'][P + '-p
     unlocked; kiwi unlock "$L/fleet.yaml" $P-m --bind --quiet 2>&1 | sed 's/^/    /'
 }
 
-NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind"        # (a network with its control node: net_up first)
+NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_off_away tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind"        # (a network with its control node: net_up first)
 STEPS="bound boot_ssh boot_ssh_gone boot_ssh_way boot_ssh_switch automatic on_demand data_locked unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two two_proof two_rotate rotate rotate_one removed data_disk groups"
 
 # ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
@@ -1684,6 +1684,21 @@ step_tang_off() {
     o=$(pressed); check $? "after that: $o"
     apply_page >/dev/null; { ring_runs && ! always; }; check $? "Apply all: the same"
     kiwi ring "$L/fleet.yaml" t1 on 2>&1 | tail -n 1 | command cut -c1-200; o=$(start_as automatic); check $? "switched on again: $o"
+}
+off_now() { host "$V destroy $P-$1 >/dev/null 2>&1; true"; }
+step_tang_off_away() {
+    say "== A Tang server is switched off while the machine is off, and while the Tang server's own machine is"
+    local ON_CTL=1 o w
+    keys_there 1 && bound_to_key "$(key_of $T1 t1)"; check $? "bound to t1 alone (tang_off before)"
+    kiwi ring "$L/fleet.yaml" t1 on >/dev/null 2>&1; closed_again 150; off_now m
+    kiwi ring "$L/fleet.yaml" t1 off 2>&1 | tail -n 1 | command cut -c1-200; sleep 100       # (its machine's agent has run its new pieces)
+    o=$(pressed); check $? "the machine was off meanwhile: $o"
+    kiwi ring "$L/fleet.yaml" t1 on >/dev/null 2>&1; closed_again 150; within 60 always >/dev/null; off_now tang; off_now m
+    kiwi ring "$L/fleet.yaml" t1 off 2>&1 | tail -n 1 | command cut -c1-250; cut tang; cut m; answers $T1 200 >/dev/null
+    w=$(boot_only 200); check $? "the Tang server's machine was off meanwhile, both start: the machine ${w} (200 s)"
+    { ring_runs && ! always; }; check $? "t1 runs and has heard it: it answers for nobody"
+    page run unlock $P-m >/dev/null; o=$(opens 150) && by_tang; check $? "Unlock disk: $o"
+    kiwi ring "$L/fleet.yaml" t1 on >/dev/null 2>&1; o=$(start_as automatic); check $? "switched on again: $o"
 }
 step_tang_lost() {
     say "== t1 loses its keys: noticed and bound anew, On demand too"

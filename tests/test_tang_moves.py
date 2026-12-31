@@ -369,6 +369,8 @@ class TestBootSSHComesBack(Moves):
                     self.assertEqual(self.due(), ["bert"] if is_due else [], word)
                     # and without a control node it counts as changed, until an apply
                     self.assertIs(unlock.boot_ssh_missing(self.f.hosts["bert"]), is_due)
+                    # (what the page and Unlock disk go by until then: it takes no password)
+                    self.assertIs(unlock.password_reaches(self.f.hosts["bert"]), word != "gone")
         super().net(bert={"unlock": {"rings": ["home"], "ssh": False}})
         unlock._boot_ssh_is(self.f.hosts["bert"], "gone")
         self.assertEqual(self.due(), [])

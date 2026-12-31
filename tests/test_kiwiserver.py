@@ -10473,11 +10473,15 @@ ks_main() {
             "plum": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": ["home"]}},
             "damson": {"role": "bare", "target": "ucore", "unlock": {"rings": ["home"]}}}})
         unlock._boot_ssh_is(f.hosts["plum"], "gone")            # (an apply took Boot SSH out: Tang opens it)
+        def seen():
+            with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
+                    mock.patch.object(unlock, "waiting_place", lambda h, tunnels=True: None):
+                rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
+            return {h["host"]: [p["text"] for p in h["problems"] if p["key"] == "unreachable"] for h in json.loads(out)["hosts"]}
+        unlock._boot_ssh_is(f.hosts["damson"], "out")           # (staged: it may have started without it)
+        self.assertRegex(seen()["damson"][0], r"; it may wait for its Tang servers, or its LUKS password at its screen$")
         unlock._boot_ssh_is(f.hosts["damson"], "replace")       # (staged: a power cut loses it)
-        with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
-                mock.patch.object(unlock, "waiting_place", lambda h, tunnels=True: None):
-            rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
-        got = {h["host"]: [p["text"] for p in h["problems"] if p["key"] == "unreachable"] for h in json.loads(out)["hosts"]}
+        got = seen()
         self.assertEqual(len(got["fig"]), 1, got)
         self.assertRegex(got["fig"][0], r"^unreachable: fig does not answer \(.*\); it may wait for its LUKS password at its screen$")
         self.assertNotIn("LUKS password", " ".join(got["kiwano"]))

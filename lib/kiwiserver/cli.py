@@ -10764,8 +10764,9 @@ def cmd_status(args):
             if at or not (new or let):
                 key = "locked" if at else "boot-key" if stranger else "unreachable"
             if key == "unreachable" and unlock._way(h) in ("by a person", "by itself") and (
-                    not unlock.takes_password(h) or unlock.next_start(fleet, h.name)[0] in ("install",) + unlock.OLD_WAY_STAYS):
-                # (no Boot SSH to look at, or a start without the one that was to come: it ends there, as wake.cause says it)
+                    not unlock.password_reaches(h) or unlock.boot_ssh_word(fleet, h.name)[0] in ("install", "off", "out") + unlock.OLD_WAY_STAYS):
+                # (no Boot SSH to look at, or a start without the one that was to come or after the one that went: it ends there, as wake.cause
+                # says it)
                 shown = "%s; it may wait for its %sLUKS password at its screen" % (shown, "Tang servers, or its " if unlock.wanted(h) else "")
             problems = [facts.problem("bad", ("%s" if at or stranger or new or let else "unreachable: %s") % shown, key)]
             if at and any(x["copied"] for x in new):
@@ -16716,7 +16717,7 @@ def fallback_refused(h, state, now):
     from . import rings as ringsmod
     u = h.cfg.get("unlock") or {}
     asked = unlock.minutes_until(state, h.name) > now
-    if not unlock.takes_password(h):
+    if not unlock.password_reaches(h):
         return "%s has no Boot SSH: its LUKS password at its screen, or Unlock disk" % h.name
     if not asked and unlock.waits_for_a_person(h):
         return "%s waits for Unlock disk: its At boot says so" % h.name
@@ -16906,7 +16907,7 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
         if place is None and address is None and not forward:
             if by or ssh:
                 # (without Boot SSH it may wait right now: its boot system asks its Tang servers every few seconds)
-                util.say(("%s unlocks at its next start, until %s" if ssh else "%s unlocks now if it waits, or at its next start, until %s")
+                util.say(("%s unlocks at its next start, until %s" if ssh and unlock.password_reaches(h) else "%s unlocks now if it waits, or at its next start, until %s")
                          % (name, util.at(until)))
             else:
                 failed.append(name)

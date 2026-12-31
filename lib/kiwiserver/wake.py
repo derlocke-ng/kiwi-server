@@ -326,7 +326,7 @@ def cause(host, seen=None):
             FIRMWARE_CLI[is_board(host, seen)] + ", or it has no power" if is_board(host, seen) is not False else
             "Wake-on-LAN may be off in its firmware (BIOS/UEFI), or it has no power" if "g" in str(seen.get("wol") or "") else
             "its card never said whether it wakes on a magic packet; Wake-on-LAN may be off there or in its firmware")
-    if unlock._way(host) not in ("not encrypted", "in RAM") and not unlock.takes_password(host):
+    if unlock._way(host) not in ("not encrypted", "in RAM") and not unlock.password_reaches(host):
         said += "; or it waits for its LUKS password at its screen"
     return said
 

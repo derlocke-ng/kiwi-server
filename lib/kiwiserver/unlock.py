@@ -1229,6 +1229,11 @@ def takes_password(host):
     return boot is _dracut and word not in ("", GONE)
 
 
+def password_reaches(host):
+    """takes_password, by what was seen and not by the settings alone: not where Boot SSH is to be there and an apply took it out before."""
+    return takes_password(host) and (not _boot_ssh_out(host) or any(luks.on_media(host)))
+
+
 # Is Boot SSH in the boot system that a machine starts now? {machine: "WORD SECONDS"} in what the network remembers (fleetstate). It is
 # there only when the running boot system was looked at and had it (THERE), and out only when it was seen out (GONE). Every other word, no
 # word, and a file that cannot be read mean "not sure": then its agent binds new keys only, no old way into its disk goes, and Boot SSH is
@@ -3208,7 +3213,7 @@ def picture(fleet, roles, ms, new=()):
                      "off": off, "by_control": sends, "minutes": int(cfg.get("minutes") or 5),
                      "internet": bool(sends) and over_the_internet(h, control),
                      "self_unlock": selfunlock.settings(h),
-                     "over_ssh": takes_password(h), "ssh_reason": getattr(h, "boot_ssh_reason", "set"),
+                     "over_ssh": password_reaches(h), "ssh_reason": getattr(h, "boot_ssh_reason", "set"),
                      "luks_kept": _password_on_record(h), "leash": bool(cfg.get("leash")),
                      # (what Disk unlock's controls set, as its Settings tab has them: unlockset.py)
                      "target": h.target, "ssh": bool(systems.get(h.target).boot.SERVER and cfg.get("ssh")),

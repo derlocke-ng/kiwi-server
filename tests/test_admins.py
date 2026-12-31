@@ -7,13 +7,14 @@ import re
 import shlex
 import sys
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import control as controlmod, store, timeline, ui  # noqa: E402
+from kiwiserver import control as controlmod, play, store, timeline, ui, util  # noqa: E402
 
 PEOPLE = [{"name": ["anna"], "displayname": ["Anna Berg"], "memberof": ["admins@id.papaya.example"]},
           {"name": ["bert"], "displayname": ["Bert"], "memberof": ["admins@id.papaya.example", "computers@id.papaya.example"]},
@@ -220,6 +221,34 @@ class AdminsPageTest(WebBase):
             self.assertIn("log in with your account", self.c.login_why)
             with mock.patch.object(self.c, "locked", lambda: False):
                 self.assertIn("Log in with account", self.ask("/login")[1])
+
+    def test_login_distinguishes_an_outage_from_a_refusal(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.cookie = ""
+        self.accounts_on()
+        url = CLIENT["issuer"] + "/.well-known/openid-configuration"
+        for code in (502, 503, 504, 400, 401, 403, None):
+            failure = urllib.error.HTTPError(url, code, "", {}, None) if code else urllib.error.URLError("offline")
+            with self.subTest(code=code), mock.patch("urllib.request.urlopen", side_effect=failure), mock.patch.object(util, "warn") as log:
+                status, page = self.ask("/login/account")
+                self.assertEqual(status, 200)
+                if code in (400, 401, 403):
+                    self.assertIn("the accounts said no (%d) at %s" % (code, url), page)
+                else:
+                    self.assertIn("The accounts do not answer.", page)
+                    self.assertNotIn(url, page)
+                    self.assertIn(url, str(log.call_args_list))
+                    self.assertIn(str(code or "offline"), str(log.call_args_list))
+
+    def test_token_exchange_keeps_connection_details_in_the_log(self):
+        url = "https://id.papaya.example/oauth2/token"
+        with mock.patch.object(util, "warn") as log, self.assertRaises(util.KiwiError) as caught:
+            play.finish({"token_endpoint": url + "?private"}, "app", "", "code", "verifier", "back", None, None,
+                        opener=mock.Mock(side_effect=TimeoutError("timed out")))
+        self.assertEqual(str(caught.exception), "The accounts do not answer.")
+        self.assertIn(url, str(log.call_args))
+        self.assertIn("timed out", str(log.call_args))
+        self.assertNotIn("private", str(log.call_args))
 
     def test_the_login_page_puts_the_account_first(self):
         self.accounts_on()

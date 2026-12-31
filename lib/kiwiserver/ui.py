@@ -6453,7 +6453,7 @@ def admins_add_place(people):
     rows = [row(p["name"], p["display"] if p.get("display") != p["name"] else "", mark=("account", p["name"]),
                 buttons=[button("Make admin", "account-group:admins:on:%s" % p["name"], "", [
                     "Make %s an admin?" % p["name"], "Manages the network; admin in Forgejo, Nextcloud, Immich and Paperless.", "Make admin"])])
-            for p in people or [] if not p.get("admin")]
+            for p in people or [] if p.get("admin") is False]
     return {"key": "admins-add", "title": "Add admin", "sub": "", "back": {"to": "/controllers", "label": "Controllers"},
             "parts": [group("Accounts", rows or [row("No other accounts", "New account… makes one", lines=0)],
                             buttons=[button("New account…", "/accounts/new", "flat", icon="list-add-symbolic")])]}
@@ -6607,16 +6607,18 @@ def controllers(net):
         rows.append(row("The control node did not answer", c))
     elif not c:
         rows.append(row("No list of controllers here", "The control node keeps it, and this network has none yet."))
-    accounts = "accounts" in (net.get("mode"), (net.get("admins") or {}).get("mode"))
-    people = (net.get("admins") or {}).get("state") in ("on", "off")        # (the network has accounts, and they answer)
-    named = people or (net.get("admins") or {}).get("state") == "none"      # (without accounts a name is typed, and nobody is asked for one)
+    admins = net.get("admins") or {}
+    accounts = "accounts" in (net.get("mode"), admins.get("mode"))
+    people = admins.get("state") in ("on", "off") or bool(admins.get("all"))
+    named = people or admins.get("state") == "none"      # (without accounts a name is typed, and nobody is asked for one)
     alone = sum("person" in x for x in c) == 1 if isinstance(c, list) else False
     for x in c if isinstance(c, list) else []:
         # (not for the controller asking: nobody sets whose their own controller is, but for the only one: Control.set_person)
         whose = [{"label": "Person…", "line": "Who the audit log names", "do": "controller-person:%s" % x["name"]}] \
             if named and "person" in x and (not x.get("me") or alone and not x["person"]) else []
         words = "Control node" if accounts and x["name"] == "control" else x.get("words") or areas.controller_words(x["name"], x.get("kind"))
-        rows.append(row(x["name"], " · ".join(w for w in (words, of_person(x.get("person")), "admin here" if x.get("admin_here") else "") if w),
+        waits = "Waits for the accounts." if x["name"] in net.get("waiting_accounts", ()) else ""
+        rows.append(row(x["name"], " · ".join(w for w in (words, of_person(x.get("person")), "admin here" if x.get("admin_here") else "", waits) if w),
                         tag="this controller" if x.get("me") else "", mark=("controller", x["name"]), gap=True,
                         buttons=[button("Set person…", "controller-person:%s" % x["name"])] if whose and people and not x["person"] else [],
                         menu=whose + ([{"label": "Lost or stolen…", "line": "Rotate keys: what it knew; Remove… takes it off", "do": "lost"},

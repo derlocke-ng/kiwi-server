@@ -12472,6 +12472,7 @@ def make_app(control: Control):
 
     def shared_controllers(request, **kw):
         net, _ms, _st, _info = page_net(full=True)
+        net["waiting_accounts"] = control.waiting_for_accounts()
         links_shown(request, net.get("admins"))
         me = bearer(request)            # (Kiwi draws this place too: its phone is in with its own key, not the password)
         net["session"] = control.session(request.cookies.get(COOKIE)) or ""
@@ -13568,6 +13569,8 @@ def make_app(control: Control):
                            "name": person or name, "emergency": not controller and emergencylogin.is_one(name)},
                  "account_login": bool(control.admin_client() and control.admin_back()),
                  "password": {"taken": bool(why), "why": why}, "lock_after": control.lock_after()}
+        if controller and not mine and name in control.waiting_for_accounts():
+            shown["waits"] = "accounts"
         if controller and control.locked():
             shown["opens"] = control.opens_it(name)
         elif controller and not mine and control.may_stand_in(name):

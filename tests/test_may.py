@@ -1035,6 +1035,38 @@ class WhoHasWhichRoleTest(WebBase):
         # the page's login is the way back for an admin, whatever the controllers are
         self.assertEqual(self.me(cookie=self.admin)[1]["role"], "admin")
 
+    def test_only_a_controller_held_back_by_its_key_waits_for_accounts(self):
+        self.read()
+        c = self.c
+        c.set_person("pixel", "anna")
+        c.set_person("lime", "anna")
+        c._roles_limited = {"anna": [c._key_sums()["lime"]]}
+        self.assertEqual(self.me("pixel")[1], {"role": None, "may": [], "name": "pixel", "person": "anna", "waits": "accounts"})
+        for answer in (self.me("lime"), self.me("fig"), self.me(cookie=self.admin)):
+            self.assertNotIn("waits", answer[1])
+        c.set_person("fig", "*")
+        self.assertNotIn("waits", self.me("fig", "anna")[1])
+        c.set_person("fig", "bert")
+        self.assertNotIn("waits", self.me("fig")[1])
+        self.now[0] += c.ADMIN_KEPT_HOURS * 3600 + 1
+        self.assertNotIn("waits", self.me("pixel")[1])
+        self.read(people(carl=["admins"]))
+        self.assertNotIn("waits", self.me("pixel")[1])
+        self.assertIsNone(self.me("pixel")[1]["role"])
+
+    def test_only_the_waiting_row_says_so(self):
+        self.read()
+        c = self.c
+        for name in ("pixel", "lime"):
+            c.set_person(name, "anna")
+        c._roles_limited = {"anna": [c._key_sums()["lime"]]}
+        words = "Waits for the accounts."
+        page = self.ask("/controllers?look=shared")[1]
+        self.assertEqual(page.count(words), 1)
+        c.set_person("pixel", "anna")
+        self.assertNotIn(words, self.ask("/controllers?look=shared")[1])
+        self.assertNotIn("waits", self.me("pixel")[1])
+
     def test_a_shared_controller_is_no_admin_by_naming_one(self):
         self.read()
         self.c.set_person("lime", "*")
@@ -1441,6 +1473,35 @@ class WhoHasWhichRoleTest(WebBase):
         self.assertEqual((self.c.controller_persons(), self.roles_of("lime")), ({"pixel": "olga"}, [""]))
         self.c.set_person("lime", "olga")                               # (asked anew, for its own key)
         self.assertEqual(self.roles_of("lime"), ["operator"])
+
+    def test_only_restored_roles_retry_every_minute(self):
+        c = self.c
+        self.read()
+        c.set_person("pixel", "anna")
+        c._roles_limited = {"anna": [c._key_sums()["pixel"]]}
+        c._roles_looked = self.now[0]
+        c._at_work = 0
+        with mock.patch.object(c, "accounts_read", side_effect=[[], controlmod.KiwiError("offline"), people(carl=["admins"]), PEOPLE, PEOPLE]) as read:
+            def tick(seconds, calls):
+                self.now[0] += seconds
+                c.roles_tick()
+                self.assertEqual(read.call_count, calls)
+
+            tick(59, 0)
+            tick(1, 1)
+            self.assertEqual(c.role_of("pixel", controller=True), "admin")
+            tick(59, 1)
+            with self.assertRaises(controlmod.KiwiError):
+                c.roles_tick(now=True)
+            tick(59, 2)
+            tick(1, 3)
+            self.assertEqual(c._roles_limited, {})
+            self.assertFalse(c.role_of("pixel", controller=True))
+            tick(599, 3)
+            tick(1, 4)
+            c._at_work = 0
+            tick(3599, 4)
+            tick(1, 5)
 
     def test_how_long_a_role_counts_while_the_accounts_do_not_answer(self):
         self.read()

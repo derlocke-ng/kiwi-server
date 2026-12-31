@@ -151,7 +151,7 @@ class Persons:
             raise KiwiError("%s has no role: give the account one under Accounts first." % person)
         return person
 
-    def set(self, device, person, user="admin", by_controller=False):
+    def set(self, device, person, user="admin", by_controller=False, *, manual=True):
         """Whose a device or a desktop is from now on; "" takes the name off. A controller's own device is said at the controller."""
         device = str(device or "").strip().lower()
         if self.c.locked():
@@ -161,7 +161,7 @@ class Persons:
         person = self.checked(person)
         controller = self.controller_of(device)
         if controller:
-            return self.c.set_person(controller, person, user, by_controller)
+            return self.c.set_person(controller, person, user, by_controller, manual=manual)
         with self.c.lock:
             now = (record(self.c._whose()).get(device) or {}).get("person") or ""
             entry = dict({"person": person}, **({"id": self.c._ids[person]} if self.c._ids.get(person) else {}))

@@ -2586,7 +2586,7 @@ class Control:
         if gone or self._rotate_due or not identity or self._opening_changed() or any(self._follow_due()) or self._twice():
             if gone:
                 self._forget_persons(whose, gone, self._over_ids)
-            self._account_keys(whose, rotate=self._rotate_due or not identity)
+            self._person_keys(whose, rotate=self._rotate_due or not identity)
             for name in gone:
                 self._person_said("control", name, self.NOBODY, "")
             return
@@ -4965,15 +4965,17 @@ class Control:
         controller with a person), every hour else where a network uses roles, so that who comes back does not have a role
         that ended meanwhile. The logins of an account that has none any more end. What this node itself changes counts at
         once (accounts); this finds what was changed at the accounts, by the command line or by a directory. Accounts that
-        do not answer end nobody's login (KiwiError); how long a role counts then: account_role."""
+        do not answer end nobody's login (KiwiError); how long a role counts then: account_role.
+        While restored roles still depend on the backup's key lists, retry every minute."""
         idle = self.clock() - SESSION_IDLE_MINUTES * 60
         live = [u for u, t in self._live.items() if t > idle]
         if self.locked():
             return
         self.role_groups()
         busy = bool(live) or self._at_work > idle
-        used = now or busy or bool(self.admin_client()) or self.roles_on()
-        if not used or (not now and self._roles_looked > self.clock() - (600 if busy or not self._roles_read else 3600)):
+        used = now or busy or bool(self._roles_limited) or bool(self.admin_client()) or self.roles_on()
+        interval = 60 if self._roles_limited else 600 if busy or not self._roles_read else 3600
+        if not used or (not now and self._roles_looked > self.clock() - interval):
             return
         self._roles_looked = self.clock()
         for who in live if self.roles_read(preview=not now and bool(self.admin_client()) and self.has_accounts()) else []:
@@ -5434,7 +5436,33 @@ class Control:
             os.makedirs(self.dir, exist_ok=True)
             util.write_text(self._persons_file(), json.dumps(now, sort_keys=True) + "\n", 0o600)
 
-    def _whose_put(self, change):
+    def _person_keys(self, whose, approve="", **changes):
+        """Keep only restored keys still held by the same person. Only set_person can approve another.
+        An empty list still limits the person. A change here says nothing about when Accounts last answered."""
+        accounts = whose.get("mode") == "accounts"
+        self.role_groups()
+        if not self._roles_limited:
+            if accounts:
+                self._account_keys(whose, **changes)
+            return
+        with self._roles_lock:
+            sums = self._key_sums(whose)
+            owners = {sums[n]: e.get("person") for n, e in whose["controllers"].items()
+                      if n in sums and sums[n] in (e.get("keys") or [])}
+            limited = {p: [k for k in keys if owners.get(k) == p] for p, keys in self._roles_limited.items()}
+            person = owners.get(approve)
+            if person in limited and approve not in limited[person]:
+                limited[person].append(approve)
+            writes = {}
+            if limited != self._roles_limited:
+                writes[self._roles_file()] = self._roles_data(self._roles, self._roles_read, self._roles_said, limited)
+            if accounts:
+                self._account_keys(whose, writes=writes, limited=limited, **changes)
+            elif writes:
+                util.write_bytes(self._roles_file(), writes[self._roles_file()], 0o600)
+            self._roles_limited = limited
+
+    def _whose_put(self, change, approve=""):
         """The record changed by `change(record)`, into the store and then into the copy; under self.lock. Entries of keys
         that are no controller's any more go with it. One that cannot be read starts anew, with the roles on."""
         if self.locked():
@@ -5452,7 +5480,7 @@ class Control:
             got = json.loads(json.dumps(got))
         change(got)
         if got.get("mode") == "accounts":
-            self._account_keys(got)
+            self._person_keys(got, approve)
             return
         sums = self._key_sums(got)
         got["controllers"] = {n: e for n, e in got["controllers"].items() if n in sums and sums[n] in (e.get("keys") or [])}
@@ -5466,6 +5494,7 @@ class Control:
                 util.write_bytes(path, before, 0o600)
             raise
         self._whose_copy()
+        self._person_keys(got, approve)
 
     def _key_sums(self, whose=None):
         """{controller: the sum of its key}."""
@@ -5741,9 +5770,9 @@ class Control:
         """Whose the devices are, and who a form offers (persons.py)."""
         return personsmod.Persons(self)
 
-    def set_person(self, controller, person, user="admin", by_controller=False):
+    def set_person(self, controller, person, user="admin", by_controller=False, *, manual=True):
         """Whose a controller is, from now on: what the audit log has of it before stays as it was. `by_controller`:
-        `user` is a controller (whatever it is called), not the page's login."""
+        `user` is a controller (whatever it is called), not the page's login. Add sets `manual` to False."""
         person = str(person or "").strip().lower()
         if controller not in dict(self.controllers()) or controller in OWN_USERS:
             raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
@@ -5775,12 +5804,17 @@ class Control:
                 # other, 30 Dec 2026): the person is kept, and the roles come on with the first one set by an admin's
                 asks = person if user == controller else self.controller_persons(whose).get(user)
                 first = asks not in (None, "", self.NOBODY, self.SHARED) and self.account_role(asks) == "admin"
-            if whose is not None and mine == person and not first:
+            self.role_groups()
+            sums = self._key_sums()
+            approve = (manual and self._key_limited(person, sums[controller]) and user != controller
+                       and self.role_of(user, controller=by_controller) == "admin")
+            same = whose is not None and mine == person and not first
+            if same and not approve:
                 return
 
-            sums = self._key_sums()
-
             def change(got):
+                if same:       # approving the existing assignment preserves its account ID
+                    return
                 was = got["controllers"].pop(controller, None) or {}
                 stays = {k: was[k] for k in ("key", "device", "login") if k in was}      # (its key and its phone's place are not the person's)
                 if person or stays:
@@ -5789,7 +5823,7 @@ class Control:
                     got["controllers"][controller]["id"] = self._ids[person]
                 if first:
                     got["roles"] = True
-            self._whose_put(change)
+            self._whose_put(change, approve=sums[controller] if approve else "")
             self._no_ones.discard(sums[controller])
         if person not in ("", self.SHARED, self.NOBODY) and person not in self._ids:
             self._roles_looked = 0              # (its id with the next look at the accounts: _persons_ids)
@@ -6390,7 +6424,7 @@ class Control:
                 if whose is None:
                     raise KiwiError("The controller records cannot be read.")
                 whose["controllers"].pop(name, None)
-                self._account_keys(whose, remove=name)
+                self._person_keys(whose, remove=name)
             elif name in dict(self.store.ways()):
                 util.write_text(self._keys_note, "", 0o600)     # (a cut before the fleet files follow: the next opening does it)
                 self.store.remove(name)
@@ -6694,6 +6728,10 @@ class Control:
                 self._roles, self._roles_read, self._roles_said, self._roles_limited = {}, 0, {}, {}
         return self._roles
 
+    @staticmethod
+    def _roles_data(groups, read, learned, limited):
+        return storeopen.encode(dict({"at": int(read), "groups": groups, "said": learned}, **({"limited": limited} if limited else {})))
+
     def _roles_put(self, groups, said=None):
         """The roles kept: all of them just read, or (`said`) only this account's groups learned. The controller invites of
         who was an admin and is none now are void: what joined with one would be a controller with everything."""
@@ -6716,7 +6754,7 @@ class Control:
             read = now if said is None else self._roles_read
             learned = {} if said is None else dict({n: t for n, t in self._roles_said.items() if n in groups}, **{said: now})
             limited = {p: keys for p, keys in self._roles_limited.items() if said and p != said}
-            data = storeopen.encode(dict({"at": int(read), "groups": groups, "said": learned}, **({"limited": limited} if limited else {})))
+            data = self._roles_data(groups, read, learned, limited)
             changed = accounts and (groups != self._roles or limited != self._roles_limited)
             lost = admins - {n for n, gs in groups.items() if may.role_of_groups(gs) == "admin"}
             saved = False
@@ -6806,6 +6844,23 @@ class Control:
     def admin_accounts(self):
         return sorted(n for n in self.role_groups() if self.account_role(n) == "admin")
 
+    def _key_limited(self, person, key):
+        limited = self._roles_limited
+        return person in limited and key not in limited[person]
+
+    def waiting_for_accounts(self):
+        """Controllers whose person's role would count but for the restored key list."""
+        self.role_groups()
+        if not self._roles_limited:
+            return set()
+        whose = self._whose()
+        if whose is None:
+            return set()
+        sums = self._key_sums(whose)
+        return {n for n, p in self.controller_persons(whose).items()
+                if n not in storemod.OWN_WAYS and self._role_counts(n, whose)
+                and self._key_limited(p, sums.get(n)) and self.account_role(p)}
+
     def role_of(self, who, controller=False, watch=False, kept=False):
         """The role of who asks ("": none). The page's login: the network password's ("admin") is an admin's, an
         account's ("account:NAME") its groups'. `controller`: a controller by its name, never taken for a login of the
@@ -6834,7 +6889,7 @@ class Control:
                 said = may.least_of([said, may.SHARED_MOST])
             return said or ("viewer" if watch else "")
         role = self.account_role(person, kept)
-        if person in self._roles_limited and self._key_sums(whose).get(who) not in self._roles_limited[person]:
+        if person in self._roles_limited and self._key_limited(person, self._key_sums(whose).get(who)):
             return ""
         return role or ("admin" if self.stands_in(who, whose) else "")
 
@@ -10400,6 +10455,11 @@ class Control:
             own = {n: person for n, person in own.items() if n in devices}
         return ui.recovery_warnings(admins, own, tried, enrolled)
 
+    def _known_people(self):
+        """Names for the controller person picker while the accounts do not answer."""
+        names = set(self.controller_persons().values()) | set(self.role_groups())
+        return [{"name": n} for n in sorted(names - {"", self.SHARED, self.NOBODY})]
+
     def admins(self):
         """Controllers' Admins (ui.admins_group): the accounts in the control page's admin group with their last login here,
         whether account login is on, and whether the network password is for emergencies only."""
@@ -10410,13 +10470,15 @@ class Control:
         if not self.has_accounts():
             return dict(more, state="none")
         if self.accounts_wait():
-            return dict(more, state="waits", host=self.accounts_wait())
+            return dict(more, state="waits", host=self.accounts_wait(), all=self._known_people())
         from . import ui as uimod
         try:
-            people = uimod.account_people(self.accounts_read("list"), missing=self.missing_factors())
-        except KiwiError as e:
+            listed = self.accounts_read("list")
+            people = uimod.account_people(listed, missing=self.missing_factors())
+        except (KiwiError, OSError) as e:
             known = [{"name": n, "admin": True} for n in self.admin_accounts()]
-            return dict(more, state="down", why=str(e).splitlines()[-1], **self.recovery_warnings(known))
+            why = (str(e).splitlines() or ["The accounts do not answer."])[-1]
+            return dict(more, state="down", why=why, all=self._known_people(), **self.recovery_warnings(known))
         last = self.last_logins()
         admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]
         first = self.first_admin()
@@ -10424,8 +10486,8 @@ class Control:
             if first and p["name"] == first["name"]:
                 p["link"] = first["link"]
         more.update(self.recovery_warnings(people))
-        return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins, "all": people,
-                "control_host": os.environ.get("KIWI_CONTROL_HOST") or "", **more}
+        return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins,
+                "all": people if listed is not None else self._known_people(), "control_host": os.environ.get("KIWI_CONTROL_HOST") or "", **more}
 
     def first_admin(self):
         """First-run's admin account and its password link ({name, link}), kept until its first login or a day."""
@@ -16991,7 +17053,7 @@ class Control:
                                                       managed=kind == "managed", tunnel_choice=tunnel_choice)
             out = {"kind": kind, "name": name, "join_code": code}
         if person and person not in (self.SHARED, self.NOBODY):     # (those two are a controller's: said with its invite)
-            self.persons().set(name, person, user)
+            self.persons().set(name, person, user, manual=False)
         if manage:
             out["invite"] = self.new_invite(base_url, user, meta=dict({"as": name}, **({"whose": person} if person else {})))
         return out

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.454.0 — Network name, new accounts while adding a device, and safer Tang bindings
 
 - **Network name:** give your network a name of its own in *Network settings*. The control page and Kiwi Server show it at the top left, above the control node's full name.
 - Two VPN masters now take turns restarting and updating even when neither runs Pi-hole.

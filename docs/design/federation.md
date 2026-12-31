@@ -297,6 +297,7 @@ When neither the subnet nor the domain matches, Kiwi omits `seen_as`.
 
 Kiwi assigns a permanent outside name such as `berg-k7mq` when you first link a network or save a link file.
 The control node saves it in `defaults.outside_name` and controllers copy it during sync.
+A network that is linked already keeps the name its links use. After a change of both networks' domain, the next link uses the new one.
 Without a control node, the computer that makes the link saves it.
 A matching link key identifies the network's own file, even after a restore.
 If two networks have different keys but the same outside name, Kiwi refuses the link.
@@ -348,6 +349,7 @@ the outside name (`ocm_signed_request_identity_external`): with its own, a share
 `cloud-linked.sh` sets it, and deletes it when the last such link ends.
 A linked network of another domain looks for the key at that name too. Where both kinds are linked, this network's DNS answers the outside
 names of a machine with Nextcloud, and the node shows that network a certificate of its own CA.
+A name in `dns.extra_records` keeps the address written there.
 
 If a machine has no certificate yet, apply it once and run `federate` again.
 Since 2.227.0, renewing a machine's own certificate keeps its TLS key, so the partner's certificate still fits.

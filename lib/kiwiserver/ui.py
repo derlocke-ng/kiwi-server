@@ -6005,12 +6005,16 @@ def _offboard_state(name, rec):
 
 def offboard_rows(recs):
     """Accounts' group while somebody is being offboarded: who, and what is left."""
+    from . import offboard
     rows = []
     for r in recs or []:
         steps = [s for s in r["steps"] if s["state"] != "skipped"]
         done, bad = sum(s["state"] == "ok" for s in steps), sum(s["state"] == "failed" for s in steps)
         hand = sum(not h["done"] for h in r["hand"])
-        said = ["%d of %d done" % (done, len(steps))] + (["%d failed" % bad] if bad else []) + (["%d by hand" % hand] if hand else [])
+        # (left out while nobody could say what they knew: the rest that is done is not all of it)
+        out = sum(s["state"] == "skipped" and s.get("why") == offboard.UNKNOWN for s in r["steps"])
+        said = ["%d of %d done" % (done, len(steps))] + (["%d failed" % bad] if bad else []) + (["%d not rotated" % out] if out else []) + (
+            ["%d by hand" % hand] if hand else [])
         rows.append(row(r["name"], " · ".join(said), dot="bad" if bad else "", buttons=[button("Open", "account-offboard:" + r["name"])],
                         go="account-offboard:" + r["name"]))
     return rows

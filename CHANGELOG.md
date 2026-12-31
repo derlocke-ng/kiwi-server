@@ -28,6 +28,7 @@
 - **Two masters:** a queued restart of the second master is refused while the first one's VPN server starts over and over.
 - **The installer** looks four times faster whether a disk is empty.
 - **Backup:** a removed app's old database dumps go after 90 days, once a finished backup lists every one of them.
+- **A PC at home keeps its VPN** when a master gets a new WireGuard key, or when the PC itself gets a new profile. Before, its tunnel to that master could stay dead after it left home, until its VPN connection was made again.
 - Stack: kiwi-modules 0.252.0.
 
 ## 2.452.0 — logins of one's own in every app, jobs that wait in a queue, what somebody leaves behind goes to somebody else

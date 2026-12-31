@@ -1161,7 +1161,7 @@ class TestNames(unittest.TestCase):
         node = types.SimpleNamespace(
             SHARED="*", NOBODY="-", _no_ones=set(), _ids={}, lock=contextlib.nullcontext(), _changing_controllers=contextlib.nullcontext,
             controllers=lambda: [("lime", "age1lime"), ("pixel", "age1pixel")],
-            has_accounts=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
+            accounts_give=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
             controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get,
             _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "",
             join_logins=mock.Mock())

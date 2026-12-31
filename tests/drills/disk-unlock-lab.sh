@@ -17,7 +17,7 @@
 #   tests/drills/disk-unlock-lab.sh core_way   the same machine: a new way to its Tang server, a power cut while Boot SSH is only staged
 #   tests/drills/disk-unlock-lab.sh net_up     after `up`: the same machines as a whole network by real applies, without a master, with a
 #                                            control node on PREFIX-ctl (SUBNET.40) that runs this checkout; then these steps, on its page:
-#                                            agent_keys emergency_start ring_moves giver_alone ring_lost
+#                                            agent_keys emergency_start ring_moves giver_alone ring_lost add_page
 #   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
@@ -68,11 +68,11 @@ box_up() {
         || { say "FAIL no container for kiwi-server ($BOX_IMAGE)" >&2; return 1; }
 }
 lab() {         # [NAME=VALUE...] COMMAND: in that container
-    box_up || return 1
+    box_up < /dev/null || return 1      # (what comes on stdin is for the command)
     podman exec -i -e XDG_CONFIG_HOME="$L/config" -e KIWI_SSH_JUMP="$VMHOST" -e PYTHONDONTWRITEBYTECODE=1 -w "$L" "$BOX" env "$@"
 }
-kiwi() {        # (NET=1: on the lab's control node, step_net_up; its network's folder is /fleet)
-    [ -z "${NET:-}" ] || { local a q=; for a; do q+=" $(printf %q "${a/#$L\/fleet.yaml//fleet/fleet.yaml}")"; done; on $CTL "podman exec -i kn-control python3 -m kiwiserver$q"; return; }
+kiwi() {        # (ON_CTL=1: on the lab's control node, step_net_up; its network's folder is /fleet)
+    [ -z "${ON_CTL:-}" ] || { local a q=; for a; do q+=" $(printf %q "${a/#$L\/fleet.yaml//fleet/fleet.yaml}")"; done; on $CTL "podman exec -i kn-control python3 -m kiwiserver$q"; return; }
     lab ${REPORTS:+KIWI_AGENT_REPORTS="$REPORTS"} bash "$top/bin/kiwi-server" "$@"; }
 on() {          # ADDRESS COMMAND: as root on a lab machine, with the network's admin key
     ssh -o BatchMode=yes -o ConnectTimeout=10 -o ProxyJump="$VMHOST" -o IdentitiesOnly=yes -o IdentityAgent=none -i "$L/secrets/admin_ed25519" \
@@ -220,8 +220,8 @@ hosts:
 YAML
 }
 # Python with this checkout's code and the lab's network: `fleet`, `roles`, `ms`, `servers` (as the commands have them), `h(NAME)`
-kpy() {         # (NET=1: on the lab's control node)
-    local lib=${KPY_TOP:-$top}/lib; [ -z "${NET:-}" ] || lib=/opt/kiwi-server/lib
+kpy() {         # (ON_CTL=1: on the lab's control node)
+    local lib=${KPY_TOP:-$top}/lib; [ -z "${ON_CTL:-}" ] || lib=/opt/kiwi-server/lib
     kpy_in <<PY
 import argparse, sys
 sys.path.insert(0, "$lib")
@@ -241,7 +241,7 @@ $1
 PY
 }
 
-kpy_in() { if [ -n "${NET:-}" ]; then on $CTL "podman exec -i kn-control python3 - /fleet/fleet.yaml $P"; else lab python3 - "$L/fleet.yaml" "$P"; fi; }
+kpy_in() { if [ -n "${ON_CTL:-}" ]; then on $CTL "podman exec -i kn-control python3 - /fleet/fleet.yaml $P"; else lab python3 - "$L/fleet.yaml" "$P"; fi; }
 
 # ---- a Tang host: podman, our Tang image, the Tang server, then apply's own step for it (rings.after_apply: kiwi-tang-keys,
 # its timer, the lists). The container as the tang module has it: kn-tang-RING, its keys in DOCKERDIR/kn-tang/RING.
@@ -266,6 +266,7 @@ tang_host() {   # NAME ADDRESS RING
 # ---- the encrypted machine: the cloud image's system copied onto its second disk, root in LUKS (stdin: the LUKS password), then
 # started from that disk alone; its first start is opened at its console. After that apply's own step (unlock.bind): Clevis and
 # the network in its initramfs, its own key on its Tang servers, Boot SSH.
+MC=m            # (which machine: `core` sets another)
 ENCRYPT='set -eu
 IFS= read -r pw
 d=/dev/vdb m=/mnt/lab
@@ -299,34 +300,37 @@ chroot $m sh -c "update-initramfs -u -k all >/dev/null 2>&1; grub-install --targ
 lsinitramfs $m/boot/initrd.img-$(uname -r) | grep -q cryptsetup || { echo "no cryptsetup in its initramfs" >&2; exit 1; }
 umount -R -l $m; sleep 1; cryptsetup close lab-root
 echo encrypted'
-machine_up() {
-    answers $M 300 || { say "FAIL $P-m does not answer at $M"; return 1; }
-    if ! host "$V domblklist $P-m" | grep -q " vda .*/m.qcow2"; then
-        say "$P-m runs from its encrypted disk already"
+encrypted_up() {      # (MC and M: which machine; DISK_PW: its LUKS password)
+    answers $M 300 || { say "FAIL $P-$MC does not answer at $M"; return 1; }
+    if ! host "$V domblklist $P-$MC" | grep -q " vda .*/$MC.qcow2"; then
+        say "$P-$MC runs from its encrypted disk already"
     else
-        printf '%s\n' "$PW" | on $M "$ENCRYPT" || { say "FAIL $P-m: its system onto an encrypted disk"; return 1; }
+        printf '%s\n' "${DISK_PW:-$PW}" | on $M "$ENCRYPT" || { say "FAIL $P-$MC: its system onto an encrypted disk"; return 1; }
         on $M "sync; systemctl poweroff" >/dev/null 2>&1
         # (its last step can hang on the copy's lazy unmounts: off after a minute)
-        host "for i in \$(seq 30); do [ \"\$($V domstate $P-m)\" = 'shut off' ] && break; sleep 2; done; $V destroy $P-m >/dev/null 2>&1
-            $V detach-disk $P-m vda --config >/dev/null && $V detach-disk $P-m sda --config >/dev/null 2>&1; $V domblklist $P-m" | sed 's/^/    /'
-        host "$V start $P-m >/dev/null" || return 1
+        host "for i in \$(seq 30); do [ \"\$($V domstate $P-$MC)\" = 'shut off' ] && break; sleep 2; done; $V destroy $P-$MC >/dev/null 2>&1
+            $V detach-disk $P-$MC vda --config >/dev/null && $V detach-disk $P-$MC sda --config >/dev/null 2>&1; $V domblklist $P-$MC" | sed 's/^/    /'
+        host "$V start $P-$MC >/dev/null" || return 1
         typed=
         for i in $(seq 60); do
-            if console m 600 | grep -q "Please unlock disk lab-root"; then
-                host "printf '%s\n' '$PW' > $D/m.keys"; typed=1; break
+            if console $MC 600 | grep -q "Please unlock disk lab-root"; then
+                host "printf '%s\n' '${DISK_PW:-$PW}' > $D/$MC.keys"; typed=1; break
             fi; sleep 3
         done
-        [ -n "$typed" ] || { say "FAIL $P-m asked for no LUKS password at its console"; console m 1500; return 1; }
-        answers $M 180 || { say "FAIL $P-m did not start from its encrypted disk"; console m 1500; return 1; }
-        host "rm -f $D/m.qcow2 $D/seed-m.iso"
+        [ -n "$typed" ] || { say "FAIL $P-$MC asked for no LUKS password at its console"; console $MC 1500; return 1; }
+        answers $M 180 || { say "FAIL $P-$MC did not start from its encrypted disk"; console $MC 1500; return 1; }
+        host "rm -f $D/$MC.qcow2 $D/seed-$MC.iso"
     fi
-    [ "$(on $M "lsblk -no TYPE \$(findmnt -no SOURCE /) | head -1")" = crypt ] || { say "FAIL $P-m: its root is not in LUKS"; return 1; }
+    [ "$(on $M "lsblk -no TYPE \$(findmnt -no SOURCE /) | head -1")" = crypt ] || { say "FAIL $P-$MC: its root is not in LUKS"; return 1; }
+}
+machine_up() {
+    encrypted_up || return 1
     # apply's own step for its disk
     kpy "unlock.bind(h('m'), tgt('m'), servers); print(unlock.rings_bound(h('m'), tgt('m')))" || { say "FAIL apply's step for $P-m's disk"; return 1; }
 }
 
 down() {
-    host "for d in $P-tang $P-tang2 $P-m $P-core $P-ctl; do $V destroy \$d; $V undefine \$d --nvram; done
+    host "for d in $P-tang $P-tang2 $P-m $P-core $P-ctl $P-n; do $V destroy \$d; $V undefine \$d --nvram; done
         for f in $D/*.con.pid; do [ -f \"\$f\" ] && kill \$(cat \"\$f\"); done
         $V net-destroy $NET; $V net-undefine $NET; rm -rf $D" >/dev/null 2>&1
     ssh -O exit -S "$L/jump" "$VMHOST" 2>/dev/null; podman rm -f -i "$BOX" >/dev/null
@@ -519,7 +523,7 @@ print(json.dumps(clientagent.unlock_tree(P + '-pc', fleet.raw['clients'][P + '-p
     unlocked; kiwi unlock "$L/fleet.yaml" $P-m --bind --quiet 2>&1 | sed 's/^/    /'
 }
 
-NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost"        # (a network with its control node: net_up first)
+NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost add_page"        # (a network with its control node: net_up first)
 STEPS="bound boot_ssh boot_ssh_gone boot_ssh_way boot_ssh_switch automatic on_demand data_locked unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two rotate rotate_one removed data_disk groups"
 
 # ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
@@ -659,7 +663,6 @@ print(\" \".join(kids))'")
 }
 
 # ---- Boot SSH where Tang does it alone (backlog 535): kept until Tang opened the disk at a start, then out with the next apply ----
-MC=m            # (which machine: `core` sets another)
 apply_disk() {  # an apply's own steps for the machine's disk (cmd_apply): the binding, Boot SSH in or out, and what it does when that fails
     kpy "
 m = h('$MC')
@@ -678,7 +681,7 @@ there() { local r i; r=$(recorded) i=$(images_ssh); echo "$i; on record: $r"; [[
 gone() { local r i; r=$(recorded) i=$(images_ssh); echo "$i; on record: $r"; [[ $i == "0 of"* && $i != *": installed" && $r == "gone False" ]]; }
 by_tang() { [ "$(kpy "print(remote.run(tgt('$MC'), unlock.OPENED_BY_TANG).decode().split()[:1] or 'no')")" = "['tang']" ]; }
 watch_cut() {   # its power cut; whether an SSH server answered at port 2222 before its system came: "SSH at boot" or "no SSH at boot"
-    cut m
+    cut $MC
     host "s=; for i in \$(seq 600); do timeout 1 bash -c 'exec 3<>/dev/tcp/$M/2222; head -c 4 <&3' 2>/dev/null | grep -q SSH && s=1
         timeout 1 bash -c 'exec 3<>/dev/tcp/$M/22; head -c 4 <&3' 2>/dev/null | grep -q SSH && break; sleep 0.2; done; [ -n \"\$s\" ] && echo 'SSH at boot' || echo 'no SSH at boot'"
 }
@@ -1258,7 +1261,7 @@ step_two() {
 
 # ---- a whole network without a master, its control node on a fourth VM (PREFIX-ctl, SUBNET.40, 2 GB) on this checkout -------------------
 # Everything of it is made by real applies: the machines adopted from here, the network then given to its control node, whose page does
-# the rest (lab-page.py, as a person presses its buttons). NET=1 points kiwi and kpy there: the network's data in the control node's RAM.
+# the rest (lab-page.py, as a person presses its buttons). ON_CTL=1 points kiwi and kpy there: the network's data in the control node's RAM.
 CTL=$N.40 NL=$L/net
 nk() { lab PATH="$NL/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin" XDG_CONFIG_HOME="$NL/config" bash "$top/bin/kiwi-server" "$@"; }     # as the administrator, here
 nk_said() { nk "$@" > "$L/nk.txt" 2>&1; local r=$?; grep -vE '^(::|$)|AGE-SECRET-KEY' "$L/nk.txt" | tail -n "${LINES_SAID:-4}" | cut -c1-300 | sed 's/^/    /'; return $r; }
@@ -1353,7 +1356,7 @@ step_net_up() {
 kids_m() { local d; d=$(on $M "blkid -t TYPE=crypto_LUKS -o device" | head -n 1); kids_of "$d"; }        # the keys its system disk's binding is made with
 key_of() { on "$1" "podman exec kn-tang-$2 cat /db/machines/$P-m.thp" 2>/dev/null; }                     # ADDRESS RING: the machine's own key there
 apply_page() { local n a=(); for n; do a+=("$P-$n"); done; page run apply "${a[@]}"; }                       # Apply on these machines' pages, or Apply all
-tang_start() { cut m; opens "${1:-200}"; }                                                                    # a power cut of the machine: it opens by itself
+tang_start() { cut $MC; opens "${1:-200}"; }                                                                    # a power cut of the machine: it opens by itself
 settled() {     # it was opened by Tang and applied until Boot SSH is out: where these steps begin
     local i; for i in 1 2 3; do
         gone >/dev/null && ! boot_waits && up_now && return 0
@@ -1378,7 +1381,7 @@ util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"; }
 
 step_agent_keys() {
     say "== The machine's agent binds: new keys only while Boot SSH is out, by the control node's word and by the mark on the machine"
-    local NET=1 t n o s
+    local ON_CTL=1 t n o s
     settled; s=$(gone); check $? "Boot SSH is out ($s)"
     machine_mark; check $? "the machine has the mark of it (engine/boot-ssh.out)"
 
@@ -1423,7 +1426,7 @@ has_tree() { [[ $(pieces_have) == *tree.json* ]]; }
 
 step_emergency_start() {
     say "== Two Tang servers required, a start opened by the emergency key: Boot SSH stays after it (771)"
-    local NET=1 o s w
+    local ON_CTL=1 o s w
     settled || true
     rings_on "hosts[P + '-m']['unlock'].update(rings=['t1', 't2'], threshold=2)"
     apply_page m; check $? "Apply is done"
@@ -1449,7 +1452,7 @@ t1_to() {       # tang|tang2: the settings let t1 run there (t2 stays on tang2)
 runs_t1() { on "$1" "podman ps --format '{{.Names}}'" | grep -qx kn-tang-t1; }
 step_ring_moves() {
     say "== The Tang server t1 moves to another machine with Apply all"
-    local NET=1 o s
+    local ON_CTL=1 o s
     settled; s=$(gone); check $? "Boot SSH is out ($s); bound to $(bound_urls $M)"
     t1_to tang2; MOST=20000 LINES_SAID=30 apply_page ctl tang tang2 m; check $? "Apply all is done"
     runs_t1 $T2 && ! runs_t1 $T1; check $? "t1 runs on $P-tang2 and no more on $P-tang"
@@ -1473,7 +1476,7 @@ step_ring_moves() {
 
 step_giver_alone() {
     say "== Only the machine that gives t1 up is applied"
-    local NET=1 o s w
+    local ON_CTL=1 o s w
     settled; s=$(gone); check $? "Boot SSH is out ($s); bound to $(bound_urls $M)"
     t1_to tang2; LINES_SAID=20 apply_page tang; check $? "Apply on $P-tang alone is done"
     ! runs_t1 $T1; check $? "t1 is gone from $P-tang"
@@ -1490,7 +1493,7 @@ step_giver_alone() {
 
 step_ring_lost() {
     say "== t1 loses its keys (its folder emptied): the control node binds the disk anew"
-    local NET=1 o s t n
+    local ON_CTL=1 o s t n
     settled; s=$(gone); check $? "Boot SSH is out ($s)"
     t=$(key_of $T1 t1)
     on $T1 'd=$(podman inspect -f "{{range .Mounts}}{{if eq .Destination \"/db\"}}{{.Source}}{{end}}{{end}}" kn-tang-t1); case $d in */kn-tang/t1) ;; *) exit 1 ;; esac
@@ -1503,6 +1506,30 @@ step_ring_lost() {
     page run apply $P-m; s=$(gone); check $? "an Apply after it: Boot SSH is out ($s)"
 }
 new_key_bound() { local n; n=$(key_of $T1 t1); [ -n "$n" ] && [ "$n" != "$1" ] && bound_to_key "$n"; }
+
+step_add_page() {
+    say "== A machine added on the page (770): what its settings say of Boot SSH, and its Boot SSH after its first restarts"
+    local ON_CTL=1 MC=n M=$N.50 s o DISK_PW
+    rings_on "hosts[P + '-tang2']['node']['tang'] = {'rings': {'t2': '7500', 'home': '7502'}}"      # (the name Add looks for)
+    LINES_SAID=3 apply_page tang2; check $? "$P-tang2 runs the Tang server home"
+    page post /machines/add preset=minimal "address=$M" "name=$P-n" target=debian "gateway=$N.1"
+    s=$(kpy "
+import yaml
+print(yaml.safe_load(open(fleet.path))['hosts'][P + '-n'].get('unlock'), '|', h('n').cfg['unlock'].get('ssh'), h('n').boot_ssh_reason or 'no reason', '|', unlock.takes_password(h('n')))")
+    [[ $s == "{'rings': ['home']} |"* ]]; check $? "its settings: rings home, no word about Boot SSH ($s)"
+    # its installation, by this drill instead of its media: Debian with its root in LUKS, opened by the password its media would set
+    kiwi render "$L/fleet.yaml" $P-n >/dev/null 2>&1
+    DISK_PW=$(on $CTL "podman exec kn-control cat /fleet/secrets/luks/$P-n.once"); [ -n "$DISK_PW" ]; check $? "its one-time LUKS password is made"
+    host "$V shutdown $P-m >/dev/null 2>&1; for i in \$(seq 40); do [ \"\$($V domstate $P-m)\" = 'shut off' ] && exit 0; sleep 2; done; $V destroy $P-m >/dev/null"
+    vm_make n $M 2048 8 && encrypted_up; check $? "$P-n runs from its encrypted disk" || true
+    page run setup only=1 $P-n; check $? "Set up on its page is done"
+    s=$(there); check $? "Boot SSH is there ($s)"
+    say "     bound to $(bound_urls $M); its LUKS password is $(on $CTL "podman exec kn-control sh -c 'test -e /fleet/secrets/luks/$P-n.once && echo still the one-time one || echo its own'")"
+    o=$(tang_start) && by_tang; check $? "its first restart (a power cut): Tang opened it ($o)"
+    apply_page n; s=$(gone); check $? "the next Apply takes Boot SSH out ($s)"
+    s=$(watch_cut); o=$(opens 200) && by_tang && [ "$s" = "no SSH at boot" ]; check $? "its second restart: Tang opened it ($o), $s"
+    apply_page n; s=$(gone); check $? "one more Apply changes nothing ($s)"
+}
 
 # ---- what to do -----------------------------------------------------------------------------------------------------------------
 case ${1:-} in

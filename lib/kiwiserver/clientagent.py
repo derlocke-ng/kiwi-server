@@ -1542,10 +1542,24 @@ master_keep() { # LETTER: this master's peer as it is now, kept for the way back
     done < <(wg show "${MC[$1]}" dump 2>/dev/null)
     return 1
 }
+master_same() { # LETTER: is its peer still the one that was kept: that key and pre-shared key, with no network it did not have then? 1: its
+    # connection was made anew meanwhile (the master's new WireGuard key, a new profile, the PC joined again)
+    local ifc key ep ip was k psk r x; line was "$wst/psk.$1"
+    read -r ifc key ep ip 2>/dev/null < "$wst/home.$1" || return 1
+    while read -r k psk _ r _; do
+        [ "$k" = "$key" ] || continue
+        [ "${psk/#(none)/}" = "$was" ] || return 1
+        for x in ${r//,/ }; do case ",$ip,(none)," in *",$x,"*) ;; *) case $x in */32) ;; *) return 1 ;; esac ;; esac; done     # (/32: a ticket on its way)
+        return 0
+    done < <(wg show "$ifc" dump 2>/dev/null)
+    return 1
+}
 master_peer() { # LETTER [RANGES [KEEPALIVE]]: this master's peer made anew: with its server's address, and these ranges or none. (Made anew: a new
-    # peer has no session and no timer of before)
+    # peer has no session and no timer of before.) One that is not the kept one any more stays as it is, with the networks its new
+    # connection gave it: the old key, put back beside it, took them all, and no packet reached that master (the lab, 31 Dec 2026)
     local ifc key ep _ip a=()
     read -r ifc key ep _ip 2>/dev/null < "$wst/home.$1" || return 1
+    master_same "$1" || return 0
     [ ! -s "$wst/psk.$1" ] || a=(preshared-key "$wst/psk.$1")
     [ "$ep" = "(none)" ] || a+=(endpoint "$ep")
     [ -z "${3:-}" ] || a+=(persistent-keepalive "$3")

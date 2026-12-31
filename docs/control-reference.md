@@ -792,9 +792,12 @@ there gives no rights; [Offboard](#offboard-a-person) goes by it. `kiwi-server c
 
 **Waiting devices.** A device can also join by the login of its person, without a code
 ([how it goes](design/controllers.md#joining-is-logging-in-29-december-2026-the-control-nodes-half-is-built-kiwis-is-not)).
-With *Require 2FA* and a second factor on the account it is in after the login. Without, it waits up to 15 minutes
-under **Waiting devices** on *Controllers* and the Overview: compare the fingerprint, then **Allow** or
-**Refuse**, on a device of that person or as another admin. After *Log in on another device* in Kiwi it stands
+With *Require 2FA* and a second factor on the account it is in after the login.
+With *Require 2FA* off, the login alone can count if every login needs a passkey or a password with a second factor.
+The control node must have seen the same ways to sign in for at least 24 hours.
+Otherwise the device waits up to 15 minutes under **Waiting devices** on *Controllers* and the Overview.
+On another device of that person or as another admin, compare the fingerprint and choose **Allow** or **Refuse**.
+After *Log in on another device* in Kiwi it stands
 on *Controllers* before anybody logged in to it, for every admin: **Allow** makes it your device, with your role. If you
 allow it on the control page with a password alone, it then waits for a second yes. A device whose name is taken gets
 the next free one, `pixel-2`, and the other one stays, unless its person chose to replace it. **New devices** lists

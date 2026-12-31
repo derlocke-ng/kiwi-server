@@ -131,6 +131,26 @@ in_group() {        # GROUP: its members' names, one a line. Fails when Kanidm d
     sed -n 's/^member: *\([^@ ]*\)@.*/\1/p' "$work/group" | sort
 }
 {% if internal %}
+# Every reset link that was made, "NAME UNTIL" a line, the last one of each: it can change what the account logs in with
+links={{ docker_dir }}/{{ container_prefix }}-{{ part }}/names/links
+link_noted() {      # NAME SECONDS
+    mkdir -p "${links%/*}" && { grep -v "^$1 " "$links" 2>/dev/null; echo "$1 $(( $(date +%s) + $2 ))"; } > "$links.new" &&
+        sync "$links.new" && mv -T "$links.new" "$links"
+}
+ways() {            # NAME, with its `credential status` and `person get` in $work: a sum over what it can log in with, no word of it is told.
+    # Nothing where that is not known whole, or while a link is open. Kanidm names a passkey by its label alone, and another one can
+    # have the same: the last link counts too, so that what came by it is new
+    until=; [ ! -e "$links" ] || until=$(sed -n "s/^$1 \([0-9]*\)$/\1/p" "$links" 2>/dev/null) || return 0
+    [ "${until:-0}" -le "$(date +%s)" ] || return 0
+    case $(grep -c '^uuid: ' "$work/status") in
+        0) [ ! -s "$work/status" ] && ! grep -q '^primary_credential: ' "$work/who" || return 0 ;;
+        1) ;;
+        *) return 0 ;;
+    esac
+    { cat "$work/status"; grep -E '^(attested_)?passkeys: ' "$work/who" | LC_ALL=C sort; } > "$work/ways"
+    [ -s "$work/ways" ] || return 0
+    { grep '^uuid: ' "$work/who" || true; cat "$work/ways"; echo "link $until"; } | sha256sum | cut -d' ' -f1
+}
 not_admins() {      # kiwi_not_admin: every person who is not in admins
     k group get kiwi_not_admin 2>&1 | grep -q "name: kiwi_not_admin" || k group create kiwi_not_admin >/dev/null 2>&1
     # (no answer: as it is. Taken for "nobody is an admin" it would make every admin a user at the next sign-in)
@@ -235,7 +255,8 @@ no_consent() {      # CLIENT, one of the network's own: no page "Consent to Proc
     grep -qx Success "$work/consent" || echo "accounts: Kanidm keeps its consent page for $1: $(tail -1 "$work/consent")" >&2
 }
 token() {   # the link's token, out of what Kanidm prints
-    k person credential create-reset-token "$1" --ttl "${2:-86400}" 2>/dev/null | grep -o 'token=[A-Za-z0-9_-]*' | head -1 | cut -d= -f2
+{% if internal %}    link_noted "$1" "${2:-86400}" || { echo "accounts: the link of $1 could not be written down, so none was made" >&2; return 0; }
+{% endif %}    k person credential create-reset-token "$1" --ttl "${2:-86400}" 2>/dev/null | grep -o 'token=[A-Za-z0-9_-]*' | head -1 | cut -d= -f2
 }
 # The names of deleted accounts, "NAME DAY ID" a line. The apps know people by the id, so the earlier person's data is found by it;
 # Forgejo and Immich keep the name and the address for them too, and refuse whoever has it next (tried on 22 Dec 2026).
@@ -266,7 +287,7 @@ case "${1:-}" in
         printf '{"name": "%s", "link": "%s", "used": "%s"}\n' "$2" "$t" "$(used_until "$2")" ;;       # (used: until that day)
     reset)
         name_ok "$2"; t=$(token "$2")
-        [ -n "$t" ] || { echo "accounts: no account $2" >&2; exit 3; }
+        [ -n "$t" ] || { ! is_person "$2" || exit 4; echo "accounts: no account $2" >&2; exit 3; }
         printf '{"name": "%s", "link": "%s%s"}\n' "$2" "$link" "$t" ;;
     list)       # a JSON list of the accounts as Kanidm says them
         k person list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
@@ -340,7 +361,7 @@ case "${1:-}" in
         k person get "$2" 2>/dev/null | grep -q '^ *account_expire:' && on=false || on=true
         printf '{"name": "%s", "active": %s}\n' "$2" "$on" ;;
 {% if internal %}
-    factors)    # the policy in force, and who has a second factor. `credential status` knows only the password with its codes or
+    factors)    # [sums] the policy in force, and who has a second factor. `credential status` knows only the password with its codes or
                 # security keys (Kanidm 1.12): a passkey stands in the person's entry in `people`, which the control node reads
         in_group admins > "$work/admins" || exit 4
         k group get idm_all_persons > "$work/everyone" || exit 4
@@ -362,6 +383,7 @@ case "${1:-}" in
         sort -u "$work/roles" > "$work/names"
         : > "$work/enrolled"
         : > "$work/password_factors"
+        : > "$work/sums"
         while read -r n; do
             if ! (name_ok "$n") || ! k person credential status "$n" > "$work/status" 2>/dev/null; then
                 grep -Fxq -- "$n" "$work/admins" && exit 4
@@ -377,9 +399,17 @@ case "${1:-}" in
             elif grep -q '^uuid: ' "$work/status"; then
                 printf '"%s":false\n' "$n" >> "$work/password_factors"
             fi
+            if [ "${2:-}" = sums ]; then
+                if k person get "$n" > "$work/who" 2>/dev/null && grep -qx "name: $n" "$work/who"; then
+                    printf '"%s":"%s"\n' "$n" "$(ways "$n")" >> "$work/sums"
+                fi
+            fi
         done < "$work/names"
         printf '{"required":%s,"kinds":"%s","enrolled":[%s],' "$required" "$kinds" "$(paste -sd, "$work/enrolled")"
-        if [ -n "$complete" ]; then printf '"password_factors":{ %s },' "$(paste -sd, "$work/password_factors")"; fi
+        if [ -n "$complete" ]; then
+            printf '"password_factors":{ %s },' "$(paste -sd, "$work/password_factors")"
+            [ "${2:-}" != sums ] || printf '"sums":{ %s },' "$(paste -sd, "$work/sums")"
+        fi
         printf '"people":%s}\n' "$(cat "$work/all")" ;;
     login)      # did a login of this account take a second factor, and does the rule ask for one (the rule for everyone, or of a group that
                 # gives it a role)? The rule alone does not say it: Kanidm 1.12.4 goes on letting in an account that has a password alone
@@ -393,11 +423,16 @@ case "${1:-}" in
             in_group "$g" > /dev/null || exit 4
             if grep -Eq '^credential_type_minimum: (mfa|passkey|attested_passkey|attested_residentkey)$' "$work/group"; then required=true; fi
         done
-        second=$required
+        strong=true
         k person credential status "$2" > "$work/status" 2>/dev/null || exit 4      # (with only a passkey: nothing, and it ends well)
-        if grep -q '^uuid: ' "$work/status"; then grep -Eq '^(totp|security keys):$' "$work/status" || second=false
-        else grep -Eq '^(attested_)?passkeys: ' "$work/who" || second=false; fi
-        printf '{"name": "%s", "required": %s, "second_factor": %s, "credential": "%s"}\n' "$2" "$required" "$second" "$(sed -n 's/^uuid: *\([0-9a-f-]*\)$/\1/p' "$work/status" | head -n 1)" ;;
+        if grep -q '^uuid: ' "$work/status"; then grep -Eq '^(totp|security keys):$' "$work/status" || strong=false
+        else grep -Eq '^(attested_)?passkeys: ' "$work/who" || strong=false; fi
+        second=$required
+        [ "$strong" = true ] || second=false
+        sum=$(ways "$2")
+        [ -n "$sum" ] || strong=false
+        printf '{"name": "%s", "required": %s, "second_factor": %s, "strong": %s, "factors": "%s", "credential": "%s"}\n' \
+            "$2" "$required" "$second" "$strong" "$sum" "$(sed -n 's/^uuid: *\([0-9a-f-]*\)$/\1/p' "$work/status" | head -n 1)" ;;
     groups)     # a JSON list of the groups as Kanidm says them (their members as name@domain)
         k group list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
     group)

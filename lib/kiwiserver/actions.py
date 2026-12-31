@@ -167,7 +167,7 @@ ACTIONS = {
         "joined": ("<name>", "", ""),
     },
     "accounts": {
-        "factors": ("", "is a second factor required, and which admins have one, as JSON", "--to --ssh"),
+        "factors": ("[sums]", "is a second factor required, and which admins have one, as JSON", "--to --ssh"),
         "login": ("<name>", "did its login take the second factor the rule asks for, and which password it has, as JSON", "--to --ssh"),
         "list": ("", "List the accounts as JSON and report unused sign-in clients.", "--public --to --ssh"),
         "create": ("<name> [display name] [mail]", "a new account; prints the link that sets its password", "--public --dry-run --to --ssh"),

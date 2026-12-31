@@ -8908,7 +8908,7 @@ def control_join_login(args, fleet_dir, me):
     """`control join --login ADDRESS`: the page a person logs in at is said, then how it goes. In a terminal the recovery key can be
     typed as the yes, where it counts as one. With --porcelain (Kiwi Server) a JSON line each, and a line on stdin is that key; the end
     of stdin, or a signal, ends the request."""
-    from . import controlsync
+    from . import controlsync, ui
     lines, ended, terminal = queue.Queue(), threading.Event(), HiddenLine()
     asks = not args.porcelain and sys.stdin.isatty()
     if args.porcelain:
@@ -8932,6 +8932,8 @@ def control_join_login(args, fleet_dir, me):
             return
         terminal.closes()
         state, by = what["state"], what.get("by") or []
+        if state == "yes" and what.get("reason") == "new-factor":
+            util.say(ui.NEW_FACTOR)
         if state == "asked":
             util.say("log in with your account at %s" % what["page"])
             util.say("this computer: %s, fingerprint %s" % (what["name"], what["fingerprint"]))

@@ -13332,12 +13332,14 @@ class Control:
         binds the disk without an apply. Where the machine agent can replace a binding itself (cli.ring_tree_files),
         this leaves it alone; without Boot SSH the agent does not (unlock.agent_may_move). And what an apply left waiting for a start of the
         machine is finished after it (unlock.NEXT_START_APPLY), with Tang servers or without. The job, or None."""
+        from . import tangkeys
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
         tried = self.__dict__.setdefault("_bind_tried", {})
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
         kept = self._bound_to()
+        known = tangkeys._known(self._here())
         for name, (urls, places, by_itself, since, finish) in sorted(self._binds().items()):
             row = rows.get(name) or {}
             seen = row.get("facts") or {}
@@ -13347,7 +13349,8 @@ class Control:
                 continue
             disk, have = seen.get("encryption"), seen.get("tang_urls")
             # (its Tang server lost its keys and made new ones, tangkeys.lost: its agent cannot open the disk for them, only its password can)
-            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows)
+            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ")
+            dead = dead or self._keyless(name, kept, rows, known)
             unbound = finish or dead or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
             # password (unlock.data_disks; the binding of the system disk does both)
@@ -13371,17 +13374,26 @@ class Control:
         return None
 
     @staticmethod
-    def _keyless(name, kept, rows):
-        """Does the report of a Tang server that this machine's disk is bound to say that it has no key for it: it is to answer for it
-        always, and does not (tang_said)? Its folder was emptied, or came back from a backup without it. Nobody asks it for a key until the
-        network changes, and without Boot SSH the machine would wait at its next start. The bind has it make one (tangkeys.advs)."""
-        on = kept.get(name) or {}
-        for ring in on.get("rings") or []:
+    def _keyless(name, kept, rows, known=None):
+        """A missing Automatic answer, or a responding Tang server whose folder lacks the key even when it should be silent."""
+        from . import tangkeys
+        binding = kept.get(name) or {}
+        for ring in binding.get("rings") or []:
             for server, row in rows.items():
-                said = ((row.get("facts") or {}).get("tang_said") or {}).get(ring) or {}
-                if (on.get("on") or {}).get(ring, server) == server and row.get("state") in ("ok", "warn", "bad") \
-                        and name in (said.get("always") or []) and name not in (said.get("now") or []):
+                if (binding.get("on") or {}).get(ring, server) != server or row.get("state") not in ("ok", "warn", "bad"):
+                    continue
+                facts = row.get("facts") or {}
+                said = (facts.get("tang_said") or {}).get(ring) or {}
+                signing = (facts.get("tang_keys") or {}).get(ring)
+                if signing == []:      # tang-show-keys got no answer
+                    continue
+                if name in (said.get("always") or []) and name not in (said.get("now") or []):
                     return True
+                if signing:
+                    advs = (known or {}).get("%s/%s" % (server, ring)) or {}
+                    names = [name, name + tangkeys.NOW] if binding.get("threshold", 1) > 1 else [name]
+                    if any(tangkeys.missing(advs.get(n), n, said.get("keys"), signing) for n in names):
+                        return True
         return False
 
     def applied_tick(self):
@@ -13815,7 +13827,15 @@ class Control:
 
     def _client_profile(self, name):
         """(the client's profile, its sha256), kept while the fleet's files stay."""
-        from . import clientagent, config, federation as fedmod, machineagent
+        from . import clientagent, config, federation as fedmod, machineagent, tangkeys
+
+        # A report of lost keys expires only this PC's policy. Ask once, even if the same report is still here
+        # when the PC fetches the signed profile or the Tang server went away in between.
+        cache = "client-profile:" + name
+
+        def missing(binding):
+            rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
+            return self._keyless(name, {name: binding}, rows, tangkeys._known(self._here()))
 
         def make():
             fleet = config.Fleet.load(self.fleet_path)
@@ -13825,11 +13845,20 @@ class Control:
             managed = clientagent.managed_of(block, self._accounts_url(fleet)) if block.get("kind") == "managed" else None
             body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, agent,
                                        page=(machineagent.url(fleet, self._modules()), machineagent.addresses(fleet)))
-            return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
+            got = {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
+            u = block.get("unlock") or {}
+            if u.get("rings"):
+                binding = tangkeys.named_on(fleet, dict(u, threshold=u.get("threshold") or len(u["rings"])))
+                if not missing(binding):
+                    got["binding"] = binding
+            return got
         # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
         agent = str(self._desk_facts(name).get("agent") or "")
         agent = int(agent) if agent.isdigit() else None
-        got = self._read_once("client-profile:" + name, make, also=(agent,))
+        got = self._read_once(cache, make, also=(agent,))
+        if got.get("binding") and missing(got["binding"]):
+            self._reads.pop(cache, None)
+            got = self._read_once(cache, make, also=(agent,))
         return got["body"].encode(), got["sum"]
 
     def _client_unlock(self, fleet, name):

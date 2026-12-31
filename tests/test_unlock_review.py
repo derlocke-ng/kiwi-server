@@ -356,6 +356,112 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
                 c.bind_tick()           # (its report of before the bind: not again at once)
             self.assertEqual(jobs, [("nbde-bind", ["lychee"])] if job else [], (always, now, there))
 
+    def test_a_silent_key_can_be_missing_or_replaced(self):
+        import json
+        import fake_token
+        from kiwiserver import facts
+        for mode in ("planned", "on-demand"):
+            f = us.network(self, lychee={"at_boot": mode})
+            tangkeys.keep_applied(f)
+            keys = [{"kty": "EC", "crv": "P-521", "x": "x", "y": "y", "key_ops": ["deriveKey"]}]
+            adv = json.dumps({"payload": fake_token.b64({"keys": keys})})
+            util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"papaya/infra": {"lychee": adv}}))
+            row = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": [self.INFRA], "rings_bind": "ok"}}
+            server = {"host": "papaya", "state": "ok"}
+            c = self.control(f, [row, server])
+            present = 'Ei20ZQRsQNOiZPe-XRWvrDDXiUb9C5lFHxKwqDa_rIM'
+            with mock.patch.object(c, "_tang_there", return_value=True) as up, mock.patch.object(c, "start", return_value="job") as start:
+                def reported(have):
+                    return facts.parse("tang_keys=infra " + "s" * 43 + "\ntang_said=infra always: now: n:2 keys:" + have + ".")
+                different = "lychee:" + "z" * 43 + ","
+                for have in ("lychee:" + present + ",", different + "lychee.old:" + present + ","):
+                    server["facts"] = reported(have)
+                    self.assertIsNone(c.bind_tick())
+                server["facts"] = reported("")
+                server["state"] = "down"
+                self.assertIsNone(c.bind_tick())
+                server["state"] = "ok"
+                server["host"] = "lime"
+                self.assertIsNone(c.bind_tick())
+                server["host"] = "papaya"
+                up.assert_not_called()
+                up.return_value = False
+                self.assertIsNone(c.bind_tick())
+                start.assert_not_called()
+                up.return_value = True
+                self.assertEqual(c.bind_tick(now=10000), "job")
+                self.assertIsNone(c.bind_tick(now=10060))
+                start.assert_called_once_with("nbde-bind", ["lychee"], user="control")
+                server["facts"] = reported(different)
+                row["state"] = "down"
+                week = 7 * 86400
+                self.assertIsNone(c.bind_tick(now=10000 + week))
+                row["state"] = "ok"
+                self.assertEqual(c.bind_tick(now=10060 + week), "job")
+                self.assertIsNone(c.bind_tick(now=10120 + week))
+
+    def test_the_signing_key_in_an_older_report_can_also_show_a_new_folder(self):
+        import json
+        import fake_token
+        from kiwiserver import facts
+        f = us.network(self, lychee={"at_boot": "on-demand"})
+        tangkeys.keep_applied(f)
+        key = {"kty": "EC", "crv": "P-521", "x": "x", "y": "y", "key_ops": ["verify"]}
+        adv = json.dumps({"payload": fake_token.b64({"keys": [key]})})
+        util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"papaya/infra": {"lychee": adv}}))
+        row = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": [self.INFRA]}}
+        server = {"host": "papaya", "state": "ok"}
+        c = self.control(f, [row, server])
+        with mock.patch.object(c, "_tang_there", return_value=True) as up, mock.patch.object(c, "start", return_value="job"):
+            for signs in ("", "short", "z" * 43 + ",Ei20ZQRsQNOiZPe-XRWvrDDXiUb9C5lFHxKwqDa_rIM"):
+                server["facts"] = facts.parse("tang_keys=infra " + signs)
+                self.assertIsNone(c.bind_tick())
+            up.assert_not_called()
+            server["facts"] = facts.parse("tang_keys=infra " + "z" * 43)
+            self.assertEqual(c.bind_tick(), "job")
+            self.assertIsNone(c.bind_tick())
+
+    def test_only_the_pc_whose_key_was_lost_gets_a_new_policy_on_its_next_report(self):
+        import json
+        from kiwiserver import clientagent, machineagent
+        f = us.network(self)
+        f.raw["clients"] = {n: {"unlock": {"at_boot": "on-demand", "rings": ["infra"]}} for n in ("desk", "laptop")}
+        server = {"host": "papaya", "state": "ok", "facts": {"tang_keys": {"infra": ["s" * 43]},
+                  "tang_said": {"infra": {"always": [], "now": [], "keys": {"desk": "t" * 43, "laptop": "u" * 43}}}}}
+        c = self.control(f, [server])
+        util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"papaya/infra": {"desk": "{}", "laptop": "{}"}}))
+        with mock.patch.object(config.Fleet, "load", return_value=f), mock.patch.object(c, "_desk_facts", return_value={}), \
+                mock.patch.object(c, "_client_unlock", return_value={}) as policy, mock.patch.object(clientagent, "profile", return_value=b"profile"), \
+                mock.patch.object(c, "_modules", return_value={}), mock.patch.object(machineagent, "url"), mock.patch.object(machineagent, "addresses"), \
+                mock.patch.object(c, "_from_before", return_value={}), mock.patch.object(c, "_client_keys", return_value={}):
+            def reports():
+                for pc in ("desk", "laptop"):
+                    c.client_answer(pc, "", b"")
+            reports()
+            reports()
+            self.assertEqual(policy.call_count, 2)
+            server["state"] = "down"
+            del server["facts"]["tang_said"]["infra"]["keys"]["desk"]
+            reports()
+            self.assertEqual(policy.call_count, 2)
+            server["state"] = "ok"
+            server["facts"]["tang_keys"]["infra"] = []
+            server["facts"]["tang_said"]["infra"]["always"] = ["desk"]
+            reports()
+            self.assertEqual(policy.call_count, 2)
+            server["facts"]["tang_keys"]["infra"] = ["s" * 43]
+            server["facts"]["tang_said"]["infra"]["always"] = []
+            reports()
+            reports()
+            self.assertEqual([call.args[1] for call in policy.call_args_list], ["desk", "laptop", "desk"])
+
+            # A PC that has been away for a week already needs a fresh profile. Its fetch costs no second policy call.
+            c._reads.clear()
+            policy.reset_mock()
+            reports()
+            reports()
+            self.assertEqual(policy.call_count, 2)
+
     def test_a_second_save_before_the_bind_keeps_the_binding_its_disk_has(self):
         f = us.network(self)
         c = self.control(f)

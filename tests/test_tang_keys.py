@@ -236,6 +236,24 @@ class TestTheScriptInTheContainer(unittest.TestCase):
     def test_silent_without_a_list_or_any_active_keys(self):
         self.assertEqual(self.s.t("said").stdout.strip(), "silent now: n:0")
 
+    def test_the_report_includes_silent_keys_and_those_kept_in_a_rotation(self):
+        from kiwiserver import facts
+
+        def report():
+            said = self.s.h("rt", "kn-tang-infra", "0", "said", "keys").stdout.strip()
+            return facts.parse("tang_said=infra " + said)["tang_said"]["infra"]
+
+        self.assertIn("0 said keys", facts.PROBE)
+        self.s.t("new", "quince")
+        self.assertEqual(report()["now"], [])
+        self.assertIn("old quince", self.s.t("keys", "quince").stdout.splitlines())
+        names = ("papaya", "quince", "quince.old", "quince.now")
+        self.assertEqual(report()["keys"], {n: util.read_text(os.path.join(self.s.db(), "machines", n + ".thp")).strip() for n in names})
+        shutil.rmtree(os.path.join(self.s.db(), "machines"))
+        self.assertEqual(report()["keys"], {})
+        for suffix in ("", " keys:quince:short,.", " keys:papaya:" + "x" * 43 + ","):
+            self.assertNotIn("keys", facts.parse("tang_said=infra silent now: n:0" + suffix)["tang_said"]["infra"])
+
     def test_a_server_with_no_thumbprints_names_nobody(self):
         empty = Sandbox(self)
         self.assertEqual(empty.t("whose", "unmatched").stdout.strip(), "")
@@ -780,6 +798,18 @@ class TestWhoMay(unittest.TestCase):
         with mock.patch.object(tangkeys, "ask", return_value="made quince\n" + renewed):      # it moved back, and the disk opens with the one between
             tangkeys.advs(f, lime, "infra", names, fresh=True)
         self.assertEqual(tangkeys.lost(f, "quince"), 0)
+
+    def test_a_replacement_already_had_other_keys(self):
+        from test_datadisk_swapped import adv
+        f = self.fleet(quince={"rings": ["infra"]})
+        lime = f.hosts["lime"]
+        tangkeys.keep_applied(f)
+        for key, prefix in (("first", ""), ("rotation", "old quince\n"), ("replacement", "")):
+            with mock.patch.object(tangkeys, "ask", return_value=prefix + "key quince t " + json.dumps(adv(key))), \
+                    mock.patch.object(util, "warn") as warn:
+                tangkeys.advs(f, lime, "infra", ["quince"], fresh=True)
+            self.assertEqual(bool(tangkeys.lost(f, "quince")), key == "replacement")
+        warn.assert_called_once_with("lime: its Tang server infra had lost the keys of quince and made new ones. Its disk has to be bound anew")
 
     def test_fresh_advertisements_are_reused_and_unchanged_ones_not_rewritten(self):
         f = self.fleet()

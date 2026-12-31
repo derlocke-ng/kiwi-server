@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Disk unlock** keeps a proven Tang binding after Apply. The control node also detects lost Tang keys for PCs and for servers that wait for permission to unlock.
 - **Two Tang servers required:** a disk keeps its old Tang binding until all the Tang servers that the new one requires have opened it. Before, an open emergency key was enough while one of them was away: the old binding went, and the machine could wait at its next start. This counts for servers, their data disks and PCs.
 
 ## 2.453.0 — Boot SSH only where it is needed, and repairs for Kiwi Server, sync, accounts and the VPN

@@ -8562,7 +8562,6 @@ class Control:
         out = {}
         for name, p in self.federation().items():
             try:
-                p = fedmod.device_ca(p)
                 ok, why = fedmod.ca_offer(p, own, certs.ca_permitted(p["ca"]) if p.get("ca") else [], side="page")
             except KiwiError as e:
                 ok, why = False, "its CA could not be read: %s" % e

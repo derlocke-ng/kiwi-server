@@ -57,8 +57,7 @@ public: certificates, certificate requests and fingerprints.
 | `ca`, `cross` | this network's CA, and its cross certificate while a rotation is under way |
 | `trusts` | the fingerprint of the linked network's CA this network knows |
 | `machines`, `requests` | one domain on both sides: the machines here, and a certificate request for each one that needs a certificate for the name the other side gives it |
-| `alias` | This is the domain this network uses for the other side. |
-| `signed`, `chain` | This network sends the certificates its partner still needs and the proof for a separate signing key. |
+| `signed`, `chain` | The local CA signs the requested names. The master sends the missing certificates and their chain. |
 | `has`, `serves` | which of the other side's certificates are here, and which of them the machines' web servers show (`alias_cert` in each one's report; without a control node, whether the machine was applied since) |
 
 A report holds about 35 requests and 25 certificates at a time (RSA-4096); the next ones follow as soon as those
@@ -74,7 +73,7 @@ ten minutes), and the control node takes what is proven:
 - **A CA nothing proves** changes nothing. *Linked networks* says *Its CA changed: take its link
   file again*, and the audit log has it.
 - **A machine certificate** must match the key and names, and the web server must be able to load it.
-  The partner's CA signs it directly or authenticates a signing key limited to the exact alias.
+  The signature must match the partner's CA, just as it must for a certificate in a link file.
 - **Requests** are signed for the names this network gives the other one's machines, and no others.
 
 **A rotation of the CA, step by step.** One network rotates, the other one is linked to it:
@@ -282,17 +281,24 @@ anything.
 own gets an alias here, chosen by this side and written in its `federation.yaml`:
 
 ```yaml
-kiwi2:
-  mesh: 10.9.0.0/16          # theirs, as it is
+berg-k7mq:
+  mesh: 10.9.0.0/16
   domain: home
   seen_as:
-    mesh: 10.209.0.0/16      # a free /16 here (not ours, not another partner's, not the LAN)
-    domain: kiwi2.internal
-  our_alias: kiwi.internal
+    mesh: 10.209.0.0/16
+    domain: berg-k7mq.home
 ```
 
-A new link uses the outside name under `.internal`. Existing aliases stay in place.
-The signed reply and the masters' reports carry the chosen alias, including a number if the first choice was taken.
+Kiwi picks a free /16 at random for a matching VPN subnet. It avoids this network's VPN, its LANs and other partners' ranges.
+When the domains match, each side adds the other network's outside name before its own domain.
+Both sides can work out the name from the link files. Existing links keep their `seen_as` and `our_name`.
+When neither the subnet nor the domain matches, Kiwi omits `seen_as`.
+
+Kiwi assigns a permanent outside name such as `berg-k7mq` when you first link a network or save a link file.
+The control node saves it in `defaults.outside_name` and controllers copy it during sync.
+Without a control node, the computer that makes the link saves it.
+A matching link key identifies the network's own file, even after a restore.
+If two networks have different keys but the same outside name, Kiwi refuses the link.
 
 **Addresses.** A master translates only the connections it starts towards a linked network, into
 that network's real addresses: the wire carries the linked network's real address as destination
@@ -305,18 +311,43 @@ address of its alias for A, to its own real address: nothing to do there but its
 is in that space). The answer goes back untouched; A's conntrack undoes both mappings. The
 linked network's peer on `wg-fed` allows its real VPN subnet and its alias here.
 
-**Names.** A's Pi-hole sends queries for `kiwi2.internal` to the DNS proxy on A's master.
-It asks B for `x.home` and replies with `x.kiwi2.internal` and the translated address.
+**Names.** In this example both networks use `home`. A's Pi-hole forwards queries for `berg-k7mq.home` to a DNS proxy on A's master.
+For `papaya.berg-k7mq.home` the proxy asks B's DNS for `papaya.home` and returns the address in `10.209.0.0/16`.
+Pi-hole's own `alias=` rule would change A's own addresses too.
+Kiwi refuses an alias that matches a machine name on A.
 
-**Certificates.** If the domains differ, A can offer B's CA only when its constraints allow B's names and none of A's.
-For matching domains A signs the alias names for B's machine keys.
-If A's CA cannot sign those names, A makes a separate CA restricted to B's alias.
-A's devices import that certificate. A cross certificate proves to B that A vouched for the signing key.
-B checks the signature, key, names and constraints before accepting the certificate.
+**Certificates.** Since 2.216.0, B includes the alias in the certificate of each machine it shares with A.
+For instance, `cloud.papaya.berg-k7mq.home` works alongside `cloud.papaya.home`.
+The two networks' domains determine which CA the devices need to trust.
+
+**Matching domains.** A's CA can sign `papaya.berg-k7mq.home` and `*.papaya.berg-k7mq.home` under its existing limit of `home`.
+A's devices already trust A's CA and have nothing to import. Importing B's CA would let B sign A's own names.
+Since 2.226.0, `kiwi-server federate A B` signs these names for the TLS key of each machine on B that has a certificate.
 B keeps the result in `secrets/ca/hosts/<host>/alias-<A>.pem`.
-B's nginx serves the alias certificate separately so the local admin pages keep their own valid certificate.
-It uses that certificate only while it is valid and matches the machine's TLS key.
-The [masters exchange requests](#what-the-masters-tell-each-other) to renew the certificates.
+Since kiwi-modules 0.99.0, nginx uses SNI to serve that certificate in a separate server block with the same rules and locations.
+
+If a machine has no certificate yet, apply it once and run `federate` again.
+Since 2.227.0, renewing a machine's own certificate keeps its TLS key, so the partner's certificate still fits.
+If the key changes, the render skips the old certificate and tells the admin to link again.
+This keeps nginx running on the machine's own certificate.
+
+Since 2.227.0, two admins can exchange requests in link files. Each request carries the public key of one machine.
+On `--accept`, A signs the names it uses for B's machines and writes `<A>.signed-for-<B>.yaml` beside the link file.
+B accepts this reply with `--accept` after checking the recipient, A's signature, each machine's TLS key and the names.
+Apply the machines to serve the new certificates.
+With two control nodes, the [masters exchange certificates](#what-the-masters-tell-each-other) over the link.
+They renew them before expiry and during CA rotation. No reply file needs to go back.
+
+**Different domains.** B's machines keep their usual names. Each device on A that visits B imports B's CA once.
+Since 2.222.0, B's link file carries its CA certificate and A keeps it under `ca` in `federation.yaml`.
+A offers the CA only if its rules limit it to B's private domain or names below it.
+Its limits must also exclude A's domains and names above or below them.
+The control page explains why it withholds an unrestricted CA or one that permits other names.
+
+A's control page offers the CA with its fingerprint under **Linked networks**.
+In Kiwi Server, choose **Save…** beside **CA certificate** there.
+The command `kiwi-server federate FLEET --ca B` prints it.
+The command `kiwi-server connect` imports it into this controller's browsers alongside A's CA.
 See [Linked networks](../network-reference.md#linked-networks) for the file exchange.
 
 **What does not change.** `share` and `from` are written in the linked network's own words, as

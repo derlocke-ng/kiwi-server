@@ -149,10 +149,9 @@ class LinkFilesOnThePageTest(StoreBase):
         self.assertEqual((sent["federation-signed"], sent["by"], sent["for"], sorted(sent["certs"])), (1, fedmod.network_name(self.dir), "kiwi2", ["papaya"]))
         pem = os.path.join(self.tmp, "papaya.pem")
         util.write_text(pem, sent["certs"]["papaya"])
-        self.assertEqual(sorted(certs.cert_names(pem)), ["*.papaya.kiwi2.internal", "papaya.kiwi2.internal"])
-        ca = self.c.partner_cas()["kiwi2"]["pem"]
-        self.assertEqual(certs.ca_permitted(ca), ["kiwi2.internal"])
-        self.assertTrue(certs.signed_by(sent["certs"]["papaya"], ca))
+        self.assertEqual(sorted(certs.cert_names(pem)), sorted(["papaya.kiwi2.%s" % domain, "*.papaya.kiwi2.%s" % domain]))
+        ca = os.path.join(self.c.fleet_dir, "secrets", "ca", "kiwiCA.pem")
+        self.assertTrue(certs.signed_by(sent["certs"]["papaya"], util.read_text(ca)))       # this network's CA signed it
         self.assertNotIn("PRIVATE", body)
         self.assertNotIn(self.c.run, body)                      # the folder the command wrote it in: gone, not named
         self.assertNotIn("THEIR-NETWORK", body)                 # (nor the command's line about it)

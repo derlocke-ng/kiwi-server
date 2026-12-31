@@ -67,17 +67,19 @@ whatever router it is behind. Machines at two sites can keep each other's backup
 
 Two Kiwi networks, yours and a partner's, can open single services to each other. Each keeps its own master, keys and administrators.
 
-The first link file gives your network a permanent outside name such as `blue-hill-k7m4`.
+The first link file gives your network a permanent outside name such as `berg-k7mq`.
 It includes a short form of your network name and four random characters.
 Two networks can share the same name, domain, folder and VPN subnet.
-If both use `home`, your `papaya.home` stays yours. You reach the other one as `papaya.blue-hill-k7m4.internal`.
-Kiwi adds a number if that name is taken. Existing links keep their names.
+If both use `home`, your `papaya.home` stays yours. You reach the other one as `papaya.berg-k7mq.home`.
+Your own certificate authority (CA) signs that name. Your devices have nothing to import.
+Existing links keep their names.
 
 1. Open **Linked networks → Link a network**. Press **Save…** beside *Link file*. Exchange files with the other admin.
 2. Open the other file under *Their link file* and press **Link network**.
    If *Return to* appears, download that file and send it back. The other admin imports it the same way.
 3. Choose services under **Shared here** or **Access rules**. Save and apply the changes on both sides.
-4. Import the [CA certificate](network-reference.md#a-linked-networks-certificates-on-your-devices) on each device if offered.
+4. With different domains, the names stay the same. Each device imports the other network's CA certificate once.
+   See [certificate settings](network-reference.md#a-linked-networks-certificates-on-your-devices) for where to find it.
 
 Your phone then opens a service of the other network by its name. You can even use the other network's way to the Internet.
 

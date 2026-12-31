@@ -20,10 +20,13 @@ def examples(doc, key):
 
 class Examples(ks.Base):
     def test_linked_names(self):
-        for doc in ("network", "network-reference"):
+        for doc in ("network", "network-reference", "design/federation"):
             text = (Path(ks.ROOT) / "docs" / (doc + ".md")).read_text()
-            self.assertIn("`papaya.%s`" % federation.alias_domain("blue-hill-k7m4"), text)
-            self.assertIn("`blue-hill.internal`", text)
+            alias = federation.our_alias("berg-k7mq", "home", {"other": {"domain": "home"}})
+            self.assertIn("`papaya.%s`" % alias, text)
+            self.assertIn("nothing to import", text)
+            if doc != "design/federation":
+                self.assertIn("`blue-hill.internal`", text)
 
     def test_gateway(self):
         fleet = ks.TestManage.two_masters_gateway(self, ["mesh", "gateway", "vip"], vip=True)

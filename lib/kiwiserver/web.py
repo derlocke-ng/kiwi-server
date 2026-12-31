@@ -11018,19 +11018,10 @@ def make_app(control: Control):
         except (KiwiError, OSError):
             return {}, {}
 
-    def visible_partners():
-        """The names and ranges devices here use, as on the network map."""
-        from . import federation as fedmod
-        partners = control.federation()
-        for name, p in partners.items():
-            mesh, domain = fedmod.seen(p)
-            partners[name] = dict(p, mesh=mesh, domain=domain)
-        return partners
-
     def federation_page(request, **kw):
         unread = ""
         try:
-            partners, cas = visible_partners(), control.partner_cas()
+            partners, cas = control.federation(), control.partner_cas()
         except KiwiError as e:
             partners, cas, unread = {}, {}, str(e)
         if not classic(request):        # Linked networks from kiwiserver.ui: one form, its empty state says what to do
@@ -11293,7 +11284,7 @@ def make_app(control: Control):
         networks as Linked networks shows them; its CA (PEM) only when this network's devices may import it, else why
         not; since when it is this one where it said so over the link; whether it has another one that nothing proves. `ended`: the day
         that network ended the link, "" while it has not; `end_ask`: the question before it ends here, [title, text, button]."""
-        cas, partners = control.partner_cas(), visible_partners()
+        cas, partners = control.partner_cas(), control.federation()
         opened, groups = link_uses(partners)
         return {n: dict({k: e.get(k) for k in FED_KEYS}, ca=cas[n]["pem"], ca_mark=cas[n]["mark"], ca_why=cas[n]["why"],
                         ca_since=cas[n]["since"], ca_changed=cas[n]["other"], ended=str(e.get("ended") or ""),

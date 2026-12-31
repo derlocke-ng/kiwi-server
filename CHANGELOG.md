@@ -3,8 +3,8 @@
 ## Unreleased
 
 - Setup asks for the network name first. Blue Hill gives you `blue-hill.internal` unless you enter a domain.
-- Networks with the same name and domain can link. New links use permanent outside names such as `blue-hill-k7m4`.
-- Matching domains use aliases such as `blue-hill-k7m4.internal`. Existing links keep their names.
+- If both networks use `home`, the permanent outside name gives you `papaya.berg-k7mq.home`. There is nothing to import.
+- With different domains, names stay the same. Each device imports the other network's CA once.
 - **Network name:** give your network a name of its own in *Network settings*. The control page and Kiwi Server show it at the top left, above the control node's full name.
 - Two VPN masters now take turns restarting and updating even when neither runs Pi-hole.
 - Admins can create an account while adding a device or controller and set or change its **Display name**.

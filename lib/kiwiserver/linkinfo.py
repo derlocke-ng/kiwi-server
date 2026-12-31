@@ -74,40 +74,9 @@ def requests(fleet):
     return {short: certs.request_for(key, short) for short, (_h, key) in _machines(fleet).items()}
 
 
-def signer(fleet, name, entry=None):
-    """The CA that signs this partner's names here."""
-    if entry is None:
-        entry = federation.partners(fleet.dir).get(name) or {}
-    if entry.get("alias_ca"):
-        return os.path.join(ca_dir(fleet), FOLDER, name, "ca-" + federation.seen(entry)[1])
-    return ca_dir(fleet)
-
-
-def prepare_signer(fleet, name, entry):
-    """A CA restricted to home cannot issue a usable certificate under .internal."""
-    parent = ca_dir(fleet)
-    alias = federation.seen(entry)[1]
-    tls = fleet.defaults.get("tls") or {}
-    days, kind = int(tls.get("days") or certs.DAYS), tls.get("ca_key")
-    _, pem = certs.ensure_ca(parent, days, tls.get("name_constraints") or [], kind)
-    permitted = certs.ca_permitted(certs.first_cert(util.read_text(pem)))
-    if permitted is not None and not any(alias == d or alias.endswith("." + d) for d in permitted):
-        if not alias.endswith(".internal"):
-            return
-        entry["alias_ca"] = certs.link_ca(parent, os.path.join(parent, FOLDER, name, "ca-" + alias), alias, days, kind)
-
-
-def _proof(fleet, ca):
-    return util.read_text(os.path.join(ca, "proof.pem")) if ca != ca_dir(fleet) else ""
-
-
-def sign(fleet, ca, short, alias, request):
-    names = ["%s.%s" % (short, alias), "*.%s.%s" % (short, alias)]
-    return certs.sign_request(ca, request, names) + _proof(fleet, ca)
-
-
-def _ours(fleet, name, entry):
-    return federation.our_alias(federation.network_name(fleet.dir, _domain(fleet)), _domain(fleet), {name: entry})
+def _our_alias(fleet):
+    """What a linked network of this network's domain calls it (federation.our_alias)."""
+    return "%s.%s" % (federation.alias_label(federation.network_name(fleet.dir, _domain(fleet))), _domain(fleet))
 
 
 # ---- what this network says ----------------------------------------------------------------------
@@ -115,7 +84,7 @@ def signed(fleet, name):
     """{machine of the linked network: the certificate this network's CA signed for it}, the ones of the CA that signs
     now: after a rotation the others are signed again with what that network says next."""
     ca = ca_dir(fleet)
-    folder, pem, out = os.path.join(ca, FOLDER, name), os.path.join(signer(fleet, name), "kiwiCA.pem"), {}
+    folder, pem, out = os.path.join(ca, FOLDER, name), os.path.join(ca, "kiwiCA.pem"), {}
     for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
         path = os.path.join(folder, f)
         if f.endswith(".pem") and not f.startswith(".") and certs.issued_by(path, pem):
@@ -140,7 +109,7 @@ def _missing(fleet, name, entry):
     for short, (_h, key) in _machines(fleet).items():
         pem = have.get(short)
         if not (pem and entry.get("ca") and certs.kept(alias_path(fleet, name, short))
-                and not why_not(fleet, name, _ours(fleet, name, entry), short, pem, entry["ca"])):
+                and not why_not(fleet, name, _our_alias(fleet), short, pem, entry["ca"])):
             out[short] = certs.request_for(key, short)
     return out
 
@@ -191,7 +160,6 @@ def tell(fleet, name, entry):
         if os.path.isfile(cross):
             out["cross"] = util.read_text(cross)
     if (entry.get("seen_as") or {}).get("domain"):      # one domain on both sides: each signs what it calls the other's machines
-        out["alias"] = entry["seen_as"]["domain"]
         out["machines"] = sorted(_machines(fleet))
         out["has"] = {m: _whole(c) for m, c in held(fleet, name).items()}
         out["serves"] = _serves(fleet, name)
@@ -199,8 +167,7 @@ def tell(fleet, name, entry):
         if os.path.isfile(pem):
             reports = os.environ.get("KIWI_AGENT_REPORTS")
             has = ((heard(os.path.join(os.path.dirname(reports), "links"), name) if reports else None) or {}).get("has") or {}
-            issuer = signer(fleet, name, entry)
-            out["chain"] = certs.chain(issuer) + _proof(fleet, issuer)
+            out["chain"] = certs.chain(ca)
             out["signed"] = _fit({m: c for m, c in signed(fleet, name).items()
                                   if has.get(m) != _whole(certs.first_cert(c) + out["chain"])}, out)
     return out
@@ -246,8 +213,7 @@ def _clean(got):
     def names(v):
         return [m for m in v[:MACHINES] if isinstance(m, str) and federation.LABEL.fullmatch(m)] if isinstance(v, list) else None
     cert, request = "-----BEGIN CERTIFICATE-----", "-----BEGIN CERTIFICATE REQUEST-----"
-    out = {"alias": str(got.get("alias") or "")[:254], "ca": text(got.get("ca"), cert),
-           "cross": text(got.get("cross"), cert), "chain": text(got.get("chain"), cert),
+    out = {"ca": text(got.get("ca"), cert), "cross": text(got.get("cross"), cert), "chain": text(got.get("chain"), cert),
            "trusts": str(got.get("trusts") or "")[:64], "signed": table(got.get("signed"), cert),
            "requests": table(got.get("requests"), request), "has": marks(got.get("has")), "serves": marks(got.get("serves")),
            "machines": names(got.get("machines")), "ended": got.get("ended") is True}
@@ -306,14 +272,7 @@ def why_not(fleet, by, alias, short, pem, partner_ca):
     if not federation.LABEL.fullmatch(short) or not os.path.isfile(key):
         return "no machine of that name with a certificate here"
     if not certs.signed_by(pem, partner_ca):
-        # The network CA authenticates the link CA, whose own constraint applies to the leaf.
-        chain = certs.certificates(pem)
-        if not (len(chain) == 3 and alias.endswith(".internal")
-                and certs.ca_permitted(chain[1]) == certs.ca_permitted(chain[2]) == [alias]
-                and certs.is_ca(chain[2]) and certs.signed_by(chain[2], partner_ca)
-                and certs.public_key(chain[1]) == certs.public_key(chain[2])
-                and certs.signed_by(chain[0], chain[1])):
-            return "not signed by %s's CA" % by
+        return "not signed by %s's CA" % by
     if certs.public_key(pem) != certs.public_key(key, private=True):
         return "for another key: it has a new one since the link file; send a new link file"
     if not {"%s.%s" % (short, alias), "*.%s.%s" % (short, alias)} <= set(certs.cert_names(pem)):
@@ -331,11 +290,8 @@ def alias_path(fleet, by, short):
 def _sign(fleet, name, alias, asked, machines):
     """This network's CA signs what its devices call the linked network's `machines`, for the key of each request: only
     what is missing, from another CA, for another key or running out. (the machines signed, [(machine, why not)])"""
-    entry = federation.partners(fleet.dir)[name]
-    ca = signer(fleet, name, entry)
-    if entry.get("alias_ca") and asked:
-        prepare_signer(fleet, name, entry)
-    folder, done, bad = os.path.join(ca_dir(fleet), FOLDER, name), [], []
+    ca = ca_dir(fleet)
+    folder, done, bad = os.path.join(ca, FOLDER, name), [], []
     if not os.path.isfile(os.path.join(ca, "kiwiCA.key")):
         return [], []
     with util.dir_lock(ca):
@@ -403,10 +359,6 @@ def take(fleet, name, got, now=None):
     alias = (entry.get("seen_as") or {}).get("domain")
     if not alias:
         return done, refused
-    try:
-        ours = federation.take_alias(fleet, name, entry, got.get("alias"))
-    except KiwiError as e:
-        return done, refused + [str(e)]
     took = []
     for short, leaf in got["signed"].items() if ca else ():
         path, pem = alias_path(fleet, name, short), ""
@@ -414,7 +366,7 @@ def take(fleet, name, got, now=None):
             pem = certs.first_cert(leaf) + got["chain"]
             if os.path.isfile(path) and util.read_text(path) == pem:
                 continue
-            why = why_not(fleet, name, ours, short, pem, ca)
+            why = why_not(fleet, name, _our_alias(fleet), short, pem, ca)
         except KiwiError as e:
             why = str(e).splitlines()[0][:160]
         if why:
@@ -422,10 +374,6 @@ def take(fleet, name, got, now=None):
             continue
         util.write_text(path, pem, 0o644)
         took.append(short)
-    # Before the first machine has a key, there is only a name to exchange.
-    if got.get("alias") and ours != _ours(fleet, name, entry) and (took or not got["signed"] and not held(fleet, name)):
-        federation.save_alias(fleet, name, ours)
-        done.append("%s sees this network as %s." % (name, ours))
     if took:
         done.append("%s signed what its devices call %s" % (name, ", ".join(took)))
     if got["machines"] is not None:

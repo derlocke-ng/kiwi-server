@@ -27,7 +27,7 @@ class Linked(server.Base):
         self.assertTrue(certs.signed_by(certs.chain(ca), held))
         self.assertIsNone(linkinfo.next_ca(held, None, new, certs.chain(ca)))
 
-    def test_a_taken_alias_gets_a_number_but_a_different_partner_cannot_replace_the_first(self):
+    def test_two_link_files_cannot_give_two_networks_the_same_name_here(self):
         a, b, other = self.two_fleets()
         card = os.path.join(other, "card.yaml")
         first = {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "domain": "kiwi", "mesh": "10.11.0.0/16"}
@@ -37,32 +37,35 @@ class Linked(server.Base):
         path = os.path.join(self.tmp, federation.FILE)
         before = util.read_text(path)
         second = dict(first, endpoint="elsewhere.example.org", public_key="B" * 43 + "=", mesh="10.12.0.0/16")
-        server.write(card, federation.card_text("My_Net", second))
-        rc, _out, err = self.run_cli("link", a, "--accept", card)
-        self.assertNotEqual(rc, 0)
-        self.assertIn("My_Net", err)
-        self.assertEqual(util.read_text(path), before)
-        server.write(card, federation.card_text("my-net", second))
-        rc, _out, err = self.run_cli("link", a, "--accept", card)
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(federation.seen(federation.partners(self.tmp)["my-net"])[1], "my-net-2.internal")
+        for name in ("my-net", "MY.NET", "My_Net"):
+            with self.subTest(name=name):
+                server.write(card, federation.card_text(name, second))
+                rc, _out, err = self.run_cli("link", a, "--accept", card)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("My_Net", err)
+                self.assertIn("different name", err)
+                self.assertEqual(util.read_text(path), before)
         # Taking the first link file again is still possible.
         server.write(card, federation.card_text("My_Net", first))
         self.assertEqual(self.run_cli("link", a, "--accept", card)[0], 0)
         self.assertEqual(federation.partners(self.tmp)["My_Net"]["share"], ["gate"])
 
-    def test_a_name_taken_on_the_second_side_is_numbered_on_both(self):
+    def test_a_name_taken_on_the_second_side_leaves_both_files_alone(self):
         a, b, other = self.two_fleets()
         data = yaml.safe_load(util.read_text(b))
         data["defaults"]["domain"] = "kiwi"
         server.write(b, yaml.safe_dump(data))
-        alias = "here-abcd.internal"
+        alias = "here-abcd.kiwi"
         federation.write(other, "first", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "mesh": "10.11.0.0/16",
                                           "domain": "kiwi", "seen_as": {"domain": alias}})
+        path = os.path.join(other, federation.FILE)
+        before = util.read_text(path)
         rc, _out, err = self.run_cli("link", a, b)
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(federation.seen(federation.partners(other)["here-abcd"])[1], "here-abcd-2.internal")
-        self.assertEqual(federation.partners(self.tmp)["other"]["our_alias"], "here-abcd-2.internal")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("first", err)
+        self.assertIn(alias, err)
+        self.assertEqual(util.read_text(path), before)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, federation.FILE)))
 
     def test_a_file_with_the_same_name_twice_is_read_as_it_was(self):
         first = {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "domain": "kiwi", "mesh": "10.11.0.0/16",
@@ -152,7 +155,7 @@ class Linked(server.Base):
         card = os.path.join(other, "moved.yaml")
         self.assertEqual(self.run_cli("link", b, "--invite", card)[0], 0)
         with mock.patch.object(cli, "to_control_node", return_value=True), mock.patch.object(controlsync, "push_api"), \
-                mock.patch.object(controlsync, "pull_api"), mock.patch.object(controlsync, "link_invite_api", return_value=util.read_text(card)), \
+                mock.patch.object(controlsync, "pull_api"), \
                 mock.patch.object(controlsync, "link_accept_api",
                     return_value={"network": "other-efgh", "share": ["cloud.papaya"]}):
             rc, out, err = self.run_cli("link", a, "--accept", card)
@@ -268,7 +271,7 @@ class Linked(server.Base):
             rc, _out, err = self.run_cli("link", *args)
             self.assertEqual(rc, 0, err)
         domain = federation.seen(federation.partners(self.tmp)["other-efgh"])[1]
-        self.assertEqual(domain, "other-efgh.internal")
+        self.assertEqual(domain, "other-efgh.kiwi")
         fleet = config.Fleet.load(b)
         rules = fleet.hosts["papaya"].cfg["node"]["reverse-proxy"]["federation"]
         self.assertEqual(rules["alias"]["as"], domain)

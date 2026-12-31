@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -69,11 +70,20 @@ class OutsideName(server.Base):
         card = f.resolve_path(data["name"] + ".card.yaml")
         server.write(card, yaml.safe_dump(dict(data, public_key="B" * 43 + "=")))
         rc, _, err = self.run_cli("link", f.path, "--accept", card)
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(federation.seen(federation.partners(f.dir)[data["name"]])[1], data["name"] + ".internal")
+        self.assertEqual(rc, 1)
+        self.assertIn("Both networks have the same outside name.", err)
+        self.assertFalse(federation.partners(f.dir))
         self.assertNotEqual(yaml.safe_load(util.read_text(card))["public_key"], data["public_key"])
-        reply = f.resolve_path(data["name"] + ".reply.card.yaml")
-        self.assertEqual(yaml.safe_load(util.read_text(reply))["public_key"], data["public_key"])
+
+    def test_copied_fleet(self):
+        a, b = self.twins()
+        federation.ensure_name(a)
+        shutil.copyfile(a.path, b.path)
+        rc, _, err = self.run_cli("link", a.path, b.path)
+        self.assertEqual(rc, 1)
+        self.assertIn("same outside name", err)
+        for f in (a, b):
+            self.assertFalse(federation.partners(f.dir))
 
     def twins(self):
         fleets = []
@@ -96,9 +106,9 @@ class OutsideName(server.Base):
         self.assertEqual(rc, 0, out + err)
         return out
 
-    def check_link(self, a, b, suffix=""):
+    def check_link(self, a, b):
         name, by = federation.network_name(b.dir), federation.network_name(a.dir)
-        alias = name + suffix + ".internal"
+        alias = name + ".home"
         entry = federation.partners(a.dir)[name]
         self.assertEqual(federation.seen(entry)[1], alias)
         self.assertNotEqual(federation.seen(entry)[0], entry["mesh"])
@@ -106,48 +116,46 @@ class OutsideName(server.Base):
         self.assertEqual(peer.hosts["web"].cfg["node"]["reverse-proxy"]["federation"]["alias"]["as"], alias)
         pem = linkinfo.alias_path(peer, by, "web")
         self.assertIn("web." + alias, certs.cert_names(pem))
-        self.assertEqual(linkinfo.told(peer)[by]["requests"], {})
-        rc, ca, err = self.run_cli("link", a.path, "--ca", name)
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(certs.ca_permitted(ca), [alias])
-        server.write(self.tmp + "/device.pem", ca)
-        self.verify(self.tmp + "/device.pem", "web." + alias, pem)
-        leaf, root, _proof = certs.certificates(util.read_text(pem))
-        partner_ca = federation.partners(b.dir)[by]["ca"]
-        for invalid in (leaf + root, leaf + root + root):
-            self.assertIn("not signed", linkinfo.why_not(peer, by, alias, "web", invalid, partner_ca))
-        self.assertEqual(certs.ca_permitted(util.read_text(a.resolve_path("secrets/ca/kiwiCA.pem"))), ["home"])
+        message = linkinfo.told(peer)[by]
+        self.assertNotIn("alias", message)
+        self.assertEqual(message["requests"], {})
+        self.assertNotEqual(self.run_cli("link", a.path, "--ca", name)[0], 0)
+        self.verify(a.resolve_path("secrets/ca/kiwiCA.pem"), "web." + alias, pem)
         return name
 
     def verify(self, ca, host, path):
-        r = subprocess.run(["openssl", "verify", "-CAfile", ca, "-verify_hostname", host, path], capture_output=True)
+        r = subprocess.run(["openssl", "verify", "-no-CApath", "-no-CAstore", "-CAfile", ca,
+                            "-verify_hostname", host, path], capture_output=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def render(self, f, machine):
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+        r = cli.Renderer(fleet, roles, self.tmp + "/out-" + machine, None, ms)
+        h = fleet.hosts[machine]
+        return r.bundle(h, r.prepare(h)).files
 
     def test_rendered_names(self):
         a, b = self.twins()
         self.link(a, b.path)
-        alias = federation.network_name(b.dir) + ".internal"
+        alias = federation.network_name(b.dir) + ".home"
         federation.set_share(b.dir, federation.network_name(a.dir), ["web"])
 
-        def render(f, machine):
-            fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
-            r = cli.Renderer(fleet, roles, self.tmp + "/out-" + machine, None, ms)
-            h = fleet.hosts[machine]
-            return r.bundle(h, r.prepare(h)).files
-
-        files = render(b, "web")
+        files = self.render(b, "web")
         self.assertIn("web." + alias, files["kn-nginx/nginx.conf"][0])
-        entry = federation.partners(a.dir)[federation.network_name(b.dir)]
-        self.assertEqual(federation.for_nodes(federation.partners(a.dir), ["home"])[0]["cas"], [entry["alias_ca"]])
-        self.assertEqual(federation.for_nodes(federation.partners(a.dir), ["home", alias])[0]["cas"], [])
+        self.assertEqual(federation.for_nodes(federation.partners(a.dir), ["home"])[0]["cas"], [])
         trusted = []
         with mock.patch.object(connect, "trust", lambda pem, name, tc: trusted.append((util.read_text(pem), name)) or ([], "")):
             cli._trust_partners(a, "home", None)
-        self.assertEqual(trusted, [(entry["alias_ca"], alias)])
+        self.assertEqual(trusted, [])
         self.assertIn("kn-nginx/alias-fullchain.pem", files)
-        self.assertEqual(len(certs.certificates(files["kn-nginx/alias-fullchain.pem"][0])), 2)
-        self.verify(b.resolve_path("secrets/ca/kiwiCA.pem"), "web.home", b.resolve_path("secrets/ca/hosts/web.home/cert.pem"))
-        dns = json.loads(render(a, "gate")["km-vpn-server/fed-dns/fed-dns.json"][0])
+        pem = files["kn-nginx/alias-fullchain.pem"][0]
+        pem = pem.decode() if isinstance(pem, bytes) else pem
+        self.assertEqual(len(certs.certificates(pem)), 2)
+        self.assertTrue(certs.signed_by(pem, util.read_text(a.resolve_path("secrets/ca/kiwiCA.pem"))))
+        local = b.resolve_path("secrets/ca/hosts/web.home/cert.pem")
+        self.assertIn("web." + alias, certs.cert_names(local))
+        self.verify(b.resolve_path("secrets/ca/kiwiCA.pem"), "web.home", local)
+        dns = json.loads(self.render(a, "gate")["km-vpn-server/fed-dns/fed-dns.json"][0])
         self.assertEqual((dns[0]["real"], dns[0]["alias"]), ("home", alias))
 
     @unittest.skipUnless(server.have("ssh-keygen"), "ssh-keygen is needed for setup")
@@ -169,10 +177,9 @@ class OutsideName(server.Base):
         self.link(a, b.path)
         for here, there in ((a, b), (b, a)):
             peer = federation.network_name(there.dir)
-            self.assertEqual(federation.seen(federation.partners(here.dir)[peer])[1], peer + ".internal")
+            self.assertEqual(federation.seen(federation.partners(here.dir)[peer])[1], peer + ".huette.internal")
             pem = linkinfo.alias_path(there, federation.network_name(here.dir), "mango")
-            server.write(self.tmp + "/device.pem", self.link(here, "--ca", peer))
-            self.verify(self.tmp + "/device.pem", "mango." + peer + ".internal", pem)
+            self.verify(here.resolve_path("secrets/ca/kiwiCA.pem"), "mango." + peer + ".huette.internal", pem)
 
     def test_twins_end_and_relink(self):
         a, b = self.twins()
@@ -188,75 +195,6 @@ class OutsideName(server.Base):
         self.assertEqual(first, self.check_link(a, b))
         self.assertEqual(second, self.check_link(b, a))
 
-    def test_reissue_after_rotation(self):
-        a, b = self.twins()
-        self.link(a, b.path)
-        name = federation.network_name(b.dir)
-        before = federation.partners(a.dir)[name]["alias_ca"]
-        certs.begin_rotation(linkinfo.ca_dir(a), key_type="ecdsa-p256", name_constraints=["home"])
-        for sender, receiver in ((a, b), (b, a), (a, b)):
-            message = linkinfo.told(sender)[federation.network_name(receiver.dir)]
-            done, refused = linkinfo.take(receiver, federation.network_name(sender.dir), linkinfo._clean(message))
-            self.assertFalse(refused)
-        self.check_link(a, b)
-        self.assertEqual(federation.partners(a.dir)[name]["alias_ca"], before)
-
-    def test_card_collision_and_renewal(self):
-        a, b = self.twins()
-        card = self.tmp + "/their.yaml"
-        self.link(b, "--invite", card)
-        name = federation.network_name(b.dir)
-        federation.write(a.dir, "third", {"endpoint": "gate.example.org", "public_key": "A"*43+"=",
-                                          "mesh": "10.11.0.0/16", "domain": name+".internal"}, our_name="ours")
-        self.link(a, "--accept", card)
-        self.link(b, "--accept", self.tmp + "/ours.card.yaml")
-        self.link(b, "--accept", self.tmp + "/ours.signed-for-" + name + ".yaml")
-        self.check_link(a, b, "-2")
-        federation.save_alias(b, "ours", name + ".internal")
-        self.assertTrue(linkinfo.take(b, "ours", linkinfo._clean({"alias": "other.internal"}))[1])
-        os.remove(linkinfo.alias_path(b, "ours", "web"))
-        for left, right in ((a, b), (b, a)):
-            message = linkinfo.told(right)[federation.network_name(left.dir)]
-            done, refused = linkinfo.take(left, federation.network_name(right.dir), linkinfo._clean(message))
-            self.assertEqual(refused, [])
-            self.assertTrue(done)
-        self.check_link(a, b, "-2")
-
-    def test_report_before_the_machines_have_keys(self):
-        a, b = self.twins()
-        for f in (a, b):
-            os.remove(f.resolve_path("secrets/ca/hosts/web.home/privkey.pem"))
-        self.link(b, "--invite", self.tmp + "/their.yaml")
-        name = federation.network_name(b.dir)
-        federation.write(a.dir, "third", {"endpoint": "gate.example.org", "public_key": "A"*43+"=",
-                                          "mesh": "10.11.0.0/16", "domain": name+".internal"}, our_name="ours")
-        self.link(a, "--accept", self.tmp + "/their.yaml")
-        self.link(b, "--accept", self.tmp + "/ours.card.yaml")
-        message = linkinfo.told(a)[name]
-        self.assertEqual(message["signed"], {})
-        done, refused = linkinfo.take(b, "ours", linkinfo._clean(message))
-        self.assertFalse(refused)
-        self.assertEqual(federation.partners(b.dir)["ours"]["our_alias"], name + "-2.internal")
-        self.assertTrue(done)
-        self.assertEqual(linkinfo.take(b, "ours", linkinfo._clean(message)), ([], []))
-
-    def test_own_domain_is_taken_even_before_any_certificate_request(self):
-        a, b = self.twins()
-        for f, name in ((a, "left-2345"), (b, "right-2345")):
-            f.as_file["defaults"].update(domain="right-2345.internal", outside_name=name)
-            server.write(f.path, yaml.safe_dump(f.as_file))
-        self.link(b, "--invite", self.tmp + "/their.yaml")
-        said = self.link(a, "--accept", self.tmp + "/their.yaml")
-        self.assertNotIn("CA signed", said)
-        self.assertIn("Use right-2345-2.internal here.", said)
-        self.link(b, "--accept", self.tmp + "/left-2345.card.yaml")
-        self.link(b, "--accept", self.tmp + "/left-2345.signed-for-right-2345.yaml")
-        left = federation.partners(a.dir)["right-2345"]
-        right = federation.partners(b.dir)["left-2345"]
-        self.assertEqual(left["seen_as"]["domain"], "right-2345-2.internal")
-        self.assertEqual(right["our_alias"], left["seen_as"]["domain"])
-        self.assertTrue(federation.field_problems("left", dict(right, our_alias=123), card=False))
-
     def test_legacy_link(self):
         a, b = self.twins()
         for f, own, other in ((a, "one", "two"), (b, "two", "one")):
@@ -264,9 +202,57 @@ class OutsideName(server.Base):
                                              "mesh": "10.8.0.0/16", "domain": "home",
                                              "seen_as": {"domain": other+".home", "mesh": "10.222.0.0/16"}}, our_name=own)
         self.link(a, b.path)
-        self.assertEqual(federation.partners(a.dir)["two"]["seen_as"], {"domain": "two.home", "mesh": "10.222.0.0/16"})
-        self.assertIn("web.two.home", certs.cert_names(linkinfo.alias_path(b, "one", "web")))
-        self.assertEqual(linkinfo.told(b)["one"]["requests"], {})
+        before = {"domain": "two.home", "mesh": "10.222.0.0/16"}
+        self.assertEqual(federation.partners(a.dir)["two"]["seen_as"], before)
+        self.assertIn("web.two.home", self.render(b, "web")["kn-nginx/nginx.conf"][0])
+        self.assertIn("web.one.home", self.render(a, "web")["kn-nginx/nginx.conf"][0])
+        self.assertEqual(federation.partners(a.dir)["two"]["seen_as"], before)
+
+        third = {"endpoint": "gate.example.org", "public_key": "B"*43+"=", "mesh": "10.11.0.0/16", "domain": "home"}
+        card = self.tmp + "/third.yaml"
+        server.write(card, federation.card_text("berg-k7mq", third))
+        self.link(a, "--accept", card)
+        self.assertEqual(federation.partners(a.dir)["two"]["seen_as"], before)
+        self.assertEqual(federation.seen(federation.partners(a.dir)["berg-k7mq"])[1], "berg-k7mq.home")
+        self.assertEqual(yaml.safe_load(util.read_text(self.tmp + "/one.card.yaml"))["name"], "one")
+
+        ca = linkinfo.ca_dir(a)
+        certs.begin_rotation(ca, key_type="ecdsa-p256", name_constraints=["home"])
+        for sender, receiver in ((a, b), (b, a), (a, b)):
+            message = linkinfo.told(sender)[federation.network_name(receiver.dir)]
+            _, refused = linkinfo.take(receiver, federation.network_name(sender.dir), linkinfo._clean(message))
+            self.assertEqual(refused, [])
+        certs.finish_rotation(ca)
+        self.assertEqual(federation.partners(a.dir)["two"]["seen_as"], before)
+        self.check_link(a, b)
+        self.check_link(b, a)
+
+    def test_copy_cannot_replace_a_partner_with_the_same_outside_name(self):
+        a, b = self.twins()
+        self.link(a, b.path)
+        name = federation.network_name(b.dir)
+        federation.set_share(a.dir, name, ["web"])
+        path = a.resolve_path(federation.FILE)
+        before = util.read_text(path)
+        # A copy of the fleet file has the same address and subnet but its own seed and CA.
+        c = self.tmp + "/copy/fleet.yaml"
+        server.write(c, util.read_text(b.path))
+        rc, _, err = self.run_cli("link", a.path, c)
+        self.assertEqual(rc, 1)
+        self.assertIn("same outside name", err)
+        self.assertEqual(util.read_text(path), before)
+        self.assertFalse(federation.partners(os.path.dirname(c)))
+
+    def test_refresh_keeps_the_alias_chosen_before_a_rename(self):
+        a, b = self.twins()
+        self.link(a, b.path)
+        path = a.resolve_path(federation.FILE)
+        data = yaml.safe_load(util.read_text(path))
+        entry = data[federation.network_name(b.dir)]
+        entry["seen_as"]["domain"] = "previous.home"
+        server.write(path, federation.dump(data))
+        self.link(a, b.path)
+        self.assertEqual(federation.partners(a.dir)[federation.network_name(b.dir)]["seen_as"], entry["seen_as"])
 
     def test_label(self):
         for label, expected in (("ß-ü_ê", "ss-ue-e"), ("!" + "x"*19 + "--y", "x"*19), ("家", ""), ("Ångström", "angstroem")):
@@ -278,8 +264,20 @@ class OutsideName(server.Base):
 @unittest.skipUnless(server.have("age") and server.have("age-keygen"), "age not installed")
 class Backup(server.StoreBase):
     def test_restore(self):
+        self.f = self.fleet({"defaults": self.base_defaults(tls={"ca_key": "ecdsa-p256"}),
+                             "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
         recovery = self.init()
-        name = federation.ensure_name(self.f)
+        card = self.f.resolve_path("mine.card.yaml")
+        rc, _, err = self.run_cli("link", self.f.path, "--invite", card)
+        self.assertEqual(rc, 0, err)
+        name = yaml.safe_load(util.read_text(card))["name"]
         dest = os.path.join(self.tmp, "restored")
         backup.restore_copy(backup.create_copy(self.f), recovery, dest)
         self.assertEqual(federation.network_name(dest), name)
+        server.store.Store(self.f.dir).lock()
+        server.store.Store(dest).unlock(recovery)
+        rc, _, err = self.run_cli("link", dest, "--accept", card)
+        self.assertEqual(rc, 1)
+        self.assertIn("your own network's", err)
+        self.assertFalse(federation.partners(dest))
+        self.assertFalse(federation.partners(self.f.dir))

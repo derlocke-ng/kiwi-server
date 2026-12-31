@@ -882,26 +882,28 @@ unless strangers should have accounts.
 
 ## Linked networks
 
-Each network keeps its own master, keys, fleet file and VPN. You decide which services to share.
+Each network keeps its own master, seed, CA, fleet file and VPN. You decide which services to share.
+See the [link design](design/federation.md) for how the two masters connect.
 
 Setup asks for **Network name** first. Leave **Name ending** blank to use a short form of the name followed by `.internal`.
 For example, *Blue Hill* gives `blue-hill.internal`. With no name, you get `home`. A domain you enter always wins.
 `.internal` is reserved for private networks. `.home`, `.corp` and `.mail` are not given out today.
 
-The first time you save or accept a link file, Kiwi gives your network an outside name such as `blue-hill-k7m4`.
-It uses up to 20 letters, digits and hyphens from the name, then a hyphen and four random characters.
-It spells accents and umlauts in ASCII. Without a name, it uses the first part of the domain.
+Kiwi gives your network a permanent outside name when you first link it or save a link file.
+Kiwi uses up to 20 letters, digits and hyphens from the name, then a hyphen and four random characters.
+For example, a network called Berg might get `berg-k7mq`.
+Kiwi spells accents and umlauts in ASCII. Without a name, it uses the first part of the domain.
 Your control node saves this name in `defaults.outside_name`. Without a control node, your computer saves it.
 Your controllers and network backup keep it. Changing the network name, domain or folder leaves it alone.
 An already linked network keeps its `our_name` in `federation.yaml` for further links too.
 
 ### Link two networks
 
-If you manage both networks, run these commands. Replace `blue-hill-k7m4` with the name the first command shows.
+If you manage both networks, run these commands. Replace `berg-k7mq` with the name the first command shows.
 
 ```bash
 kiwi-server link ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml
-kiwi-server access ~/kiwi/fleet.yaml blue-hill-k7m4 cloud.papaya
+kiwi-server access ~/kiwi/fleet.yaml berg-k7mq cloud.papaya
 kiwi-server preview ~/kiwi/fleet.yaml && kiwi-server apply ~/kiwi/fleet.yaml
 ```
 
@@ -916,13 +918,16 @@ kiwi-server link ~/kiwi/fleet.yaml --accept theirs.card.yaml
 
 The file contains the master's address, public link key, VPN subnet, domain, groups, CA certificate and certificate requests.
 It contains no secrets. Kiwi checks the link key to tell your own file from the other network's.
+A restored backup has the same key, so you cannot link the copy to the original.
+Kiwi also refuses to link two networks with different keys and the same outside name.
+When you accept a link file, the command writes your reply beside it unless your link file is already there.
 
 The masters connect over WireGuard on UDP port 51822. A new link shares nothing.
 Use [Access rules](#access-rules) or edit `federation.yaml` beside the fleet file.
 In this example, the other network's devices and one address can reach a service, a machine and an SSH port.
 
 ```yaml
-blue-hill-k7m4:
+berg-k7mq:
   share: [cloud.papaya, lychee, papaya:22]
   from: [devices, 10.10.0.3]
 ```
@@ -932,48 +937,64 @@ An empty `from` allows the entire linked network. Apply the changes on both side
 ### Matching names
 
 Two networks can have the same name, folder, domain and VPN subnet.
-Setup picks a random /16 for the VPN. The advanced **VPN subnet** question shows it.
+Setup picks a random VPN subnet of the form `10.X.0.0/16`, with X from 10 to 250.
+It avoids the home LAN and the VPN subnets on this controller. The advanced **VPN subnet** question shows the choice.
 Each master translates a matching subnet to a free /16 and records it in `seen_as.mesh`.
 Two partners of yours still need different VPN subnets from each other.
+Only the VPN subnets cross the link, so the LANs behind them can overlap.
 
-If the domains match, a new link uses the partner's outside name under `.internal`.
-Your `papaya.home` stays yours. You reach the other network's `papaya.home` as `papaya.blue-hill-k7m4.internal`.
-If that domain is taken, Kiwi tries `blue-hill-k7m4-2.internal`, then `blue-hill-k7m4-3.internal`, and so on.
-The link records the name you use in `seen_as.domain` and the name the partner uses for you in `our_alias`.
-The master's DNS server maps the names. The partner's web server answers under the name you use.
-Existing links keep their names.
+If the domains match, a new link uses the partner's outside name under your own domain.
+If both use `home`, your `papaya.home` stays yours. You reach the other network's machine as `papaya.berg-k7mq.home`.
+Kiwi records `berg-k7mq.home` in `seen_as.domain`. Existing links keep their names.
+Your master's Pi-hole sends these queries to its DNS proxy (`<prefix>-fed-dns`).
+The proxy asks the other network for `papaya.home` and gives you the translated address.
+The partner's web server answers under the name you use. Keep the original names in `share` and `from`.
 Today a web server can serve one link alias and one certificate for it at a time.
 
 ### A linked network's certificates on your devices
 
-Open **Linked networks** and import the **CA certificate** offered for the partner on each device.
-Kiwi offers a CA only if it can sign the partner's names and none of yours.
-You can also save it from the command line.
+**Matching domains.** Your own CA signs the names your devices use for the partner's machines.
+For example, it can sign `papaya.berg-k7mq.home` even if it can sign only names under `home`.
+Your devices have nothing to import. Kiwi withholds the partner's CA because it could sign your own names.
+
+Since 2.226.0, linking both fleets on one computer signs these certificates in both directions.
+If a machine has no certificate yet, apply it first and run the link command again.
+Apply the machines after signing so their web servers show the new certificates.
+
+Since 2.227.0, admins can exchange certificate requests in their link files.
+When you accept a file, **Return to** shows the reply once. Choose **Download** or **Copy** and send it back.
+On the command line, `--accept` writes `<you>.signed-for-<partner>.yaml` beside the link file.
+The other admin accepts that file with `kiwi-server link THEIR-FLEET --accept FILE` and applies the machines.
+If a machine had no certificate, exchange fresh files after its first apply.
+
+When both networks have a control node, the masters also exchange requests and certificates over the link.
+You can skip sending the signed file back. The nodes renew certificates before expiry and follow a [CA rotation](design/rotate-ca-vpn.md).
+
+**Different domains.** Each machine keeps its usual name. Each device that visits the other network imports its CA once.
+Without it, the browser warns. Since 2.222.0, Kiwi saves the partner's CA in `federation.yaml` under `ca`.
+Kiwi offers it only when its rules limit it to the partner's private domain or names below it.
+It must exclude your domains and names above or below them. The control page explains why a CA is unavailable.
+
+- On the control page, open **Linked networks** to check the fingerprint and download the CA certificate.
+- In Kiwi Server, open **Linked networks** and choose **Save…** beside **CA certificate**.
+- Run `kiwi-server connect` to import the offered certificates into this controller's browsers alongside your own CA.
+- To save the certificate from the command line, run the following command.
 
 ```bash
-kiwi-server link ~/kiwi/fleet.yaml --ca blue-hill-k7m4 > blue-hill.pem
+kiwi-server link ~/kiwi/fleet.yaml --ca berg-k7mq > berg.pem
 ```
 
-`kiwi-server connect` imports the offered certificates into this controller's browsers.
-
-When the domains match, your network signs the names your devices use for the partner's machines.
-A CA limited to `home` cannot sign names under `.internal`.
-In that case Kiwi makes a separate CA limited to the partner's exact alias and offers it for your devices.
-Your network's CA keeps its original limits. The partner's CA cannot sign your names on your devices.
-
-If **Return to** appears, download the file and send it back. The other admin accepts it like a link file.
-On the command line, send back the file called `<you>.signed-for-<partner>.yaml`.
-It carries the certificates and tells the other network which alias to use. Apply the machines afterwards.
-Two control nodes can also exchange and renew certificates over the link during a [CA rotation](design/rotate-ca-vpn.md).
-If a machine has no certificate yet, apply it and exchange files again.
+Links from before 2.222.0 may lack the CA. **CA certificate** tells you if the old file brought none.
+Choose **Their link file…** and accept a new file under **Link a network**.
 
 ### End a link
 
-On the control page and in Kiwi Server: *Linked networks*, the **⋮** of the network, **End link…**. The question names what stops. On the
-command line:
+On the control page or in Kiwi Server, open **Linked networks** and choose **End link…** from the network's **⋮** menu.
+Kiwi tells you what will stop and asks for confirmation.
+The command line asks the same question. Use `--dry-run` to preview the changes or `--yes` to skip the question.
 
 ```bash
-kiwi-server link ~/kiwi/fleet.yaml --end blue-hill-k7m4
+kiwi-server link ~/kiwi/fleet.yaml --end berg-k7mq
 ```
 
 It works for a link the other network never joined, too. The linked network leaves `federation.yaml` and the rules of the VPN groups, and

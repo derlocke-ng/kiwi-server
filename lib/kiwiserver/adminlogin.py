@@ -146,7 +146,7 @@ class Switch:
                        and not passwords.get(n, p.get("passkeys") or p.get("attested_passkeys"))]
         with self.reading:
             self.without = missing
-        return answer["people"], data
+        return answer, data
 
     def note_factor(self, name, missing):
         with self.reading:

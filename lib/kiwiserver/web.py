@@ -13672,7 +13672,9 @@ def make_app(control: Control):
         if what == "not-me" and not user(request):      # (their own logins ended with it)
             return login_view(request, "%s is out. Change the password now, then rotate the keys." % name)
         if not done:
-            return went(request, back, "%s waits for a yes: on another device of yours, or from another admin." % name)
+            waiting = control.join_logins.asked(name)
+            note = uimod.NEW_FACTOR + " " if waiting and waiting.new_factor else ""
+            return went(request, back, note + "%s waits for a yes: on another device of yours, or from another admin." % name)
         return went(request, back, {"allow": "%s is in." % name, "refuse": "%s is refused." % name, "again": "Logins of %s can add devices again." % name,
                                     "not-me": "%s is out: change the password now, then rotate the keys." % name}[what])
 

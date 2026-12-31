@@ -1,5 +1,6 @@
 """A phone or computer joins the network by its person's login (docs/design/controllers.md, "Joining is logging in")."""
 import base64
+import json
 import os
 import re
 import unittest
@@ -68,6 +69,14 @@ class TestClientPart(unittest.TestCase):
         self.assertEqual(state(403, {"error": "waits"})["state"], "over")       # another request has the name
         with self.assertRaises(util.KiwiError):
             state(500, {})
+
+    def test_the_computer_explains_the_wait(self):
+        from kiwiserver import ui
+        got = controlsync.join_state(SaysApi((403, {"join": dict(state="yes", reason="new-factor", by=["phone"])})), "desk", ID)
+        window = mock.Mock(fingerprint="ABCD")
+        locks.gui_method("heard", uimod=ui)(window, window.asking, got)
+        self.assertIn("The second factor is less than a day old.", window.say.call_args.args[0])
+        self.assertIn("ABCD", window.say.call_args.args[0])
 
     def test_cancel_and_the_recovery_key(self):
         api = SaysApi((200, {}), (404, {}), (200, {}), (400, {"error": "wrong"}))
@@ -144,7 +153,14 @@ class Joins(locks.LockBase):
     def asked_accounts(self, *argv, user="admin"):
         if argv[0] != "login" or self.factor is None:
             raise util.KiwiError("the machines did not answer in time")
-        return {"name": argv[1], "second_factor": self.factor, "credential": self.credential}
+        return {"name": argv[1], "required": self.factor, "second_factor": self.factor, "credential": self.credential}
+
+    def optional_factor(self, age=86400, credential=""):
+        answer = dict(name="mira", required=False, second_factor=False, credential=credential, strong=True, factors="a" * 64)
+        self.c.accounts = mock.Mock(return_value=answer)
+        path = os.path.join(self.c.dir, "factors.json")
+        util.write_text(path, json.dumps({"mira": dict(sum=answer["factors"], since=self.c.clock() - age)}), 0o600)
+        return answer
 
     # ---- a device ----
     def begin(self, name="pixel", at=PHONE, key=None, **more):
@@ -227,6 +243,65 @@ class TestJoins(Joins):
         super().setUp()
         self.network()
 
+    def test_roles_share_one_hourly_factor_report(self):
+        c = self.c
+        path = os.path.join(c.dir, "factors.json")
+        people = [dict(name=[n], memberof=[g + "@id"]) for n, g in
+                  (("mira", "admins"), ("omar", "operators"), ("kim", "viewers"), ("guest", "games"))]
+        sums = {n: k * 64 for n, k in zip(("mira", "omar", "kim"), "abc")}
+        report = dict(people=people, required=False, enrolled=[], sums=sums)
+        c.accounts = mock.Mock(side_effect=lambda cmd: {"factors": report, "list": people}[cmd])
+        c.accounts_wait = lambda: ""
+        c.roles_tick()
+        c.accounts.assert_called_once_with("factors")
+        first = json.loads(util.read_text(path))
+        self.assertEqual(first, {n: dict(sum=s, since=c.clock()) for n, s in sums.items()})
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        sums["mira"] = "d" * 64
+        people[1]["memberof"] = []
+        self.later(59)
+        c.roles_tick(now=True)
+        self.assertEqual(json.loads(util.read_text(path)), first)
+        self.assertEqual(c.accounts.call_args_list.count(mock.call("factors")), 1)
+        self.later(1)
+        c.roles_tick(now=True)
+        second = json.loads(util.read_text(path))
+        self.assertEqual(second, dict(mira=dict(sum=sums["mira"], since=c.clock()), kim=first["kim"]))
+        self.later(60)
+        c.accounts.side_effect = [util.KiwiError("down"), people]
+        c.roles_tick(now=True)
+        self.assertEqual(json.loads(util.read_text(path)), second)
+        c.accounts.side_effect = None
+        c.accounts.return_value = report
+        self.later(60)
+        report["sums"] = {"kim": "not a sum"}
+        c.roles_tick(now=True)
+        self.assertEqual(json.loads(util.read_text(path)), second)
+        report["sums"] = dict(sums, mira="")
+        self.later(60)
+        c.roles_tick(now=True)
+        self.assertEqual(json.loads(util.read_text(path)), second)
+        report["sums"] = sums
+        self.later(60)
+        second["mira"]["since"] = c.clock() + 1
+        util.write_text(path, json.dumps(second))
+        c.roles_tick(now=True)
+        self.assertEqual(json.loads(util.read_text(path))["mira"]["since"], c.clock())
+
+    def test_factor_history_only_for_live_internal_accounts_without_the_rule(self):
+        c = self.c
+        c.accounts = mock.Mock(return_value=[dict(name=["mira"], memberof=["admins@id"])])
+        c.accounts_wait = lambda: ""
+        for owner, method, value in ((c, "has_accounts", False), (c, "admin_client", None), (c, "accounts_answer", False),
+                                     (c, "accounts_wait", "fig"), (c.charge, "holds", "spare"),
+                                     (c, "page_settings", (None, 0, ("fig", True), None))):
+            self.later(60)
+            with self.subTest(method=method), mock.patch.object(owner, method, return_value=value):
+                c.roles_tick(now=True)
+                c.accounts.assert_called_once_with("list")
+                c.accounts.reset_mock()
+        self.assertFalse(os.path.exists(os.path.join(c.dir, "factors.json")))
+
     def test_a_login_that_never_came_back_goes_on_from_the_login_page(self):
         """After a wrong password Kanidm 1.12.4 forgets where the login came from: the right one then ends at its list of apps, whose entry
         for the control page leads here (tried 29 December 2026)."""
@@ -269,6 +344,83 @@ class TestJoins(Joins):
         self.assertIn("joined as controller by a login", self.log())
         self.assertIn("New device, by a login: pixel", [x["text"] for x in self.c.odd("laptop")])
         self.assertNotIn("New device, by a login: pixel", [x["text"] for x in self.c.odd("pixel")])     # (it knows)
+
+    def test_passkey_or_password_with_code_after_one_whole_day(self):
+        self.optional_factor(age=86399.9)
+        ident = self.waits()
+        self.assertIn("The second factor is less than a day old.", self.page(ident)[1])
+        self.assertEqual(self.state(ident)["reason"], "new-factor")
+        self.now[0] += 0.1
+        self.adds(self.ident(name="tab"))
+        self.assertEqual(self.comes_in("tab"), "admin")
+        self.optional_factor(credential="one")
+        self.adds(self.ident(name="pad"))
+        self.assertEqual(self.comes_in("pad"), "admin")
+
+    def test_only_a_complete_strong_login_with_the_same_sum_counts(self):
+        answer = self.optional_factor()
+        joins = self.c.join_logins
+        self.assertTrue(joins.factor("mira")[0])
+        for bad in [dict(answer, **change) for change in (
+                dict(strong=False), dict(strong="true"), dict(name="omar"), dict(factors="b" * 64),
+                dict(factors=""), dict(required=True), dict(credential=None), dict(second_factor=None))] + [
+                {k: v for k, v in answer.items() if k != missing} for missing in answer]:
+            with self.subTest(bad=bad):
+                self.c.accounts.return_value = bad
+                self.assertFalse(joins.factor("mira")[0])
+        self.c.accounts.return_value = dict(name="mira", second_factor=True, credential="one")
+        self.assertFalse(joins.factor("mira")[0])
+        self.c.accounts.return_value = answer
+        path = os.path.join(self.c.dir, "factors.json")
+        os.remove(path)
+        self.assertFalse(joins.factor("mira")[0])
+        for broken in ("{", "[]", '{"mira": null}', *[json.dumps(dict(mira=dict(sum=answer["factors"], since=t)))
+                                                     for t in (self.c.clock() + 1, None, "1", True, -1, float("nan"))]):
+            util.write_text(path, broken)
+            self.assertFalse(joins.factor("mira")[0])
+        self.c.accounts.return_value = dict(answer, required=True, second_factor=True)
+        self.assertTrue(joins.factor("mira")[0])
+
+    def test_a_change_seen_between_ticks_also_starts_the_day_again(self):
+        answer = self.optional_factor()
+        answer.update(factors="b" * 64)
+        ident = self.waits()
+        self.assertEqual(self.state(ident).get("reason"), "new-factor")
+        answer.update(factors="a" * 64)
+        self.waits(name="tab")
+        self.later(1440)
+        self.adds(self.ident(name="pad"))
+        self.assertEqual(self.comes_in("pad"), "admin")
+
+    def test_the_optional_factor_is_checked_again_at_add(self):
+        for name, change in (("desk", dict(credential="two")), ("pad", dict(factors="b" * 64)), ("tab", None)):
+            answer = self.optional_factor(credential="one")
+            ident = self.ident(name=name)
+            body = self.logs_in(ident)
+            self.assertTrue(self.c.join_logins.at(ident, PHONE).factor)
+            if change:
+                answer.update(change)
+            else:
+                self.c.accounts.side_effect = util.KiwiError("down")
+            self.adds(ident, body)
+            state = self.state(ident, name=name)
+            self.assertEqual(state["state"], "yes")
+            self.assertEqual(state.get("reason"), "new-factor" if name == "pad" else None)
+            self.assertNotIn(name, dict(self.c.controllers()))
+        self.assertEqual(self.log().count("asks to manage the network, by a login"), 3)
+
+    def test_an_old_factor_does_not_override_a_lost_role_or_block(self):
+        self.optional_factor()
+        ident = self.ident()
+        body = self.logs_in(ident)
+        self.c.role_note("mira")
+        self.adds(ident, body)
+        self.assertEqual(self.state(ident)["reason"], "no-role")
+        ident = self.ident(name="tab")
+        body = self.logs_in(ident)
+        with mock.patch.object(self.c, "barred", return_value=(set(), {"mira"})):
+            self.adds(ident, body)
+        self.assertEqual(self.state(ident, name="tab")["reason"], "account-blocked")
 
     def test_without_one_it_waits_for_a_yes(self):
         ident = self.waits()
@@ -983,6 +1135,20 @@ class TestOnePassword(Joins):
         key = storemod.keygen(self.c.store.pq())[1]
         self.assertEqual(self.send("/api/join", body={"code": code, "name": "", "key": key, "client": "kiwi-app"})[:2], (200, {"name": "tab"}))
 
+    def test_the_only_admin_joins_with_a_known_passkey(self):
+        self.network("password", people=("mira",), device=False)
+        c = self.c
+        c.accounts_wait = lambda: ""
+        person = dict(name=["mira"], memberof=["admins@id"], passkeys=["phone"])
+        report = dict(people=[person], required=False, enrolled=[], sums={"mira": "a" * 64})
+        login = dict(name="mira", required=False, second_factor=False, credential="", strong=True, factors=report["sums"]["mira"])
+        c.accounts = mock.Mock(side_effect=[report, login, login])
+        c.roles_tick()
+        self.later(1440)
+        self.adds(self.ident())
+        self.assertEqual(self.comes_in(), "admin")
+        self.assertEqual(c.accounts.call_args_list, [mock.call("factors"), mock.call("login", "mira"), mock.call("login", "mira")])
+
     def test_with_accounts_only_for_an_admin_nobody_else_can_let_in(self):
         self.network("password", people=("mira",), device=False)
         with mock.patch.object(self.c, "role_of", lambda who, controller=False, **k: "" if controller else "admin"):
@@ -1111,6 +1277,18 @@ class TestElsewhere(Marked):
         self.assertEqual(self.comes_in(ident=ident), "admin")
         self.assertEqual(self.c.controller_persons()["pixel"], "mira")
 
+    def test_optional_factor_on_another_device(self):
+        mira = self.account("mira")
+        ident = self.marked()
+        answer = self.optional_factor(credential="one")
+        self.c.accounts.side_effect = [answer, dict(answer, credential="two")]
+        self.assertEqual(self.allows(cookie=mira), (200, {"name": "pixel", "allowed": False}))
+        self.assertEqual(self.state(ident)["state"], "yes")
+        self.optional_factor()
+        self.marked(name="tab")
+        self.assertEqual(self.allows("tab", cookie=mira), (200, {"name": "tab", "allowed": True}))
+        self.assertEqual(self.comes_in("tab"), "admin")
+
     def test_on_the_page_a_password_alone_waits_for_a_yes(self):
         """Whoever has one stolen password adds no device with it, on this way neither."""
         for factor, name in ((False, "pixel"), (None, "tab")):                   # (None: the accounts do not say it)
@@ -1135,6 +1313,13 @@ class TestElsewhere(Marked):
         self.assertIn("It becomes your device, with your role.", shown)
         to = self.send("/join-request/allow", form={"name": "pixel", "back": "/controllers", "csrf": self.c.csrf(mira.partition("=")[2])}, cookie=mira)[2]
         self.assertIn("pixel waits for a yes: on another device of yours, or from another admin.", self.send(to["location"], cookie=mira)[1])
+
+    def test_the_other_page_explains_a_new_factor(self):
+        self.marked()
+        mira = self.account("mira")
+        self.optional_factor(age=1)
+        to = self.send("/join-request/allow", form={"name": "pixel", "csrf": self.c.csrf(mira.partition("=")[2])}, cookie=mira)[2]
+        self.assertIn("The second factor is less than a day old.", self.send(to["location"], cookie=mira)[1])
 
     def test_another_key_under_that_name_is_not_let_in(self):
         self.marked()

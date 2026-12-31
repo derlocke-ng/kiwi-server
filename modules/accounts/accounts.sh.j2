@@ -131,6 +131,44 @@ in_group() {        # GROUP: its members' names, one a line. Fails when Kanidm d
     sed -n 's/^member: *\([^@ ]*\)@.*/\1/p' "$work/group" | sort
 }
 {% if internal %}
+# Only the credential id, factor kinds and passkey ids enter the sum. A passkey alone has empty status.
+factor_sums() {
+    python3 -I - "$work" "$@" 2>/dev/null <<'PYTHON'
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+work = Path(sys.argv[1])
+
+def digest(person, status):
+    ids = [line for line in status if line.startswith("uuid:")]
+    ways = []
+    if status or person.get("primary_credential"):
+        if len(ids) != 1 or not re.fullmatch(r"uuid: *[0-9a-f][0-9a-f-]*", ids[0]):
+            return ""
+        ways.append(("password", ids[0].split()[1]))
+        ways.extend((line, "") for line in status if line in ("totp:", "security keys:"))
+    for kind in ("passkeys", "attested_passkeys"):
+        keys = person.get(kind, [])
+        if not isinstance(keys, list) or not all(isinstance(k, str) and k.strip() for k in keys):
+            return ""
+        ways.extend((kind, key) for key in keys)
+    return hashlib.sha256(json.dumps(sorted(ways)).encode()).hexdigest() if ways else ""
+
+if sys.argv[2] == "login":
+    person = {}
+    for line in (work / "who").read_text().splitlines():
+        key, _, value = line.partition(":")
+        person.setdefault(key, []).append(value.strip())
+    print(digest(person, (work / "status").read_text().splitlines()))
+else:
+    people = {p["name"][0]: p for p in json.loads((work / "all").read_text())}
+    print(json.dumps({name: digest(people[name], (work / ("status-" + name)).read_text().splitlines())
+                      for name in (work / "names").read_text().splitlines()}))
+PYTHON
+}
 not_admins() {      # kiwi_not_admin: every person who is not in admins
     k group get kiwi_not_admin 2>&1 | grep -q "name: kiwi_not_admin" || k group create kiwi_not_admin >/dev/null 2>&1
     # (no answer: as it is. Taken for "nobody is an admin" it would make every admin a user at the next sign-in)
@@ -377,9 +415,13 @@ case "${1:-}" in
             elif grep -q '^uuid: ' "$work/status"; then
                 printf '"%s":false\n' "$n" >> "$work/password_factors"
             fi
+            mv "$work/status" "$work/status-$n"
         done < "$work/names"
         printf '{"required":%s,"kinds":"%s","enrolled":[%s],' "$required" "$kinds" "$(paste -sd, "$work/enrolled")"
-        if [ -n "$complete" ]; then printf '"password_factors":{ %s },' "$(paste -sd, "$work/password_factors")"; fi
+        if [ -n "$complete" ]; then
+            printf '"password_factors":{ %s },' "$(paste -sd, "$work/password_factors")"
+            if sums=$(factor_sums factors); then printf '"sums":%s,' "$sums"; fi
+        fi
         printf '"people":%s}\n' "$(cat "$work/all")" ;;
     login)      # did a login of this account take a second factor, and does the rule ask for one (the rule for everyone, or of a group that
                 # gives it a role)? The rule alone does not say it: Kanidm 1.12.4 goes on letting in an account that has a password alone
@@ -393,11 +435,16 @@ case "${1:-}" in
             in_group "$g" > /dev/null || exit 4
             if grep -Eq '^credential_type_minimum: (mfa|passkey|attested_passkey|attested_residentkey)$' "$work/group"; then required=true; fi
         done
-        second=$required
+        strong=true
         k person credential status "$2" > "$work/status" 2>/dev/null || exit 4      # (with only a passkey: nothing, and it ends well)
-        if grep -q '^uuid: ' "$work/status"; then grep -Eq '^(totp|security keys):$' "$work/status" || second=false
-        else grep -Eq '^(attested_)?passkeys: ' "$work/who" || second=false; fi
-        printf '{"name": "%s", "required": %s, "second_factor": %s, "credential": "%s"}\n' "$2" "$required" "$second" "$(sed -n 's/^uuid: *\([0-9a-f-]*\)$/\1/p' "$work/status" | head -n 1)" ;;
+        if grep -q '^uuid: ' "$work/status"; then grep -Eq '^(totp|security keys):$' "$work/status" || strong=false
+        else grep -Eq '^(attested_)?passkeys: ' "$work/who" || strong=false; fi
+        second=$required
+        [ "$strong" = true ] || second=false
+        sum=$(factor_sums login) || sum=
+        [ -n "$sum" ] || strong=false
+        printf '{"name": "%s", "required": %s, "second_factor": %s, "strong": %s, "factors": "%s", "credential": "%s"}\n' \
+            "$2" "$required" "$second" "$strong" "$sum" "$(sed -n 's/^uuid: *\([0-9a-f-]*\)$/\1/p' "$work/status" | head -n 1)" ;;
     groups)     # a JSON list of the groups as Kanidm says them (their members as name@domain)
         k group list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
     group)

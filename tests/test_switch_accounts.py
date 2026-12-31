@@ -51,10 +51,12 @@ case "$*" in
     *"group get admins")
         printf 'name: admins\nmember: mira@id\nmember: jonas@id\nmember: kim@id\nmember: off@id\n'
         echo "credential_type_minimum: $ADMINS" ;;
-    *"group get idm_all_persons") echo "credential_type_minimum: $ALL" ;;
+    *"group get idm_all_persons") echo "name: idm_all_persons"; echo "credential_type_minimum: $ALL" ;;
     *"group get operators") printf 'name: operators\nmember: op@id\n' ;;
     *"group get viewers") printf 'name: viewers\nmember: reader@id\n' ;;
     *"person list -o json") echo "$PEOPLE" ;;
+    *"person get jonas") printf 'name: jonas\npasskeys: laptop\n' ;;
+    *"person get reader") printf 'name: reader\npasskeys: phone\n' ;;
     *"credential status op") printf 'uuid: abcd\npassword: set\n' ;;
     *"credential status reader") [ -z "$READER_DOWN" ] || exit 1; printf 'uuid: abce\ntotp:\n' ;;
     *"credential status mira") printf 'totp:\n    phone\n' ;;
@@ -74,6 +76,8 @@ esac
             people[-1]["account_expire"] = ["1970-01-01T00:00:00Z"]
             people[0]["primary_credential"] = ["primary"]
             people[1]["passkeys"] = ["laptop"]
+            people.append(dict(name=["reader"], memberof=["viewers@id"], passkeys=["phone"]))
+            people.append(dict(name=["op"], memberof=["operators@id"]))
             for admins, all_people in (("mfa", "any"), ("any", "mfa"), ("any", "any"), ("passkey", "mfa"), ("mfa", "attested_passkey")):
                 env = dict(os.environ, KIWI_ACCOUNTS_LOCK="1", ADMINS=admins, ALL=all_people, PEOPLE=json.dumps(people))
                 answer = subprocess.check_output(["sh", "-s", "factors"], text=True, input=script, env=env)
@@ -83,9 +87,18 @@ esac
                 self.assertEqual(adminlogin.factors(json.loads(answer)),
                                  (admins != "any" or all_people != "any", {"mira", "jonas", "kim"}, enrolled))
 
+            sums = json.loads(answer)["sums"]
+            self.assertEqual(set(sums), {"mira", "jonas", "kim", "off", "reader", "op"})
+            self.assertEqual(sums["mira"], "")       # missing credential id
+            for name in ("jonas", "reader"):
+                single = subprocess.check_output(["sh", "-s", "login", name], text=True, input=script, env=env)
+                self.assertRegex(sums[name], r"^[0-9a-f]{64}$")
+                self.assertEqual(json.loads(single)["factors"], sums[name])
+
             # A failed viewer check cannot prevent an admin check or claim that the viewer has no factor.
             answer = subprocess.check_output(["sh", "-s", "factors"], text=True, input=script, env=dict(env, READER_DOWN="yes"))
             self.assertNotIn("password_factors", json.loads(answer))
+            self.assertNotIn("sums", json.loads(answer))
             self.assertEqual(adminlogin.factors(json.loads(answer))[1], {"mira", "jonas", "kim"})
 
     def test_what_a_login_proves(self):
@@ -128,9 +141,32 @@ esac
                         self.assertNotEqual(r.returncode, 0)
                         self.assertEqual(r.stdout, "")
                     else:
-                        self.assertEqual(json.loads(r.stdout), {"name": "mira", "second_factor": second,
-                                                                "required": everyone != "any" or who == admin and admins == "mfa",
-                                                                "credential": "9cd012d8-6118-4a97-b2da-681b51a39137" if status else ""})
+                        answer = json.loads(r.stdout)
+                        self.assertIs(answer.pop("strong"), second or status == totp)
+                        self.assertRegex(answer.pop("factors"), r"^[0-9a-f]{64}$" if status or "passkeys:" in who else "^$")
+                        self.assertEqual(answer, {"name": "mira", "second_factor": second,
+                                                  "required": everyone != "any" or who == admin and admins == "mfa",
+                                                  "credential": "9cd012d8-6118-4a97-b2da-681b51a39137" if status else ""})
+
+            def login(status, *extra):
+                env = dict(os.environ, KIWI_ACCOUNTS_LOCK="1", WHO="\n".join((admin, *extra)), ALL="any", ADMINS="any", STATUS=status)
+                return json.loads(subprocess.check_output(["sh", "-s", "login", "mira"], text=True, input=script, env=env))
+
+            keys = ("passkeys: laptop", "attested_passkeys: phone", "passkeys: tablet")
+            both = login(totp, *keys)
+            self.assertTrue(both["strong"])
+            self.assertFalse(both["second_factor"])
+            self.assertEqual(both, login(totp, *reversed(keys)))
+            self.assertTrue(login("", *keys)["strong"])
+            self.assertFalse(login(password, *keys)["strong"])
+            sums = [login(status, *extra)["factors"] for status, extra in (
+                (totp, keys), (password, keys), ("", keys), (totp.replace("9cd0", "7cd0"), keys),
+                (totp.replace("totp:", "security keys:"), keys), (totp, keys[:2]), (totp, ("passkeys: desk", *keys[1:])))]
+            self.assertEqual(len(set(sums)), len(sums))
+            self.assertNotIn("", sums)
+            for status, extra in (("totp:\n", keys), ("uuid: ?\n", keys), ("", ("primary_credential: primary", *keys)),
+                                  (totp, ("passkeys: ",))):
+                self.assertEqual(login(status, *extra)["factors"], "")
 
 
 class SwitchBase(tk.WebBase):

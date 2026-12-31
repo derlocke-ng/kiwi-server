@@ -551,7 +551,12 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 <div class="hb-t"><div class="hb-h"><h1>{{ hbn.title }}</h1>{% if hb.info %}{{ info(hb.info) }}{% endif %}</div>{% if hb.sub %}<small{% if hb.tip %} title="{{ hb.tip }}"{% endif %}>{{ hb.sub }}</small>{% endif %}</div>
 <div class="hb-e">{% block acts %}{% endblock %}</div></header>{% endif %}{% endblock %}
 <main{% if adw %} class="adw-main"{% endif %}>{% if jobbar %}{% if adw %}<div class="adw-clamp">{{ jobbar }}</div>{% else %}{{ jobbar }}{% endif %}{% endif %}{% if answer is defined and answer %}{% if answer.say %}<p class="banner ok" role="status">{{ answer.say }}</p>{% endif %}
-{% if answer.error %}<p class="banner bad" role="alert">{{ answer.error }}</p>{% endif %}{% endif %}{% block main %}{% endblock %}</main></div>
+{% if answer.error %}<p class="banner bad" role="alert">{{ answer.error }}</p>{% endif %}{% endif %}
+{% if account_reset %}<div class="card"><h2>{{ account_reset.title }}</h2><p>{{ account_reset.text }}</p>
+<p><code style="word-break:break-all">{{ account_reset.value }}</code>
+<button type="button" onclick="navigator.clipboard.writeText(this.previousElementSibling.textContent);this.textContent='Copied'">Copy</button></p>
+<p class="muted small">{{ account_reset.note }}</p></div>{% endif %}
+{% block main %}{% endblock %}</main></div>
 <nav class="bar">{{ links(navitems[:3], "") }}{% if not open_frame and sh.side %}<button type="button" class="adw-sidemore" data-side aria-controls="adw-side" aria-expanded="false">{{ icon("more") }}<span>More</span></button>
 {% elif navitems|length > 3 or not open_frame %}<details><summary>{{ icon("more") }}<span>More</span></summary>
 <div class="sheet">{{ links(navitems[3:], "nav") }}{% if not open_frame %}<form method="post" action="/logout">{{ tok }}<button>Log out</button></form>{% endif %}</div></details>{% endif %}</nav></div>
@@ -2154,8 +2159,9 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <h2>All accounts</h2>
 <form class="card row" method="post" action="/accounts/create" style="justify-content:flex-start;align-items:flex-end">{{ tok }}
 <div><label for="acc-name">New account</label><input id="acc-name" name="name" pattern="[a-z][a-z0-9_-]{1,31}" placeholder="lowercase letters and digits" required></div>
+<div><label for="acc-display">Display name</label><input id="acc-display" name="display"></div>
 <button>Create account</button></form>
-{% if people %}<div class="scroll"><table class="tbl"><thead><tr><th>Name</th><th class="wide">Shown as</th><th class="wide">XMPP</th>{% if play_group %}<th>Game page</th>{% endif %}<th title="May log in to the network's managed desktops with this account">Desktop login</th><th title="An admin of Forgejo, Nextcloud, Immich and Paperless, from the next login there; sudo on the managed desktops">Admin</th><th></th></tr></thead><tbody>
+{% if people %}<div class="scroll"><table class="tbl"><thead><tr><th>Name</th><th class="wide">Display name</th><th class="wide">XMPP</th>{% if play_group %}<th>Game page</th>{% endif %}<th title="May log in to the network's managed desktops with this account">Desktop login</th><th title="An admin of Forgejo, Nextcloud, Immich and Paperless, from the next login there; sudo on the managed desktops">Admin</th><th></th></tr></thead><tbody>
 {% for p in people %}<tr><td><b>{{ p.name }}</b>{% if p.missing_factor %}<br><span class="warn">No second factor</span>{% endif %}</td><td class="wide">{{ p.display }}</td><td class="wide">{{ "yes" if p.jabber else "–" }}</td>
 {% if play_group %}<td><form class="inline" method="post" action="/accounts/games">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}">
 <input type="hidden" name="note" value="{{ 'off' if p.games else 'on' }}"><button title="Members of {{ play_group }} start and stop the game servers at the game page">{{ "In · Revoke" if p.games else "Grant" }}</button></form></td>{% endif %}
@@ -2165,7 +2171,8 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 onsubmit="return confirm({{ ('Remove ' ~ p.name ~ ' from admins?' ~ remove_admin[p.name]) | tojson | forceescape }})"{% endif %}>{{ tok }}
 <input type="hidden" name="name" value="{{ p.name }}"><input type="hidden" name="note" value="{{ 'off' if p.admin else 'on' }}">
 <button title="An admin of Forgejo, Nextcloud, Immich and Paperless, from the next login there">{{ "Admin · Revoke" if p.admin else "Make admin" }}</button></form></td>
-<td style="white-space:nowrap"><form class="inline" method="post" action="/accounts/link">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Reset link</button></form>
+<td style="white-space:nowrap"><a class="btn" href="/accounts/display/{{ p.name }}">Display name…</a>
+<form class="inline" method="post" action="/accounts/link">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Reset link</button></form>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="export"><input type="hidden" name="at" value="{{ p.name }}"><button>Download their data</button></form>
 <form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere. Their public links close, and what they shared in Nextcloud stops for colleagues too.' + {{ remove_admin.get(p.name, '') | tojson | forceescape }})">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
 <form class="inline" method="post" action="/accounts/erase/list">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Erase everywhere…</button></form></td></tr>{% endfor %}</tbody></table></div>
@@ -3751,6 +3758,9 @@ def make_app(control: Control):
             kw["answer"] = a
         if kw.get("error") and "place" in kw:
             kw["error"] = why(kw["error"])
+        created = getattr(request.state, "created", None) if request is not None else None
+        if created and created.get("link"):
+            kw["account_reset"] = reset_shown(created)
         if wants_json(request):
             return place_json(template, request, kw)
         # tok: the hidden field every form of a logged-in page carries (see posted())
@@ -3785,7 +3795,7 @@ def make_app(control: Control):
                 frame["side"] = dict(frame["side"], areas=[a for a in frame["side"]["areas"]
                                                            if not lacks(who, "GET", "/" if a[0] == "home" else "/" + a[0])])
         # a page with a private key, a recovery key, an invite or a join code in it is kept by no browser and no proxy
-        secret = any(kw.get(k) for k in ("config", "invite", "invite_qr", "join", "made", "cert", "signed", "key", "luks_password", "recovery", "shown"))
+        secret = any(kw.get(k) for k in ("account_reset", "config", "invite", "invite_qr", "join", "made", "cert", "signed", "key", "luks_password", "recovery", "shown"))
         place = kw.get("place") or {}
         secret = secret or place.get("shown_once") or any(
             p.get("once") or any(r.get("password") for r in p.get("rows", [])) for p in place.get("parts", []))
@@ -3810,6 +3820,7 @@ def make_app(control: Control):
         place = kw.get("place")
         once = list((place or {}).get("shown_once") or []) if isinstance(place, dict) else []
         once += kw_once(kw)
+        once += uimod.once_of({}, kw.get("account_reset")).get("shown_once", [])
         if not isinstance(place, dict):
             if once:                    # (a form's answer that is no place, e.g. a device's configuration: only the code)
                 return JSONResponse({"place": None, "said": plain(kw.get("say")), "here": here(request, None), "acts": {}, "shown_once": once},
@@ -5907,6 +5918,85 @@ def make_app(control: Control):
             {"hoster": lambda p: slot_group(p, env.get_template("hoster.html").render(
                 hosters={w["key"]: w["title"]}, keys={k: p.fields for k, p in providersmod.PROVIDERS.items() if k == w["key"]}))})
 
+    def add_person(request, who, form, controller):
+        """Make the selected account first. Only this request may show its link, even when the next step fails."""
+        person = str(form.get("person") or "")
+        if person != addone.NEW_ACCOUNT:
+            return person
+        return make_account(request, who, form.get("new_account", ""), form, controller)
+
+    def make_account(request, who, name, form, controller=None):
+        """For Accounts (controller=None) a role is optional. For an invite it is required."""
+        need(request, "accounts")
+        request.state.created = None
+        display, choice = form.get("display", ""), form.get("role") or ""
+        if not isinstance(name, str) or not isinstance(display, str):
+            raise KiwiError("Enter the account name and display name as text.")
+        name = name.strip().lower()
+        if (controller or choice) and (not isinstance(choice, str) or choice not in dict(addone.ACCOUNT_ROLES)):
+            raise KiwiError("Choose a role for this controller.")
+        if controller is False and choice:
+            raise KiwiError("Only a controller needs a role.")
+        with control.accounts_alone():
+            control.persons().check_new(name)
+            made = control.create_account(name, display, who)
+            if not isinstance(made, dict) or made.get("name") != name:
+                raise KiwiError("Accounts did not confirm the new account. Check Accounts before trying again.")
+            request.state.created = made
+            if not made.get("link"):
+                raise KiwiError("Choose Reset link in Accounts in a minute.")
+            if choice:
+                if choice == "tech":
+                    result = control.accounts("member", "tech", name, "on", user=who)
+                    if not isinstance(result, dict) or result.get("member") != "on":
+                        raise KiwiError("Accounts did not confirm the Tech permission.")
+                    if not controller:
+                        return name
+                    choice = "viewer"
+                result = control.accounts("role", name, choice, user=who)
+                if not isinstance(result, dict) or result.get("role") != choice:
+                    raise KiwiError("Accounts did not confirm the role.")
+        return name
+
+    def api_add_person(request, who, body, controller):
+        if "new_account" in body:
+            if body.get("person") not in (None, "", addone.NEW_ACCOUNT):
+                raise KiwiError("Choose an existing person or create an account.")
+            body = dict(body, person=addone.NEW_ACCOUNT)
+        return add_person(request, who, body, controller)
+
+    def created_fields(request):
+        made = getattr(request.state, "created", None)
+        if not made:
+            return {}
+        return {"person": made["name"], "reset_link": made.get("link") or "",
+                **({"used": made["used"]} if made.get("used") else {})}
+
+    def add_error(request, error):
+        if not hasattr(request.state, "created"):
+            return str(error)
+        created, reason = request.state.created, why(error)
+        if not reason.endswith((".", "!", "?")):
+            reason += "."
+        return "The account %s was created. %s" % (created["name"], reason) if created else reason
+
+    def add_choices(request, typed, controller=False):
+        """Keep a failed submission editable even if Accounts went away while the form was open."""
+        people = control.persons().choices(user(request) if controller else "", controller, create=allowed(request, "accounts"))
+        if typed and typed.get("person") == addone.NEW_ACCOUNT:
+            made = getattr(request.state, "created", None)
+            if not people or not people["accounts"]:
+                people = {"accounts": True, "names": []}
+            if made:
+                name = typed["person"] = made["name"]
+                if name not in dict(people["names"]):
+                    people["names"].append((name, name))
+                for key in ("new_account", "display", "role"):
+                    typed.pop(key, None)
+            elif not people.get("new_account"):
+                people["pending"] = True
+        return people
+
     def add_one_page(request, **kw):
         """Add device: a step of kiwiserver.ui.add_device_place (addone), or with `made` its QR code, shown once."""
         if kw.get("made"):
@@ -5915,11 +6005,15 @@ def make_app(control: Control):
         kind = kw.get("kind") or (q.get("kind") if q.get("kind") in [k for k, _t, _x in addone.KINDS] else "")
         way = kw.get("way") or (q.get("way") if kind == "pc" and q.get("way") in [k for k, _t, _x in addone.PC_WAYS] else "")
         info = control.fleet_info() or {}
-        return shared_place(request, "/devices", uimod.add_device_place(
+        typed = kw.get("typed")
+        place = uimod.add_device_place(
             kind, way, control.group_choices() if way or kind == "phone" else [],
             kw.get("group") or info.get("default_group") or "",         # (with the admin pages for a network's first device only)
             kw.get("name") or "", addone.missing(way, info.get("hosts")) if way else "", alone(),
-            control.persons().choices() if way or kind == "phone" else None), error=kw.get("error"))
+            add_choices(request, typed) if way or kind == "phone" else None)
+        if typed:
+            place["parts"] = uimod.with_typed(place["parts"], typed)
+        return shared_place(request, "/devices", place, error=kw.get("error"))
 
     @app.get("/add")
     def add_one_get(request: Request):
@@ -5941,11 +6035,12 @@ def make_app(control: Control):
         kind, way = ("phone", "") if what == "phone" else ("pc", "vpn")
         name, group = str(form.get("name") or "").strip().lower(), str(form.get("group") or "")
         try:
+            person = add_person(request, u, form, form.get("manage") == "yes")
             made = await run_in_threadpool(control.add_one, what, name, group, form.get("manage") == "yes",
                                            str(form.get("traffic") or "") or None, u, base_url(request),
-                                           tunnel_choice=form.get("tunnel_choice") == "yes", person=str(form.get("person") or ""))
+                                           tunnel_choice=form.get("tunnel_choice") == "yes", person=person)
         except KiwiError as e:
-            return add_one_page(request, kind=kind, way=way, error=str(e), name=name, group=group)
+            return add_one_page(request, kind=kind, way=way, error=add_error(request, e), typed=dict(form), group=group)
         if made.get("config") and wgconf.own_key(made["config"]):
             return devices_page(request, own=wgconf.OWN_KEY % made["name"])
         return add_one_page(request, kind=kind, way=way, made=made,
@@ -9596,6 +9691,18 @@ def make_app(control: Control):
             return login_page()
         return shared_place(request, "/accounts", uimod.account_new_place("public" if public else ""))
 
+    @app.get("/accounts/display/{name}")
+    def account_display_page(request: Request, name: str):
+        if not user(request):
+            return login_page()
+        people = control.persons().accounts()
+        if people is None:
+            return went(request, "/accounts", error="Accounts is unavailable.")
+        person = next((p for p in people if p["name"] == name), None)
+        if not person:
+            return went(request, "/accounts", error="That account no longer exists.")
+        return shared_place(request, "/accounts", uimod.account_display_place(name, person["display"]))
+
     @app.get("/accounts/invite")
     def invite_new_page(request: Request, xmpp: str = "", public: str = ""):
         if not user(request):
@@ -9887,7 +9994,14 @@ def make_app(control: Control):
                         backups={}, failing=[], anything=True, error=str(e))
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
 
-    def accounts_act(what, u, hint="", name="", note="", uses=1, days=14):
+    def reset_shown(answer, what="create", public=False):
+        return {"title": ("The public account %s" if public else "The account %s") % answer["name"] if what == "create"
+                else "A reset link for %s" % answer["name"],
+                "value": answer["link"], "text": "Give this reset link to the person so they can set a password or passkey.",
+                "note": "It works for a day, once. Nobody else should see it.%s" % (
+                    " " + uimod.used_text(answer["used"]) if answer.get("used") else "")}
+
+    def accounts_act(what, u, hint="", name="", note="", uses=1, days=14, display=""):
         """One of the Accounts page's buttons, for the page and for a controller: {} when done, or what
         to show once (a code, a link: title, value, text, note). KiwiError says why not."""
         if what.startswith("jabber-"):
@@ -9917,16 +10031,18 @@ def make_app(control: Control):
         if what in ("accept", "deny", "revoke"):
             control.accounts(what, hint.strip(), *pub, user=u)
             return {}
+        if what == "update":
+            name = name.strip().lower()
+            if not scimmod.NAME.fullmatch(name):
+                raise KiwiError("Choose an account.")
+            control.accounts("update", name, addone.account_display(display) or name, user=u)
+            return {}
         if what in ("create", "link"):
-            answer = control.accounts(what, name.strip().lower(), *pub, user=u)
+            answer = control.create_account(name, display, u, public) if what == "create" else control.accounts(what, name.strip().lower(), *pub, user=u)
             if not (answer or {}).get("link"):
                 raise KiwiError("%s no reset link yet. Choose Reset link again in a minute." % (
                     "The account %s is made, but there is" % name.strip().lower() if what == "create" else "There is"))
-            return {"title": ("The public account %s" if public else "The account %s") % answer["name"] if what == "create"
-                    else "A reset link for %s" % answer["name"],
-                    "value": answer["link"], "text": "Hand this reset link to its person: it sets the password or a passkey.",
-                    "note": "It works for a day, once. Nobody else should see it.%s" % (
-                        " " + uimod.used_text(answer["used"]) if answer.get("used") else "")}
+            return reset_shown(answer, what, public)
         if what in ("delete", "disable", "enable"):
             control.accounts(what, name.strip().lower(), *pub, user=u)
             return {}
@@ -10005,6 +10121,8 @@ def make_app(control: Control):
     def accounts_said(what, name="", note=""):
         """What one of the Accounts page's buttons did, in one sentence, where nothing is shown once."""
         name, off = name.strip().lower(), note.strip() == "off"
+        if what == "update":
+            return "The display name for %s has changed." % name
         if what == "role":
             return ("%s has no role on the control page." % name if note.strip() == "none" else
                     "%s now has the %s role on the control page." % (name, note.strip()))
@@ -10023,7 +10141,7 @@ def make_app(control: Control):
 
     @app.post("/accounts/{what}")
     def accounts_do(request: Request, what: str, hint: str = Form(""), name: str = Form(""), note: str = Form(""),
-                    uses: int = Form(1), days: int = Form(14), last: str = Form(""), csrf: str = Form("")):
+                    uses: int = Form(1), days: int = Form(14), last: str = Form(""), csrf: str = Form(""), display: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -10032,7 +10150,7 @@ def make_app(control: Control):
                 if sign_on_view(name.strip(), note.strip())["users"]:
                     return RedirectResponse("/accounts/sign-on/%s/%s" % (name.strip(), note.strip()), status_code=303)
         try:
-            shown, said = accounts_done(what, u, name, note, last=last == "1", hint=hint, uses=uses, days=days)
+            shown, said = accounts_done(what, u, name, note, last=last == "1", hint=hint, uses=uses, days=days, display=display)
         except KiwiError as e:
             return accounts_page(request, error=str(e))     # (drawn anew: its question names the last admin of now)
         if shown and not shown.get("value"):        # (nothing to copy: a sentence, which Kiwi gets too)
@@ -10063,8 +10181,9 @@ def make_app(control: Control):
     @app.post("/api/accounts")
     @in_a_thread
     async def api_accounts_do(request: Request):
-        """{op, name, hint, note, uses, days} -> {done, shown}: the Accounts page's buttons (invite, accept,
-        deny, revoke, create, link, delete, role (`note`: admin, operator, viewer or none), admins, games, connect; jabber-invite, jabber-accept …).
+        """{op, name, display, role, hint, note, uses, days} -> {done, shown}: the Accounts page's buttons (invite, accept,
+        deny, revoke, create, update, link, delete, role (`note`: admin, operator, viewer or none), admins, games, connect; jabber-invite, jabber-accept …).
+        `display` is optional on create, required on update. An empty display uses the account name.
         `shown` is a code or a password link, given this once; `said` what was done, where nothing is shown."""
         who = bearer(request)
         if not who:
@@ -10094,16 +10213,25 @@ def make_app(control: Control):
                 return JSONResponse({"error": str(e)}, status_code=400)
             return JSONResponse({"done": "erase", "job": jid})
         try:
-            shown, said = accounts_done(body["op"], who, str(body.get("name") or ""), str(body.get("note") or ""),
-                                        last=body.get("last") is True, hint=str(body.get("hint") or ""), uses=uses, days=days)
+            if body["op"] == "create" and body.get("role"):
+                make_account(request, who, body.get("name"), body)
+                shown, said = reset_shown(request.state.created), ""
+            else:
+                if body["op"] in ("update", "create") and not isinstance(body.get("display", "" if body["op"] == "create" else None), str):
+                    raise KiwiError("Enter a display name.")
+                shown, said = accounts_done(body["op"], who, str(body.get("name") or ""), str(body.get("note") or ""),
+                                            last=body.get("last") is True, hint=str(body.get("hint") or ""), uses=uses, days=days,
+                                            display=body.get("display", ""))
         except KiwiError as e:
-            return JSONResponse(dict({"error": str(e)}, **({"reason": e.name} if getattr(e, "name", None) else {})), status_code=400)
+            return JSONResponse(dict({"error": add_error(request, e)}, **created_fields(request),
+                                     **({"reason": e.name} if getattr(e, "name", None) else {})), status_code=400, headers={"Cache-Control": "no-store"})
         return JSONResponse({"done": body["op"], "shown": shown or None, "said": said}, headers={"Cache-Control": "no-store"})
 
     @app.post("/devices/{what}")
     def devices_do(request: Request, what: str, name: str = Form(""), group: str = Form(""), csrf: str = Form(""),
                    split: str = Form(""), vpn: str = Form(""), back: str = Form(""), traffic: str = Form(""),
-                   managed: str = Form(""), manage: str = Form(""), way: str = Form(""), on: str = Form(""), person: str = Form("")):
+                   managed: str = Form(""), manage: str = Form(""), way: str = Form(""), on: str = Form(""), person: str = Form(""),
+                   new_account: str = Form(""), display: str = Form(""), role: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -10114,11 +10242,14 @@ def make_app(control: Control):
                 return went(request, "/devices", in_groups(name, got))
             if what == "computer-add" and back == "add":    # Add a phone or computer: a desktop, a managed desktop
                 kind = "managed" if managed == "yes" else "desktop"
+                typed = dict(name=name, group=group, manage=manage == "yes", vpn=vpn == "yes", traffic=traffic,
+                             person=person, new_account=new_account, display=display, role=role)
                 try:
+                    owner = add_person(request, u, typed, kind == "desktop" and manage == "yes")
                     made = control.add_one(kind, name, group, manage == "yes", traffic or None, u, base_url(request),
-                                           vpn=vpn == "yes", person=person)
+                                           vpn=vpn == "yes", person=owner)
                 except KiwiError as e:
-                    return add_one_page(request, kind="pc", way=kind, error=str(e), name=name, group=group)
+                    return add_one_page(request, kind="pc", way=kind, error=add_error(request, e), typed=typed, group=group)
                 return desktop_page(request, name, join=made["join_code"], invite=made.get("invite"))
             if what == "computer-add":          # a person's computer: the command that puts its agent on it
                 full = traffic != "network" if traffic else split == "full"
@@ -10254,30 +10385,38 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         persons = control.persons()
         return JSONResponse({"accounts": control.has_accounts(), "persons": persons.everybody(),
-                             "choices": {"device": persons.choices(), "controller": persons.choices(who, controller=True)}},
+                             "choices": api_choices(request, who)},
                             headers={"Cache-Control": "no-store"})
+
+    def api_choices(request, who):
+        persons, create = control.persons(), allowed(request, "accounts")
+        return {"device": persons.choices(create=create), "controller": persons.choices(who, controller=True, create=create)}
 
     @app.get("/api/add")
     def api_add_kinds(request: Request):
         """What Add a phone or computer offers (addone.py): {kinds, pc_ways, groups: [{name, says, admin, default}],
-        default_group, vpn}. `says`: what the group may reach, in the Access rules page's words; `admin`: it opens the
+        default_group, vpn, person, new_account, roles}. `new_account` offers creation, `roles` lists the controller choices.
+        `says`: what the group may reach, in the Access rules page's words; `admin`: it opens the
         admin pages (only such a group may manage the network); `vpn`: the network has a VPN (a master). A way's `missing`:
         what the network lacks for it, in words, or "" (a managed desktop needs the Accounts app). `person`: the field that asks
         whose it is, of a device and of a controller (`manage`), each a list: empty where nobody is asked (addone.person_field)."""
         who = bearer(request) or user(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
-        info, persons = control.fleet_info() or {}, control.persons()
+        info, choices = control.fleet_info() or {}, api_choices(request, who)
+        create = bool((choices["device"] or {}).get("new_account"))
         return {"kinds": [{"kind": k, "title": t, "text": x} for k, t, x in addone.KINDS],
                 "pc_ways": [{"kind": k, "title": t, "text": x, "missing": addone.missing(k, info.get("hosts"))} for k, t, x in addone.PC_WAYS],
                 "groups": control.group_choices(), "default_group": info.get("default_group") or "", "vpn": control.has_vpn(),
-                "person": {"device": addone.person_field(persons.choices()),
-                           "controller": addone.person_field(persons.choices(who, controller=True), controller=True)}}
+                "new_account": create, "roles": [{"value": v, "label": label} for v, label in addone.ACCOUNT_ROLES] if create else [],
+                "person": {"device": addone.person_field(choices["device"]),
+                           "controller": addone.person_field(choices["controller"], controller=True)}}
 
     @app.post("/api/add")
     @in_a_thread
     async def api_add(request: Request):
         """{kind, name, group, manage, traffic, vpn, tunnel_choice, person} -> what Add a phone or computer gives (control.add_one):
+        Instead of person, new_account (name), display (optional), role (controllers only) return person and reset_link too.
         kind phone + manage: {link, qr, until, vpn}: the one QR code for the Kiwi app (addone.phone_link);
         kind phone or vpn: {config, qr, dns_search} (its private key inside: shown once); kind desktop or managed:
         {join_code}; with manage on vpn or desktop also {invite, invite_qr}. `traffic`: everything (the default;
@@ -10289,15 +10428,20 @@ def make_app(control: Control):
         if body is None:
             return JSONResponse({"error": "a JSON object: {kind, name, group, manage, traffic}"}, status_code=400)
         try:
-            made = await run_in_threadpool(control.add_one, str(body.get("kind") or ""), str(body.get("name") or ""),
+            kind = str(body.get("kind") or "")
+            if kind not in addone.ROUTES:
+                raise KiwiError("Choose a phone, VPN device, desktop or managed desktop.")
+            person = api_add_person(request, who, body, body.get("manage") is True and kind != "managed")
+            made = await run_in_threadpool(control.add_one, kind, str(body.get("name") or ""),
                                            str(body.get("group") or ""), body.get("manage") is True,
                                            str(body.get("traffic") or "") or None, who, base_url(request),
                                            vpn=body.get("vpn") is not False, tunnel_choice=body.get("tunnel_choice") is True,
-                                           person=str(body.get("person") or ""))
+                                           person=person)
         except KiwiError as e:
-            taken = util.named(e, "device-exists", "exists already") or util.named(e, "computer-exists", "manages the network already")
-            return JSONResponse({"error": str(e)}, status_code=409 if taken else 400)
-        out = dict(made)
+            taken = util.named(e, ("account-exists", "device-exists"), "exists already") or util.named(e, "computer-exists", "manages the network already")
+            return JSONResponse({"error": add_error(request, e), **created_fields(request)}, status_code=409 if taken else 400,
+                                headers={"Cache-Control": "no-store"})
+        out = dict(made, **created_fields(request))
         if made.get("link"):
             out["qr"] = control.qr_svg(made["link"])
             out["app_link"] = addone.app_link(made["link"])     # kiwi://…: opens the Kiwi app on the phone itself
@@ -12095,6 +12239,8 @@ def make_app(control: Control):
                 "invite-revoke": {"post": "/accounts/%srevoke" % kind, "fields": {"hint": host}},
                 "invite-make": {"post": "/accounts/%sinvite" % kind},
                 "account-new": {"post": "/accounts/%screate" % kind}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/%slink" % kind, "fields": {"name": host}},
+                "account-display": {"href": "/accounts/display/%s" % host},
+                "account-update": {"post": "/accounts/update", "fields": {"name": host}},
                 "account-disable": {"post": "/accounts/%sdisable" % kind, "fields": dict({"name": host}, **last)},
                 "account-enable": {"post": "/accounts/%senable" % kind, "fields": {"name": host}},
                 "scim-make": {"post": "/accounts/scim"}, "scim-drop": {"post": "/accounts/scim/drop"},
@@ -12603,7 +12749,7 @@ def make_app(control: Control):
         the button alone (persons.asks)."""
         if not user(request):
             return login_page()
-        people = control.persons().choices(user(request), controller=True)
+        people = add_choices(request, None, controller=True)
         if people is None:
             return RedirectResponse("/controllers", status_code=303)
         return shared_place(request, "/controllers", uimod.add_controller_place(people))
@@ -12815,7 +12961,7 @@ def make_app(control: Control):
     def controllers_do(request: Request, what: str, name: str = Form(""), csrf: str = Form(""),
                        old: str = Form(""), new: str = Form(""), again: str = Form(""), key: str = Form(""),
                        days: int = Form(30), password: str = Form(""), typed: str = Form(""), person: str = Form(""),
-                       on: str = Form("")):
+                       on: str = Form(""), new_account: str = Form(""), display: str = Form(""), role: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -12836,7 +12982,17 @@ def make_app(control: Control):
             return went(request, "/controllers", "The old secret store is deleted." if gone else "There is no old secret store any more.")
         try:
             if what == "invite":
-                link = control.invite_for(base_url(request), person, u)
+                fields = dict(person=person, new_account=new_account, display=display, role=role)
+                try:
+                    owner = add_person(request, u, fields, True)
+                    link = control.invite_for(base_url(request), owner, u)
+                except KiwiError as e:
+                    people = add_choices(request, fields, controller=True)
+                    if not people:
+                        raise
+                    place = uimod.add_controller_place(people)
+                    place["parts"] = uimod.with_typed(place["parts"], fields)
+                    return shared_place(request, "/controllers", place, error=add_error(request, e))
                 return controllers_page(request, invite=link, invite_qr=markupsafe.Markup(control.qr_svg(link)))
             if what == "remove":
                 if name == bearer(request):       # also when the page's login is sent beside the controller's token
@@ -13665,6 +13821,7 @@ def make_app(control: Control):
         return JSONResponse(control.where(), headers={"Cache-Control": "no-store"})
 
     @app.post("/api/invite")
+    @in_a_thread
     async def api_invite(request: Request):
         """A computer that manages the network already makes the link for one more: the same
         invite as the page's button, asked for with that computer's key instead of a login. {person}: whose the new one will be,
@@ -13674,10 +13831,11 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request) or {}
         try:
-            link = await run_in_threadpool(control.invite_for, base_url(request), str(body.get("person") or ""), who)
-            return {"link": link, "id": control.invite_id(link)}      # (id: GET /api/controllers/waiting names it)
+            person = api_add_person(request, who, body, True)
+            link = control.invite_for(base_url(request), person, who)
+            return JSONResponse({"link": link, "id": control.invite_id(link), **created_fields(request)}, headers={"Cache-Control": "no-store"})
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=409)
+            return JSONResponse({"error": add_error(request, e), **created_fields(request)}, status_code=409, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/invites")
     def api_invites(request: Request):

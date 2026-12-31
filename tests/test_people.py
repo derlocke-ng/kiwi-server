@@ -732,6 +732,30 @@ class TestPeople(unittest.TestCase):
                 c.people_tick()
         self.assertEqual(runs, [300, 600])
 
+    def test_silent_accounts_are_not_an_empty_list(self):
+        from pathlib import Path
+        from test_oauth_script import Kanidm
+        with tempfile.TemporaryDirectory() as tmp:
+            machine = Kanidm(Path(tmp), True)
+            # Its admin login works, then the list command gets no answer.
+            self.assertNotEqual(machine.call("list").returncode, 0)
+            rt = Path(tmp) / "rt"
+            rt.write_text(rt.read_text().replace('case "$*" in', 'case "$*" in\n    *"person list -o json") echo "[]" ;;'))
+            self.assertEqual(json.loads(machine.call("list").stdout), [])
+
+    def test_display_name_in_accounts(self):
+        from kiwiserver import ui
+        new = ui.account_new_place()["parts"][0]
+        self.assertIn("account name", new["desc"])
+        fields = new["fields"]
+        self.assertEqual([(f["label"], bool(f.get("required"))) for f in fields], [("Name", True), ("Display name", False)])
+        p = ui.account_people([dict(person(ANNA, "anna", admin=True), displayname=["Anna A"])])[0]
+        parts = ui.accounts({"available": True, "people": [p]})["parts"]
+        menu = next(g["rows"][0]["menu"] for g in parts if g.get("title") == "Accounts")
+        self.assertIn(("Display name…", "account-display:anna"), [(m["label"], m["do"]) for m in menu])
+        edit = ui.account_display_place("anna", "Anna A")["parts"][0]
+        self.assertEqual((edit["do"], edit["fields"][0]["value"]), ("account-update:anna", "Anna A"))
+
     def test_the_page_says_what_waits_what_is_open_and_offers_enable(self):
         from kiwiserver import ui
         v = {"available": True, "people": ui.account_people([person(ANNA, "anna", off=True), person(BEN, "ben")]), "access": {

@@ -44,8 +44,11 @@ The code works once, within a day. [Desktops](machines-reference.md#desktops) ha
 ## Say whose it is
 
 **Person** at *Add device* takes the name of who uses the device. It may stay empty. With the accounts app it is an account, without it a
-name you type once. A network where nobody was named yet does not ask: use **⋮ → Person…** at the device.
+name you type once. Without Accounts, a network where nobody was named yet does not ask. Use **⋮ → Person…** at the device.
 The name gives no rights. It tells [**Offboard…**](control-reference.md#offboard-a-person) which devices to take off the VPN.
+
+Admins can choose **Person → New account…** and must choose a role for a new controller.
+Copy the reset link beside the QR code, installer or invite before leaving the page.
 
 ## Change or remove a device
 

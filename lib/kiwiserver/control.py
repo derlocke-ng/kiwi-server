@@ -9510,6 +9510,12 @@ class Control:
             raise util.failed(r.stderr, "not done")
         return r.stdout
 
+    def create_account(self, name, display="", user="admin", public=False):
+        """Create with the module's default display name when it is left empty."""
+        from . import addone
+        args = addone.create_args(name, display)
+        return self.accounts(*args, *(["--public"] if public else []), user=user)
+
     def accounts(self, *argv, user="admin"):
         """The network's accounts (`kiwi-server accounts`): JSON as it answers. What changes
         something (a code made, a request answered, an account made, a link, one deleted) is in

@@ -5567,7 +5567,7 @@ def add_rows(f, value=None):
     value = f.get("default") if value is None else value
     r = field(f["label"], f["name"], kind, value if kind == "switch" else "" if value is None else str(value),
               sub=f.get("sub") or "", hint=f.get("placeholder") or "", info=f.get("info") or f.get("help") or "")
-    r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions", "shut") if f.get(k)})
+    r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions", "shut", "when") if f.get(k)})
     if kind == "choice":
         r["field"]["options"] = [dict(o) for o in f.get("choices") or []]
     return r
@@ -5634,7 +5634,7 @@ def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", a
         lacks, _dot, then = missing.partition(". ")
         parts.insert(0, group("", [row(lacks, then.rstrip("."), icon=["dialog-warning-symbolic", "warn", ""], go="/machines")]))
     after = "No master yet: it joins on your Wi-Fi." if alone and kind == "phone" else addone.NEXT.get(what, "")
-    form = sheet(parts, "add-device:" + what, addone.GO.get(what, "Add device"), after)
+    form = sheet(parts, "add-device:" + what, addone.GO.get(what, "Add device"), after, own=any(f.get("when") for f in asked))
     return dict(place, sub=title, back={"to": "/add?kind=pc", "label": addone.ASK["way"]} if way else {"to": "/add", "label": addone.ASK["kind"]},
                 parts=[dict(form, controller="auto" if any(f["name"] == "manage" for f in asked) else "")])
 
@@ -5644,9 +5644,17 @@ def account_new_place(kind=""):
     do = "account-new" + (":" + kind if kind else "")
     return {"key": "account-new", "title": "New public account" if kind else "New account", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
         {"kind": "form", "title": "", "do": do, "key": "acc-name", "submit": button("Create account", do, "suggested"),
-         "info": "It comes with a reset link that sets its password or a passkey: hand it to its person.",
-         "fields": [{"name": "name", "label": "Name", "hint": "lowercase letters and digits", "pattern": "[a-z][a-z0-9_-]{1,31}",
-                     "required": True}]}]}
+         "info": "Give the reset link to the person so they can set a password or passkey.",
+         "desc": "" if kind else addone.DISPLAY_HELP,
+         "fields": [{"name": "name", "label": "Name", "hint": "lowercase letters and digits", "pattern": scim.NAME.pattern,
+                     "required": True}] + ([] if kind else [{"name": "display", "label": "Display name"}])}]}
+
+
+def account_display_place(name, display):
+    do = "account-update:" + name
+    return {"key": "account-display", "title": "Display name", "sub": name, "back": BACK_TO_ACCOUNTS, "parts": [
+        {"kind": "form", "title": name, "do": do, "submit": button("Save", do, "suggested"),
+         "desc": addone.DISPLAY_HELP, "fields": [{"name": "display", "label": "Display name", "value": display}]}]}
 
 
 def invite_place(kind=""):
@@ -6258,7 +6266,8 @@ def accounts(v, now=None):
                         buttons=[button("Enable", "account-enable:" + p["name"]) if p.get("off") else
                                  button("Reset link", "account-link:" + p["name"])] + (
                                  [button("Download their data", "account-export:" + p["name"])] if v.get("export") else []),
-                        menu=([] if p["name"] in leaving else role_menu(p, last, warning)) + ([] if p.get("off") else [
+                        menu=[{"label": "Display name…", "do": "account-display:" + p["name"]}] +
+                             ([] if p["name"] in leaving else role_menu(p, last, warning)) + ([] if p.get("off") else [
                               {"label": "Disable…", "line": "No login, in the apps too. Enable undoes it", "do": "account-disable:" + p["name"],
                                "ask": ["Disable the account %s?" % p["name"], " ".join(filter(None, (
                                    last, "Its person is logged out everywhere. Their files stay.", LOSES))) + warning, "Disable"]}]) + ([] if p["name"] in leaving or not v.get("offboards", True) else [

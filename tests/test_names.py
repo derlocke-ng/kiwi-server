@@ -1188,6 +1188,11 @@ class TestNames(unittest.TestCase):
         node = types.SimpleNamespace(locked=lambda: False)
         self.assertEqual(self.raised(controlmod.Control.settings, node, "Not A Name"), "no-such-machine")
 
+    def test_account_exists(self):
+        from kiwiserver import persons
+        node = mock.Mock(has_accounts=lambda: True, accounts_wait=lambda: "", accounts_read=lambda *_: [{"name": ["anna"]}])
+        self.assertEqual(self.raised(persons.Persons(node).check_new, "anna"), "account-exists")
+
     def test_device_exists(self):
         node = types.SimpleNamespace(locked=lambda: False, devices=lambda: ["annas-phone"])
         self.assertEqual(self.raised(controlmod.Control.add_device, node, "annas-phone"), "device-exists")

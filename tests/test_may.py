@@ -261,6 +261,26 @@ class RoutesTest(WebBase):
                 raw = e.read()
                 return e.code, json.loads(raw) if raw[:1] in (b"{", b"[") else raw
 
+    def test_no_account_permission_no_inline_creation(self):
+        self.c.has_accounts = lambda: True
+        self.c.accounts_wait = lambda: ""
+        self.c.accounts_read = lambda *a: []
+        self.c.accounts = mock.Mock()
+        self.c.add_one = mock.Mock()
+        # Even if the caller can add devices, making an account needs its own permission.
+        allows = may.allows
+        with mock.patch.object(may, "allows", lambda r, word: word != "accounts" and allows(r, word)):
+            self.assertNotIn("New account…", self.ask("/add?kind=phone")[1])
+            self.assertNotIn("New account…", self.ask("/controllers/add")[1])
+            got = self.call("GET", "/api/add")[1]
+            self.assertFalse(got.get("new_account"))
+            self.assertNotIn("New account…", str(got))
+            for path in ("/api/add", "/api/invite", "/api/accounts"):
+                self.refused(self.call("POST", path, dict(kind="phone", name="phone", new_account="ben", op="create")), "admin")
+            self.refused(self.call("GET", "/accounts/display/anna"), "admin")
+        self.c.accounts.assert_not_called()
+        self.c.add_one.assert_not_called()
+
     def test_every_route_that_asks_by_itself_is_walked_here(self):
         """A rule that leaves the asking to its route (a job by its action, an order): a new such route fails here until
         the tests below ask it as every role."""

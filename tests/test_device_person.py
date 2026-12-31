@@ -177,6 +177,195 @@ class PersonsTest(WebBase):
         self.assertEqual(self.p.theirs("bert"), {"controllers": ["thinkpad"], "devices": ["thinkpad"]})
         self.assertEqual(next(r["person"] for r in self.c.device_rows() if r["name"] == "thinkpad"), "bert")
 
+    def test_new_account_only_with_an_answer(self):
+        self.accounts([])
+        for url in ("/controllers/add", "/add?kind=phone", "/add?kind=pc&way=managed"):
+            page = self.ask(url)[1]
+            self.assertIn("New account…", page)
+            self.assertIn('id="f-new_account" hidden', page)
+            self.assertIn('name="display"', page)
+            self.assertRegex(page, r'name="new_account"[^>]+ disabled')
+            self.assertRegex(page, r'name="display"[^>]+ disabled')
+            self.assertEqual('name="role"' in page, "managed" not in url)
+        self.c.accounts_read = mock.Mock(return_value=None)
+        self.assertNotIn("New account…", self.ask("/add?kind=phone")[1])
+        self.c.accounts_wait = lambda: "setting up"
+        self.assertNotIn("New account…", self.ask("/controllers/add")[1])
+        self.c.accounts_wait = lambda: ""
+        self.c.accounts_read = mock.Mock(side_effect=KiwiError("no answer"))
+        self.assertNotIn("New account…", self.ask("/add?kind=phone")[1])
+
+    def new_form(self, **kw):
+        return dict({"csrf": self.c.csrf(self.cookie.partition("=")[2]), "name": "tablet", "person": "+",
+                     "new_account": "dora", "display": "Dora Berg", "traffic": "network"}, **kw)
+
+    def fake_accounts(self):
+        self.accounts(list(PEOPLE))
+
+        def change(op, name, *args, user):
+            if op == "create":
+                self.people.append({"name": [name], "displayname": [args[0] if args else name], "memberof": []})
+                return {"name": name, "link": "https://id.example/reset?t=secret-code"}
+            if op == "role":
+                self.people[-1]["memberof"].append(args[0] + "s@id.example")
+                return {"role": args[0]}
+            self.fail((op, name, args))
+        self.c.accounts = mock.Mock(side_effect=change)
+
+    def test_create_refused_or_no_answer_keeps_form(self):
+        self.fake_accounts()
+        self.c.add_one = mock.Mock()
+        for account, why in [("anna", "already"), ("x", "lowercase"), ("dora", "Kanidm refused")]:
+            self.c.accounts.side_effect = KiwiError("Kanidm refused the name.")
+            page = self.ask("/add/phone", self.new_form(new_account=account))[1]
+            for part in (why, 'value="+" selected', 'value="Dora Berg"', 'value="network" selected', 'value="tablet"'):
+                self.assertIn(part, page)
+        self.assertEqual(self.c.accounts.call_count, 1)
+        for missing in ("down", "gone"):
+            self.c.has_accounts = lambda: missing != "gone"
+            self.c.accounts_read = mock.Mock(side_effect=KiwiError("no answer"))
+            page = self.ask("/add/phone", self.new_form())[1]
+            self.assertIn("Accounts", page)
+            self.assertNotIn("New account…", page)
+            self.assertIn('value="Dora Berg"', page)
+        self.assertEqual(self.c.accounts.call_count, 1)
+        self.c.add_one.assert_not_called()
+
+    def test_created_then_device_fails_and_double_submit(self):
+        self.fake_accounts()
+        self.c.add_one = mock.Mock(side_effect=KiwiError("The device name is taken."))
+        form = self.new_form(manage="yes", role="operator", vpn="yes", back="add")
+        page = self.ask("/devices/computer-add", form)[1]
+        self.assertEqual(self.c.accounts.call_args_list, [mock.call("create", "dora", "Dora Berg", user="admin"),
+                                                         mock.call("role", "dora", "operator", user="admin")])
+        self.assertEqual(self.c.add_one.call_args.kwargs["person"], "dora")
+        for part in ("The account dora was created.", "The device name is taken.", 'value="dora" selected',
+                     'name="manage" value="yes" checked', 'name="vpn" value="yes" checked'):
+            self.assertIn(part, page)
+        self.assertIn("already", self.ask("/devices/computer-add", form)[1])
+        self.assertEqual((self.c.accounts.call_count, self.c.add_one.call_count), (2, 1))
+        self.ask("/devices/computer-add", dict(form, person="dora"))
+        self.assertEqual((self.c.accounts.call_count, self.c.add_one.call_count), (2, 2))
+
+    def test_lost_create_answer_never_adds_the_device(self):
+        self.fake_accounts()
+        self.c.add_one = mock.Mock()
+        self.c.accounts.side_effect = [KiwiError("the machines did not answer in time"), None, {"name": "dora", "link": ""}]
+        for why in ("The machines did not answer in time.", "Accounts did not confirm", "The account dora was created."):
+            page = self.ask("/add/vpn", self.new_form())[1]
+            self.assertIn(why, page)
+            self.assertIn('value="tablet"', page)
+        self.assertIn('value="dora" selected', page)
+        self.assertIn("Reset link", page)
+        self.c.add_one.assert_not_called()
+
+    def test_simultaneous_adds_create_once(self):
+        import concurrent.futures
+        import threading
+        self.fake_accounts()
+        make = self.c.accounts.side_effect
+        both = threading.Barrier(2)
+
+        def create(*a, **kw):
+            try:
+                both.wait(timeout=0.5)  # a second unguarded create would see the same empty slot
+            except threading.BrokenBarrierError:
+                pass
+            return make(*a, **kw)
+        self.c.accounts.side_effect = create
+        self.c.add_one = mock.Mock(return_value={"name": "mobile"})
+        body = dict(kind="phone", name="mobile", new_account="dora")
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda _: self.call("thinkpad", "POST", "/api/add", body), range(2)))
+        self.assertEqual(sorted(status for status, _ in replies), [200, 409], replies)
+        self.c.accounts.assert_called_once()
+        self.c.add_one.assert_called_once()
+        self.assertEqual(str(replies).count("secret-code"), 1)
+
+    def test_controller_joins_with_new_role_and_admin_keeps_access(self):
+        self.fake_accounts()
+        status, made = self.call("thinkpad", "POST", "/api/invite", dict(new_account="dora", role="operator"))
+        self.assertEqual(status, 200, made)
+        self.assertEqual(self.people[-1]["memberof"], ["operators@id.example"])
+        self.assertEqual(self.people[-1]["displayname"], ["dora"])
+        self.c.roles_tick(now=True)
+        self.c.join(made["link"].split("#join=")[1], "doras-pc", storemod.keygen(self.c.store.pq())[1], address="10.8.0.50")
+        self.assertEqual(self.c.controller_persons()["doras-pc"], "dora")
+        self.assertEqual(self.c.role_of("doras-pc", controller=True), "operator")
+        self.assertEqual(self.c.role_of("thinkpad", controller=True), "admin")
+        self.assertNotIn("doras-pc", dict(self.c.store.ways()))
+
+    def test_controller_role_required_and_interrupted(self):
+        self.fake_accounts()
+        self.c.invite_for = mock.Mock(side_effect=KiwiError("The invite failed."))
+        for role in ("", "invented"):
+            self.assertIn("Choose a role", self.ask("/controllers/invite", self.new_form(role=role))[1])
+        self.c.accounts.assert_not_called()
+        self.c.accounts.side_effect = [{"name": "dora", "link": "secret-code"}, KiwiError("No answer from Kanidm.")]
+        page = self.ask("/controllers/invite", self.new_form(role="admin"))[1]
+        self.assertIn("The account dora was created.", page)
+        self.assertIn("No answer from Kanidm.", page)
+        self.assertIn('value="dora" selected', page)
+        self.c.invite_for.assert_not_called()
+
+    def test_account_reset_once_with_each_result(self):
+        from kiwiserver import fleettext
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, fleettext.put(util.read_text(path), ["clients"], {"tablet": {}}), 0o600)
+        self.c.add_one = mock.Mock(side_effect=[{"name": "tablet", "config": "[Interface]\nPrivateKey = key"},
+                                                {"name": "tablet", "join_code": "join-123"}])
+        for url, form, result in [("/add/phone", {}, "tablet is ready"), ("/devices/computer-add", {"back": "add"}, "join-123"),
+                                  ("/controllers/invite", {"role": "viewer"}, "#join=")]:
+            self.fake_accounts()
+            req = urllib.request.Request(self.url + url, data=urllib.parse.urlencode(self.new_form(**form)).encode(),
+                                         headers={"Cookie": self.cookie, "Origin": "null"})
+            with urllib.request.urlopen(req) as response:
+                page = response.read().decode()
+                self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+            self.assertIn(result, page)
+            self.assertEqual(page.count("secret-code"), 1)
+            self.assertIn(">Copy</button>", page)
+            self.assertNotIn("secret-code", self.ask("/add?kind=phone")[1])
+        self.assertNotIn("secret-code", str(self.c.audit_tail(30)))
+
+    def test_admin_creates_and_changes_display_name(self):
+        self.accounts()
+        self.c.accounts_read = lambda op, *a: PEOPLE if op == "list" else []
+        self.c.accounts = mock.Mock(return_value={"name": "dora", "link": "reset-link"})
+        self.assertIn('name="display"', self.ask("/accounts/new")[1])
+        self.assertIn('href="/accounts/display/anna"', self.ask("/accounts")[1])
+        self.assertIn('value="Anna Berg"', self.ask("/accounts/display/anna")[1])
+        self.assertIn("Display name", self.ask("/accounts?look=classic")[1])
+        csrf = self.new_form()["csrf"]
+        for display in ("Dora Berg", ""):
+            page = self.ask("/accounts/create", dict(name="dora", display=display, csrf=csrf))[1]
+            self.assertIn("reset-link", page)
+            self.c.accounts.assert_called_with("create", "dora", *([display] if display else []), user="admin")
+        self.assertEqual(self.ask("/accounts/update", dict(name="anna", display="Anna B", csrf=csrf))[0], 303)
+        self.c.accounts.assert_called_with("update", "anna", "Anna B", user="admin")
+        self.c.accounts.reset_mock()
+        self.ask("/accounts/update", dict(name="anna", display="--public", csrf=csrf))
+        self.c.accounts.assert_not_called()
+
+    def test_shared_login_gets_the_filled_form_and_link_separately(self):
+        from kiwiserver import controlsync, nodeview
+        self.fake_accounts()
+        login = nodeview.Login(controlsync.Api(self.url), self.cookie.partition("=")[2])
+        form = login.place("/add?kind=phone")["place"]["parts"][0]
+        self.assertTrue(form.get("own"))
+        self.c.add_one = mock.Mock(side_effect=KiwiError("The name is taken."))
+        with mock.patch.object(login.api, "_connection", wraps=login.api._connection) as connect:
+            failed = login.post("/add/phone", self.new_form())
+        connect.assert_called_once_with(timeout=600)
+        self.assertIn("The account dora was created.", failed["error"])
+        self.assertIn("secret-code", failed["shown_once"][0]["code"])
+        self.assertNotIn("secret-code", str(failed["place"]) + str(failed["acts"]))
+        rows = failed["place"]["parts"][0]["parts"][0]["rows"]
+        self.assertEqual(next(r["field"]["value"] for r in rows if r["field"]["name"] == "person"), "dora")
+        self.c.add_one = mock.Mock(return_value={"name": "new", "config": "[Interface]"})
+        made = login.post("/add/phone", self.new_form(new_account="eve", name="new"))
+        self.assertEqual([x["code"] for x in made["shown_once"]], ["[Interface]", "https://id.example/reset?t=secret-code"])
+
     def test_the_accounts_are_the_choice(self):
         self.accounts()
         got = self.p.choices("account:anna")

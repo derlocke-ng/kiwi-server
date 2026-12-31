@@ -11,7 +11,7 @@ import ssl
 import time
 import urllib.parse
 
-from . import controlsync, store as storemod, util
+from . import addone, controlsync, store as storemod, util
 from .util import KiwiError
 
 COOKIE = "kiwi_session"
@@ -168,7 +168,9 @@ class Login:
             data = urllib.parse.urlencode([(k, x) for k, v in dict(fields or {}, csrf=self.csrf).items() if v is not None
                                            for x in (v if isinstance(v, (list, tuple)) else [v])]).encode()
             headers.update({"Content-Type": "application/x-www-form-urlencoded", "X-Kiwi-Csrf": self.csrf})
-        conn = api._connection()
+        # Making the account and then the device can take as long here as in control add.
+        adding = isinstance(fields, dict) and fields.get("person") == addone.NEW_ACCOUNT
+        conn = api._connection(timeout=600) if adding else api._connection()
         try:
             conn.request(method, (api.u.path or "") + path.split("#", 1)[0], body=data, headers=headers)
             r = conn.getresponse()
@@ -214,6 +216,9 @@ class Login:
             where = headers.get("location") or "/"
             return where if re.fullmatch(r"/(?![/\\])[^\s\\]*", where) else "/"
         got = _json(body)
+        # Add can return the form with the new account selected, even though its device failed.
+        if status == 400 and (got.get("place") or {}).get("key") in ("add-device", "add-controller"):
+            return got
         if status != 200:
             raise KiwiError(_why(got, status))
         return got

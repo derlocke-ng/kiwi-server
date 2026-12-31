@@ -4,7 +4,7 @@ module:
   name: tang
   title: Tang server (NBDE)
   summary: "Unlocks your other machines' disks at boot"
-  version: 1.0.3
+  version: 1.1.0
   description: "Tang servers for NBDE (Network-Bound Disk Encryption), which let the network's encrypted machines unlock at boot without anyone typing a LUKS password. Each Tang server has Tang keys of its own; a machine's unlock: block says which Tang servers its Clevis binding uses."
   category: security
   node_types: [node, master]
@@ -17,20 +17,30 @@ network:
   needs_vpn_dnat: false
   # Tang's exchange is safe in the clear, and what a machine reaches at boot is this host's plain port
   # (on a master the VPN server publishes them, behind its gate for the home's addresses)
-  open_ports: ["{% if node_type != 'master' %}{% for port in rings.values() %}{{ port }}/tcp {% endfor %}{% endif %}"]
+  open_ports: ["{% if node_type != 'master' %}{% for port in (rings.values() | list) + (public.values() | list) %}{{ port }}/tcp {% endfor %}{% endif %}"]
 
 firewall:
   scope: vpn-client
   rules:
     # the mesh reaches the rings too, for a master's relay: on to the host's published ports
-    - "{% if node_type != 'master' and rings %}-t nat -A PREROUTING -d ${VPN_IP} -p tcp -m multiport --dports {{ rings.values() | join(',') }} -j DNAT --to-destination {{ docker_gateway }}{% endif %}"
+    - |
+      {% if node_type != 'master' and rings %}
+      {% for ports in ((rings.values() | list) + (public.values() | list)) | batch(15) %}
+      -t nat -A PREROUTING -d ${VPN_IP} -p tcp -m multiport --dports {{ ports | join(',') }} -j DNAT --to-destination {{ docker_gateway }}
+      {% endfor %}
+      {% endif %}
 
 templates:
   compose: docker-compose.yml.j2
+  public_script: public.sh.j2
+
+outputs:
+  public_script: { path: "kiwi/tang/public.sh", mode: 0755, when: public }
 
 storage:
   bind_mounts:
     - { each: rings, host: "${DOCKERDIR}/{{ container_prefix }}-tang/{{ item }}", type: dir }
+    - { each: public, host: "${DOCKERDIR}/{{ container_prefix }}-tang/{{ item }}-public", type: dir }
 
 backup:
   # without these keys the machines bound to them need their passphrase
@@ -39,6 +49,17 @@ backup:
 validate:
   - when: "stopped | reject('in', rings) | list"
     error: "tang.stopped: only rings this machine serves (tang.rings)"
+  - when: "public | reject('in', rings) | list"
+    error: "tang.public: only Tang servers of this machine (tang.rings)"
+  - when: "public and node_type == 'master'"
+    error: "tang.public: not on a master, which holds no Tang keys. Use a Tang server at home; the master passes a port on to it (vpn-server.unlock_public)"
+  - when: "public and rings | select('in', (public | join('-public ') ~ '-public').split()) | list"
+    error: "tang.rings: NAME-public is the name of the public part of the Tang server NAME (tang.public). Rename that Tang server"
+  - when: "public.values() | map('port_number') | select('none') | list"
+    error: "Choose a port from 1 to 65535 for tang.public."
+  - when: "public.values() | map('port_number') | select('in', rings.values() | map('port_number') | list) | list"
+    error: >-
+      tang.public cannot use home port {{ public.values() | map('port_number') | select('in', rings.values() | map('port_number') | list) | first }}.
 
 settings:
   - key: rings
@@ -51,8 +72,17 @@ settings:
   - key: stopped
     type: list
     label: Stopped Tang servers
-    help: "Tang servers that answer nobody now (automated unlocking off, kiwi-server's NBDE): a machine whose own Tang server is stopped waits for its LUKS password at boot. kiwi-server switches them; written here so an apply keeps them stopped."
+    help: >-
+      A standalone machine keeps these rings ready without starting them.
+      In a fleet, kiwi-server keeps them running with an empty machine list so you can still use Unlock disk.
     default: []
+  - key: public
+    type: map
+    label: Publicly available
+    help: "Name=port: this Tang server for laptops away from home too. A second container answers on that port, with a folder of its own: only the keys of the laptops chosen for it, never a machine's. A master passes a public port on to it (vpn-server.unlock_public)."
+    default: {}
+    key_pattern: '[a-z0-9-]+'
+    pattern: '[0-9]+'
   - key: image
     group: Advanced
     help: "The container image this app runs, pinned by tag. Change it to try another version or to pin a newer one. The default is this repository's build (images/tang)."

@@ -21,7 +21,7 @@ KNOWN_SERVICE_KEYS = {
     "image", "container_name", "environment", "volumes", "networks", "network_mode", "ports", "expose",
     "cap_add", "cap_drop", "sysctls", "devices", "restart", "logging", "security_opt", "init", "read_only",
     "tmpfs", "user", "shm_size", "stop_grace_period", "hostname", "command", "depends_on", "healthcheck",
-    "profiles", "labels", "extra_hosts", "dns", "entrypoint", "ipc", "ulimits", "oom_score_adj",
+    "profiles", "labels", "extra_hosts", "dns", "entrypoint", "ipc", "ulimits", "oom_score_adj", "pids_limit",
     # what podman does with a container that stays unhealthy (kill: systemd starts it anew);
     # docker has no such thing and leaves it marked unhealthy
     "x-kiwi-health-on-failure",
@@ -224,6 +224,8 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
         container.append("PodmanArgs=--ipc=%s" % _esc(str(body["ipc"])))
     if body.get("oom_score_adj") is not None:      # (nor for this one)
         container.append("PodmanArgs=--oom-score-adj=%d" % int(body["oom_score_adj"]))
+    if body.get("pids_limit") is not None:
+        container.append("PodmanArgs=--pids-limit=%d" % int(body["pids_limit"]))
     for name, limit in sorted((body.get("ulimits") or {}).items()):
         if isinstance(limit, dict):
             soft, hard = limit.get("soft"), limit.get("hard")

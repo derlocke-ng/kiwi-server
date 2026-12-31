@@ -374,8 +374,7 @@ def _network_warnings(host):
         _warn(host, "%s: %s %r: %s" % (host.hostname, key, value, reason))
 
     def port(key, value):
-        digits = str(value).lstrip("0")
-        if not (re.fullmatch("[0-9]{1,5}", digits) and int(digits) <= 65535):
+        if modmod._port_number(value) is None:
             warn(key, value, "use a port from 1 to 65535")
 
     dns = apps.get("dns", {})
@@ -405,12 +404,14 @@ def _network_warnings(host):
         alias = modmod._network(seen.get("mesh")) if isinstance(seen, dict) else None
         if phones and alias and phones.overlaps(alias):
             warn("vpn-server.federation.%s.seen_as.mesh" % name, seen["mesh"], "overlaps phones_subnet %s" % server["phones_subnet"])
-    for key, rings in (("tang.rings", apps.get("tang", {}).get("rings", {})), ("vpn-server.local_rings", server.get("local_rings", {}))):
+    tang = apps.get("tang", {})
+    for key, rings in (("tang.rings", tang.get("rings", {})), ("tang.public", tang.get("public", {})), ("vpn-server.local_rings", server.get("local_rings", {}))):
         for name, value in rings.items():
             port(key + "." + name, value)
-    for value, dest in server.get("unlock_relay", {}).items():
-        port("vpn-server.unlock_relay", value)
-        port("vpn-server.unlock_relay." + value, dest.rsplit(":", 1)[-1])
+    for key in ("unlock_relay", "unlock_public"):
+        for value, dest in server.get(key, {}).items():
+            port("vpn-server." + key, value)
+            port("vpn-server.%s.%s" % (key, value), dest.rsplit(":", 1)[-1])
 
     if "vip" in apps:
         vip = apps["vip"]

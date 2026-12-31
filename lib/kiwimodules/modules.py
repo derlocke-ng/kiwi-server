@@ -138,6 +138,18 @@ def _network(value):
         return None
 
 
+def _port_number(value):
+    digits = str(value).lstrip("0")
+    if re.fullmatch("[0-9]{1,5}", digits) and int(digits) <= 65535:
+        return int(digits)
+    return None
+
+
+def _tang_destination(value):
+    host, _, port = str(value).rpartition(":")
+    return host, _port_number(port) if host else None
+
+
 def _dnat_rule(rule):
     """port[-port][/protocol]:IPv4 address[:port], as post-rules.txt gives it to iptables."""
     m = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?(?:/(?:tcp|udp))?:([0-9.]+)(?::([0-9]{1,5}))?", str(rule))
@@ -543,6 +555,8 @@ def _jinja():
     env.filters["vpn_known"] = _vpn_known
     env.filters["bad_brackets"] = _bad_brackets
     env.filters["socks_port"] = _socks_port
+    env.filters["port_number"] = _port_number
+    env.filters["tang_destination"] = _tang_destination
     env.filters["vpn_socks"] = _vpn_socks
     env.filters["network"] = lambda value: str(ipaddress.ip_network(str(value), strict=False))
     # `x is match(pattern)`: for a module's validate: rules on names
@@ -1289,6 +1303,9 @@ class Renderer:
         for s in mod.settings:
             ctx.setdefault(s.key, s.default)
         ctx.update(_lower_keys(spec.module_config.get(name) or {}))
+        if name == "tang":
+            # Only a fleet supplies the empty machine list for a stopped ring.
+            ctx["stopped_profile"] = READY if spec.secrets is None or isinstance(spec.secrets, Secrets) else ""
         if name == "vpn-client":
             # The client keeps the same mount when the tunnel moves. Any one of its masters may need a lookup.
             for entry in ctx.get("standby_endpoints") or []:

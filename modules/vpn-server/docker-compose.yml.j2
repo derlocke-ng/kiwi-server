@@ -24,7 +24,7 @@ services:
 {% if other_master %}
       - "{{ public_ip ~ ':' if public_ip else '' }}{{ masters_port }}:{{ masters_port }}/udp"
 {% endif %}
-{% for port in unlock_relay %}
+{% for port in (unlock_relay | list) + (unlock_public | list) %}
       - "{{ public_ip ~ ':' if public_ip else '' }}{{ port }}:{{ port }}/tcp"
 {% endfor %}
 {% for port in local_rings.values() %}

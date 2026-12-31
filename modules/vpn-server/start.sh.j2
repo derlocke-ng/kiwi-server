@@ -151,7 +151,7 @@ features() {
     probe filter REJECT '-j REJECT' || no_reject=1
     no_cgroup=''
     probe filter CGROUP '-m cgroup --path / -j ACCEPT' || no_cgroup=1
-{% if other_master or unlock_relay or maps %}
+{% if other_master or unlock_relay or unlock_public or maps %}
     if ! probe mangle MARK '-j CONNMARK --set-mark 65'; then
         no_connmark=1
 {% if maps %}
@@ -159,6 +159,9 @@ features() {
 {% endif %}
 {% if unlock_relay and has_vpn_client %}
         leave relay
+{% endif %}
+{% if unlock_public and has_vpn_client %}
+        leave public
 {% endif %}
     fi
 {% endif %}
@@ -432,6 +435,9 @@ RULES
 {# (only these groups leave by it, or all of the VPN) #}
 {% set exit_from = [] %}
 {% for g in (exits[0].exit if exits and exits[0].exit is not sameas true else []) %}{% set _ = exit_from.extend(all_groups[g].get("leaves", [all_groups[g].subnet])) %}{% endfor %}
+{# for each address by itself, and for no more than that: a limit for all together would let one stranger keep the laptop out. A laptop asks once
+   a second; one address holds 45 connections at most (public.sh ends each after 5 s) of the 180 that the Tang server's container has room for #}
+{% set public_limit = '-m hashlimit --hashlimit-upto 5/sec --hashlimit-burst 20 --hashlimit-mode srcip --hashlimit-name kiwi_public' %}
 own_rules() {
     cat <<'RULES'
 {{ eth0() }}
@@ -609,43 +615,54 @@ filter -A KIWI_INPUT -i {{ i }} -p tcp --dport {{ port }} -j DROP
 {% endfor %}
 {% endfor %}
 {% endif %}
-{% if unlock_relay or local_rings %}
+{% if unlock_relay or local_rings or unlock_public %}
 # The Tang relay. A machine rebooting where it cannot reach its ring asks this public port;
 # the packet goes into the mesh without leaving the kernel, and this master learns nothing
 # it can use: Tang's exchange is safe in the clear. The gate (KIWI_RELAY) lets through only the addresses
 # enrolled machines last connected from, so a box carried off elsewhere is dropped first.
-{% macro gate(chain, what, log) %}
-{% if chain == 'KIWI_FORWARD' %}
-part relay
+{% if unlock_public %}
+# A public Tang server (unlock_public, for laptops away from home) has a gate of its own, KIWI_PUBLIC: public_rules below.
 {% endif %}
-filter -A {{ chain }} {{ what }} -m conntrack --ctstate NEW -j KIWI_RELAY
+{% macro gate(chain, what, log, part='relay', to='KIWI_RELAY') %}
+{% if chain == 'KIWI_FORWARD' %}
+part {{ part }}
+{% endif %}
+filter -A {{ chain }} {{ what }} -m conntrack --ctstate NEW -j {{ to }}
 part log
 filter -A {{ chain }} {{ what }} -m conntrack --ctstate NEW -m limit --limit 6/min -j LOG --log-prefix "{{ log }} refused: "
 part
 filter -A {{ chain }} {{ what }} -m conntrack --ctstate NEW -j DROP
 {% endmacro %}
-{% for port, dest in unlock_relay.items() %}
+{% for part, to, log, forwards in [('relay', 'KIWI_RELAY', 'kiwi-relay', unlock_relay), ('public', 'KIWI_PUBLIC', 'kiwi-public', unlock_public)] %}
+{% for port, dest in forwards.items() %}
 {% set ip, dport = dest.split(':') %}
-part relay
+part {{ part }}
 nat -A KIWI_PREROUTING -i eth0 -p tcp --dport {{ port }} -j DNAT --to-destination {{ dest }}
 nat -A KIWI_POSTROUTING -o wg0 -d {{ ip }} -p tcp --dport {{ dport }} -j SNAT --to-source {{ server_ip }}
 # the answers go back out of the real interface, not through the exit
 {% if has_vpn_client %}
 mangle -A KIWI_PREROUTING -i eth0 -p tcp --dport {{ port }} -j CONNMARK --set-mark 65
 {% endif %}
-{{ gate('KIWI_FORWARD', '-i eth0 -o wg0 -d ' ~ ip ~ ' -p tcp --dport ' ~ dport, 'kiwi-relay') }}
+{{ gate('KIWI_FORWARD', '-i eth0 -o wg0 -d ' ~ ip ~ ' -p tcp --dport ' ~ dport, log, part, to) }}
+{% endfor %}
 {% endfor %}
 {% for ring, port in local_rings.items() %}
 # the ring {{ ring }} lives here (tang module): its public port, through the same gate
 {{ gate('KIWI_INPUT', '-i eth0 -p tcp --dport ' ~ port, 'kiwi-ring') }}
 {% endfor %}
-{% if unlock_relay and has_vpn_client %}
-part relay
+{% for part in (['relay'] if unlock_relay else []) + (['public'] if unlock_public else []) if has_vpn_client %}
+part {{ part }}
 mangle -A KIWI_PREROUTING -i wg0 -m connmark --mark 65 -j CONNMARK --restore-mark
-{% endif %}
+{% endfor %}
 part limits
 # (in a chain that nobody uses: right after a cold start the gate has no address yet, and its limit would not be tried)
+{% if unlock_relay or local_rings %}
 filter -A KIWI_LIMITS -m hashlimit --hashlimit-upto 30/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_relay -j ACCEPT
+{% endif %}
+{% if unlock_public %}
+part public-limit
+filter -A KIWI_LIMITS {{ public_limit }} -j ACCEPT
+{% endif %}
 part
 {% endif %}
 filter -A KIWI_INPUT -p udp -m udp --dport 51820 -j ACCEPT
@@ -750,6 +767,57 @@ relay_gate() {  # the addresses first, then the chain anew in one step; a load t
     relay_look
     if locked relay_load; then relay_shut=''
     elif current && [ -z "${relay_shut:-}" ]; then relay_shut=1; echo "vpn-server: The Tang gate did not load. It stays closed and retries every 30 seconds." >&2; fi
+}
+{% endif %}
+{% if unlock_public %}
+# ---- open: the gate in front of the public Tang servers ----------------------------------------------------------------------------
+# A laptop away from home comes from an address nobody knows before, so every address gets through, to a Tang server that has the keys of
+# the chosen laptops and nothing else (tang.public): who asks for none of them gets nothing there. public.ports says which ports are open now, one
+# a line. kiwi-server takes a port out when somebody switches it off, and it closes here within 5 s, before any apply. Without the file, or
+# with a line that is no port of these, nothing opens
+public_file=/etc/wireguard/public.ports
+public_rules() {
+    [ -r "$public_file" ] || return 0
+    while read -r port rest || [ -n "$port" ]; do
+        case $port:$rest in
+{% for port, dest in unlock_public.items() %}
+            {{ port }}:) to='-d {{ dest.split(':')[0] }} -p tcp --dport {{ dest.split(':')[1] }}' ;;
+{% endfor %}
+            *) continue ;;
+        esac
+        echo part public-limit
+        echo "filter -A KIWI_PUBLIC $to {{ public_limit }} -j ACCEPT"
+        echo part
+    done < "$public_file"
+}
+public_notice() {
+    # Keep the latest group and link status when this worker changes only the public gate.
+    read -r word second details < /run/kiwi-firewall && [ "$word" = open ] || return 1
+    flags=${details%public=rules-refused}
+    flags=${flags% }
+    flags="$flags${1:+${flags:+ }$1}"
+    [ "$flags" = "$details" ] || state open "$flags"
+}
+public_load() {
+    if { public_rules && echo whole; } | load filter KIWI_PUBLIC; then
+        [ -z "${public_shut:-}" ] || public_notice ''
+        return 0
+    fi
+    "$ipt" -w 5 -F KIWI_PUBLIC
+    public_notice public=rules-refused
+    return 1
+}
+public_gate() { # the chain anew in one step when the file changed; a load that is refused closes it until the next look
+    now=$(sha256sum 2>/dev/null < "$public_file") || now=missing
+    [ "$now" != "${public_have:-}" ] || return 0
+    if locked public_load; then public_have=$now public_shut=''
+    else
+        public_have=''
+        if current && [ -z "${public_shut:-}" ]; then
+            public_shut=1
+            echo "vpn-server: The rate limit for the public Tang gate did not load. It stays closed and retries every two seconds." >&2
+        fi
+    fi
 }
 {% endif %}
 
@@ -1169,7 +1237,8 @@ shut_down() { rules=$(closed) && { put filter $filter_chains || { sift; put filt
 features && read_groups && gone=$(cut_off) || exit 1
 tidy
 if [ "$again" = closed ]; then : > /run/kiwi-start && shut_down; exit; fi
-{% if unlock_relay or local_rings %}
+{% set defer_lookup = unlock_public and relay_names and (unlock_relay or local_rings) %}
+{% if (unlock_relay or local_rings) and not defer_lookup %}
 relay_look
 {% endif %}
 {% if federation %}
@@ -1181,13 +1250,20 @@ if ! shut_down; then
 {% if unlock_relay or local_rings %}
     "$ipt" -w 5 -F KIWI_RELAY 2>/dev/null
 {% endif %}
+{% if unlock_public %}
+    "$ipt" -w 5 -F KIWI_PUBLIC 2>/dev/null
+{% endif %}
     echo "vpn-server: The firewall refused the closed rules." >&2
     exit 1
 fi
+{% if defer_lookup %}
+# Close the previous public gate before waiting for a home address.
+relay_look
+{% endif %}
 own_ways
 
 all_rules() {
-    guards && {{ 'masters_rules && ' if other_master }}{{ 'fed_rules && share_rules && ' if federation }}own_rules && minimum && group_rules{{ ' && relay_rules' if unlock_relay or local_rings }} && echo whole
+    guards && {{ 'masters_rules && ' if other_master }}{{ 'fed_rules && share_rules && ' if federation }}own_rules && minimum && group_rules{{ ' && relay_rules' if unlock_relay or local_rings }}{{ ' && public_rules' if unlock_public }} && echo whole
 }
 nat() { put nat KIWI_PREROUTING KIWI_OUTPUT KIWI_POSTROUTING; }
 marks() { put mangle KIWI_PREROUTING KIWI_FORWARD KIWI_OUTPUT && marked=1; }
@@ -1260,6 +1336,11 @@ if ! open_up; then
     echo "vpn-server: The firewall is closed. DNS, the control node and SSH remain available to administrators. It will try again in a minute." >&2
     exit 0
 fi
+{% if unlock_public %}
+if is_left public-limit; then
+    echo "vpn-server: The public Tang ports stay closed because the firewall refused their rate limit." >&2
+fi
+{% endif %}
 stands() {
     names='' without=''
     if [ "$shut" = all ]; then names=all
@@ -1267,6 +1348,9 @@ stands() {
     set -- ${names:+"groups=$names"}
     for i in $left; do case $i in group:*) ;;
 {%- for p in (federation or {}).values() if p.exit %} peer:{{ p.mesh | network }}) is_left wg-fed || set -- "$@" wg-fed ;;{% endfor %} peer:*) ;; wg-*) set -- "$@" "$i" ;; *) without="$without${without:+,}$i" ;; esac; done
+{% if unlock_public %}
+    if is_left public-limit && ! is_left public; then without="$without,public"; fi
+{% endif %}
     set -- "$@" ${without:+"without=$without"}
     publish=1
     state open "$*" && publish=''
@@ -1427,6 +1511,10 @@ masters_work
 {% endif %}
 {% if federation %}
 is_left wg-fed || fed_work
+{% endif %}
+{% if unlock_public %}
+# Check independently of home DNS and leave time for the firewall commit.
+( while sleep 2 && current; do public_gate; done ) </dev/null >> "$log" 2>&1 9>&- &
 {% endif %}
 ( watch ) </dev/null >> "$log" 2>&1 9>&- &       # (a function without the brackets keeps a copy of 9, the lock, in busybox)
 stands

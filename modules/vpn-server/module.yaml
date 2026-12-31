@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.22.5
+  version: 1.23.0
   description: "WireGuard connects devices, desktops and nodes to the network."
   category: core
   node_types: [master]
@@ -16,7 +16,7 @@ dependencies:
 network:
   listen_ports: ["51820/udp"]
   needs_vpn_dnat: false
-  open_ports: ["{{ wg_port }}/udp", "{% for port in unlock_relay %}{{ port }}/tcp {% endfor %}{% for port in local_rings.values() %}{{ port }}/tcp {% endfor %}", "{{ federation_port ~ '/udp' if federation else '' }}", "{{ masters_port ~ '/udp' if other_master else '' }}"]
+  open_ports: ["{{ wg_port }}/udp", "{% for port in (unlock_relay | list) + (unlock_public | list) %}{{ port }}/tcp {% endfor %}{% for port in local_rings.values() %}{{ port }}/tcp {% endfor %}", "{{ federation_port ~ '/udp' if federation else '' }}", "{{ masters_port ~ '/udp' if other_master else '' }}"]
 
 firewall:
   # applied inside the container by start.sh (wg0's PostUp)
@@ -31,6 +31,7 @@ templates:
   groups_rules: groups.rules.j2
   groups_spare: groups.rules.j2
   groups_minimum: groups.rules.j2
+  public_ports: public.ports.j2
   run_script: run.sh.j2
   fed_dns: fed-dns.py.j2
   fed_dns_conf: fed-dns.json.j2
@@ -58,6 +59,8 @@ outputs:
   # The spare has the same rules. The minimum keeps the group restrictions on SSH and the control node.
   groups_spare: { path: "{{ container_prefix }}-vpn-server/groups.spare", mode: 0644, live: true }
   groups_minimum: { path: "{{ container_prefix }}-vpn-server/groups.minimum", mode: 0644, live: true }
+  # which of the public Tang servers' ports are open (unlock_public). start.sh closes one within 5 s of its leaving this file
+  public_ports: { path: "{{ container_prefix }}-vpn-server/public.ports", mode: 0644, when: unlock_public, live: true }
   run_script: { path: "{{ container_prefix }}-vpn-server/run.sh", mode: 0755 }
   server_config: { path: "{{ container_prefix }}-vpn-server/wg0.conf", mode: 0600 }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }
@@ -88,6 +91,15 @@ backup:
     paths: ["${DOCKERDIR}/{{ container_prefix }}-vpn-server"]
 
 validate:
+  # one public port for both would open the machines' Tang server to everybody: the rules know a forward by where it leads
+  - when: >-
+      unlock_public | map('port_number') | select('none') | list or
+      unlock_public.values() | map('tang_destination') | selectattr(1, 'none') | list
+    error: "Choose ports from 1 to 65535 for both ends of each vpn-server.unlock_public forward."
+  - when: "unlock_public.values() | map('tang_destination') | select('in', unlock_relay.values() | map('tang_destination') | list) | list"
+    error: "Machines' Tang keys are never public. Use the tang.public destination for vpn-server.unlock_public."
+  - when: "unlock_public | map('port_number') | select('in', ((unlock_relay | list) + (local_rings.values() | list)) | map('port_number') | list) | list"
+    error: "A home ring already uses this vpn-server.unlock_public port. Use another public port."
   - when: "wg_subnet is not ipv4(true) or '/' not in wg_subnet"
     error: "Set wg_subnet to an IPv4 network with a prefix length."
   - when: "mesh_subnet is not ipv4 or '/' not in mesh_subnet"
@@ -185,6 +197,21 @@ settings:
     default: {}
     key_pattern: '[0-9]+'
     pattern: '[0-9]+(\.[0-9]+){3}:[0-9]+'
+  - key: unlock_public
+    type: map
+    group: Advanced
+    label: Public Tang port forwards
+    help: "Public port=VPN address:port of a Tang server's public part (the tang app's `public`), for laptops away from home. Every address gets through, so it must never name a Tang server that has a machine's keys. kiwi-server fills it in."
+    default: {}
+    key_pattern: '[0-9]+'
+    pattern: '[0-9]+(\.[0-9]+){3}:[0-9]+'
+  - key: unlock_public_closed
+    type: list
+    group: Advanced
+    label: Closed public Tang ports
+    help: "Public ports of unlock_public that stay closed for now, without a restart of the VPN server: a laptop was removed, and its Tang server at home does not answer yet. kiwi-server fills it in."
+    default: []
+    pattern: '[0-9]+'
   - key: local_rings
     type: map
     group: Advanced

@@ -324,7 +324,7 @@ class TestTheDisk(Agent):
         self.ready_to_leave()
         for name in ("boot.sum", "away.slot", "away.sum", "away.json"):
             os.remove(self.t + "/state/" + name)
-        self.disk({"1": "home"})
+        self.disk({"1": json.loads(self.read("slots"))["1"]})
         self.assertIn("It has no other way in.", self.run_agent("leave"))
         self.assertEqual(self.disk(), {"1": "home"})
         self.assertFalse(os.path.exists(self.t + "/state"))

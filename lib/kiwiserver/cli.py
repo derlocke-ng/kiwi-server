@@ -19196,7 +19196,7 @@ def main(argv=None):
     rc, saved, busy = 0, True, None
     try:
         result = args.fn(args)
-        if args.fn is cmd_ring and type(result) is int:
+        if args.fn in (cmd_ring, cmd_apply_or_preview) and type(result) is int:
             rc = result
         sys.stdout.flush()      # a closed pipe must surface here, not in the interpreter's exit flush
     except renewmod.ImagesWaiting:

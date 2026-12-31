@@ -591,6 +591,14 @@ class OffboardTest(WebBase):
         self.assertEqual([r["name"] for r in offboard.Offboarding(self.c).under_way()], ["carla"])
         rows = ui.offboard_rows(offboard.Offboarding(self.c).under_way())
         self.assertRegex(rows[0]["sub"], r"^2 of 3 done · \d by hand$")
+        # what was left out while a controller belonged to nobody: what they knew was not known, and "all done" would say too much
+        rec = offboard.Offboarding(self.c).under_way()[0]
+        for step in rec["steps"]:
+            step.update({"state": "ok"} if step["state"] != "skipped" else {"why": offboard.UNKNOWN})
+        self.assertEqual({s["key"]: s["why"] for s in offboard.Offboarding(self.c).under_way()[0]["steps"]}["ssh"], "They held the network's data")
+        left = sum(s["state"] == "skipped" for s in rec["steps"])
+        self.assertGreater(left, 0)
+        self.assertRegex(ui.offboard_rows([rec])[0]["sub"], r"^3 of 3 done · %d not rotated · \d by hand$" % left)
         self.assertEqual(self.ask("/accounts/offboard/carla/retry", {"key": "seed", "csrf": csrf})[0], 303)
         self.assertEqual(self.states()["seed"], "waiting")
 

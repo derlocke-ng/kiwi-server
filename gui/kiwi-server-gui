@@ -7237,7 +7237,7 @@ class DeviceDialog(Area):
         args = ["control", "add", win.doc.path, kind, name, "--porcelain"] + addone.person_args(values, manage)
         if manage:
             args.append("--manage")
-        if kind in ("desktop", "managed") and values.get("person") == addone.NEW_ACCOUNT and not values.get("vpn"):
+        if kind in ("desktop", "managed") and not values.get("vpn"):       # (as the page: its switch counts for a controller too)
             args.append("--no-vpn")
         if traffic:
             args += ["--traffic", traffic]

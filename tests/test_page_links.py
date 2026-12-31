@@ -236,6 +236,7 @@ class PageLinks(unittest.TestCase):
         yield ui.controller_person_place("desktop", "*", [], admin_here=False)
         yield ui.admins_add_place([{"name": "anna", "display": "Anna"}])
         yield ui.account_new_place()
+        yield ui.account_display_place("anna", "Anna Berg")
         yield ui.invite_place()
         yield ui.account_erase_place()
         yield ui.account_import_place()
@@ -260,6 +261,11 @@ class PageLinks(unittest.TestCase):
         home, desk = self.context("/"), self.context("/desktops/annas-laptop")
         log, history = self.context("/activity"), self.context("/hosts/quince?tab=history")
         paths, posts = set(), set()
+        # the places are drawn with test_ui's made-up accounts: the network that answers their links has them too
+        people = [{"name": n, "display": n.title(), "role": ""} for n in ("anna", "bert", "carla")]
+        had = mock.patch("kiwiserver.persons.Persons.accounts", return_value=people)
+        had.start()
+        self.addCleanup(had.stop)
         app_only = {"build-all", "render-all", "control-setup", "protect", "reset-finish"}
         for place in self.places():
             ctx = desk if place["key"] == "desktop" else home

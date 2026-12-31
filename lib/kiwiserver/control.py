@@ -15696,11 +15696,12 @@ class Control:
             self.looking = True             # from now, so that the page that follows says so
             threading.Thread(target=self.refresh_status, daemon=True).start()
 
-    def refresh_status(self, only=None):
+    def refresh_status(self, only=None, stay=True):
         """A look at every machine. Each machine's answer is written as it comes (`status --stream`):
         one that is off costs its own timeout, and the others are on the page meanwhile.
         `only`: a look at these machines alone (the ones an apply waits for, every minute); what
-        is known of the others stays, and so does the time of the last full look."""
+        is known of the others stays, and so does the time of the last full look.
+        `stay=False`: never waits for a job that has every machine: False then, and nobody was looked at."""
         if self.locked():
             return None
         only = [n for n in (only or []) if HOST.match(n)]
@@ -15718,6 +15719,8 @@ class Control:
                 return None
             if self._busy is EVERY:
                 wait.release()
+                if not stay:
+                    return False
                 wait = self.lock
                 wait.acquire()
             elif self._busy or only:
@@ -15729,6 +15732,8 @@ class Control:
                     return None
                 if not asked:               # the job has every machine there is
                     wait.release()
+                    if not stay:
+                        return False
                     wait = self.lock
                     wait.acquire()
                     kept = set()
@@ -17147,9 +17152,16 @@ class Control:
                     # about a machine that is gone, come now and not at the next ten minutes (the
                     # master-gone drill, 20 Nov 2026: sorbet off at 16:21, restarted at 16:37)
                     last_status = 0
+                looked = False
                 if now - last_status >= self.status_minutes * 60:
-                    last_status = now
-                    self.refresh_status()
+                    # Beside an update the look is put off until that is over, and the ticks go on. It waited for the update here,
+                    # and the update for a master at its LUKS prompt, which these ticks open: 15 minutes, then the update
+                    # gave up (kiwi2, 31 Dec 2026)
+                    was, last_status = last_status, now
+                    looked = self.refresh_status(stay=False) is not False
+                    if not looked:
+                        last_status = was
+                if looked:
                     events = self.recover()
                     said = self.tell()
                     if said and said.get("down"):      # a service does not answer: look again soon, for its message and its return

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -14,8 +15,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from test_kiwiserver import UNIT_HERE, WebBase, _have_web, have, write  # noqa: E402
-from kiwiserver import cli, control as controlmod, fleetstate, ownapply, timeline, util  # noqa: E402
+from test_kiwiserver import UNIT_HERE, WebBase, _have_web, eventually, have, write  # noqa: E402
+from kiwiserver import VERSION, cli, config, control as controlmod, fleetstate, ownapply, timeline, unlock, util  # noqa: E402
 
 JOB = "20261230-030000-abcdef"
 TOOLS = {"systemctl": '[ "$1" != is-active ] || exit 3\n', "systemd-run": UNIT_HERE,
@@ -117,6 +118,56 @@ class TestTheUnit(Unit, unittest.TestCase):
         self.assertFalse(ownapply.runs(dict(note, boot="another start")))               # a power cut
         self.assertFalse(ownapply.runs(dict(note, exit=0)))
         self.assertFalse(ownapply.runs({}))
+
+
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
+class TestBesideAnUpdate(WebBase):
+    """The timers go on while an update has every machine."""
+    KIWI = """import os, sys, time
+what = sys.argv[1]
+with open(%r, "a") as f: f.write(what + chr(10))
+if what == "unlock": open(%r, "w").close()
+if what == "apply":
+    end = time.time() + 25
+    while not os.path.exists(%r):
+        if time.time() > end: sys.exit("not back after its reboot")
+        time.sleep(0.05)
+"""
+
+    def test_a_machine_that_the_update_restarted_is_opened_beside_it(self):
+        """kiwi2, 31 Dec 2026: the look that is due every ten minutes waited in the timers for the update, the update waited for
+        a master at its LUKS prompt, and these timers open that: 15 minutes, then the update gave up. Here as there: the update
+        ends well only once Unlock disk ran."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        name = sorted(config.Fleet.load(self.c.fleet_path).hosts)[0]
+        seen, go = os.path.join(self.tmp, "ran"), os.path.join(self.tmp, "opened")
+        write(seen, "")
+        self.c.kiwi, self.c.newest_release = [sys.executable, "-c", self.KIWI % (seen, go, go)], lambda: VERSION
+        self.c.fleet_info = lambda fresh=False: {"hosts": [{"name": name, "phase": "applied"}]}
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": 1, "hosts": [{"host": name, "ok": True, "state": "ok"}]}))
+
+        class Stop(threading.Event):
+            def wait(self, _s=None):
+                return super().wait(0.05)
+        stop, ran = Stop(), lambda: util.read_text(seen).split()
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST=""), mock.patch.object(unlock, "opened_unasked", lambda h: h.name == name), \
+                mock.patch.object(unlock, "ssh_only", lambda h: h.name == name):
+            job = self.c.start("update", user="anna")
+            self.assertIs(eventually(lambda: self.c._busy, lambda b: b is controlmod.EVERY), controlmod.EVERY)
+            os.makedirs(self.c.reports_dir, exist_ok=True)
+            util.write_text(os.path.join(self.c.reports_dir, name + ".last"), json.dumps({"at": int(time.time()), "reason": "reboot", "why": "", "boot": "x"}))
+            before = ran().count("status")
+            loop = threading.Thread(target=self.c.loop, args=(stop,), daemon=True)
+            loop.start()
+            try:
+                got = eventually(lambda: self.c.job(job), lambda j: j["state"] in ("ok", "failed"))
+                self.assertEqual(got["state"], "ok", got.get("error"))
+                self.assertEqual(ran().count("unlock"), 1)
+                self.assertGreater(eventually(lambda: ran().count("status"), lambda n: n > before), before)      # the look that was due: now
+            finally:
+                stop.set()
+                loop.join(60)
+        self.assertFalse(loop.is_alive())
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
@@ -291,7 +342,7 @@ class TestTheJob(Unit, WebBase):
             def wait(self, _s):
                 self.left -= 1
 
-        def look(only=None):
+        def look(only=None, stay=True):
             if self.answers and not only:
                 done.append("look")
                 util.write_text(path, json.dumps({"time": self.c.clock(), "hosts": [{"host": "fig", "ok": True, "state": "ok"}]}))

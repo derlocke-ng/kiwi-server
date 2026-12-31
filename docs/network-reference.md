@@ -919,7 +919,9 @@ kiwi-server link ~/kiwi/fleet.yaml --accept theirs.card.yaml
 The file contains the master's address, public link key, VPN subnet, domain, groups, CA certificate and certificate requests.
 It contains no secrets. Kiwi checks the link key to tell your own file from the other network's.
 A restored backup has the same key, so you cannot link the copy to the original.
-Kiwi also refuses to link two networks with different keys and the same outside name.
+Kiwi also refuses to link two networks with different keys and the same outside name. This happens when one network's fleet file
+was copied from the other's. On a controller of the network that has no links yet, delete the line `outside_name:` under `defaults:`
+in `fleet.yaml` and run `kiwi-server control push FLEET`. Its next link file has a new name.
 When you accept a link file, the command writes your reply beside it unless your link file is already there.
 
 The masters connect over WireGuard on UDP port 51822. A new link shares nothing.
@@ -1019,9 +1021,8 @@ can share a file or folder with a person of the other: *Share*, then the person'
 - Nobody needs an account on the other Nextcloud, and neither side sees the other's people, address books or other files.
 - The two servers talk to each other directly: apply both nodes after linking, so that each has the route to the other
   network and its CA certificate, and a site's gateway machine too, so that its DNS server knows the other network's names. Both networks need a control node, whose apply sets the nodes up to ask the masters for names.
-- Two networks with the same domain (both `home`) can link, but their Nextclouds cannot share: each calls itself by a
-  name that means another machine on the other side. Do not try it: Nextcloud says that it shared the folder, and offers it
-  to the person of that name in your own network if there is one.
+- When both networks have the same domain, use the other network's outside name in the ID: `NAME@cloud.NODE.berg-k7mq.home`.
+  Your own people give theirs with your outside name in the same way. Nextcloud's own settings page shows the ID without it.
 - After an interruption of the link, Nextcloud looks after a share that did not answer once in ten minutes.
 - Nextcloud takes five new shares in 20 minutes from another server; the next one fails with *Failed to create share*.
 

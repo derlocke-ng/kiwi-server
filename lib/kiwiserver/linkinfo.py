@@ -12,6 +12,7 @@ Another CA is taken only when the one held signed its cross certificate, or when
 rotation): the link alone proves nothing.
 """
 import base64
+import glob
 import hashlib
 import json
 import os
@@ -130,6 +131,7 @@ def _serves(fleet, name):
         return {}
     said = rotate.agent_reports(fleet, reports, rotate.reported(os.environ.get("KIWI_AGENTS_SEEN") or ""))[0]
     others = {mark(c) for n in federation.partners(fleet.dir) if n != name for c in held(fleet, n).values()}
+    others |= {mark(util.read_text(p)) for p in glob.glob(os.path.join(ca_dir(fleet), "hosts", "*", "cert.pem"))}   # (Renderer.tls_for: this network's own)
     out = {}
     for short, (h, _key) in _machines(fleet).items():
         if short not in marks or (h.name in said and said[h.name] is None):

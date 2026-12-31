@@ -341,6 +341,14 @@ It is the machine's one TLS key, which the workers hold in memory anyway. A new 
 nginx's `data:` form for a key was ruled out: when key and certificate did not fit, it wrote the whole key into the error log.
 With one such partner or none, there is no map, no copy and no `start.sh` for it.
 
+**Nextcloud** tells another server its own address, and `cloud.papaya.home` means another machine there. On a node whose network is
+linked to one of its own domain, `kiwi.config.php` chooses the address for each request: the outside name when it was asked by that name,
+or when a person shares with somebody at such a network, else its own. It signs what it asks other servers under one name for all of them,
+the outside name (`ocm_signed_request_identity_external`): with its own, a share stopped after an hour, when its token was renewed.
+`cloud-linked.sh` sets it, and deletes it when the last such link ends.
+A linked network of another domain looks for the key at that name too. Where both kinds are linked, this network's DNS answers the outside
+names of a machine with Nextcloud, and the node shows that network a certificate of its own CA.
+
 If a machine has no certificate yet, apply it once and run `federate` again.
 Since 2.227.0, renewing a machine's own certificate keeps its TLS key, so the partner's certificate still fits.
 If the key changes, the render skips the old certificate and tells the admin to link again.

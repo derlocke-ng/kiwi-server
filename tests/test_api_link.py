@@ -288,6 +288,34 @@ class TestLinkApi(StoreBase):
         self.assertEqual(self.c.audit_tail(50), before)
         self.no_leftovers()
 
+    def test_a_running_job_holds_up_only_the_first_link_file(self):
+        """The first one writes the network's outside name, under the lock. Every later one comes at once, also in an update of 25 minutes."""
+        import threading
+        self.network()
+
+        def asked(wait):
+            got, held, done = [], threading.Event(), threading.Event()
+
+            def job():
+                with self.c.lock:
+                    held.set()
+                    done.wait(120)
+            work = threading.Thread(target=job)
+            ask = threading.Thread(target=lambda: got.append(self.call("POST", "/api/federation/invite")[1]["card"]))
+            work.start()
+            self.assertTrue(held.wait(30))
+            ask.start()
+            ask.join(wait)
+            before = list(got)
+            done.set()
+            work.join(60)
+            ask.join(60)
+            return before, got
+        before, first = asked(2)
+        self.assertEqual((before, len(first)), ([], 1))
+        self.assertEqual(self.saved_name(), yaml.safe_load(first[0])["name"])
+        self.assertEqual(asked(60), (first, first))
+
     def test_a_network_without_a_master_has_no_link_file(self):
         self.network(NO_MASTER)
         st, out, _h = self.call("POST", "/api/federation/invite")

@@ -8577,11 +8577,13 @@ class Control:
 
     def federation_card(self):
         """This network's card for a network someone else runs (`federate --invite`): its master's
-        address, its link key (the public one), its mesh and its names."""
+        address, its link key (the public one), its mesh and its names. The first one writes the network's outside name into the fleet
+        file, under the lock; later ones change nothing and do not wait for a running job."""
         import tempfile
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        with self.lock, tempfile.TemporaryDirectory(dir=self.run) as tmp:
+        named = ((yaml.safe_load(util.read_text(self.fleet_path)) or {}).get("defaults") or {}).get("outside_name")
+        with contextlib.nullcontext() if named else self.lock, tempfile.TemporaryDirectory(dir=self.run) as tmp:
             path = os.path.join(tmp, "card.yaml")
             r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--invite", path], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())

@@ -448,8 +448,9 @@ def ca_offer(entry, own_domain, permitted, side="cli"):
 def for_nodes(found, own_domain, ranges=()):
     """What a node needs to ask a linked network's services itself (StackSpec.linked in kiwi-modules), as Nextcloud does for a
     share between two clouds: the VPN subnet it sees the network at, and its CA where `ca_offer` offers it; while that CA
-    rotates also the one before. `ranges`: [(what, network)] of this node; a linked network whose addresses are among them is
-    left out: the node's own LAN or containers would go to it. (what they have for it, by `clash`)"""
+    rotates also the one before; and `domain`, what it is called here, when it has this network's own domain. `ranges`: [(what,
+    network)] of this node; a linked network whose addresses are among them is left out: the node's own LAN or containers would
+    go to it. (what they have for it, by `clash`)"""
     from . import certs
     out = []
     for name, p in sorted((found or {}).items()):
@@ -462,6 +463,8 @@ def for_nodes(found, own_domain, ranges=()):
                 continue
         if not clash(p, ranges):
             out.append({"name": name, "mesh": seen(p)[0], "cas": cas})
+            if (p.get("seen_as") or {}).get("domain"):
+                out[-1]["domain"] = seen(p)[1]
     return out
 
 
@@ -606,8 +609,11 @@ def inject(fleet_dir, data):
             if alias:                    # a partner sees this network as <its name>.<domain>: its nginx answers that too
                 rules = dict(rules or {}, alias={"domain": domain, "as": alias})
                 same = {n: p["as"] for n, p in found.items() if str(p.get("domain") or "").lower() == str(domain).lower()}
-                if len(same) > 1:        # several do, each with a CA of its own: which address is whose
+                others = [p["as"] for n, p in found.items() if n not in same]
+                if len(same) > 1 or others:     # several do, each with a CA of its own: which address is whose
                     rules["alias"]["from"] = same
+                if others:      # the partners of another domain, which trust this network's own CA (Renderer.outside_records)
+                    rules["alias"]["others"] = others
             if rules:
                 block["reverse-proxy"] = dict(block.get("reverse-proxy") or {}, federation=rules)
 

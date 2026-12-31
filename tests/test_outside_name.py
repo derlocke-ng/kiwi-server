@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from unittest import mock
 import yaml
 
 import test_kiwiserver as server
-from kiwiserver import backup, certs, cli, config, connect, federation, linkinfo, util
+from kiwiserver import backup, certs, cli, config, connect, federation, linkinfo, util, zone
 
 
 class OutsideName(server.Base):
@@ -185,6 +186,50 @@ class OutsideName(server.Base):
         self.assertFalse(os.path.exists(path))
         ended = self.render(b, "web")
         self.assertEqual({f: x for f, x in ended.items() if f.startswith("kn-nginx/")}, {f: x for f, x in alone.items() if f.startswith("kn-nginx/")})
+
+    def test_nextclouds_outside_name_answers_a_linked_network_of_another_domain(self):
+        """a is linked to b, which has the domain home too, and to c, which has another one. a's Nextcloud signs under one name for both,
+        its outside name: c looks for the key there. a's DNS knows it, and shows c a certificate of a's own CA."""
+        a, b, c = self.twins(3)
+        a.as_file["hosts"]["web"]["node"]["modules"] = ["vpn-client", "reverse-proxy", "cloud"]
+        server.write(a.path, yaml.safe_dump(a.as_file))
+        a = config.Fleet.load(a.path)
+        data = dict(c.as_file, defaults=dict(c.as_file["defaults"], domain="south.internal", network_label="South", tls={"ca_key": "ecdsa-p256"}))
+        shutil.rmtree(c.resolve_path("secrets/ca"))
+        server.write(c.path, yaml.safe_dump(data))
+        c = config.Fleet.load(c.path)
+
+        def text(x):
+            return x.decode() if isinstance(x, bytes) else x
+
+        def look():
+            fleet, roles, ms = cli.load(argparse.Namespace(fleet=a.path, roles_dir=None))
+            return ({f: text(x[0]) for f, x in self.render(a, "web").items()}, text(self.render(a, "gate")["km-pihole/names/kiwi.hosts"][0]),
+                    zone.make(fleet, roles, ms))
+        before = look()
+        self.link(a, c.path)
+        name = federation.network_name(a.dir)
+        outside = "cloud.web.%s.home" % name
+        for one in look()[1:]:
+            self.assertNotIn(name, one)
+        self.link(a, b.path)
+        web, hosts, names = look()
+        at = {n: p["as"] for n, p in federation.with_addresses(federation.partners(a.dir), "10.8.0.0/16").items()}
+        south, twin = at[federation.network_name(c.dir)], at[federation.network_name(b.dir)]
+        self.assertIn("\n10.8.0.25 %s\n" % outside, hosts)
+        self.assertRegex(names, r"(?m)^A\t%s\t-\t-\textra\t10\.8\.0\.25$" % re.escape(outside))
+        self.assertEqual(web["kn-nginx/alias-%s.pem" % south], web["kn-nginx/fullchain.pem"])
+        self.verify(a.resolve_path("secrets/ca/kiwiCA.pem"), outside, a.resolve_path("secrets/ca/hosts/web.home/cert.pem"))
+        self.assertEqual(web["kn-nginx/alias-%s.pem" % twin], web["kn-nginx/alias-fullchain.pem"])
+        self.assertIn("'%s'" % outside, web["nextcloud-aio-nextcloud/kiwi.config.php"])
+        self.assertIn("NAME=%s\n" % outside, web["kiwi/cloud-linked.sh"])
+        # with one of the two links nothing of it is there
+        self.link(a, "--end", federation.network_name(c.dir), "--yes")
+        web, hosts, names = look()
+        self.assertNotIn(outside, hosts + names)
+        self.assertFalse([f for f in web if f.startswith("kn-nginx/alias-10.")])
+        self.link(a, "--end", federation.network_name(b.dir), "--yes")
+        self.assertEqual({k: x for k, x in look()[0].items() if "cloud" in k}, {k: x for k, x in before[0].items() if "cloud" in k})
 
     def test_a_rotation_ends_with_a_linked_network_that_has_no_control_node(self):
         """a's control node asks b over the link whether its machines show what the new CA signed. The command that links both

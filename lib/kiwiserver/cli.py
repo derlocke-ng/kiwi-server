@@ -845,6 +845,18 @@ class Renderer:
         self.scan()
         return self._records
 
+    def outside_records(self):
+        """{name: address}: the names that linked networks of this network's own domain have for a machine with Nextcloud, when a
+        network of another domain is linked too. Nextcloud signs what it asks other servers under one name for all of them, that
+        one (kiwi-modules' cloud), and each of them asks for the key there: the other domain's network asks this one's DNS."""
+        at, out = {n: ip for ip, n in self.dns_records()}, {}
+        for h in self.fleet.hosts.values():
+            al = (((h.module_settings or {}).get("reverse-proxy") or {}).get("federation") or {}).get("alias") or {}
+            if al.get("others") and "cloud" in (h.modules or []):
+                end = "." + al["domain"]
+                out.update({n[:-len(end)] + "." + al["as"]: at[n] for n in self._names.get(h.hostname, []) if n in at and n.endswith(end)})
+        return out
+
     def use_cache(self, host, role):
         """The cache node of this host's site, when the fleet has one, as the host's registry mirrors and package proxy,
         unless the fleet file sets them (docs/design/local-first.md). Whether it is on the host's own LAN the host finds out
@@ -944,6 +956,8 @@ class Renderer:
             # several of them call it the same: each one's devices get what their own CA signed, anyone else the first
             at = ((settings.get("federation") or {}).get("alias") or {}).get("from") or {}
             chains = {at[n]: pem for n, pem in signed.items() if at.get(n)}
+            if "cloud" in host.modules:         # (outside_records: a linked network of another domain asks for this name too)
+                chains.update({ip: util.read_text(full) for ip in settings["federation"]["alias"].get("others") or ()})
             if len(chains) > 1:
                 settings["alias_chains"] = chains
                 settings["alias_key"] = hashlib.sha256(certs.public_key(key, private=True).encode()).hexdigest()[:16]
@@ -1062,6 +1076,9 @@ class Renderer:
             host.module_settings["control"]["image"] = CONTROL_IMAGE_MAJOR.rsplit(":", 1)[0] + ":" + release
             # the same image as the settings name it: the data print names it so (roles.render_script)
             host.release_image = (host.module_settings["control"]["image"], CONTROL_IMAGE_MAJOR)
+        if "dns" in host.modules and self._partners and (outside := self.outside_records()):
+            dns = host.module_settings["dns"]
+            dns["extra_records"] = dict(dns.get("extra_records") or {}, **outside)
         if role.node_type != "master" and "dns" in host.modules and self._partners:
             # a node's Pi-hole asks its master for the linked networks' names (the master asks the partner)
             host.module_settings["dns"]["partner_domains"] = sorted({fedmod.seen(p)[1] for p in self._partners.values() if fedmod.seen(p)[1]})

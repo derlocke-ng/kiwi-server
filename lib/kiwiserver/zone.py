@@ -319,6 +319,8 @@ def make(fleet, roles, ms, renderer=None):
                 continue
             if under(name):
                 lines.add(_line("A", name, NONE, NONE, ["extra"], [addr] * len(views)))
+    for name, addr in r.outside_records().items():
+        lines.add(_line("A", name, NONE, NONE, ["extra"], [addr] * len(views)))
     # what a linked network asks this one's masters (docs/design/federation.md): its master, and what it opens
     txt = {}
     for i, m in enumerate(masters):

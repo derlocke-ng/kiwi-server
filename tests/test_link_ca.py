@@ -198,6 +198,11 @@ class TestLinkedCa(unittest.TestCase):
                             ((other, old, new), new)):
             one.reports(web=shown)
             self.assertEqual(one.tells()["two"]["serves"], {"web": linkinfo.short_mark(want)}, shown)
+        # this network's own certificate, shown to a linked network of another domain under the same name
+        os.unlink(os.path.join(one.ca, "hosts", "web.home", "alias-corp.pem"))
+        for shown, want in (((other,), new), ((other, old), old), ((other, new), new)):
+            one.reports(web=shown)
+            self.assertEqual(one.tells()["two"]["serves"], {"web": linkinfo.short_mark(want)}, shown)
 
     # ---- the whole way ----
     def test_a_network_of_another_domain_learns_the_new_ca_and_the_rotation_waits_for_it(self):
@@ -346,7 +351,7 @@ class TestLinkedCa(unittest.TestCase):
         two.reports(web=None)                                                               # it shows them none: nothing to lose
         one.hears(two)
         self.assertNotIn("two", one.waits())
-        two.reports(web=util.read_text(os.path.join(two.ca, "hosts", "web.home", "cert.pem")))      # another one than is held for them
+        two.reports(web=one.text("kiwiCA.pem"))                                             # another one than is held for them
         one.hears(two)
         self.assertIn("two", one.waits())
 

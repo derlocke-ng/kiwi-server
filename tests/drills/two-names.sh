@@ -21,7 +21,7 @@
 #   tests/drills/two-names.sh ca a|b             a new CA for that network, applied, finished; the names after each step
 #   tests/drills/two-names.sh control a|b        that network gets a control node (this checkout) on its node
 #   tests/drills/two-names.sh cloud a|b [IMAGES-FROM]   a Nextcloud on the network's node, with an account in it, open to the other network
-#   tests/drills/two-names.sh share a|b          that network's person shares a folder with the other's: today it fails (docs/network-reference.md, two Nextclouds)
+#   tests/drills/two-names.sh share a|b [json]   that network's person shares a folder with the other's, who reads and writes in it, also once the token has run out
 #   tests/drills/two-names.sh kiwi NET ARGS... | on NET-MACHINE CMD | dev NET CMD | sh CMD | status | down
 #
 # Lab on VMHOST (default lemlab: ~/kiwi-dev/LEM-LAB.md). Test values only: the lab's key in this computer's RAM, the networks'
@@ -62,7 +62,8 @@ tree() {        # this checkout as a tar (KM=CHECKOUT: with the modules of a kiw
     [ -z "${KM:-}" ] || { rm -rf "$d/modules" "$d/lib/kiwimodules"; (cd "$KM" && tar c --exclude __pycache__ modules lib/kiwimodules) | tar x -C "$d"; }
     tar c -C "$d" .; rm -rf "$d"; }
 code() { tree | h 'rm -rf /opt/kiwi; mkdir -p /opt/kiwi; tar x -C /opt/kiwi --no-same-owner'; }
-t_code() { code; k --version; check $? "kiwi-server of this checkout runs in the lab's VM"; }
+t_code() { local n; code; k --version; check $? "kiwi-server of this checkout runs in the lab's VM"
+    for n in a b; do adm "grep -qs 'modules:.*control' $(fleet $n)" || continue; own_control $n && open_control $n; check $? "$n's control node runs it too, its store open"; done; }
 
 t_host() {
     [ -s "$K/lab" ] || { ssh-keygen -q -t ed25519 -N '' -C $N -f "$K/lab"; : > "$K/known"; }
@@ -363,14 +364,19 @@ nc() {          # PERSON METHOD PATH [curl's arguments]: what a person does in t
     local who=$1 n=a x=; [ $who = nora ] || n=b; x="-X $2 https://cloud.$W.$DOMAIN$3"; shift 3; [ $# = 0 ] || x="$x $(printf '%q ' "$@")"
     h "umask 077; test -s /run/dev/$who.curl || sed -n 's/^$who \(.*\)/user = \"$who:\1\"/p' /run/anna/people > /run/dev/$who.curl
        ip netns exec dev-$n curl -s -m 90 --cacert /run/dev/own-$n.pem -K /run/dev/$who.curl -H 'OCS-APIRequest: true' -H 'Accept: application/json' $x"; }
-t_share() {     # a|b: that network's person shares a folder with the other network's, who takes it, reads and writes in it
-    local n=$1 o f t d=drill$(date +%s) r id here there S=/ocs/v2.php/apps/files_sharing/api/v1; [ $n = a ] && { o=b f=nora t=sara; } || { o=a f=sara t=nora; }
+t_share() {     # a|b [json]: that network's person shares a folder with the other network's, who takes it, reads and writes in it (json: as Nextcloud's page asks for it)
+    local n=$1 how=${2:-form} o f t d=drill$(date +%s) r id here there S=/ocs/v2.php/apps/files_sharing/api/v1; [ $n = a ] && { o=b f=nora t=sara; } || { o=a f=sara t=nora; }
     here=cloud.$W.$(linked $o $n).$DOMAIN there=cloud.$W.$(linked $n $o).$DOMAIN
     nc $f MKCOL /remote.php/dav/files/$f/$d; nc $f PUT /remote.php/dav/files/$f/$d/n.txt --data "of $f"; nc $f GET /remote.php/dav/files/$f/$d/n.txt | grep -qx "of $f"; check $? "$f has a folder with a file" || return
-    r=$(nc $f POST $S/shares --data-urlencode path=/$d --data shareType=6 --data permissions=31 --data-urlencode "shareWith=$t@$there"); grep -q '"statuscode":200' <<< "$r"; check $? "$f's cloud says that the folder is shared with $t@$there"
+    # (somebody of the same name in the own cloud was offered it before kiwi-modules 0.255.0)
+    on ${n}n "podman exec -u 33 nextcloud-aio-nextcloud php occ user:info $t >/dev/null 2>&1 || podman exec -u 33 -e OC_PASS=\$(head -c 15 /dev/urandom | base64) nextcloud-aio-nextcloud php occ user:add --password-from-env $t >/dev/null" </dev/null; check $? "there is a $t in $n's cloud too"
+    if [ $how = json ]; then r=$(nc $f POST $S/shares -H 'Content-Type: application/json' --data "{\"path\":\"/$d\",\"shareType\":6,\"permissions\":31,\"shareWith\":\"$t@$there\",\"attributes\":\"[]\"}")
+    else r=$(nc $f POST $S/shares --data-urlencode path=/$d --data shareType=6 --data permissions=31 --data-urlencode "shareWith=$t@$there"); fi
+    grep -q '"statuscode":200' <<< "$r"; check $? "$f's cloud says that the folder is shared with $t@$there ($how)"
     id=$(sed -n 's/.*"data":{"id":"\([0-9]*\)".*/\1/p' <<< "$r")
     local offer; offer=$(nc $t GET $S/remote_shares/pending | python3 -c "import json, sys; print(*[x['id'] + ' ' + x['remote'] for x in json.load(sys.stdin)['ocs']['data'] if x['name'] == '/$d'])")
     [ "${offer#* }" = "https://$here/" ]; check $? "$t is offered it from https://$here/ (${offer:-nothing arrived})"
+    r=$(on ${n}n "podman exec nextcloud-aio-database sh -c \"psql -At -U \\\$POSTGRES_USER \\\$POSTGRES_DB -c \\\"select count(*) from oc_share_external where name = '/$d'\\\"\"" </dev/null); [ "$r" = 0 ]; check $? "$n's own $t is offered nothing"
     [ -n "$offer" ] && nc $t POST $S/remote_shares/pending/${offer%% *} >/dev/null; r=$(nc $t GET /remote.php/dav/files/$t/Shared/$d/n.txt); [ "$r" = "of $f" ]; check $? "$t reads it ($(tr -d '\n' <<< "$r" | tail -c 90))"
     nc $t PUT /remote.php/dav/files/$t/Shared/$d/m.txt --data "of $t" >/dev/null; r=$(nc $f GET /remote.php/dav/files/$f/$d/m.txt); [ "$r" = "of $t" ]; check $? "$f reads what $t wrote there"
     # (its token lasts an hour, then the cloud asks for a new one: under its own name, as long as nothing tells it the other)

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Disk unlock on real machines (docs/design/unlock.md): a key for each machine on each Tang server, At boot, Unlock disk, Pause,
 # Planned restarts, the control node's LUKS password over Boot SSH, and the Tang host's report of a machine that asked in vain.
-# Three Debian 13 VMs on a VM host, in a NAT network of their own; the network's commands run from this checkout on this
-# computer, which stands in for the control node (it runs the same code: `unlock`, `ring`, `reboot`, `recover`).
+# Three Debian 13 VMs on a VM host, in a NAT network of their own; the network's commands run from this checkout in a container here
+# that has no network, which stands in for the control node (it runs the same code: `unlock`, `ring`, `reboot`, `recover`).
 #
 #   PREFIX-tang    10.85.0.10   our Tang image in podman, the Tang server t1, kiwi-tang-keys and its timer (apply's own steps)
 #   PREFIX-tang2   10.85.0.11   the same, Tang server t2
@@ -23,6 +23,9 @@
 # VM host (VMHOST=sh3: virsh as its user) is asked for room itself before each new VM (room: ROOM_GB, ROOM_LOAD). PREFIX
 # (default u458) names the VMs, the network (PREFIX-net, SUBNET.0/24, default 10.85.0, NAT) and the folder on the VM host. CPUS: a VM's (2). The network's folder
 # is in RAM here (KIWI_LAB_DIR, default $XDG_RUNTIME_DIR/PREFIX-lab), keys as plain files, nothing in this computer's keyring.
+# The container (PREFIX-kiwi, BOX_IMAGE: a control image) sees that folder and this checkout and has no network: the VMs answer it
+# through one SSH connection to the VM host that this script keeps open, by their addresses in SUBNET alone (its ssh refuses every
+# other address and every name: the VM host itself is on somebody's local network).
 # The LUKS password and the console password are test values (LAB_PASSWORD).
 set -u
 VMHOST=${VMHOST:-lemlab}
@@ -39,9 +42,32 @@ fails=0
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 check() { if [ "$1" = 0 ]; then say "PASS $2"; else say "FAIL $2"; fails=$((fails + 1)); fi; }
 host() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; }
-# kiwi-server of this checkout on the lab's network: its own settings folder, no keyring, every ssh through the VM host
-lab() { env -u DISPLAY -u WAYLAND_DISPLAY XDG_CONFIG_HOME="$L/config" PATH="$L/bin:$PATH" KIWI_SSH_JUMP="$VMHOST" "$@"; }
-kiwi() { lab "$top/bin/kiwi-server" "$@"; }
+# kiwi-server of this checkout on the lab's network, in a container without a network: it knows the VM host by $L/jump alone, a
+# connection that stands already (ssh's ControlPath), and every ssh goes through that
+BOX=$P-kiwi BOX_IMAGE=${BOX_IMAGE:-$(podman images --sort created --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -m 1 '/kiwi-server-control:')}
+# Its ssh: a way through the VM host leads to SUBNET.* only, and the VM host itself is asked nothing but whether a port there answers
+FENCE='#!/bin/bash
+for a; do
+    case $w in 1) case $a in "[SUBNET."*"]":*|"SUBNET."*:*) w=ok ;; *) w=no; break ;; esac ;; esac
+    case $a in -W) w=1 ;; VMHOST) host=1 ;; *"/dev/tcp/SUBNET."*) port=1 ;; esac
+done
+if [ "$w" = no ] || { [ -n "$host" ] && [ "$w" != ok ] && [ -z "$port" ]; }; then echo "outside the lab: $*" >&2; exit 255; fi
+exec -a ssh /usr/bin/ssh.real "$@"      # (named ssh: its own ProxyJump calls that name again, so this)'
+box_up() {
+    ssh -O check -S "$L/jump" "$VMHOST" 2>/dev/null || { rm -f "$L/jump"; ssh -M -S "$L/jump" -o ControlPersist=yes -o BatchMode=yes -fN "$VMHOST" < /dev/null > /dev/null 2>&1; }
+    [ "$(podman inspect -f '{{.State.Running}}' "$BOX" 2>/dev/null)" = true ] && return 0
+    podman rm -f -i "$BOX" >/dev/null 2>&1
+    podman run -d --init --name "$BOX" --network none --security-opt label=disable -v "$L:$L" -v "$top:$top:ro" --entrypoint sleep "$BOX_IMAGE" infinity >/dev/null \
+        && podman exec "$BOX" sh -c "mkdir -p -m 700 /root/.ssh && printf 'Host %s\n  ControlPath %s\n  ControlMaster no\n' '$VMHOST' '$L/jump' > /root/.ssh/config
+            mv /usr/bin/ssh /usr/bin/ssh.real" \
+        && sed "s/SUBNET/$N/g; s/VMHOST/$VMHOST/g" <<<"$FENCE" | podman exec -i "$BOX" sh -c 'cat > /usr/bin/ssh && chmod 755 /usr/bin/ssh' \
+        || { say "FAIL no container for kiwi-server ($BOX_IMAGE)" >&2; return 1; }
+}
+lab() {         # [NAME=VALUE...] COMMAND: in that container
+    box_up || return 1
+    podman exec -i -e XDG_CONFIG_HOME="$L/config" -e KIWI_SSH_JUMP="$VMHOST" -e PYTHONDONTWRITEBYTECODE=1 -w "$L" "$BOX" env "$@"
+}
+kiwi() { lab ${REPORTS:+KIWI_AGENT_REPORTS="$REPORTS"} bash "$top/bin/kiwi-server" "$@"; }
 on() {          # ADDRESS COMMAND: as root on a lab machine, with the network's admin key
     ssh -o BatchMode=yes -o ConnectTimeout=10 -o ProxyJump="$VMHOST" -o IdentitiesOnly=yes -o IdentityAgent=none -i "$L/secrets/admin_ed25519" \
         -o UserKnownHostsFile="$L/secrets/known_hosts" -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR "core@$1" "sudo sh -c $(printf %q "$2")"; }
@@ -153,8 +179,7 @@ answers() {     # ADDRESS SECONDS: its SSH answers (the system, not the boot sys
 IMAGE=$(sed -n 's/^ *default: \(ghcr.io.*tang:.*\)/\1/p' "$top/modules/tang/module.yaml")
 fleet_up() {
     [ -f "$L/fleet.yaml" ] && return 0
-    mkdir -p "$L/secrets/luks" "$L/bin" "$L/config" && chmod 700 "$L" "$L/secrets"
-    printf '#!/bin/sh\nexit 1\n' > "$L/bin/secret-tool" && chmod 755 "$L/bin/secret-tool"     # nothing into this computer's keyring
+    mkdir -p "$L/secrets/luks" "$L/config" && chmod 700 "$L" "$L/secrets"
     ssh-keygen -q -t ed25519 -N '' -C "$P-lab" -f "$L/secrets/admin_ed25519"
     printf '%s' "$PW" > "$L/secrets/luks/$P-m.key" && chmod 600 "$L/secrets/luks/$P-m.key"
     cat > "$L/fleet.yaml" <<YAML
@@ -295,6 +320,7 @@ down() {
     host "for d in $P-tang $P-tang2 $P-m $P-core; do $V destroy \$d; $V undefine \$d --nvram; done
         for f in $D/*.con.pid; do [ -f \"\$f\" ] && kill \$(cat \"\$f\"); done
         $V net-destroy $NET; $V net-undefine $NET; rm -rf $D" >/dev/null 2>&1
+    ssh -O exit -S "$L/jump" "$VMHOST" 2>/dev/null; podman rm -f -i "$BOX" >/dev/null
     rm -rf "$L"
     say "the lab is gone: $P-tang, $P-tang2, $P-m, $P-core, $NET, $D on $VMHOST, $L here"
 }
@@ -707,7 +733,7 @@ print('    status: ' + ' | '.join(p)); sys.exit('may wait for its Tang servers' 
     mkdir -p "$L/reports"; kpy "
 from kiwiserver import facts
 print(remote.run(tgt('tang'), facts.SCRIPT).decode(errors='replace'))" > "$L/reports/$P-tang.txt"      # (what t1's machine agent reports)
-    KIWI_AGENT_REPORTS="$L/reports" kiwi unlock "$L/fleet.yaml" --all 2>&1 | sed 's/^/    /' | tee "$L/said.txt"
+    REPORTS=$L/reports kiwi unlock "$L/fleet.yaml" --all 2>&1 | sed 's/^/    /' | tee "$L/said.txt"
     grep -q "$P-m" "$L/said.txt"; check $? "unlock --all takes it"
     o=$(opens 90); check $? "...and it runs ($o)"
 

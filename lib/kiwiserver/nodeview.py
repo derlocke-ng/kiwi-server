@@ -162,7 +162,7 @@ class Login:
         if not re.fullmatch(r"/(?![/\\])[^\s\\]*", path):
             raise KiwiError("That is no place of the control page.")
         api, sent = self.api, self._token
-        headers = {"Host": api.u.netloc, "Accept": accept, "Cookie": "%s=%s" % (COOKIE, sent)}
+        headers = {"Host": api.u.netloc, "Accept": accept, "Cookie": "%s=%s" % (COOKIE, sent), "X-Kiwi-Can": "new-account"}
         data = None
         if method == "POST":
             data = urllib.parse.urlencode([(k, x) for k, v in dict(fields or {}, csrf=self.csrf).items() if v is not None

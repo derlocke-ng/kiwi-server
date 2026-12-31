@@ -439,6 +439,11 @@ elif sys.argv[1] == "enroll":
             self.assertIn("name of the new account", out["error"])
         got = self.call("GET", "/api/add?can=something-later,new-account")[1]
         self.assertTrue(got["new_account"])
+        for url in ("/controllers/add", "/add?kind=phone"):         # a place that Kiwi draws from its JSON: the word in a header
+            for can, there in ((None, False), ("something-later", False), ("something-later, new-account", True)):
+                place = self.call("GET", url, headers=dict({"Accept": "application/json"}, **({"X-Kiwi-Can": can} if can else {})))[1]
+                text = json.dumps(place, ensure_ascii=False)
+                self.assertEqual(("New account…" in text, '"new_account"' in text, '"when"' in text), (there,) * 3, (url, can))
         self.assertEqual({r["label"] for r in got["roles"]}, {"Admin", "Tech", "Viewer", "Operator"})
         self.assertEqual(got["person"]["device"][0]["choices"][-1]["label"], "New account…")
         self.assertTrue(self.call("GET", "/api/persons?can=new-account")[1]["choices"]["controller"]["new_account"])

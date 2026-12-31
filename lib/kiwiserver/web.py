@@ -5984,12 +5984,13 @@ def make_app(control: Control):
 
     def makes_accounts(request):
         """May this request make an account beside a device? A program (Kiwi, `kiwi-server control`) is offered it only when it says that
-        it knows its fields (`?can=new-account`, more words after a comma, unknown ones are no error): one of before would draw a choice
-        that it cannot send."""
+        it knows its fields (`?can=new-account`, or the header X-Kiwi-Can with every place it asks for; more words after a comma, unknown
+        ones are no error): one of before would draw a choice that it cannot send."""
         if not allowed(request, "accounts"):
             return False
         program = wants_json(request) or request.url.path.startswith("/api/")
-        return not program or "new-account" in (request.query_params.get("can") or "").split(",")
+        can = "%s,%s" % (request.query_params.get("can") or "", request.headers.get("x-kiwi-can") or "")
+        return not program or "new-account" in [w.strip() for w in can.split(",")]
 
     def add_choices(request, typed, controller=False):
         """Keep a failed submission editable even if Accounts went away while the form was open."""

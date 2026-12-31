@@ -6,6 +6,8 @@ import subprocess
 import sys
 import unittest
 
+import jinja2
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from kiwiserver import careful, facts, roles as rolesmod, targets, turns, util, windows  # noqa: E402
@@ -21,8 +23,8 @@ echo "podman $*" >> $d/calls
 case "$*" in
 "inspect -f x km-pihole") exit $(cat $d/nodns 2>/dev/null || echo 0) ;;
 "inspect -f {{.State.Running}} km-pihole") [ -e $d/stopped ] && echo false || echo true ;;
-"exec km-vpn-server timeout"*) printf "$(cat $d/list 2>/dev/null)" ;;
-"exec km-vpn-server cat /dev/shm/kiwi-masters/heard") printf "$(cat $d/mine)" ;;
+"exec km-vpn-server timeout"*) if [ -x $d/peer/tell ]; then $d/peer/tell; else printf "$(cat $d/list 2>/dev/null)"; fi ;;
+"exec km-vpn-server cat /dev/shm/kiwi-masters/heard") if [ -x $d/tell ]; then $d/tell; else printf "$(cat $d/mine)"; fi ;;
 "exec km-vpn-server cat /etc/wireguard/masters.state") cat $d/state 2>/dev/null ;;
 *"dig "*" _kiwi-turn.kiwi @127.0.0.1") [ ! -e $d/mute ] && grep -h '^192' $d/docker/km-pihole/names/turn.hosts | cut -d' ' -f1 ;;
 *"dig "*" _kiwi-turn-id.kiwi @"*) cat $d/turn_id 2>/dev/null ;;
@@ -47,7 +49,10 @@ class TestTurns(Base):
         f = self.net(standby=True)
         self.assertEqual({n: getattr(turns.other(h), "name", None) for n, h in f.hosts.items()},
                          {"gate": "gate-b", "gate-b": "gate", "sh3": None, "gate-c": None})
-        self.assertIsNone(turns.other(self.net(masters=1).hosts["gate"]))
+        alone = self.net(masters=1).hosts["gate"]
+        self.assertIsNone(turns.other(alone))
+        run = subprocess.run(["bash", "-s", "restart", "0"], input=turns.script(alone), text=True, timeout=5)
+        self.assertEqual(run.returncode, 0)
         for name, two in (("gate", True), ("gate-b", True), ("sh3", False), ("gate-c", False)):
             text = targets.window_restart_sh(f.hosts[name])
             self.assertEqual("master-turn.sh restart" in text, two, name)
@@ -81,7 +86,8 @@ class TestTurns(Base):
         for x in ("docker/km-pihole/names", "docker/km-vpn-server", "lib", "bin"):
             os.makedirs(os.path.join(d, x), exist_ok=True)
         write(d + "/stack.env", "STACK_DIR=%s/docker\nSTACK_PREFIX=km\nSTACK_RUNTIME=podman\n" % d)
-        write(d + "/docker/km-vpn-server/masters.conf", "# x\nname gate-b\naddress 10.8.0.2\nendpoint b.example.org:51823\n")
+        peer = ("gate-b", 2) if name == "gate" else ("gate", 1)
+        write(d + "/docker/km-vpn-server/masters.conf", "# x\nname %s\naddress 10.8.0.%d\nendpoint b.example.org:51823\n" % peer)
         self.other_is(list=LIST % 500, dns="10.8.0.2\n", mine="at 9\n10.8.0.5 1\nend\n")
         write(d + "/now", str(now))
         for x, text in (("podman", PODMAN % d), ("date", "#!/bin/bash\ncat %s/now\n" % d),
@@ -123,6 +129,176 @@ class TestTurns(Base):
 
     def waited(self):
         return int(util.read_text(self.d + "/now")) - self.now
+
+    def linked(self, dns=False):
+        """Use the rendered list writer on both sides of the simulated link."""
+        template = os.path.join(os.path.dirname(__file__), "../modules/vpn-server/masters.sh.j2")
+        for name, peer, ip in (("gate-b", "gate", "10.8.0.2"), ("gate", "gate-b", "10.8.0.1")):
+            self.machine(name)
+            if not dns:
+                self.other_is(nodns="1", mute="")
+                os.rmdir(self.d + "/docker/km-pihole/names")
+            os.symlink(os.path.join(self.tmp, peer), self.d + "/peer")
+            os.symlink("../script.sh", self.d + "/lib/master-turn.sh")
+            script = jinja2.Template(util.read_text(template)).render(
+                server_ip=ip, mesh_subnet="10.8.0.0/16", phones_subnet="", masters_port=51823, wg_mtu=1380, has_vpn_client=False)
+            tell = script[script.index("tell()"):script.index("serving=''")]
+            self.then("tell", """set -eu
+run=$PWD home=$PWD conf=$PWD/docker/km-vpn-server/masters.conf SLOW=30
+declare -A here=([10.8.0.5]=1) via=()
+%s
+tell 500
+cat heard""" % tell)
+
+    def controller(self):
+        h = self.net().hosts[os.path.basename(self.d)]
+
+        def run(tgt, text):
+            if text.endswith(careful.TURN_SCRIPT):
+                return subprocess.check_output(["sh", "-c", text.replace("/var/lib/kiwi-server", self.d + "/lib")],
+                                               env=dict(os.environ, PATH=self.d + "/bin:" + os.environ["PATH"],
+                                                        KIWI_STACK_ENV=self.d + "/stack.env"))
+            return b"bad\nstarted x\nshook 1\n" if text.endswith(careful.BACK_SCRIPT) else b"up 500\n"
+        return careful.look(h, run, lambda m: m.name)
+
+    def test_jobs_and_windows_see_the_same_turn_without_pihole(self):
+        self.linked()
+        gate = self.d
+        self.assertEqual(self.run_it("claim", 90, "job-one"), (0, ""))
+        self.assertIn("has a turn", self.controller())
+        self.d = self.tmp + "/gate-b"
+        self.then("onsleep", """[ "$(cat now)" -lt %d ] ||
+            PATH=$PWD/peer/bin:$PATH KIWI_STACK_ENV=$PWD/peer/stack.env bash peer/script.sh done job-one""" % (self.now + 15))
+        self.assertEqual(self.run_it("images"), (0, "waiting: gate reboots or updates"))
+        self.assertEqual(self.waited(), 15)
+        self.assertIn("has a turn", self.controller())
+        self.d = gate
+        self.assertEqual(self.controller(), "")
+        self.assertEqual(self.run_it("restart", self.now + 120), (1, "gate-b reboots or updates"))
+        self.d = self.tmp + "/gate-b"
+        self.run_it("done", "images")
+        self.d = gate
+        self.assertEqual(self.run_it("restart", self.now + 5400), (0, ""))
+        self.assertEqual(self.waited(), 0)
+
+    def test_a_turn_is_visible_before_the_second_look(self):
+        self.linked()
+        self.other_is(mine="at 5\nturn -\n10.8.0.5 1\nend\n")
+        os.rename(self.d + "/tell", self.d + "/later")
+        self.then("onsleep", "if [ -f later ]; then grep -c 'exec km-vpn-server timeout' calls > looks; mv later tell; fi")
+        self.assertEqual(self.run_it("restart", self.now + 150), (0, ""))
+        self.assertEqual(self.waited(), 1)
+        self.assertEqual(util.read_text(self.d + "/looks").strip(), "1")
+        self.assertIn("has a turn", self.controller())
+        self.run_it("done", "boot")
+        self.assertIn("has a turn", self.controller())
+        os.rename(self.d + "/tell", self.d + "/later")
+        self.other_is(mine=util.read_text(self.d + "/heard"))
+        self.run_it("done")
+        self.assertEqual(self.waited(), 2)
+        self.assertEqual(self.controller(), "")
+
+    def test_a_competing_turn_during_publication_makes_the_second_master_back_off(self):
+        self.linked()
+        self.d = self.tmp + "/gate-b"
+        self.other_is(mine="at 5\nturn -\n10.8.0.5 1\nend\n")
+        os.rename(self.d + "/tell", self.d + "/later")
+        self.then("onsleep", """
+            if [ -f later ]; then
+                mv later tell
+                PATH=$PWD/peer/bin:$PATH KIWI_STACK_ENV=$PWD/peer/stack.env bash peer/script.sh claim 90 job-one
+            else
+                ./tell > waiting
+                PATH=$PWD/peer/bin:$PATH KIWI_STACK_ENV=$PWD/peer/stack.env bash peer/script.sh done job-one
+            fi""")
+        self.assertEqual(self.run_it("restart", self.now + 1350), (0, "waiting: gate reboots or updates"))
+        self.assertIn("turn -\n", util.read_text(self.d + "/waiting"))
+        self.assertEqual(self.waited(), 16)
+
+    def test_a_stalled_list_does_not_confirm_a_turn(self):
+        self.machine()
+        self.other_is(nodns="1", mine="at 5\nturn -\n10.8.0.5 1\nend\n")
+        for args in (("claim", 90, "job-one"), ("restart", self.now + 120)):
+            self.assertEqual(self.run_it(*args), (1, "The VPN server did not confirm the turn."))
+            self.assertFalse(os.path.exists(self.d + "/lib/other-master-since.owner"))
+        self.assertEqual(self.waited(), 20)
+        self.then("onsleep", "echo 'at 6' > mine")
+        self.assertEqual(self.run_it("claim", 90, "job-two"), (1, "The VPN server did not confirm the turn."))
+
+    def test_a_controller_ignores_turns_in_another_stack(self):
+        self.machine()
+        self.then("bin/podman", """case "$*" in
+            ps*) echo kn-vpn-server; echo kn-pihole ;;
+            "exec kn-vpn-server "*) printf 'at 5\\nturn 127.1.2.3\\nend\\n' ;;
+            "exec kn-pihole "*) echo 192.0.2.1 ;;
+        esac""")
+        self.assertEqual(self.controller(), "")
+
+    def test_a_lost_timer_releases_the_listed_turn_only_after_two_idle_days(self):
+        self.linked()
+        self.assertEqual(self.run_it("claim", 90, "job-one")[0], 0)
+        self.other_is(now=str(self.now + turns.AWAY - 1))
+        self.assertIn("has a turn", self.controller())
+        self.other_is(now=str(self.now + turns.AWAY))
+        self.assertEqual(self.controller(), "")
+        self.assertEqual(self.run_it("claim", 90, "job-two")[0], 0)
+
+    def test_the_vpn_server_only_publishes_and_removes_its_own_file(self):
+        self.linked(dns=True)
+        path = self.d + "/docker/km-vpn-server/masters.turn"
+        text = "127.1.2.3\nThis file belongs to someone else.\n"
+        write(path, text)
+        self.assertEqual(self.controller(), "")
+        self.assertEqual(self.run_it("claim", 90, "job-one")[0], 0)
+        self.assertTrue(self.word())
+        self.run_it("done", "job-one")
+        self.assertEqual(util.read_text(path), text)
+
+    def test_a_new_turn_on_the_link_restarts_the_two_day_wait(self):
+        self.linked()
+        gate = self.d
+        self.d = self.tmp + "/gate-b"
+        self.assertEqual(self.run_it("claim", 90, "job-one")[0], 0)
+        self.d = gate
+        self.other_is(state="up 5 51823 gate-b\n")
+        self.assertEqual(self.run_it("restart", self.now + 120), (1, "gate-b reboots or updates"))
+        self.d = self.tmp + "/gate-b"
+        self.assertEqual(self.run_it("claim", 90, "job-one")[0], 0)
+        self.d = gate
+        for days, result in ((1, 1), (2, 0)):
+            later = self.now + days * turns.AWAY
+            self.other_is(now=str(later))
+            self.assertEqual(self.run_it("restart", later + 120)[0], result)
+
+    def test_a_silent_master_without_pihole_still_gets_two_days(self):
+        self.linked()
+        os.unlink(self.d + "/peer")
+        self.other_is(list="", state="down %d 51823 gate-b\n" % self.now)
+        for age, result in ((turns.AWAY - 1, 1), (turns.AWAY, 0)):
+            self.other_is(now=str(self.now + age))
+            self.assertEqual(self.run_it("restart", self.now + age + 120)[0], result)
+
+    def test_both_channels_work_during_a_module_update(self):
+        self.linked(dns=True)
+        self.assertEqual(self.run_it("claim", 90, "job-one")[0], 0)
+        self.assertTrue(self.word())
+        self.d = self.tmp + "/gate-b"
+        self.assertEqual(self.run_it("restart", self.now), (1, "gate reboots or updates"))
+        os.unlink(self.d + "/peer")
+        self.other_is(turn="192.0.2.1\n")
+        self.assertEqual(self.run_it("restart", self.now), (1, "gate reboots or updates"))
+
+    def test_only_a_whole_list_from_this_networks_other_master_counts(self):
+        self.machine()
+        turn = "turn 127.1.2.3\n"
+        for data in ("at 1\n" + turn, turn + "end\n", "at 1\nend\n" + turn, "at 1\n" + turn * 2 + "end\n",
+                     "at 1\nturn 127.1.2.3 extra\nend\n", "at 1\nturn 127.256.2.3\nend\n", "at 1\nturn 10.1.2.3\nend\n"):
+            self.other_is(list=data, mine=data)
+            self.assertEqual(self.run_it("restart", self.now), (1, "gate-b does not answer"), data)
+            self.assertEqual(self.controller(), "")
+        self.other_is(list="at 1\n" + turn + "end\n")
+        write(self.d + "/docker/km-vpn-server/masters.conf", "name elsewhere\naddress 10.8.0.3\n")
+        self.assertEqual(self.run_it("restart", self.now), (1, "gate-b does not answer"))
 
     def test_it_goes_at_once_while_the_other_one_carries_the_network(self):
         self.machine()
@@ -433,7 +609,7 @@ class TestTurns(Base):
             return r.stdout
         with careful.master_turn(h, run, lambda _: "gate") as take:
             take()              # first install, no window yet
-        write(path, "# master-turn.sh claim MINUTES OWNER\nexit 0")
+        write(path, "# kiwi-master-turn 2\n# master-turn.sh claim MINUTES OWNER\nexit 0")
         with careful.master_turn(h, run, lambda _: "gate") as take:
             take()
             self.assertTrue(self.word())

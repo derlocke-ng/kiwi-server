@@ -5,11 +5,8 @@ Sunday at 03:30 unless somebody chose another time, and nothing on them asked th
 once, without anybody there to notice. Now each asks the other one itself, over the link between the two (kiwi-modules'
 masters.sh). The control node is not needed for it, and may be off.
 
-`master-turn.sh` (SCRIPT) on both of them. A master has its turn when the other one answers over the link, its Pi-hole
-answers, it does not say that it stops, and the machines and devices this one hears are heard there too. Before that look it
-says that it wants its turn: a name that its own Pi-hole answers (_kiwi-turn.DOMAIN), which the other one asks for. Each says it
-before it looks, so two that want it at once see each other and neither goes; then the network's first master keeps its word
-and the second one takes it back.
+Each master announces its turn in the list of peers it hears. Pi-hole also answers _kiwi-turn.DOMAIN for older modules.
+Before the final check each master waits until its turn is visible. If both ask at once, the second master backs off.
 
 The other one is away, or not well: this one carries everyone and waits, until its window ends. Then it does without its
 update until the next window, unless the other one has been like that for two days (AWAY): then it goes, or it would never
@@ -34,8 +31,27 @@ LOOKS = 120                     # two seconds each, from a master's start: caref
 APART = 20                      # minutes between the two masters' last moments: a reboot, and its services up again
 LAST = (2, 2 + APART, 2 + 2 * APART)
 
+# Both the controller and the window read the list that masters.sh serves.
+# Only a complete list can announce a turn. Older modules omit the turn row.
+HEARD = r"""awk '
+    NR == 1 && /^at [0-9]+$/ {header = 1; print; next}
+    $1 == "at" || end {bad = 1}
+    /^end$/ {end = 1; next}
+    $1 == "turn" {
+        if (turn || NF != 2) bad = 1
+        if ($2 != "-") {
+            if (split($2, a, /[.]/) != 4 || a[1] != "127") bad = 1
+            for (i = 2; i <= 4; i++) if (a[i] !~ /^[0-9]+$/ || length(a[i]) > 3 || a[i] > 255) bad = 1
+        }
+        turn = $2
+        next
+    }
+    $1 ~ /^[0-9.]+$/ {print $1}
+    END {if (NR && (!header || !end || bad)) print "cut"; else if (turn) print "turn", turn}
+'"""
+
 SCRIPT = r'''#!/bin/bash
-# kiwi-master-turn 2
+# kiwi-master-turn 3
 # kiwi-server: two masters in use, one after the other in their own maintenance windows (turns.py). It asks %(other)s itself,
 # over the link between the two; the control node is not needed.
 #   master-turn.sh restart END OWNER    before the reboot of its window, which ends at END (seconds since 1970): waits for its turn.
@@ -50,6 +66,7 @@ KIWI_STACK_ENV=${KIWI_STACK_ENV:-/etc/kiwi-server/stack.env}
 [ -r "$KIWI_STACK_ENV" ] && . "$KIWI_STACK_ENV"
 rt=${STACK_RUNTIME:-podman} vpn=${STACK_PREFIX:-km}-vpn-server dns=${STACK_PREFIX:-km}-pihole
 names=${STACK_DIR:-/nonexistent}/$dns/names file=$names/turn.hosts conf=${STACK_DIR:-/nonexistent}/$vpn/masters.conf
+notice=${conf%%.conf}.turn
 boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 
 put() { # [LINE]: the file as a whole (dnsmasq reads a changed one within a second; one with a dot it does not read)
@@ -62,32 +79,73 @@ put() { # [LINE]: the file as a whole (dnsmasq reads a changed one within a seco
     chmod 0644 "$new" && mv -f "$new" "$file" || { rm -f "$new"; return 1; }
 }
 ask() { "$rt" exec "$dns" dig +short +norecurse +time=2 +tries=2 "$1" "@$2" 2>/dev/null </dev/null | grep -E '^[0-9.]+$'; }     # NAME ADDRESS
-%(skip)sunclaim() { if grep -q '^[0-9]' "$file" 2>/dev/null; then put; fi; }
-gone() { # its Pi-hole no longer answers its word: whoever asks right after (careful.look, before the other master's turn) reads none
-    local n
-    for n in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(ask "$name" 127.0.0.1)" ] || return 0; sleep 1; done
+%(skip)sheard() { %(heard)s; }
+local_list() { "$rt" exec "$vpn" cat /dev/shm/kiwi-masters/heard 2>/dev/null </dev/null | heard; }
+listed() { local_list | sed -n '/^cut$/p; s/^turn //p'; }
+generated() {
+    [[ -f $notice && ! -L $notice && $(cat "$notice") =~ ^kiwi-master-turn\ 127(\.[0-9]{1,3}){3}$ ]]
 }
-claim() { # 0: its Pi-hole answers that this master wants its turn, so whoever looks from now on sees it
+unclaim() {
+    if grep -q '^[0-9]' "$file" 2>/dev/null && ! put; then
+        [ "$1" = idle ] && rm -f "$file" || return 1
+    fi
+    if generated; then rm -f "$notice"; fi
+}
+gone() {
     local n
+    for n in {1..10}; do
+        if [[ $(listed) != 127.* ]] && { [ ! -f "$file" ] || [ -z "$(ask "$name" 127.0.0.1)" ]; }; then return 0; fi
+        sleep 1
+    done
+}
+publish() {
+    # The VPN server reads the same directory after a container restart.
+    # Return 1 when the module does not report turns and 2 when publication fails.
+    local new n shown
+    [ -s "$conf" ] || return 1
+    if [ -e "$notice" ] || [ -L "$notice" ]; then generated || return 2; fi
+    if ! grep -Fxq "kiwi-master-turn $address" "$notice" 2>/dev/null; then
+        new=$(mktemp "$notice.XXXXXX") || return 2
+        echo "kiwi-master-turn $address" > "$new" && mv -f "$new" "$notice" || { rm -f "$new"; return 2; }
+    fi
+    # Wait for the list that the other master can actually read.
+    for n in {1..10}; do
+        shown=$(listed)
+        if [ "$n" = 1 ] && [ -z "$shown" ]; then return 1; fi
+        [ "$shown" != "$address" ] || return 0
+        sleep 1
+    done
+    return 2
+}
+claim() {
+    local n containers via=0
+    publish || via=$?
+    if ! "$rt" inspect -f x "$dns" >/dev/null 2>&1; then
+        containers=$("$rt" ps -a --format '{{.Names}}' 2>/dev/null) || fail "The container list could not be read."
+        grep -Fxq "$dns" <<<"$containers" && fail "Its own Pi-hole could not be checked."
+        [ "$via" != 0 ] || return 0
+        [ "$via" = 1 ] || fail "The VPN server did not confirm the turn."
+        [ "$1" = job ] || return 1
+        echo "This master has no Pi-hole. It takes its turn without its word."
+        return 0
+    fi
     grep -Fxq "$stamp" "$file" 2>/dev/null || put "192.0.2.1 $name" || return 1
     for n in 1 2 3 4 5 6 7 8 9 10; do [ -z "$(ask "$name" 127.0.0.1)" ] || return 0; sleep 1; done
     return 1
 }
-heard() { # what a master hears, from masters.sh's list: "at LOOKS", then an address a line
-    awk '$1 == "at" {print; next} $1 == "end" {whole = 1; next} $1 ~ /^[0-9.]+$/ {print $1} END {if (!whole) print "cut"}'
-}
 look() { # why it is not this master's turn, a word; nothing when the other one carries the network now
-    local at theirs mine n
+    local at theirs mine n id
     at=$(sed -n 's/^address //p' "$conf" 2>/dev/null)
-    [ -n "$at" ] || { echo away; return; }
+    [[ $at =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && [ "$(sed -n 's/^name //p' "$conf")" = "$other" ] || { echo away; return; }
     # shellcheck disable=SC2016
     theirs=$("$rt" exec "$vpn" timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -c 262144 <&3' _ "$at" "$list" 2>/dev/null </dev/null | heard)
-    case $theirs in 'at '*cut|cut|'') echo away; return ;; esac
+    case $theirs in *cut|'') echo away; return ;; esac
+    id=$(sed -n 's/^turn \(127\..*\)/\1/p' <<<"$theirs")
+    if [ -n "$id" ]; then echo "turn $id"; return; fi
     if "$rt" inspect -f x "$dns" >/dev/null 2>&1; then
         [ -n "$(ask pi.hole "$at")" ] || { echo dns; return; }
         [ -z "$(ask "_kiwi-leaving.$domain" "$at")" ] || { echo leaving; return; }
         if ask "$name" "$at" | grep -Fxq 192.0.2.1; then
-            local id
             id=$(ask "_kiwi-turn-id.$domain" "$at" | head -1)
             echo "turn ${id:-legacy}"
             return
@@ -96,7 +154,7 @@ look() { # why it is not this master's turn, a word; nothing when the other one 
     # every machine and device this one hears is heard there. Four minutes after its start (%(looks)d looks) WireGuard has
     # renewed every session that is in use (careful.LATE): the ones that are missing then have left it, and one is enough
     n=$(sed -n '1s/^at \([0-9]*\).*/\1/p' <<<"$theirs")
-    mine=$("$rt" exec "$vpn" cat /dev/shm/kiwi-masters/heard 2>/dev/null </dev/null | heard | grep -v ' \|cut')
+    mine=$(local_list | grep -v ' \|cut')
     [ -n "$mine" ] || return 0
     [ "${n:-0}" -ge %(looks)d ] && grep -qv ' ' <<<"$theirs" && return 0
     [ -z "$(grep -vxF -f <(printf '%%s\n' "$theirs") <<<"$mine")" ] || echo nobody
@@ -174,7 +232,7 @@ fi
 read -r holder timer started written 2>/dev/null < "$since.owner" || holder=''
 release() {
     # If the last attempt cannot allocate a temporary file, remove only our generated word.
-    unclaim || { [ "$1" = idle ] && rm -f "$file" || return 1; }
+    unclaim "$1" || return 1
     rm -f "$since.owner"
     [ -z "$timer" ] || systemctl stop "kiwi-master-turn-over-$timer.timer" >/dev/null 2>&1
     gone
@@ -230,7 +288,8 @@ echo "$owner $token $boot $(date +%%s)" > "$since.owner.new" && mv -f "$since.ow
 [ -z "$timer" ] || systemctl stop "kiwi-master-turn-over-$timer.timer" >/dev/null 2>&1
 timer=$token
 # A separate address identifies this timer. Older masters still see the same turn word.
-stamp="127.$((16#${token:0:2})).$((16#${token:2:2})).$((16#${token:4:2})) _kiwi-turn-id.$domain"
+address="127.$((16#${token:0:2})).$((16#${token:2:2})).$((16#${token:4:2}))"
+stamp="$address _kiwi-turn-id.$domain"
 [ "$1" = claim ] && [ -n "$holder" ] || trap release EXIT
 trap 'exit 1' TERM INT HUP
 case $1 in
@@ -244,11 +303,7 @@ restart|images)
     if [ "$1" = images ]; then systemd-run --quiet --collect --on-active=6h --unit=kiwi-master-turn-again systemctl start --no-block kiwi-stack-update.service >/dev/null 2>&1; fi
     exit 1 ;;
 claim)
-    if ! "$rt" inspect -f x "$dns" >/dev/null 2>&1; then
-        containers=$("$rt" ps -a --format '{{.Names}}' 2>/dev/null) || fail "The container list could not be read."
-        grep -Fxq "$dns" <<<"$containers" && fail "Its own Pi-hole could not be checked."
-        echo "This master has no Pi-hole. It takes its turn without its word."
-    elif ! claim; then
+    if ! claim job; then
         [ "$("$rt" inspect -f '{{.State.Running}}' "$dns" 2>/dev/null)" = false ] &&
             grep -Fxq "$stamp" "$file" 2>/dev/null || fail "Its own Pi-hole did not confirm the turn."
         echo "Its own Pi-hole is stopped. It takes its turn without its word. Its Pi-hole will announce the turn when it starts."
@@ -312,7 +367,7 @@ def script(host):
     masters = host.fleet.masters()
     return SCRIPT % {"other": shlex.quote(o.name), "first": 1 if host.name == masters[0].name else 0, "last": last(host),
                      "domain": shlex.quote(str(host.domain or "home")), "name": NAME, "since": SINCE, "away": AWAY, "images": IMAGES, "looks": LOOKS,
-                     "skip": updateskip.CHECK.lstrip("\n")}
+                     "skip": updateskip.CHECK.lstrip("\n"), "heard": HEARD}
 
 
 def files(host):

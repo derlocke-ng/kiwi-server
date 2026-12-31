@@ -1668,6 +1668,7 @@ step_tang_lost() {
         say "-- $mode, one of two required, t2 $t2"
         t2_net there; way_m $mode 1; check $? "bound to both ($(kids_m | wc -w) keys), Boot SSH out"
         [ $t2 = there ] || t2_net away; check $? "t2 is $t2 for the machine"
+        sleep 150       # (a report from after the last binding: without one the control node takes this for the same trouble, and waits half an hour)
         t=$(key_of $T1 t1); b=$(binds_run); lose_t1; check $? "t1's folder is emptied, t1 runs again"
         o=$(within 1200 new_key_in "$t"); check $? "bound to its new key on t1 ($o)"
         say "     Boot SSH: $(recorded); $(images_ssh)"
@@ -1676,7 +1677,7 @@ step_tang_lost() {
         o=$(start_as $mode); check $? "a power cut: $o"
     done; done
     t2_net there; say "-- both required, and t2's machine off while t1 loses its keys"
-    way_m automatic 2; check $? "bound to both with the emergency key, Boot SSH out"
+    way_m automatic 2; check $? "bound to both with the emergency key, Boot SSH out"; sleep 150
     host "$V destroy $P-tang2 >/dev/null"; t=$(key_of $T1 t1); b=$(binds_run); n=$(epoch); lose_t1; check $? "t2's machine is off, t1's folder is emptied"
     sleep 400; [ "$n" = "$(epoch)" ]; check $? "nothing changed on its disk while t2 is away (header $n -> $(epoch))"
     say "     its agent: $(agent_says); bindings started by the control node: $(($(binds_run) - b))"

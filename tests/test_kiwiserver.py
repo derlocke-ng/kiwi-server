@@ -28925,7 +28925,8 @@ class TestFirstRunPage(StoreBase):
         self.assertIn(uimod.local_time("2026-11-13T02:10:05Z"), body)          # (as Kiwi Server has it: the page said UTC)
         with mock.patch.object(util, "zone", return_value=util.zone_named("Pacific/Auckland")), \
                 mock.patch.object(self.c, "schema", return_value=catalogue):                    # (13 h ahead there in November)
-            self.assertIn("Fri 13 Nov 15:10", self.ask("/backups/papaya", cookie=cookie)[1])
+            # (with its year once it is another year there: noon UTC on New Year's Eve is 2027 in Auckland)
+            self.assertRegex(self.ask("/backups/papaya", cookie=cookie)[1], "Fri 13 Nov (2026 )?15:10")
         self.assertRegex(body, r'<h2 title="cloud">[^<]*Nextcloud')         # (an app by its name)
         self.assertIn("Nothing found on backup.fig.home", body)
         self.assertIn("What it has now is replaced", body)

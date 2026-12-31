@@ -1016,6 +1016,21 @@ esac
                 self.assertNotIn("luks bind", self.read("clevis"))
                 self.assertFalse(os.path.exists(self.t + "/state/unlock.before"))
 
+    def test_the_replaced_binding_stays_when_the_new_one_is_gone(self):
+        """Its LUKS header was put back from a copy while the note was there: the old binding is the last one."""
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}'
+        self.clevis_stub()
+        self.w("slots", "1: sss {}\n")
+        self.w("state/unlock.slot", "2\n")
+        self.w("state/unlock.sum", "%s\n" % hashlib.sha256(policy.encode()).hexdigest())
+        self.w("state/unlock.before", "1 \n%s\n1\n" % hashlib.sha256(policy.encode()).hexdigest())
+        tool = self.read("bin/clevis")
+        self.w("bin/clevis", 'if [ "$1 $2" = "luks bind" ]; then exit 1; fi\n' + tool, 0o755)       # (and no new one can be made now)
+        self.with_unlock(policy)
+        self.run_agent()
+        self.assertEqual((self.read("slots"), self.read("state/unlock.slot")), ("1: sss {}\n", "1\n"))
+        self.assertFalse(os.path.exists(self.t + "/state/unlock.sum"))         # (known as the old one: it is bound anew when that can be done)
+
     def test_shut_off_right_after_the_disk_was_unbound(self):
         """The binding is gone, its notes are not: they were kept for ever, and the same policy given back was taken for bound."""
         policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}'

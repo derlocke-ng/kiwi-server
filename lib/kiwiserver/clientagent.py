@@ -708,13 +708,15 @@ all_settled() { # the note goes only when nothing is left over. Status 1: it sta
 settle() {      # Shut off in the middle of a new binding: which of the two stays (with both there is no room for another in a small header). The new
     # one when the old one is gone, that went only after the proof, or when its Tang servers open the disk now: the old ones may be what went away.
     # Else the old one, when that opens it. Neither now: both stay, asked again in five minutes. Sets $slot. Status 1: not settled yet
-    local new left made
+    local new left made old
     [ -n "$slot" ] && [ -s "$st/unlock.before" ] || return 0
     left=$(left_over) || { : > "$st/unlock.tried"; return 1; }
-    made=$(sed -n 2p "$st/unlock.before")
+    made=$(sed -n 2p "$st/unlock.before") old=$(sed -n 3p "$st/unlock.before")
     for new in $left; do
-        if [ "$new" = "$(sed -n 3p "$st/unlock.before")" ]; then clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1      # (replaced, by $slot)
-        elif slot_gone "$dev" "$slot"; then slot=$new; bound_by "$slot" "$made" || return 1
+        if slot_gone "$dev" "$slot"; then
+            [ "$new" != "$old" ] || made=       # (the replaced one is all there is, by a header put back: it stays, and is bound anew)
+            slot=$new; bound_by "$slot" "$made" || return 1
+        elif [ "$new" = "$old" ]; then clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1      # (replaced, by $slot)
         elif tang_opens "$new"; then
             clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1
             slot=$new; bound_by "$slot" "$made" || return 1

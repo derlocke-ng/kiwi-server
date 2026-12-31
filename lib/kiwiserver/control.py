@@ -9718,8 +9718,19 @@ class Control:
 
     def accounts_give(self):
         """Can an account have a role here? Not while the Accounts app only stands in a machine's settings: a network that is being set up
-        has nobody's account yet, and roles that counted then would leave every controller without one."""
-        return self.has_accounts() and not self.accounts_wait()
+        has nobody's account yet, and roles that counted then would leave every controller without one. That has to be sure: an installed
+        machine whose settings have an error is in a phase before its install too (machtable.FRESH), and there a name that gave no role
+        would let somebody's phone in as an admin's."""
+        if not self.has_accounts():
+            return False
+        if self.role_groups():                  # (the accounts said somebody's groups before)
+            return True
+        on = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if "accounts" in (h.get("modules") or [])]
+        try:
+            applied = fleetstate.read(self.fleet_dir, strict=True).get("applied") or {}
+        except KiwiError:
+            return True
+        return not on or any(n in applied for n in on)
 
     def has_jabber_join(self):
         """Jabber's sign-up page runs somewhere (xmpp: invites or requests). The list does not say

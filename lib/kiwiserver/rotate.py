@@ -1030,16 +1030,19 @@ def pc_tang_done(fleet, name, unlock, servers, say=util.say):
     """Its disk is bound to its new keys: the ones before are gone."""
     from . import clientagent, tangkeys, unlock as unlockmod
     with _one(fleet, "pc:" + name):
-        expected = tangkeys.unlock_json(fleet, tangkeys.RENEWED).get(name)
         reports = os.environ.get("KIWI_AGENT_REPORTS")
         row = clientagent.rows(reports, [name])[0] if reports else {}
         facts = row.get("facts") or {}
-        if row.get("state") != "on" or expected != [facts.get("bound_to"), facts.get("away_to", "")] or \
-                expected != _pc_binding(fleet, name, unlock, servers, tangkeys.unlock_json(fleet, tangkeys.ADVS)):
+        # What its Tang servers have for it now, never what was heard before: a profile made while one was away names the key before
+        away = _pc_away(name, unlock, servers)
+        targets = [(r, servers[r][0], pc_keys(name, unlock)) for r in _pc_rings(name, unlock, servers)] + [(r, s, [name]) for r, s in away]
+        home, other = _pc_binding(fleet, name, unlock, servers, {"%s/%s" % (s.name, r): tangkeys.advs(fleet, s, r, names, fresh=True) for r, s, names in targets})
+        # (no second slot: Away from home is new or Off, its LUKS header has no room, or it runs an OS image. One for the key before stays in the way)
+        if row.get("state") != "on" or not home or facts.get("bound_to") != home or facts.get("away_to", "") not in ("", other):
             raise KiwiError("The laptop has yet to confirm its new disk binding.")
         for r in _pc_rings(name, unlock, servers):
             unlockmod.retire(servers[r][0], r, pc_keys(name, unlock))
-        for r, s in _pc_away(name, unlock, servers):
+        for r, s in away:
             unlockmod.retire(s, r, [name])
         tangkeys.note_renewed(fleet, name, False)
         tangkeys.unlend(fleet, servers, [name])

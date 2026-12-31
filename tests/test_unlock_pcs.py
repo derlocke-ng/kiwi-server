@@ -369,6 +369,30 @@ class TestOnTheControlNode(FormsBase):
             row["facts"], row["seen"] = {"unlock": "bound"}, 20000      # an agent from before says nothing: left alone
             self.assertEqual((self.c.pc_bind_tick(now=20010), ran), ([], []))
 
+    def test_a_new_key_is_not_left_half_done_when_away_from_home_changed(self):
+        """Its two policies were noted with the new key. Away from home was set to Off before its next report: they never came together again, and
+        the key before answered on at home (lab, 31 Dec 2026)."""
+        import base64
+        import hashlib
+        import subprocess
+        self.log_in()
+        f, ran = self.network(), []
+        home, one = (hashlib.sha256(x).hexdigest()[:12] for x in (b'{"t":1}', b'{"t":1,"away":1}'))
+        run = lambda argv, **k: ran.append(argv[len(self.c.kiwi) + 2:]) or subprocess.CompletedProcess(argv, 1, "", "not yet")     # noqa: E731
+        unlock, more = b"unlock " + base64.b64encode(b'{"t":1}') + b"\n", b"unlock_away " + base64.b64encode(b'{"t":1,"away":1}') + b"\n"
+        for profile, facts, asked in ((unlock, {}, 2), (unlock + more, {"away_full": one}, 2), (unlock + more, {"away_boot": "image"}, 2), (unlock, {"away_to": "0123456789ab"}, 0),
+                                      (unlock + more, {"away_to": "0123456789ab", "away_full": one}, 0)):
+            row = {"name": "dev-1", "state": "on", "facts": dict(facts, bound_to=home)}
+            tangkeys.note_renewed(f, "dev-1", [home, "ba9876543210"])
+            del ran[:]
+            self.c.__dict__.pop("_pc_bound_asked", None)
+            with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (profile, "x")), \
+                    mock.patch("kiwiserver.control.subprocess.run", run), mock.patch.object(self.c, "_sync_store", lambda: None), mock.patch.object(util, "warn"):
+                for now in range(1000, 2260, 60):           # 21 reports, one a minute
+                    row["seen"] = now - 10
+                    self.c.pc_bind_tick(now=now)
+            self.assertEqual(ran, [["tang", "dev-1", "--bound"]] * asked, facts)
+
     def test_its_slot_for_away_from_home_is_bound_the_same_way(self):
         """Only the two new bindings together allow retirement."""
         import base64

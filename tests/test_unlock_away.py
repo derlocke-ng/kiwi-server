@@ -416,12 +416,18 @@ class TestACopiedHeader(Base):
         other = away.policy(f, s, "dev-1", {"unlock": u}, cli._pc_adv(f))
         have, more = binding(f, home, other)
         with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.tmp):
-            clientagent.keep(self.tmp, "dev-1", ("bound_to %s\naway_full %s" % (have, more)).encode())
-            with self.assertRaises(KiwiError):
-                rotate.pc_tang_done(f, "dev-1", u, s)
-            clientagent.keep(self.tmp, "dev-1", ("bound_to %s\naway_to %s" % (have, more)).encode())
-            rotate.pc_tang_done(f, "dev-1", u, s, say=lambda *_a: None)
-        self.assertEqual([x[0] for x in self.asked if x[1] == "done"], ["infra", "infra-public"])
+            for report in ("bound_to %s\naway_to 0123456789ab\naway_full %s" % (have, more), "bound_to 0123456789ab\naway_to %s" % more):
+                clientagent.keep(self.tmp, "dev-1", report.encode())            # (one of its two slots is for the key before)
+                with self.assertRaises(KiwiError):
+                    rotate.pc_tang_done(f, "dev-1", u, s)
+            self.assertEqual([x for x in self.asked if x[1] == "done"], [])
+            for report, there in (("bound_to %s\naway_to %s" % (have, more), ["infra", "infra-public"]), ("bound_to %s\naway_full %s" % (have, more), ["infra", "infra-public"]),
+                                  ("bound_to %s" % have, ["infra"])):           # (both; no room for the second; Away from home is Off by now)
+                clientagent.keep(self.tmp, "dev-1", report.encode())
+                tangkeys.note_renewed(f, "dev-1", ["0123456789ab", "ba9876543210"])
+                rotate.pc_tang_done(f, "dev-1", dict(u, away="off") if there == ["infra"] else u, s, say=lambda *_a: None)
+                self.assertEqual(([x[0] for x in self.asked if x[1] == "done"], tangkeys.renewed(f)), (there, []), report)
+                self.asked[:] = [x for x in self.asked if x[1] != "done"]
         del self.asked[:]
         rotate.pc_tang(f, "dev-book", f.raw["clients"]["dev-book"]["unlock"], s, say=lambda *_a: None)
         self.assertEqual(self.at_the_port(), set())

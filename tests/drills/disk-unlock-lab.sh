@@ -1670,8 +1670,9 @@ pressed() {     # a power cut of the machine: it waits, and Unlock disk on its p
 step_tang_off() {
     say "== A Tang server that is switched off runs on after an Apply: Unlock disk needs it"
     local ON_CTL=1 o
-    rings_on "hosts[P + '-m']['unlock'].update(rings=['t1'], threshold=1, at_boot='automatic', minutes=1)"; apply_page tang >/dev/null; apply_page m >/dev/null
-    settled; check $? "bound to t1 alone, Boot SSH out"
+    rings_on "hosts[P + '-m']['unlock'].update(rings=['t1'], threshold=1, at_boot='automatic', minutes=1)"; apply_page tang >/dev/null
+    for o in 1 2 3; do apply_page m >/dev/null; settled; keys_there 1 && break; tang_start >/dev/null; done
+    keys_there 1 && bound_to_key "$(key_of $T1 t1)"; check $? "bound to t1 alone, Boot SSH out"       # (else t2's emergency key opens it, and nothing is proven)
     kiwi ring "$L/fleet.yaml" t1 off 2>&1 | tail -n 1 | command cut -c1-200; { ring_runs && ! always; }; check $? "t1 is switched off: it runs and answers for nobody"
     o=$(pressed); check $? "before any Apply: $o"
     apply_page tang; check $? "Apply on its machine is done"

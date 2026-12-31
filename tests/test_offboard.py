@@ -595,7 +595,7 @@ class OffboardTest(WebBase):
         rec = offboard.Offboarding(self.c).under_way()[0]
         for step in rec["steps"]:
             step.update({"state": "ok"} if step["state"] != "skipped" else {"why": offboard.UNKNOWN})
-        self.assertEqual({s["key"]: s["why"] for s in offboard.Offboarding(self.c).under_way()[0]["steps"]}["ssh"], "They held the network's data")
+        self.assertEqual({s["key"]: s.get("why") for s in offboard.Offboarding(self.c).under_way()[0]["steps"]}["ssh"], "They held the network's data")
         left = sum(s["state"] == "skipped" for s in rec["steps"])
         self.assertGreater(left, 0)
         self.assertRegex(ui.offboard_rows([rec])[0]["sub"], r"^3 of 3 done · %d not rotated · \d by hand$" % left)

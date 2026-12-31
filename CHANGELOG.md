@@ -16,7 +16,7 @@
 - Kiwi turns off **Boot SSH** on servers that can start with Tang alone: with the first apply after a start that Tang unlocked. The control node keeps Boot SSH. Your own settings still apply. To keep Boot SSH on, use the switch in **Disk unlock** or set `unlock.ssh: true` under `defaults:`.
 - **Boot SSH** also stays on machines set to *On demand* or *Planned restarts*, and where a Tang server is not on the machine's own LAN. Kiwi turns it on again when a machine comes to need it.
 - **A Tang server that moves to another machine:** *Apply all* takes the new machine first, then the ones it unlocks, and the old one last. If a disk still needs the old one, that machine is skipped and the job says why.
-- **Remove** of the machine with the only Tang server turns Boot SSH on again first on the machines it unlocks, and names those that do not answer.
+- **Remove** of the machine with the only Tang server turns Boot SSH on again first on the machines it unlocks, and names those that do not answer. So does an apply of only the machine that gives its Tang server up.
 - **A Tang server installed again without its keys:** the control node binds the disks to its new keys.
 - **After a master restarts, its devices are back at once.** With Podman some took up to two minutes (measured in a lab: 127 to 133 seconds before, 0 to 6 now). On a master with Docker the link to the other master comes back after a restart too.
 - **Add smartphone / Add PC**: *Controller* picks a group that opens the admin services and offers only those. Whom a device is for is asked only when there is somebody to choose.

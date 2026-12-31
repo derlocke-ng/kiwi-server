@@ -134,6 +134,7 @@ class TestAnApplyOfAll(Moves):
     def setUp(self):
         super().setUp()
         self.events, self.asked, self.said, self.prints, self.agent, self.silent = [], ([], False), (lambda *a, **k: []), b"", None, set()
+        self.no_room = ()
 
     def apply(self, *args):
         """An apply through stand-ins for SSH; a bind works where the Tang server's machine was applied and is not `silent`."""
@@ -146,8 +147,15 @@ class TestAnApplyOfAll(Moves):
                     raise KiwiError("%s: timed out" % servers[r][0].name)
             self.bound(h.name)
             return True
+        def boot_ssh(h, tgt):
+            if h.name in self.away:
+                raise remote.Unreachable("%s: timed out" % h.name)
+            self.events.append("ssh " + h.name)
+            if h.name in self.no_room:
+                raise KiwiError("%s: the boot partition is full" % h.name)
+            unlock._boot_ssh_is(h, "there")
         self.agent = lambda name: self.up.update({name: list(config.serves_rings(self.f.hosts[name]))})
-        with mock.patch.object(unlock, "bind", bind), mock.patch.object(cli, "tang_away", lambda h, tgt, s, e: self.events.append("silent " + h.name)), \
+        with mock.patch.object(unlock, "boot_ssh", boot_ssh), mock.patch.object(unlock, "bind", bind), mock.patch.object(cli, "tang_away", lambda h, tgt, s, e: self.events.append("silent " + h.name)), \
                 mock.patch.object(cli, "data_disk_keys"), mock.patch.object(rings, "after_apply"), mock.patch.object(cli, "without_tang"), \
                 mock.patch("kiwiserver.address.settle", lambda h, tgt, *a, **k: tgt):
             return turns.TestUpdateTakesThemInTurn.run_cli(self, "apply", self.f.path, *args)
@@ -201,6 +209,41 @@ class TestAnApplyOfAll(Moves):
                 rc, out, err = self.apply(*flags, "alma", "cedar")
                 self.assertEqual((rc, sorted(self.ran())), (0, ["alma", "cedar"]), out + err)
 
+    def test_whom_it_opens_goes_by_the_disks_and_not_by_the_settings_of_now(self):
+        for change in (HERE, OTHER, dict(alma=runs(), bert={"unlock": {}})):
+            self.net(**change)
+            self.assertEqual([rings.opened_only_by(self.f, n) for n in ("alma", "dora", "cedar")], [["bert"], [], []], change)
+            self.bound("bert")
+            self.assertEqual(rings.opened_only_by(self.f, "alma"), [], change)
+            util.write_text(self.f.resolve_path(tangkeys.APPLIED), "{}")
+
+    def test_who_it_still_opens_gets_boot_ssh_back_first(self):
+        """Applied by itself it goes, and Boot SSH was out of bert, as Tang opened it alone: nothing but its screen was left there."""
+        gives_up = "alma gives up the Tang server that unlocks bert. Until bert is applied, its disk opens only with its LUKS password"
+        dark = "bert did not get back its Boot SSH: it waits at its screen until an Apply"
+        for change in (HERE, OTHER):
+            for flags in (["alma"], ["--careful", "alma"], ["alma", "--ssh", "core@alma"]):
+                for word, case in (("gone", ""), ("", ""), ("there", ""), ("gone", "away"), ("gone", "full")):
+                    self.setUp()
+                    self.net(**change)
+                    unlock._boot_ssh_is(self.f.hosts["bert"], word)
+                    self.away, self.no_room = {"bert"} if case == "away" else frozenset(), ("bert",) if case == "full" else ()
+                    rc, out, err = self.apply(*flags)
+                    with self.subTest(change=change, flags=flags, word=word, case=case):
+                        self.assertEqual(rc, 0, out + err)
+                        self.assertIn(gives_up, err)
+                        got = [e for e in self.events if e in ("ssh bert", "role alma")]
+                        self.assertEqual(got, ["role alma"] if word == "there" or case == "away" else ["ssh bert", "role alma"])
+                        self.assertEqual(dark in err, bool(case))
+                        self.assertEqual("bert: Boot SSH is back, as alma stops unlocking it" in out, word != "there" and not case)
+        # switched off by a person: that one's to know. And an apply of all: bert is bound anew before that, nothing is asked for
+        for change, flags in ((dict(HERE, bert={"unlock": {"rings": ["home"], "ssh": False}}), ["alma"]), (HERE, [])):
+            self.setUp()
+            self.net(**change)
+            unlock._boot_ssh_is(self.f.hosts["bert"], "gone")
+            rc, out, err = self.apply(*flags)
+            self.assertEqual((rc, [e for e in self.events if e.startswith("ssh ")]), (0, []), out + err)
+
     def test_two_that_open_each_other_both_give_it_up(self):
         """Neither could go first: each disk is bound to the new Tang server before either gives its own up."""
         before = dict(alma=on_lan(2, unlock={"rings": ["house"]}, **runs("home")), bert=on_lan(3, unlock={"rings": ["home"]}, **runs("house")))
@@ -229,6 +272,8 @@ class TestAnApplyOfAll(Moves):
                     self.assertEqual("alma" in self.ran(), not away, out + err)
                     self.assertEqual("alma is needed by bert" in err, bool(away))
                     self.assertEqual("bind bert" in self.events, not away)
+                    if not away:            # (between the two nothing would have opened it)
+                        self.assertLess(self.events.index("ssh bert"), self.events.index("role alma"))
 
     def test_its_agent_gets_nothing_that_takes_it_away(self):
         """Save alone took it away: every machine fetches its new bundle within a minute, whatever the order of an apply is."""
@@ -305,7 +350,7 @@ class TestItLeavesTheNetwork(Moves):
         # (dora has another one that is enough; elder's a person switched off)
         self.assertEqual((sorted(self.events[:-1]), self.events[-1]), (["ssh bert core@bert", "ssh fig core@fig"], "Tang keys"))
         self.assertEqual(self.reasons["bert"], ("no-tang", True))               # (with the settings that it has without alma)
-        self.assertIn("bert: Boot SSH is back: alma unlocked it, and its LUKS password does from now on", out)
+        self.assertIn("bert: Boot SSH is back, as alma stops unlocking it", out)
         self.assertNotIn("did not get back", err)
         self.assertNotIn("alma", config.Fleet.load(self.f.path).hosts)
 

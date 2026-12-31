@@ -75,9 +75,9 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   **A Tang server moves or leaves.** Jobs for several machines and the control node's own round take turns (`rings.in_turn`):
   first the machines that get a Tang server, then those whose disk is bound anew, last the one that gives it up. If a disk is still
   bound to it then (`secrets/tang_bound.json`, `on`), the one that gives it up is left out, and the job names whom it still opens.
-  Applied alone it goes through with a warning: a machine that is gone for good must not hold it up. *Remove* and *Erase and
-  remove* put Boot SSH back on the machines that only this one unlocks, before its Tang keys go. Those that do not answer are
-  named in the question: they wait at their screens until an apply.
+  Applied alone it goes through with a warning: a machine that is gone for good must not hold it up. That apply, *Remove* and
+  *Erase and remove* first put Boot SSH back on the machines that only this one unlocks, before its Tang keys go. Those that do
+  not answer are named: they wait at their screens until an apply.
   **A Tang server that was installed anew without its keys** makes new ones and says so (`made` in `tangkeys.SCRIPT`). The disks
   bound to it are noted (`lost`). Their agents cannot open them for a new binding and report that, and the control node then
   puts Boot SSH back and binds them with their LUKS passwords (`Control.bind_tick`).

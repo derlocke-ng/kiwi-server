@@ -2085,12 +2085,12 @@ def file_without(fleet, name, unlocks, roles=None):
     return text
 
 
-def need_a_way_in(fleet, name, after=None):
-    """[machine] whose disk opens only with this machine's Tang servers, and whose boot system is not known to have Boot SSH: gone the moment
-    those are. `after`: the network without it. Not one whose Boot SSH a person switched off, or that has no boot system for it."""
-    from . import rings as ringsmod
+def need_a_way_in(fleet, names, after=None):
+    """[machine] of `names`, whose disk opens only with Tang servers that go now (rings.opened_only_by, rings.unlocks_yet), whose boot
+    system is not known to have Boot SSH: its screen is all that is left then. `after`: the network without the machine that leaves. Not one
+    whose Boot SSH a person switched off, or that has no boot system for it."""
     hosts = (after or fleet).hosts
-    return [hosts[n] for n in ringsmod.opened_only_by(fleet, name) if n in hosts and hosts[n].boot_ssh_disk
+    return [hosts[n] for n in names if n in hosts and hosts[n].boot_ssh_disk
             and not (hosts[n].boot_ssh_reason == "set" and not hosts[n].cfg["unlock"].get("ssh"))
             and unlock.boot_ssh_word(fleet, n)[0] not in (unlock.THERE, "keys", "install")]
 
@@ -2098,7 +2098,8 @@ def need_a_way_in(fleet, name, after=None):
 def without_a_way_in(fleet, name):
     """Those of need_a_way_in that do not answer now: nobody can give them Boot SSH before the Tang server goes."""
     from concurrent.futures import ThreadPoolExecutor
-    asked = need_a_way_in(fleet, name)
+    from . import rings as ringsmod
+    asked = need_a_way_in(fleet, ringsmod.opened_only_by(fleet, name))
     if not asked:
         return []
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -2112,11 +2113,10 @@ def dark_said(names, asked=False):
         if len(names) == 1 else "did not get back their", "it waits at its screen" if len(names) == 1 else "they wait at their screens")
 
 
-def way_in_first(fleet, text, name):
-    """Boot SSH into each machine that only this one's Tang servers open, before they go: from then on its LUKS password is what opens it,
-    and Unlock disk brings that over Boot SSH. [those that could not get it]. `text`: the network's file without this machine."""
+def way_in_first(todo, name):
+    """Boot SSH into each of these machines (need_a_way_in) before this one's Tang servers go: from then on its LUKS password is what opens
+    it, and Unlock disk brings that over Boot SSH. [those that could not get it]."""
     from concurrent.futures import ThreadPoolExecutor
-    import yaml
 
     def one(h):
         try:
@@ -2128,10 +2128,8 @@ def way_in_first(fleet, text, name):
         except KiwiError as e:
             util.warn("%s: Boot SSH was not installed (%s)" % (h.name, str(e).splitlines()[-1][:160]))
             return False
-        util.say("%s: Boot SSH is back: %s unlocked it, and its LUKS password does from now on%s"
-                 % (h.name, name, ". It has Boot SSH from its next reboot on" if h.boot_ssh_next else ""))
+        util.say("%s: Boot SSH is back%s, as %s stops unlocking it" % (h.name, " from its next reboot on" if h.boot_ssh_next else "", name))
         return True
-    todo = need_a_way_in(fleet, name, config.Fleet(fleet.path, yaml.safe_load(text)))
     if not todo:
         return []
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -2230,7 +2228,10 @@ def cmd_remove(args):
             forward_to_control(fleet, "remove-erase", [name], ",".join(lose + ["seen-" + seen]), name) if erase is not None else forward_to_control(fleet, "remove", [name], "")):
         files_here()
         return 0
-    dark = way_in_first(fleet, text, name)      # (before its disks and its Tang keys go)
+    from . import rings as ringsmod
+    import yaml
+    dark = way_in_first(need_a_way_in(fleet, ringsmod.opened_only_by(fleet, name), config.Fleet(fleet.path, yaml.safe_load(text))), name)
+    # (before its disks and its Tang keys go)
     if dark:
         util.warn(dark_said(dark))
     # first, while it can still be reached: cut off after this, the same command goes on with the rest
@@ -7701,7 +7702,8 @@ def cmd_apply(args):
     def unlocks_yet(h, later=()):
         """Does this machine give up a Tang server that a disk still opens with? Said then, and it is left as it is: an apply of it took that
         disk's only way away. Asked for by itself it is applied all the same: a person's word, a machine that is gone for good must not
-        keep it for ever. `later`: the machines whose turn comes with it or after it."""
+        keep it for ever. `later`: the machines whose turn comes with it or after it. Before it goes, everyone it still opens gets Boot SSH
+        back; who does not answer is named."""
         from . import rings as ringsmod
         alone, among = alone_asked or args.ssh, [x.name for x in hosts]
 
@@ -7712,13 +7714,15 @@ def cmd_apply(args):
         for n in [] if alone else [x.name for x in later if x.name in still and x.name not in same]:
             bind_ahead(fleet.hosts[n])
             still = ringsmod.unlocks_yet(fleet, h.name, follows)
-        if not still:
-            return False
         names = ", ".join(still)
-        if alone:
+        if alone and still:
             util.warn(("%s gives up the Tang server that unlocks %s. Until %s is applied, its disk opens only with its LUKS password" % (h.name, names, names))
                       if len(still) == 1 else
                       "%s gives up the Tang server that unlocks %s. Until they are applied, their disks open only with their LUKS passwords" % (h.name, names))
+        if alone or not still:
+            dark = [] if args.no_run else way_in_first(need_a_way_in(fleet, ringsmod.unlocks_yet(fleet, h.name)), h.name)
+            if dark:
+                util.warn(dark_said(dark))
             return False
         needed.append(h.name)
         util.warn("%s is needed by %s: skipped, nothing changed there (its Tang server still unlocks %s. Apply %s first. If %s gone for good, "

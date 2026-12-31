@@ -1465,7 +1465,8 @@ step_ring_moves() {
     settled; s=$(gone); check $? "Boot SSH is out ($s); bound to $(bound_urls $M)"
     t1_to tang2; MOST=20000 LINES_SAID=30 apply_page ctl tang tang2 m; check $? "Apply all is done"
     runs_t1 $T2 && ! runs_t1 $T1; check $? "t1 runs on $P-tang2 and no more on $P-tang"
-    s=$(bound_urls $M) a=$(kids_m) k=$(key_of $T2 t1)
+    k=$(key_of $T2 t1)      # (for some seconds two of that key: the agent, which bound one before, makes its own of what the apply bound)
+    within 60 bound_to_key "$k" >/dev/null; s=$(bound_urls $M) a=$(kids_m)
     [ "$s" = "http://$T2:7501 " ] && [ -n "$k" ] && [ "$a" = "$k" ]; check $? "$P-m is bound to its own key there ($s, ${a:0:12}…, there: ${k:0:12}…)"
     s=$(there); check $? "Boot SSH is back until Tang opened it at a start ($s)"
     o=$(tang_start) && by_tang; check $? "a power cut: t1 on $P-tang2 opened it ($o)"

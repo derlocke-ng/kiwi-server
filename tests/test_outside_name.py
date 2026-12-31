@@ -234,14 +234,28 @@ class OutsideName(server.Base):
         federation.set_share(a.dir, name, ["web"])
         path = a.resolve_path(federation.FILE)
         before = util.read_text(path)
-        # A copy of the fleet file has the same address and subnet but its own seed and CA.
+        # A copy of the fleet file for another server has the same name and subnet but its own seed and CA.
         c = self.tmp + "/copy/fleet.yaml"
-        server.write(c, util.read_text(b.path))
+        server.write(c, util.read_text(b.path).replace("192.0.2.2", "192.0.2.3"))
         rc, _, err = self.run_cli("link", a.path, c)
         self.assertEqual(rc, 1)
         self.assertIn("same outside name", err)
         self.assertEqual(util.read_text(path), before)
         self.assertFalse(federation.partners(os.path.dirname(c)))
+
+    def test_a_network_set_up_anew_at_its_address_is_taken_again(self):
+        a, b = self.twins()
+        self.link(a, b.path)
+        name = federation.network_name(b.dir)
+        federation.set_share(a.dir, name, ["web"])
+        before = federation.partners(a.dir)[name]
+        shutil.rmtree(b.resolve_path("secrets"))
+        os.remove(b.resolve_path(federation.FILE))
+        rc, _, err = self.run_cli("link", a.path, b.path)
+        self.assertEqual(rc, 0, err)
+        now = federation.partners(a.dir)[name]
+        self.assertEqual((now["share"], now["endpoint"], now["seen_as"]), (before["share"], before["endpoint"], before["seen_as"]))
+        self.assertNotEqual((now["public_key"], now["ca"]), (before["public_key"], before["ca"]))
 
     def test_refresh_keeps_the_alias_chosen_before_a_rename(self):
         a, b = self.twins()

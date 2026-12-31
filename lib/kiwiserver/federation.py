@@ -657,8 +657,9 @@ def proposed(fleet_dir, partner, entry, our_name=None, flags=None, now=None):
     data = (yaml.safe_load(util.read_text(p)) or {}) if os.path.isfile(p) else {}
     partner = linked_as(data, partner, entry) or partner
     old = data.get(partner) or {}
-    # A copied fleet file can repeat the name, address and subnet. Never give its new keys the old shares.
-    if old.get("ca") and entry.get("ca") and all(old.get(k) != entry.get(k) for k in ("public_key", "ca")):
+    # A copied fleet file repeats the name and the subnet. Never give another network's keys the old shares. (The same address: the
+    # network set up anew there, taken as before.)
+    if old.get("ca") and entry.get("ca") and all(old.get(k) != entry.get(k) for k in ("public_key", "ca", "endpoint")):
         raise KiwiError("Another network has the same outside name as %s. The existing link stays as it is." % partner)
     if old and all(old.get(k) != entry.get(k) for k in ("mesh", "endpoint", "public_key")):
         raise KiwiError("%s is already the name of the linked network at %s. Give the other one a different name, or, when "

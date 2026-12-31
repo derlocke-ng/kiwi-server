@@ -10478,6 +10478,8 @@ class Control:
         except (KiwiError, OSError) as e:
             known = [{"name": n, "admin": True} for n in self.admin_accounts()]
             why = (str(e).splitlines() or ["The accounts do not answer."])[-1]
+            if "did not give its admin over" in why:        # (the app's script, when Kanidm is off: with the machine's address before it)
+                why = "The accounts do not answer."
             return dict(more, state="down", why=why, all=self._known_people(), **self.recovery_warnings(known))
         last = self.last_logins()
         admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]

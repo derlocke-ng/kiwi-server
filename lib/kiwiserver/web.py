@@ -13570,7 +13570,7 @@ def make_app(control: Control):
                  "account_login": bool(control.admin_client() and control.admin_back()),
                  "password": {"taken": bool(why), "why": why}, "lock_after": control.lock_after()}
         if controller and not mine and name in control.waiting_for_accounts():
-            shown["waits"] = "accounts"
+            shown["waits"] = "store" if control.locked() else "accounts"      # (nothing is asked with the store closed: roles_tick)
         if controller and control.locked():
             shown["opens"] = control.opens_it(name)
         elif controller and not mine and control.may_stand_in(name):

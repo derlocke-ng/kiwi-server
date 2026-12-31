@@ -1042,6 +1042,9 @@ class WhoHasWhichRoleTest(WebBase):
         c.set_person("lime", "anna")
         c._roles_limited = {"anna": [c._key_sums()["lime"]]}
         self.assertEqual(self.me("pixel")[1], {"role": None, "may": [], "name": "pixel", "person": "anna", "waits": "accounts"})
+        with mock.patch.object(c, "locked", return_value=True):         # (a closed store asks nothing: opening it is what helps)
+            self.assertEqual(self.me("pixel")[1]["waits"], "store")
+            self.assertNotIn("waits", self.me("lime")[1])
         for answer in (self.me("lime"), self.me("fig"), self.me(cookie=self.admin)):
             self.assertNotIn("waits", answer[1])
         c.set_person("fig", "*")

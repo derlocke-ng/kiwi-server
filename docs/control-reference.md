@@ -1051,7 +1051,7 @@ an app locks itself.
 |---|---|
 | `login` | `{by, name, emergency}`. `by`: `controller`, `account`, `recovery` (an accounts network emergency login) or `password` (a password network login); `name`: the account behind it, else the controller or the page's login; `emergency`: this login is an emergency login |
 | `account_login` | `true` when logging in with an account exists |
-| `waits` | After a restore, only a controller whose key blocks it from using its person's saved role gets `"waits": "accounts"`. Its `role` is null. An admin can confirm the person, or the controller can wait for the accounts to answer. |
+| `waits` | After a restore, only a controller whose key blocks it from using its person's saved role gets `"waits": "accounts"`. Its `role` is null. An admin can confirm the person, or the controller can wait for the accounts to answer. `"waits": "store"`: the same while the secret store is closed. The accounts are asked once it is open. |
 | `password` | `{taken, why}`: whether the network password would log in now. `why`: `daily`, `store-closed`, `accounts-down`, `no-admin`, or empty when it would not. With **Emergency only** an answer counts for up to half a minute |
 | `lock_after` | minutes without use after which the page locks (`security.lock_after`); 0: never |
 | `opens` | only for a controller while the secret store is closed, or while its person's role is over since the accounts app has not answered for 7 days: whether its own key opens the store there (`POST /api/store/open`). In the second case that makes it an admin's until the accounts answer |

@@ -20,6 +20,7 @@
 #   tests/drills/two-names.sh three              a linked to b and to c (link one a c first): who opens whose page
 #   tests/drills/two-names.sh ca a|b             a new CA for that network, applied, finished; the names after each step
 #   tests/drills/two-names.sh control a|b        that network gets a control node (this checkout) on its node
+#   tests/drills/two-names.sh cloud a|b [IMAGES-FROM]   a Nextcloud on the network's node, with an account in it, open to the other network
 #   tests/drills/two-names.sh kiwi NET ARGS... | on NET-MACHINE CMD | dev NET CMD | sh CMD | status | down
 #
 # Lab on VMHOST (default lemlab: ~/kiwi-dev/LEM-LAB.md). Test values only: the lab's key in this computer's RAM, the networks'
@@ -331,10 +332,24 @@ t_control() {   # NETWORK (one of them: the computer is on one VPN at a time)
     own_control $n && open_control $n; check $? "$n's control node runs this checkout, its store open"; pc $n
     k control pull $f >> "$LOGS/control-$n.log" 2>&1 </dev/null; check $? "$n's administrator is in sync with it"; }
 
+t_cloud() {     # NETWORK [IMAGES-FROM]: a Nextcloud on its node, open to the network it is linked to, with one person who has an account there
+    local n=$1 from=${2:-} f who; f=$(fleet $n); [ $n = a ] && who=nora || who=sara
+    adm "grep -q 'cloud: {' $f || sed -i 's/^\( *\)modules: \[mesh, reverse-proxy, paste\(.*\)\]/\1modules: [mesh, reverse-proxy, paste\2, cloud]\n\1cloud: { collabora: false, imaginary: false }/' $f"
+    h "grep -q '^MB=${CLOUD_MB:-2000}\$' /vms/${n}n.env || { sed -i 's/^MB=.*/MB=${CLOUD_MB:-2000}/' /vms/${n}n.env; systemctl restart vm@${n}n; }"; wait_for 240 answers ${IP[${n}n]}; check $? "$n's node has ${CLOUD_MB:-2000} MB"
+    [ -z "$from" ] || images_all ${from}n ${n}n
+    apply ${n}n ${n}m; wait_for 900 cloud_up $n; check $? "$n: https://cloud.$W.$DOMAIN answers ($(dev $n "curl -s -m 9 --cacert /run/dev/own-$n.pem https://cloud.$W.$DOMAIN/status.php"))"
+    h "umask 077; touch /run/anna/people; grep -q '^$who ' /run/anna/people || echo \"$who \$(head -c 15 /dev/urandom | base64 | tr -d '+/=')\" >> /run/anna/people; sed -n 's/^$who //p' /run/anna/people" |
+        on ${n}n "read -r p; podman exec -u 33 nextcloud-aio-nextcloud php occ user:info $who >/dev/null 2>&1 || podman exec -i -u 33 -e OC_PASS=\"\$p\" nextcloud-aio-nextcloud php occ user:add --password-from-env $who >/dev/null"; check $? "$n: $who has an account"
+    k access $f "$(linked $n $([ $n = a ] && echo b || echo a))" $(app $n) cloud.$W >> "$LOGS/link.log" 2>&1 </dev/null; check $? "$n opens cloud.$W to the other network"; apply ${n}n ${n}m; }
+cloud_up() { dev $1 "curl -s -m 9 --cacert /run/dev/own-$1.pem https://cloud.$W.$DOMAIN/status.php" | grep -q '"installed":true'; }
+images_all() { h "F=/home/anna/${1:0:1}/kiwi G=/home/anna/${2:0:1}/kiwi; S='runuser -u anna -- ssh -o BatchMode=yes -o LogLevel=ERROR -o IdentitiesOnly=yes'
+        A=\"\$S -i \$F/secrets/admin_ed25519 -o UserKnownHostsFile=\$F/secrets/known_hosts core@${IP[$1]} sudo\" B=\"\$S -i \$G/secrets/admin_ed25519 -o UserKnownHostsFile=\$G/secrets/known_hosts core@${IP[$2]} sudo\"
+        for i in \$(\$A podman images --format {{.Repository}}:{{.Tag}} </dev/null | grep nextcloud); do \$B podman image exists \$i </dev/null || \$A podman save -q \$i </dev/null | \$B podman load -q >/dev/null; done"; check $? "$2 has the Nextcloud images of $1"; }
+
 t_status() { h 'free -m; swapon --show; df -h / /vms | cat; systemctl list-units --no-legend "vm@*"; ip netns; echo "ksm: $(($(cat /sys/kernel/mm/ksm/pages_sharing) / 256)) MB saved"; uptime'; vh "du -sh $D; $V list --all"; "$HOME/kiwi-dev/tools/lemroom.sh" 0 0; }
 
 case ${1:-} in
-host|code|machines|network|device|link|check|unlink|reboot|container|docker|three|ca|control|status) c=$1; shift; "t_$c" "$@" ;;
+host|code|machines|network|device|link|check|unlink|reboot|container|docker|three|ca|control|cloud|status) c=$1; shift; "t_$c" "$@" ;;
 sh) shift; h "$@"; exit ;;
 on) shift; on "$@"; exit ;;
 kiwi) n=$2; shift 2; k "$@"; exit ;;

@@ -5,7 +5,6 @@
 - **PCs and laptops** that wait for their disk unlock say so like machines, with **Unlock disk**. `rotate tang` gives one of them a new Tang key.
 - **Fedora PCs** whose disk is bound to a Tang server unlock by themselves at home: their boot system had no network. With the next reboot after the new Kiwi Agent.
 - **Laptops away from home** can unlock by a Tang server at home: **Publicly available** at the Tang server, then **Away from home** for each laptop, On demand, Automatic, or Automatic for some hours. Not on OS images (Bluefin, Silverblue) yet. Off by default. A master forwards the port and holds no key.
-- **A Tang server that is switched off** stays ready after an apply: **Unlock disk** works there.
 
 ## 2.455.0 — Updates unlock the machines they restart, and Podman masters restart fast again
 

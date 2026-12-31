@@ -123,6 +123,28 @@ def parse(u):
     return ([DAYS.index(str(d)) for d in days] or list(range(7)), int(m.group(1)) * 60 + int(m.group(2)), length)
 
 
+def restart_warning(host):
+    """The window restart script reserves its last minute. Zincati and RAM images use other paths."""
+    window = parse(host.cfg.get("updates"))
+    if not window or window[2] > 1:
+        return ""
+    system = systems.get(host.target)
+    if system.UPDATES in ("apt", "rpm-ostree") or system.UPDATES == "zincati" and system.os_updates(host)[0]:
+        return "This maintenance window is too short to restart in and needs at least two minutes."
+    return ""
+
+
+def warning_row(host):
+    """The warning beside Updates on the page and in the app, including any overlap."""
+    overlap = of(host)["overlap"]
+    short = restart_warning(host)
+    if not short:
+        return overlap
+    if overlap:
+        return dict(overlap, line=short + " " + overlap["line"])
+    return {"title": "Maintenance window", "line": short, "info": ""}
+
+
 def _facts(h):
     """What the plan reads of a machine: its window as set, whether the time is its own, its time zone, whether it
     the Tang servers that unlock its disk at boot (unlock.rings, how many of them must answer; only
@@ -143,13 +165,10 @@ def _facts(h):
         via = {str(r): str(v) for r, v in (un.get("via") or {}).items() if v} if isinstance(un.get("via"), dict) else {}
         openers = [str(x) for x in un["openers"]] if isinstance(un.get("openers"), list) else None
     raw = getattr(h, "role_settings_raw", None) or {}
-    mods = raw.get("modules") if isinstance(raw, dict) else None
-    mods = [str(m) for m in (mods.split() if isinstance(mods, str) else mods if isinstance(mods, list) else [])]
-    serves, opens_way = [], False
-    if "tang" in mods:
-        tang = raw.get("tang") if isinstance(raw.get("tang"), dict) else {}
-        got = tang.get("rings") if isinstance(tang.get("rings"), dict) else None
-        serves = [str(r) for r in (got or {"infra": "7500"})]       # (the tang module's own default)
+    from . import config
+    mods = config.configured_modules(h)
+    serves, opens_way = config.serves_rings(h), False
+    if serves:
         # an opener for its own Tang servers only with an encrypted disk (its key lies there: unlock.openers)
         from . import unlock
         try:
@@ -604,7 +623,7 @@ def of(host):
                                       "kept": ""}
 
 
-def from_data(data, fleet_dir=None):
+def from_data(data, fleet_dir=None, inherit_ssh=None):
     """The plan from a fleet file's data as it is written (the settings form's: no Fleet made). `fleet_dir`: the network's
     folder, where the secrets say what the file does not (a Fedora CoreOS or uCore disk encrypted by the starter stick, with
     no ring, is told by its LUKS password on record: unlock._way)."""
@@ -623,11 +642,19 @@ def from_data(data, fleet_dir=None):
     hosts = {}
     for name, over in (data.get("hosts") or {}).items():
         try:
+            # Settings also shows what the switch would be without this machine's own choice.
+            if str(name) == inherit_ssh and isinstance((over or {}).get("unlock"), dict):
+                over = dict(over, unlock={k: v for k, v in over["unlock"].items() if k != "ssh"})
             hosts[str(name)] = config.Host(fleet, str(name), over or {})
         except (KiwiError, TypeError, AttributeError):
             continue
     try:
-        return plan(hosts)
+        fleet.hosts = hosts
+        config.boot_ssh_reasons(fleet)
+        entries = plan(hosts)
+        for name, entry in entries.items():
+            entry["boot_ssh"] = hosts[name].cfg["unlock"]["ssh"]
+        return entries
     except Exception:           # noqa: BLE001 -- a form still opens with settings nobody can read
         return {}
 

@@ -270,7 +270,8 @@ class TestProvisionApi(StoreBase):
         opi = self.hosts()["loquat"]
         self.assertEqual(opi["armbian"], {"board": "orangepi4-lts", "encrypt": True, "builder": node})
         self.assertEqual(opi["network"]["dns"], ["192.168.1.30"])
-        self.assertTrue(opi["unlock"]["ssh"])
+        self.assertNotIn("ssh", opi["unlock"])          # (Tang opens it: Boot SSH is there by itself until a start has shown that)
+        self.assertEqual(opi["unlock"]["rings"], ["home"])
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image"})
         self.assertEqual((st, list(out["wrong"])), (400, ["board"]), out)
         st, made, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "standby", "address": "203.0.113.8"})
@@ -432,6 +433,18 @@ class TestProvisionApi(StoreBase):
             self.assertEqual((st, list(out["wrong"])), (400, ["person"]), out)
             whose = self.c.persons()
             self.assertEqual((whose.of_devices(), "lap2" in whose.there()), ({"lap": "anna"}, False))
+            got = self.call("GET", "/api/add")[1]["person"]         # (a phone or PC with its VPN: Kiwi's own form)
+            self.assertEqual([c["value"] for c in got["device"][0]["choices"]], ["", "anna"], got)
+            self.assertEqual([c["value"] for c in got["controller"][0]["choices"]], ["*", "-"], got)      # (anna has no role: nobody to choose)
+            self.assertEqual((got["controller"][0]["required"], got["controller"][0]["default"]), (False, "-"))
+        with mock.patch.object(persons.Persons, "accounts", lambda _s: [{"name": "anna", "role": "admin"}]):
+            got = self.call("GET", "/api/add")[1]["person"]["controller"][0]
+            self.assertEqual(([c["value"] for c in got["choices"]], got["required"], got["default"]), (["", "anna", "*", "-"], True, ""))
+        with mock.patch.object(persons.Persons, "accounts", lambda _s: None), mock.patch.object(persons.Persons, "named", lambda _s: []):
+            got = self.call("GET", "/api/add")[1]["person"]                       # (the accounts are not up yet)
+            self.assertEqual((got["device"], got["controller"][0]["default"]), ([], "-"))
+        with mock.patch.object(persons.Persons, "choices", lambda *_a, **_k: None):       # (one admin without accounts: not asked)
+            self.assertEqual(self.call("GET", "/api/add")[1]["person"], {"device": [], "controller": []})
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "desktop", "way": "desktop"})
         self.assertEqual((st, list(out["wrong"])), (400, ["name"]), out)
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "desktop", "way": "desktop", "name": "x", "vpn": "yes"})

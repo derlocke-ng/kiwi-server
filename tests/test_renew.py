@@ -184,6 +184,58 @@ class Base(unittest.TestCase):
 
 
 class TestTheChange(Base):
+    def test_a_refused_first_power_request_keeps_only_a_turn_already_in_use(self):
+        for earlier in (True, False):
+            with self.subTest(earlier=earlier):
+                w = World(self.tmp)
+                r = w.begin()
+                r.turn = types.SimpleNamespace(pending=earlier)
+                r.reach = mock.Mock(side_effect=remote.Unreachable("no address answers"))
+                refused = KiwiError("provider refused")
+                refused.kind = "refused"
+                with mock.patch.object(r.provider, "power", side_effect=refused), self.assertRaisesRegex(KiwiError, "provider refused"):
+                    r._switch_off(r.rec(), w.attached)
+                self.assertEqual(r.turn.pending, earlier)
+
+    def test_only_a_known_refusal_can_give_back_a_resumed_turn(self):
+        refused = KiwiError("refused")
+        refused.status = 1
+        for error, pending in ((refused, False), (OSError("lost the reply"), True)):
+            with self.subTest(error=error):
+                w = World(self.tmp)
+                r = w.begin()
+                r.turn = types.SimpleNamespace(pending=False)
+                r.run = mock.Mock(side_effect=error)
+                with self.assertRaises(renew.NotNow):
+                    r._down(True, False)
+                self.assertEqual(r.turn.pending, pending)
+                self.assertNotIn("off", w.log)
+
+    def test_only_a_reboot_that_cut_its_own_connection_continues(self):
+        for unopened in (True, False):
+            w = World(self.tmp)
+            r = w.begin()
+
+            def run(tgt, script):
+                if "systemctl reboot" not in script:
+                    return w.run(tgt, script)
+                if not unopened:
+                    w.run(tgt, script)
+                error = KiwiError("SSH stopped")
+                error.status, error.unopened = 255, unopened
+                raise error
+
+            r.run = run
+            if unopened:
+                with self.assertRaises(renew.NotNow):
+                    r.step()
+                self.assertNotIn("off", w.log)
+                self.assertFalse(r.rec()["down"])
+            else:
+                r.step()
+                self.assertIn("off", w.log)
+                self.assertEqual(r.rec()["phase"], "boot")
+
     def test_only_the_recorded_release_counts_as_back(self):
         for version in ("45.20261215.3.0", "", NEW):
             with self.subTest(version=version):
@@ -574,6 +626,18 @@ class TestTheChange(Base):
         w.up_at = 1e12                              # losing it again does not undo that answer
         self.assertRaises(renew.NotNow, w.renewal().step)
         self.assertEqual((w.attached, w.power_on), ("new.iso", True))
+
+    def test_a_refused_turn_does_not_spend_a_role_try_on_either_image(self):
+        w = self.w
+        r = w.begin()
+        r.role = mock.Mock(side_effect=renew.NotNow("the other master is away"))
+        with self.assertRaises(renew.NotNow):
+            r._settle(True)
+        r.note(phase="return", started=True)
+        w.role = False
+        with self.assertRaises(renew.NotNow):
+            r.step()
+        self.assertFalse(r.rec().get("tries"))
 
     def test_a_failed_role_on_return_does_not_finish_the_change(self):
         w = self.w
@@ -1497,7 +1561,7 @@ class TestUpdateNetwork(tk.Base):
                       mock.patch.object(connect, "resolves", lambda n, s: True),
                       mock.patch.object(careful, "to_ask", lambda r, roles, h: ([], False)),
                       mock.patch.object(careful, "answers", lambda *a, **k: []),
-                      mock.patch.object(careful, "heard", lambda h, tgt, **k: ("one", [])),
+                      mock.patch.object(careful, "heard", lambda h, tgt, *a, **k: ("one", [])),
                       mock.patch.object(careful, "master_back", lambda h, tgt, *a, **k: []),
                       mock.patch.object(osimage, "latest", lambda stream: self.newest),
                       mock.patch.object(iso, "fcos_base_iso", lambda tc, stream, cache: "/c/fedora-coreos-%s-live-iso.x86_64.iso" % NEW),
@@ -1651,7 +1715,7 @@ class TestUpdateNetwork(tk.Base):
     def test_a_blocked_rollback_stops_before_the_other_master(self):
         w = self.w["gate"]
 
-        def carry(h, *a):
+        def carry(h, *a, **k):
             if h.name == "gate" and w.runs == NEW:
                 raise renew.NotNow("gate-b is unreachable")
         with mock.patch.object(cli, "_others_carry", carry), \

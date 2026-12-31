@@ -113,7 +113,7 @@ parts() {   # NAME|TYPE|FSTYPE|PARTTYPE of the disk and its partitions
 }
 
 zeros() {   # DISK SIZE: a small disk all of it; else both ends and 4096 places spread over it, 1 GB in all (a whole one takes hours)
-    local disk=$1 size=$2 end=$((64 << 20)) one=$((256 << 10)) step off found
+    local disk=$1 size=$2 end=$((64 << 20)) one=$((256 << 10)) step off n found
     found=$({
         if [ "$size" -le $((2 << 30)) ]; then
             dd if="$disk" bs=1M status=none || printf x
@@ -121,9 +121,12 @@ zeros() {   # DISK SIZE: a small disk all of it; else both ends and 4096 places 
             dd if="$disk" bs=1M count=64 status=none || printf x
             dd if="$disk" bs=1M iflag=skip_bytes skip=$((size - end)) status=none || printf x
             step=$((size / 4097 / one * one)); [ "$step" -ge "$one" ] || step=$one
-            for ((off=step; off < size - end; off+=step)); do       # (dd ends as soon as something was found, or cannot be read)
-                dd if="$disk" bs="$one" skip=$((off / one)) count=1 status=none || { printf x; break; }
+            for n in 1 2 3 4; do        # (four at once: each place starts a program, which took most of a minute on a busy machine)
+                for ((off=step * n; off < size - end; off+=step * 4)); do       # (dd ends as soon as something was found, or cannot be read)
+                    dd if="$disk" bs="$one" skip=$((off / one)) count=1 status=none || { printf x; break; }
+                done &
             done
+            wait
         fi
     } 2>/dev/null | tr -d '\0' | head -c 1 | wc -c)
     [ "$found" -eq 0 ]

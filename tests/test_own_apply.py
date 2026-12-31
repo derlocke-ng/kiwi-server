@@ -195,6 +195,32 @@ class TestTheJob(Unit, WebBase):
         self.assertEqual(self.c._joins_of("paperless", "fig"), ["ben", "carla"])
         self.assertEqual(self.c.argv("handover", ["fig"], "=", "paperless")[-3:], [self.c.fleet_path, "join", "paperless@fig"])
 
+    def test_a_takeover_waits_after_the_restart_with_the_store_closed(self):
+        from kiwiserver import people, web
+        from test_kiwiserver import serve_app
+
+        def note(name="", pid=""):
+            fleetstate.change(self.c.fleet_dir, lambda s: people.join(s.setdefault("people", {}), "paperless@fig", "carla", name, pid))
+        self.assertTrue(self.c.locked())
+        note("carla", "id of carla")
+        self.cut(action="apply", end="role 0\nexit 0\n")
+        self.c._own_applied()
+        self.assertTrue(self.c.locked())
+        self.assertEqual(self.c._joins_of("paperless", "fig"), ["carla"])
+        # The cached listing does not yet know about the takeover.
+        self.c.fleet_info = lambda fresh=False: {"hosts": [{"name": "fig", "role": "node", "hostname": "fig.home", "modules": ["paperless"]}]}
+        _server, port = serve_app(self, web.make_app(self.c), log_level="error")
+        self.url = "http://127.0.0.1:%d" % port
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        for look in ("shared", "classic"):
+            code, page = self.ask("/hosts/fig?look=" + look)
+            self.assertEqual(code, 200)
+            self.assertEqual(page.count("account takeover"), 1)
+        self.assertTrue(json.loads(self.ask("/api/machines")[1])["hosts"][0]["join_waiting"])
+        note()
+        self.assertNotIn("account takeover", self.ask("/hosts/fig?look=shared")[1])
+        self.assertFalse(json.loads(self.ask("/api/machines")[1])["hosts"][0]["join_waiting"])
+
     def test_a_full_disk_at_its_end_is_tried_again(self):
         self.cut(end="role 0\nexit 0\n")
         with mock.patch.object(util, "write_text", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):
@@ -249,6 +275,40 @@ class TestTheJob(Unit, WebBase):
         self.c.loop(Once())
         self.assertTrue(self.c.locked())
         self.assertEqual(self.job()["state"], "ok")
+
+    def test_its_loop_looks_at_the_machines_before_the_networks_update(self):
+        """What this node knew is gone with the restart of its own update, and no look goes beside the network's update: Overview
+        read "pending" for every machine until that ended (14 minutes, 30 Dec 2026)."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        path, done = os.path.join(self.c.run, "status.json"), []
+
+        class Rounds:
+            left = 3
+
+            def is_set(self):
+                return self.left == 0
+
+            def wait(self, _s):
+                self.left -= 1
+
+        def look(only=None):
+            if self.answers and not only:
+                done.append("look")
+                util.write_text(path, json.dumps({"time": self.c.clock(), "hosts": [{"host": "fig", "ok": True, "state": "ok"}]}))
+        for answers, limit, want in ((True, 300, ["look", "update", "update"]), (False, 300, []), (False, -1, ["update"] * 3)):
+            with self.subTest(answers=answers, limit=limit), mock.patch.object(self.c, "refresh_status", look), \
+                    mock.patch.object(self.c, "FIRST_LOOK", limit), mock.patch.object(self.c, "handed_tick", lambda: done.append("update")):
+                self.answers, self.c._looks_since, self.c.looking = answers, None, False
+                if os.path.exists(path):
+                    os.remove(path)
+                done.clear()
+                self.c.loop(Rounds())
+                self.assertEqual(done, want)
+        util.write_text(path, json.dumps({"time": 1, "hosts": []}))
+        self.c._looks_since, self.c.looking = None, True            # a look that a login started writes machine by machine: not yet
+        self.assertFalse(self.c._looked_once())
+        self.c.looking = False
+        self.assertTrue(self.c._looked_once())
 
     def test_it_failed(self):
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))

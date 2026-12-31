@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import os
 import re
+import secrets
 import shlex
 import stat
 import subprocess
@@ -16,6 +17,24 @@ import warnings
 
 
 from kiwimodules.util import KiwiError, b64, deep_merge, read_bytes, read_text  # noqa: E402,F401
+
+
+# The dot and these letters and digits are on the same keys on German and US keyboards.
+# Leave out y/z, 0/o and 1/l/i. The agent also uses this expression in Bash.
+PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwx23456789"
+TYPED_PASSWORD = r"([%s]{5}\.){3}[%s]{5}" % (PASSWORD_ALPHABET, PASSWORD_ALPHABET)
+
+
+def typed_password(number=None):
+    """Four groups of five. A desktop supplies a number derived from its seed, so it gets the same password again."""
+    letters = []
+    for _ in range(20):
+        if number is None:
+            letters.append(secrets.choice(PASSWORD_ALPHABET))
+        else:
+            number, index = divmod(number, len(PASSWORD_ALPHABET))
+            letters.append(PASSWORD_ALPHABET[index])
+    return ".".join("".join(letters[i:i + 5]) for i in range(0, 20, 5))
 
 
 # ---- names beside the sentences ---------------------------------------------------------------

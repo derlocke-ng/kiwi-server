@@ -752,6 +752,67 @@ class CommandTest(unittest.TestCase):
         self.kiwi("handover", "carla", "cloud@fig", "ben", "--to", "fig")
         self.assertEqual(self.apps.did, ["give cloud while on"])
 
+    def test_immich_compares_the_accounts_address_with_its_own(self):
+        self.network("accounts", "immich")
+        self.apps = Apps(own=True)
+        old = self.run_
+        def addresses(*args, **kw):
+            return old(*args, **kw).replace(b'"name": ["anna"]', b'"name": ["anna"], "mail": ["anna@work.example"]')
+        self.run_ = addresses
+        rows = [{"user": n + "@photos.example", "name": n, "photos": 8, "id": ""} for n in ("anna", "ben")]
+        with mock.patch.object(handover.Asker, "json", return_value={"rows": rows}):
+            got = self.kiwi("users", "immich@fig")
+        self.assertEqual([u.get("email") for u in got["users"]], ["anna@work.example", "ben@id.fig.home"])
+        place = ui.sign_on_place(dict(got, app="immich", host="fig"))
+        for words in ("anna@work.example", "ben@id.fig.home", "ben@photos.example", "same email address"):
+            self.assertIn(words, str(place))
+        self.assertNotIn("join:", str(place))
+        self.assertIn("anna uses anna@work.example.", str(place))
+
+    def test_the_window_reads_the_choices_on_the_control_node(self):
+        self.network("accounts", "paperless")
+        api = mock.Mock()
+        api.call.return_value = (200, {"users": [{"user": "carla", "noted": "-"}]})
+        with mock.patch.object(cli, "to_control_node", return_value=True), mock.patch.object(controlsync, "api_for", return_value=(api, None)):
+            self.apps = Apps(own=True)
+            self.assertEqual(self.kiwi("users", "paperless@fig")["users"][-1]["noted"], "-")
+        api.call.assert_called_once_with("GET", "/api/accounts/sign-on/fig/paperless")
+
+    def test_nobody_stays_selected_until_someone_is_chosen(self):
+        self.noted()
+        reply = self.kiwi("join", "paperless@fig", "carla=-")
+        self.assertEqual(people.joins(fleet_people(self.dir)), [])
+        got = self.kiwi("users", "paperless@fig")
+        self.assertEqual(next(u["account"] for u in got["users"] if u["user"] == "carla"), "")
+        self.assertEqual(ui.joined_words(reply, "fig"), "Nobody will take over.")
+        fields = [r["field"] for r in flat(ui.sign_on_place(dict(got, host="fig", app="paperless")))[0]["rows"]]
+        carla = next(f for f in fields if f["name"] == "join:carla")
+        self.assertEqual(carla["value"], "-")
+        self.assertIn("carla", [o["value"] for o in carla["options"]])
+        self.assertEqual(fields[0]["value"], "anna")
+        self.kiwi("join", "paperless@fig", "carla=carla")
+        self.assertEqual(people.joins(fleet_people(self.dir)), [("paperless@fig", "carla", "carla", CARLA)])
+
+    def test_pending_takeover_on_the_machine_until_done(self):
+        self.noted()
+        def listing(*opts):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["list", self.path, *opts]), 0)
+            return out.getvalue()
+        row = json.loads(listing("--porcelain"))["hosts"][0]
+        self.assertIn("account takeover", listing())
+        overview = ui.machine_overview(ui.machine("fig", row, None))
+        self.assertIn("account takeover", str(overview))
+        api = mock.Mock()
+        api.call.return_value = (200, {"hosts": [{"name": "fig", "join_waiting": False}]})
+        with mock.patch.object(controlsync, "remote_of", return_value={"url": "https://control.x"}), \
+                mock.patch.object(controlsync, "api_for", return_value=(api, None)):
+            self.assertFalse(json.loads(listing("--porcelain"))["hosts"][0]["join_waiting"])
+        self.apps.connected = True
+        self.applied()
+        self.assertNotIn("account takeover", listing())
+
     def test_users_that_accounts_take_over_with_the_next_apply(self):
         self.apps = Apps(own=True)
         self.network("accounts", "cloud", "git", "paperless")
@@ -1229,8 +1290,10 @@ class StepsTest(Base):
     def test_enable_single_sign_on_asks_first_where_people_are(self):
         csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/accounts/offboard/carla")[1]).group(1)
         self.sign_on()                                                  # nobody has a user there: enabled at once
-        self.assertEqual(self.ask("/accounts/connect", {"name": "fig", "note": "paperless", "csrf": csrf})[0], 200)
-        self.assertEqual([a[0] for a in self.asked], ["users", "connect"])
+        code, to = self.ask("/accounts/connect", {"name": "fig", "note": "paperless", "csrf": csrf})
+        self.assertEqual((code, to.partition("?")[0]), (303, "/accounts"))
+        self.assertIn("Single sign-on for Paperless on fig is enabled. Apply that machine now", self.ask(to)[1])
+        self.assertEqual([a[0] for a in self.asked if a[0] in ("users", "connect")], ["users", "connect"])
         self.sign_on(carla={}, office={})
         self.asked.clear()
         self.assertEqual(self.ask("/accounts/connect", {"name": "fig", "note": "paperless", "csrf": csrf}), (303, "/accounts/sign-on/fig/paperless"))
@@ -1239,10 +1302,11 @@ class StepsTest(Base):
         for words in ("Users there now", "Which account takes over?", "38 documents", "Then apply fig.", "Paperless&#x27;s own admin", "Emergency", 'name="join:office"'):
             self.assertIn(words.replace("&#x27;", "'"), page.replace("&#x27;", "'").replace("&#39;", "'"))
         self.asked.clear()
-        code, said = self.ask("/accounts/sign-on/fig/paperless", {"join:carla": "carla", "join:office": "-", "csrf": csrf})
-        self.assertIn("Single sign-on for Paperless on fig is enabled", said)
+        code, to = self.ask("/accounts/sign-on/fig/paperless", {"join:carla": "carla", "join:office": "-", "csrf": csrf})
+        said = self.ask(to)[1]                                          # (Kiwi stayed on the form as if nothing had happened: 31 Dec 2026)
+        self.assertIn("Single sign-on for Paperless on fig is enabled. Apply that machine now", said)
         self.assertNotIn("starts with a new one", said)                 # (that was just asked)
-        self.assertEqual((code, [a for a in self.asked if a[0] in ("join", "connect")]), (200, [("join", "paperless@fig", "carla=carla", "office=-"), ("connect", "fig", "paperless")]))
+        self.assertEqual((code, to.partition("?")[0], [a for a in self.asked if a[0] in ("join", "connect")]), (303, "/accounts", [("join", "paperless@fig", "carla=carla", "office=-"), ("connect", "fig", "paperless")]))
         self.assertEqual(self.jobs, {})
         self.asked.clear()                                              # (`accounts join` of a controller: noted here, and not enabled by it)
         req = urllib.request.Request(self.url + "/api/accounts/sign-on/fig/paperless", data=json.dumps({"join": {"carla": "carla"}, "enable": False}).encode(), method="POST", headers={
@@ -1304,6 +1368,12 @@ class StepsTest(Base):
             self.ask("/accounts/sign-on/fig/paperless", {"join:u6000": "carla", "csrf": csrf})
             self.assertEqual(len(self.jobs) - before, asked)
 
+    def test_nobody_can_still_cancel_a_pending_takeover_after_connection(self):
+        self.sign_on(connected=True, carla={"noted": "carla"}, office={})
+        csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/accounts/offboard/carla")[1]).group(1)
+        self.ask("/accounts/sign-on/fig/paperless", {"join:carla": "-", "join:office": "-", "csrf": csrf})
+        self.assertIn("carla=-", [j["at"] for j in self.jobs.values()])
+
     def test_afterwards_a_job_hands_over(self):
         self.sign_on(connected=True, carla={}, office={})
         place = ui.sign_on_place(dict(self.c.accounts("users", "paperless@fig"), host="fig", app="paperless", admins=["anna"]))
@@ -1315,6 +1385,23 @@ class StepsTest(Base):
         self.assertEqual(self.c.argv("handover", ["fig"], module="paperless", at="carla=carla,office=anna")[-4:], ["join", "paperless@fig", "carla=carla", "office=anna"])
         with self.assertRaises(KiwiError):
             self.c.argv("handover", ["fig"], module="paperless", at="carla=carla,--yes")
+
+    def test_an_app_that_answers_late_has_its_choice_under_a_title(self):
+        """Its row above says "not handed over yet": the choice below it stood there without a word (seen on the phone, 30 Dec 2026)."""
+        step = lambda key, title: {"key": key, "title": title, "why": "3 repositories", "state": "failed", "error": "", "job": "", "user": "carla",
+                                   "has": "3 repositories", "people": [["anna", "Anna"]]}
+        rec = {"name": "carla", "steps": [step("over:git@fig", "Git (Forgejo)"), step("over:cloud@fig", "Files (Nextcloud)")], "hand": []}
+        sheets = [p for p in ui.offboard_place({"name": "carla", "display": "", "record": rec})["parts"] if p["kind"] == "sheet"]
+        self.assertEqual([[g["title"] for g in p["parts"]] for p in sheets], [["Hand over now"], [""]])
+
+    def test_a_user_of_the_apps_own_has_one_line(self):
+        """Paperless stood under Users in the apps and once more under By hand, each with a Done of its own (31 Dec 2026)."""
+        self.look = [{"key": "paperless@fig", "machine": "fig", "app": "paperless", "title": "Documents (Paperless)", "user": "", "has": "", "own": "carla", "error": "", "people": []}]
+        for users, keys in (([("fig", "paperless", "paper.fig.home")], ["user:fig/paperless"]), ([], ["local:paperless@fig"])):
+            with mock.patch.object(offboard.Offboarding, "_apps", lambda o, users=users: ([], [], users)):
+                hand = [h for h in offboard.Offboarding(self.c).view("carla")["hand"] if "paperless" in h["key"]]
+            self.assertEqual([h["key"] for h in hand], keys)
+            self.assertIn("ser carla", hand[0]["title"] + hand[0]["why"])       # (whose it is stands in the one that is left)
 
     def test_the_words_are_short(self):
         for rows in (self.look, [dict(x, user="a-rather-long-name-of-a-user-in-an-app", own="carla", has="123456 files, 12 calendars, 3 address books") for x in self.look]):

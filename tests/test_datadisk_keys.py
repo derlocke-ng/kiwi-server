@@ -115,7 +115,7 @@ class TestTheWay(test_kiwiserver.Base):
     def test_apply_brings_the_keys_before_the_role_and_looks_at_the_slots_after_it(self):
         from kiwiserver import cli
         text = util.read_text(cli.__file__)
-        one = text[text.index("    def one(h, prefix, after_boot=False):"):]
+        one = text[text.index("    def one(h, prefix, after_boot=False, before_role=None):"):]
         self.assertLess(one.index("atrestmod.check(h, tgt)"), one.index("unlock.put_data_keys(h, tgt)"))     # never onto a plain disk
         self.assertLess(one.index("unlock.put_data_keys(h, tgt)"), one.index('remote.put(tgt, script.encode(), "/var/lib/kiwi-server/role.sh"'))
         self.assertLess(one.index("rc, tgt = remote.run_apart(tgt, times + told + run_role("), one.rindex("data_disk_keys(h, tgt)"))
@@ -614,7 +614,8 @@ class TestTheAgent(OnTheMachine):
                                                             separators=(",", ":"), sort_keys=True) + "\n")
         write(os.path.join(self.t, "bin", "logger"), "#!/bin/sh\nexit 0\n")
         os.chmod(os.path.join(self.t, "bin", "logger"), 0o755)
-        env = dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run"), KIWI_DATA_TABLE=os.path.join(self.t, "keys", "table"))
+        env = dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run"), KIWI_DATA_TABLE=os.path.join(self.t, "keys", "table"),
+                   KIWI_BOUND_ANEW=os.path.join(self.t, "anew", "bound"))      # (not the /run of the computer that tests)
         r = subprocess.run(["bash", "-c", "eng=%s\n%s\nrings" % (shlex.quote(eng), body)], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return util.read_text(os.path.join(eng, "rings")).strip()

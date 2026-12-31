@@ -30,10 +30,78 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   the disk's LUKS key with each Tang server's public key; at boot Clevis asks the Tang server and gets the key back by the
   McCallum-Relyea exchange, and the Tang server never learns it ([Tang](https://github.com/latchset/tang)). The first two
   machines on site run one each.
-- **Boot SSH**: SSH in the initramfs, which takes the machine's LUKS password and nothing else. On for every encrypted
-  machine; `unlock.ssh: false` turns it off, and the next apply takes it out of the boot system: its SSH server, the keys
-  that may log in, its host key, and the unlock tunnel's key with its masters' lines (`unlock.boot_ssh_off`). On CoreOS and
-  uCore from its next boot on; its previous deployment, kept for a rollback, has it until the next OS update.
+- **Boot SSH** runs in the initramfs and takes only the machine's LUKS password. Tang normally opens the disk.
+  The switch sets `unlock.ssh: true` or `unlock.ssh: false`. A machine's choice takes precedence over one under
+  `defaults:`. Without either choice, an encrypted server has no Boot SSH only where Tang opens every start of it without a
+  person: *At boot* is *Automatic*, it is not the control node, and each of its Tang servers is on its own LAN. *On demand* and
+  *Planned restarts* keep it: a person opens those starts, and with a dead control node only the phone's unlock kit does, over
+  Boot SSH. A Tang server that it reaches through an SSH tunnel or a master's port forward keeps it too, also when that one is
+  only the spare way. A master's gate knows only the WireGuard endpoints of now and forgets them with its container, and a
+  machine at its boot prompt has no WireGuard (`config._opens_after`). The same goes for a Tang server on a master.
+  To find machines that would wait for one another, Kiwi starts with machines that have Boot SSH, machines without
+  an encrypted disk and masters that run in RAM. It adds any machine that can get enough replies from that set to
+  meet `unlock.threshold`. A ring outside the fleet counts as a reply too. Kiwi repeats this until the set stops growing. It turns on Boot SSH for the encrypted
+  servers still waiting unless you turned it off.
+  A new machine keeps Boot SSH through its first boots. An apply takes it out by itself after Tang has unlocked the
+  disk at a start, with the binding that is still there. The boot system says so (`bootopen.py`); a check on the
+  running system alone would not do, as that one may reach over the VPN what the boot system cannot. The apply then
+  also uses Clevis to get the key from Tang and tests it against that same LUKS slot. One Tang server that is off
+  does not stop this as long as enough others answer. Where more than one has to answer, the emergency key may have
+  opened that start, and Clevis does not say which part of the binding it was. So each of its Tang servers says for how
+  long its emergency key has surely not answered (`quiet` in `tangkeys.SCRIPT`); all of them have to cover the time since
+  that start. One that cannot be asked, or that started since, cannot say it, and Boot SSH stays. Neither can one that opened
+  its emergency key and did not see it closed: that counts from the first look that finds it closed.
+  Until then each apply keeps Boot SSH up to date, with the controllers' keys of now, and counts as done. A start
+  with Self-unlock on, or a new binding, waits for the next start.
+  As long as the new way into a disk has opened no start, the old ways stay: Boot SSH, each old Tang binding, and the TPM's
+  slot of a machine from the starter stick. When a machine comes to need Boot SSH, whether you switched it on or not, Apply
+  installs it before any of them goes. So it does for a machine whose Boot SSH is out already when its Tang servers get another
+  address, route or threshold: no start has shown that its boot system reaches them there. That does not wait for the new
+  Tang servers to answer (`unlock.another_way`). If the installation fails, the old
+  binding stays, the apply fails, no update restarts the machine, and the next apply tries again. New Tang keys at the same
+  address bring nothing back. On CoreOS and uCore the installation is only staged: the deployment that runs has no Boot SSH, and
+  a power cut can lose the staged one. An OS update that is staged beside it says nothing: the deployment that runs is asked too
+  (`boot-running`, `boot-clean`). There the old ways stay until a start had Boot SSH, also those of a machine that has no
+  Tang server any more. The apply is done all the same. The machine's page and `kiwi-server status` say what waits, and after
+  that start the control node finishes it by itself (`Control.bind_tick`). Without one the machine counts as changed until an
+  apply has finished it.
+  Whether Boot SSH is in the boot system that a machine starts now is one word for each machine in what the network remembers
+  (`unlock.BOOT_SSH`). It is there only when the running boot system was looked at and had it, and out only when it was seen out.
+  Everything else means "not sure": being installed or taken out, staged, failed, cut off, no word, a file that cannot be read.
+  Then nothing that opens the disk goes. The word for "not sure" is written before an attempt begins, and only a look that
+  confirms it changes that. On CoreOS and uCore the deployment itself names what went into its boot system, as its files in
+  `/etc` outlive a power cut that loses it. A restored network backup brings none of these words back, and a machine that was
+  installed anew loses its word when it reports.
+  **A Tang server moves or leaves.** Jobs for several machines and the control node's own round take turns (`rings.in_turn`):
+  first the machines that get a Tang server, then those whose disk is bound anew, last the one that gives it up. If a disk is still
+  bound to it then (`secrets/tang_bound.json`, `on`), the one that gives it up is left out, and the job names whom it still opens.
+  Applied alone it goes through with a warning: a machine that is gone for good must not hold it up. That apply, *Remove* and
+  *Erase and remove* first put Boot SSH back on the machines that only this one unlocks, before its Tang keys go. Those that do
+  not answer are named: they wait at their screens until an apply.
+  **A Tang server that was installed anew without its keys** makes new ones and says so (`made` in `tangkeys.SCRIPT`). The disks
+  bound to it are noted (`lost`). Their agents cannot open them for a new binding and report that, and the control node then
+  puts Boot SSH back and binds them with their LUKS passwords (`Control.bind_tick`). One that lost its keys without an apply is
+  seen in its report: it is to answer for a machine always and has no key for it (`Control._keyless`).
+  The machine's own agent, which binds its disk to other Tang servers by itself, does not unless Boot SSH is there
+  (`unlock.agent_may_move`): the control node does it then, Boot SSH first. It still binds new Tang keys, for exactly the way the
+  disk is bound now: servers, addresses, threshold and emergency key. What the control node remembers, and the files that it gave
+  the agent, can be older than the removal. So the removal leaves a mark on the machine before anything goes
+  (`unlock.BOOT_SSH_OUT`), and with it the agent binds new keys only. The mark goes when Boot SSH was seen in the boot system
+  that runs. The agent notes a new binding before it makes one and looks for the mark after that, and a removal that finds such a
+  note stops. A spare control node that takes over with its own copy starts without these words, as a restored network does.
+  An app's runbook on CoreOS does not go back to an OS image without Boot SSH while the disk's binding has opened no start.
+  The control node also puts Boot SSH back where a machine needs it from now on, with or without a phone in the network
+  (`unlock.boot_keys_left`): a spare that became the control node, *At boot* set to *On demand*, its last Tang server gone.
+  On Debian and Armbian a new boot image is on the disk
+  (`sync`) before an apply goes on.
+  A machine without Boot SSH that does not answer is shown as unreachable with "it may wait for its Tang servers, or its
+  LUKS password at its screen". Switching Boot SSH off yourself needs no Tang check. Add and the first questions never write
+  `unlock.ssh`: it is a person's word alone. The one exception is a rented master in a network whose `defaults:` switch Boot SSH
+  off: it gets `ssh: true`, as nobody is at its screen.
+  `secrets/unlock_controllers.installed.json` has the controllers' keys in each boot system.
+  `unlock.boot_ssh_off` removes the SSH server, its login keys, its host key and the tunnel key from the boot system.
+  On CoreOS and uCore this takes effect at the next boot. The previous deployment keeps it until the next OS update. Every
+  apply looks again, so a deployment of before that is back (a rollback, a power cut before the change was written) is cleaned.
   On Debian and Armbian every kernel's boot system is made as set, on or off, not only the newest one's: each image carries
   a mark of what went into it, and an apply makes again the ones without the mark of now (`unlock.BOOT_IMAGES`). An image is
   right only when update-initramfs said so and lsinitramfs read it whole; on an Armbian board its uInitrd is that image too,
@@ -67,7 +135,9 @@ then the network's. For a PC or laptop its VPN groups' (`defaults.unlock.groups`
   (`--no-unlock` without it). It is Unlock disk pressed before the start.
 - An update that the control node starts by itself is no person: a machine set to *On demand* is not rebooted for it. Its
   update waits and says so where waiting things show (Overview, the machine: *Reboot needed*, with Reboot and *Unlock it
-  too*). The control node's own jobs never count as a person's tap.
+  too*). The control node's own jobs never count as a person's tap. The update itself is done: the job ends well, the machine's
+  line is *Reboot pending*, and its last words are "Updated. Reboot NAME when somebody can unlock its disk." A reboot held for
+  another reason (its backup, silent Tang servers) ends the job as failed.
 - **On demand with Self-unlock for updates** (the owner, 25 December 2026: "self-unlock should win in that case"): an update's
   restart goes ahead and its TPM opens the disk; every other restart waits for Unlock disk. Its line says both:
   *On demand, updates by TPM · via lime*. Self-unlock stays a setting of its own, off by default, "a rare case".
@@ -175,8 +245,8 @@ took 8299 and hung on one machine; it is gone.
 
 ## Automatic without Tang: the control node sends the LUKS password
 
-A machine that may unlock now and waits is sent its LUKS password over Boot SSH by the control node when no Tang server
-unlocks it. Two cases:
+If Boot SSH is on and the machine may unlock now, the control node can send it the LUKS password when Tang
+does not unlock it. Where it can do this depends on whether the machine has Tang servers.
 
 - **It has Tang servers, and they are silent**: only on the control node's own LAN (an address at home that is not its VPN
   one; where the control node's LAN is not known, an address at home), never through a tunnel, never to a public address.
@@ -284,7 +354,7 @@ damson      Manual                                    Boot SSH
 - While a machine waits its chip is *Waiting for unlock*, with the button.
 - *Planned restarts*: the line begins with it; while the pause is on, Automatic machines say so too.
 - Inside a machine, the ways in the order they are tried: *At boot* (the three values, one line each); 1 *Tang*
-  (`lychee or lime, 1 needed`); 2 *Boot SSH* (`If Tang is silent: LUKS password from papaya`, or `Not used: both Tang servers are
+  (`lychee or lime, 1 needed`); 2 *Boot SSH* (`Off: Tang unlocks it`, `If Tang is silent: LUKS password from papaya`, or `Not used: both Tang servers are
   required`); 3 *Self-unlock* (`Off. TPM: once, or for updates`, opening to *Self-unlock once* and *Self-unlock for
   updates*, `TPM. Not safe if the machine is stolen.` and the hours); 4 *LUKS password* (`Always works at its screen`, Show).
 - **A row that says how a thing is set is where it is set** (the owner, 25 December 2026: "where do I set it?"). Its

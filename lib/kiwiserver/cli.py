@@ -2085,6 +2085,57 @@ def file_without(fleet, name, unlocks, roles=None):
     return text
 
 
+def need_a_way_in(fleet, names, after=None):
+    """[machine] of `names`, whose disk opens only with Tang servers that go now (rings.opened_only_by, rings.unlocks_yet), whose boot
+    system is not known to have Boot SSH: its screen is all that is left then. `after`: the network without the machine that leaves. Not one
+    whose Boot SSH a person switched off, or that has no boot system for it."""
+    hosts = (after or fleet).hosts
+    return [hosts[n] for n in names if n in hosts and hosts[n].boot_ssh_disk
+            and not (hosts[n].boot_ssh_reason == "set" and not hosts[n].cfg["unlock"].get("ssh"))
+            and unlock.boot_ssh_word(fleet, n)[0] not in (unlock.THERE, "keys", "install")]
+
+
+def without_a_way_in(fleet, name):
+    """Those of need_a_way_in that do not answer now: nobody can give them Boot SSH before the Tang server goes."""
+    from concurrent.futures import ThreadPoolExecutor
+    from . import rings as ringsmod
+    asked = need_a_way_in(fleet, ringsmod.opened_only_by(fleet, name))
+    if not asked:
+        return []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [h.name for h, tgt in zip(asked, pool.map(remote.answering, asked)) if not tgt]
+
+
+def dark_said(names, asked=False):
+    """What a person reads of them before (`asked`) and in the job."""
+    return "%s %s Boot SSH: %s until an Apply" % (
+        ", ".join(names), ("does not answer now and gets no" if len(names) == 1 else "do not answer now and get no") if asked else "did not get back its"
+        if len(names) == 1 else "did not get back their", "it waits at its screen" if len(names) == 1 else "they wait at their screens")
+
+
+def way_in_first(todo, name):
+    """Boot SSH into each of these machines (need_a_way_in) before this one's Tang servers go: from then on its LUKS password is what opens
+    it, and Unlock disk brings that over Boot SSH. [those that could not get it]."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(h):
+        try:
+            tgt = remote.reach(h)
+            unlock.forget_images(h)
+            unlock.boot_ssh(h, tgt)
+            if unlock.images_left(h)[1]:
+                raise KiwiError("a boot image could not be updated")
+        except KiwiError as e:
+            util.warn("%s: Boot SSH was not installed (%s)" % (h.name, str(e).splitlines()[-1][:160]))
+            return False
+        util.say("%s: Boot SSH is back%s, as %s stops unlocking it" % (h.name, " from its next reboot on" if h.boot_ssh_next else "", name))
+        return True
+    if not todo:
+        return []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [h.name for h, fine in zip(todo, pool.map(one, todo)) if not fine]
+
+
 # the files of the secret store that are one machine's alone, by its name: its AI server's API key, its own VPN account at Riseup, and
 # its SSH keys as an opener, as a voter for a standby and as the one that keeps an app ready
 OF_A_MACHINE = ("secrets/ai/%s.key", "secrets/riseup/%s.ovpn", "secrets/openers/%s_ed25519", "secrets/openers/%s_ed25519.pub",
@@ -2121,7 +2172,7 @@ def cmd_remove(args):
         unlocks, words = ringsmod.without(fleet, h, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
     except KiwiError as e:
         unlocks, words = {}, ["whether it unlocked other machines could not be worked out: %s" % e]
-    file_without(fleet, name, unlocks, roles)
+    text = file_without(fleet, name, unlocks, roles)
     # (not the first of two masters in use: the devices' own configs are the ones it issued)
     first = len(fleet.masters()) > 1 and name == fleet.masters()[0].name
     vpn_files = mastersmod.files_of(fleet, name) if is_master(h) and name not in [m.name for m in fleet.masters()[:1]] else []
@@ -2161,6 +2212,9 @@ def cmd_remove(args):
     elif not args.yes:
         if not sys.stdin.isatty():
             raise KiwiError("this takes %s out of the network for good: add --yes to go ahead" % name)
+        dark = without_a_way_in(fleet, name)
+        if dark:
+            util.warn(dark_said(dark, asked=True))
         if input("%s leaves the network for good. Type its name to go ahead: " % name).strip() != name:
             raise KiwiError("not confirmed, nothing touched")
     def files_here():           # its built files on this computer: install media, and the rendered ones in the tmpfs
@@ -2174,6 +2228,12 @@ def cmd_remove(args):
             forward_to_control(fleet, "remove-erase", [name], ",".join(lose + ["seen-" + seen]), name) if erase is not None else forward_to_control(fleet, "remove", [name], "")):
         files_here()
         return 0
+    from . import rings as ringsmod
+    import yaml
+    dark = way_in_first(need_a_way_in(fleet, ringsmod.opened_only_by(fleet, name), config.Fleet(fleet.path, yaml.safe_load(text))), name)
+    # (before its disks and its Tang keys go)
+    if dark:
+        util.warn(dark_said(dark))
     # first, while it can still be reached: cut off after this, the same command goes on with the rest
     was = wipe.record(fleet_state(fleet), h)
     rest = wipe.run(fleet, ms, h, asked=seen) if erase is not None else []
@@ -2301,7 +2361,7 @@ def cmd_remove(args):
 def forget_machine(state, name, formatted=False, clients=()):
     """A machine that left, out of what the network remembers. `formatted`: the network backup on its boot partition went with that."""
     from . import partmove
-    for key in ("applied", "apply_waiting", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
+    for key in (unlock.BOOT_SSH, BOOT_LEFT, "applied", "apply_waiting", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
                 "hold_parts", "off", "installed_media", "luks_tried", "lost", "seen_ok", "gone", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
         if isinstance(state.get(key), dict):
             state[key].pop(name, None)
@@ -2494,7 +2554,7 @@ def vpn_open(ms, host, role, page=""):
 
 
 def cmd_list(args):
-    from . import clientagent as clientagentmod
+    from . import clientagent as clientagentmod, people, ui
     fleet, roles, ms = load(args)
     out_dir = out_dir_for(args, fleet)
     rows = []
@@ -2519,6 +2579,7 @@ def cmd_list(args):
     own_ip = {x["name"]: x["address"] for x in masters} if len(masters) > 1 else {}
     changing = mastersmod.changing(fleet)
     cards = wakemod.known(fleet)    # what each said of its network card: whether Power on can wake it (wake.able)
+    joining = people.joining(people.joins(fleet_state(fleet).get("people") or {}))
     for h in fleet.hosts.values():
         errs = h.validate(roles)
         if not errs:
@@ -2535,7 +2596,7 @@ def cmd_list(args):
         onion = (h.module_settings or {}).get("onion") or {}
         media = systems.get(h.target).media.describe(h)
         rows.append({"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role, "standby_of": h.standby_of or "",
-                     "builder": media["builder"], "kernel_build": media["kernel_build"],
+                     "builder": media["builder"], "kernel_build": media["kernel_build"], "join_waiting": h.name in joining,
                      # the second master in use: the first one's name, whose standby master it can become again (masters.stand_by)
                      "second_of": masters[0]["name"] if h.name in [m["name"] for m in masters[1:]] else "",
                      "going_back": h is fleet.going_back(),          # ... and it is on its way there (what it waits for: --standby --dry-run)
@@ -2602,7 +2663,7 @@ def cmd_list(args):
                      # and the control node's, windows.py), and why when it is not as set: the ⓘ beside it. Where it stays
                      # in a window another one needs: that warning's title and line, for its Updates row
                      "updates": h.updates(), "timezone": h.cfg.get("timezone") or "UTC", "updates_why": windowsmod.why(windowsmod.of(h)),
-                     "updates_overlap": windowsmod.of(h)["overlap"],
+                     "updates_overlap": windowsmod.warning_row(h),
                      "errors": errs, "warnings": h.warnings})
     # what each machine's stop does to its parts (policy.py): the page and the app show the sentence
     from . import policy as policymod
@@ -2657,12 +2718,14 @@ def cmd_list(args):
         group_waits = None
         changed, newer, judged, asking, restored, release = None, None, "here", [], None, None
         from . import controlsync
-        if not os.environ.get("KIWI_CONTROL_HOST") and controlsync.remote_of(fleet.dir):
+        if not os.environ.get("KIWI_CONTROL_HOST") and not getattr(args, "here", False) and controlsync.remote_of(fleet.dir):
             try:                # (a network with a control node: it applies, so it says what waits)
                 got = controlsync.waiting_api(fleet.dir)
                 changed, newer, judged, asking = got["changed"], got["newer_release"], "control", got["asking"]
                 restored, release = got.get("restored"), got.get("release")
                 group_waits = got.get("groups_wait")
+                for row in rows:
+                    row["join_waiting"] = (got.get("join_waiting") or {}).get(row["name"], row["join_waiting"])
             except KiwiError as e:
                 util.warn("what waits, as the control node says: %s; as this computer judges it instead"
                           % str(e).splitlines()[-1][:160])
@@ -2709,6 +2772,8 @@ def cmd_list(args):
         have = [k for k in ("script", "stack", "config", "ignition", "iso") if s.get(k)]
         state = "INVALID" if r["phase"] == "invalid" else (", ".join(have) if have else "-")
         print(fmt % (r["name"], r["hostname"], r["target"], "standby" if r["standby_of"] else r["role"], r["address"] or "", state))
+        if r["join_waiting"]:
+            print("    " + ui.JOIN_WAITING)
         if r["standby_of"]:
             print("    %s's standby master: the same master on its own machine (docs/design/standby.md)" % r["standby_of"])
         for e in r["errors"]:
@@ -3034,7 +3099,7 @@ def cmd_next(args):
     started = None
     if anew:
         pass                            # installed again as asked: what answers there now is erased, not set up
-    elif addr and media and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
+    elif addr and media and unlock.install_ssh(h) and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
             and not remote.speaks_ssh(addr, remote.ssh_port(h)):
         # Either disk may be in the machine. Unlock checks which boot system answers.
         if go("%s waits for its LUKS password at %s. Unlock its disk?" % (h.name, addr)):
@@ -3485,17 +3550,21 @@ def stack_only(fleet, name, script):
         return False
     st = fleet_state(fleet)
     told, system = (st.get("rendered") or {}).get(name), (st.get("rendered_system") or {}).get(name)
-    # ("failed": its last apply stopped half-way, Control._note_role_failed: the whole role again)
-    return bool(told and system) and told != "failed" and system == _system_print(script) and not _same_as_told(script, told)
+    # ("failed": its last apply stopped half-way, Control._note_role_failed: the whole role again. The same where a boot system was left)
+    return bool(told and system) and told != "failed" and (st.get(BOOT_LEFT) or {}).get(name) != "apply" and system == _system_print(script) and not _same_as_told(script, told)
 
 
 def record_rendered(fleet, name, script, whole=True):
     """What a machine got with its last apply, as a fingerprint of its role script (the same
     settings render the same script, byte for byte), of the script without the stack's lines, and
-    of what the network says in it (_data_print). Not `whole` (a kernel's boot system was not made): "failed", as for a role
-    that stopped half-way, so that it counts as changed until an apply did all of it."""
+    of what the network says in it (_data_print). Not `whole` (a kernel's boot system was not made, or its Boot SSH): noted
+    beside them (BOOT_LEFT), so that it counts as changed until an apply did all of it. Its agent's report speaks of the role alone."""
     def note(state):
-        state.setdefault("rendered", {})[name] = _fingerprint(script) if whole else "failed"
+        state.setdefault("rendered", {})[name] = _fingerprint(script)
+        if whole:
+            (state.get(BOOT_LEFT) or {}).pop(name, None)
+        else:
+            state.setdefault(BOOT_LEFT, {})[name] = "apply"
         state.setdefault("rendered_system", {})[name] = _system_print(script)
         state.setdefault("rendered_data", {})[name] = _data_note(script)
     try:
@@ -3504,7 +3573,24 @@ def record_rendered(fleet, name, script, whole=True):
         pass
 
 
-RENDERED_NOTES = ("applied", "apply_waiting", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "control_url", "control_names", "desktop_at", "controller_at", renewmod.KEY, renewmod.FAILED)     # notes of applies and renders: no input of one
+# {machine: "apply": its last apply did not make all of its boot systems; "start": an apply finishes what waited for its start}
+BOOT_LEFT = "boot_left"
+
+
+def note_boot_left(fleet, name, what):
+    """`what` "start", or "": nothing waits any more. What an apply left undone only an apply takes away (record_rendered)."""
+    if ((fleet_state(fleet).get(BOOT_LEFT) or {}).get(name) or "") in (what, "apply"):
+        return
+
+    def note(state):
+        if what:
+            state.setdefault(BOOT_LEFT, {}).setdefault(name, what)
+        elif (state.get(BOOT_LEFT) or {}).get(name) == "start":
+            del state[BOOT_LEFT][name]
+    change_state(fleet, note)
+
+
+RENDERED_NOTES = (unlock.BOOT_SSH, BOOT_LEFT, "applied", "apply_waiting", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "control_url", "control_names", "desktop_at", "controller_at", renewmod.KEY, renewmod.FAILED)     # notes of applies and renders: no input of one
 
 
 def inputs_key(fleet, ms, hosts=True):
@@ -3759,8 +3845,12 @@ def since_apply(fleet, roles, r, skip=()):
                 pass
     # a warm standby that could not be told that the app went elsewhere: only an apply over SSH takes its copying away, and the pieces
     # that its agent brings do not (partstandby.STALE)
-    for key in (partstandby.STALE, "apply_waiting"):
+    for key in (partstandby.STALE, "apply_waiting", BOOT_LEFT):
         out += [n for n in st.get(key) or {} if n in fleet.hosts and n not in out and n not in skip]
+    # and what no script has: a disk not bound yet as its settings say (its Tang server runs on another machine now), Boot SSH that is to be back
+    from . import rings as ringsmod
+    more = ringsmod.moving(fleet)[1] | {h.name for h in fleet.hosts.values() if unlock.boot_ssh_missing(h)}
+    out += [n for n in sorted(more) if n in told and n not in out and n not in skip]
     return out, [n for n in newer if n not in out]
 
 
@@ -4287,14 +4377,17 @@ def host_cert_files(fleet, h, out):
 
 
 RING_TREE = "kiwi/unlock/tree.json"
+RING_KEYS = "kiwi/unlock/keys.json"     # the same, for new keys only: Boot SSH is not known to be there for a start with other Tang servers
+RING_WAY = "kiwi/unlock/way"            # which way that is, without the keys (unlock.way_print)
 
 
 def ring_tree_files(fleet, roles, ms, h):
     """The Tang servers its disk opens with, for its pieces (docs/design/engine.md, "Tang servers"): how many must answer, each
     Tang URL and the machine's own key there (its advertisement, tangkeys.ADVS, as the binding of an apply made it), and its
     emergency key where more than one is required. Its machine agent binds the disk to them by itself when its disk is bound
-    otherwise. {} where it does not: no Tang servers, a forwarded one or the controller's, or a Tang server that has not given
-    it its key yet (the binding at its first apply, or Control.bind_tick, does that)."""
+    otherwise; only an apply does while its Boot SSH is not known to be there (RING_KEYS, unlock.agent_may_move). {} where it does not: no Tang
+    servers, a forwarded one or the controller's, or a Tang server that has not given it its key yet (the binding at its first
+    apply, or Control.bind_tick, does that)."""
     from . import tangkeys
     if not os.environ.get("KIWI_AGENT_REPORTS") or not unlock.wanted(h) or unlock._forwarded_rings(h):
         return {}
@@ -4317,7 +4410,8 @@ def ring_tree_files(fleet, roles, ms, h):
         tree = unlock.tree_of(pins(h.name), int(cfg.get("threshold") or 1), pins(h.name + ".now") if unlock.emergency(h) else None)
     except (KeyError, KiwiError, ValueError, TypeError):
         return {}
-    return {RING_TREE: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644)}
+    return {RING_TREE if unlock.agent_may_move(h) else RING_KEYS: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644),
+            RING_WAY: ((unlock.way_print(tree) + "\n").encode(), 0o644)}
 
 
 def cmd_pieces(args):
@@ -4329,10 +4423,13 @@ def cmd_pieces(args):
     hosts = fleet.select(args.hosts)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     zonemod.keep(fleet, roles, ms, args.out, r)
-    from . import rotate as rotatemod
+    from . import rings as ringsmod, rotate as rotatemod
     failed = []
+    reports = os.environ.get("KIWI_AGENT_REPORTS")
     for h in hosts:
         try:
+            if ringsmod.unlocks_yet(fleet, h.name, lambda n: bool(machineagent.fresh_report_at(reports, n))):
+                continue            # (its agent would take away what still opens a disk: it keeps what it has until that is bound anew)
             errs = check(fleet, roles, ms, [h], strict=False)
             if any(NOT_ENROLLED in e for e in errs):    # no place on the VPN yet: nothing to fetch yet, and nothing wrong
                 continue
@@ -4518,9 +4615,10 @@ def _image_store(fleet, h, where=None):
     return providers.session(who, token)
 
 
-def _others_carry(h, in_use, state):
-    """For a master in use, right before it goes down: NotNow when the other one does not carry the network now."""
-    gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach))
+def _others_carry(h, in_use, state, allow_away=False, was=None):
+    """For a master in use, right before it goes down: NotNow when the other one does not carry the network now. `was`: {master: who was
+    connected to it before this job took it (careful.heard)}."""
+    gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach, allow_away=allow_away, keys=(was or {}).get(m.name)))
     if gone:
         raise renewmod.NotNow("%s is the only master left (%s)" % (h.name, ", ".join("%s %s" % x for x in sorted(gone.items()))))
 
@@ -4551,7 +4649,7 @@ def _media_in_ram(fleet):
         os.environ.pop("KIWI_MEDIA_DIR", None)
 
 
-def finish_image(args, fleet, h, role, well, ready=lambda: None, whole=True):
+def finish_image(args, fleet, h, role, well, ready=lambda: None, whole=True, turn=None):
     """Go on with a change of its OS image that a process before this one began: to its end (`whole`), or one step (the
     look every minute). (how it ended, why): "" while it is under way, or "done", "back", "over" (the machine was never
     touched)."""
@@ -4573,6 +4671,7 @@ def finish_image(args, fleet, h, role, well, ready=lambda: None, whole=True):
             with _media_in_ram(fleet):
                 _drop_made(media_dir_for(args, fleet), h.name)
         renewal = _renewal(fleet, h, _image_store(fleet, h), role, well, ready)
+        renewal.turn = turn
         if whole and os.environ.get("KIWI_CONTROL_OWN") != "1":
             if getattr(args, "update", False):
                 renewal.note(until=0, tries=0, offs=0, update=True)     # once for this Update, never for each look while it runs
@@ -4910,7 +5009,7 @@ def _installed(fleet, h, server):
         for a in addresses + [h.hostname]:
             subprocess.run(["ssh-keygen", "-q", "-R", a, "-f", known], capture_output=True)
     if luks.uses_one_time_key(h):
-        if h.cfg["unlock"].get("ssh"):
+        if unlock.install_ssh(h):
             util.say("%s: the disk waits for its LUKS password: kiwi-server unlock %s %s --manual" % (h.name, typed_path(fleet.path), h.name))
         else:
             util.say("%s: at the console, the disk asks for the LUKS password in %s" % (h.name, luks.once_file(h)))
@@ -6197,7 +6296,10 @@ def secrets_store(args):
                 break
         if not st.is_open():
             key = st.identity(args.identity)
-            st.unlock(key)
+            try:
+                st.unlock(key)
+            except store.WrongKey as e:         # (Kiwi Server offers the recovery key for this one)
+                raise util.NamedError("store-key-wrong", str(e))
             if not args.identity and store.is_wrapped(store.keyring_get(st.store_id())):
                 store.remember_key(st.store_id(), key)      # its password once per unlock: gone when it locks
         auto = store.autolock()
@@ -6761,6 +6863,10 @@ def cmd_check(args):
     leaves; then from here every public name as a stranger reaches it, its certificate checked.
     Read-only; says what fails."""
     fleet, roles, ms = load(args)
+    for h in fleet.select(args.hosts):
+        warning = windowsmod.restart_warning(h)
+        if warning:
+            util.warn("%s: %s" % (h.name, warning))
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     records = r.dns_records()
     names = sorted({n for _ip, n in records if n.count(".") >= 2})        # services: <service>.<host>.<domain>
@@ -7116,7 +7222,7 @@ def cmd_apply(args):
     # A setup over SSH and the watch that sends a blank master its role cannot do a careful update.
     catch_up = missed.intersection(h.name for h in hosts) if not (args.ssh or args.no_run or getattr(args, "watching", False)) else set()
     r.catch_up = catch_up
-    images = {}         # machine: the kernels whose boot system is not as set after its apply (unlock.images_left)
+    images = {}         # machine: what of its boot systems is not as set after its apply (unlock.not_as_set)
     r.updating = bool(getattr(args, "update", False))       # (the control node updating its own machine takes the newest control image)
     # every role script first, one after the other (the renderer is not shared between threads), and the
     # rings once: then the machines themselves, several at once
@@ -7176,6 +7282,8 @@ def cmd_apply(args):
         if rc == 75:
             waits(name, jobsummary.AGAIN)
         elif rc:
+            with book:
+                images_failed.add(name)     # subsequent disk work may fail too
             util.warn("%s: the container images were not updated — %s"
                       % (name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
         elif missing:
@@ -7220,7 +7328,9 @@ def cmd_apply(args):
             if ended or oauth.watches(fleet_state(fleet), h.name):
                 change_state(fleet, lambda state: oauth.applied(state, h.name, ended))
 
-    def one(h, prefix, after_boot=False):
+    detached = set()
+
+    def one(h, prefix, after_boot=False, before_role=None):
         from . import rings as ringsmod
         pending = after_boot and renewmod.record(fleet_state(fleet), h.name).get("images_left")
         update = r.updating or h.name in catch_up or pending
@@ -7230,6 +7340,8 @@ def cmd_apply(args):
         tgt = remote.reach(h, args.ssh)
         from . import connect as connectmod
         if not args.ssh and tgt == remote.target(h) and not connectmod.resolves(h.hostname, 5):
+            if getattr(tgt, "why", ""):
+                raise remote.Unreachable(tgt.why)
             # nothing of it on record and its name resolves on the VPN only: a machine met for the first time
             net = h.cfg.get("network") or {}
             addr = str(net["address"]).split("/")[0] if not net.get("dhcp", True) and net.get("address") else ""
@@ -7250,6 +7362,8 @@ def cmd_apply(args):
             if not args.no_run:
                 st = store.Store.for_fleet(args.fleet)
                 # before the role script: its secrets must not land on a disk the old key opens
+                if new_machine(h, args, remembered):
+                    unlock.boot_ssh_anew(h)
                 luks.swap(h, tgt, keep=lambda: st.exists() and st.sync())
                 reinstallmod.finish(h, tgt)
                 if hasattr(system.disk, "before_role"):
@@ -7376,23 +7490,17 @@ def cmd_apply(args):
                         # a machine that serves one of its rings is away: as for any other machine, the disk keeps
                         # what it opens with until an apply after they answer (22 Nov 2026: a switch's apply of the
                         # control node's own machine failed while the machine it switched away from was gone)
-                        util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks as before until an apply "
-                                  "after they answer" % (h.name, e))
-                        data_disk_keys(h, tgt, away=True)
-                        system.disk.without_rings(h, tgt, control=True, failed=True)
-                        renew_boot_ssh(h, tgt, servers)
+                        if isinstance(e, unlock.BootSSHWaits):
+                            tang_away(h, tgt, servers, e)
+                        else:
+                            util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks as before until an apply "
+                                      "after they answer" % (h.name, e))
+                            data_disk_keys(h, tgt, away=True)
+                            renew_boot_ssh(h, tgt, servers)     # (before its TPM's binding goes)
+                            system.disk.without_rings(h, tgt, control=True, failed=True)
                 else:
-                    system.disk.without_rings(h, tgt, control=True)
-                if not unlock.wanted(h) and system.disk.can_unbind(h):
-                    unlock.unbind_rings(h, tgt)     # as any other machine's: Tang servers taken out of the fleet go from its disk
+                    without_tang(h, tgt, control=True)
                 data_disk_keys(h, tgt)
-                if unlock.ssh_only(h):      # its LUKS password over SSH at boot: the one machine on site most of all
-                    try:
-                        unlock.boot_ssh(h, tgt)
-                    except KiwiError as e:
-                        util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
-                elif not unlock.wanted(h):      # Boot SSH off: out of its boot system (with Tang servers: unlock.bind)
-                    unlock.boot_ssh_off(h, tgt)
                 follow_ups(tgt)     # before it applies itself: this process may not outlive that
                 save_store(args)    # the disk's key sealed now: the role below restarts this container
                 # the control node applies itself: the role may restart the container this runs in,
@@ -7410,6 +7518,8 @@ def cmd_apply(args):
                     # An earlier apply may have no update at all. Follow only the unit we start, by its own log and exit.
                     out = remote.run(tgt, "if systemctl is-active -q kiwi-self-apply.service; then echo 'kiwi-self-apply: running'; else systemctl reset-failed kiwi-self-apply 2>/dev/null || true; fi").decode()
                 else:
+                    if before_role:
+                        before_role()
                     out = remote.run(tgt, self_apply(update, role=own_role, address=address)).decode(errors="replace")
                 if "kiwi-self-apply: running" in out:
                     if update:
@@ -7421,7 +7531,7 @@ def cmd_apply(args):
                     return
 
                 def noted(waits=False):
-                    left = unlock.images_left(h)[0]
+                    left = unlock.not_as_set(h)
                     update_left = h.name in missed and (not update or bool(left) or h.name in os_held)
                     record_applied(fleet, h.name, update_left=waits or update_left)
                     record_backup_clients(fleet, h)
@@ -7439,6 +7549,8 @@ def cmd_apply(args):
                         with book:
                             ownapply.keep(own_dir, job, statemod.planned(_state_dir(fleet), noted))
                             kept = own_dir, job
+                    if before_role:
+                        before_role()
                     rc, tgt = remote.run_apart(tgt, self_apply(update, role=own_role, address=address, follow=True, job=job), prefix=prefix,
                                                again=lambda: remote.reach(h, args.ssh), images=lines, unit="kiwi-self-apply")
                     if update:
@@ -7450,6 +7562,7 @@ def cmd_apply(args):
                     else:
                         util.say("%s: applied" % h.name)
                 else:
+                    detached.add(h.name)
                     util.say("%s: applying itself, detached (this page may drop for a moment)%s"
                              % (h.name, util.do("", "; on the machine: journalctl -u kiwi-self-apply -f")))
                 # what it was sent, noted now: the apply goes on without this process, and a machine whose
@@ -7478,6 +7591,8 @@ def cmd_apply(args):
                 # The role can finish and say ready even when its reply never reaches us.
                 change_state(fleet, lambda state: ((state.get(renewmod.KEY) or {}).get(h.name) or {}).update(images_left=True))
             lines = []
+            if before_role:
+                before_role()
             rc, tgt = remote.run_apart(tgt, times + told + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix, again=anew, images=lines)
             if rc == NOT_UP:
                 missing = jobsummary.image_waits(lines[-1] if lines else "", 95)
@@ -7507,18 +7622,7 @@ def cmd_apply(args):
                 except KiwiError as e:
                     tang_away(h, tgt, servers, e)
             else:
-                system.disk.without_rings(h, tgt)
-            if unlock.ssh_only(h):          # no ring: its boot system's key on record at every apply too
-                try:
-                    unlock.boot_ssh(h, tgt)
-                except KiwiError as e:
-                    util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
-            elif not unlock.wanted(h):      # Boot SSH off: out of its boot system (with Tang servers: unlock.bind)
-                unlock.boot_ssh_off(h, tgt)
-            if not unlock.wanted(h) and system.disk.can_unbind(h):
-                unlock.unbind_rings(h, tgt)     # rings taken out of the fleet: their bindings go too
-                if b"removed" in remote.run(tgt, unlock.REMOVE_LEASH):     # (and a leash with them: it had nothing to watch)
-                    util.say("%s: the leash is off" % h.name)
+                without_tang(h, tgt)
             data_disk_keys(h, tgt)
             follow_ups(tgt)
             tgt = sshport.ensure(h, tgt)     # admin.ssh_port: moved without locking anyone out
@@ -7530,7 +7634,7 @@ def cmd_apply(args):
             tgt = addressmod.settle(h, tgt)     # last: the connection goes away with the old address
             # a kernel's boot system not as set (said by its kernel above): not counted as having all it was sent, so that the
             # next apply, `--changed` too, makes it again
-            left = unlock.images_left(h)[0]
+            left = unlock.not_as_set(h)
             with book:
                 if not rc:
                     oauth_applied(h)
@@ -7543,7 +7647,6 @@ def cmd_apply(args):
                     images[h.name] = left
                 if image_rc not in (0, 75):   # the role ran: finish its disk and backup work even when its update failed
                     failed.append(h.name)
-                    images_failed.add(h.name)
             if getattr(args, "new_host_key", False) and args.ssh and not args.no_run:
                 remote.installed_anew(h, args.ssh)      # (its role ran there: it is this machine)
             # the very last step: it may switch off the tunnel this session runs over
@@ -7567,9 +7670,80 @@ def cmd_apply(args):
     if moves:
         util.say(moves)
     away, alone, behind, postponed = [], [], [], []
+    # masters left alone for who would be cut off without them; {a master that is back: who is not on it again}; {it: who was on it before}
+    needed, late, was = [], {}, {}
+    unlock_waits = []           # updated, and rebooted by a person who unlocks the disk then: the update is done (backlog 758)
+
+    def needed_by(h):
+        """Is this master in use the only way of somebody who was on the other one before its restart (careful.heard_again)? Said then,
+        and it is left as it is. Asked for by itself it is applied all the same: a person's word."""
+        for m in fleet.masters():
+            names = late.get(m.name) if m.name != h.name and not alone_asked else None
+            names = names and carefulmod.still_unheard(m, names, remote.run, remote.reach)
+            if names:
+                needed.append(h.name)
+                util.warn("%s is needed by %s: skipped, nothing changed there (%s does not hear %s since its restart. Try again when it does)"
+                          % (h.name, ", ".join(names), m.name, "it" if len(names) == 1 else "them"))
+                return True
+        return False
+
+    def bind_ahead(h):
+        """Its disk bound to the Tang servers of its settings before its own apply, with nothing else of it changed: two machines that open
+        each other both give their Tang servers up, and neither could go first."""
+        try:
+            tgt = remote.reach(h)
+            try:
+                unlock.bind(h, tgt, servers) if unlock.wanted(h) else without_tang(h, tgt)
+            except KiwiError as e:
+                tang_away(h, tgt, servers, e)
+        except KiwiError as e:
+            util.warn("%s: %s" % (h.name, str(e).splitlines()[-1][:160]))
+
+    def unlocks_yet(h, later=()):
+        """Does this machine give up a Tang server that a disk still opens with? Said then, and it is left as it is: an apply of it took that
+        disk's only way away. Asked for by itself it is applied all the same: a person's word, a machine that is gone for good must not
+        keep it for ever. `later`: the machines whose turn comes with it or after it. Before it goes, everyone it still opens gets Boot SSH
+        back; who does not answer is named."""
+        from . import rings as ringsmod
+        alone, among = alone_asked or args.ssh, [x.name for x in hosts]
+
+        def follows(n):
+            return n in among and there(fleet.hosts[n])
+        still = [] if args.no_run else ringsmod.unlocks_yet(fleet, h.name, follows)
+        same = ringsmod.moving(fleet)[3].get(h.name) or [] if still else []
+        for n in [] if alone else [x.name for x in later if x.name in still and x.name not in same]:
+            bind_ahead(fleet.hosts[n])
+            still = ringsmod.unlocks_yet(fleet, h.name, follows)
+        names = ", ".join(still)
+        if alone and still:
+            util.warn(("%s gives up the Tang server that unlocks %s. Until %s is applied, its disk opens only with its LUKS password" % (h.name, names, names))
+                      if len(still) == 1 else
+                      "%s gives up the Tang server that unlocks %s. Until they are applied, their disks open only with their LUKS passwords" % (h.name, names))
+        if alone or not still:
+            dark = [] if args.no_run else way_in_first(need_a_way_in(fleet, ringsmod.unlocks_yet(fleet, h.name)), h.name)
+            if dark:
+                util.warn(dark_said(dark))
+            return False
+        needed.append(h.name)
+        util.warn("%s is needed by %s: skipped, nothing changed there (its Tang server still unlocks %s. Apply %s first. If %s gone for good, "
+                  "apply %s alone)" % (h.name, names, names, names, "%s is" % names if len(still) == 1 else "they are", h.name))
+        return True
+
+    def there(h):
+        try:
+            remote.run(remote.reach(h), "true")
+        except KiwiError:
+            return False
+        return True
     # Only a person naming one master may apply it while the other one is away. Neither the machines left after
     # --changed and rendering nor the control node's own jobs say that anyone asked for it by itself.
-    alone_asked = named_one and len(hosts) == 1 and os.environ.get("KIWI_CONTROL_OWN") != "1"
+    watching = getattr(args, "watching", False)
+    alone_asked = named_one and len(hosts) == 1 and not watching and os.environ.get("KIWI_CONTROL_OWN") != "1"
+
+    def blank_master(h):
+        system = systems.get(h.target)
+        return (hasattr(system, "renewal") and system.renewal.look(h, remote.reach, remote.run)[1] == "blank"
+                and renewmod.without_vpn(h, remote.reach, remote.run))
 
     def first_not_well(h):
         """{its first master: why} for a standby master that still runs with the keys of its time in use (masters.changing) and would give
@@ -7579,6 +7753,22 @@ def cmd_apply(args):
         why = "is not well" if h.standby_of in failed + away + skipped else carefulmod.look(
             fleet.hosts[h.standby_of], remote.run, remote.reach, carefulmod.WAIT if h.standby_of in [x.name for x in hosts] else 0)
         return {h.standby_of: why} if why else {}
+
+    def finish_applied(heard):
+        if args.no_run or not heard:
+            return
+        own_keys_heard(args, fleet, heard)
+        applied = [n for n in heard if n not in away + alone + needed]
+        mastersmod.applied(fleet, applied)
+        from . import tangkeys
+        for n in applied:
+            tangkeys.gave_up(fleet, n)
+        if not moving and not os.environ.get(util.PARENT_SAVES):
+            oauth.settle(fleet)
+        accounts_again(args, fleet, roles, ms, set(applied), retry=False)
+        joins_now(args, fleet, roles, ms, set(applied))
+
+    checked_hosts, passed = [], []          # done and well; left as they were (asleep, or their window is skipped): no role ran there
     if careful or catch_up:
         # one machine after the other, the least important first, each asked before the next; the first
         # that fails stops it (careful.py)
@@ -7594,11 +7784,23 @@ def cmd_apply(args):
         def others_carry(h):
             # (one that was well is asked again: an upload lies between, up to an hour)
             try:
-                _others_carry(h, in_use, {n: why for n, why in state.items() if why})
+                _others_carry(h, in_use, {n: why for n, why in state.items() if why}, was=was)
             except renewmod.NotNow as e:
                 if not alone_asked:
                     raise
                 util.warn("%s. The VPN is down until it is back" % e)        # (a person named it: their word)
+        @contextlib.contextmanager
+        def finish_the_others(name, left):
+            """This machine stops the apply, for whatever reason: the ones before it are done all the same (their keys, accounts, joins)."""
+            try:
+                yield
+            except KiwiError:
+                finish_applied(checked_hosts)
+                raise
+            except OSError as e:            # (a full disk here, in the middle of it)
+                finish_applied(checked_hosts)
+                raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (name, e.strerror or e, left)) from e
+
         def fell_back(h, left):
             """Only its container images wait: is it also back on the OS image before? The next master must not get the one that failed."""
             rec = renewmod.record(fleet_state(fleet), h.name) or {}
@@ -7615,214 +7817,291 @@ def cmd_apply(args):
                 util.say("%s: its update begins" % h.name)      # said first, then asked: control.skip_updates writes, then reads this
                 if updateskip.held(fleet, h.name, time.time()):
                     util.say("%s skips this maintenance window." % h.name)
+                    passed.append(h.name)
                     continue
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
             mine = h.name in [m.name for m in in_use]
             reboot = getattr(args, "reboot", False)     # (a missed update that a plain apply brings restarts no machine: nobody asked for that)
 
-            def send(h=h):              # its role once more, after a start from another OS image
-                one(h, "", after_boot=True)
-                # Renewal clears images_left and can delete the previous OS image as soon as this returns.
-                if h.name not in failed and (h.name in waiting or h.name in images_held or h.name in os_held):
-                    raise renewmod.ImagesWaiting(h.name)
-                if h.name in failed:
-                    failed.remove(h.name)
-                    if h.name in images_failed:
-                        images_failed.discard(h.name)
-                        raise KiwiError("the container images were not updated")
-                    raise KiwiError("its role failed")
-            if hasattr(systems.get(h.target), "renewal") and reboot and renewmod.record(fleet_state(fleet), h.name):
-                # a change of its OS image that broke off: first to its end, whatever state the machine is in
-                try:
-                    ended, why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []), lambda h=h: others_carry(h))
-                except renewmod.ImagesWaiting:
-                    fell_back(h, left)
-                    continue        # healthy (as a master too: renew.py looked), still waiting, and no turn claimed yet
-                except renewmod.NotNow as e:
-                    behind.append(h.name)
-                    util.warn("%s: skipped: %s (OS image update postponed)" % (h.name, e))
-                    if mine:
-                        state[h.name] = "is not back"
-                    continue
-                except renewmod.Stuck as e:
-                    raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, str(e).rstrip("."), left))
-                if ended == "back":
-                    raise KiwiError("%s is back from its reboot, and on the OS image before: the newer one did not work there (%s). "
-                                    "Stopped here. Not touched: %s" % (h.name, why, left))
-            try:                        # a machine that does not answer is left out: nothing changes there
-                if not answers(h):
-                    if mine:
-                        state[h.name] = "is switched off"
-                    continue
-            except KiwiError as e:
-                if mine:
-                    state[h.name] = "is unreachable"
-                if isinstance(e, remote.Unreachable) and (asleepmod.now_asleep(h) or h.cfg.get("on_demand")):
-                    # (one that refuses the login is not asleep: the control node would try it again for ever)
-                    # off as it should be (its sleep window, or it runs on demand): no failure of the update (research,
-                    # 13 Dec 2026: one such machine made every update end "failed"); the control node brings it its
-                    # update when it is back
-                    util.say("%s is asleep: skipped, nothing changed there (it gets its update when it is back)" % h.name)
-                    continue
-                away.append(h.name)
-                util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
-                continue
-            # the other master is away or not well: this one carries everyone and is left alone, unless asked for by itself
-            if mine:                    # (and the other one's own maintenance window waits from here on: turns.py)
-                carefulmod.claim(h, remote.run, remote.reach)
-            gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach)) \
-                if mine and not alone_asked else first_not_well(h)
-            if gone:
-                alone.append(h.name)
-                util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"
-                          % (h.name, ", ".join("%s %s" % (n, why) for n, why in sorted(gone.items())),
-                             " and ".join(sorted(gone)) + (" is" if len(gone) == 1 else " are")))
-                if mine:
-                    carefulmod.unclaim(h, remote.run, remote.reach)
-                continue
-            before, began = (carefulmod.heard(h, remote.reach(h)), time.time()) if mine else (None, 0)
-            asked, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
-            own, silent = asked, []
-            if master:
-                # the sites that do not answer through it before its apply (a machine that is off) do
-                # not stop the apply after it: asked once now, without waiting (28 Nov 2026, lemonaide off)
-                every = carefulmod.names_through(r, fleet, h)
-                silent = carefulmod.silent(h, remote.reach(h), every)
-            one(h, "")
-            if h.name in failed:
-                raise KiwiError("%s failed: stopped here. Not touched: %s" % (h.name, left))
-            if h.name == os.environ.get("KIWI_CONTROL_HOST"):
-                # This page cannot follow its own reboot.
-                util.say("%s: it has no service to ask now. If it needs a reboot, it waits for its maintenance window." % h.name)
-                continue
-            bad = carefulmod.answers(h, remote.reach(h), asked)
-            through = ""
-            if not bad and master:
-                # its VPN server may have restarted: the network's sites answer through it again first
-                asked = [n for n in every if n not in silent]
-                gone = carefulmod.answers(h, remote.reach(h), asked, script=carefulmod.MESH_SCRIPT) if asked else []
-                if carefulmod.NO_DNS in gone:
-                    raise KiwiError("%s is applied, and its Pi-hole does not run: the network's services cannot be asked through "
-                                    "it. Stopped here. Not touched: %s" % (h.name, left))
-                if gone:
-                    raise KiwiError("%s is applied, and from it these services of the network do not answer: %s. Stopped "
-                                    "here. Not touched: %s" % (h.name, ", ".join(gone), left))
-                if asked:
-                    through = "; the network's %s through it%s" % (
-                        util.count(len(asked), "service answers", "services answer"),
-                        " (not %s, silent before its apply too)" % ", ".join(silent) if silent else "")
-                elif every:
-                    through = "; none of the network's services answered through it before its apply: not asked"
-            if bad:
-                sick = [b.rsplit(":", 1)[0] for b in bad if b.endswith(":unhealthy")]
-                sites = [b for b in bad if not b.endswith(":unhealthy")]
-                what = ([("of its services these do not answer: %s" % ", ".join(sites))] if sites else []) \
-                    + ([("%s unhealthy" % util.count(len(sick), "container reports", "containers report") + ": " + ", ".join(sick))] if sick else [])
-                raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, "; ".join(what), left))
-            util.say("%s: %s, no container reports unhealthy%s" % (h.name, "its %s" % util.count(len(asked), "service answers", "services answer")
-                                                            if asked else "it has no service to ask", through))
-            if reboot and hasattr(systems.get(h.target), "renewal") and h.name not in waiting:
-                # nothing is ever staged on a system in RAM: a newer image, and a start from it (renew.py)
-                looks = []                  # what is not well there, look by look: the first one is from before the new image
+            with finish_the_others(h.name, left), carefulmod.master_turn(h if mine else None, remote.run, remote.reach, alone_asked) as take:
+                refusal = []
 
-                def well(h=h, own=own, looks=looks):
-                    looks.append(carefulmod.unwell(h, remote.reach(h), own))
-                    return looks[-1]
-                try:
+                def check_back(before, since=None):
+                    bad = carefulmod.master_back(h, remote.reach(h), before)
+                    if not bad and since is not None and not carefulmod.reported_since(os.environ.get("KIWI_AGENT_REPORTS"), h.name, since):
+                        bad = ["it has not reported to the control node since"]
+                    if bad:
+                        raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, "; ".join(bad), left))
+                    take.pending = False
+                    if any(x.name in [m.name for m in in_use] for x in todo[i + 1:]):
+                        late[h.name] = carefulmod.heard_again(h, before, remote.run, remote.reach)
+
+                def ready(h=h):
+                    if mine:
+                        # The provider asks again after SSH has gone with the reboot.
+                        # At that point only the other master can answer.
+                        if not renewmod.record(fleet_state(fleet), h.name).get("down"):
+                            try:
+                                take()
+                            except KiwiError as e:
+                                refusal.append(str(e).rstrip("."))
+                                raise renewmod.NotNow(str(e)) from e
+                        others_carry(h)
+
+                def before_role(h=h, restoring=False):
+                    if not mine:
+                        return
                     try:
-                        renewed = renew_image(args, fleet, roles, ms, r, h, send, well, lambda h=h: others_carry(h))
+                        take()
+                        if not alone_asked:
+                            others_carry(h)
+                    except renewmod.NotNow as e:
+                        # Restore service on a blank RAM image even when it is the only way back.
+                        if restoring and blank_master(h):
+                            take.pending = True
+                            return
+                        refusal.append(str(e).rstrip("."))
+                        raise
+                    except KiwiError as e:
+                        refusal.append(str(e).rstrip("."))
+                        raise
+                    take.pending = True
+
+                def send(h=h):              # its role once more, after a start from another OS image
+                    one(h, "", after_boot=True, before_role=lambda: before_role(restoring=True))
+                    # Renewal clears images_left and can delete the previous OS image as soon as this returns.
+                    if h.name not in failed and (h.name in waiting or h.name in images_held or h.name in os_held):
+                        raise renewmod.ImagesWaiting(h.name)
+                    if h.name in failed:
+                        failed.remove(h.name)
+                        if refusal:
+                            raise renewmod.NotNow(refusal[-1])
+                        if h.name in images_failed:
+                            images_failed.discard(h.name)
+                            raise KiwiError("the container images were not updated")
+                        raise KiwiError("its role failed")
+                if hasattr(systems.get(h.target), "renewal") and reboot and renewmod.record(fleet_state(fleet), h.name):
+                    # a change of its OS image that broke off: first to its end, whatever state the machine is in
+                    try:
+                        ended, why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []), ready, turn=take)
                     except renewmod.ImagesWaiting:
                         fell_back(h, left)
-                        renewed = True      # its new OS image runs, its container images wait: checked as any other
-                    if renewed is None:
-                        os_held.add(h.name)
-                    if renewed:
-                        began = time.time()
-                        bad = [x for x in carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
-                               if carefulmod.which(x) not in [carefulmod.which(b) for b in looks[0]]]
+                        if mine:
+                            check_back(("", None))
+                        continue
+                    except renewmod.NotNow as e:
+                        if refusal:
+                            raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, refusal[-1], left))
+                        behind.append(h.name)
+                        util.warn("%s: skipped: %s (OS image update postponed)" % (h.name, e))
+                        if mine:
+                            state[h.name] = "is not back"
+                        continue
+                    except renewmod.Stuck as e:
+                        raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, str(e).rstrip("."), left))
+                    if ended == "back":
+                        raise KiwiError("%s is back from its reboot, and on the OS image before: the newer one did not work there (%s). "
+                                        "Stopped here. Not touched: %s" % (h.name, why, left))
+                try:                        # a machine that does not answer is left out: nothing changes there
+                    if not answers(h):
+                        if mine:
+                            state[h.name] = "is switched off"
+                        continue
+                except KiwiError as e:
+                    if mine:
+                        state[h.name] = "is unreachable"
+                    if isinstance(e, remote.Unreachable) and (asleepmod.now_asleep(h) or h.cfg.get("on_demand")):
+                        # (one that refuses the login is not asleep: the control node would try it again for ever)
+                        # off as it should be (its sleep window, or it runs on demand): no failure of the update (research,
+                        # 13 Dec 2026: one such machine made every update end "failed"); the control node brings it its
+                        # update when it is back
+                        util.say("%s is asleep: skipped, nothing changed there (it gets its update when it is back)" % h.name)
+                        passed.append(h.name)
+                        continue
+                    away.append(h.name)
+                    util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
+                    continue
+                # the other master is away or not well: this one carries everyone and is left alone, unless asked for by itself
+                if mine:                    # (and the other one's own maintenance window waits from here on: turns.py)
+                    try:
+                        take()
+                    except KiwiError as e:
+                        raise KiwiError("%s failed: %s. Stopped here. Not touched: %s"
+                                        % (h.name, str(e).rstrip("."), ", ".join(x.name for x in todo[i:])))
+                gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach, keys=was.get(m.name))) \
+                    if mine and not alone_asked else first_not_well(h)
+                if not gone and mine and needed_by(h):
+                    continue
+                if gone:
+                    alone.append(h.name)
+                    util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"
+                              % (h.name, ", ".join("%s %s" % (n, why) for n, why in sorted(gone.items())),
+                                 " and ".join(sorted(gone)) + (" is" if len(gone) == 1 else " are")))
+                    continue
+                if unlocks_yet(h, todo[i:]):
+                    continue
+                before, began = (carefulmod.heard(h, remote.reach(h)), time.time()) if mine else (None, 0)
+                if mine:
+                    was[h.name] = before[1]
+                asked, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
+                own, silent = asked, []
+                if master:
+                    # the sites that do not answer through it before its apply (a machine that is off) do
+                    # not stop the apply after it: asked once now, without waiting (28 Nov 2026, lemonaide off)
+                    every = carefulmod.names_through(r, fleet, h)
+                    silent = carefulmod.silent(h, remote.reach(h), every)
+                one(h, "", before_role=before_role)
+                if h.name in failed:
+                    if h.name in images_failed:
+                        if mine:
+                            bad = carefulmod.master_back(h, remote.reach(h), before)
+                            take.pending = bool(bad)
+                            if bad:
+                                state[h.name] = "is not back"
+                                util.warn("%s is not back yet. %s." % (h.name, ", ".join(bad)))
+                    if refusal:
+                        raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, refusal[-1], left))
+                    raise KiwiError("%s failed: stopped here. Not touched: %s" % (h.name, left))
+                if h.name == os.environ.get("KIWI_CONTROL_HOST"):
+                    if mine and take.pending and h.name not in detached:
+                        check_back(before)
+                    # This page cannot follow its own reboot.
+                    if windowsmod.parse(h.updates()) and not windowsmod.restart_warning(h):
+                        util.say("%s: it has no service to ask now. If it needs a reboot, it waits for its maintenance window." % h.name)
+                    else:
+                        util.say("%s: If it needs a restart, use Reboot on its page when it is ready." % h.name)
+                    continue
+                bad = carefulmod.answers(h, remote.reach(h), asked)
+                through = ""
+                if not bad and master:
+                    # its VPN server may have restarted: the network's sites answer through it again first
+                    asked = [n for n in every if n not in silent]
+                    gone = carefulmod.answers(h, remote.reach(h), asked, script=carefulmod.MESH_SCRIPT) if asked else []
+                    if carefulmod.NO_DNS in gone:
+                        raise KiwiError("%s is applied, and its Pi-hole does not run: the network's services cannot be asked through "
+                                        "it. Stopped here. Not touched: %s" % (h.name, left))
+                    if gone:
+                        raise KiwiError("%s is applied, and from it these services of the network do not answer: %s. Stopped "
+                                        "here. Not touched: %s" % (h.name, ", ".join(gone), left))
+                    if asked:
+                        through = "; the network's %s through it%s" % (
+                            util.count(len(asked), "service answers", "services answer"),
+                            " (not %s, silent before its apply too)" % ", ".join(silent) if silent else "")
+                    elif every:
+                        through = "; none of the network's services answered through it before its apply: not asked"
+                if bad:
+                    sick = [b.rsplit(":", 1)[0] for b in bad if b.endswith(":unhealthy")]
+                    sites = [b for b in bad if not b.endswith(":unhealthy")]
+                    what = ([("of its services these do not answer: %s" % ", ".join(sites))] if sites else []) \
+                        + ([("%s unhealthy" % util.count(len(sick), "container reports", "containers report") + ": " + ", ".join(sick))] if sick else [])
+                    raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, "; ".join(what), left))
+                util.say("%s: %s, no container reports unhealthy%s" % (h.name, "its %s" % util.count(len(asked), "service answers", "services answer")
+                                                                if asked else "it has no service to ask", through))
+                if reboot and hasattr(systems.get(h.target), "renewal") and h.name not in waiting:
+                    # nothing is ever staged on a system in RAM: a newer image, and a start from it (renew.py)
+                    looks = []                  # what is not well there, look by look: the first one is from before the new image
+
+                    def well(h=h, own=own, looks=looks):
+                        looks.append(carefulmod.unwell(h, remote.reach(h), own))
+                        return looks[-1]
+                    try:
+                        try:
+                            renewed = renew_image(args, fleet, roles, ms, r, h, send, well, ready)
+                        except renewmod.ImagesWaiting:
+                            fell_back(h, left)
+                            renewed = True      # its new OS image runs, its container images wait: checked as any other
+                        if renewed is None:
+                            os_held.add(h.name)
+                        if renewed:
+                            began = time.time()
+                            bad = [x for x in carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
+                                   if carefulmod.which(x) not in [carefulmod.which(b) for b in looks[0]]]
+                            if bad:
+                                raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s"
+                                                % (h.name, ", ".join(bad), left))
+                    except renewmod.NotNow as e:
+                        if refusal:
+                            raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, refusal[-1], left))
+                        behind.append(h.name)
+                        util.warn("%s: %s (OS image update postponed)" % (h.name, e))
+                    except renewmod.Stuck as e:
+                        raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, str(e).rstrip("."), left))
+                    except KiwiError as e:
+                        raise e if "Not touched: " in str(e) else KiwiError("%s. Stopped here. Not touched: %s" % (str(e).rstrip("."), left))
+                elif reboot and h.name not in waiting:
+                    # its system's update waits for a restart: now, and the next machine waits until it is back with
+                    # its disk open, its rings answering and its sites and services well (careful.py)
+                    try:
+                        needs, boot = carefulmod.needs_restart(h, remote.reach(h))
+                    except KiwiError as e:
+                        raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
+                    first = boot
+                    while needs:
+                        checked = boot
+                        try:
+                            with contextlib.ExitStack() as cleanup:
+                                if self_unlock_for_update(h):
+                                    cleanup.callback(self_unlock_over, h)
+                                with _window_lock(fleet, h.name):
+                                    opened = planned_open(fleet, roles, ms, h)
+                                    if opened:
+                                        try:
+                                            until = (fleet_state(fleet).get("unlock_planned") or {}).get(h.name)
+                                        except BaseException:
+                                            # Without its end time we can only close it while we still hold the lock.
+                                            planned_over(fleet, roles, ms, h)
+                                            raise
+                                        cleanup.callback(planned_over, fleet, roles, ms, h, until)
+                                why = carefulmod.kept_from_restart(h, remote.reach(h), opened=opened)
+                                if not why and h.name in images and unlock.images_left(h)[1]:
+                                    why = "the boot system of the kernel it starts is not as set"
+                                if not why and h.boot_ssh_failed and unlock.install_ssh(h):
+                                    why = "its Boot SSH could not be installed"
+                                if not why:
+                                    ready()          # the role and the disk checks may have taken minutes
+                                    tgt = remote.reach(h)
+                                    needs, boot = carefulmod.needs_restart(h, tgt)
+                                    if not needs or boot != checked:   # a new boot needs its own unlock checks
+                                        continue
+                                    util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
+                                    try:
+                                        carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot, tgt=tgt)
+                                    except BaseException as e:
+                                        # The machine may still be in its boot system. Both grants expire on their own.
+                                        if not carefulmod.restart_refused(e):
+                                            cleanup.pop_all()
+                                        raise
+                                    break
+                        except carefulmod.RestartHeld as e:
+                            why = str(e)
+                        except KiwiError as e:
+                            raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
+                        if why in (carefulmod.PERSON, carefulmod.FORWARDED):
+                            unlock_waits.append(h.name)
+                            util.say("%s: its OS update is installed and waits for its next reboot: %s" % (h.name, why))
+                        else:
+                            postponed.append(h.name)
+                            util.say("%s: its OS update waits for a reboot, but %s: not rebooted. Try again when it is ready." % (h.name, why))
+                        needs = False
+                    if needs or boot != first:
+                        ports = carefulmod.ring_ports(h)
+                        bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                         if bad:
                             raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s"
                                             % (h.name, ", ".join(bad), left))
-                except renewmod.NotNow as e:
-                    behind.append(h.name)
-                    util.warn("%s: %s (OS image update postponed)" % (h.name, e))
-                except renewmod.Stuck as e:
-                    raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, str(e).rstrip("."), left))
-                except KiwiError as e:
-                    raise e if "Not touched: " in str(e) else KiwiError("%s. Stopped here. Not touched: %s" % (str(e).rstrip("."), left))
-            elif reboot and h.name not in waiting:
-                # its system's update waits for a restart: now, and the next machine waits until it is back with
-                # its disk open, its rings answering and its sites and services well (careful.py)
-                try:
-                    needs, boot = carefulmod.needs_restart(h, remote.reach(h))
-                except KiwiError as e:
-                    raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
-                first = boot
-                while needs:
-                    checked, reboot = boot, False
-                    itself = self_unlock_for_update(h)
-                    with _window_lock(fleet, h.name):
-                        opened = planned_open(fleet, roles, ms, h)     # Planned restarts: its Tang servers answer for it first
-                        if opened:
-                            until = (fleet_state(fleet).get("unlock_planned") or {}).get(h.name)
-                    try:
-                        why = carefulmod.kept_from_restart(h, remote.reach(h), opened=opened)
-                        if not why and h.name in images and unlock.images_left(h)[1]:
-                            why = "the boot system of the kernel it starts is not as set"
-                        if not why:
-                            others_carry(h)         # the role and the disk checks may have taken minutes
-                            tgt = remote.reach(h)
-                            needs, boot = carefulmod.needs_restart(h, tgt)
-                            reboot = needs and boot == checked
-                            if reboot:
-                                break
-                    except KiwiError as e:
-                        carefulmod.unclaim(h, remote.run, remote.reach)
-                        raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
-                    finally:
-                        if not reboot:          # a reboot during the checks may have spent its one Self-unlock
-                            if itself:
-                                self_unlock_over(h)
-                            if opened:
-                                planned_over(fleet, roles, ms, h, until)
-                    if why:
-                        postponed.append(h.name)
-                        util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
-                                 "be unlocked)" % (h.name, why))
-                        needs = False
-                if needs:
-                    util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
-                    try:
-                        carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot, tgt=tgt)
-                    except KiwiError:
-                        if itself:              # (it runs on, or it is away: then the next start ends it)
-                            self_unlock_over(h)
-                        raise
-                    if opened:                  # it runs again: its planned minutes are over now
-                        planned_over(fleet, roles, ms, h, until)
-                if needs or boot != first:
-                    ports = carefulmod.ring_ports(h)
-                    bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
-                    if bad:
-                        raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s"
-                                        % (h.name, ", ".join(bad), left))
-                    util.say("%s: back from its reboot, its disk unlocked%s, its services and containers well" % (
-                        h.name, ", its %s" % util.count(len(ports), "Tang server answers", "Tang servers answer") if ports else ""))
-            if mine:
-                # before the other master's turn: its VPN server and its Pi-hole are back, it no longer says that it
-                # stops (kiwi-stack's ks_leave), its peers shook hands with it again, and it reported to the control node
-                state[h.name] = "is not back"       # (until it is: whatever ends this, the other one is left alone)
-                bad = carefulmod.master_back(h, remote.reach(h), before)
-                if not bad and not carefulmod.reported_since(os.environ.get("KIWI_AGENT_REPORTS"), h.name, began):
-                    bad = ["it has not reported to the control node since"]
-                if bad:
-                    raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, "; ".join(bad), left))
-                state[h.name] = ""
-                carefulmod.unclaim(h, remote.run, remote.reach)     # (one that is not back keeps it: the other one stays up)
-                util.say("%s: its VPN server and its Pi-hole are back%s" % (
-                    h.name, ", %s shook hands with it" % util.count(len(before[1]), "peer", "peers") if before[1] else ""))
-            if (r.updating or h.name in catch_up) and h.name not in images and h.name not in waiting and h.name not in behind + postponed:
-                complete(h, checked=True)
+                        util.say("%s: back from its reboot, its disk unlocked%s, its services and containers well" % (
+                            h.name, ", its %s" % util.count(len(ports), "Tang server answers", "Tang servers answer") if ports else ""))
+                if mine:
+                    # before the other master's turn: its VPN server and its Pi-hole are back, it no longer says that it
+                    # stops (kiwi-stack's ks_leave), its peers shook hands with it again, and it reported to the control node
+                    state[h.name] = "is not back"       # (until it is: whatever ends this, the other one is left alone)
+                    check_back(before, began)
+                    state[h.name] = ""
+                    util.say("%s: its VPN server and its Pi-hole are back%s" % (
+                        h.name, ", %s shook hands with it" % util.count(len(before[1]), "peer", "peers") if before[1] else ""))
+                if (r.updating or h.name in catch_up) and h.name not in images and h.name not in waiting and h.name not in behind + postponed:
+                    complete(h, checked=True)
+                checked_hosts.append(h.name)
     hosts_waves = []
     if not careful:
         ordinary = [h for h in hosts if h.name not in catch_up]
@@ -7836,10 +8115,16 @@ def cmd_apply(args):
                         failed.append(h.name)
                         util.error(e, h.name + ": ")
         hosts_waves = apply_waves(fleet, roles, [h for h in ordinary if h.name not in failed + skipped])
-    for wave in hosts_waves:
+    # Failing to start a settings apply did not take that master down. A failed
+    # role, image update or check after the role still protects the other master.
+    untouched = set()
+    for at, wave in enumerate(hosts_waves):
+        wave = [h for h in wave if not unlocks_yet(h, [x for w in hosts_waves[at:] for x in w])]
+        if not wave:
+            continue
         if len(wave) == 1 or args.ssh:
             for h in wave:
-                gone = carries_alone(h.name, [m.name for m in fleet.masters()], failed + away + skipped)
+                gone = carries_alone(h.name, [m.name for m in fleet.masters()], (set(failed) - untouched) | set(away + skipped))
                 if gone:                        # never both down
                     failed.append(h.name)
                     util.error("not applied: %s is not well, and %s carries the network alone. Apply %s by itself to do it all the same"
@@ -7851,31 +8136,75 @@ def cmd_apply(args):
                     util.error("not applied: %s, and %s keeps its own VPN server keys until it is well. Apply %s by itself to do it all the same"
                                % (" ".join(next(iter(gone.items()))), h.name, h.name), h.name + ": ")
                     continue
-                # two masters in use, and the other one's turn comes after this one's: it waits until this one is back (careful.py)
-                pair = [m.name for m in fleet.masters()] if len(fleet.masters()) > 1 and not args.ssh and not args.no_run else []
-                later = [x.name for w in hosts_waves[hosts_waves.index(wave) + 1:] for x in w if x.name in pair] if h.name in pair else []
-                before = ("", None)
-                if later:
-                    with contextlib.suppress(KiwiError):        # (one that is unreachable: its apply says so)
+                pair = fleet.masters() if len(fleet.masters()) > 1 and not args.ssh and not args.no_run else []
+                if h in pair and needed_by(h):
+                    continue
+                if h not in pair:
+                    one(h, "")
+                    continue
+                # A watch resuming a change of OS image already owns the turn.
+                owner = getattr(args, "master_take", None)
+                refused = []
+                with (contextlib.nullcontext(owner) if owner else
+                      carefulmod.master_turn(h, remote.run, remote.reach, alone_asked)) as take:
+                    def ready():
+                        try:
+                            take()
+                            if not alone_asked:
+                                _others_carry(h, pair, {}, allow_away=not watching, was=was)
+                        except renewmod.NotNow as e:
+                            if watching and blank_master(h):
+                                return
+                            refused.append(str(e))
+                            raise
+                        except KiwiError as e:
+                            refused.append(str(e))
+                            raise
+                    try:
+                        ready()
+                    except (KiwiError, OSError) as e:
+                        if watching:
+                            raise renewmod.NotNow(str(e)) from e
+                        failed.append(h.name)
+                        untouched.add(h.name)
+                        util.error(e, h.name + ": ")
+                        continue
+                    before = ("", None)
+                    with contextlib.suppress(KiwiError, OSError):
                         before = carefulmod.heard(h, remote.reach(h))
-                one(h, "")
-                bad = carefulmod.master_back(h, remote.reach(h), before) if later and h.name not in failed else []
-                if bad:
-                    failed.append(h.name)
-                    util.error("applied, and %s" % "; ".join(bad), h.name + ": ")
-            continue
-        util.say("at once: %s" % ", ".join(h.name for h in wave))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(wave), getattr(args, "at_once", None))) as pool:
-            list(pool.map(lambda h: one(h, h.name), wave))
-    if not args.no_run:
-        heard = [h.name for h in hosts if h.name not in failed + skipped]
-        own_keys_heard(args, fleet, heard)
-        applied = [n for n in heard if n not in away + alone]
-        mastersmod.applied(fleet, applied)
-        if not moving and not os.environ.get(util.PARENT_SAVES):
-            oauth.settle(fleet)
-        accounts_again(args, fleet, roles, ms, set(applied), retry=False)
-        joins_now(args, fleet, roles, ms, set(applied))
+                    was[h.name] = before[1]
+
+                    def before_role():
+                        ready()
+                        take.pending = True
+
+                    try:
+                        one(h, "", before_role=before_role)
+                        if refused and watching:
+                            raise renewmod.NotNow(refused[-1])
+                        if take.pending and (h.name not in failed or h.name in images_failed) and h.name not in detached:
+                            bad = carefulmod.master_back(h, remote.reach(h), before)
+                            if not owner:   # A watch still has to check the services of the image that booted.
+                                take.pending = bool(bad)
+                            if bad:
+                                raise KiwiError("applied, and %s" % "; ".join(bad))
+                            if any(x.name in [m.name for m in pair] for later in hosts_waves[at + 1:] for x in later):
+                                late[h.name] = carefulmod.heard_again(h, before, remote.run, remote.reach)
+                    except (KiwiError, OSError) as e:
+                        if watching:
+                            raise
+                        if h.name not in failed:
+                            failed.append(h.name)
+                        util.error(e, h.name + ": ")
+                    if not take.pending and h.name in failed and h.name not in images_failed:
+                        untouched.add(h.name)
+        else:
+            util.say("at once: %s" % ", ".join(h.name for h in wave))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(wave), getattr(args, "at_once", None))) as pool:
+                list(pool.map(lambda h: one(h, h.name), wave))
+    if watching and images_failed:
+        raise KiwiError("%s failed: the container images were not updated. Stopped here. Not touched: none" % next(iter(images_failed)))
+    finish_applied([h.name for h in hosts if h.name not in failed + skipped + passed])
     for server, new in sorted(backup_untold(fleet).items()):
         util.warn("%s does not take the backups of %s yet: %s"
                   % (server, ", ".join(new), util.do("Apply on its page", "kiwi-server apply %s %s" % (shown_path(fleet.path), server))))
@@ -7893,35 +8222,81 @@ def cmd_apply(args):
                                   + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])
                                   + ([("not rebooted: %s" % ", ".join(postponed))] if postponed else [])
                                   + ([("not on the newest OS image: %s" % ", ".join(behind))] if behind else [])))
-    if waiting or os_held or images_held:
-        raise renewmod.ImagesWaiting(", ".join(sorted(waiting | os_held | images_held)))
+    if unlock_waits:
+        util.say(carefulmod.reboot_yourself(unlock_waits))
+    if waiting or os_held or images_held or needed:
+        raise renewmod.ImagesWaiting(", ".join(sorted(waiting | os_held | images_held | set(needed))))
 
 
 def self_unlock_for_update(h, run=remote.run, reach=remote.reach):
     """Self-unlock for updates, right before the restart an update needs: is it on? Not: said, and it is the update as without it."""
     if not selfunlock.updates(h) or unlock._way(h) in ("not encrypted", "in RAM"):
         return False
+    armed = False
     try:
         selfunlock.turn_on(h, reach(h), why=selfunlock.UPDATE, run=run)
+        util.say("%s: Self-unlock is on for its reboot" % h.name)
+        armed = True
+        return True
     except KiwiError as e:
         util.say(str(e).splitlines()[-1])
         return False
-    util.say("%s: Self-unlock is on for its reboot" % h.name)
-    return True
+    finally:
+        if not armed:          # it may have turned on even though its reply was lost
+            self_unlock_over(h, run=run, reach=reach)
 
 
 def self_unlock_over(h, run=remote.run, reach=remote.reach):
-    """Self-unlock for an update that does not restart the machine after all: taken back, a person's own left on."""
+    """Take back the update's Self-unlock and leave a person's own on."""
     try:
         selfunlock.turn_off(h, reach(h), selfunlock.UPDATE, run=run)
     except KiwiError as e:
         util.warn(str(e).splitlines()[-1])
 
 
+def new_machine(h, args, remembered):
+    """Is this the first apply of the machine that is there now? Asked before the install password is swapped."""
+    return bool(getattr(args, "as", None) or getattr(args, "new_host_key", False) or luks.at_first_boot(h) or reinstallmod.record(h)
+                or h.name not in (remembered.get("applied") or {}))
+
+
+def without_tang(h, tgt, control=False):
+    """Both kinds of apply must put Boot SSH in before removing the last Tang binding: into the boot system that runs, a power cut can
+    bring that one back."""
+    disk = systems.get(h.target).disk
+    # (first: its Tang servers may go now, and that must not reboot a machine whose binding has to wait here)
+    if disk.can_unbind(h) and not control and b"removed" in remote.run(tgt, unlock.REMOVE_LEASH):
+        util.say("%s: the leash is off" % h.name)
+    if unlock.ssh_only(h):
+        try:
+            unlock.boot_ssh(h, tgt)
+            if unlock.images_left(h)[1]:        # (an older kernel's: only a person at its screen starts it)
+                raise KiwiError("A boot image could not be updated.")
+        except KiwiError as e:
+            h.boot_ssh_failed = True
+            util.warn("%s: Boot SSH could not be installed. Any Tang binding stays. %s" % (h.name, str(e).splitlines()[-1][:160]))
+        disk.without_rings(h, tgt, control=control)     # (its TPM's binding waits for Boot SSH too)
+        if h.boot_ssh_failed:
+            return
+        if not unlock.boot_ssh_there(h):
+            if disk.can_unbind(h) and unlock.tang_bound(h, tgt) is not False:
+                unlock._boot_ssh_next(h, "remove")
+                util.say("%s: %s" % (h.name, unlock.waits("old Tang binding")))
+            return
+    else:
+        disk.without_rings(h, tgt, control=control)
+        unlock.boot_ssh_off(h, tgt)
+    if disk.can_unbind(h):
+        unlock.unbind_rings(h, tgt)
+
+
 def renew_boot_ssh(h, tgt, servers):
     """SSH in its boot system brought up to date though not all of its Tang servers answer: that is when Unlock disk is
     needed, and a boot system from an older release may not take the LUKS password (the owner's lemonaide, 24 Dec 2026: an
     update left it as it was, and after the restart only its keyboard opened the disk)."""
+    if unlock.tang_only(h):
+        unlock.keep_boot_ssh(h, tgt, servers)
+        return
     if not h.cfg["unlock"].get("ssh"):
         unlock.boot_ssh_off(h, tgt)         # (off: out of its boot system, backlog 535)
         return
@@ -7929,31 +8304,36 @@ def renew_boot_ssh(h, tgt, servers):
         unlock._ssh_network(h, tgt)
         unlock._initramfs_ssh(h, tgt, servers)
     except KiwiError as e:
+        h.boot_ssh_failed = True
         util.warn("%s: its Boot SSH was not updated (%s): after a restart Unlock disk may not open it, its LUKS password at its "
                   "console does" % (h.name, str(e).splitlines()[-1][:160]))
 
 
 def tang_away(h, tgt, servers, e):
-    """An apply where binding the disk or updating Boot SSH failed."""
+    """An apply where binding the disk or updating Boot SSH failed, or where the binding waits for the next start."""
+    if isinstance(e, unlock.BootSSHWaits):      # (Boot SSH is in its next boot system: nothing here to bring up to date)
+        util.say("%s: %s" % (h.name, e))
+        data_disk_keys(h, tgt, away=True)
+        return
     # its rings are not there yet (the machine that serves them comes later): the disk
     # keeps the key for its screen until an apply after they answer
     try:
         bound = unlock.rings_bound(h, tgt)
-    except KiwiError:
-        bound = []
-    if bound:
+    except KiwiError:           # (not known is not "none")
+        bound = None
+    if bound != []:
         # Keep a binding even when a ring is away (22 Nov 2026: lychee off, and lime and papaya
         # were put to "its key only" for good): the binding stays as it is
         why = "its Boot SSH was not updated" if isinstance(e, unlock.BootSSHFailed) else "not all of its Tang servers answered"
         util.warn("%s: %s (%s): its disk's Clevis binding stays as it was; the next "
                   "apply checks it again" % (h.name, why, str(e).splitlines()[-1][:120]))
     else:
-        util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks with its LUKS password until an apply "
+        util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks as before until an apply "
                   "after they answer" % (h.name, e))
-    if not bound:
-        systems.get(h.target).disk.without_rings(h, tgt, failed=True)
     data_disk_keys(h, tgt, away=True)
     renew_boot_ssh(h, tgt, servers)
+    if bound == []:             # (after Boot SSH: its TPM's binding waits for that)
+        systems.get(h.target).disk.without_rings(h, tgt, failed=True)
 
 
 def at_once(n, asked=None):
@@ -7976,14 +8356,16 @@ def carries_alone(name, masters, broken):
 def apply_waves(fleet, roles, hosts):
     """The machines to apply in turns: the masters (and their standbys) one after the other; then the
     machines that answer for names or open disks (dns, tang), at once; then all the rest at once; the
-    control node that runs this last, as its apply restarts what runs it."""
-    me = os.environ.get("KIWI_CONTROL_HOST")
-    masters = [h for h in hosts if h.standby_of or (h.role in roles and roles[h.role].node_type == "master")]
-    rest = [h for h in hosts if h not in masters and h.name != me]
-    first = [h for h in rest if {"dns", "tang"} & set(h.modules or [])]
-    others = [h for h in rest if h not in first]
-    waves = [[h] for h in masters] + [first, others, [h for h in hosts if h.name == me]]
-    return [w for w in waves if w]
+    control node that runs this last, as its apply restarts what runs it. While Tang servers move, so in each of the turns of
+    rings.in_turn."""
+    from . import rings as ringsmod
+    me, waves = os.environ.get("KIWI_CONTROL_HOST"), []
+    for group in ringsmod.in_turn(fleet, [h for h in hosts if h.name != me]):
+        masters = [h for h in group if h.standby_of or (h.role in roles and roles[h.role].node_type == "master")]
+        rest = [h for h in group if h not in masters]
+        first = [h for h in rest if {"dns", "tang"} & set(h.modules or [])]
+        waves += [[h] for h in masters] + [first, [h for h in rest if h not in first]]
+    return [w for w in waves + [[h for h in hosts if h.name == me]] if w]
 
 
 def cmd_adopt(args):
@@ -9783,18 +10165,35 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
     """accounts users APP@MACHINE: the users the app has of its own, which single sign-on would leave beside the accounts' (JSON).
     accounts join APP@MACHINE USER=ACCOUNT …: the account takes that user over: now, or with the next apply of a machine whose app has no
     single sign-on yet. USER=- : nobody (any more). Without a pair: those that were to wait for that apply, which is over."""
-    from . import erase as erasemod, handover, people as peoplemod, titles
+    from . import controlsync, erase as erasemod, handover, people as peoplemod, titles
     m, app = _app_of(fleet, roles, ms, acc, rest[0] if rest else "")
     key, there = "%s@%s" % (app, m["name"]), erasemod.machine(acc, modmod.PREFIX[roles[acc.role].node_type], acc)
     kept = statemod.read(_state_dir(fleet)).get("people") or {}
     if what == "users":
         if len(rest) != 1:
             raise KiwiError("accounts users APP@MACHINE")
-        names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh)[1]        # (who has an account now)
+        if to_control_node(fleet.dir) and not args.ssh:
+            try:
+                got = controlsync.join_api(fleet.dir, m["name"], app)
+            except KiwiError:
+                pass        # the local look still works with an older or unavailable control node
+            else:
+                print(json.dumps(got))
+                return
+        emails = {}
+        names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh, emails=emails)[1]
         got = handover.users(m, app, names)
-        noted = {u: names.get(i, a) for k, u, a, i in peoplemod.joins(kept) if k == key}
-        print(json.dumps(dict(got, key=key, title=titles.title(app), accounts=sorted(names.values()),
-                              users=[dict(u, noted=noted.get(u["user"], "")) for u in got["users"]])))
+        if app == "immich":
+            by_email = {mail.lower(): name for name, mail in emails.items()}
+            for u in got["users"]:
+                u["account"] = by_email.get(u["user"].lower(), u["account"])
+                u["email"] = emails.get(u["account"], "")
+        noted = peoplemod.choices(kept, key, names)
+        for u in got["users"]:
+            u["noted"] = noted.get(u["user"], "")
+            if u["noted"] == "-":
+                u["account"] = ""
+        print(json.dumps(dict(got, key=key, title=titles.title(app), accounts=sorted(names.values()))))
         return
     names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh)[1]
     if len(rest) == 1:                      # (the account counts, whatever it is called by now)
@@ -9811,7 +10210,6 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
             if to and not pid:
                 raise util.NamedError("no-such-account", "there is no account called %s" % to)
         if to_control_node(fleet.dir) and not args.ssh:     # (its state is what the apply reads: a note of this computer alone was read by nobody)
-            from . import controlsync
             got = controlsync.join_api(fleet.dir, m["name"], app, {u: to or "-" for u, to, _pid in want})
             util.say("the control node does it now" if got.get("job") else "noted at the control node: with the next apply of %s" % m["name"])
             print(json.dumps({"app": key, "job": got.get("job") or "", "users": [{"user": u, "account": to, "done": False} for u, to, _pid in want]}))
@@ -9826,7 +10224,7 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
             util.error(str(e), "%s: " % user)
             failed.append(user)
             continue
-        change_state(fleet, lambda s, user=user, to=to, pid="" if done else pid: peoplemod.join(s.setdefault("people", {}), key, user, to, pid))
+        change_state(fleet, lambda s, user=user, to=to, pid="" if done else pid: peoplemod.join(s.setdefault("people", {}), key, user, to or "-", pid))
         if to and not done:
             util.say("%s on %s: %s takes over the user %s with the next apply" % (handover.APPS[app], m["name"], to, user))
         out.append({"user": user, "account": to, "done": done})
@@ -10041,8 +10439,30 @@ def _watch_once(args):
                 sent = True
                 cmd_apply(a)
             try:
-                ended, _why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []),
-                                           lambda h=h: _others_carry(h, in_use, {}), whole=False)
+                with carefulmod.master_turn(h if h in in_use else None, remote.run, remote.reach) as take:
+                    def ready():
+                        if not renewmod.record(fleet_state(fleet), h.name).get("down"):
+                            try:
+                                take()
+                            except KiwiError as e:
+                                raise renewmod.NotNow(str(e)) from e
+                        _others_carry(h, in_use, {})
+
+                    def well():
+                        bad = carefulmod.unwell(h, remote.reach(h), [])
+                        if not bad:
+                            take.pending = False
+                        return bad
+
+                    a.master_take = take
+                    try:
+                        ended, _why = finish_image(args, fleet, h, send, well, ready, whole=False, turn=take)
+                        if ended == "back" and take.pending:  # Returning to the previous image skips the new image's checks.
+                            bad = well()
+                            if bad:
+                                util.warn("%s is back on its previous OS image but is still unwell (%s)." % (h.name, ", ".join(bad)))
+                    finally:
+                        a.master_take = None
                 util.say("%s: the change of its OS image: %s" % (h.name, ended or "under way"))
             except renewmod.Taken as e:
                 util.say("%s: %s" % (h.name, e))
@@ -10087,7 +10507,7 @@ def _watch_once(args):
             except renewmod.ImagesWaiting:
                 continue
             except KiwiError as e:
-                if rec.get("phase") in ("boot", "return"):
+                if rec.get("phase") in ("boot", "return") and not isinstance(e, renewmod.NotNow):
                     note(tried=True)
                 util.warn("%s: %s" % (h.name, e))
             else:
@@ -10135,7 +10555,7 @@ def _first_boot_waits(h):
     net = h.cfg.get("network") or {}
     addr = str(net["address"]).split("/")[0] if not net.get("dhcp", True) and net.get("address") else None
     try:
-        if addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
+        if addr and luks.at_first_boot(h) and unlock.install_ssh(h) and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
                 and not remote.speaks_ssh(addr, remote.ssh_port(h)):
             return addr
     except (KiwiError, OSError):
@@ -10224,6 +10644,33 @@ def name_masters_away(fleet, measured, now, answers):
         measured["masters_away"] = named
 
 
+def next_start_note(fleet, h, uptime, now):
+    """[what of its Boot SSH and its Tang binding waits for its next start (unlock.next_start), as a note]. After that start an apply
+    finishes it, so the machine counts as changed from then on; what the control node finds by itself is no word any more."""
+    what, since = unlock.next_start(fleet, h.name)
+    if not what:
+        note_boot_left(fleet, h.name, "")       # (the control node has finished it meanwhile)
+        return []
+    title, line, info = unlock.NEXT_START_WORDS[what]
+    if uptime and now - uptime > since:
+        if what not in unlock.NEXT_START_APPLY:
+            return []
+        line, info = "Apply finishes the change", ""
+        note_boot_left(fleet, h.name, "start")
+    return [facts.Note("%s: %s%s" % (title, line[0].lower() + line[1:], ". " + info if info else ""), title, line, info)]
+
+
+def tang_stays_note(fleet, h):
+    """[its Tang server stays, though its settings give it up, for the disks that open with nothing else yet, as a note]."""
+    from . import rings as ringsmod
+    still = ringsmod.unlocks_yet(fleet, h.name)
+    if not still:
+        return []
+    names = facts.listed(still, 30)
+    return [facts.Note("its Tang server stays while it unlocks %s" % names, "Tang server", "Stays while it unlocks %s" % names,
+                       "Apply %s first. If %s gone for good, apply %s alone." % (names, "%s is" % names if len(still) == 1 else "they are", h.name))]
+
+
 def cmd_status(args):
     """What a running machine says: when its role was applied, what its stack
     is doing, and what is wrong with it. Every host at once, so one that is
@@ -10269,12 +10716,16 @@ def cmd_status(args):
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
         # its agent's report of the last minutes is enough; without one a login, but only where it
         # answers: a machine that is off is said at once, no login waits for it (1 Dec 2026)
-        found = remote.reach(h, args.ssh) if args.ssh else (remote.target(h) if got else remote.answering(h))
+        why = ""
+        if args.ssh or got:
+            found = remote.reach(h, args.ssh) if args.ssh else remote.target(h)
+        else:
+            found, why = remote.tried(h)
         tgt = found or remote.target(h)
         try:
             said, came = got if got else (None, None)
             if said is None and not found:
-                raise KiwiError("%s does not answer (%s)" % (h.name, ", ".join(remote.addresses(h))))
+                raise KiwiError(why or "%s does not answer (%s)" % (h.name, ", ".join(remote.addresses(h))))
             if said is None:            # no report of its agent from the last minutes: log in and ask
                 said = remote.run(tgt, facts.SCRIPT, timeout=STATUS_TIMEOUT).decode(errors="replace")
             human, data = facts.split(said)
@@ -10319,9 +10770,11 @@ def cmd_status(args):
                 e = "%s: kiwi-server unlock %s %s --addresses" % (shown, args.fleet, h.name)
             if at or not (new or let):
                 key = "locked" if at else "boot-key" if stranger else "unreachable"
-            if key == "unreachable" and unlock._way(h) == "by a person" and not unlock.takes_password(h):
-                # (its disk opens only at its screen: a start nobody saw ends there, as wake.cause says it)
-                shown = "%s; it may wait for its LUKS password at its screen" % shown
+            if key == "unreachable" and unlock._way(h) in ("by a person", "by itself") and (
+                    not unlock.password_reaches(h) or unlock.boot_ssh_word(fleet, h.name)[0] in ("install", "off", "out") + unlock.OLD_WAY_STAYS):
+                # (no Boot SSH to look at, or a start without the one that was to come or after the one that went: it ends there, as wake.cause
+                # says it)
+                shown = "%s; it may wait for its %sLUKS password at its screen" % (shown, "Tang servers, or its " if unlock.wanted(h) else "")
             problems = [facts.problem("bad", ("%s" if at or stranger or new or let else "unreachable: %s") % shown, key)]
             if at and any(x["copied"] for x in new):
                 problems.insert(0, facts.problem("bad", "its key is used at another address at the same time: its disk may have been copied",
@@ -10369,6 +10822,7 @@ def cmd_status(args):
         if h.name == os.environ.get("KIWI_CONTROL_HOST") and "KIWI_ADMIN_DEVICE" in os.environ:       # (Control.lone_admin_device)
             measured["admin_device"] = os.environ["KIWI_ADMIN_DEVICE"]
         state, problems, notes = facts.assess(measured, quiet=h.cfg.get("quiet") or [])
+        notes += next_start_note(fleet, h, measured.get("uptime"), came or time.time()) + tang_stays_note(fleet, h)
         if measured.get("image"):       # it runs from RAM: whether Update brings it a newer image, or one did not work there
             if renewmod.told(measured["image"], renewmod.failed(fleet_state(fleet), h.name), problems, notes, h.cfg.get("quiet") or [],
                              renewmod.can(fleet, h)):
@@ -11347,6 +11801,7 @@ def cmd_client(args):
             fleettext.put(before, ["clients"], {name: block})
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: add `clients: {%s: {}}` at its top level" % name)
+        fleet.change_pins(lambda pins: clientagent.disk_added(pins, name))
         util.write_text(path, text, 0o600)
         util.say("%s is a desktop of %s" % (name, shown_path(fleet.path)))
         if args.vpn:        # its place on the VPN, as a device's: its profile carries it to the computer
@@ -13878,6 +14333,9 @@ def data_disk_keys(h, tgt, away=False):
     apply goes on."""
     if unlock.wanted(h) and not away or not unlock.data_rows(h):
         return
+    # If the last Tang binding had to stay on the system disk, keep the data disks' bindings too.
+    if not unlock.wanted(h) and (getattr(h, "boot_ssh_failed", False) or getattr(h, "boot_ssh_next", "") == "remove"):
+        away = True
     try:
         unlock.data_disks(h, tgt, **({"password_only": True} if away else {}))
     except KiwiError as e:
@@ -15776,21 +16234,36 @@ def cmd_power(args):
                 bad = carefulmod.master_back(other, remote.reach(other), ("", []))
             except KiwiError as e:
                 bad = ["%s does not answer (%s)" % (name, str(e).splitlines()[-1][:80])]
+            if not bad:                     # its machines too: some are on it again only minutes after its start
+                missing = carefulmod.heard_again(other, ("", None), remote.run, remote.reach)
+                if missing:                 # (nobody knows who was on it before: names come only while its VPN server starts over and over)
+                    bad = ["its VPN server starts over and over, and %s has not reached it" % ", ".join(missing)]
             if bad:
-                raise KiwiError("%s is not %s: %s is not back (%s), and %s carries the network alone. Asked again, it is done"
-                                % (host.name, "switched off" if args.action == "off" else "restarted", name, "; ".join(bad), host.name))
+                raise KiwiError("%s is not %s: %s is not back (%s), and %s carries the network alone. Try again when %s is back."
+                                % (host.name, "switched off" if args.action == "off" else "restarted", name, "; ".join(bad), host.name, name))
     if args.action == "off":
         # off on purpose: not gone. Nothing switches its parts away and nothing restarts it, until it answers again
         mark_off(fleet, host.name, True)
-    if self_on:                     # tried before the reboot: without it nothing is rebooted
-        selfunlock.turn_on(host, remote.reach(host, args.ssh), 1)
-        util.say("%s: Self-unlock is on" % host.name)
-    try:
-        powermod.run(host, args.action, args.ssh)
-    except KiwiError:
-        if self_on:                 # refused: it runs on, and nothing of it is left on
-            selfunlock.turn_off(host, remote.reach(host, args.ssh))
-        raise
+    pair = args.action == "restart" and len(in_use) > 1 and host.name in in_use
+    with carefulmod.master_turn(host if pair else None, remote.run, lambda h: remote.reach(h, args.ssh), alone=True) as take:
+        if self_on:                     # tried before the reboot: without it nothing is rebooted
+            selfunlock.turn_on(host, remote.reach(host, args.ssh), 1)
+            util.say("%s: Self-unlock is on" % host.name)
+        try:
+            if pair:
+                take()
+                try:
+                    _others_carry(host, fleet.masters(), {})
+                except (KiwiError, OSError) as e:
+                    util.warn("%s. Restarting %s may leave the VPN down until it returns." % (str(e).rstrip("."), host.name))
+                take.pending = True  # Asynchronous. The machine ends this turn at boot.
+            powermod.run(host, args.action, args.ssh)
+        except (KiwiError, OSError, KeyboardInterrupt) as e:
+            if carefulmod.restart_refused(e):
+                take.pending = False
+            if self_on:                 # refused: it runs on, and nothing of it is left on
+                selfunlock.turn_off(host, remote.reach(host, args.ssh))
+            raise
 
 
 def cmd_firmware(args):
@@ -15874,10 +16347,12 @@ def cmd_firmware(args):
 
 
 def boot_systems(fleet, names=()):
-    """The machines whose boot system holds SSH keys: set up, encrypted, unlocked over SSH too."""
+    """The machines whose boot system holds SSH keys: set up, encrypted, unlocked over SSH too. Not one whose Boot SSH an apply took out, also
+    when new install media of it lie ready (unlock.takes_password): writing the keys would put it in again."""
     new = not_installed(fleet)
     return [h for h in (fleet.select(names) if names else fleet.hosts.values())
-            if h.name not in new and unlock.takes_password(h) and unlock._way(h) != "not encrypted"]
+            if h.name not in new and unlock.takes_password(h) and unlock._way(h) != "not encrypted"
+            and not (unlock.tang_only(h) and unlock._boot_ssh_out(h))]
 
 
 def self_unlock(args, fleet):
@@ -16019,8 +16494,15 @@ def cmd_unlock(args):
         failed, back = [], "when it is back" if os.environ.get("KIWI_CONTROL_JOB") else "with its next apply"
         for h in todo:
             try:
-                if unlock._initramfs_ssh(h, remote.reach(h), servers):     # (a kernel's boot system not made: said by its kernel)
+                if not unlock.install_ssh(h):       # still running the deployment before Boot SSH was switched off
+                    continue
+                tgt = remote.reach(h)
+                if unlock.boot_ssh_missing(h):      # (its network at boot went with it)
+                    unlock._ssh_network(h, tgt)
+                if unlock._initramfs_ssh(h, tgt, servers, only_keys=True):      # (a kernel's boot system not made: said by its kernel)
                     failed.append(h.name)
+                elif h.boot_ssh_next:
+                    util.say("%s needs to restart before Kiwi can confirm its Boot SSH keys." % h.name)
                 else:
                     util.say("%s: its boot system has the SSH keys of now" % h.name)
             except KiwiError as e:
@@ -16068,9 +16550,10 @@ def cmd_unlock(args):
         return
     if getattr(args, "all", False):     # Unlock all: every machine that waits at boot now, in the order they need each other
         from concurrent.futures import ThreadPoolExecutor
-        can = [h for h in fleet.hosts.values() if unlock.takes_password(h)]
+        asks = waits_for_tang(fleet)
+        can = [h for h in fleet.hosts.values() if unlock.takes_password(h) or h.name in asks]
         with ThreadPoolExecutor(max_workers=8) as pool:
-            waits = [h.name for h, place in zip(can, pool.map(lambda h: unlock.waiting_place(h, tunnels=not args.no_tunnel), can)) if place]
+            waits = [h.name for h, place in zip(can, pool.map(lambda h: h.name in asks or unlock.waiting_place(h, tunnels=not args.no_tunnel), can)) if place]
         if not waits:
             util.say("no machine waits for unlock")
             return
@@ -16094,7 +16577,17 @@ def cmd_unlock(args):
     if getattr(args, "bind", False):    # its disk bound to its Tang servers now, nothing else applied (Control.bind_tick)
         h = fleet.select(names[:1])[0]
         Renderer(fleet, roles, out_dir_for(args, fleet), None, ms).scan()
-        unlock.bind(h, remote.reach(h), servers)
+        tgt = remote.reach(h)
+        try:
+            if unlock.wanted(h):
+                unlock.bind(h, tgt, servers)
+            else:                           # (it started with Boot SSH: the binding that waited for that goes now)
+                without_tang(h, tgt, control=os.environ.get("KIWI_CONTROL_HOST") == h.name)
+                data_disk_keys(h, tgt)
+        except unlock.BootSSHWaits as e:    # (no failure: its page says so, and the control node tries again)
+            util.say("%s: %s" % (h.name, e))
+        if unlock.not_as_set(h):
+            raise KiwiError("%s: not all of its boot system is as set. The next apply tries again" % h.name)
         return
     if getattr(args, "over", False):    # a planned restart is over (the control node saw the new boot): its minutes end now
         for h in fleet.select(names):
@@ -16192,6 +16685,22 @@ def set_group_at_boot(fleet, servers, group, value):
 FIRST_MINUTE = "its Tang servers get a minute first"
 
 
+def waits_for_tang(fleet):
+    """The machines that wait by the word of their Tang servers: one without Boot SSH shows nothing itself. On the control node from its
+    machines' reports, on a controller that has joined it from its last look."""
+    from . import controlsync
+    folder = os.environ.get("KIWI_AGENT_REPORTS")
+    if folder or not controlsync.remote_of(fleet.dir):
+        return tang_asking(folder)
+    try:
+        seen = controlsync.status_api(fleet.dir)
+    except (KiwiError, OSError, ValueError):        # (it may be the one that waits)
+        return set()
+    when = seen.get("time")
+    now = isinstance(when, (int, float)) and time.time() - when <= CONTROL_LOOK_AGE
+    return {h["host"] for h in seen.get("hosts") or [] if now and h.get("locked") and h.get("host") in fleet.hosts}
+
+
 def tang_asking(folder):
     """The machines whose boot system asked a Tang server in vain in the last minutes, as the fresh reports of the Tang servers'
     machines say (facts' tang_asks): they wait for unlock now, also where their boot system has no SSH to look at."""
@@ -16215,7 +16724,7 @@ def fallback_refused(h, state, now):
     from . import rings as ringsmod
     u = h.cfg.get("unlock") or {}
     asked = unlock.minutes_until(state, h.name) > now
-    if not unlock.takes_password(h):
+    if not unlock.password_reaches(h):
         return "%s has no Boot SSH: its LUKS password at its screen, or Unlock disk" % h.name
     if not asked and unlock.waits_for_a_person(h):
         return "%s waits for Unlock disk: its At boot says so" % h.name
@@ -16396,19 +16905,24 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                         for (ring, _m), why in sorted((tangkeys.shut(fleet, servers, [name], until=until) or {}).items()):
                             util.warn("%s: its Tang server %s may answer for it for %d more minutes (%s)" % (name, ring, mins, why))
                     change_state(fleet, lambda st: _window_end(st, name, until))     # (no restart: nothing opens)
-                    util.warn("%s: %s of its Tang servers could be told: it stays up until its next window" % (name, "too few" if by else "none"))
+                    util.warn("%s: %s of its Tang servers could be told. Try again when they answer." % (name, "too few" if by else "none"))
                 continue
-        place = unlock.waiting_place(h, tunnels=tunnels) if unlock.takes_password(h) and address is None else None
-        if place is None and address is None and not unlock._forwarded_rings(h):
-            if by or unlock.takes_password(h):
-                util.say("%s unlocks at its next start, until %s" % (name, util.at(until)))
+        ssh = unlock.takes_password(h)
+        place = unlock.waiting_place(h, tunnels=tunnels) if ssh and address is None else None
+        # A spare route through Boot SSH may be configured even when enough servers answer directly.
+        forward = unlock._forwarded_rings(h) and (ring or ssh or not unlock.tang_only(h))
+        if place is None and address is None and not forward:
+            if by or ssh:
+                # (without Boot SSH it may wait right now: its boot system asks its Tang servers every few seconds)
+                util.say(("%s unlocks at its next start, until %s" if ssh and unlock.password_reaches(h) else "%s unlocks now if it waits, or at its next start, until %s")
+                         % (name, util.at(until)))
             else:
                 failed.append(name)
                 util.warn("%s: none of its Tang servers could be told, and it has no Boot SSH: its LUKS password at its screen" % name)
             continue
         util.say("Unlocking %s…" % name)
         try:
-            if unlock._forwarded_rings(h) and by:   # its Tang server comes to it through a tunnel
+            if forward and by:   # its Tang server comes to it through a tunnel
                 try:
                     unlock.open_disk(h, servers, ring=ring, address=address, port=port, timeout=timeout, tunnels=tunnels)
                     util.say("%s is unlocked. It boots." % name)
@@ -17949,7 +18463,8 @@ def build_parser():
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
     s = sub("validate", cmd_validate); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s.add_argument("--reports", metavar="DIR", help="the folder with the machines' own reports, for unknown VPN peers")
-    sub("list", cmd_list).add_argument("fleet", metavar="network")
+    s = sub("list", cmd_list); s.add_argument("fleet", metavar="network")
+    s.add_argument("--here", action="store_true", help="what this controller knows, without asking the control node")
     s = sub("next", cmd_next); s.add_argument("fleet", metavar="network")
     s.add_argument("host", nargs="?", metavar="machine", help="this machine, also when it was set up before: it was installed anew")
     s.add_argument("--yes", action="store_true", help="do the step without asking first")

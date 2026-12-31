@@ -53,10 +53,10 @@ FLEET = {
                          "debian": {"partitioning": "crypto", "passphrase": "golden-luks-password", "arch": "arm64"}},
         "coreos": {"target": "coreos", "network": STATIC, "coreos": {"console": "ttyS0,115200n8", "kernel_arguments": ["quiet"],
                                                                     "services": ["cockpit"]}},
-        "coreos-tang": {"target": "coreos", "disk": "auto", "unlock": {"rings": ["tang"], "threshold": 1}},
+        "coreos-tang": {"target": "coreos", "disk": "auto", "unlock": {"ssh": True, "rings": ["tang"], "threshold": 1}},
         "coreos-plain": {"target": "coreos", "encryption": False, "updates": {"enabled": False}},
         "ucore": {"admin": {"user": "kiwi"}},
-        "ucore-tang": {"network": STATIC, "unlock": {"rings": ["tang"], "threshold": 1}},
+        "ucore-tang": {"network": STATIC, "unlock": {"ssh": True, "rings": ["tang"], "threshold": 1}},
         "ram": {"target": "coreos-ram", "disk": None},
         "ram-scratch": {"target": "coreos-ram", "disk": None, "ram": {"scratch_disk": "/dev/vda", "copy_to_ram": True},
                         "coreos": {"console": "ttyS0"}},
@@ -285,7 +285,9 @@ class TestTargetGolden(unittest.TestCase):
 
         for name, host in self.fleet.hosts.items():
             files, commands = self.media(host)
-            parts = [part(name, "file " + k, self.without_window(host, v)) for k, v in sorted(files.items())] + [part(name, "commands", commands)]
+            # media() includes earlier machines' files. Their restart guards may differ from this one's.
+            parts = [part(name, "file " + k, self.without_window(self.fleet.hosts.get(k.split("/")[0], host), v))
+                     for k, v in sorted(files.items())] + [part(name, "commands", commands)]
             parts += [part(name, k, v) for k, v in self.machine(host).items()]
             out[name + ".txt"] = "".join(parts + [part(name, "answers", self.answers(host))])
         for target in SYSTEMS:

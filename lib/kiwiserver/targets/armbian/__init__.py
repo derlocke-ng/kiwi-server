@@ -219,11 +219,11 @@ def check_available(builder, can):
 
 
 def setup_fields(network, ring, *, board, builder, accept_plain, **options):
-    from .. import unlock_line
+    from .. import unlock_lines
     if accept_plain:
         return ["    armbian: { board: %s }" % board] + network, False
     return (["    armbian: { board: %s, encrypt: true, builder: %s }" % (board, builder)]
-            + network + [unlock_line(ring)]), False
+            + network + unlock_lines(ring)), False
 
 
 def add_fields(picker, name, router, board):

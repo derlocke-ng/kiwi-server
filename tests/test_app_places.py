@@ -4,6 +4,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
 import tempfile
 import types
 import unittest
@@ -403,6 +405,103 @@ class AppPlaces(unittest.TestCase):
         w.cover("lock", "lock")
         asked.cancel.assert_called_once()
         self.assertEqual((w.file_dialogs, [c.set_content.called for c in w.clips]), ([], [True, False]))
+
+    def test_the_machines_show_before_any_name_is_asked(self):
+        """With the VPN away each name waited 10 seconds for its DNS server, before the window showed the machines (31 Dec 2026)."""
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        util.write_text(os.path.join(folder, "remote"), "{}")
+        os.makedirs(os.path.join(folder, "control"))
+        os.rename(os.path.join(folder, "remote"), os.path.join(folder, "control", "remote"))
+        order, later = [], []
+        threads = types.SimpleNamespace(Thread=lambda target, args=(), daemon=None: types.SimpleNamespace(start=lambda: later.append((target, args))))
+
+        def run_cli(_cli, args, timeout):
+            order.append(" ".join(args[:2]) if args[0] in ("secrets", "control", "client") else "list here" if "--here" in args else args[0])
+            rows = {"secrets": {"store": True, "open": True}, "list": {"domain": "home", "hosts": [{"phase": "applied", "sites": ["cloud.fig.home", "git.fig.home"]}]}}
+            return 0, json.dumps(rows.get(args[0], {})), types.SimpleNamespace(names=())
+
+        def connect(at, timeout):
+            order.append(at[0])
+            raise OSError("no answer")
+        w = types.SimpleNamespace(doc=types.SimpleNamespace(path=os.path.join(folder, "fleet.yaml"), data={}), polling=False, busy=False, covered=None, cli="cli", generation=1,
+                                  on_network=None, _listed="", _asks_beside=set(), look=lambda gen, path: order.append("machines"))
+        for name in ("ask_me", "watch_control", "b_refresh", "update_rows", "render_current", "answer_reset", "answer_logins", "answer_joining", "answer_computers", "answer_machines"):
+            setattr(w, name, mock.Mock())
+        w.answer_fleet = lambda *a: order.append("shown")
+        env = dict(self.env, os=os, json=json, time=mock.Mock(**{"time.return_value": 1.0}), threading=threads, GLib=types.SimpleNamespace(idle_add=lambda f, *a: f(*a)),
+                   run_cli=run_cli, split_names=lambda t, n: t, socket=types.SimpleNamespace(create_connection=connect))
+        bind(w, env, "Window", "poll", "answer_on_network")
+        w.poll()
+        later.pop(0)[0]()
+        self.assertEqual(order, ["secrets status", "list here", "shown", "list", "shown", "machines"])
+        beside, args = later.pop()
+        w.polling = False
+        w.poll()                                # the next look while the names still wait: they are not asked twice
+        later.pop(0)[0]()
+        self.assertEqual(order[-4:], ["secrets status", "list", "shown", "machines"])      # (known already: one list)
+        self.assertEqual((later, w._asks_beside), ([], {w.doc.path}))
+        order.clear()
+        beside(*args)
+        self.assertEqual(order, ["cloud.fig.home", "git.fig.home", "control credential-reset", "control emergency-logins", "control joins"])
+        self.assertEqual((w.on_network, w._asks_beside), (False, set()))
+
+    def test_an_update_under_the_open_window_is_said(self):
+        """Kiwi Updater put 2.452.0 under a window of 2.449.0, and nothing said so (31 Dec 2026)."""
+        import kiwiserver
+        ran, there = [], [kiwiserver.VERSION]
+        w = types.SimpleNamespace(newer_banner=mock.Mock(), busy=True, doc=types.SimpleNamespace(path="/n/fleet.yaml", dirty=False), area_dirty={}, toast=mock.Mock(),
+                                  end_login=mock.Mock(), stop_watch=mock.Mock(), confirm_discard=mock.Mock())
+        env = dict(self.env, installed_version=lambda: there[0], sys=types.SimpleNamespace(argv=["gui"], executable="py"), __file__=APP,
+                   os=types.SimpleNamespace(path=os.path, execv=lambda *a: ran.append(a)))
+        bind(w, env, "Window", "look_for_update", "restart_app")
+        for version, said in ((kiwiserver.VERSION, False), ("9.1.0", True), ("", False)):
+            there[0] = version
+            w.look_for_update()
+            self.assertEqual(w.newer_banner.set_revealed.call_args.args[0], said, version)
+        w.restart_app()                                 # a job runs: it goes on
+        self.assertEqual((ran, w.toast.call_count), ([], 1))
+        w.busy, w.area_dirty = False, {"settings": 1}
+        w.restart_app()
+        self.assertEqual((ran, w.confirm_discard.call_count), ([], 1))       # what is not saved is asked for first
+        w.area_dirty = {}
+        w.restart_app()
+        self.assertEqual(ran, [("py", ["py", os.path.realpath(APP)])])
+        function = next(f for f in ast.parse(open(APP, encoding="utf-8").read()).body if isinstance(f, ast.FunctionDef) and f.name == "installed_version")
+        real = {"os": os, "re": re}
+        exec(compile(ast.Module([function], []), APP, "exec"), real)
+        self.assertEqual(real["installed_version"](), kiwiserver.VERSION)
+
+    def test_a_store_not_asked_yet_is_opened_not_made_anew(self):
+        """Open right after the network was read again ran Protect: "secrets.age already exists", and then the store was said to be
+        not protected; and whatever was in the way, the recovery key was asked for (31 Dec 2026)."""
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        now = types.SimpleNamespace(Thread=lambda target, args=(), daemon=None: types.SimpleNamespace(start=lambda: target(*args)))
+        said, ran = [0, ""], []
+
+        def run_cli(_cli, args, input=None):
+            ran.append(args[1])
+            return said[0], "", said[1]
+        w = types.SimpleNamespace(doc=types.SimpleNamespace(path=os.path.join(folder, "fleet.yaml"), dir=folder), store={}, cli="cli", poll=mock.Mock(),
+                                  protect=mock.Mock(), alert=mock.Mock(), recovery_key_dialog=mock.Mock(), sync=mock.Mock())
+        adw = mock.Mock()
+        env = dict(self.env, os=os, threading=now, GLib=types.SimpleNamespace(idle_add=lambda f, *a: f(*a)), run_cli=run_cli, told=util.told, Adw=adw)
+        bind(w, env, "Window", "toggle_store", "store_did_not_open", "locked")
+        w.toggle_store()                        # no store at all: it is made
+        self.assertEqual((ran, w.protect.call_count), ([], 1))
+        util.write_text(os.path.join(folder, "secrets.age"), "x")
+        w.toggle_store()
+        self.assertEqual((ran, w.protect.call_count, w.store), (["unlock"], 1, {"store": True, "open": True}))
+        w.toggle_store()
+        self.assertEqual(ran, ["unlock", "lock"])
+        for text, offered in (("error: secrets exists and is not the secret store's link: move it away first", False), ("error: no space left on device", False),
+                              ("error: no key in the keyring and nobody to ask", True), ("error: that key does not open this secret store", True)):
+            adw.AlertDialog.reset_mock()
+            w.alert.reset_mock()
+            w.store, said[:] = {"store": True, "open": False}, [1, text]
+            w.toggle_store()
+            self.assertEqual((adw.AlertDialog.called, w.alert.called), (offered, not offered), text)
 
     def test_the_local_copy_closes_before_the_first_look_and_opens_after_it_closed(self):
         ends = []

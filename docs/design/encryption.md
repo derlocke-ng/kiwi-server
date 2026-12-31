@@ -28,7 +28,7 @@ chooses it, and then every place that shows the machine says so.
 **Which Tang servers, chosen by first-run setup and `add`:**
 
 - The control node serves the Tang server `home` (the `tang` module goes on it). Every other
-  machine at home binds `home`, with `ssh: true` for SSH in the initramfs.
+  machine at home binds `home`. Its Boot SSH is on by itself until Tang has unlocked it at a start ([Disk unlock](unlock.md)).
 - The control node cannot unlock itself. It binds, as far as they exist:
   - `house` on a second machine at home (added when there is one);
   - `away` on the master, which answers only to the home's own address (the master's Tang port
@@ -50,9 +50,10 @@ chooses it, and then every place that shows the machine says so.
 
 **The starter stick installs encrypted.** CoreOS unlocks its root at boot only through Clevis,
 and there is no Tang server yet when the starter stick installs. So the starter stick binds a
-stand-in. Adopting the machine (or "Set it up" for the first one) adds the LUKS password, binds the
-network's Tang servers and removes the stand-in, before anything secret reaches the disk. Debian's
-one-time LUKS password works the same way today.
+stand-in. Adopting the machine (or "Set it up" for the first one) adds the LUKS password and Boot SSH. After
+the next restart, which is the first one with Boot SSH, the control node binds the network's Tang servers and
+removes the stand-in. (Until 30 December 2026 the first apply removed it at once. Boot SSH was only staged then:
+after a power cut the disk opened with neither.) Debian's one-time LUKS password works the same way today.
 
 Tried in a local VM, 16–17 November (`tests/drills/standin-vm.sh`):
 
@@ -62,7 +63,7 @@ Tried in a local VM, 16–17 November (`tests/drills/standin-vm.sh`):
   came up by itself. Then, as a first apply does it (`unlock.bind`): the LUKS password added from
   the TPM's slot, a Tang server bound, the TPM's slot removed, `rd.neednet=1`. After that it was
   unlocked by the Tang server in 25 s, and with the LUKS password when the Tang server was off. The
-  TPM unlocks nothing once the machine is adopted, so the decision "no TPM" stands, but for
+  TPM unlocks nothing once that is done, so the decision "no TPM" stands, but for
   one restart at a time that an admin turns on ([Self-unlock](self-unlock.md)).
 - A Tang server whose Tang keys are thrown away, for a machine without a TPM: not possible.
   Ignition asks the Tang server at the first start even when it is given the Tang server's

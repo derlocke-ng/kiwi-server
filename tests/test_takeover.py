@@ -352,11 +352,14 @@ class TestTakingOver(Two):
         self.assertTrue(os.path.islink(os.path.join(self.new, "fleet.yaml")))       # (it lies in RAM)
 
     def test_the_control_node_is_off(self):
+        fleetstate.change(self.old, lambda state: state.update(boot_ssh={"papaya": "there 1800000000"}, applied={"papaya": 1800000000}))
         self.sent()
         self.close_old()
         write(self.at("papaya", "off"), "")
         t = self.take()
         self.assertEqual((t.error, self.starts), ("", [1]))
+        state = fleetstate.read(self.new)       # as old as its last copy: Boot SSH may have gone since, and would count as a way in
+        self.assertEqual((state.get("applied"), state.get("boot_ssh")), ({"papaya": 1800000000}, None))
         roles = self.who()
         self.assertEqual((roles["quince"]["role"], roles["quince"]["number"], roles["quince"]["free"]), (charge.ACTING, 1, False))
         self.assertEqual(roles["papaya"]["role"], charge.ACTING)            # it does not know yet
@@ -458,7 +461,8 @@ class TestTakingOver(Two):
     def test_what_the_control_node_knows_goes_along(self):
         """The phones that do not know a master's new WireGuard key yet, a rekey somebody gave up, the pause of a network
         restored from a network backup, which bundle each machine had (without it a change is applied at once, not in its window), and a file that
-        only a later release writes: all but what is named in STAYS."""
+        only a later release writes: all but what is named in STAYS. Also what is known of the machines' boot systems: it is of now."""
+        fleetstate.change(self.old, lambda state: state.update(boot_ssh={"papaya": "there 1800000000"}))
         for name, text in dict(self.KEPT, **self.STAY).items():
             write(os.path.join(self.old, "control", name), text)
         write(os.path.join(self.old, "control", "roles.json.1-2.tmp"), "half")
@@ -472,6 +476,7 @@ class TestTakingOver(Two):
             self.assertEqual(util.read_text(os.path.join(self.new, "control", name)), text)
         for name in list(self.STAY)[1:]:                # (auto.key: this machine makes its own)
             self.assertFalse(os.path.exists(os.path.join(self.new, "control", name)), name)
+        self.assertEqual(fleetstate.read(self.new).get("boot_ssh"), {"papaya": "there 1800000000"})
         c = self.control("quince")
         self.assertEqual((c.restored(), c._given_up()), ({"at": 1000}, ["ab" * 16]))
 

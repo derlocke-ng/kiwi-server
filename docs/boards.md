@@ -27,8 +27,8 @@ On the control page or in Kiwi Server:
    that are set up, are not a master and have 4 GB RAM and 30 GB free, as
    they last reported; the control node's machine last. *No machine can* says
    that none has the room yet. The line under **Accept unencrypted SD** says
-   what the disk gets and who unlocks it at boot: the site's Tang servers, the
-   control node over Boot SSH, or you in Kiwi.
+   whether the disk is encrypted and who unlocks it. Tang normally unlocks it.
+   With Boot SSH on, the control node or you can send the LUKS password from Kiwi.
 3. **Add machine**. On its page: **Connect to VPN**, then **Build image**. The
    default build looks for [a ready kernel](#when-armbian-has-no-kernel-ready)
    on the newest release branch and reports the commit it uses.
@@ -42,7 +42,10 @@ On the control page or in Kiwi Server:
 
 The first apply replaces the one-time LUKS password and grows the encrypted
 volume to the card's size. If the board has Tang servers, it also binds the
-disk to them with Clevis. Its settings show it under **Armbian**: *LUKS encryption*,
+disk to them with Clevis. The board keeps Boot SSH through setup. Where Tang on
+its LAN unlocks every start, the first Apply after a start that Tang unlocked turns
+Boot SSH off. To keep it on, use the switch in **Disk unlock**.
+The board's settings under **Armbian** include *LUKS encryption*,
 *Built on*, *Build version* and *Build kernel*.
 
 **Write card…** on **Image ready**: [Write an SD card](write-card.md).
@@ -91,7 +94,6 @@ opi:
   target: armbian
   armbian: { board: orangepi4-lts, encrypt: true, builder: lime }
   network: { dhcp: false, address: 192.168.1.67/24, gateway: 192.168.1.1, dns: [192.168.1.20] }
-  unlock: { ssh: true }
 ```
 
 `--accept-plain-disk` in place of `--builder` writes `armbian: { board: … }`
@@ -211,7 +213,7 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
 - The builder gets the board's one-time LUKS password on a tmpfs in the container.
   The builder removes the container and the password when the build ends, even if the
   controller went away. It also gets the admin's public SSH key and the public key for Boot SSH
-  (SSH in the initramfs) on port 2222. With a static
+  on port 2222 for the first boot. With a static
   IP address, the initramfs takes it, so the disk is first unlocked at that address. Nothing else
   of the network goes there.
 - On an x86 builder the framework runs ARM programs through QEMU: their handlers are registered
@@ -226,7 +228,8 @@ of your own with Docker works too, by its SSH name (in the fleet file or the set
   `secrets/luks/NAME.once`) over Boot SSH, as `kiwi-server unlock <fleet> NAME --manual`
   does, then adopts the board as root with the network's SSH key, which the image has for
   root, and applies. With Tang servers set up, the disk then unlocks at boot when
-  enough of them answer (NBDE, Network-bound disk encryption).
+  enough of them answer (NBDE, Network-bound disk encryption). Boot SSH stays until
+  Tang has unlocked the disk at a start. The next Apply then takes it out.
 
 For a board encrypted by hand, set `encrypt: true` and leave out the builder.
 Kiwi Server uses the LUKS password in `secrets/luks/NAME.key`. If that file
@@ -236,7 +239,7 @@ has no password, it uses `armbian.passphrase` from the fleet file.
 lime:
   target: armbian
   armbian: { board: odroidn2, encrypt: true }
-  unlock: { rings: [infra, house], ssh: true }
+  unlock: { rings: [infra, house] }
 ```
 
 - `apply` binds the disk to the Tang servers, writes the board's static IP address into its

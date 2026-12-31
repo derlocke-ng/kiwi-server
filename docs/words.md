@@ -220,7 +220,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | At boot | a machine's setting: *Automatic* (unlocked without a person after every restart), *Planned restarts* (after restarts Kiwi made), *On demand* (it waits for Unlock disk) | [Red Hat](https://docs.redhat.com/en/documentation/Red_Hat_Enterprise_Linux/10/html/security_hardening/configuring-automated-unlocking-of-encrypted-volumes-by-using-policy-based-decryption) |
 | Tang server | one Tang instance; each machine and PC has a key of its own on it, and it answers only for those it may | [Tang](https://github.com/latchset/tang) |
 | Pause automatic unlock | the network's one switch: while it is on, every Automatic machine acts as Planned restarts | |
-| Unlock disk | the button: its Tang servers answer for it for some minutes, or its LUKS password goes over Boot SSH | |
+| Unlock disk | Its Tang servers answer for a few minutes or Kiwi sends the LUKS password if Boot SSH is on. | |
 | Emergency key | a machine's second disk key. After Unlock disk, one Tang server can answer for it even when the usual policy needs several | |
 | Tang keys | a Tang server's own key pair; it never holds part of a disk's key | (same source) |
 | Clevis binding | a disk's link to Tang servers | [clevis-luks-bind(1)](https://github.com/latchset/clevis/blob/master/src/luks/clevis-luks-bind.1.adoc) |
@@ -233,7 +233,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | LUKS password | the secret typed at a LUKS prompt | [clevis-luks-bind(1)](https://github.com/latchset/clevis/blob/master/src/luks/clevis-luks-bind.1.adoc) |
 | Self-unlock | a machine's TPM unlocking its own disk at its next reboot, once; *for updates*: at the reboot an update needs | [clevis-encrypt-tpm2(1)](https://github.com/latchset/clevis/blob/master/src/pins/tpm2/clevis-encrypt-tpm2.1.adoc) |
 | Control node unlock | the control node unlocking a waiting machine after a restart: it forwards a Tang server or types the LUKS password | [dropbear-initramfs](https://packages.debian.org/stable/dropbear-initramfs) |
-| Boot SSH | SSH into a machine that waits at boot (Dropbear in the initramfs); *Allowed networks* says where from | (same source) |
+| Boot SSH | This switch lets Kiwi send the LUKS password over SSH at boot. It is usually off when Tang on the same LAN unlocks every start. | (same source) |
 | initramfs | the early-boot system | [kernel docs](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html) |
 | Reboot on Tang loss | a machine restarting into the locked state when its Tang servers are gone for some minutes (the leash) | |
 | opener | the helper that opens an SSH tunnel to a waiting initramfs | |

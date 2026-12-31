@@ -435,6 +435,28 @@ class TestHome(AtHome):
         self.assertEqual(self.peers("kiwi-home-b"), {GATE_B: ""})
         self.assertIn("the master crumble-b has its ticket again", self.read("logged"))
 
+    def test_a_connection_made_anew_at_home_keeps_what_it_has_when_the_pc_leaves(self):
+        """A master's connection is made anew while the PC is at home. What was kept for the way back is of the one before: the old key,
+        put back, took every network from the new one, and the PC reached that master no more (the lab, 31 Dec 2026). The same with
+        a pre-shared key and with networks of before."""
+        own = {"ep": "192.168.2.70:51820", "hs": 5, "ka": 25}
+        net = ["10.11.0.0/16", "0.0.0.0/0"]
+        for what, key, psk, ips in (("the master's new key", "bmV3a2V5", "bWFzdGVy", net), ("joined again", GATE_B, "bmV3", net),
+                                    ("a new profile", GATE_B, "bWFzdGVy", ["10.11.0.0/16", "10.12.0.0/16", "0.0.0.0/0"])):
+            with self.subTest(what):
+                self.masters_have()
+                self.arrive()
+
+                def anew():
+                    self.wait_for(self.home)
+                    self.w("wg.kiwi-home-b", json.dumps({key: dict(own, psk=psk, ips=ips)}))
+                    self.lan("10.0.0.1", net="10.0.0.0")
+                self.watching(3, then=anew, until=lambda: not self.home())
+                self.assertFalse(self.home())
+                have = json.loads(self.read("wg.kiwi-home-b"))
+                self.assertEqual({k: (p["psk"], p["ips"]) for k, p in have.items()}, {key: (psk, ips)})
+                self.assertEqual(self.peers()[GATE], "10.10.0.0/16,0.0.0.0/0")          # (the other master's is put back as ever)
+
     def test_a_master_the_node_has_no_way_to_is_asked_through_the_other_one(self):
         """The gateway node reaches the second master through the first one alone, so nothing leads to that master's range for phones: the PC
         asks at its own VPN address, and hands its newer tickets over there. Never through its own tunnel: the first master would

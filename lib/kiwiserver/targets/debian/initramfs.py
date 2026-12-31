@@ -138,7 +138,8 @@ boot_images() {
         else
             if update-initramfs -u -k "$v" > "$t/out" 2>&1 </dev/null; then
                 has; r=$?
-                case $r in 0) state=made ;; 1) why=unmarked ;; 2) why=unread ;; *) why=uinitrd ;; esac
+                # (on the disk before anything counts on it: the old Tang binding goes next, and a power cut may follow)
+                case $r in 0) if sync; then state=made; else why=sync; fi ;; 1) why=unmarked ;; 2) why=unread ;; *) why=uinitrd ;; esac
             elif grep -q 'No space left on device' "$t/out"; then why=full
             else why="said $(grep -v '^update-initramfs: Generating\|^I: \|^W: ' "$t/out" | tail -n 1 | tr -cd '[:print:]' | cut -c1-120)"
             fi
@@ -360,7 +361,7 @@ if [ -z "$boots" ] || printf '%s\n' "$said" | grep -q "^image $boots failed " \
 # why boot_images did not make a kernel's boot system, as a person reads it
 IMAGE_WHY = {"full": "the boot partition is full", "unread": "lsinitramfs could not read it", "unmarked": "kiwi-server's part "
              "did not go into it", "uinitrd": "its uInitrd is not that image", "modules": "its kernel's modules are gone",
-             "link": "/boot/uInitrd points at another kernel's image", "left": "it still has Boot SSH's server"}
+             "link": "/boot/uInitrd points at another kernel's image", "sync": "it could not be written to the disk", "left": "it still has Boot SSH's server"}
 NOT_LOOKED = {"none": "no kernel in /boot with its modules", "sum": "kiwi-server's mark for them could not be worked out",
               "name": "a kernel in /boot has a name kiwi-server does not take"}
 

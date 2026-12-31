@@ -81,7 +81,7 @@ class TestTheControlNodeSendsThePassword(unittest.TestCase):
 
     def machine(self, **u):
         h = host("quince", u=dict({"rings": ["home"]}, **u))
-        h.fleet = types.SimpleNamespace(hosts={}, defaults={})
+        h.fleet = types.SimpleNamespace(hosts={}, defaults={}, resolve_path=lambda rel: "/nowhere/" + rel)
         return h
 
     def refused(self, h, state=None, waited=120):

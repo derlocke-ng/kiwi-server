@@ -11,7 +11,7 @@ from unittest import mock
 import test_kiwiserver as t
 import test_tang_keys
 import test_unlock_set as us
-from kiwiserver import cli, config, controlsync, form, tangkeys, ui, unlock, unlockset, util
+from kiwiserver import cli, config, controlsync, form, luks, tangkeys, ui, unlock, unlockset, util
 from kiwiserver.util import KiwiError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -62,7 +62,8 @@ class TestTheRow(us.Controls):
     def test_without_tang_servers_an_apply_takes_its_leash_away(self):
         """Finding 3: the apply of a machine without Tang servers never ran REMOVE_LEASH."""
         src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py"))
-        self.assertRegex(src, r"unlock\.unbind_rings\(h, tgt\).*\n.*remote\.run\(tgt, unlock\.REMOVE_LEASH\)")
+        # (before the binding goes: that may have to wait for the machine's next start, and its Tang servers may be gone by then)
+        self.assertRegex(src, r"(?s)def without_tang\(.*remote\.run\(tgt, unlock\.REMOVE_LEASH\).*unlock\.unbind_rings\(h, tgt\).*def renew_boot_ssh\(")
 
     def test_allowed_networks_as_typed_on_the_settings_tab_go_from_the_row(self):
         """Finding 4: 192.168.2.7 typed on the Settings tab was compared with 192.168.2.7/32 and stayed."""
@@ -227,7 +228,7 @@ class TestTheControlNode(t.Base):
 
     def test_its_own_unlock_beside_other_jobs_opens_no_emergency_key_and_sends_no_password(self):
         """Finding 21: the control node's own Unlock disk beside a running job took a person's way: emergency key, password."""
-        f = us.network(self)
+        f = us.network(self, lychee={"ssh": True})
         let = mock.Mock(return_value={"lychee": ["papaya"]})
         typed = mock.Mock()
         with mock.patch.object(tangkeys, "let", let), mock.patch.object(unlock, "wanted", lambda h: True), \
@@ -252,7 +253,7 @@ class TestTheControlNode(t.Base):
 
     def test_its_password_goes_only_to_its_address_on_the_control_nodes_lan(self):
         """Finding 25: on_control_lan checked one address, type_key then tried every one (its name, a public one)."""
-        f = us.network(self)
+        f = us.network(self, lychee={"ssh": True})
         h = f.hosts["lychee"]
         with mock.patch.object(unlock.remote, "addresses", lambda host: ["lychee", "192.168.2.61", "203.0.113.7", "10.8.0.9"]), \
                 mock.patch.object(unlock.remote, "_mesh_address", lambda host: "10.8.0.9"), \
@@ -312,6 +313,48 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
         self.assertEqual(self.settled, [1])
         self.assertEqual(self.lists(f), {"infra": ["fig"], "home": ["lychee"]})
         self.assertEqual(c.applied_tick(), [])              # (once)
+
+    def test_a_tang_server_that_lost_its_keys(self):
+        """Installed anew without them: the report of before says "ok" and the same Tang server. Only a binding since then ends it, by its agent
+        (another Tang server opened the disk for it) or by the control node, when the agent says that it cannot."""
+        f = us.network(self)
+        tangkeys.keep_applied(f)
+        with mock.patch.object(tangkeys.time, "time", return_value=1798000000), mock.patch.object(util, "warn"):
+            tangkeys._lost(f, "papaya", "infra", ["lychee"])
+        url = "http://203.0.113.5:7500"
+        c = self.control(f)
+        with mock.patch.object(luks, "current_key", return_value="test-key"):
+            url = c._binds()["lychee"][0][0]
+        for said, bound, job in (("ok", False, False), ("bound 1797999999", False, False), ("waits Its new Tang binding waits.", False, True),
+                                 ("bound 1798000005", True, False)):
+            c = self.control(f, [{"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": [url], "rings_bind": said}}])
+            jobs = []
+            with mock.patch.object(luks, "current_key", return_value="test-key"), mock.patch.object(c, "_tang_there", lambda p: True), \
+                    mock.patch.object(c, "start", lambda action, hosts, user="", jobs=jobs: jobs.append((action, hosts)) or "job-1"):
+                c.bind_tick()
+            self.assertEqual(jobs, [("nbde-bind", ["lychee"])] if job else [], said)
+            self.assertEqual((c.applied_tick(), bool(tangkeys.lost(f, "lychee"))), (["lychee"] if bound else [], not bound), said)
+
+    def test_a_tang_server_whose_keys_went_without_an_apply(self):
+        """Its folder was emptied: nobody asked it for a key until the network changed, and the disk of a machine without Boot SSH would have
+        waited at its next start (the lab, 31 Dec 2026). Its report says it: it is to answer for that machine, and has no key for it."""
+        f = us.network(self)
+        tangkeys.keep_applied(f)
+        with mock.patch.object(luks, "current_key", return_value="test-key"):
+            url = self.control(f)._binds()["lychee"][0][0]
+        on = tangkeys.bound_to(f)["lychee"]
+        ring = on["rings"][0]
+        server = (on.get("on") or {}).get(ring) or "papaya"
+        for always, now, there, job in ((["lychee"], ["lychee"], server, False), (["lychee"], [], server, True), ([], [], server, False),
+                                        (["fig"], [], server, False), (["lychee"], [], "fig", False)):
+            c = self.control(f, [{"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": [url], "rings_bind": "ok"}},
+                                 {"host": there, "state": "ok", "facts": {"tang_said": {ring: {"silent": False, "always": always, "now": now, "n": 5}}}}])
+            jobs = []
+            with mock.patch.object(luks, "current_key", return_value="test-key"), mock.patch.object(c, "_tang_there", lambda p: True), \
+                    mock.patch.object(c, "start", lambda action, hosts, user="", jobs=jobs: jobs.append((action, hosts)) or "job-1"):
+                c.bind_tick()
+                c.bind_tick()           # (its report of before the bind: not again at once)
+            self.assertEqual(jobs, [("nbde-bind", ["lychee"])] if job else [], (always, now, there))
 
     def test_a_second_save_before_the_bind_keeps_the_binding_its_disk_has(self):
         f = us.network(self)

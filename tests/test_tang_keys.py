@@ -110,6 +110,15 @@ class TestTheScriptInTheContainer(unittest.TestCase):
         self.s = Sandbox(self)
         self.s.t("keys", "quince", "papaya", "quince.now")
 
+    def test_it_says_which_key_it_has_made_just_now(self):
+        said = lambda *names: [ln.split()[1] for ln in self.s.t("keys", *names).stdout.splitlines() if ln.startswith("made ")]
+        self.assertEqual(said("quince", "lime", "quince.now"), ["lime"])
+        self.s.t("new", "quince")
+        self.assertEqual(said("quince", "lime"), [])        # (a rotation: the key before still answers)
+        shutil.rmtree(os.path.join(self.s.db(), "machines"))
+        os.makedirs(os.path.join(self.s.db(), "machines"))
+        self.assertEqual(said("quince", "lime"), ["quince", "lime"])
+
     def test_repeated_number_with_different_contents_replaces_the_list(self):
         self.s.t("may", "4", "quince")
         self.s.t("may", "4", "papaya")
@@ -742,6 +751,35 @@ class TestWhoMay(unittest.TestCase):
                     tangkeys.advs(f, lime, "infra", ["quince"])
                 self.assertEqual(tangkeys._known(f), {})
 
+    def test_a_tang_server_installed_anew_without_its_keys_is_noted(self):
+        """The disks that are bound to it do not open with it any more, and nobody but their LUKS passwords can bind them anew."""
+        f = self.fleet(quince={"rings": ["infra"]}, papaya={"rings": ["home"]}, sloe={"rings": ["infra"]})
+        lime = f.hosts["lime"]
+        tangkeys.keep_applied(f)
+        answers = "key quince t {}\nkey sloe t {}\nkey papaya t {}\nkey fig t {}\nkey quince.now t {}\n"
+        names = ["quince", "sloe", "papaya", "fig", "quince.now"]
+        with mock.patch.object(tangkeys, "ask", return_value="made sloe\n" + answers):
+            tangkeys.advs(f, lime, "infra", names)
+        self.assertEqual(tangkeys.lost(f, "sloe"), 0)                   # (its first key there)
+        renewed = answers.replace("{}", '{"n":1}')
+        with mock.patch.object(tangkeys, "ask", return_value=renewed):
+            tangkeys.advs(f, lime, "infra", names, fresh=True)
+        self.assertEqual(tangkeys.lost(f, "quince"), 0)                 # (a rotation)
+        with mock.patch.object(tangkeys, "ask", return_value="made quince\nmade papaya\nmade fig\nmade quince.now\n" + answers), \
+                mock.patch.object(util, "warn") as warn, mock.patch.object(tangkeys.time, "time", return_value=1800000000.5):
+            tangkeys.advs(f, lime, "infra", names, fresh=True)
+        warn.assert_called_once_with("lime: its Tang server infra had lost the keys of quince and made new ones. Its disk has to be bound anew")
+        self.assertEqual({n: tangkeys.lost(f, n) for n in ("quince", "sloe", "papaya", "fig")}, {"quince": 1800000000, "sloe": 0, "papaya": 0, "fig": 0})
+        self.assertEqual(tangkeys.applied(f)["quince"], {"rings": ["infra"], "threshold": 1})
+        tangkeys.keep_applied(f)                                        # (a Save: it is still so)
+        self.assertEqual(tangkeys.lost(f, "quince"), 1800000000)
+        tangkeys.applied_now(f, "quince", tangkeys.named_on(f, f.hosts["quince"].cfg["unlock"]))
+        self.assertEqual(tangkeys.lost(f, "quince"), 0)
+        tangkeys.applied_now(f, "quince", {"rings": ["infra"], "threshold": 1, "on": {"infra": "lychee"}})
+        with mock.patch.object(tangkeys, "ask", return_value="made quince\n" + renewed):      # it moved back, and the disk opens with the one between
+            tangkeys.advs(f, lime, "infra", names, fresh=True)
+        self.assertEqual(tangkeys.lost(f, "quince"), 0)
+
     def test_fresh_advertisements_are_reused_and_unchanged_ones_not_rewritten(self):
         f = self.fleet()
         lime = f.hosts["lime"]
@@ -1178,6 +1216,15 @@ class TestTheMachinesOwnWindow(unittest.TestCase):
             self.assertEqual(c.started, [("unlock", "quince", "planned"), ("unlock", "quince", "over")])
 
 
+    def test_only_its_own_cancellation_ends_a_window_on_the_same_boot(self):
+        c = self.control(0)
+        c._tang_planned = {"quince": ("boot", "a" * 36)}
+        c._tang_planned_over("quince", "boot", b"tang_over=" + b"b" * 36)
+        self.assertEqual(c.started, [])
+        c._tang_planned_over("quince", "boot", b"tang_over=" + b"a" * 36)
+        self.assertEqual(c.started, [("unlock", "quince", "over")])
+
+
 class TestUnlockFromAController(unittest.TestCase):
     """The outside review of 25 Dec 2026 (6.3): `kiwi-server unlock NETWORK MACHINE` on a controller unlocked from there, and
     the control node's audit log never heard of it."""
@@ -1207,7 +1254,7 @@ class TestTheNewBindingFirst(unittest.TestCase):
     """The outside review of 25 Dec 2026 (3.4): BIND_SCRIPT took the old binding out without trying the new one, and where
     the header had no room it took it out first without a word."""
 
-    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n", fail_import=False):
+    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n", fail_import=False, script=None):
         """`room`: True, "swap" (for one binding only, as CoreOS' headers) or False (the new one fits nowhere)."""
         from kiwiserver import unlock
         d = tempfile.mkdtemp(prefix="bind-")
@@ -1224,10 +1271,10 @@ case "$1 $2" in
 "encrypt sss") echo "$3" ;;
 "luks bind") touch "$at/2" ;;
 "luks list") for s in $(ls "$at"); do echo "$s: sss '{}'"; done ;;
-"luks pass") printf %s ;;
+"luks pass") %s ;;
 "luks unbind") rm "$at/$last" ;;
 esac
-""" % (slots, "real" if passes else "wrong"),
+""" % (slots, "exit 1" if passes is None else "printf real" if passes else "printf wrong"),
             "cryptsetup": stub + r"""for last; do dev=$before; before=$last; done
 live=%s; at=$last; [ "$at" != /dev/vda3 ] || at=$live
 case "$1" in
@@ -1257,7 +1304,7 @@ esac
             with open(os.path.join(d, n), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(d, n), 0o755)
-        got = subprocess.run(["bash", "-c", unlock.BIND_SCRIPT], input=data, capture_output=True,
+        got = subprocess.run(["bash", "-c", script or unlock.BIND_SCRIPT], input=data, capture_output=True,
                              env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
         self.at, self.slots = slots, sorted(os.listdir(slots))
         return got, util.read_text(log) if os.path.exists(log) else ""
@@ -1302,7 +1349,7 @@ esac
 
     def test_the_forwarded_ring_can_answer_for_the_proof(self):
         from kiwiserver import unlock
-        h = types.SimpleNamespace(name="lime", fleet=object(),
+        h = types.SimpleNamespace(name="lime", fleet=types.SimpleNamespace(resolve_path=lambda rel: "/nowhere/" + rel),
                                   cfg={"unlock": {"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}})
         listing = """device /dev/vda3
 1: sss '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}'
@@ -1343,7 +1390,8 @@ esac
 
     def apply(self, before, room, passes=True, required=1, force=False):
         from kiwiserver import unlock
-        h = types.SimpleNamespace(name="lime", target="ucore", fleet=object(), relay_urls={"home": ["http://second"]},
+        h = types.SimpleNamespace(name="lime", target="ucore", fleet=types.SimpleNamespace(hosts={}, resolve_path=lambda rel: "/nowhere/" + rel),
+                                  relay_urls={"home": ["http://second"]},
                                   cfg={"unlock": {"rings": ["home", "other"][:required], "threshold": required}})
         main = [{"url": "http://first", "adv": {}}, {"url": "http://other", "adv": {}}][:required]
         now = [dict(p, adv={"emergency": True}) for p in main] if required > 1 else None
@@ -1375,8 +1423,11 @@ esac
                 mock.patch.object(tangkeys, "applied_now") as applied, mock.patch.object(util, "warn") as warn:
             changed = unlock.bind(h, "lime", {}, force=force)
         close.assert_called_once()
-        for script in (unlock.BOOT_NETWORK_COREOS, unlock.REMOVE_KEY_ONLY, unlock.INSTALL_RINGS_ANSWER, unlock.INSTALL_LEASH, unlock.RING_TIMEOUTS_COREOS):
+        for script in (unlock.BOOT_NETWORK_COREOS, unlock.REMOVE_KEY_ONLY, unlock.INSTALL_LEASH, unlock.RING_TIMEOUTS_COREOS):
             self.assertIn(script, ran)
+        # (its agent binds new keys only for exactly the way the disk is bound now: the one that stayed, or the one of the two that fits)
+        got, = [s for s in ran if s.endswith(unlock.INSTALL_RINGS_ANSWER)]
+        self.assertEqual(got.splitlines()[0], "KIWI_WAY=" + unlock.way_print(plain if changed or room is False and required > 1 else before))
         ssh.assert_called_once()
         disks.assert_called_once()
         applied.assert_called_once()

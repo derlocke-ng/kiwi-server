@@ -65,11 +65,13 @@ slots() {
 #   missing WHERE                one of those that is not attached
 #   twice WHERE                  two disks have its LUKS id (a copy of it is attached) and neither is mounted there
 #   sought UUID                  after each of those two: the LUKS id it was looked for by
+#   copy WHERE                   a disk has its LUKS id and is not the disk of the last apply (luks.DATA_DEVICES): a copy of it. Never erased
+#   is DEVICE ID                 after a data disk: which disk it is (luks.DISK_ID). ERASE takes no other one
 #   also WHERE                   another volume on the system's LUKS disk (LVM): it goes with it
 #   other DEV UUID SIZE WHERE    any other LUKS disk ("-": not mounted; UUID "-": its header does not say it)
 #   plain DEV SIZE WHERE         anything else that is not encrypted ("-": not mounted; "swap")
 #   boot DEV                     its boot partition, in the clear
-LOOK = _WHOSE + atrest.HOLDS + r'''
+LOOK = _WHOSE + atrest.HOLDS + luks.DISK_ID + r'''
 command -v cryptsetup >/dev/null 2>&1 && echo tool
 seen=" "
 # (what a LUKS device stands on is named with it)
@@ -125,8 +127,14 @@ while IFS='	' read -r at spec before; do
             d=$(blkid -c /dev/null -t UUID="$id" -o device 2>/dev/null)
             [ "$(printf '%s\n' "$d" | wc -l)" = 1 ] || { echo "twice $at"; echo "sought $id"; continue; }
         fi
+        # (its line, else the only one with its LUKS id: the mount point is another one since. "?": several, or one that does not read)
+        was=$(awk -v n="kiwi-data$(echo "$real" | tr / -)" -v u="$id" '$2 == u { c++; x = $3 ~ /^[0-9a-f,]+$/ ? $3 : "?"; if ($1 == n) m = x }
+            END { if (m == "") m = c == 1 ? x : c ? "?" : ""; print m }' /etc/kiwi-server/disks/devices 2>/dev/null) || [ ! -e /etc/kiwi-server/disks/devices ] || was='?'
+        [ "$was" != '?' ] || echo "unread devices"
+        is=; [ -z "$d" ] || is=$(disk_id "$d") || echo "unread lsblk"
         if [ -z "$d" ]; then echo "missing $at"; echo "sought $id"
-        elif ! known "$d"; then echo "data $d $(uuid "$d") $(slots "$d") $at"; fi
+        elif [ -n "$was" ] && ! same_disk "$is" "$was"; then known "$d"; echo "copy $at"        # (mounted or not: the machine opens a copy at its start as well)
+        elif ! known "$d"; then echo "data $d $(uuid "$d") $(slots "$d") $at"; [ -z "$is" ] || echo "is $d $is"; fi
         continue
     fi
     src=$(from --mountpoint "$real")
@@ -288,20 +296,30 @@ boot_copy() {
     .replace("@COPY@", backup.BOOT + "/" + backup.BOOT_FOLDER).replace("@FS@", "|".join(backup.BOOT_FS)) \
     .replace("@WORK@", backup.BOOT_WORK).replace("@WAIT@", "60")
 COPY_WORDS = ("gone", "none", "stays", "unsure", "unseen")
-ERASE = _WHOSE + BOOT_COPY + r'''
+ERASE = _WHOSE + BOOT_COPY + luks.DISK_ID + r'''
 trap '' HUP INT TERM PIPE
 list=$(cat)
-while read -r _kind u d; do
+# the disk that was looked at: by its LUKS id, and a data disk by what it says of itself too (a copy of it can stand at that name by now).
+# One that does not answer now keeps its keys, and the system with it (`stays`): nobody knows what it is
+that() {
+    [ "$(uuid "$d")" = "$u" ] || return 1
+    [ -n "$i" ] || return 0
+    now=$(disk_id "$d") || { stays=1; return 1; }
+    same_disk "$now" "$i"
+}
+stays=
+while read -r _kind u d i; do
     [ -n "$d" ] || continue
-    [ "$(uuid "$d")" = "$u" ] && [ "$(slots "$d")" != '?' ] || { echo "absent $u"; exit 0; }
+    that && [ "$(slots "$d")" != '?' ] || { echo "absent $u"; exit 0; }
 done <<EOF
 $list
 EOF
 boot_copy
-while read -r kind u d; do
+while read -r kind u d i; do
     [ -n "$d" ] || continue
     # (the ones before it took their time: a disk that was unplugged leaves its name to another one)
-    [ "$(uuid "$d")" = "$u" ] || { echo "left $u"; [ "$kind" != system ] || exit 0; continue; }
+    [ "$kind" != system ] || [ -z "$stays" ] || { echo "left $u"; exit 0; }
+    that || { echo "left $u"; [ "$kind" != system ] || exit 0; continue; }
     had=$(slots "$d"); now=$had
     if [ "$had" != 0 ]; then
         cryptsetup luksErase --batch-mode "$d" </dev/null >/dev/null 2>&1
@@ -354,6 +372,7 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None, options=None):
     a part of it}, None where it could not say), "theirs" ({client: the same of a machine that keeps its backups here}), "stores" ({server:
     {client: seconds, None: none}}, None for a silent one), "offsite", "copies" ({machine: "" or why its network backup does not count}, None:
     silent), "moved" (the store of a backup server that moved away is still here; None: not known), "server", "why_not"}."""
+    from . import cli
     hosts = recovery._resolved(fleet, roles, ms)
     h = hosts.get(name)
     if h is None:
@@ -395,7 +414,6 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None, options=None):
             return {"tgt": tgt, "why": str(e)}
 
     def snaps(x):
-        from . import cli
         servers = [s for s in _places(fleet, x) if s != x.name]
         tgt = "backup" in x.modules and servers and (ssh.get(x.name) or remote.answering(fleet.hosts[x.name]))
         # (restic there tries a silent backup server for many minutes: where each one is a machine of this network that is silent, or a
@@ -439,14 +457,14 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None, options=None):
             return e
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
         asked = {k: pool.submit(quiet, *v) for k, v in {
-            ("machine", ""): (machine,), ("snaps", ""): (snaps, h), ("offsite", ""): (offsite,), ("provider", ""): (provider,), ("moved", ""): (moved,),
+            ("machine", ""): (machine,), ("dark", ""): (cli.without_a_way_in, fleet, name), ("snaps", ""): (snaps, h), ("offsite", ""): (offsite,), ("provider", ""): (provider,), ("moved", ""): (moved,),
             **{("store", s): (store, s) for s in stores}, **{("copy", s): (kept_there, s) for s in kept},
             **{("theirs", x.name): (snaps, x) for x in clients}}.items()}
         got = {k: f.result() for k, f in asked.items()}
     at = got["provider", ""]
     seen = {"tgt": None, "found": None, "why": "", "snaps": _unless(got["snaps", ""], None), "offsite": _unless(got["offsite", ""], set()),
             "stores": {s: _unless(v, None) for (k, s), v in got.items() if k == "store"},
-            "copies": {s: _unless(v, None) for (k, s), v in got.items() if k == "copy"},
+            "copies": {s: _unless(v, None) for (k, s), v in got.items() if k == "copy"}, "dark": _unless(got["dark", ""], []),
             "theirs": {s: _unless(v, None) for (k, s), v in got.items() if k == "theirs"}, "moved": _unless(got["moved", ""], None),
             "server": None if isinstance(at, Exception) else at[0], "why_not": str(at) if isinstance(at, Exception) else at[1],
             "refused": str(at) if isinstance(at, (providers.Protected, providers.Changed)) else "",
@@ -616,9 +634,12 @@ def _in_folder(fleet, folder):
         return "the folder has none"
 
 
-def others(fleet, roles, ms, name):
+DARK = "Off now: it waits at its screen until an Apply"
+
+
+def others(fleet, roles, ms, name, dark=()):
     """[{"who", "what"}]: what the rest of the network loses with this machine: disks that its Tang servers open (the machines' and
-    the desktops'), the only gateway or DNS server of a site, the last master in use."""
+    the desktops'; `dark`: cli.without_a_way_in), the only gateway or DNS server of a site, the last master in use."""
     from . import cli, clientagent, unlock
     hosts = recovery._resolved(fleet, roles, ms)
     h, out = hosts[name], []
@@ -635,7 +656,7 @@ def others(fleet, roles, ms, name):
         left, need = [r for r in rings if r not in gone], int(u.get("threshold") or (len(rings) if n not in fleet.hosts else 1))
         own = [str(r) for k in ("switch",) for r in (u.get(k) if isinstance(u.get(k), list) else [u[k]] if u.get(k) else [])]
         if left != rings or set(own) & gone:
-            out.append({"who": n, "what": "Its disk needs its LUKS password at boot" if len(left) < need or set(own) & gone else
+            out.append({"who": n, "what": DARK if n in dark else "Its disk needs its LUKS password at boot" if len(left) < need or set(own) & gone else
                         "One Tang server less for its disk"})
         control = u.get("control")
         if gone & {str(r) for r in (control if isinstance(control, list) else [control] if control else [])}:
@@ -704,7 +725,7 @@ def fates(found, provider=False, had=()):
     out = [{"dev": d["dev"], "at": "/", "size": "", "fate": GOES, "what": "system"} for d in found["system"]]
     out += [{"dev": d["dev"], "at": d["at"], "size": "", "fate": READABLE, "what": "system"} for d in found["open"]]
     out += [{"dev": d["dev"], "at": d["at"], "size": "", "fate": GOES, "what": "data"} for d in found["data"]]
-    out += [{"dev": "", "at": at, "size": "", "fate": STAYS, "what": w} for w in ("missing", "twice") for at in found[w]]
+    out += [{"dev": "", "at": at, "size": "", "fate": STAYS, "what": w} for w in ("missing", "twice", "copy") for at in found.get(w) or []]
     out += [{"dev": "LUKS UUID " + x, "at": "", "size": "", "fate": STAYS, "what": "missing"} for x in had if x not in there]
     out += [dict({"dev": d["dev"], "at": d["at"], "size": d["size"], "fate": STAYS, "what": "other"},
                  **({"former": True} if d["uuid"] and d["uuid"] in had and d["uuid"] not in kiwis else {})) for d in found["other"]]
@@ -720,7 +741,7 @@ def shown_as(fleet, host, seen):
     # (on a rented server its provider formats every disk: what else is on them goes too, so it is in the mark. A review, 25 Dec 2026)
     others = [sorted([d["dev"], d.get("uuid") or ""] for d in f["other"]), sorted([d["dev"], d["at"]] for d in f["plain"] + f["open"])] if rented and f is not None else []
     text = json.dumps([fleet.machine_mark(host), bool(seen["tgt"]), None if f is None else [f["ram"], sorted(d["uuid"] for d in f["system"]),
-                       sorted(d["uuid"] for d in f["data"]), sorted(f["also"])] + others, _inventory(seen["server"]) if rented else seen.get("key", "")])
+                       sorted(d["uuid"] + d.get("id", "") for d in f["data"]), sorted(f["also"])] + others, _inventory(seen["server"]) if rented else seen.get("key", "")])
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -752,7 +773,7 @@ def question(fleet, roles, ms, name, seen, last=False):
     had = [] if seen["found"] is None and rec.get("step") in (ERASED, PART) else luks.data_ids(h)
     return dict(stands_against(fleet, ms, h, seen, last), **{
         "host": name, "disks": fates(seen["found"], seen["server"] is not None, had), "boot_copy": boot_copy(fleet, h),
-        "others": others(fleet, roles, ms, name), "lost": lost, "rented": seen["server"] is not None, "answers": bool(seen["tgt"]),
+        "others": others(fleet, roles, ms, name, seen.get("dark") or ()), "dark": list(seen.get("dark") or ()), "lost": lost, "rented": seen["server"] is not None, "answers": bool(seen["tgt"]),
         "provider": provider_rows(seen["server"]), "apps": apps, "opens": opens(h), "erased": rec.get("step") == ERASED,
         "outside": outside(fleet, h, apps, seen["snaps"]), "offsite": sorted(seen["offsite"]),
         "part": rec.get("step") == PART, "seen": shown_as(fleet, h, seen), "kept": list(rec.get("kept") or []) if rec.get("step") in (ERASED, PART) else [],
@@ -812,7 +833,7 @@ def _whose(host, said):
 
 def look(host, tgt, mark, was=None, options=()):
     """Its disks, as the machine says them; nothing is changed: {"tool", "ram", "system", "open", "data", "plain", "missing", "twice",
-    "also", "other", "boot"}. `was`: the record of an erase that was cut off, with the data disks it had. `options`: more for ssh,
+    "copy", "also", "other", "boot"}. `was`: the record of an erase that was cut off, with the data disks it had. `options`: more for ssh,
     for an address that has no host key on record under its own name (netdelete.near)."""
     before = {at: u for at, u in ((was or {}).get("data") or {}).items() if re.fullmatch(r"[0-9a-fA-F-]{8,64}", str(u))}
     lines = mark + "\n" + "".join("%s\t%s\t%s\n" % (at, dev, before.get(at, "")) for dev, at, _f, _e in config.mounts_of(host.cfg))
@@ -824,12 +845,12 @@ def look(host, tgt, mark, was=None, options=()):
     if unread:
         raise KiwiError("%s: its disks could not all be listed (%s failed)" % (host.name, ", ".join(unread)))
     out = {"booted": next((w[7:].strip() for w in said if w.startswith("booted ") and re.fullmatch(r"[0-9a-f-]{8,64}", w[7:].strip())), ""),
-           "tool": "tool" in said, "ram": "ram" in said, "system": [], "open": [], "data": [], "plain": [], "missing": [], "twice": [], "also": [], "other": [], "boot": []}
+           "tool": "tool" in said, "ram": "ram" in said, "system": [], "open": [], "data": [], "plain": [], "missing": [], "twice": [], "copy": [], "also": [], "other": [], "boot": []}
     for line in said:
         w = line.split()
         kind = w[0] if w else ""
         # (the last field is a folder, which may have a space: a STACK_DIR, a data disk's mount point. A review, 25 Dec 2026)
-        w = line.split(None, {"system": 3, "data": 4, "open": 2, "plain": 3, "other": 4, "missing": 1, "twice": 1, "also": 1}.get(kind, -1))
+        w = line.split(None, {"system": 3, "data": 4, "open": 2, "plain": 3, "other": 4, "missing": 1, "twice": 1, "copy": 1, "also": 1}.get(kind, -1))
         n = len(w)
         if kind in ("system", "data"):
             if n != {"system": 4, "data": 5}[kind] or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", w[2]) or not w[3].isdigit():
@@ -841,13 +862,16 @@ def look(host, tgt, mark, was=None, options=()):
             out["plain"].append({"dev": w[1], "size": w[2], "at": "" if w[3] == "-" else w[3]})
         elif kind == "other" and n == 5:            # (a header that does not say its LUKS id: no id)
             out["other"].append({"dev": w[1], "uuid": "" if w[2] == "-" else w[2], "size": w[3], "at": "" if w[4] == "-" else w[4]})
-        elif kind in ("missing", "twice", "also") and n == 2:
+        elif kind in ("missing", "twice", "copy", "also") and n == 2:
             out[kind] += [] if kind == "also" and w[1] in out["also"] else [w[1]]       # (a volume group on several of its volumes)
         elif kind == "boot" and n == 2:
             out["boot"] += [] if w[1] in out["boot"] else [w[1]]
+        elif kind == "is" and n == 3:
+            for d in out["data"]:
+                d.update({"id": w[2]} if d["dev"] == w[1] else {})
         elif kind == "sought" and n == 2:
             out["sought"] = out.get("sought", []) + [w[1]]
-        elif kind in ("open", "plain", "other", "missing", "twice", "also", "boot", "sought"):
+        elif kind in ("open", "plain", "other", "missing", "twice", "copy", "also", "boot", "sought", "is"):
             # (one left out in silence could be a disk in the clear that nobody is told of)
             raise KiwiError("%s: what it said of a disk does not read (%s)" % (host.name, line.strip()[:120]))
     return out
@@ -880,7 +904,7 @@ def erase(host, tgt, found, mark, options=()):
     for sure. What is raised has that word too (`copy`)."""
     disks = [("data", d) for d in found["data"]] + [("system", d) for d in found["system"]]
     system = {d["uuid"] for d in found["system"]}
-    lines = mark + "\n" + "".join("%s\t%s\t%s\n" % (k, d["uuid"], d["dev"]) for k, d in disks)
+    lines = mark + "\n" + "".join("%s\t%s\t%s%s\n" % (k, d["uuid"], d["dev"], "\t" + d["id"] if d.get("id") else "") for k, d in disks)
     said = remote.run(tgt, ERASE, lines.encode(), options=options, timeout=ERASE_SECONDS, strict=True).decode(errors="replace").splitlines()
     if said:            # (none at all: the connection ended, and nobody knows)
         _whose(host, said)
@@ -997,7 +1021,7 @@ def luks_stays(rest):
     """Whether a LUKS disk stays as it was, by the sentences about what an erase left (remains, run): a data disk that is not attached or
     whose keys are not gone, or one that is in no settings (a data disk taken out of them, for one). A data disk opens with the machine's LUKS
     passwords, so those are set aside then and not deleted."""
-    return any(words in line for line in rest for words in ("the data disk at ", "the LUKS disk ", "the data disk with LUKS UUID "))
+    return any(words in line for line in rest for words in ("the data disk at ", "the disk at ", "the LUKS disk ", "the data disk with LUKS UUID "))
 
 
 def when_silent(host):
@@ -1096,6 +1120,7 @@ def remains(found, rented=False, why_not="", had=(), copy=""):
     out += ["Not attached, so not erased: the data disk at %s." % x for x in found["missing"]]
     if not rented:
         out += ["Not erased: the data disk at %s. %s." % (x, TWICE) for x in found["twice"]]
+        out += ["Not erased: the disk at %s. %s." % (x, COPY) for x in found.get("copy") or []]
     if not rented:
         out += ["Not set up by Kiwi, so not touched: the LUKS disk %s%s." % (d["dev"], " at " + d["at"] if d["at"] else "") for d in found["other"]]
         out += ["Not encrypted, so still readable: %s%s. Erase it yourself." % (d["dev"], " (%s)" % d["at"] if d["at"] else "") for d in found["plain"]]
@@ -1107,6 +1132,7 @@ def remains(found, rented=False, why_not="", had=(), copy=""):
 
 # (a copy of the disk, or the same disk on two paths, multipath: the look does not tell them apart)
 TWICE = "Two devices have its LUKS id: a copy of it, or one disk on two paths"
+COPY = "It has the LUKS id of the data disk, and is another disk than at the last apply: a copy of it"
 
 
 AWAY, UNKNOWN = "not attached, so not erased", "not known whether it is erased"       # (kept: what no provider's format reaches)
@@ -1125,6 +1151,7 @@ def kept(found, got=None, rented=False, had=()):
     out += [{"disk": "LUKS UUID " + x, "why": AWAY} for x in had if x not in there and x not in other]
     out += [{"disk": other[x]["dev"], "why": "not in its settings any more, so not erased"} for x in had if x not in there and x in other]
     out += [{"disk": x, "why": "two devices have its LUKS id, so not erased"} for x in found["twice"]]
+    out += [{"disk": x, "why": "a copy of the data disk, so not erased"} for x in found.get("copy") or []]
     out += [{"disk": d["at"] or d["dev"], "why": "still opens with its LUKS key" if d["uuid"] in got["left"] else
              "not known whether its LUKS keys are gone"} for d in found["data"] if got and d["uuid"] in got["left"] + got["unsure"]]
     return formatted(out) if rented else out

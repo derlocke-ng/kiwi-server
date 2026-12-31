@@ -153,8 +153,10 @@ CA and the VPN:
 `kiwi-server client iso FLEET NAME --system silverblue|bluefin|bluefin-dx`: Fedora's installer
 with a kickstart that installs the chosen OS image straight from its registry (`ostreecontainer`:
 Silverblue from quay.io/fedora, Bluefin and Bluefin-DX from ghcr.io/ublue-os), on an encrypted
-disk. The person types the LUKS password at the install: it is never on the install media. The
-install media carries a one-time enrolment code, which the first start spends: the machine agent,
+disk. When the network keeps the LUKS password, the installer and the agent's profile get the
+same password. For a new desktop it has four groups of five characters separated by dots.
+With `disk_key: own` the person types their own password at installation and the media carry no password.
+The install media carry a one-time enrolment code, which the first start spends: the machine agent,
 the profile, for a managed desktop the accounts. The Silverblue drill
 (`tests/drills/desktop-silverblue-vm.sh`) installs the same way already. NixOS later: the machine
 agent as a NixOS module.

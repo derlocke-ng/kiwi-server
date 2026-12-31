@@ -688,7 +688,7 @@ class TestAnOsUpdateThatFailed(MachineBase):
 
     def setUp(self):
         super().setUp()
-        for name, text in (("ostree", 'cat "$NET/images"'), ("rpm-ostree", 'echo "rpm-ostree $*" >> "$NET/did"; [ ! -e "$NET/no-rollback" ]'),
+        for name, text in (("ostree", 'cat "$NET/images"'), ("rpm-ostree", '[ "$1" != status ] || { n=${3%]}; sed -n "$((${n##*[} + 1))p" "$NET/deployments" 2>/dev/null; exit 0; }; echo "rpm-ostree $*" >> "$NET/did"; [ ! -e "$NET/no-rollback" ]'),
                            ("podman", '[ "$1" = ps ] && cat "$NET/ps"; exit 0'),
                            ("systemctl", 'case $1 in reboot) echo reboot >> "$NET/did" ;; start) echo "$*" >> "$NET/did" ;; esac')):
             with open(os.path.join(self.bin, name), "w") as fh:
@@ -699,7 +699,7 @@ class TestAnOsUpdateThatFailed(MachineBase):
             self.put("quadlets/%s.container" % c, "")
         self.enterContext(mock.patch.dict(os.environ, KIWI_LOOK="0", KIWI_QUADLETS=os.path.join(self.net, "quadlets"), KIWI_UPTIME=os.path.join(self.net, "uptime"),
                                              KIWI_APPLY_LOCK=os.path.join(self.net, "apply.lock"), KIWI_KEY_ONLY=os.path.join(self.bin, "key-only"),
-                                             KIWI_RINGS_ANSWER=os.path.join(self.bin, "rings")))
+                                             KIWI_RINGS_ANSWER=os.path.join(self.bin, "rings"), KIWI_BOUND_ANEW=os.path.join(self.net, "bound-anew")))
         self.image("aaaaaaaaaa", up=90)
         self.runs("kn-nginx", "kn-git")             # (kn-paste was down before already)
 
@@ -792,6 +792,24 @@ class TestAnOsUpdateThatFailed(MachineBase):
         from kiwiserver import unlock
         self.assertIn(unlock.KEY_ONLY_PATH, runbook.SCRIPT)
         self.assertIn(unlock.RINGS_ANSWER_PATH, runbook.SCRIPT)
+
+    def test_not_to_an_image_without_boot_ssh_by_a_binding_that_opened_no_start(self):
+        """Bound anew since it started, and Boot SSH in the boot system that runs only: going back left its screen, had that binding not
+        opened it (a reader, 31 Dec 2026)."""
+        self.tick()
+        self.image("bbbbbbbbbb", "aaaaaaaaaa", up=15)
+        self.runs("kn-nginx")
+        self.put("bound-anew", "")
+        ran, older = '[{"booted":true,"initramfs-args":["--arg=/etc/kiwi-boot-aa11"]}]\n', '[{"booted":false,"initramfs-args":[%s]}]\n'
+        for deployments in (ran + older % "", '[{"booted":false,"staged":true,"initramfs-args":["--arg=/etc/kiwi-boot-aa11"]}]\n' + ran + older % "", ran, ""):
+            self.put("deployments", deployments)
+            self.tick(1)
+            self.assertEqual(self.did(), [], deployments)
+        self.assertEqual(self.log().count("since the OS update to bbbbbbbb not running: kn-git: its disk was bound anew since it started, and the OS image "
+                                          "before has no Boot SSH, so going back is left to a person"), 1)
+        self.put("deployments", ran + older % '"--arg=/etc/kiwi-boot-bb22"')      # that one takes its password too
+        self.tick(1)
+        self.assertEqual(self.did()[-1:], ["reboot"])
 
     def test_its_page_says_so(self):
         from kiwiserver import facts

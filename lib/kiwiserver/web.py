@@ -32,7 +32,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
 from . import targets as systems
-from . import addflow, addone, adminlogin, adopt, applyask, freshlogin
+from . import addflow, addone, adminlogin, adopt, applyask, freshlogin, people as peoplemod
 from .access import DeviceError
 from . import areas as areasmod
 from .areas import ICONS, NAV
@@ -1226,6 +1226,7 @@ control node remembers that address.</span></p>
 {% if tab == "overview" and ui_body %}<div class="adw-col adw-ov">{{ ui_body|replace("<!--kiwi:details-->"|safe, overview_details())|replace("<!--kiwi:extras-->"|safe, overview_extras())|replace("<!--kiwi:next-step-->"|safe, overview_step()) }}</div>
 {% elif tab in ("services", "backups", "history") and ui_body %}<div class="adw-col adw-ov">{{ ui_body }}</div>
 {% elif tab == "overview" %}
+{% if m.join_waiting %}<p class="banner">{{ m.join_waiting }}</p>{% endif %}
 {% if m.bars %}<div class="stats">{% if m.facts.uptime is number and m.facts.uptime %}<div class="stat"><span class="lbl">Uptime</span>
 <b>{{ age(m.facts.uptime) }}</b><span class="cap">since its last boot</span></div>{% endif %}
 {% for b in m.bars %}<div class="stat"><span class="lbl">{{ b.label }}</span><b class="{{ b.level }}">{{ b.pct }}<small> %</small></b>
@@ -2997,7 +2998,7 @@ def wants_json(request):
 # field the page shows empty while the app shows it: At boot on the Overview, 25 Dec 2026)
 LISTED = ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip",
           "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready",
-          "standby", "address", "at_boot")
+          "standby", "address", "at_boot", "join_waiting")
 
 
 def in_a_thread(route):
@@ -6894,12 +6895,17 @@ def make_app(control: Control):
         show = show if show in dict(timeline.FILTERS) else "all"
         days = timeline.by_day(timeline.keep(timeline.merge(own=own, jobs=jobs, log=mine), show)) if tab == "history" else []
         m["mesh"] = machtable.mesh_of(machtable.masters_in_use(_info)).get(name, "")     # two masters: a master's range
+        # A restart or a handover can leave the cached listing behind the state.
+        if tab == "overview":
+            m["join_waiting"] = uimod.JOIN_WAITING if name in peoplemod.joining(control._joins_of()) else ""
         shared = {}
         if not classic(request):            # Kiwi Server's hero, view switcher and Overview (kiwiserver.ui)
             net = page_net(request=request)[0]
             if tab == "overview":           # (its System fold's app chips say their titles when pointed at)
                 net["titles"] = module_titles()
             for x in net["machines"]:       # its reinstall over the network in full: whether it can be, and why not
+                if x["name"] == name and tab == "overview":
+                    x["join_waiting"] = bool(m["join_waiting"])
                 if x["name"] == name and not net["locked"]:
                     try:
                         x["netboot"] = control.netboot_state(name)
@@ -8989,7 +8995,9 @@ def make_app(control: Control):
         at = {m["name"]: m for m in placed([])[0]}
         busy = control.building()
         nb = control.netboot_states()       # a reinstall over the network under way: its state (none: left out)
+        joining = peoplemod.joining(control._joins_of())
         out["hosts"] = [dict({k: v for k, v in h.items() if k not in ("dir", "iso")},
+                             join_waiting=h["name"] in joining,
                              where=str((at.get(h.get("name")) or {}).get("site") or h.get("site") or "home"),
                              moved=bool((at.get(h.get("name")) or {}).get("moved")),
                              media={k: v for k, v in control.media_state(h.get("name") or "", building=busy).items()
@@ -9708,9 +9716,8 @@ def make_app(control: Control):
         mine = {u["user"] for u in v["users"] if u["how"] == "join"}
         if not all((k in mine or v.get("more")) and a in ["-"] + v["accounts"] for k, a in join.items()):       # (one that is not listed: the command looks)
             raise KiwiError("These users changed meanwhile. Nothing was changed: look again.")
-        pairs = ["%s=%s" % x for x in sorted(join.items())]
+        pairs = uimod.sign_on_pairs(v, join)
         if v["connected"]:
-            pairs = [p for p in pairs if not p.endswith("=-")]
             if not pairs:
                 raise KiwiError("Choose an account first.")
             return control.start("handover", [host], user=who, module=app, at=",".join(pairs)), {}
@@ -9744,7 +9751,7 @@ def make_app(control: Control):
             return went(request, "/accounts", error=str(e))
         if jid:
             return RedirectResponse("/jobs/%s" % jid, status_code=303)
-        return accounts_page(request, shown=shown)
+        return went(request, "/accounts", told(shown))
 
     @app.get("/api/accounts/sign-on/{host}/{app}")
     def api_sign_on(request: Request, host: str, app: str):
@@ -9959,6 +9966,10 @@ def make_app(control: Control):
                     if module in uimod.SIGN_ON_USERS else ""}
         raise KiwiError("not a thing to do here")
 
+    def told(shown):
+        """What accounts_act answers without a code or a link in it, as the sentences at the page's top: what is on now, and what is next."""
+        return " ".join(x if x.endswith(".") else x + "." for x in (shown.get("title"), shown.get("text"), shown.get("note")) if x)
+
     last_asked = {}                         # {(who, account): when it was told that this account is the last admin}
 
     def last_admin_first(name, who, sure, came):
@@ -10024,6 +10035,8 @@ def make_app(control: Control):
             shown, said = accounts_done(what, u, name, note, last=last == "1", hint=hint, uses=uses, days=days)
         except KiwiError as e:
             return accounts_page(request, error=str(e))     # (drawn anew: its question names the last admin of now)
+        if shown and not shown.get("value"):        # (nothing to copy: a sentence, which Kiwi gets too)
+            return went(request, "/accounts", told(shown))
         return accounts_page(request, shown=shown) if shown else went(request, "/accounts", said)
 
     @app.get("/api/accounts")
@@ -10249,13 +10262,17 @@ def make_app(control: Control):
         """What Add a phone or computer offers (addone.py): {kinds, pc_ways, groups: [{name, says, admin, default}],
         default_group, vpn}. `says`: what the group may reach, in the Access rules page's words; `admin`: it opens the
         admin pages (only such a group may manage the network); `vpn`: the network has a VPN (a master). A way's `missing`:
-        what the network lacks for it, in words, or "" (a managed desktop needs the Accounts app)."""
-        if not bearer(request) and not user(request):
+        what the network lacks for it, in words, or "" (a managed desktop needs the Accounts app). `person`: the field that asks
+        whose it is, of a device and of a controller (`manage`), each a list: empty where nobody is asked (addone.person_field)."""
+        who = bearer(request) or user(request)
+        if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
-        info = control.fleet_info() or {}
+        info, persons = control.fleet_info() or {}, control.persons()
         return {"kinds": [{"kind": k, "title": t, "text": x} for k, t, x in addone.KINDS],
                 "pc_ways": [{"kind": k, "title": t, "text": x, "missing": addone.missing(k, info.get("hosts"))} for k, t, x in addone.PC_WAYS],
-                "groups": control.group_choices(), "default_group": info.get("default_group") or "", "vpn": control.has_vpn()}
+                "groups": control.group_choices(), "default_group": info.get("default_group") or "", "vpn": control.has_vpn(),
+                "person": {"device": addone.person_field(persons.choices()),
+                           "controller": addone.person_field(persons.choices(who, controller=True), controller=True)}}
 
     @app.post("/api/add")
     @in_a_thread
@@ -10323,7 +10340,7 @@ def make_app(control: Control):
 
     @app.get("/api/controllers")
     def api_controllers(request: Request):
-        """{controllers: [{name, words, me, removable}], rotation}: as the Computers page lists them, for the app's "A
+        """{controllers: [{name, words, me, removable}], rotation, unlock_keys_left}: as the Computers page lists them, for the app's "A
         computer was lost or stolen". `me`: the computer asking. `rotation`: the page's replacement of the keys and the
         secrets (machines still waiting, when each was last done, the unlock rings): names and dates only. A controller whose person is no
         admin gets {controllers, own: true}: that person's devices, nothing else (may.OWN)."""
@@ -10338,7 +10355,7 @@ def make_app(control: Control):
             links_shown(request, admins)
         except (KiwiError, OSError) as e:
             admins = {"state": "down", "why": str(e)[:80]}
-        return {"controllers": controller_rows(who), "admins": admins,
+        return {"controllers": controller_rows(who), "admins": admins, "unlock_keys_left": control.unlock_keys_left(),
                 "rotation": {"pending": list(rot.get("pending") or []), "last": rot.get("last"),
                              "seed_pending": list(rot.get("seed_pending") or []), "seed_last": rot.get("seed_last"),
                              "machine_pending": list(rot.get("machine_pending") or []), "machine_last": rot.get("machine_last"),

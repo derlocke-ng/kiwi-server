@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_api_node_writes  # noqa: E402
 import test_app_changes  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
 from kiwiserver import auditwords, bootrelay, cli, config, control, controlsync, remote, timeline, unlock, util  # noqa: E402
@@ -64,7 +65,57 @@ class Node(Net):
         return [e["what"] for e in reversed(self.c.audit_tail(30))]
 
 
+class TestControllersApi(test_api_node_writes.NodeApi):
+    def setUp(self):
+        super().setUp()
+        self.f = config.Fleet.load(self.c.fleet_path)
+        self.names = sorted(self.f.hosts)
+        self.enterContext(mock.patch.object(cli, "boot_systems", lambda fleet: [fleet.hosts[n] for n in reversed(self.names)]))
+
+    def test_removed_controllers_and_the_machines_that_still_have_their_keys(self):
+        f = self.f
+        unlock.set_controller_key(f, "tablet", KEYS[0])
+        unlock.set_controller_key(f, "pixel", KEYS[1])
+        has = {n: [unlock.key_print(KEYS[0])] for n in self.names}
+        has[self.names[0]].append(unlock.key_print(KEYS[1]))
+        unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, has)
+        unlock.set_controller_key(f, "tablet", None)
+        unlock.set_controller_key(f, "pixel", None, device="annas-phone")
+        status, got = self.call("GET", "/api/controllers")
+        self.assertEqual(status, 200)
+        self.assertEqual(got["unlock_keys_left"], [{"controller": "pixel", "machines": self.names[:1]},
+                                                   {"controller": "tablet", "machines": self.names}])
+        # Reading the list leaves the notices for Activity. Naming a machine there does not clear it here.
+        self.assertEqual(unlock.boot_keys_named(f, self.names), [("pixel", self.names[0])] + [("tablet", n) for n in self.names])
+        self.assertEqual(self.call("GET", "/api/controllers")[1]["unlock_keys_left"], got["unlock_keys_left"])
+
+    def test_the_last_key_is_out_before_the_next_look(self):
+        f, machine = self.f, self.names[0]
+        unlock.set_controller_key(f, "pixel", KEYS[0])
+        unlock.set_controller_key(f, "tablet", KEYS[1])
+        unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {machine: [unlock.key_print(k) for k in KEYS]})
+        unlock.set_controller_key(f, "pixel", None)
+        self.assertEqual(unlock.boot_keys_named(f, self.names), [("pixel", machine)])
+        unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {machine: [unlock.key_print(KEYS[1])]})
+        # The tablet only replaced its key. It is still a controller.
+        unlock.set_controller_key(f, "tablet", KEYS[1][:-4] + "AAAA")
+        status, got = self.call("GET", "/api/controllers")
+        self.assertEqual(status, 200)
+        self.assertEqual(got["unlock_keys_left"], [])
+        self.assertEqual(unlock.boot_keys_out(f), [("pixel", machine)])
+
+
 class TestAsSoonAsItAnswers(Node):
+    def test_a_missing_record_does_not_confirm_a_key_is_gone(self):
+        self.c.set_unlock_key("pixel", KEYS[0])
+        self.has("lime", keys=KEYS[:1])
+        self.states = {"lime": "down"}
+        self.assertEqual(self.c.set_unlock_key("pixel", None), ["lime"])
+        unlock._keep_json(self.f, unlock.CONTROLLER_KEYS_IN, {})
+        self.assertEqual(unlock.boot_keys_out(self.f), [])
+        self.has("lime")
+        self.assertEqual(unlock.boot_keys_out(self.f), [("pixel", "lime")])
+
     def test_a_key_that_comes_is_written_machine_by_machine_and_later_where_one_is_off(self):
         self.has(*self.HOSTS)
         self.states = {"lime": "down", "quince": "asleep"}
@@ -305,10 +356,20 @@ class TestWhatIsSaid(Node):
 class TestTheCommand(Net):
     """`unlock NETWORK [MACHINE…] --boot-keys`: who does not answer is left out, and only a boot system that was not made is a failure."""
 
+    def test_one_that_was_being_made_is_looked_at_again(self):
+        """Its keys on record are the ones of now, and only a look says that its Boot SSH is there: an update restarts it from then on."""
+        key = unlock.CONTROLLER_KEYS
+        util.write_text(self.f.resolve_path(key), json.dumps({"pixel": KEYS[0]}))
+        self.has(*self.HOSTS, keys=KEYS[:1])
+        for word, due in (("there", False), ("gone", True), ("try", True), ("install", True), ("keys", True), ("replace", False)):
+            unlock._boot_ssh_is(self.f.hosts["lime"], word)
+            self.assertEqual(unlock.boot_keys_left(self.f, self.HOSTS), {"lime": {"go": [], "come": []}} if due else {}, word)
+
     def run_it(self, *names, waits=(), **why):
         wrote, out = [], io.StringIO()
 
-        def write(h, tgt, servers=None, images=None):
+        def write(h, tgt, servers=None, images=None, only_keys=False):
+            self.assertTrue(only_keys)
             if h.name in why:
                 raise why[h.name]
             wrote.append(h.name)
@@ -317,6 +378,16 @@ class TestTheCommand(Net):
                 mock.patch.dict(os.environ, KIWI_CONTROL_JOB="1"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             rc = cli.main(["unlock", self.f.path, *names, "--boot-keys"])
         return rc, wrote, out.getvalue()
+
+    def test_the_command_does_not_claim_staged_keys_or_turn_boot_ssh_back_on(self):
+        with mock.patch.object(unlock, "install_ssh", side_effect=lambda h: h.name != "lime"):
+            with mock.patch.object(unlock, "_initramfs_ssh") as put, mock.patch.object(remote, "reach", return_value="t"), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                put.side_effect = lambda h, *a, **k: setattr(h, "boot_ssh_next", "keys")
+                cli.main(["unlock", self.f.path, "lime", "quince", "--boot-keys"])
+            self.assertEqual([c.args[0].name for c in put.call_args_list], ["quince"])
+            self.assertNotIn("has the SSH keys of now", out.getvalue())
+            self.assertIn("restart", out.getvalue())
 
     def test_off_or_waiting_at_boot_is_no_failure(self):
         rc, wrote, out = self.run_it(waits=["quince"], lime=remote.Unreachable("lime: timed out"), quince=KiwiError("the machine is waiting"))
@@ -345,7 +416,7 @@ class TestTheRecords(tk.Base):
             self.enterContext(p)
 
     def machine(self, tgt, script, keys=b"", **kw):
-        self.wrote[tgt] = keys.decode()
+        self.wrote[tgt] = keys.decode() or self.wrote.get(tgt, "")
         self.asked.wait(10)                         # (every boot system is made: now all of them are written down at once)
         return b"ssh-ed25519 AAAAof%s\ndropbear 2024.86\n" % tgt.encode()
 

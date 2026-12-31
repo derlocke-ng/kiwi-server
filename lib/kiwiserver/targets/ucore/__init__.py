@@ -1,7 +1,7 @@
 """uCore: installed as Fedora CoreOS (../coreos/install.py), it switches to its own image with two restarts."""
 from .. import _recovery as recovery  # noqa: F401
 from ..debian import firmware_restart  # noqa: F401
-from ..coreos import UPDATE_SERVICES, boot, disk, encrypted, first_on_site, noswap, one_time_password, rollback  # noqa: F401
+from ..coreos import UPDATE_SERVICES, boot, disk, encrypted, noswap, one_time_password, rollback  # noqa: F401
 
 from .. import _iso_actions as actions  # noqa: F401
 from . import media  # noqa: F401

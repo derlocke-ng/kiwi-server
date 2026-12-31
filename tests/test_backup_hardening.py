@@ -616,6 +616,27 @@ class TestMastersState(Base):
         self.assertIn("# laptop (", util.read_text(path))
         self.assertIn("# phone (", util.read_text(path))
 
+    def test_another_networks_vpn_server_keeps_its_data(self):
+        """A made-up network's master had the name of a live one: its peers and its key went over the live server's (24 Dec 2026)."""
+        master, path = self.vpn_copy()
+        run = self.machine(self.bin(podman="exit 1\n", cmp='[ "$(cat "$2")" = "$(cat "$3")" ]\n'))
+        for theirs in ("# Not to edit here\n[Interface]\nPrivateKey = " + "A" * 43 + "=\nAddress = 10.9.0.1/24\n", "[Interface]\nPrivateKey=" + "B" * 43 + "=\n"):
+            write(path, theirs)
+            with self.assertRaisesRegex(KiwiError, "a key this network does not know. Nothing was changed"):
+                wgplain.push(master, "t", runner=run)
+            self.assertEqual(util.read_text(path), theirs)
+            self.assertFalse(os.path.exists(path + ".new"))
+        # its own key switch puts another key there on purpose, and its own peers go on as before
+        self.assertTrue(wgplain.push(master, "t", runner=run, state=wgplain.Peers(master.fleet, master).state))
+        wgplain.Peers(master.fleet, master).create("laptop")
+        self.assertTrue(wgplain.push(master, "t", runner=run))
+        self.assertIn("# laptop (", util.read_text(path))
+        # a standby that was away during a key switch has the network's key of before: it gets the new one
+        old = util.read_text(path)
+        wgplain.Peers(master.fleet, master).set_server_key(wgplain.new_key()[0])
+        self.assertTrue(wgplain.push(master, "t", runner=run))
+        self.assertNotEqual(wgplain.conf_key(util.read_text(path).encode()), wgplain.conf_key(old.encode()))
+
     def test_a_failed_write_never_moves_the_staging_path_into_place(self):
         for standby in (False, True):
             host, path = self.vpn_copy(standby)

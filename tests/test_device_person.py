@@ -13,7 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import addone, control as controlmod, machtable, persons, store as storemod, ui, util  # noqa: E402
+from kiwiserver import addone, control as controlmod, fleetstate, machtable, persons, store as storemod, ui, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 
 PEOPLE = [{"name": ["anna"], "displayname": ["Anna Berg"], "memberof": ["admins@id.papaya.example"], "uuid": ["0a"]},
           {"name": ["bert"], "displayname": ["bert"], "memberof": ["operators@id.papaya.example"], "uuid": ["0b"]},
@@ -87,6 +88,58 @@ class PersonsTest(WebBase):
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
+
+    def test_accounts_that_are_not_set_up_yet_give_and_take_no_role(self):
+        """A network that is being set up has the Accounts app in a machine's settings and nobody's account: a phone made for ben came in
+        without any role, and a person said on the page turned the roles on for every controller (31 Dec 2026)."""
+        papaya = {"name": "papaya", "modules": ["accounts"], "phase": "install"}
+        real, state = self.c.fleet_info, os.path.join(self.c.fleet_dir, fleetstate.FILE)
+        self.c.fleet_info = lambda *a, **kw: dict(real(*a, **kw) or {}, hosts=[papaya])
+        self.c.accounts_read = mock.Mock(side_effect=KiwiError("papaya is not installed"))
+        kept = util.read_text(state) if os.path.isfile(state) else "{}"
+        self.assertEqual((self.c.has_accounts(), self.c.accounts_give()), (True, False))
+        # that is sure, or it does not count: installed once, though its settings have an error now; a record that cannot be read
+        for phase in ("invalid", "enroll", "install"):
+            papaya["phase"] = phase
+            for text, gives in ((json.dumps({"applied": {"papaya": 1767139200}}), True), ("{", True), (json.dumps({"applied": {"lime": 1}}), False)):
+                util.write_text(state, text, 0o600)
+                self.assertEqual(self.c.accounts_give(), gives, (phase, text))
+        util.write_text(state, kept, 0o600)
+        self.p.set("berts-pixel", "ben")
+        self.assertEqual(self.p.checked("ben", controller=True), "ben")
+        with self.c.lock:
+            self.c._let_in("evas-phone", storemod.keygen(self.c.store.pq())[1], {"whose": "ben"})
+        self.c.set_person("thinkpad", "ben")
+        with self.assertRaisesRegex(KiwiError, "roles need the Accounts app"):
+            self.c.set_roles(True)
+        self.assertFalse(self.c.roles_on())
+        self.assertEqual({n: self.c.controller_persons().get(n) for n in ("evas-phone", "thinkpad")}, {"evas-phone": "ben", "thinkpad": "ben"})
+        for name in ("evas-phone", "thinkpad", "annas-pc"):
+            self.assertIn(name, dict(self.c.store.ways()))
+            self.assertEqual(self.call(name, "GET", "/api/controllers")[0], 200, name)
+        # set up: from now on an account's groups say it, and the one who sets the first person has to be an admin by them
+        self.accounts()
+        self.assertTrue(self.c.accounts_give())
+        self.c.set_person("thinkpad", "anna")
+        self.assertTrue(self.c.roles_on())
+        self.assertNotEqual(self.call("evas-phone", "GET", "/api/controllers")[0], 200)
+
+    def test_a_controller_let_in_while_installed_accounts_are_silent_gets_its_role_when_they_answer(self):
+        """Installed accounts that do not answer yet say nobody's groups: a new controller has no role, not every right, and needs nobody's
+        hand once they do answer."""
+        self.accounts()
+        read, self.c.accounts_read = self.c.accounts_read, mock.Mock(side_effect=KiwiError("no answer"))
+        with self.c.lock:
+            self.c._let_in("evas-phone", storemod.keygen(self.c.store.pq())[1], {"whose": "eva"})
+        self.assertEqual(self.c.controller_persons().get("evas-phone"), "eva")
+        with self.assertRaises(KiwiError):
+            self.c.roles_tick(now=True)
+        self.assertNotEqual(self.call("evas-phone", "GET", "/api/controllers")[0], 200)
+        self.people = PEOPLE + [{"name": ["eva"], "displayname": ["Eva"], "memberof": ["admins@id.papaya.example"], "uuid": ["0e"]}]
+        self.c.accounts_read = read
+        self.c.roles_tick(now=True)
+        self.assertEqual(self.c.role_of("evas-phone", controller=True), "admin")
+        self.assertEqual(self.call("evas-phone", "GET", "/api/controllers")[0], 200)
 
     def test_one_admin_without_accounts_gets_no_question(self):
         self.assertFalse(self.p.asks())

@@ -1,3 +1,4 @@
+{% if runtime == 'docker' %}
 # kiwi-server: a UDP flow that got no answer is forgotten after 3 s, not 30 (answered ones keep their 120 s).
 # While the VPN server's container was stopped, peers kept trying; their tries were tracked without the
 # forward to the container and, renewed every 5 s, never expired: the master no longer heard them once it
@@ -9,8 +10,38 @@ Before={{ container_prefix }}-vpn-server.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'PATH=/usr/sbin:/sbin:$PATH; modprobe nf_conntrack 2>/dev/null; sysctl -qw net.netfilter.nf_conntrack_udp_timeout=3'
+# (the table: Podman's unit of this name made it, on a machine that changed to Docker without a restart)
+ExecStart=/bin/sh -c 'PATH=/usr/sbin:/sbin:$PATH; nft delete table inet kiwi_vpn_server 2>/dev/null; modprobe nf_conntrack 2>/dev/null; sysctl -qw net.netfilter.nf_conntrack_udp_timeout=3'
 ExecStop=/bin/sh -c 'PATH=/usr/sbin:/sbin:$PATH; sysctl -qw net.netfilter.nf_conntrack_udp_timeout=30 || true'
 
 [Install]
 WantedBy=multi-user.target
+{% else %}
+{% set ports = [wg_port] + ([federation_port] if federation else []) + ([masters_port] if other_master else []) %}
+{% set bind = public_ip or listen | default('', true) %}
+{% set to = 'ip daddr ' ~ bind if bind and bind != '0.0.0.0' else 'meta nfproto ipv4' %}
+# Peers are heard again at once after the VPN server starts. While its container is away nothing forwards its ports into it, and
+# what the peers send reaches the machine itself. The kernel kept that as the flow's way (conntrack): a peer that sends every
+# second, as each machine does, went on to the machine itself for up to three minutes after the container ran (lab, 30 Dec 2026).
+# What is dropped before it arrives leaves no such entry. Forwarded packets do not come by here: once the container runs, Podman's
+# forward takes them all. With Docker it is not so (docker-proxy, a program on the machine, takes some there), and its peers are back
+# after 5 to 6 s as it is (lab, 4 runs): there the unit stays as it was.
+[Unit]
+Description=kiwi stack: the VPN server hears its peers at once after a start
+DefaultDependencies=no
+After=nftables.service
+Wants=network-pre.target
+Before=network-pre.target {{ container_prefix }}-vpn-server.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# (in one transaction: the rule is never away while it is loaded again. It stays when this unit stops: a stopped stack is what it is for)
+ExecStart=/bin/bash -c "PATH=/usr/sbin:/sbin:$PATH; command -v nft >/dev/null || exit 0; echo 'table inet kiwi_vpn_server {}; delete table inet kiwi_vpn_server; table inet kiwi_vpn_server { chain input { type filter hook input priority -300; policy accept; {% if ':' not in bind %}iifname != { lo, {{ network_name }} } {{ to }} udp dport { {{ ports | join(', ') }} } drop;{% endif %} }; }' | nft -f - || echo 'nft did not take the rule: after a start of the VPN server a peer may need up to 3 minutes'"
+
+[Install]
+WantedBy=multi-user.target
+
+[X-Kiwi]
+Gone=PATH=/usr/sbin:/sbin:$PATH; nft delete table inet kiwi_vpn_server 2>/dev/null || true
+{% endif %}

@@ -17,7 +17,7 @@ What is kept (the network's state, "people"; no secret): `gone` {id: {name, day,
 {why, since}: the accounts did not answer the last look, `admins` [ids], `asked` {on|noadmin: [names]}: a person's word not worked out yet,
 `ended` {name: when}: the logins at the control page and the game page that began before then are over (Control), `play_ended` the
 same for the game page alone ("*": everybody's), `players` {id: name}: who was in its group at the last look, `apps` {"MACHINE/APP": {told: {sum: when}, state, why, open}},
-`join` {"APP@MACHINE": {user of the app's own: {id, name} of the account that takes it over}} (joins). Written before any app is asked: a cut in
+`join` {"APP@MACHINE": {user of the app's own: {id, name} of the account that takes it over, or "-" with no id for nobody}} (joins). Written before any app is asked: a cut in
 between is made up for by the next look. Erasing data is a step of its own (erase.py); nothing here deletes any."""
 import hashlib
 import json
@@ -154,13 +154,23 @@ def orders(kept):
 def joins(kept):
     """What Enable single sign-on was told of users that the apps have already: [("APP@MACHINE", their user, the account's name, its id)], done
     with the next apply of the machine (handover.join). The id counts: the account may have another name by then."""
-    return [(k, u, a["name"], a["id"]) for k, pairs in sorted((kept.get("join") or {}).items()) for u, a in sorted(pairs.items())]
+    return [(k, u, a["name"], a["id"]) for k, pairs in sorted((kept.get("join") or {}).items()) for u, a in sorted(pairs.items()) if a.get("id")]
+
+
+def choices(kept, key, names):
+    """The last choice for each user, including Nobody. Only an account with an id waits for an apply."""
+    return {u: names.get(a["id"], a["name"]) for u, a in ((kept.get("join") or {}).get(key) or {}).items()}
+
+
+def joining(orders):
+    """The machines with an account takeover still waiting."""
+    return {key.partition("@")[2] for key, _user, _account, _pid in orders}
 
 
 def join(kept, key, user, name="", pid=""):
-    """The account `name` (`pid`: its id) takes over the app's own `user` with that apply; without one nobody does (any more)."""
+    """An id waits for the apply. A choice of "-" stays until changed. Clear the entry after a successful takeover."""
     pairs = kept.setdefault("join", {}).setdefault(key, {})
-    if pid:
+    if pid or name == "-":
         pairs[user] = {"id": pid, "name": name}
     else:
         pairs.pop(user, None)

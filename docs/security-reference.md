@@ -238,19 +238,18 @@ less, use `target: debian`.
 
 **The starter stick** encrypts too, before there is any Tang server (a service on another
 machine that lets the disk unlock at boot, see [Disk unlock](#disk-unlock)): the machine's TPM 2.0 unlocks
-the disk until the network adopts it. Then `apply` adds the LUKS password for the console,
-binds the disk to the network's Tang servers (or leaves the LUKS password alone, when there is
-no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. A machine
+the disk until the network adopts it. Then `apply` adds the LUKS password for the console and Boot SSH, which needs a reboot.
+After that reboot the control node binds the disk to the network's Tang servers (or leaves the LUKS password alone, when there is
+no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. Until then the machine's page shows **TPM binding:
+Stays until its next reboot**, and whoever has the whole machine can start it. A machine
 without a TPM is installed plain only after PLAIN at its console. A disk that unlocks only with
 its LUKS password (no Tang server) means the machine no longer reboots automatically for updates:
 they are fetched and take effect with the next reboot, which someone does, with the LUKS
-password at the console or sent by Kiwi over Boot SSH, which a machine alone on its site has
-from the start. A disk that is not encrypted is a Warning on the control page's Overview
+password at the console or sent by Kiwi if Boot SSH is on. A disk that is not encrypted is a Warning on the control page's Overview
 (under *Problems*), on the machine's page and in `status`.
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
-when they answer at build time, else the TPM until the first apply. A uCore machine that needs Boot SSH to reach its Tang servers
-uses the TPM for two restarts. The first apply sets up Boot SSH and replaces the TPM binding with Tang. First-run setup picks the
+when they answer at build time, else the TPM at first, as with the starter stick. First-run setup picks the
 Tang servers: the first machine on site with a static IP address runs the Tang server `home`,
 and the others are unlocked by it at boot; that first machine is unlocked with its LUKS
 password (a Tang server cannot unlock the machine it runs on). After a power cut someone types
@@ -286,7 +285,7 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
 
 ```yaml
     papaya: { node: { modules: [mesh, tang] } }                # serves the ring infra on port 7500
-    lychee: { debian: { encrypt: true }, unlock: { rings: [infra], ssh: true } }
+    lychee: { debian: { encrypt: true }, unlock: { rings: [infra] } }
 ```
 
 - On a Debian machine `apply` does the binding. A CoreOS machine is bound by
@@ -333,9 +332,18 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
   master far away does not count. A site without its network for that long
   reboots these machines too, so it is for the ones that hold something
   worth it.
-- **Boot SSH** (`unlock.ssh`) is on by default for encrypted machines. The key `secrets/unlock_ed25519` works only at boot.
+- **Boot SSH** lets Kiwi send the LUKS password at boot. Tang normally unlocks the disk on its own.
+  Kiwi keeps Boot SSH on for the control node, for machines without Tang servers and for machines
+  that are not *Automatic* at boot. It also keeps it on if a Tang server is not on the machine's own LAN
+  or if the machines that would unlock it have to wait for it to start. PCs have no Boot SSH.
+  Use the switch in **Disk unlock** or set `unlock.ssh: true` or `unlock.ssh: false` for a machine.
+  A choice under `defaults:` applies to every machine that has no choice of its own.
+  Unless you switch it off yourself, Boot SSH stays until Tang has unlocked the disk at a start with
+  the binding it has now. The next apply then tries that binding once more and takes Boot SSH out.
+  A start that the emergency key may have opened does not count.
+  Until then each apply keeps it up to date. The key `secrets/unlock_ed25519` works only at boot.
   On CoreOS, *Allowed networks* (`unlock.ssh_from`) limits where connections can come from.
-  With *Automatic*, the control node can send the LUKS password over the LAN if Tang is silent.
+  With Boot SSH and *Automatic* on, the control node can send the LUKS password over the LAN if Tang is silent.
   Without Tang it can also send the password over the Internet. **Disk unlock** shows which machines use this method.
 - When a machine cannot reach its Tang server on the LAN at boot, Kiwi sets up a Tang port forward on the master
   (`vpn-server.unlock_relay`). The machine contacts the master's public address (`unlock.via`) on a port from 7600 to
@@ -351,12 +359,16 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
 - A Tang server taken out of a machine's `unlock.rings` is unbound from its disk with the
   next apply too, once its LUKS password on record is checked to unlock that disk (since
   2.234.0; before, the Clevis binding stayed and the Tang server still unlocked the disk).
+  When you remove the last Tang server, Apply sets up Boot SSH first unless you switched it off.
+  If setup fails, the disk keeps its Tang binding. Fedora CoreOS and uCore start with the new Boot SSH only after a
+  reboot. Until then the old Tang binding stays, also when a machine without Boot SSH moves to other Tang servers.
+  Its page says what waits. Reboot it. The control node finishes it then. Without a control node, apply again.
 - **Network unlock on and off for one machine**: its *At boot* (`unlock.at_boot`): *Automatic* (after every restart),
   *Planned restarts* (the restarts Kiwi makes; after a power cut it waits) or *On demand* (it always waits). Each machine
   has a Tang key of its own on each Tang server, and that key is in the Tang server's memory only while its At boot lets it
   answer. So the setting holds at once, also while the machine is off or stolen, and nothing on its disk changes.
   *Unlock disk* (`kiwi-server unlock FLEET MACHINE`) lets its Tang servers answer for its minutes (`unlock.minutes`,
-  5 by default), or sends its LUKS password over Boot SSH. *Pause automatic unlock* (`unlock.paused` under `defaults:`)
+  5 by default), or sends its LUKS password if Boot SSH is on. *Pause automatic unlock* (`unlock.paused` under `defaults:`)
   makes every Automatic machine act as Planned restarts (drilled on the lab of 25 Dec 2026, tests/drills/disk-unlock-lab.sh).
 - **The PCs and laptops of a VPN group** can be Automatic for some hours: **Automatic for 8 h** in *Disk unlock*, or 1, 4 or 24
   hours, or until you switch it off (`kiwi-server unlock FLEET --group NAME --for 8h`, `--for on`, `--stop`). Each Tang server ends the time

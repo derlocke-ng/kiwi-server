@@ -476,7 +476,220 @@ $ coreos-installer iso customize --dest-ignition TMP/out/coreos-tang/coreos-tang
 
 said:
 ======== window /var/lib/kiwi-server/staged-reboot.sh 0755 unit= beside=/etc/zincati/config.d/55-updates-strategy.toml
-(the same as debian: file debian/debian.kiwi-server/window-restart.sh 0755)
+#!/bin/sh
+# kiwi-server: the update window's restart (kiwi-window-restart 8; targets/__init__.py). Its timer starts it at the window's
+# beginning. Never after the window's end; while fwupd writes a firmware update, or one of its backup jobs runs, it
+# waits, until that end at most. With Self-unlock for updates it has that turned on first (selfunlock.py).
+# The rings condition or this script may have asked for planned minutes. On the same boot
+# only the answer to that question can end them.
+stay_up() {
+    if [ "${self:-}" = asked ]; then
+        rm -f /run/kiwi-server/self-unlock.ask
+        [ ! -x /usr/local/sbin/kiwi-self-unlock ] || /usr/local/sbin/kiwi-self-unlock off update
+    fi
+    if [ -n "${asking:-}" ] && [ -f /run/kiwi-server/tang.ask ]; then mv -f /run/kiwi-server/tang.ask /run/kiwi-server/tang.ask.pending; fi
+    if [ -f /run/kiwi-server/tang.ask.pending ]; then
+        mv -f /run/kiwi-server/tang.ask.pending /run/kiwi-server/tang.ask.over
+        systemctl start --no-block kiwi-agent.service 2>/dev/null
+    fi
+}
+trap stay_up EXIT
+trap 'exit 1' TERM INT HUP
+
+skip_file=${KIWI_AGENT_STATE:-/var/lib/kiwi-server/agent}/updates-skip
+kiwi_skipped() (
+    [ -f "$skip_file" ] || exit 1
+    t=$(head -c 13 "$skip_file" 2>/dev/null | LC_ALL=C awk '
+        NR != 1 || length > 11 || !/^[1-9][0-9]*$/ { exit 1 }
+        { print $0 }
+    ') || exit 1
+    [ -n "$t" ] || exit 1
+    now=$(date +%s) || exit 1
+    [ "$now" -lt "$t" ] && [ "$t" -le $((now + 15 * 86400)) ] || exit 1
+    echo "$t"
+)
+kiwi_skipped >/dev/null && exit 0
+self=
+timer=${1:-kiwi-staged-reboot}
+why=""
+if command -v rpm-ostree >/dev/null 2>&1 && rpm-ostree status --json 2>/dev/null | grep -Eq '"staged" *: *true'; then
+    why="staged update found"
+elif [ -e /run/reboot-required ]; then
+    why="an update waits for a restart (/run/reboot-required)"
+fi
+if [ -z "$why" ]; then rm -f /var/lib/kiwi-server/window-skipped; echo "no reboot required"; exit 0; fi
+# the window: its timer's own time (as it was installed), else the settings', and how long it lasts
+at=$(systemctl show -p TimersCalendar --value "$timer.timer" 2>/dev/null \
+     | sed -n 's/.*OnCalendar=[^;]* \([0-2][0-9]:[0-5][0-9]\):[0-5][0-9] ;.*/\1/p' | head -n 1)
+begin=$(date -d "today ${at:-03:30}" +%s) || exit 0
+[ "$begin" -le "$(date +%s)" ] || begin=$((begin - 86400))
+end=$((begin + 90 * 60))
+held() {
+    locks=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors 2>/dev/null) ||
+        { echo "the firmware update check failed"; return; }
+    echo "$locks" | awk '
+{ s = s $0 " " }
+END {
+    n = 0; i = 1; len = length(s)
+    while (i <= len) {
+        c = substr(s, i, 1)
+        if (c == "\"") {
+            if (!match(substr(s, i + 1), /^([^"\\]|\\.)*"/)) break
+            n++; tok[n] = substr(s, i + 1, RLENGTH - 1); i += RLENGTH + 1
+        } else if (c == " " || c == "\t") i++
+        else { match(substr(s, i), /^[^ \t]+/); n++; tok[n] = substr(s, i, RLENGTH); i += RLENGTH }
+    }
+    if (tok[1] != "a(ssssuu)") exit
+    for (j = 3; j + 5 <= n; j += 6) {
+        if (index(":" tok[j] ":", ":shutdown:") && tok[j + 3] == "block" && (tok[j + 1] == "fwupd" || tok[j + 1] == "fwupdmgr")) {
+            print tok[j + 1] " (" tok[j + 2] ")"
+            exit
+        }
+    }
+}'
+}
+busy() {
+    units=$(systemctl list-units --no-legend --plain --state=activating,active,deactivating kn-backup.service kn-backup-test.service '*-backup-offsite.service' \
+        kiwi-self-apply.service 'kiwi-apply-*.service' kiwi-stack-update.service 'kiwi-order-*.service' 2>/dev/null) ||
+        { echo "the backup check failed"; return; }
+    echo "$units" | awk -v jobs="${jobs:-1}" '
+        $4 == "auto-restart" || $4 == "exited" { next }
+        $1 ~ /-backup.*[.]service$/ { if (jobs && !backup) backup = $1; next }
+        NF { print $1; backup = ""; exit }
+        END { if (backup) print backup }
+    '
+}
+record() {
+    mkdir -p /run/kiwi-server && echo "$(date +%s) $1" > /run/kiwi-server/restart-held.$$ && mv -f /run/kiwi-server/restart-held.$$ /run/kiwi-server/restart-held
+}
+# an app here with a warm standby waits after the boot for the word of its standby or the control node (partstandby.py): the
+# restart only while one of them answers. Asked of a gate that knows the question (kiwi-standby heard 2; an older one, until its next apply,
+# is not asked: as before). 0: they answer, or nothing here waits for them; 1: silent, $told the apps (APP:STANDBY, as many
+# as fit the held line); 2: the check failed, $told its exit status
+ask() {
+    [ -x /usr/local/sbin/kiwi-standby ] && grep -qF 'kiwi-standby heard 2' /usr/local/sbin/kiwi-standby 2>/dev/null || return 0
+    told=$(/usr/local/sbin/kiwi-standby heard 2>/dev/null); rc=$?
+    case $rc in
+        0) [ "$(cut -d' ' -f2 /run/kiwi-server/restart-held 2>/dev/null)" != standby ] || rm -f /run/kiwi-server/restart-held; return 0 ;;     # (that reason is gone)
+        3) apps=''; for a in $told; do [ $((${#apps} + ${#a})) -lt 90 ] || break; apps="$apps $a"; done
+           told=${apps# }; [ -n "$told" ] || told="?:?"; return 1 ;;
+        *) told=$rc; return 2 ;;
+    esac
+}
+# No wait for the control node or for the apply lock after this point.
+last_check() {
+    if [ "$1" = automatic ]; then
+        [ -x /usr/local/sbin/kiwi-rings-answer ] || stop_restart "the rings check is missing. Apply the settings again"
+        if [ -x /usr/local/sbin/kiwi-rings-answer ] && ! /usr/local/sbin/kiwi-rings-answer >/dev/null; then stop_restart "the rings that open its disk do not answer"; fi
+        if [ -x /usr/local/sbin/kiwi-key-only ] && ! /usr/local/sbin/kiwi-key-only >/dev/null; then stop_restart "nobody would unlock its disk"; fi
+        ask; r=$?
+        [ "$r" = 0 ] || left_out "$r"
+    fi
+    job=$(busy)
+    [ "$job" != "the backup check failed" ] || stop_restart "$job"
+    case "$job" in
+        kiwi-stack-update.service|kiwi-order-*.service) stop_restart "an image update runs there" ;;
+        kiwi-*apply*.service) stop_restart "an apply runs there" ;;
+        ?*) stop_restart "its backup runs ($job)" "$job" ;;
+    esac
+    who=$(held)
+    [ "$who" != "the firmware update check failed" ] || stop_restart "$who"
+    [ -z "$who" ] || stop_restart "a firmware update runs ($who)" "$who"
+}
+
+# Another invocation in the same window must still wait. Only backups can skip a window.
+jobs=1
+if [ -f /var/lib/kiwi-server/window-skipped ] && read -r previous job < /var/lib/kiwi-server/window-skipped && [ "$previous" -lt "$begin" ] 2>/dev/null; then
+    case $job in *-backup*.service) jobs=0 ;; esac
+fi
+# Self-unlock for updates: this machine's report asks, and the control node turns it on. It answers within minutes or not at
+# all (it is away, no TPM, no room): then its Tang servers and its LUKS password count, as without it. Not before a firmware
+# update, which its TPM may take for another machine
+self_on() { [ -x /usr/local/sbin/kiwi-self-unlock ] && /usr/local/sbin/kiwi-self-unlock ready >/dev/null; }
+self_ask() {
+    if [ -x /usr/local/sbin/kiwi-agent ] && [ ! -e /run/kiwi-server/firmware-waits ] && [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" = 2 ] \
+            && lsblk -n -s -o TYPE "$(findmnt -n -o SOURCE --target /var/lib | sed 's/\[.*//')" 2>/dev/null | grep -qx crypt && ! self_on; then
+        # (a question of its own: turned on for this one alone, not once this window has given up)
+        mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > /run/kiwi-server/self-unlock.ask
+        systemctl start --no-block kiwi-agent.service 2>/dev/null
+        n=0; while [ $n -lt 600 ] && [ -e /run/kiwi-server/self-unlock.ask ] && [ "$(left)" -gt 5 ]; do sleep 5; n=$((n + 5)); done
+        rm -f /run/kiwi-server/self-unlock.ask
+    fi
+    if self_on; then echo "$why: Self-unlock is on"; return; fi
+    n=$(left); [ "$n" -lt 1800 ] || n=1800
+    if [ -x /usr/local/sbin/kiwi-rings-answer ] && [ "$n" -gt 0 ]; then /usr/local/sbin/kiwi-rings-answer "$n"; fi
+}
+left() { echo $((end - 60 - $(date +%s))); }       # seconds until its window's last minute
+stay() { exit 0; }
+# the window left out for them (HELD_FILE "FIRST standby N BEGIN APP:STANDBY..." or "... BEGIN failed STATUS": since when, how
+# many windows in a row, each window once; gone with the next boot or with an answer), and why
+left_out() {
+    first=$(date +%s) n=1 t='' k='' c='' b=''
+    [ ! -f /run/kiwi-server/restart-held ] || read -r t k c b _ < /run/kiwi-server/restart-held
+    if [ "$k" = standby ]; then case "$t$c$b" in ''|*[!0-9]*) ;; *) first=$t n=$c; [ "$b" = "$begin" ] || n=$((c + 1)) ;; esac; fi
+    if [ "$1" = 1 ]; then what=$told; else what="failed $told"; fi
+    mkdir -p /run/kiwi-server && echo "$first standby $n $begin $what" > /run/kiwi-server/restart-held.$$ && mv -f /run/kiwi-server/restart-held.$$ /run/kiwi-server/restart-held
+    if [ "$1" = 1 ]; then echo "$why, but neither the warm standby ($told) nor the control node answers: the next window"
+    else echo "$why, but the check whether its warm standby answers failed (kiwi-standby heard: exit $told): the next window"; fi
+    stay
+}
+# waited for first, until the window's last minute, before its turn among two masters or Self-unlock is asked for
+while ask; r=$?; [ "$r" != 0 ] && [ "$(left)" -gt 0 ]; do sleep 30; done
+[ "$r" = 0 ] || left_out "$r"
+while :; do
+    kiwi_skipped >/dev/null && stay
+    who=$(held); job=$(busy)
+    [ -n "$who$job" ] || break
+    if [ "$(date +%s)" -ge $((end - 60)) ]; then
+        if [ -n "$who" ]; then
+            record "$who"
+            echo "$why, but $who held the restart back until the window's end: the next window"
+        else
+            record "$job"
+            case $job in *-backup*.service) echo "$begin $job" > /var/lib/kiwi-server/window-skipped ;; esac
+            echo "$why, but $job still ran at the window's end: the next window"
+        fi
+        stay
+    fi
+    sleep 30
+done
+if [ "$(date +%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
+# its warm standby or the control node, asked again now: they may have gone while it waited (what it claimed is given back)
+ask; r=$?
+[ "$r" = 0 ] || left_out "$r"
+# its rings, asked again now (0: none needed, or enough answer); a disk with its LUKS password only. Where they are silent for
+# it, its report asks first (Planned restarts, docs/design/unlock.md): the control node has them answer for it for some minutes
+# where its At boot lets it, and every required one must then give its key
+if [ -x /usr/local/sbin/kiwi-rings-answer ] && ! /usr/local/sbin/kiwi-rings-answer >/dev/null && [ -x /usr/local/sbin/kiwi-agent ] && [ ! -f /run/kiwi-server/tang.ask.pending ]; then
+    asking=yes
+    mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > /run/kiwi-server/tang.ask
+    systemctl start --no-block kiwi-agent.service 2>/dev/null
+    /usr/local/sbin/kiwi-rings-answer 90 >/dev/null || true
+    mv -f /run/kiwi-server/tang.ask /run/kiwi-server/tang.ask.pending
+fi
+stop_restart() {
+    record "${2:-$1}"
+    case ${2:-} in *-backup*.service) echo "$begin $2" > /var/lib/kiwi-server/window-skipped ;; esac
+    echo "$why, but $1: the next window"
+    stay
+}
+exec 8>>/run/kiwi-apply.lock
+n=$(left)
+[ "$n" -gt 0 ] || stop_restart "its update window is over"
+flock -w "$n" 8 || stop_restart "an apply ran until the window's end"
+last_check automatic
+[ "$(left)" -gt 0 ] || stop_restart "its update window is over"
+kiwi_skipped >/dev/null && stay
+rm -f /run/kiwi-server/restart-held /var/lib/kiwi-server/window-skipped
+echo "$why, rebooting"
+mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
+trap - EXIT TERM INT HUP
+systemctl reboot && exit 0
+rm -f /run/kiwi-server/going-down
+record "the reboot was refused"
+echo "$why, but the reboot was refused: the next window"
+stay_up
+stay
 ======== window /etc/systemd/system/kiwi-staged-reboot.service 0644 unit= beside=/var/lib/kiwi-server/staged-reboot.sh
 [Unit]
 Description=Kiwi Server: reboot into a staged rpm-ostree update

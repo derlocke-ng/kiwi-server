@@ -101,7 +101,7 @@ class TargetBoot(unittest.TestCase):
             with mock.patch.object(boot, "remove", return_value=(b"", [])) as remove, \
                     mock.patch.object(unlock.bootrelay, "no_boot_ssh"):
                 self.assertFalse(unlock.boot_ssh_off(h, "target"))
-                remove.assert_called_once_with(h, "target", None)
+                remove.assert_called_once_with(h, "target", None, "rm -f %s\n" % unlock.BOOT_SSH_OUT)
 
     def test_clevis_and_network_stay_on_the_right_side_of_binding(self):
         for name in DROPBEAR + OPENSSH:
@@ -173,7 +173,7 @@ class TargetBoot(unittest.TestCase):
                     mock.patch.object(util, "say") as say, mock.patch.object(util, "warn") as warn:
                 self.assertEqual(unlock.boot_ssh_off(h, "t"), name in OPENSSH)
                 remove.assert_called_once_with(h)
-                self.assertEqual("fig" in unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), name in DROPBEAR)
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["fig"] != [], name in DROPBEAR)
                 if name in DROPBEAR:
                     self.assertIn("still in its boot systems", warn.call_args.args[0])
                 else:
@@ -336,7 +336,7 @@ class TargetBoot(unittest.TestCase):
             self.assertEqual(windows._facts(h)["rings"], ["home"])
             with mock.patch.object(targets.get(name).disk, "window_disk", return_value=False):
                 self.assertEqual(windows._facts(h)["rings"], [])
-            h = self.host(name, encryption=False, unlock={"rings": ["home"]},
+            h = self.host(name, encryption=False, unlock={"ssh": True, "rings": ["home"]},
                           debian={"partitioning": "crypto"}, armbian={"encrypt": True})
             self.assertEqual(atrest.written(h), name in DROPBEAR)
             self.assertEqual(unlock._way(h), "by itself")
@@ -415,7 +415,7 @@ class TargetBoot(unittest.TestCase):
                 h = setup.make(dict(answers, master_where=provider), self.dir)[0]["hosts"]["fig"]
             install.assert_called_once_with(h)
             self.assertEqual(h["target"], name)
-            self.assertEqual(h["unlock"], {"ssh": True})
+            self.assertNotIn("unlock", h)               # (Boot SSH is on by itself without a Tang server: config.boot_ssh_reasons)
             self.assertEqual(h.get("debian"), {"encrypt": True} if name == "debian" else None)
 
     def test_adding_a_master_to_existing_text_preserves_the_provider_exception_and_comments(self):
@@ -427,8 +427,7 @@ class TargetBoot(unittest.TestCase):
                 text = util.read_text(self.path)
                 self.assertTrue(text.startswith(original))
                 self.assertEqual("    debian: { encrypt: true }\n" in text, system.NAME == "debian")
-                ssh = system.NAME == "debian" or provider == "aws" and system.NAME != "coreos-ram"
-                self.assertEqual("    unlock: { ssh: true }\n" in text, ssh)
+                self.assertNotIn("unlock", text)
 
     def test_explicit_boot_helpers_keep_their_fallback_without_offering_ram_an_unlock(self):
         # The old low-level helpers also accepted a sketch of a machine with no boot system selected.
@@ -503,7 +502,7 @@ class TargetBoot(unittest.TestCase):
                 self.assertFalse(unlock.boot_ssh_off(h, "t"))
             warn.assert_called_once_with("fig: its Boot SSH is off, but dropbear-initramfs was not purged (full): "
                                          "it is still in its boot systems. The next apply tries again")
-            self.assertEqual("fig" in unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), name in DROPBEAR)
+            self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["fig"] != [], name in DROPBEAR)
 
     def test_existing_boot_script_imports_still_reach_the_same_helpers(self):
         from kiwiserver import bootopen, bootrelay, selfunlock

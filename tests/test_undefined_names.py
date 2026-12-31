@@ -43,7 +43,22 @@ def twice(text):
     return out
 
 
+def covered(text):
+    """[(class, name, line)]: self.NAME is set where the class has a method NAME, so that method cannot be called any more."""
+    return [(c.name, n.attr, n.lineno) for c in ast.walk(ast.parse(text)) if isinstance(c, ast.ClassDef) for n in ast.walk(c)
+            if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store) and getattr(n.value, "id", "") == "self"
+            and n.attr in {f.name for f in c.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and not f.decorator_list}]
+
+
 class TestUndefinedNames(unittest.TestCase):
+    def test_no_method_is_covered_by_a_value(self):
+        """The app's new banner had the name of a method: every machine's Settings ended in "'Banner' object is not callable"; only the walk
+        through the app found it (31 Dec 2026)."""
+        for path in [*glob.glob(os.path.join(ROOT, "lib", "**", "*.py"), recursive=True), os.path.join(ROOT, "gui", "kiwi-server-gui")]:
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(covered(fh.read()), [], path)
+        self.assertEqual(covered("class A:\n    def __init__(self):\n        self.b = 1\n    def b(self): pass\n"), [("A", "b", 3)])
+
     def test_no_name_is_given_twice(self):
         """Two branches gave providers.py a function `called` each: git merged them without a word, and every install question broke
         (29 Dec 2026)."""

@@ -40,6 +40,23 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(states([":: a: sending the role script to core@a"]), ["running", "running"])
         self.assertEqual(states(["error: not all boot systems are as set"], "failed", ("a",)), ["failed"])      # (it names nobody)
 
+    def test_a_boot_system_that_was_not_made_fails_its_machine_whatever_answers_later(self):
+        """Its role is in and its services answer: the machine was shown as done, the job as failed at nobody, and Retry had nothing to try
+        again (Codex, 30 Dec 2026). A second pass in the same job that makes it counts."""
+        left = "warning: %s: applied, but not all its boot systems are as set (said above): the next apply tries again"
+        end = "error: not all boot systems are as set on a: the next apply tries again"
+        sent = [":: %s: sending the role script to core@%s" % (n, n) for n in "ab"]
+        for update, lines in ((False, [sent[0], left % "a", ":: a: its 1 service answers", sent[1], ":: b: applied", end]),
+                              (True, [sent[0], left % "a", ":: a: update complete", sent[1], ":: b: update complete", end]),
+                              (False, [":: a: applying itself, detached", sent[1], ":: b: applied", end])):       # (the control node itself)
+            got = jobsummary.summarize(["a", "b"], lines, "failed", update=update)["steps"]
+            self.assertEqual([(s["name"], s["state"]) for s in got], [("a", "failed"), ("b", "ok")], lines)
+            self.assertEqual(got[0]["error"], "Not all its boot systems are as set.")
+        lines = [sent[0], left % "a", sent[0], ":: a: applied", sent[1], ":: b: applied"]
+        self.assertEqual([s["state"] for s in jobsummary.summarize(["a", "b"], lines, "ok", update=False)["steps"]], ["ok", "ok"])
+        for line in (left % "a", end):
+            self.assertTrue(jobsummary.counts(line), line)
+
     def test_a_plain_apply_can_finish_beside_a_missed_update(self):
         lines = [":: a: update complete", ":: b: sending the role script to core@b",
                  ":: b: applied. Some container images still wait. The machine tries again.", ":: b: applied"]

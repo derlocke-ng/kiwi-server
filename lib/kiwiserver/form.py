@@ -29,6 +29,9 @@ ADVANCED_SECTIONS = ("admin", *(s.BLOCK for s in _EDITORS if s.ADVANCED), "post_
 SECTION_LABELS = {"admin": "Local admin user", **{s.BLOCK: s.SHORT_SECTION for s in _EDITORS if s.SHORT_SECTION},
                   "post_script": "Post script"}
 
+# (its switch in Disk unlock says the same; the rule: config.boot_ssh_reasons)
+BOOT_SSH_HELP = "Unlock disk sends its LUKS password over SSH at boot. Off by default only where Tang on its LAN unlocks every start."
+
 BASE_GROUPS = [
     ("Machine", [
         dict(path=("hostname",), type="string", label="Host name", scope="host",
@@ -148,8 +151,8 @@ BASE_GROUPS = [
              help="One line per Tang server that is not on its LAN, like away=http://10.8.0.1:7501 (a machine at another site)"),
         dict(path=("unlock", "minutes"), type="int", label="Unlock disk (min)", default=5,
              help="How long its Tang servers answer for it after Unlock disk, also when pressed before a restart."),
-        dict(path=("unlock", "ssh"), type="bool", label="Boot SSH", default=True,
-             help="SSH in the initramfs, for its LUKS password from Unlock disk and the control node. On for encrypted disks."),
+        dict(path=("unlock", "ssh"), type="bool", label="Boot SSH", default=None,
+             help=BOOT_SSH_HELP),
         dict(path=("unlock", "ssh_from"), type="list", label="Allowed networks", default=[],
              help="Boot SSH only from these addresses or networks, space separated. CoreOS only: Debian's has no such limit"),
         dict(path=("unlock", "leash"), type="int", label="Reboot on Tang loss (min)", default=0,
@@ -355,10 +358,10 @@ class Doc:
     def set(self, host, path, value, default=None):
         """An override, where the value is another than the inherited one. None, or the
         inherited value itself, takes the override away: the machine follows the defaults again.
-        A Kept value stays even so (a machine's updates.time kept on purpose)."""
+        A Kept value and an explicit Boot SSH switch stay even when they match today's inherited value."""
         if isinstance(value, Kept):
             value = str(value)
-        elif value is not None and value == self.inherited(host, path, default):
+        elif value is not None and tuple(path) != ("unlock", "ssh") and value == self.inherited(host, path, default):
             value = None
         d = self.block(host)
         for p in path[:-1]:
@@ -543,7 +546,8 @@ def _role_groups(doc, host, role, mods):
         kind = role.get("node_type") or "node"
         offered = [m for m in mods if kind in (mods[m].get("node_types") or [kind]) or m in on]
         main.append({"path": [name, "modules"], "name": "%s.modules" % name, "type": "modules", "label": "Apps",
-                     "help": "What runs on it. An app that another one needs comes along by itself.",
+                     "help": "What runs on it; what an app needs comes along. Taken off, its data stays here, its last database copy "
+                             "for 90 days if it is backed up.",
                      "options": [{"value": m, "label": mods[m]["title"], "help": mods[m].get("description", ""),
                                   "on": m in on, "needs": needs.get(m) or [],
                                   "category": mods[m].get("category") or "", "source": mods[m].get("source") or ""} for m in offered],
@@ -603,6 +607,8 @@ def groups(schema, targets, data, host=None, fleet_dir=None):
                 continue
             if host is not None and target not in f.get("on", (target,)):        # (uCore has firewalld: nothing to switch)
                 continue
+            if host is not None and f["path"] in (("unlock", "ssh"), ("unlock", "ssh_from")) and not systems.get(target).boot.SERVER:
+                continue
             row = _field(doc, host, f["path"], f, f.get("default"))
             if f["path"] == ("target",):
                 row["options"] = _options(targets, f["labels"])
@@ -622,9 +628,12 @@ def groups(schema, targets, data, host=None, fleet_dir=None):
                 f["picks"] = [{"value": r, "label": r, "on": m} for r, m in rings.items()]
     if host is not None:            # its maintenance window: after its Tang servers' machines' (windows.py), or why not
         from . import windows
-        e = windows.from_data(doc.data, fleet_dir).get(host)
+        e = windows.from_data(doc.data, fleet_dir, inherit_ssh=host).get(host)
         for g in out:
             for f in g["fields"]:
+                if e and tuple(f["path"]) == ("unlock", "ssh"):
+                    f["inherited"] = e["boot_ssh"]
+                    f["inherited_set"] = doc.get(None, f["path"]) is not None
                 if e and tuple(f["path"]) == ("updates", "time"):
                     # would its window move without a time of its own? Then the time Network settings have, typed here, is kept
                     # (changes(): Kept), and one kept so says it
@@ -770,7 +779,7 @@ def changes(found, posted):
             continue
         if new is not None and new == f["inherited"] and f.get("moves"):
             new = Kept(new)         # the network's time on a machine whose window would else move: kept (a choice of its own)
-        elif new is not None and new == f["inherited"]:
+        elif new is not None and new == f["inherited"] and path != ("unlock", "ssh"):
             new = None              # the inherited value itself: no override
         if new is not None or f["value"] is not None:
             out[path] = new

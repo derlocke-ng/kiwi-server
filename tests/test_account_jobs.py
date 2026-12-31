@@ -11,7 +11,7 @@ import urllib.request
 from unittest import mock
 
 from test_api_node_writes import NodeApi
-from kiwiserver import export
+from kiwiserver import util
 
 
 class TestAccounts(NodeApi):
@@ -46,7 +46,7 @@ if '--password-stdin' in sys.argv:
         with urllib.request.urlopen(req) as r:
             self.assertEqual(r.headers["Cache-Control"], "no-store")
             body = r.read().decode()
-        password = re.search(r"[a-z2-9]{4}(?:-[a-z2-9]{4}){4}", body)[0]
+        password = re.search(util.TYPED_PASSWORD, body)[0]
         jid = re.search(r'href="/jobs/([^"]+)"', body)[1]
         for _ in range(200):
             if self.c.job(jid)["state"] not in ("waiting", "running"):
@@ -128,7 +128,7 @@ if '--password-stdin' in sys.argv:
                 self.assertEqual((got["job"], kw["user"], kw["at"], kw["module"]), ("the-job", "phone", "dora", ask["module"]))
                 self.assertEqual(run.call_args.args[0], action)
                 if action == "export":
-                    self.assertRegex(got["password"], export.PASSWORD)
+                    self.assertTrue(re.fullmatch(util.TYPED_PASSWORD, got["password"]))
                     self.assertEqual(kw["secret"], got["password"])
                 else:
                     self.assertEqual(got, {"job": "the-job"})

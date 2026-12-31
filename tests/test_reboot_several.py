@@ -90,15 +90,15 @@ class Machines:
         if script.endswith(careful.TURN_SCRIPT):
             self.turns.append("asked " + tgt)
             return b"turn\n" if tgt == self.window else b""
-        if script in (careful.CLAIM % careful.CLAIM_FOR, careful.UNCLAIM):
-            self.turns.append(("done " if script == careful.UNCLAIM else "claims ") + tgt)
+        if "master-turn.sh claim 90 job-" in script or "master-turn.sh done job-" in script:
+            self.turns.append(("done " if "master-turn.sh done job-" in script else "claims ") + tgt)
             return b""
         self.guards[tgt] = self.now
         return b"rings-silent\nasked\n" if tgt in self.silent else b"asked\n"         # (its guards)
 
     def go(self, me=None):
         """(what it said, how it ended)"""
-        fleet = types.SimpleNamespace(hosts={h.name: h for h in self.hosts}, masters=lambda: [h for h in self.hosts if h.role == "master"])
+        fleet = types.SimpleNamespace(resolve_path=lambda rel: "/nowhere/" + rel, hosts={h.name: h for h in self.hosts}, masters=lambda: [h for h in self.hosts if h.role == "master"])
         said, err = io.StringIO(), ""
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said), \
                 mock.patch("kiwiserver.unlock._way", lambda h: "by a person" if h.person else "by itself"), \
@@ -199,16 +199,51 @@ class TestOneAfterTheOther(unittest.TestCase):
         said, err = m.go(me="sorbet")
         self.assertEqual(m.rebooted, [], said + err)
 
+    def test_lost_restart_reply_with_and_without_waiting(self):
+        for person in (False, True):
+            for unopened in (False, True):
+                m = Machines(host("lime", person=person), host("pear", person=person))
+                usual = m.run
+
+                def run(tgt, script):
+                    if "systemctl reboot" not in script:
+                        return usual(tgt, script)
+                    if not unopened:
+                        usual(tgt, script)
+                    error = KiwiError("SSH stopped")
+                    error.status, error.unopened = 255, unopened
+                    raise error
+
+                m.run = run
+                with self.subTest(person=person, unopened=unopened):
+                    said, err = m.go()
+                    self.assertEqual(bool(err), unopened, said + err)
+                    self.assertEqual(m.rebooted, [] if unopened else ["lime", "pear"])
+
+    def test_unconfirmed_master_restart_keeps_the_turn(self):
+        for person in (False, True):
+            m = Machines(host("sorbet", "master", person=person), host("compote", "master"), stays=["sorbet"])
+            m.asked = lambda: m.hosts[:1]
+            m.go()
+            self.assertIn("reboots sorbet", m.turns)
+            self.assertNotIn("done sorbet", m.turns)
+
+    def test_master_must_be_well_after_restart(self):
+        m = Machines(host("sorbet", "master"), host("compote", "master"), poor="sorbet")
+        m.asked = lambda: m.hosts[:1]
+        self.assertIn("VPN server", m.go()[1])
+        self.assertNotIn("done sorbet", m.turns)
+
     def test_the_masters_own_windows_wait_meanwhile(self):
         """Each master says that it goes before the other one is looked at, so that one's own maintenance window waits (turns.py)."""
         m = Machines(host("sorbet", "master"), host("compote", "master"), host("mango"))
         self.assertEqual(m.go()[1], "")
-        self.assertEqual(m.turns, ["reboots mango", "claims sorbet", "asked compote", "asked compote", "reboots sorbet", "done sorbet",
-                                   "claims compote", "asked sorbet", "asked sorbet", "reboots compote", "done compote"])
+        self.assertEqual(m.turns, ["reboots mango", "claims sorbet", "asked compote", "claims sorbet", "asked compote", "reboots sorbet", "done sorbet",
+                                   "claims compote", "asked sorbet", "claims compote", "asked sorbet", "reboots compote", "done compote"])
         m = Machines(host("sorbet", "master"), host("compote", "master"))           # compote's own window has begun: both stay as they are
         m.window = "compote"
         said, err = m.go()
-        self.assertIn("sorbet: not rebooted: compote reboots or updates in its maintenance window, and sorbet carries the network alone", said)
+        self.assertIn("sorbet: not rebooted: compote has a turn to restart or update and has not yet been confirmed back, and sorbet carries the network alone", said)
         self.assertNotIn("sorbet", m.rebooted)
         self.assertEqual(m.turns[:3], ["claims sorbet", "asked compote", "done sorbet"])
 
@@ -336,6 +371,7 @@ class TestOneAfterTheOther(unittest.TestCase):
         with mock.patch.object(m, "asked", lambda: [m.hosts[1], m.hosts[0]]):
             said, err = m.go()
         self.assertEqual(m.rebooted, ["compote"], said)
+        self.assertNotIn("done compote", m.turns)
         self.assertIn("compote: back from its reboot", said)
         self.assertIn("sorbet: not rebooted: compote is not well (its VPN server is not up)", said)
 

@@ -37,20 +37,22 @@ wrong codes, restart from the stick to try again.
   the one you press is erased and installed on, the others stay as they are.
   (Or unplug the others and start again.)
 - One disk that is too small (under 16 GB): it installs nothing and says so.
-- The disk is encrypted. Until a network adopts the machine, its TPM unlocks
+- The disk is encrypted. Until a network adopts the machine and it was rebooted once after that, its TPM unlocks
   it; then the network's Tang servers do (network unlock: NBDE, Network-bound disk encryption),
   or a LUKS password you type at its screen. A machine
   without a TPM 2.0 (look for TPM, fTPM or PTT in its firmware settings) or with
   less than 4 GB of memory is installed without encryption only when you type
   `PLAIN` or confirm on the page. By default Kiwi refuses to send secrets
   to an unencrypted disk, so setup can stop.
-- A machine alone on its site is unlocked with its LUKS password after a reboot
-  (open its ⋮ menu and choose *Show LUKS password…* to write it down).
-  Type it at the machine's screen or use *Unlock disk* in Kiwi on the same
-  network. *Boot SSH* works from the first reboot after the first apply.
-  The machine rebuilds its initramfs at each OS update.
-  Such a machine never reboots automatically for updates; they start when you
-  reboot it. *Boot SSH* in the machine's settings switches it off.
+- Without a Tang server, the machine needs its LUKS password after a reboot.
+  Choose *Show LUKS password…* in its ⋮ menu to write it down. Type it at the
+  machine's screen or use *Unlock disk* in Kiwi on the same network if *Boot SSH*
+  is on. Updates on a machine that needs its password take effect when you reboot it.
+- Kiwi keeps *Boot SSH* on for the control node and for machines that need it
+  to unlock, *On demand* and *Planned restarts* among them. Where Tang on the
+  same LAN unlocks every start, the first Apply after a start that Tang unlocked
+  turns Boot SSH off. To keep it on, use the switch in
+  *Disk unlock*.
 - When an install stops, the page says why, with what the installer said.
 - A machine that is installed already: it starts that system and says to take
   the starter stick out.

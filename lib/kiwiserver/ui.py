@@ -65,8 +65,8 @@ import urllib.parse
 from collections import Counter
 
 from . import targets as systems
-from .form import ADVANCED_SECTIONS, SECTION_LABELS
-from . import addflow, addone, applyask, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util, volumeleft
+from .form import ADVANCED_SECTIONS, BOOT_SSH_HELP, SECTION_LABELS
+from . import addflow, addone, applyask, areas, bootopen, card, careful, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util, volumeleft
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -403,6 +403,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "table_state": "unknown" if locked else "bad" if phase == "invalid" and not new else said.get("state") or "unknown", "answered": bool(said), "new": new, "problems": problems,
             "notes": said.get("notes") or [], "details": said.get("details") or [], "facts": said.get("facts") or {}, "story": said.get("story") or "",
             "locked": bool(said.get("locked")), "output": said.get("output") or "", "pending": pending,
+            "join_waiting": bool(listed.get("join_waiting")),
             "at_boot": listed.get("at_boot") or "",           # its At boot (docs/design/unlock.md), for a machine that waits
             "opened": said.get("opened") if isinstance(said.get("opened"), dict) else None,       # (the control node's: opened_row)
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
@@ -657,6 +658,9 @@ def bar_ended(job):
     skipped (unreachable, asleep: the network applies them when they are back)."""
     if job.get("said"):
         return job["said"]
+    by_person = [x["name"] for x in (job.get("summary") or {}).get("steps") or [] if x.get("said") == jobsummary.REBOOT_PENDING]
+    if by_person:               # (updated, 758: the control node's own jobs say it themselves)
+        return careful.reboot_yourself(by_person)
     done, _f, total, skipped = bar_steps(job)
     action = job.get("action") or ""
     if action not in BAR_DONE or not total:
@@ -1748,11 +1752,16 @@ def first_step(m, first=""):
     return group("", [row("Not installed", words, buttons=[act])], where="controller", key="first-step")
 
 
+JOIN_WAITING = "An account takeover is pending. Apply this machine with the secret store open."
+
+
 def machine_overview(m, first="", titles=None):
     name, f, parts = m["name"], m["facts"], []
     banner = machine_banner(m)
     if banner:
         parts.append(banner)
+    if m.get("join_waiting"):
+        parts.append({"kind": "note", "text": JOIN_WAITING, "links": []})
     if banner and banner["button"]["do"] in ("run:wake:%s" % name, "check:%s" % name) and power_on_rows(m):
         parts.append(group("", power_on_rows(m)))       # unreachable: why Power on cannot wake it, under its banner
     # the banner says it, with Unlock disk: not a second time under Problems (docs/design/look.md, one fact once)
@@ -3653,7 +3662,7 @@ def at_boot_row(m):
 def boot_ssh_can(m):
     """Is Boot SSH a setting of this machine (a system with a boot system of its own: unlock.takes_password)? A row of
     unlock.picture from before has no `target`: then only what it said."""
-    return bool(systems.get(m.get("target")).BOOT) and m.get("way") not in ("in RAM", "not encrypted")
+    return bool(systems.get(m.get("target")).boot.SERVER) and m.get("way") not in ("in RAM", "not encrypted")
 
 
 def tang_controls(machines, m):
@@ -3674,7 +3683,8 @@ def tang_controls(machines, m):
         sw = {"on": on, "do": unlockset.do("tang-%s" % ("off" if on else "on"), ring, name), "tip": "Tang on %s" % by}
         if on and len(mine) == 1:
             sw["ask"] = ["No Tang for %s?" % name, "After Apply its disk unlocks only by Unlock disk or its LUKS password."
-                         if m.get("over_ssh", True) else "After Apply only its LUKS password at its screen unlocks it.", "Turn off"]
+                         if m.get("over_ssh", True) or m.get("ssh_reason") == "" and boot_ssh_can(m)
+                         else "After Apply only its LUKS password at its screen unlocks it.", "Turn off"]
         stopped = on and any(x["ring"] == ring and x.get("on") is False for x in m.get("rings") or [])
         rows.append(row(by, ("Off: %s waits for you" % name if stopped else "Unlocks %s" % name) if on else "Not used", lines=0, switch=sw))
     if not rows:
@@ -3700,7 +3710,7 @@ def boot_ssh_controls(m, tang, n):
     """Its Boot SSH row's switch, with what stops working said before it goes off, and Allowed networks inside (CoreOS and
     uCore: Dropbear on Debian has no such limit), each network with a switch; any other is typed on its Settings tab."""
     from . import unlockset
-    name, on = m["name"], bool(m.get("over_ssh", True))
+    name, on = m["name"], bool(m.get("ssh", m.get("over_ssh", True)))
     sw = {"on": on, "do": unlockset.do("ssh", "off" if on else "on", name), "tip": "Boot SSH"}
     if on:
         sw["ask"] = ["Turn off Boot SSH?", (
@@ -3749,8 +3759,11 @@ def ways_to_unlock(machines, m, waiting=(), pending=False):
                        info=info_of(m.get("more")), **({"expand": tang} if tang else {})))
     elif tang:
         out.append(row(unlock.TANG, "None: pick a Tang server", lines=0, expand=tang))
-    if m.get("over_ssh", True) or boot_ssh_can(m):
-        if not m.get("over_ssh", True):
+    on = m.get("ssh", m.get("over_ssh", True))
+    if on or boot_ssh_can(m):
+        if not on and m.get("ssh_reason") == "" and m.get("rings"):
+            sub = "Off: Tang unlocks it"
+        elif not on:
             sub = "Off: no LUKS password if Tang is silent" if who else "Off: its LUKS password only at its screen"
         elif who and n > 1:
             sub = "Not used: %s Tang servers are required" % ("both" if len(who) == 2 else "all" if n >= len(who) else "%d of %d" % (n, len(who)))
@@ -3760,12 +3773,12 @@ def ways_to_unlock(machines, m, waiting=(), pending=False):
             sub = "If Tang is silent: LUKS password by Unlock disk"
         else:
             sub = "Unlock disk sends the LUKS password"
-        if name in waiting and m.get("over_ssh", True):
+        if name in waiting and on:
             sub = "It waits now: Unlock disk sends its LUKS password"
-        if m.get("internet") and name not in waiting and m.get("over_ssh", True):
+        if m.get("internet") and name not in waiting and on:
             sub = "%s sends it over the Internet" % m["refill"]
-        r = row(unlock.SSH, sub, lines=0, **({"info": "Only to its Boot SSH host key on record. Tang servers would keep the "
-                                                      "LUKS password off the Internet."} if m.get("internet") else {}))
+        r = row(unlock.SSH, sub, lines=0, info="Only to its Boot SSH host key on record. Tang servers would keep the LUKS password off the Internet."
+                if m.get("internet") else BOOT_SSH_HELP)
         if boot_ssh_can(m):
             r.update(boot_ssh_controls(m, bool(who), n))
         out.append(r)
@@ -4272,7 +4285,7 @@ def disk_rows(q):
     command line."""
     words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
              "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
-             "missing": "Not attached: stays as it is", "twice": "Two devices have its LUKS id: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
+             "missing": "Not attached: stays as it is", "twice": "Two devices have its LUKS id: stays as it is", "copy": "A copy of the data disk: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
     out = [("Server", q["server"])] if q.get("server") else []
     for d in q["disks"]:
         sub = (("Not known: %s does not answer" if not q.get("answers") else ERASE_UNREAD) % q.get("host") if d["what"] == "unknown" else
@@ -4308,7 +4321,9 @@ def remove_place(q):
     name = q["host"]
     parts = [{"kind": "form", "title": "Remove", "do": "run:remove:" + name, "key": "remove", "info": REMOVE_INFO, "fields": [],
               "submit": dict(button("Remove", "run:remove:" + name, "destructive"),
-                             ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is.", "Remove"])}]
+                             ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is." + (
+                                 " %s then %s at %s screen until an Apply." % (facts.listed(q["dark"], 60), "waits" if len(q["dark"]) == 1 else "wait",
+                                                                              "its" if len(q["dark"]) == 1 else "their") if q.get("dark") else ""), "Remove"])}]
     place = {"key": "remove", "title": "Remove", "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
     if q.get("boot_copy"):
         parts.append({"kind": "note", "text": REMOVE_BOOT_COPY % q["boot_copy"], "links": []})
@@ -4370,8 +4385,8 @@ def _stays_rows(q, leave=(), kept=None):
     kept = dict({r["host"]: r["kept"] for r in q["rows"] if r.get("kept")}, **(kept or {}))
     rows = [row(r["host"], DELETE_STATES["unsure" if r.get("unsure") else "stays"]) for r in q["rows"] if r["host"] in leave]
     rows += [disk_row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
-             for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"
-             and not (r["host"] in kept and (d["what"] in ("missing", "twice", "unknown") or d["what"] == "other" and d["dev"] in [x["disk"] for x in kept[r["host"]]]))]
+             for (a, b), d in zip(disk_rows(dict(r, server="", provider=[])), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"
+             and not (r["host"] in kept and (d["what"] in ("missing", "twice", "copy", "unknown") or d["what"] == "other" and d["dev"] in [x["disk"] for x in kept[r["host"]]]))]
     return rows + [x for n, disks in kept.items() if n not in leave for x in kept_rows(disks, n)]
 
 
@@ -4408,10 +4423,16 @@ def delete_place(q):
             return DELETE_STATES["kept" if r.get("kept") else "done"]
         if r["why"]:
             return r["why"]
+        if r.get("answers") is False:
+            return "%s does not answer." % r["host"]
         n = sum(1 for d in r["disks"] if d["fate"] == "goes")
         return "Formatted at its hosting provider" if r["rented"] else "%s LUKS keys" % (
             "Its disk loses its" if n == 1 else "%d disks lose their" % n)
-    parts.append(group("Machines", [row(r["host"], line(r)) for r in q["rows"]]))
+    machines, folded = [], len(q["rows"]) > 10
+    for r in q["rows"]:
+        disks = kept_rows(r.get("kept") or []) + [disk_row(a, b) for a, b in disk_rows(r)]
+        machines.append(row(r["host"], line(r), expand=disks, open=not folded))
+    parts.append(group("Machines", machines))
     lost = {}
     for r in q["rows"]:
         for x in r["lost"]:
@@ -4422,7 +4443,9 @@ def delete_place(q):
     if q["outside"]:
         parts.append({"kind": "note", "text": DELETE_OUTSIDE, "links": []})
     # (with the ones that went before a cut)
-    stays = _stays_rows(q, kept=began.get("kept")) + copy_rows(dict(_left_of(q, "copy"), **(began.get("copies") or {}))) + iso_rows(
+    # Keep the disks inside their folds. Those of machines removed before a cut still need their own rows.
+    stays = _stays_rows({"rows": []} if folded else q, kept=began.get("kept"))
+    stays += copy_rows(dict(_left_of(q, "copy"), **(began.get("copies") or {}))) + iso_rows(
         dict(_left_of(q, "isos"), **(began.get("isos") or {})))
     if stays:
         parts.append(group("Not erased", stays))
@@ -5544,7 +5567,7 @@ def add_rows(f, value=None):
     value = f.get("default") if value is None else value
     r = field(f["label"], f["name"], kind, value if kind == "switch" else "" if value is None else str(value),
               sub=f.get("sub") or "", hint=f.get("placeholder") or "", info=f.get("info") or f.get("help") or "")
-    r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions") if f.get(k)})
+    r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions", "shut") if f.get(k)})
     if kind == "choice":
         r["field"]["options"] = [dict(o) for o in f.get("choices") or []]
     return r
@@ -5595,22 +5618,25 @@ def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", a
     lacks for it (addone.missing), `alone`: it has no master yet, `people`: whose it may be (addone.person_field)."""
     title = next((t for k, t, _x in addone.KINDS if k == kind), "")
     place = {"key": "add-device", "title": "Add device", "sub": title, "back": {"to": "/devices", "label": "Devices"}}
-    if not title:
+    if title:           # (the title names the thing)
+        place.update(title=addone.TITLES[kind], sub="")
+    else:
         return dict(place, parts=[group(addone.ASK["kind"], add_choice(addone.KINDS_ALONE if alone else addone.KINDS, "/add?kind=")),
                                   {"kind": "note", "text": "A server, a board or a router:", "links": [("Add machine", "/machines/add")]},
                                   {"kind": "note", "text": "A PC in your network already:" if alone else "A PC on your VPN already:", "links": [("Add controller", "/controllers")]}])
     if kind == "pc" and not way:
         return dict(place, back={"to": "/add", "label": addone.ASK["kind"]}, parts=[
             group(addone.ASK["way"], add_choice([w for w in addone.PC_WAYS if w[0] != "vpn" or not alone], "/add?kind=pc&way="))])
-    what, title = way or kind, next((t for k, t, _x in addone.PC_WAYS if k == way), title)
-    parts = [group(title, [add_rows(f) for f in addone.fields(what, groups, pick, name, alone, people)])]
+    what, title = way or kind, next((t for k, t, _x in addone.PC_WAYS if k == way), "")
+    asked = addone.fields(what, groups, pick, name, alone, people)
+    parts = [group(title, [add_rows(f) for f in asked])]
     if missing:
         lacks, _dot, then = missing.partition(". ")
         parts.insert(0, group("", [row(lacks, then.rstrip("."), icon=["dialog-warning-symbolic", "warn", ""], go="/machines")]))
     after = "No master yet: it joins on your Wi-Fi." if alone and kind == "phone" else addone.NEXT.get(what, "")
     form = sheet(parts, "add-device:" + what, addone.GO.get(what, "Add device"), after)
     return dict(place, sub=title, back={"to": "/add?kind=pc", "label": addone.ASK["way"]} if way else {"to": "/add", "label": addone.ASK["kind"]},
-                parts=[dict(form, controller="auto" if kind == "phone" else "")])
+                parts=[dict(form, controller="auto" if any(f["name"] == "manage" for f in asked) else "")])
 
 
 def account_new_place(kind=""):
@@ -5774,10 +5800,19 @@ SIGN_ON_INFO = "Nobody: the user stays with its own password, and that person's 
 
 def joined_words(got, host):
     """What `accounts join` answered (its JSON), in one line: a job of the control node, done, or noted until the next apply."""
+    if got.get("users") and not any(u["account"] for u in got["users"]):
+        return "The control node is saving your choice." if got.get("job") else "Nobody will take over."
     if got.get("job"):
         return "The control node hands over on %s now: Activity shows it" % host
     waits = [u["user"] for u in got.get("users") or [] if u["account"] and not u["done"]]
     return "%s: handed over with the next apply of %s" % (facts.listed(waits, 40), host) if waits else "Handed over on %s" % host
+
+
+def sign_on_pairs(v, join):
+    """Keep a choice of Nobody even after connection if it cancels a pending or suggested account."""
+    offered = {u["user"] for u in v.get("users", []) if (u.get("noted") or u.get("account")) not in (None, "", "-")}
+    return ["%s=%s" % (user, account) for user, account in sorted(join.items())
+            if account and (account != "-" or not v["connected"] or user in offered)]
 
 
 def sign_on_place(v):
@@ -5791,14 +5826,20 @@ def sign_on_place(v):
             asks = True
             rows.append(field(u["user"], "join:" + u["user"], "choice", u.get("noted") or u["account"] or "-", sub=beside(has)[0],
                               options=[("-", "Nobody")] + [(a, a) for a in v["accounts"]]))
+        elif u["how"] == "email":
+            email = u.get("email")
+            address = "%s uses %s." % (u["account"], email) if email else ""
+            rows.append(row(u["user"], has, value=address if len(address) <= 140 else email, lines=0))
         else:
-            rows.append(row(u["user"], beside("%s. %s" % (has, "Forgejo asks to link at the first login" if u["how"] == "asks" else "The account of this email joins it"))[0]
-                            or has, lines=0))
+            rows.append(row(u["user"], beside("%s. Forgejo asks to link at the first login" % has)[0] or has, lines=0))
     if v.get("more"):
         rows.append(row("%d more" % v["more"], "Not listed", info=info_of("One by its name: kiwi-server accounts NETWORK join %s@%s USER=ACCOUNT" % (v["app"], v["host"]))))
     admins = ([row(facts.listed(v["admins"], TEXT_LIMITS["title"]), "The network's admin%s" % ("" if len(v["admins"]) == 1 else "s"))] if v.get("admins") else []) + (
         [row(v["admin"], "%s's own admin" % app, pills=[(LOGIN_CHIPS["emergency"], "dim")])] if v.get("admin") else [])
-    parts = [group("Users there now", rows or [row("None", "Everybody there has an account", lines=0)], desc="Which account takes over?" if asks else "",
+    desc = "Which account takes over?" if asks else ""
+    if v["app"] == "immich":
+        desc = "Immich links an account only if it uses the same email address."
+    parts = [group("Users there now", rows or [row("None", "Everybody there has an account", lines=0)], desc=desc,
                    info=SIGN_ON_INFO if asks else ""), group("Admins", admins)]
     parts = [p for p in parts if p["rows"]]
     head = {"key": "account-sign-on", "back": BACK_TO_ACCOUNTS, "title": "Own users" if foot else "Enable single sign-on",
@@ -5955,20 +5996,25 @@ def _offboard_state(name, rec):
         if rows:
             parts.insert(1 if which else len(parts), group(title, rows, **more))
         if which == "take":         # (an app that did not answer before: who takes over there is said now)
-            parts[2:2] = [sheet([group("", [take_field({"title": s["title"], "app": s["key"][5:].partition("@")[0], "user": s["user"], "has": s["has"], "people": s["people"]},
-                                                       "to", alone)])], "offboard-give:%s:%s" % (name, s["key"]), "Hand over", "", own=True)
-                          for s in gives if s["state"] == "failed" and s.get("people") is not None]
+            open_ = [s for s in gives if s["state"] == "failed" and s.get("people") is not None]
+            parts[2:2] = [sheet([group("Hand over now" if s is open_[0] else "", [
+                take_field({"title": s["title"], "app": s["key"][5:].partition("@")[0], "user": s["user"], "has": s["has"], "people": s["people"]}, "to", alone)])], "offboard-give:%s:%s" % (name, s["key"]), "Hand over", "", own=True)
+                          for s in open_]
     return [p for p in parts if p.get("rows") or p["kind"] == "sheet"]
 
 
 def offboard_rows(recs):
     """Accounts' group while somebody is being offboarded: who, and what is left."""
+    from . import offboard
     rows = []
     for r in recs or []:
         steps = [s for s in r["steps"] if s["state"] != "skipped"]
         done, bad = sum(s["state"] == "ok" for s in steps), sum(s["state"] == "failed" for s in steps)
         hand = sum(not h["done"] for h in r["hand"])
-        said = ["%d of %d done" % (done, len(steps))] + (["%d failed" % bad] if bad else []) + (["%d by hand" % hand] if hand else [])
+        # (left out while nobody could say what they knew: the rest that is done is not all of it)
+        out = sum(s["state"] == "skipped" and s.get("why") == offboard.UNKNOWN for s in r["steps"])
+        said = ["%d of %d done" % (done, len(steps))] + (["%d failed" % bad] if bad else []) + (["%d not rotated" % out] if out else []) + (
+            ["%d by hand" % hand] if hand else [])
         rows.append(row(r["name"], " · ".join(said), dot="bad" if bad else "", buttons=[button("Open", "account-offboard:" + r["name"])],
                         go="account-offboard:" + r["name"]))
     return rows
@@ -6076,7 +6122,7 @@ def role_menu(p, last="", warning=""):
 
 
 LOSES = "Their public links close, and what they shared in Nextcloud stops for colleagues too: hand it over first."
-OPEN_INFO = ("The account is off. What an app keeps apart from it stays until you end it there. Looked at once a day.")
+OPEN_INFO = "What an app keeps apart from the account stays until you end it there. Asked once a day, without an answer every 5 minutes."
 
 
 def access_rows(a):
@@ -6438,7 +6484,7 @@ def persons_things(name, things, account=False):
 
 def device_person_place(name, now, people, things=None):
     """Whose a device or a desktop is, a page of its own (its ⋮): an account, or a name typed here; empty for nobody."""
-    fields = addone.person_field(people or {"accounts": False, "names": []})
+    fields = addone.person_field(people or {"accounts": False, "names": []}, there=True)
     if people and people["accounts"] and now and now not in [c["value"] for c in fields[0]["choices"]]:
         fields[0]["choices"].append({"value": now, "label": now})
     return {"key": "device-person", "title": name, "sub": "Person", "back": {"to": "/devices", "label": "Devices"},
@@ -7124,6 +7170,9 @@ def setting(f, host=None, typed=None, wrong=None):
         kind, value = "switch", bool(f["value"]) if f["name"] not in typed else typed[f["name"]] == "yes"
     elif f.get("secret"):
         kind, value = "password", ""
+    elif f["name"] == "unlock.ssh":
+        kind = "choice"
+        value = typed.get(f["name"], "" if f["value"] is None else "yes" if f["value"] else "no")
     elif t == "bool" and not here:
         kind = "switch"
         value = (typed[f["name"]] == "yes") if f["name"] in typed else bool(f["value"] if f["value"] is not None else f.get("inherited"))
@@ -7143,9 +7192,13 @@ def setting(f, host=None, typed=None, wrong=None):
             {"value": v, "label": v, "sub": "no machine runs it"} for v in value if v not in [o["value"] for o in f["picks"]]]
     if t == "bool" and kind == "choice":
         options = [{"value": "yes", "label": "On"}, {"value": "no", "label": "Off"}]
-    if kind == "choice" and not here and value == "":     # (nothing set and nothing built in: sent back as it is)
+    if f["name"] == "unlock.ssh" and (not here or not f.get("inherited_set")):
+        # (not said where the file cannot be read well enough to work it out)
+        label = "Automatic (%s)" % ("on" if f["inherited"] else "off") if here and f.get("inherited") is not None else "Automatic"
+        options = [{"value": "", "label": label}] + options
+    elif kind == "choice" and not here and value == "":     # (nothing set and nothing built in: sent back as it is)
         options = [{"value": "", "label": "Not set"}] + options
-    if kind == "choice" and here:       # (Kiwi Server's ComboRow: the first choice is what every machine has)
+    elif kind == "choice" and here:       # (Kiwi Server's ComboRow: the first choice is what every machine has)
         usual = ("on" if f.get("inherited") else "off") if t == "bool" else next(
             (o["label"] for o in f.get("options") or [] if o["value"] == inh), inh)       # (At boot: Automatic, not by-itself)
         options = [{"value": "", "label": "Every machine: %s" % usual if usual else "Every machine"}] + options

@@ -415,9 +415,9 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
     logger -t kiwi-agent "its SSH host certificate from the control node is in sshd"
 }
 ''' + luks.TANG_ROOM + r'''# One sum and retry time per disk. Only a full header needs an Apply.
-ring_bind() {   # DEV FILE SUM
-    local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u have_t have_u want_s have_s tmp fresh
-    local tried=${3%.sum}.tried last delay why tree
+ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
+    local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u want_w have_t have_u have_w want_s have_s tmp fresh
+    local tried=${3%.sum}.tried last delay why tree same= first=
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
     listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
@@ -428,11 +428,23 @@ ring_bind() {   # DEV FILE SUM
     # the keys too (a machine's own key on each Tang server, tangkeys.py): the tree it bound last. One bound by an apply counts
     # as this one the first time
     want_s=$(tr -d '\n' < "$f" | sha256sum | cut -c1-32); have_s=$(cat "$sum" 2>/dev/null)
+    # and the way as a whole (how many of which must answer, the emergency key beside them), which Clevis's list does not show: as
+    # the apply or the agent that bound it left it
+    want_w=$(cat "${f%/*}/way" 2>/dev/null); have_w=$(cat "${sum%.sum}.way" 2>/dev/null)
     if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] \
+            && { [ -z "$have_w" ] || [ -z "$want_w" ] || [ "$have_w" = "$want_w" ]; } \
             && { [ -z "$have_s" ] || [ "$have_s" = "$want_s" ]; }; then
         [ -n "$have_s" ] || echo "$want_s" > "$sum"
         rm -f "$tried"
         return 0
+    fi
+    # Boot SSH is not known to be there, or was taken out here (unlock.BOOT_SSH_OUT): new keys for exactly the way it is bound now, and
+    # nothing else
+    [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] && [ -n "$want_w" ] \
+        && [ "$have_w" = "$want_w" ] && same=1
+    if [ -n "${4:-}" ] && [ -z "$same" ] && { [ "${f##*/}" = keys.json ] || [ -e "$eng/boot-ssh.out" ]; }; then
+        ring_why="Its Tang binding changes, and its Boot SSH is not confirmed. Run Apply: it looks at Boot SSH first."
+        return 1
     fi
     read -r last delay why 2>/dev/null < "$tried" || delay=
     [ "$last" = "$want_s" ] || { delay=; why=; }
@@ -452,7 +464,7 @@ ring_bind() {   # DEV FILE SUM
         : > "$tmp/key"
     done
     if [ ! -s "$tmp/key" ]; then
-        ring_why="Its new Tang binding waits: the Tang servers of the old one do not answer now."
+        ring_why="Its new Tang binding waits: the old one does not open the disk now. Until it does, a restart needs its LUKS password."
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
     tree=$(cat "$f")
@@ -461,10 +473,21 @@ ring_bind() {   # DEV FILE SUM
         else ring_why="$unknown_room The old binding stays. The agent will try again."; fi
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     }
+    # (before it changes: this start was not opened by the binding that is there from then on, unlock.OPENED_BY_TANG)
+    [ -z "${4:-}" ] || [ -e "$KIWI_BOUND_ANEW" ] || first=1
+    [ -z "${4:-}" ] || { mkdir -p "${KIWI_BOUND_ANEW%/*}" && : > "$KIWI_BOUND_ANEW"; } || { rm -rf "$tmp"; return 1; }
+    # (and Boot SSH may just have begun to go, by the start that the old one opened: whoever takes it out writes that first, then looks here)
+    if [ -n "${4:-}" ] && [ -z "$same" ] && [ -e "$eng/boot-ssh.out" ]; then
+        [ -z "$first" ] || rm -f "$KIWI_BOUND_ANEW"
+        ring_why="Its Tang binding changes, and its Boot SSH is not confirmed. Run Apply: it looks at Boot SSH first."
+        rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
+    fi
+    rm -f "${sum%.sum}.way"
     if ! LC_ALL=C clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$tree" > "$tmp/log" 2>&1; then
         if grep -Eiq 'no free (key|token) ?slot|all key ?slots (are )?full|header (is )?full|no space for (a )?new keyslot|not enough space in (the )?(LUKS )?(header|metadata)' "$tmp/log"; then
             delay=full; ring_why="$no_room The old binding stays. Run Apply."
         else ring_why="The new Tang binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-120)"; fi
+        [ -z "$have_w" ] || echo "$have_w" > "${sum%.sum}.way"
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
     fresh=$(new_sss_slot "$dev" "$slots")
@@ -472,9 +495,11 @@ ring_bind() {   # DEV FILE SUM
         || ! cryptsetup open --test-passphrase --key-slot "$fresh" --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
         [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
         ring_why="Its new Tang binding waits: the new Tang servers do not open the disk from this machine now."
+        [ -z "$have_w" ] || echo "$have_w" > "${sum%.sum}.way"
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     fi
     echo "$want_s" > "$sum"
+    [ -z "$want_w" ] || echo "$want_w" > "${sum%.sum}.way"
     rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
     rm -f "$tried"
     for slot in $slots; do
@@ -485,8 +510,10 @@ ring_bind() {   # DEV FILE SUM
 }
 rings() {
     local f dev devs uuid name at way ring_bound= ring_why late= want table=${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}
+    local KIWI_BOUND_ANEW=${KIWI_BOUND_ANEW:-/run/kiwi-server/bound-anew}
     [ -s "$eng/current" ] || return 0
     f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/unlock/tree.json"
+    [ -s "$f" ] || f="${f%/*}/keys.json"        # (cli.ring_tree_files: no other way than the one it is bound now)
     [ -s "$f" ] || { rm -f "$eng/rings" "$eng"/rings*.tried; return 0; }
     command -v clevis >/dev/null 2>&1 || { echo "waits Clevis is missing on this machine." > "$eng/rings"; return 0; }
     devs=""         # (its data disks are not among these: they follow below)
@@ -499,7 +526,7 @@ rings() {
         else echo "waits More than one system disk has a Tang binding." > "$eng/rings"; fi
         return 0
     fi
-    ring_bind "$1" "$f" "$eng/rings.sum" || { echo "waits $ring_why" > "$eng/rings"; return 0; }
+    ring_bind "$1" "$f" "$eng/rings.sum" system || { echo "waits $ring_why" > "$eng/rings"; return 0; }
     # its data disks follow the same tree. The Tang servers before keep answering while one of them still needs them
     want=$(tr -d '\n' < "$f" | sha256sum | cut -c1-32)
     if [ -s "$table" ]; then

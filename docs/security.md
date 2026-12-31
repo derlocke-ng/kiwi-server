@@ -34,8 +34,10 @@ Open **Disk unlock** on the control page. It shows which machine unlocks which, 
 - for each VPN group with PCs or laptops *Automatic for 8 h*: they unlock without a person until the time is over or you press *Stop*
 - in each machine's row its Tang servers, *Required responses*, *Boot SSH* and *Reboot on Tang loss*
 
-If Tang does not answer, the control node can send the LUKS password over **Boot SSH**. If the machine shows
-*Waiting for unlock*, press **Unlock disk** on its page.
+Tang normally unlocks the disk. If Tang is silent, the control node can send the LUKS password on the
+same LAN when **Boot SSH** is on and only one reply is required. Kiwi keeps Boot SSH on for the control
+node, for *On demand* and *Planned restarts*, and where a Tang server is not on the machine's own LAN. You can turn it on for any encrypted server in **Disk unlock**.
+If the machine shows *Waiting for unlock*, press **Unlock disk** on its page.
 
 On a machine with a TPM 2.0, choose **⋮ → Reboot with self-unlock…** for one reboot. For updates, use
 **Settings → Disk unlock → Self-unlock for updates**. Anyone who has the machine while [Self-unlock](security-reference.md#self-unlock)
@@ -114,6 +116,10 @@ its ⋮ menu, **New LUKS password…**. It goes on running.
 A machine's LUKS password can be one of your own, 12 characters or more: type it there. Leave the fields empty and one is generated. For a
 machine that is not installed yet the entry is **LUKS password…**, and its first apply puts yours on the disk.
 
+New LUKS passwords that the network generates, including one-time passwords, look like
+`h7kqd.m3xwp.4rtnc.bv9ue`. Type all four groups of five, including the dots.
+The same keys work on German and US keyboards. An update leaves existing passwords alone.
+
 ## If you run it for a company
 
 [For companies](companies.md) says what the GDPR, NIS2, DIN SPEC 27076 and others ask for, what your network already covers, and which papers it
@@ -125,7 +131,7 @@ How long the network keeps logs with people's names in them is a setting under *
 ## The limits
 
 - Nobody independent has audited Kiwi yet. One developer makes it, with the help of AI.
-- A phone with admin access can download an unlock kit. It contains the stored LUKS passwords for machines with **Boot SSH**.
+- A phone with admin access can download an unlock kit. It contains the stored LUKS passwords for machines that accept them over **Boot SSH**.
 - While the control node runs, its memory holds the network's keys. That is why it belongs at your own site and never on a rented server.
 - Your hosting provider can see the rented server. It holds the VPN's keys but none of your files.
 

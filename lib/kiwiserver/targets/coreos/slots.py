@@ -62,8 +62,8 @@ def _coreos_key(host, tgt, servers):
 def drop_standin(host, tgt, servers=None):
     """A CoreOS disk the starter stick bound to the machine's TPM, on a machine with no rings:
     the key for the console goes in (shown nowhere, kept in secrets/luks), then the TPM's slot
-    goes. From then on the disk opens with that key only, so the machine no longer restarts by
-    itself for updates. True when something changed."""
+    goes, once Boot SSH is in the boot system that runs (where it is to be): until then the TPM is the way in. From then on the disk
+    opens with that key only, so the machine no longer restarts by itself for updates. True when something changed."""
     from ... import unlock
     listing = remote.run(tgt, atrest.OWN_DISKS + selfunlock.BINDINGS + "for d in $(own_disks); do echo \"dev $d\"; bindings \"$d\"; done; true"
                          ).decode(errors="replace")
@@ -72,6 +72,11 @@ def drop_standin(host, tgt, servers=None):
     changed = False
     if [b for b in unlock._bound(listing) if b[2] == ["tpm2"]]:
         unlock._coreos_key(host, tgt, servers or {})
+        if unlock.install_ssh(host) and not unlock.boot_ssh_there(host):
+            if not host.boot_ssh_failed:
+                unlock._boot_ssh_next(host, "tpm")
+                util.say("%s: %s" % (host.name, unlock.waits("TPM binding")))
+            return False
         out = remote.run(tgt, DROP_TPM_SCRIPT).decode(errors="replace")
         if "dropped" in out:
             changed = True

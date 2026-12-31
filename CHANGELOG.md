@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+- **Two networks with a machine of the same name:** Kiwi Server sends nothing to a machine that does not prove that it belongs to this network, where the computer's SSH config leads its name to an address the network does not know. New VPN data never replaces a server key that the network never had.
+- **Kiwi Server:** *Open* right after a network was read again no longer says that the secret store is not protected. The recovery key is asked for only when this computer has no key for the store, or a wrong one.
+- **Kiwi Server** shows a network at once, also when its machines, its VPN and its name server are all away: about 3 seconds instead of 40 (measured with a made-up network). The control node and the page names are asked after that.
+- **Kiwi Server** says when a new release was installed under its open window, with *Restart*.
+- **Sync:** where this controller's network data and the control node's do not fit together, nothing is saved on either side, and the message says why. Before, a computer that was away for weeks could bring back settings with which no command ran any more.
+- **Accounts that are not set up yet:** saying whose a controller or a new phone is keeps the name and changes no rights. Before, a phone made that way had no role, and a person said on the control page could take the role from every other controller.
+- **Enable single sign-on** goes back to Accounts and says what is next. After it, and after a hand-over, App access is up to date at once. *Offboard* lists each app once, and *Accounts* says how many keys were not rotated
+  because nobody could say what the person had seen.
+- **Delete network** shows which disks each machine will erase and which will stay, including copies of data disks.
+- On **Fedora CoreOS and uCore**, Kiwi confirms that a Boot SSH key is gone only after the new deployment starts.
+- **Tang servers:** a disk keeps its old Tang binding, or the TPM binding of a new machine, until Boot SSH is in the boot system that runs. On Fedora CoreOS and uCore that takes a reboot. The machine's page says what waits, and the control node finishes it after the reboot.
+- An apply whose **Boot SSH** installation failed no longer says "update complete". Its machine shows as failed, *Retry* takes it again, and no update restarts it before that.
+- **Single sign-on** remembers Nobody and shows which email Immich needs. Each machine shows pending account takeovers.
+- **SSH** reports when a machine refuses a connection on the local network or the connection times out, even if its VPN name is unknown.
+- **Generated passwords** for LUKS, account exports and Jabber now have four groups of five characters separated by dots. Existing passwords stay the same.
+- Kiwi turns off **Boot SSH** on servers that can start with Tang alone: with the first apply after a start that Tang unlocked. The control node keeps Boot SSH. Your own settings still apply. To keep Boot SSH on, use the switch in **Disk unlock** or set `unlock.ssh: true` under `defaults:`.
+- **Boot SSH** also stays on machines set to *On demand* or *Planned restarts*, and where a Tang server is not on the machine's own LAN. Kiwi turns it on again when a machine comes to need it.
+- **A Tang server that moves to another machine:** *Apply all* takes the new machine first, then the ones it unlocks, and the old one last. If a disk still needs the old one, that machine is skipped and the job says why.
+- **Remove** of the machine with the only Tang server turns Boot SSH on again first on the machines it unlocks, and names those that do not answer. So does an apply of only the machine that gives its Tang server up.
+- **A Tang server installed again without its keys:** the control node binds the disks to its new keys.
+- **A Tang server that loses its keys without an apply**, because its folder was emptied for example: the control node sees it in the machine's next report, turns Boot SSH on again and binds the disks to the new keys. Before, nobody noticed until the next start.
+- **Right after an apply** a machine no longer goes back to its files from before the change. Before, a Tang server that had just moved to it could be gone again for some seconds, and *Apply all* stopped.
+- **After a master restarts, its devices are back at once.** With Podman some took up to two minutes (measured in a lab: 127 to 133 seconds before, 0 to 6 now). On a master with Docker the link to the other master comes back after a restart too.
+- **Add smartphone / Add PC**: *Controller* picks a group that opens the admin services and offers only those. Whom a device is for is asked only when there is somebody to choose.
+- **Two masters:** an update ends its wait for missing devices also when a master's VPN server starts over and over, and finishes the machines before one that failed. A machine whose maintenance window was skipped no longer counts as updated.
+- **Update network:** the control node's own update shows as done once it is through, and Overview keeps showing how the machines are instead of "pending". An update that a full disk stops says so.
+- **Two masters:** a queued restart of the second master is refused while the first one's VPN server starts over and over.
+- **The installer** looks four times faster whether a disk is empty.
+- **Backup:** a removed app's old database dumps go after 90 days, once a finished backup lists every one of them.
+- **A PC at home keeps its VPN** when a master gets a new WireGuard key, or when the PC itself gets a new profile. Before, its tunnel to that master could stay dead after it left home, until its VPN connection was made again.
+- Stack: kiwi-modules 0.252.0.
+
 ## 2.452.0 — logins of one's own in every app, jobs that wait in a queue, what somebody leaves behind goes to somebody else
 
 - **Logins is a page of its own** (a machine's page, *Logins…*). It says whose each login is, shows one password at a time, and Activity names the login that was shown. It is for admins only.

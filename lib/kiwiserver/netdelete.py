@@ -206,6 +206,7 @@ def nowhere(h, q, offsite):
 
 def _row(h, q, end, offsite):
     return {"host": h.name, "why": q["can"], "disks": q["disks"], "provider": q["provider"] if not q["can"] else [], "lost": nowhere(h, q, offsite), "end": h in end, "erased": False,
+            "kept": q.get("kept") or [],
             "unsure": bool(q["can"] and q.get("unsure")),
             "rented": q["rented"], "server": q["server"], "answers": q["answers"], "seen": q["seen"]}
 
@@ -718,6 +719,8 @@ def _run(args):
                         "left as it is, with its data" if r["host"] in leave else r["why"] or "to be erased"))
         for d in r.get("kept") or []:
             say("   not erased: data disk %s (%s)" % (d["disk"], d["why"]))
+        if not r["erased"] and not r["answers"] and (r["host"] in leave or not r["why"]):
+            say("   %s does not answer." % r["host"])
         if r["host"] not in leave and not r["erased"]:
             for title, sub in ui.disk_rows(r):
                 say("   %s: %s" % (title, sub))

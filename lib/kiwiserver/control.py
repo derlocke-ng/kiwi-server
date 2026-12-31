@@ -4035,6 +4035,15 @@ class Control:
                 if (got.get("job") or got.get("self_job")) == meta["id"]:
                     selfupdate.done(self.dir)
 
+    FIRST_LOOK, _looks_since = 300, None    # seconds the network's update waits for this node's first look after its start
+
+    def _looked_once(self):
+        """Does this node know how its machines are? What it knew is gone with its restart, and no look goes beside the network's
+        update: every machine read "pending" until that ended (14 minutes, 30 Dec 2026). So the first look comes before it."""
+        if self._looks_since is None:
+            self._looks_since = time.monotonic()
+        return self.status() is not None and not self.looking or time.monotonic() - self._looks_since > self.FIRST_LOOK
+
     def handed_tick(self, now=None):
         """The network's update its self-update handed over (selfupdate.py): started once this node runs the newer
         release, or FALLBACK seconds after a self-update that brought no restart. The job's id, or None."""
@@ -5648,7 +5657,7 @@ class Control:
     def set_roles(self, on, user="admin", by_controller=False):
         """The controllers' roles on or off. Off: every controller is an admin, whoever's it is; the persons stay, for the
         audit log. `by_controller`: `user` is a controller, which must stay an admin by it."""
-        if on and not self.has_accounts():
+        if on and not self.accounts_give():
             raise KiwiError("roles need the Accounts app: an account's groups give them")
         if on:
             self._roles_known()
@@ -5743,7 +5752,7 @@ class Control:
         who = self.person_of(user)          # (before the write: whose the asking controller is now)
         if person not in ("", self.NOBODY):
             self.join_logins.may_bring(user)
-        gives = person not in ("", self.NOBODY) and self.has_accounts()
+        gives = person not in ("", self.NOBODY) and self.accounts_give()
         if gives and not self.roles_on():
             self._roles_known()
         with self._changing_controllers(), self.lock:
@@ -5825,9 +5834,9 @@ class Control:
         from . import may
         entry = {"keys": [self._key_sum(key)]}
         whose = "" if person else str((meta or {}).get("whose") or "")
-        if whose and whose not in (self.SHARED, self.NOBODY) and self.has_accounts():
+        if whose and whose not in (self.SHARED, self.NOBODY) and self.accounts_give():
             person = whose
-        elif whose:                             # (without accounts a name for the audit log and Offboard: it gives no role)
+        elif whose:                             # (without accounts a name for the audit log and Offboard: it gives no role and takes none)
             entry["person"] = whose
         if person:
             entry.update(person=person, login=True, **({"id": self._ids[person]} if self._ids.get(person) else {}),
@@ -8022,8 +8031,8 @@ class Control:
         if late:
             mine = ", ".join(h for h in meta["hosts"] if h in masters)
             return "", ("%s is not %s: %s is not back from its restart after %d minutes, and %s carries the network alone. "
-                        "Asked again, it is done" % (mine, "restarted" if meta["action"] == "reboot" else "switched off",
-                                                     " and ".join(late), watchdog.PLANNED_WAIT // 60, mine))
+                        "Try again when %s is back." % (mine, "restarted" if meta["action"] == "reboot" else "switched off",
+                                                       " and ".join(late), watchdog.PLANNED_WAIT // 60, mine, " and ".join(late)))
         return "", ""
 
     def _down_from_jobs(self):
@@ -8389,6 +8398,8 @@ class Control:
                     self.role_note(erased)
         if meta["action"] == "handover":
             self._handover_kept = None      # (what was read before it is not so any more)
+            if rc == 0 and any(w["app"] == meta.get("module") and w["machine"] in meta["hosts"] for w in (self.people_access() or {}).get("waiting") or []):
+                self.people_soon()          # (it answers again: App access says so now, not with the next look)
         if meta["action"] == "handover" and meta.get("step"):       # (the next one now, and the app ends them: not with the next minute's look)
             self.offboarding().soon(0)
         said = kept.get("summary") or {}
@@ -8457,16 +8468,20 @@ class Control:
         return {"job": self.start("export", user=user, at=name, module=",".join(parts), secret=pw, after=after), "password": pw}
 
     def _say_off(self, meta):
-        """An update of one machine that is off said Done (28 Dec 2026)."""
-        from . import facts
+        """What Done alone does not say: an update of one machine that is off (28 Dec 2026), or one whose reboot is a person's (758)."""
+        from . import careful, facts, jobsummary
         lines = self._log_lines(meta)
         if meta["action"] == "update":
             # Only the machines the update actually restarted need a new report.
             restarted = {m[1] for line in lines if (m := re.match(r":: (\S+): (?:back from its reboot|its OS update waits for a reboot: rebooting it)", line))}
             meta["rebooted"] = [h for h in meta["hosts"] if h in restarted]
+            unlock = [m[1] for line in lines if (m := jobsummary.UNLOCK_WAITS.match(line.removeprefix(":: ")))]
+            if unlock:
+                meta["said"] = careful.reboot_yourself(unlock)
         off = [m.group(1) for m in (re.search(r"(\S+) is switched off: skipped, nothing changed there", x) for x in lines) if m]
         if off:
-            meta["said"] = "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))
+            meta["said"] = " ".join(x for x in (
+                meta.get("said"), "Skipped, because switched off: %s. The next check that finds it on applies it." % facts.listed(sorted(set(off)))) if x)
 
     def _say_ended(self, meta, said):
         """How a job ended, in the log that outlives a restart (a machine's History). `said`: its summary, {} for none."""
@@ -9508,6 +9523,10 @@ class Control:
         with self.accounts_alone() if told else contextlib.nullcontext():
             return self._accounts(argv, words, told, user)
 
+    def _fleet_anew(self):
+        with contextlib.suppress(KiwiError, OSError, ValueError, subprocess.SubprocessError):
+            self.fleet_info(fresh=True)
+
     ACCOUNTS_WAIT = 30          # seconds a request waits for another change of the accounts
 
     @contextlib.contextmanager
@@ -9542,6 +9561,8 @@ class Control:
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("factors", "login", "list", "invites", "requests", "where", "groups", "members"):
             self.accounts_anew()              # something changed: the page asks anew
+        if words[:1] in (["connect"], ["join"]):        # (its machine waits for an apply now: said soon, not with the next look)
+            threading.Thread(target=self._fleet_anew, daemon=True).start()
         if told:
             self.people_soon()
         from . import may
@@ -9694,6 +9715,22 @@ class Control:
         from . import machtable
         return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or []
                      if module in (h.get("modules") or []) and h.get("phase") in machtable.FRESH), "")
+
+    def accounts_give(self):
+        """Can an account have a role here? Not while the Accounts app only stands in a machine's settings: a network that is being set up
+        has nobody's account yet, and roles that counted then would leave every controller without one. That has to be sure: an installed
+        machine whose settings have an error is in a phase before its install too (machtable.FRESH), and there a name that gave no role
+        would let somebody's phone in as an admin's."""
+        if not self.has_accounts():
+            return False
+        if self.role_groups():                  # (the accounts said somebody's groups before)
+            return True
+        on = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if "accounts" in (h.get("modules") or [])]
+        try:
+            applied = fleetstate.read(self.fleet_dir, strict=True).get("applied") or {}
+        except KiwiError:
+            return True
+        return not on or any(n in applied for n in on)
 
     def has_jabber_join(self):
         """Jabber's sign-up page runs somewhere (xmpp: invites or requests). The list does not say
@@ -10059,6 +10096,14 @@ class Control:
     def _boot_keys_left(self, fleet):
         from . import cli, unlock
         return unlock.boot_keys_left(fleet, [h.name for h in cli.boot_systems(fleet)])
+
+    def unlock_keys_left(self):
+        """Which boot systems still have a removed controller's key, in the order of Activity."""
+        from . import cli, config, unlock
+        if self.locked():
+            return []
+        fleet = config.Fleet.load(self.fleet_path)
+        return unlock.unlock_keys_left(fleet, [h.name for h in cli.boot_systems(fleet)])
 
     def _boot_key_still(self, fleet, who):
         """The machines that are away and whose boot system still has the SSH key of this removed controller or device."""
@@ -11439,9 +11484,9 @@ class Control:
                 for k, v in took.items():
                     pins.setdefault(k, v)
             secret = any("password" in k or "secret" in k or "token" in k or k.endswith("_key") for k in keys)
-            if any(k == "unlock" or k.startswith("unlock.") for k in keys):
-                # its disk stays bound to the Tang servers it names now until it is bound anew: noted before the file
-                # changes (tangkeys.allowed keeps them answering for it meanwhile)
+            if any({"unlock", "modules", "tang"} & set(k.split(".")) for k in keys):
+                # its disk stays bound to the Tang servers it names now, on the machines that run them now, until it is bound anew: noted
+                # before the file changes (tangkeys.allowed keeps them answering for it meanwhile, rings.moving the machine that gives one up)
                 from . import tangkeys
                 try:
                     was = config.Fleet.load(self.fleet_path)
@@ -11695,7 +11740,7 @@ class Control:
         """At start: a job kept as running ended with this node's restart (its own apply, an update): it says so."""
         d = os.path.join(self.dir, "jobs")
         cut = self._cut = []        # (said in the audit log once the node can write it: _say_cut)
-        own = ownapply.read(self.dir)
+        own, handed = ownapply.read(self.dir), selfupdate.read(self.dir) or {}
         for f in (sorted(f for f in os.listdir(d) if f.endswith(".json")) if os.path.isdir(d) else []):
             p = os.path.join(d, f)
             with contextlib.suppress(OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
@@ -11720,9 +11765,15 @@ class Control:
                         continue
                     # its own machine goes on applying itself, or is through: the job ends with that (_own_applied)
                     goes_on = bool(os.environ.get("KIWI_CONTROL_HOST")) and own.get("job") == meta["id"] and meta.get("action") in self.OWN_APPLIES and ("exit" in own or ownapply.runs(own))
+                    # this node's own update: it runs the newer release now. Its machine's unit says how that job ended, which goes on
+                    # for a moment (_own_updated); without a unit the newer release says it
+                    moved = meta["action"] == "self-update" and handed.get("self_job") == meta["id"] and selfupdate.newer(handed.get("from"), VERSION)
+                    later = moved and own.get("job") == meta["id"]
                     if goes_on:
                         meta.update(state="running", goes_on=True)
                         self._own_job = meta["id"]
+                    elif moved and not later:
+                        self._updated(meta)
                     else:
                         meta.update(state="restarted", ended=time.time(), unsaid=True)
                         if meta.get("needs_input") or meta["action"] == "admin-login":
@@ -11734,12 +11785,40 @@ class Control:
                     with contextlib.suppress(OSError, ValueError, KeyError):
                         if self._summed(meta) and os.path.isfile(self._log_path(meta["id"])):
                             meta["summary"] = self.summary(meta)
+                    if moved and not later:
+                        self._updated(meta)
                     util.write_text(p, json.dumps(meta), 0o600)
                     if meta.get("action") == "admin-login" or os.path.isfile(os.path.join(self.jobs_dir, f)):     # (job() reads that one first)
                         util.write_text(os.path.join(self.jobs_dir, f), json.dumps(meta), 0o600)
-                    if goes_on:
+                    if later:
+                        self._own_self = meta["id"]
+                    if goes_on or later:
                         continue
                     cut.append(meta)
+
+    @staticmethod
+    def _updated(meta):
+        """This node's own update went through. (Its log ends where the restart cut it: "applying")"""
+        meta.update(state="ok", rc=0, ended=meta.get("ended") or time.time(), unsaid=True, error=None, summary={
+            "steps": [{"name": h, "state": "ok", "step": "", "error": ""} for h in meta["hosts"]], "stopped": "", "left": []})
+
+    _own_self = None        # this node's own update, whose unit on the machine went on over the restart
+
+    def _own_updated(self):
+        """That update is done when its unit ended well. Until then, and after any other end, its restart cut it, as before. The network's
+        update does not wait for this (handed_tick)."""
+        if not self._own_self:
+            return
+        note, p = ownapply.read(self.dir), os.path.join(self.dir, "jobs", self._own_self + ".json")
+        if note.get("job") == self._own_self and "exit" not in note and ownapply.runs(note):
+            return
+        meta = json.loads(util.read_text(p))
+        if note.get("job") == self._own_self and "exit" in note and ownapply.said(os.environ.get("KIWI_CONTROL_HOST") or "", note)[1] == 0:
+            self._updated(meta)
+        util.write_text(p, json.dumps(meta), 0o600)
+        self._own_self = None               # (only now: with a full disk it is tried again)
+        self._write(meta)
+        self._cut.append(meta)
 
     OWN_APPLIES = ("apply", "update", "setup")      # (not self-update: the network's update follows its restart, handed_tick)
     _own_job = None         # a job that goes on over this node's restart: its own machine applies itself (ownapply.py)
@@ -11831,6 +11910,8 @@ class Control:
                     self._cut.append(meta)        # Leave it unsaid until its notes are in.
                     continue
             with contextlib.suppress(OSError, ValueError):
+                if meta["state"] == "ok" and meta.get("action") == "self-update":
+                    self._say_ended(meta, meta.get("summary") or {})
                 if meta["state"] == "restarted" and meta.get("action") in CHANGES:
                     left = [s["name"] for s in (meta.get("summary") or {}).get("steps") or [] if s.get("state") in ("waiting", "left", "running")]
                     self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],
@@ -12399,7 +12480,9 @@ class Control:
         kept |= stopped | skips
         away = off | left | asleep | set(re.findall(r"^(?:warning: |:: )(\S+) is unreachable: skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
-        wanted = [h for h in (meta.get("hosts") or names) if h in names]
+        # (one that others need waits for a person: this node would take it down as soon as nobody counts them any more)
+        needed = set(re.findall(r"^(?:warning: |:: )(\S+) is needed by [^:]+: skipped", said, re.M))
+        wanted = [h for h in (meta.get("hosts") or names) if h in names and h not in needed]
         data = self.waiting()
         before = json.dumps(data, sort_keys=True)
         own = meta.get("user") == "control"
@@ -12442,7 +12525,8 @@ class Control:
                 e["action"] = "update"
             if persons and e["action"] == "update":     # a person asked for the settings alone: Not this time holds the update back
                 e["own_update"] = True
-            if own and h not in kept:
+            # The machine's scheduled update is independent of retries for an earlier request.
+            if own and h not in kept and not meta.get("until"):
                 e["tries"] = int(e.get("tries") or 0) + 1
             if e["tries"] >= self.RETRIES:
                 data.pop(h, None)
@@ -12721,6 +12805,8 @@ class Control:
             return None
         if self._master_key(name, "keeps_its_key"):        # (a change of its WireGuard key that did not end: its pieces have the other one)
             return None
+        if self._older_than_its_task(name):
+            return None
         sums = pieces.read_sums(self.pieces_dir, name)
         key = self._agent_keys().get(name)
         if not sums or not key:
@@ -12730,6 +12816,17 @@ class Control:
         window = sums.get("window") if re.fullmatch(r"[A-Za-z,]+@\d\d:\d\d\+\d+", str(sums.get("window") or "")) else "-"
         return "want %s %s %d %s %s %s" % (sums["plain"], sums["secret"], at, how, window,
                                            pieces.want_signature(key, name, sums["plain"], sums["secret"], at, how, window))
+
+    def _older_than_its_task(self, name):
+        """Has the network changed since this machine's pieces were made, and a task of it begun since? An apply gives it the network
+        as it is now over SSH, and its agent runs whatever is named to it right after: pieces from before would take that back. (Apply
+        all a few seconds after a Tang server had moved: the machine that got it had it, and a moment later not; the disk that was to
+        be bound to it there kept its old binding, and the task failed. The lab, 31 Dec 2026.) New ones are being made (publish), and the
+        next report hears of them."""
+        if self._pieces_stamp == (self._gen, self._rev(), tuple(self.kiwi)):
+            return False
+        made = (self.__dict__.get("_made_at") or {}).get(name, 0)
+        return any(j.get("action") in CHANGES and j.get("started") and j["started"] >= made and name in (j.get("hosts") or [name]) for j in self.jobs())
 
     def names_line(self, name):
         """The line that tells a machine with a stack which zone to take (zone.fetches), `names SUM AT SIGNATURE`,
@@ -13173,15 +13270,18 @@ class Control:
                 return
             self._tang_window[name] = ends
             self.start("unlock", [name], user="control", at="planned")
-            self.__dict__.setdefault("_tang_planned", {})[name] = boot or self._boots.get(name)     # (its minutes end once it is back)
+            self.__dict__.setdefault("_tang_planned", {})[name] = (boot or self._boots.get(name), question)
         except (KiwiError, OSError, ValueError) as e:       # (its window goes on without it: it stays up)
             util.warn("control: the planned restart of %s: %s" % (name, e))
 
-    def _tang_planned_over(self, name, boot):
-        """It came back from the restart its maintenance window asked for: what was opened for it is taken back now, not at
-        the end of its minutes (the outside review, 4.1)."""
+    def _tang_planned_over(self, name, boot, body=b""):
+        """End the planned minutes once it boots or reports that it canceled this particular restart."""
+        from . import selfunlock
         planned = self.__dict__.setdefault("_tang_planned", {})
-        if name not in planned or not boot or planned[name] == boot:
+        if name not in planned:
+            return
+        before, question = planned[name]
+        if (not boot or before == boot) and selfunlock.asked(body, "tang_over") != question:
             return
         del planned[name]
         try:
@@ -13230,17 +13330,25 @@ class Control:
         """A machine whose disk is not bound to all its Tang servers yet: the master of a new network, set up before the first
         machine on site ran one, and both when a second machine on site gets one. As soon as they answer, unlock --bind
         binds the disk without an apply. Where the machine agent can replace a binding itself (cli.ring_tree_files),
-        this leaves it alone. The job, or None."""
+        this leaves it alone; without Boot SSH the agent does not (unlock.agent_may_move). And what an apply left waiting for a start of the
+        machine is finished after it (unlock.NEXT_START_APPLY), with Tang servers or without. The job, or None."""
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
         tried = self.__dict__.setdefault("_bind_tried", {})
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
-        for name, (urls, places, by_itself) in sorted(self._binds().items()):
+        kept = self._bound_to()
+        for name, (urls, places, by_itself, since, finish) in sorted(self._binds().items()):
             row = rows.get(name) or {}
             seen = row.get("facts") or {}
+            # (Boot SSH has to start once first: not asked before that start, and at once after it)
+            if since and not (seen.get("uptime") and now - seen["uptime"] > since):
+                tried.pop(name, None)
+                continue
             disk, have = seen.get("encryption"), seen.get("tang_urls")
-            unbound = disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
+            # (its Tang server lost its keys and made new ones, tangkeys.lost: its agent cannot open the disk for them, only its password can)
+            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows)
+            unbound = finish or dead or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
             # password (unlock.data_disks; the binding of the system disk does both)
             unbound = unbound or (disk == "bound" and any(d.get("way") == "tang-file" and d.get("state") == "ok"
@@ -13262,34 +13370,60 @@ class Control:
             return jid
         return None
 
+    @staticmethod
+    def _keyless(name, kept, rows):
+        """Does the report of a Tang server that this machine's disk is bound to say that it has no key for it: it is to answer for it
+        always, and does not (tang_said)? Its folder was emptied, or came back from a backup without it. Nobody asks it for a key until the
+        network changes, and without Boot SSH the machine would wait at its next start. The bind has it make one (tangkeys.advs)."""
+        on = kept.get(name) or {}
+        for ring in on.get("rings") or []:
+            for server, row in rows.items():
+                said = ((row.get("facts") or {}).get("tang_said") or {}).get(ring) or {}
+                if (on.get("on") or {}).get(ring, server) == server and row.get("state") in ("ok", "warn", "bad") \
+                        and name in (said.get("always") or []) and name not in (said.get("now") or []):
+                    return True
+        return False
+
     def applied_tick(self):
         """A machine whose own agent bound its disk to the Tang servers its settings name (its report: the Tang URLs its disk
         is bound to, and "bound" or "ok"): that is its binding on record now, and the Tang servers it was bound to before no longer
         answer for it (tangkeys.allowed). An apply's bind notes it itself (unlock.bind). The machines whose record changed."""
-        import types
         from . import tangkeys
         if self.locked():
             return []
-        here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
-        kept = tangkeys.applied(here)
+        kept = self._bound_to()
         if not kept:
             return []
         rows = {h.get("host"): h.get("facts") or {} for h in (self.status() or {}).get("hosts") or []}
         changed = []
         for name, (want, urls) in sorted(self._wants().items()):
             seen = rows.get(name) or {}
-            if name not in kept or kept[name] == want or seen.get("tang_urls") is None:
+            if name not in kept or kept[name] == dict({"on": {}}, **want) or seen.get("tang_urls") is None:
                 continue
-            if set(seen["tang_urls"]) == set(urls) and str(seen.get("rings_bind") or "").startswith(("bound ", "ok")):
-                tangkeys.applied_now(here, name, want)
+            said = str(seen.get("rings_bind") or "")
+            if kept[name].get("lost"):          # (its report of before says "ok" too: only what it bound since then counts)
+                at = re.fullmatch(r"bound (\d{1,12})", said)
+                if not at or int(at[1]) < kept[name]["lost"]:
+                    continue
+            if set(seen["tang_urls"]) == set(urls) and said.startswith(("bound ", "ok")):
+                tangkeys.applied_now(self._here(), name, want)
                 changed.append(name)
         if changed:
             self._settle_tang()
         return changed
 
+    def _here(self):
+        import types
+        return types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
+
+    def _bound_to(self):
+        """What each disk is bound to, as the record has it (tangkeys.bound_to)."""
+        from . import tangkeys
+        return tangkeys.bound_to(self._here())
+
     def _wants(self):
-        """{machine: (the binding its settings name, [its Tang URLs])} for those with a binding on record; kept while the
-        fleet's files stay. Not one whose Tang URL cannot be said (a forwarded one, its own): an apply's bind notes those."""
+        """{machine: (the binding its settings name, and on which machines (tangkeys.named_on), [its Tang URLs])} for those with a binding
+        on record; kept while the fleet's files stay. Not one whose Tang URL cannot be said (a forwarded one, its own): an apply's bind notes those."""
         from . import cli, config, roles as rolesmod, tangkeys, unlock
 
         def read():
@@ -13303,7 +13437,7 @@ class Control:
             for h in fleet.hosts.values():
                 if h.name not in kept:
                     continue
-                want = tangkeys.binding(h.cfg.get("unlock"))
+                want = tangkeys.named_on(fleet, h.cfg.get("unlock"))
                 try:
                     urls = [unlock.url(h, r, *servers[r]) for r in want["rings"] if not isinstance(servers[r][0], unlock.OperatorRing)
                             and servers[r][0] is not h]
@@ -13316,7 +13450,8 @@ class Control:
 
     def _binds(self):
         """{machine: ([the Tang URLs its disk is to be bound to], [where each answers: [(address, port)]], does its own agent
-        bind it again)} for the machines that open with Tang servers; kept while the fleet's files stay."""
+        bind it again, since when it waits for its next start or 0, does an apply's step wait for that start)} for the machines that open
+        with Tang servers, and those with such a step; kept while the fleet's files stay."""
         from . import cli, config, luks, remote, roles as rolesmod, unlock
 
         def read():
@@ -13328,6 +13463,10 @@ class Control:
                 cfg = h.cfg.get("unlock") or {}
                 if not luks.current_key(h):     # (binding needs its LUKS password on record)
                     continue
+                waits, since = unlock.next_start(fleet, h.name)
+                finish = waits in unlock.NEXT_START_APPLY
+                if finish:
+                    out[h.name] = ([], [], False, since, True)
                 rings = [str(r) for r in cfg.get("rings") or []]
                 if not unlock.wanted(h) or any(r not in servers or servers[r][0] is h or isinstance(servers[r][0], unlock.OperatorRing)
                                                for r in rings):
@@ -13337,7 +13476,7 @@ class Control:
                 except KiwiError:           # (no way to one at boot: its settings say so)
                     continue
                 out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
-                               not unlock._forwarded_rings(h))
+                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), since, finish)
             return out
         return self._read_once("binds", read)
 
@@ -13354,6 +13493,9 @@ class Control:
             out = {}
             for h in fleet.hosts.values():
                 if not unlock.opened_unasked(h):
+                    continue
+                # (its LUKS password and a forwarded Tang server both come over Boot SSH: a restart nobody watches needs one that is there)
+                if unlock.boot_ssh_word(fleet, h.name)[0] not in (unlock.THERE, "keys"):
                     continue
                 if unlock.ssh_only(h):
                     if unlock.takes_password(h) and unlock._password_on_record(h) and unlock._boot_key_of(h):
@@ -14743,10 +14885,20 @@ class Control:
                 ids[media] = {"media": media, "host": name, "made": made, "boot": boot, "at": int(now), "address": address or ""}
                 self.audit("control", "%s took its own report key: its install media's key is used up" % name, host=name)
                 self._media_keep(ids, settled)
+                self._boot_ssh_anew(host)
         own = self._agent_keys().get(name)
         if not own:
             return None, "not signed with its install media's key"
         return agent.key_line(mkey, name, int(now), own, boot, sign), None
+
+    def _boot_ssh_anew(self, host):
+        """Installed anew: what was seen of the boot system before says nothing of this one. Its first apply does it too."""
+        from . import unlock
+        try:
+            unlock.boot_ssh_anew(host)
+            self._sync_store()
+        except (KiwiError, OSError) as e:
+            util.warn("control: what was known of %s's Boot SSH could not be taken off the record: %s" % (host.name, e))
 
     def _reported_lately(self, name):
         """Did the machine report with its own key in the last MEDIA_RUNNING seconds, and not say it goes down since?"""
@@ -14912,7 +15064,7 @@ class Control:
         before = self._reported_boot(name, sent, now, boot, body)
         if boot and (not last or before != boot):
             self._erase_outlived(name, boot)
-        self._tang_planned_over(name, boot)
+        self._tang_planned_over(name, boot, body)
         for n in sorted(({name} if not last or before != boot else set()) | set(self._opened_ask)):
             try:                    # (before the restart's job says that it is back)
                 with self._opened_lock:
@@ -16418,6 +16570,13 @@ class Control:
         return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or []
                      if "control" in (h.get("modules") or [])), "")
 
+    @staticmethod
+    def _no_join_group(me, again, said):
+        """Between the master's first apply and its own the control node has no place on the VPN: what to do, not that no machine has its name."""
+        if "no machine called %s " % me in (said or ""):
+            return "%s is not on the VPN yet: apply %s, then %s." % (me, me, again)
+        return "the group of the one-time VPN keys was not made: %s" % util.failed(said, "?")
+
     def join_group(self, user="admin", media=""):
         """The group of the phones' one-time places on the VPN (access.JOIN_GROUP): it reaches this control
         page and nothing else (no other device, no Internet, no other admin page). Made the first time a phone's
@@ -16449,7 +16608,7 @@ class Control:
                                                       "--peers", "no", "--internet", "no", "--admin", "no"],
                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
                 if r.returncode:
-                    raise KiwiError("the group of the one-time VPN keys was not made: %s" % util.failed(r.stderr, "?"))
+                    raise KiwiError(self._no_join_group(me, again, r.stderr))
                 self.save_fleet()
             self.audit(user, "made the group %s: a machine's one-time VPN key reaches only this control page" % group)
             self.fleet_info(fresh=True)
@@ -16464,7 +16623,7 @@ class Control:
                                                       "--peers", "no", "--internet", "no", "--admin", "no"],
                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
                 if r.returncode:
-                    raise KiwiError("the group of the one-time VPN keys was not made: %s" % util.failed(r.stderr, "?"))
+                    raise KiwiError(self._no_join_group(me, again, r.stderr))
                 self.save_fleet()
             self.audit(user, "made the group %s: a %s one-time VPN key reaches only this control page"
                        % (group, "machine's" if media else "phone's"))
@@ -16849,6 +17008,7 @@ class Control:
                 util.warn("control: the installers that wait: %s" % e)
             try:
                 self._own_applied()         # its own machine's apply that outlived this node's restart: also while the store is closed
+                self._own_updated()
             except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                 util.warn("control: how its own machine's apply ended: %s" % e)
             try:                            # (first: until it is done nothing else can be changed)
@@ -16893,7 +17053,8 @@ class Control:
                 self._say_cut()                 # what this node's restart cut, said once
                 self._say_guard()               # what its own update's guard did on the machine, said once
                 try:                            # the network's update a self-update handed over
-                    self.handed_tick()
+                    if self._looked_once():
+                        self.handed_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the network's update after this node's own: %s" % e)
                 try:                            # the network backup it makes itself, once a day

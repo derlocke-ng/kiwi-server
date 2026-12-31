@@ -66,6 +66,16 @@ class NoWayBack(Stuck):
     """Only then may the next update start from an image that did not pass its checks."""
 
 
+def without_vpn(host, reach, run):
+    """A failed role may still have started the VPN. Require a successful look without it."""
+    from . import careful
+    try:
+        running = run(reach(host), careful.RUNTIME + '"$rt" ps --format \'{{.Names}}\'').splitlines()
+    except (KiwiError, OSError):
+        return False
+    return not any(name in running for name in (b"km-vpn-server", b"kn-vpn-server"))
+
+
 def record(state, name):
     """How far the new image of this machine is, or {}."""
     rec = (state.get(KEY) or {}).get(name)
@@ -178,6 +188,7 @@ class Renewal:
         self.why = ""
         self.started = False        # ...did it start from the new image at all
         self.left = []              # what is not well on the new image, and was not before it either
+        self.turn = None           # a resumed change can start before this job has sent a role
         self.went_down = False      # its own restart came before the change was given up
 
     def say(self, text):
@@ -296,10 +307,20 @@ class Renewal:
             self.say("its OS update waits for a reboot: rebooting it from the new image")      # (jobsummary.py reads it)
         self._check_server(str(self.rec()["server"]))
         self.note(down=True)
+        if self.turn:
+            pending = self.turn.pending
+            self.turn.pending = True
         try:
-            self.run(tgt, careful.REBOOT_SCRIPT)
-        except (KiwiError, OSError):
-            return                      # it does not answer: only the power is left
+            careful.send_restart(self.run, tgt, careful.REBOOT_SCRIPT)
+        except (KiwiError, OSError) as e:
+            # A refusal must never turn into a forced power-off. A failed image that never
+            # answered still needs the provider to restore the previous image.
+            if back and not check and not isinstance(e, careful.RestartHeld):
+                return
+            if self.turn and careful.restart_refused(e):
+                self.turn.pending = pending
+            self.note(down=False, waiting=True)
+            raise NotNow("%s was not restarted because %s." % (self.host.name, e)) from e
         end = self.clock() + 120
         while self.clock() < end:
             self.sleep(5)
@@ -368,13 +389,7 @@ class Renewal:
         # the new image may be the only way to bring the network back.
         empty = state == "blank" and (back or down and not rec.get("waiting"))
         if empty:
-            # A role can fail after starting the VPN server. Only a successful look without it counts as empty.
-            from . import careful
-            try:
-                running = self.run(self.reach(self.host), careful.RUNTIME + '"$rt" ps --format \'{{.Names}}\'').splitlines()
-                empty = not any(name in running for name in (b"km-vpn-server", b"kn-vpn-server"))
-            except (KiwiError, OSError):
-                empty = False
+            empty = without_vpn(self.host, self.reach, self.run)
         silent = back and state == "unreachable" and rec.get("answered") is False
         check = not (empty or silent)
         if check:
@@ -394,10 +409,15 @@ class Renewal:
         self._check_server(sid)
         # The request can outlive its caller. Only a refusal of this first request rules out a later power-off.
         self.note(off=True, stopping=int(self.clock()), starting=False, attached=attached)
+        if self.turn:
+            pending = self.turn.pending
+            self.turn.pending = True
         try:
             self.provider.power(sid, False)
         except KiwiError as e:
             if not rec.get("off") and getattr(e, "kind", "") == "refused":
+                if self.turn:
+                    self.turn.pending = pending
                 self.note(off=False, stopping=False)
             raise
         if self.provider.state(sid) != "off":
@@ -488,7 +508,7 @@ class Renewal:
             if waiting and not bad:
                 raise waiting
             return bad
-        except ImagesWaiting:
+        except (NotNow, ImagesWaiting):
             raise
         except (KiwiError, OSError) as e:
             return (str(e).splitlines() or ["its role failed"])[-1][:160]
@@ -663,6 +683,8 @@ class Renewal:
                         self.ready()
                     try:
                         self._apply()
+                    except NotNow:
+                        raise
                     except ImagesWaiting:
                         bad = self._settle(False)
                         if bad:

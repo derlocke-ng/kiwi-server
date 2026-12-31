@@ -89,6 +89,13 @@ class TestTheControlNodesWord(Base):
                 raise OSError("refused")
             return mock.MagicMock(__enter__=lambda s: mock.Mock(status=200), __exit__=lambda *a: None)
         with mock.patch.object(controlmod.Control, "locked", lambda _self: False), mock.patch("urllib.request.urlopen", urlopen):
+            # its Tang server is brought to it over Boot SSH: no word, and no restart, while that is not known to be there
+            for word in ("", "try", "off", "install", "replace"):
+                unlock._boot_ssh_is(f.hosts["sorbet"], word)
+                c._reads.clear()
+                self.assertIsNone(c.opens_line("sorbet"), word)
+            unlock._boot_ssh_is(f.hosts["sorbet"], "keys")      # (there, and other keys come with its next start)
+            c._reads.clear()
             kind, at, sign = c.opens_line("sorbet").split(" ")
             self.assertEqual((kind, at), ("opens", "1000"))
             self.assertEqual(sign, agent.opens_signature(agent.key(f, f.hosts["sorbet"]), "sorbet", 1000))
@@ -117,6 +124,9 @@ class TestTheControlNodesWord(Base):
             write(os.path.join(self.tmp, "secrets", "luks", "sorbet.key"), "words of the disk\n")
             self.assertIsNone(line())                           # it would not know whom it sends the password to
             write(unlock._known_hosts(h), "[203.0.113.40]:2222 ssh-ed25519 AAAAbootkey\n")
+            unlock._boot_ssh_is(h, "try")                       # its Boot SSH was not made: it would wait there for nobody
+            self.assertIsNone(line())
+            unlock._boot_ssh_is(h, "there")
             self.assertEqual(line().split(" ")[:2], ["opens", "1000"])
         # an update may restart it when its own guard agrees; without a control node a person has to be there, as before
         from kiwiserver import careful
@@ -255,7 +265,7 @@ class TestTwoTangServersAtHome(Base):
 
     def test_the_first_machine_on_site_takes_its_password_over_the_network(self):
         """Backlog 133: nothing unlocks it yet, so its boot system takes its LUKS password over SSH. A second machine's Tang
-        server unlocks it then, and Boot SSH stays. Not on a disk that is not encrypted, nor without an address of its own."""
+        server unlocks it then, and Boot SSH goes once that did it at a start (backlog 770: written into its file, it stayed for good). Not on a disk that is not encrypted, nor without an address of its own."""
         def network():
             path = self.fleet().path
             raw = yaml.safe_load(util.read_text(path))
@@ -265,8 +275,9 @@ class TestTwoTangServersAtHome(Base):
             return path
         path = network()
         first = setupmod.add_home_machine(path, "minimal", "192.168.2.30", "papaya", gateway="192.168.2.1")
-        self.assertEqual(self.hosts()[first]["unlock"], {"ssh": True})
+        self.assertNotIn("unlock", self.hosts()[first])
         self.assertTrue(unlock.takes_password(config.Fleet.load(path).hosts[first]))
+        self.assertEqual(config.Fleet.load(path).hosts[first].boot_ssh_reason, "no-tang")
         plain = setupmod.add_home_machine(network(), "minimal", "192.168.2.30", "quince", as_is=True, gateway="192.168.2.1", accept_plain=True)
         self.assertNotIn("unlock", self.hosts()[plain])
         moving = setupmod.add_home_machine(network(), "minimal", "", "fig")

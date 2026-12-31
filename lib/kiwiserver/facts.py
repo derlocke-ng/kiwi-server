@@ -1235,10 +1235,10 @@ HINTS = {
                      "the firmware takes changes signed by its maker only (its KEK has no Microsoft key, an ASUS "
                      "board, 23 Nov 2026): in its setup, Secure Boot, Key Management, Restore Factory Keys after a "
                      "BIOS update, or append the certificate to db from a USB stick.",
-    "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
-    "restart-held-backup": "Its next maintenance window reboots it without waiting for the backup jobs; Reboot does it now.",
+    "restart-held": "Try Reboot again once the machine is ready.",
+    "restart-held-backup": "The next window does not wait for backups. To reboot sooner, choose Reboot when the backup finishes.",
     "restart-held-master": "One of two masters stays up. It reboots in its next window, also without the other one once that is away for two days.",
-    "restart-held-standby": "Each window waits for an answer of its warm standby's machine or the control node. Reboot does it now; its apps then wait for that word.",
+    "restart-held-standby": "Check the connection to the warm standby or the control node and try Reboot again.",
     "os-held": "Apps that ran before the update did not run in the new OS image: its runbook asked to go back (its Log says which). "
                "It takes OS updates again on that day.",
     "self-unlock-stuck": "It tries again every minute. Off removes the key slot; the machine's log says why it stays.",
@@ -1284,8 +1284,7 @@ HINTS = {
     "erase-sent": "It was told to erase its disks, and did not confirm it.",
     "erase-part": "Its provider's part of the erase is not done: its server snapshots there can still hold its disks as they were.",
     "erase-kept": "Its system disk has no LUKS keys any more. A data disk of it may still have them: erase that disk yourself. Remove takes it out.",
-    "rings-bind": "Apply it: the control node binds its disk with its LUKS password. Until then it opens with the Tang "
-                  "servers it is bound to now.",
+    "rings-bind": "Apply it: the control node binds its disk with its LUKS password.",
 }
 # What a person can do about a problem, beside the hint: [{label, page, app, run}]. `page`: a
 # page of the control page; `app`: the app's own action for it; `run`: a job for this machine
@@ -1475,7 +1474,7 @@ WORDS = {
     "data-disk-plain": ("Data disk unencrypted", "Readable by whoever takes it"),
     "data-disk": ("Data disk locked", ""),
     "swap-plain": ("Swap not encrypted", "Memory can land on the disk in the clear"),
-    "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
+    "rings-bind": ("Tang binding waits", "Not bound as its settings say yet"),
     "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
     "erase-sent": ("Erase not confirmed", "Erase it again"),
     "erase-part": ("Erase not finished", "Erase it again"),
@@ -1787,21 +1786,24 @@ def assess(f, quiet=(), now=None):
         notes.append(Note("fragmented packets here (%d, last at %s): a tunnel's MTU is larger than its path carries; "
                           "Measure the MTU, under the machine's ⋮, measures it" % (frag["count"], last), "Fragmented packets",
                           "%d, last at %s" % (frag["count"], last), "A tunnel's MTU is larger than its path carries. Measure MTU is under ⋮."))
-    held = f.get("restart_held")
-    job = BACKUP_JOBS.get(re.sub(r"^.*-backup-offsite\.service$", "offsite", str((held or {}).get("who") or "")))
-    if held and f.get("reboot") and job:    # its own backup job ran through the window: the next one does not wait for it
+    held = f.get("restart_held") or {}
+    held_by, age = str(held.get("who") or ""), held.get("age")
+    job = BACKUP_JOBS.get(re.sub(r"^.*-backup-offsite\.service$", "offsite", held_by))
+    if held_by.startswith("now: ") and (f.get("reboot") or age is not None and 0 <= age < 86400):
+        problems.append(warn("It did not restart because %s." % held_by[5:].rstrip("."), "restart-held", "Try again when it is ready"))
+    elif held and f.get("reboot") and job:
         problems.append(warn("its reboot in the maintenance window was held back: %s ran through the window" % job,
                              "restart-held-backup", "%s ran through the window" % (job[:1].upper() + job[1:])))
-    elif held and f.get("reboot") and str(held.get("who") or "").startswith("master: "):       # two masters: never both down (turns.py)
-        why = held["who"][len("master: "):]
+    elif held and f.get("reboot") and held_by.startswith("master: "):       # two masters: never both down (turns.py)
+        why = held_by[len("master: "):]
         problems.append(warn("its reboot in the maintenance window was held back: %s, and it carries the network alone" % why,
                              "restart-held-master", why[:1].upper() + why[1:] if why.split(" ")[0] in ("the", "not", "its") else why))
-    elif held and f.get("reboot") and str(held.get("who") or "").startswith("standby "):
+    elif held and f.get("reboot") and held_by.startswith("standby "):
         # an app with a warm standby: neither its standby's machine nor the control node answered, or the check failed
         # (targets.WINDOW_RESTART). Said after the window, gone with the next boot or an answer; from the second window in a
         # row with how long since the first window was left out, also where the check failed (nobody stays without updates
         # unseen)
-        n, apps, failed = _left_out(held["who"])
+        n, apps, failed = _left_out(held_by)
         by = {}
         for a, s in apps:
             by.setdefault(s, []).append(a)

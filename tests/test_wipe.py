@@ -2,6 +2,7 @@
 cryptsetup, lsblk, findmnt and blkid, which keep what a disk holds in a file; the command against a machine and a hosting
 provider that are both made up. No disk is ever touched."""
 import contextlib
+import hashlib
 import html
 import io
 import json
@@ -75,6 +76,13 @@ elif me == "readlink":
 elif me == "lsblk":
     if "SIZE" in a:
         print("  20G")
+    elif "-P" in a:             # (the disk a partition is on: its serial number and WWN)
+        # (`hardware_until`: so many questions are answered, the ones after them fail)
+        if sum('"-P"' in x and x.startswith('["lsblk"') for x in open(path + ".log")) > s.get("hardware_until", 99):
+            sys.exit(1)
+        for part, serial, wwn in s.get("hardware", {}).get(a[-1], [["p", "", ""]]):
+            print('NAME="x1" TYPE="part" SERIAL="" WWN="" PARTUUID="%s"' % part)
+            print('NAME="x" TYPE="disk" SERIAL="%s" WWN="%s" PARTUUID=""' % (serial, wwn))
     else:
         for d in under(a[-1]):
             kind = "crypt" if d.startswith("/dev/mapper/luks") else "part"
@@ -175,13 +183,14 @@ class Machine:
             self.between()
         write(os.path.join(self.tmp, "whose"), self.whose + "\n" if self.whose else "")
         write(os.path.join(self.tmp, "table"), self.state.get("table", ""))
+        write(os.path.join(self.tmp, "devices"), self.state.get("devices", ""))
         if self.ostree:
             write(os.path.join(self.tmp, "ostree"), "")
         write(os.path.join(self.tmp, "boot_id"), self.boot + "\n")
         script = script.replace("exec sleep 300", "exec true").replace("flock -w 60 ", "flock -w %d " % self.lock_wait)
         for a, b in (("/boot/kiwi-network-backup", "bootcopy"), ("/run/kiwi-boot-copy.lock", "bootcopy.lock"), ("/run/kiwi-boot-copy-lifted", "bootcopy-lifted"), ("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
                      ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose"),
-                     ("/etc/kiwi-server/disks/table", "table")):
+                     ("/etc/kiwi-server/disks/table", "table"), ("/etc/kiwi-server/disks/devices", "devices")):
             script = script.replace(a, os.path.join(self.tmp, b))
         r = subprocess.run(["sh", "-c", script], input=data, capture_output=True,
                            env={"PATH": os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], "FAKE_DISKS": self.path,
@@ -206,6 +215,11 @@ class Machine:
                 return [w for w in map(json.loads, f) if w[0] == name]
         except FileNotFoundError:
             return []
+
+
+def which(rows):
+    """The sum (luks.DISK_ID) of a disk that says this of itself: [[partition id, serial number, WWN]]."""
+    return ",".join(hashlib.sha256(("wwn %s|%s|" % (w, p)).encode()).hexdigest()[:24] for w, p in sorted((w, p) for p, _s, w in rows))
 
 
 class OnMachine(unittest.TestCase):
@@ -565,6 +579,102 @@ class OnMachine(unittest.TestCase):
         self.assertEqual((got["data"], got["twice"]), ([], ["/mnt/data"]))
         self.erase(got)
         self.assertEqual((m.state["luks"]["/dev/sda1"]["slots"], m.state["luks"]["/dev/sdb1"]["slots"]), ([0], [0]))
+
+    def test_a_copy_beside_no_original_is_named_and_never_erased(self):
+        """Backlog 516: the data disk is in a drawer and a copy of it is attached, with its LUKS id. The machine opens it at its start."""
+        s = disks()
+        own, copy = [["p1", "S1", "wwn-1"]], [["p1", "S2", "wwn-2"]]
+        known = "kiwi-data-mnt-data %s %s\n" % (DATA, which(own))
+        away = {"slaves": {"dm-0": ["vda4"]}, "mounts": {k: v for k, v in s["mounts"].items() if k != "/mnt/data"}}
+        for name, more in (("mounted", {}), ("not opened", away)):
+            for hardware in (copy, [["p1", "S2", ""]], [["p1", "", ""]], [["p2", "S1", "wwn-1"]]):      # (the last: on another partition of that disk)
+                with self.subTest(name, hardware=hardware):
+                    m = self.machine(devices=known, hardware={"/dev/sdb1": hardware}, **more)
+                    got = self.look()
+                    self.assertEqual((got["data"], got["copy"], got.get("sought")), ([], ["/mnt/data"], None))
+                    self.assertEqual([(d["fate"], d["what"]) for d in wipe.fates(got, had=[DATA]) if d["at"] == "/mnt/data" and d["what"] == "copy"],
+                                     [("stays", "copy")])
+                    self.assertEqual([x for x in wipe.fates(got, had=[DATA]) if x.get("former")], [])
+                    self.assertIn({"disk": "/mnt/data", "why": "a copy of the data disk, so not erased"}, wipe.kept(got, had=[DATA]))
+                    self.assertIn("Not erased: the disk at /mnt/data. " + wipe.COPY + ".", wipe.remains(got, had=[DATA]))
+                    self.assertTrue(wipe.luks_stays(["Not erased: the disk at /mnt/data. " + wipe.COPY + "."]))      # (its LUKS passwords are kept)
+                    self.erase(got)
+                    self.assertEqual(m.slots(), {SYS: 0, DATA: 1, USB: 1})
+        for name, more in (("the disk itself", {"devices": known, "hardware": {"/dev/sdb1": own}}), ("no apply noted it", {"hardware": {"/dev/sdb1": copy}}),
+                           ("another disk's line", {"devices": "kiwi-data-srv 77777777-eeee %s\n" % which(own), "hardware": {"/dev/sdb1": copy}}),
+                           ("one of two disks (RAID) was replaced", {"devices": known, "hardware": {"/dev/sdb1": own + [["p1", "S9", "wwn-9"]]}})):
+            with self.subTest(name):
+                m = self.machine(**more)
+                got = self.look()
+                self.assertEqual(([d["dev"] for d in got["data"]], got["copy"]), (["/dev/sdb1"], []))
+                self.erase(got)
+                self.assertEqual(m.slots(), {SYS: 0, DATA: 0, USB: 1})
+
+    def test_a_copy_that_took_its_name_since_the_look_is_not_erased(self):
+        """The disk was shown at /dev/sdb1; a copy of it stands there when the erase begins, or when its turn comes."""
+        own, copy = [["p1", "S1", "wwn-1"]], [["p1", "S2", "wwn-2"]]
+        m = self.machine(hardware={"/dev/sdb1": own})
+        got = self.look()
+        self.assertEqual(got["data"][0]["id"], which(own))
+        m.set(dict(m.state, hardware={"/dev/sdb1": copy}))
+        with self.assertRaises(wipe.Nothing):
+            self.erase(got)
+        self.assertEqual(m.slots(), {SYS: 2, DATA: 1, USB: 1})
+
+    def test_what_was_shown_says_which_disk(self):
+        """Two disks with one LUKS id are two answers: the name typed for the one does not stand for the other."""
+        marks = []
+        for hardware in ([["p1", "S1", "wwn-1"]], [["p1", "S2", "wwn-2"]], [["p1", "", ""]]):
+            self.machine(hardware={"/dev/sdb1": hardware})
+            seen = {"found": self.look(), "server": None, "tgt": "x", "key": ""}
+            marks.append(wipe.shown_as(mock.Mock(machine_mark=lambda h: "m"), self.host, seen))
+        self.assertEqual(len(set(marks)), 3)
+
+    def test_a_note_that_does_not_read_erases_nothing(self):
+        for line in ("", " no sum"):
+            m = self.machine(devices="kiwi-data-mnt-data %s%s\n" % (DATA, line), hardware={"/dev/sdb1": [["p1", "S2", "wwn-2"]]})
+            with self.subTest(line), self.assertRaisesRegex(KiwiError, "devices failed"):
+                self.look()
+            self.assertEqual(m.slots(), {SYS: 2, DATA: 1, USB: 1})
+        self.machine(devices="kiwi-data-mnt-data %s x\n" % DATA)
+        with mock.patch.object(wipe, "LOOK", wipe.LOOK.replace("was=$(awk", "was=$(false")):
+            with self.assertRaisesRegex(KiwiError, "devices failed"):
+                self.look()
+
+    def test_a_disk_that_cannot_be_asked_is_no_copy(self):
+        """lsblk fails: in the look, as the erase begins, or when that disk's turn comes. The system stays each time."""
+        own = [["p1", "S1", "wwn-1"]]
+        known = "kiwi-data-mnt-data %s %s\n" % (DATA, which(own))
+        for devices in ({}, {"devices": known}):
+            self.machine(hardware={"/dev/sdb1": own}, hardware_until=0, **devices)
+            with self.assertRaisesRegex(KiwiError, "lsblk failed"):
+                self.look()
+        for until in (1, 2):
+            with self.subTest(until):
+                m = self.machine(hardware={"/dev/sdb1": own}, hardware_until=until, devices=known)
+                write(m.path + ".log", "")
+                with self.assertRaises(wipe.Nothing):
+                    self.erase()
+                self.assertEqual(m.slots(), {SYS: 2, DATA: 1, USB: 1})
+                self.assertEqual(m.ran("systemd-run"), [])
+
+    def test_the_original_in_a_drawer_is_named_beside_its_copy(self):
+        """A rented server's provider formats the copy; the original is elsewhere, and its LUKS password is kept."""
+        self.machine(devices="kiwi-data-mnt-data %s %s\n" % (DATA, which([["p1", "S1", "wwn-1"]])), hardware={"/dev/sdb1": [["p1", "S2", "wwn-2"]]})
+        got = self.look()
+        self.assertEqual([d["dev"] for d in got["other"]], ["/dev/sdc1"])       # (the copy is listed once)
+        self.assertEqual([(d["dev"], d["at"], d["fate"], d["what"]) for d in wipe.fates(got, provider=True, had=[DATA]) if d["what"] in ("copy", "missing")],
+                         [("", "/mnt/data", wipe.GOES, "copy"), ("LUKS UUID " + DATA, "", wipe.STAYS, "missing")])
+        self.assertIn({"disk": "LUKS UUID " + DATA, "why": wipe.AWAY}, wipe.kept(got, had=[DATA]))
+
+    def test_two_disks_with_one_luks_id_keep_their_own_numbers(self):
+        self.host.cfg["mounts"] = ["/dev/sdb1 /mnt/data", "/dev/sdd1 /mnt/two"]
+        one, two = [["p1", "S1", "wwn-1"]], [["p1", "S2", "wwn-2"]]
+        s = disks()
+        self.machine(luks=dict(s["luks"], **{"/dev/sdd1": {"uuid": DATA, "slots": [0]}}), hardware={"/dev/sdb1": one, "/dev/sdd1": two},
+                     mounts=dict(s["mounts"], **{"/mnt/two": "/dev/mapper/two"}), links=dict(s["links"], **{"/dev/mapper/two": "/dev/dm-2"}),
+                     slaves=dict(s["slaves"], **{"dm-2": ["sdd1"]}), crypttab=s["crypttab"] + "kiwi-data-mnt-two UUID=%s none luks,nofail\n" % DATA)
+        self.assertEqual({d["dev"]: d["id"] for d in self.look()["data"]}, {"/dev/sdb1": which(one), "/dev/sdd1": which(two)})
 
     def test_a_disk_that_is_another_one_by_its_turn_is_left(self):
         m = self.machine(swap={"/dev/sdb1": {"/dev/vda4": {"uuid": "77777777-eeee", "slots": [0]}}})       # as soon as the data disk's went
@@ -2265,6 +2375,7 @@ class TestAsked(Base):
             h.provider.return_value = ""
         fleet = mock.Mock(path="/n/fleet.yaml", hosts=hosts)
         fleet.machine_mark.return_value = MARK
+        fleet.resolve_path = lambda rel: "/n/" + rel
         with mock.patch.object(wipe.recovery, "_resolved", return_value=hosts), mock.patch.object(remote, "run", run), \
                 mock.patch.object(remote, "answering", answering):
             return wipe.ask(fleet, {}, mock.Mock(), "quince", state={"copy": {"hosts": {"store": 1}}})

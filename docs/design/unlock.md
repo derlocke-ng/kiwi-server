@@ -84,7 +84,8 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   seen in its report: it is to answer for a machine always and has no key for it, or the list of the keys it has lacks that
   machine's (`said keys` in `tangkeys.SCRIPT`; On demand it is silent with the key and without it). Each key is named there by the
   first 16 characters of its thumbprint. A list that was cut off says nothing, nor does one from less than two minutes after the
-  control node heard a key, nor a Tang server that does not answer; in a rotation the key before is still on the list
+  control node heard a key, nor a Tang server that does not answer; in a rotation the key before is still on the list. The
+  emergency key counts only while the disk is bound with one: nobody asks for one from before again, so it would be missed for ever
   (`Control._keyless`, `tangkeys.missing`). A PC's key is asked for with its profile, every five minutes, and made then.
   An apply notes on the machine which keys it bound each disk to, and the sum of the token that it saw there afterwards
   (`unlock.bound_note`, `rings.bound`). The machine's agent leaves such a binding alone and asks no Tang server about it, which may

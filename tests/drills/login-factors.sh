@@ -20,7 +20,7 @@ podman run --rm -v "$src:/src:ro,z" -v "$D:/lab:z" --entrypoint python3 "$P" -c 
 import jinja2, sys
 open("/lab/accounts.sh", "w").write(jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(open("/src/modules/accounts/accounts.sh.j2").read()).render(
     internal=True, runtime="podman", docker_dir="/lab-host", container_prefix=sys.argv[1], part="kanidm", container_ip="127.0.0.1", id_host="id.lab.test",
-    hostname="papaya", tools_image=sys.argv[2], brand="", ldap=False, second_factor=False, password_min_length=10, signup_part="signup"))' "$n" "$K/tools:$V"
+    hostname="papaya", tools_image=sys.argv[2], brand="", ldap=False, second_factor=False, self_rename=True, name_page=False, signup=False, password_min_length=10, signup_part="signup"))' "$n" "$K/tools:$V"
 sed -i "s#/lab-host#$D/stack#g" accounts.sh; mkdir -p "stack/$n-kanidm/data"
 a() { sh "$D/accounts.sh" "$@" 2>> "$D/err.log"; }
 said=0; ok() { if [ "$2" = "$3" ]; then echo "ok   $1"; else said=1; echo "FAIL $1: '$2', expected '$3'"; fi; }

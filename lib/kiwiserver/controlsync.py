@@ -862,7 +862,7 @@ ADMINS_ONLY = "Only an admin sees the network's controllers."      # (the contro
 def persons_api(fleet_dir, key=None):
     """Who has which controllers and devices ({accounts, persons, choices}, GET /api/persons)."""
     api, _key = api_for(fleet_dir, key)
-    status, out = api.call("GET", "/api/persons")
+    status, out = api.call("GET", "/api/persons?can=new-account")
     if status != 200:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
     return out

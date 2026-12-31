@@ -5963,6 +5963,8 @@ def make_app(control: Control):
             if body.get("person") not in (None, "", addone.NEW_ACCOUNT):
                 raise KiwiError("Choose an existing person or create an account.")
             body = dict(body, person=addone.NEW_ACCOUNT)
+        elif body.get("person") == addone.NEW_ACCOUNT:
+            raise KiwiError("Enter the name of the new account.")
         return add_person(request, who, body, controller)
 
     def created_fields(request):
@@ -5980,9 +5982,18 @@ def make_app(control: Control):
             reason += "."
         return "The account %s was created. %s" % (created["name"], reason) if created else reason
 
+    def makes_accounts(request):
+        """May this request make an account beside a device? A program (Kiwi, `kiwi-server control`) is offered it only when it says that
+        it knows its fields (`?can=new-account`, more words after a comma, unknown ones are no error): one of before would draw a choice
+        that it cannot send."""
+        if not allowed(request, "accounts"):
+            return False
+        program = wants_json(request) or request.url.path.startswith("/api/")
+        return not program or "new-account" in (request.query_params.get("can") or "").split(",")
+
     def add_choices(request, typed, controller=False):
         """Keep a failed submission editable even if Accounts went away while the form was open."""
-        people = control.persons().choices(user(request) if controller else "", controller, create=allowed(request, "accounts"))
+        people = control.persons().choices(user(request) if controller else "", controller, create=makes_accounts(request))
         if typed and typed.get("person") == addone.NEW_ACCOUNT:
             made = getattr(request.state, "created", None)
             if not people or not people["accounts"]:
@@ -10389,13 +10400,14 @@ def make_app(control: Control):
                             headers={"Cache-Control": "no-store"})
 
     def api_choices(request, who):
-        persons, create = control.persons(), allowed(request, "accounts")
+        persons, create = control.persons(), makes_accounts(request)
         return {"device": persons.choices(create=create), "controller": persons.choices(who, controller=True, create=create)}
 
     @app.get("/api/add")
     def api_add_kinds(request: Request):
         """What Add a phone or computer offers (addone.py): {kinds, pc_ways, groups: [{name, says, admin, default}],
-        default_group, vpn, person, new_account, roles}. `new_account` offers creation, `roles` lists the controller choices.
+        default_group, vpn, person, new_account, roles}. Asked with `?can=new-account`: `new_account` offers creation, `roles` lists the
+        controller choices, and `person` has their fields (makes_accounts).
         `says`: what the group may reach, in the Access rules page's words; `admin`: it opens the
         admin pages (only such a group may manage the network); `vpn`: the network has a VPN (a master). A way's `missing`:
         what the network lacks for it, in words, or "" (a managed desktop needs the Accounts app). `person`: the field that asks

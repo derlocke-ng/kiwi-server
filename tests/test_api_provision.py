@@ -427,11 +427,21 @@ elif sys.argv[1] == "enroll":
     os.makedirs("secrets/devices", exist_ok=True)
     open("secrets/devices/mobile.conf","w").write("[Interface]\\nPrivateKey = x\\n")
 """]
-        got = self.call("GET", "/api/add")[1]
+        for ask in ("", "?can=", "?can=something-later"):      # a Kiwi of before draws every choice it gets: it is offered no new account
+            got = self.call("GET", "/api/add" + ask)[1]
+            self.assertEqual((got["new_account"], got["roles"]), (False, []), ask)
+            self.assertNotIn("+", [c["value"] for side in got["person"].values() for f in side for c in f["choices"]], ask)
+            self.assertEqual({f["name"] for side in got["person"].values() for f in side} - {"person"}, set(), ask)
+            self.assertFalse((self.call("GET", "/api/persons" + ask)[1]["choices"]["controller"] or {}).get("new_account"), ask)
+        for where, body in (("/api/add", dict(kind="phone", name="mobile", person="+")), ("/api/invite", dict(person="+"))):
+            status, out, _h = self.call("POST", where, body)
+            self.assertIn(status, (400, 409), out)
+            self.assertIn("name of the new account", out["error"])
+        got = self.call("GET", "/api/add?can=something-later,new-account")[1]
         self.assertTrue(got["new_account"])
         self.assertEqual({r["label"] for r in got["roles"]}, {"Admin", "Tech", "Viewer", "Operator"})
         self.assertEqual(got["person"]["device"][0]["choices"][-1]["label"], "New account…")
-        self.assertTrue(self.call("GET", "/api/persons")[1]["choices"]["controller"]["new_account"])
+        self.assertTrue(self.call("GET", "/api/persons?can=new-account")[1]["choices"]["controller"]["new_account"])
         body = dict(kind="phone", name="mobile", new_account="dora", display="Dora Bell")
         status, out, headers = self.call("POST", "/api/add", body)
         self.assertEqual(status, 200, out)
@@ -507,12 +517,12 @@ elif sys.argv[1] == "enroll":
             self.assertEqual((st, list(out["wrong"])), (400, ["person"]), out)
             whose = self.c.persons()
             self.assertEqual((whose.of_devices(), "lap2" in whose.there()), ({"lap": "anna"}, False))
-            got = self.call("GET", "/api/add")[1]["person"]         # (a phone or PC with its VPN: Kiwi's own form)
+            got = self.call("GET", "/api/add?can=new-account")[1]["person"]         # (a phone or PC with its VPN: Kiwi's own form)
             self.assertEqual([c["value"] for c in got["device"][0]["choices"]], ["", "anna", "+"], got)
             self.assertEqual([c["value"] for c in got["controller"][0]["choices"]], ["*", "-", "+"], got)      # (anna has no role: nobody to choose)
             self.assertEqual((got["controller"][0]["required"], got["controller"][0]["default"]), (False, "-"))
         with mock.patch.object(persons.Persons, "accounts", lambda _s: [{"name": "anna", "role": "admin"}]):
-            got = self.call("GET", "/api/add")[1]["person"]["controller"][0]
+            got = self.call("GET", "/api/add?can=new-account")[1]["person"]["controller"][0]
             self.assertEqual(([c["value"] for c in got["choices"]], got["required"], got["default"]), (["", "anna", "*", "-", "+"], True, ""))
         with mock.patch.object(persons.Persons, "accounts", lambda _s: None), mock.patch.object(persons.Persons, "named", lambda _s: []):
             got = self.call("GET", "/api/add")[1]["person"]                       # (the accounts are not up yet)

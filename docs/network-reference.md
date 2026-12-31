@@ -882,97 +882,122 @@ unless strangers should have accounts.
 
 ## Linked networks
 
-Two Kiwi networks can be linked and share chosen services with each other: each is then
-a **linked network** of the other ([design](design/federation.md)):
+Each network keeps its own master, seed, CA, fleet file and VPN. You decide which services to share.
+See the [link design](design/federation.md) for how the two masters connect.
+
+Setup asks for **Network name** first. Leave **Name ending** blank to use a short form of the name followed by `.internal`.
+For example, *Blue Hill* gives `blue-hill.internal`. With no name, you get `home`. A domain you enter always wins.
+`.internal` is reserved for private networks. `.home`, `.corp` and `.mail` are not given out today.
+
+Kiwi gives your network a permanent outside name when you first link it or save a link file.
+Kiwi uses up to 20 letters, digits and hyphens from the name, then a hyphen and four random characters.
+For example, a network called Berg might get `berg-k7mq`.
+Kiwi spells accents and umlauts in ASCII. Without a name, it uses the first part of the domain.
+Your control node saves this name in `defaults.outside_name`. Without a control node, your computer saves it.
+Your controllers and network backup keep it. Changing the network name, domain or folder leaves it alone.
+An already linked network keeps its `our_name` in `federation.yaml` for further links too.
+
+### Link two networks
+
+If you manage both networks, run these commands. Replace `berg-k7mq` with the name the first command shows.
 
 ```bash
-kiwi-server link ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml   # the link, nothing shared yet
-kiwi-server access ~/kiwi/fleet.yaml kiwi2 cloud.papaya     # what the partner may reach here
+kiwi-server link ~/kiwi/fleet.yaml ~/kiwi2/fleet.yaml
+kiwi-server access ~/kiwi/fleet.yaml berg-k7mq cloud.papaya
 kiwi-server preview ~/kiwi/fleet.yaml && kiwi-server apply ~/kiwi/fleet.yaml
 ```
 
-Each network keeps its own fleet file, seed, CA and VPN subnet. `init` (the first-run
-setup) gives a new network a /16 at random, 10.X.0.0/16 with X from 10 to 250, not the
-home's LAN and not the VPN subnet of another network on that controller (its advanced
-question *VPN subnet* shows it).
-
-Two networks with the same VPN subnet or the same domain link all the same: each
-side sees the other under an alias that `link` picks and writes in its
-`federation.yaml` as `seen_as`, a free /16 and `<its name>.<its domain>`. Your
-devices reach the linked network's `papaya.home` as `papaya.kiwi2.home` at an address
-in the alias /16, while your own `papaya.home` stays yours. The master maps the
-alias onto the linked network's real addresses at the link, a small DNS on the master
-(`<prefix>-fed-dns`) gives the linked network's names under the alias, and the
-linked network's machines answer the alias name and carry it in their certificates.
-Nothing to set by hand; only `share`, `from` and the rest stay in the linked network's
-own words. Two other networks that use the same VPN subnet as each other cannot both be
-linked to yours. The local networks behind them do not matter: only the VPN subnets go over
-the link.
-The masters are linked by WireGuard on UDP 51822, each Pi-hole asks the other
-for the other's domain, and a linked network reaches only what it is given, in the
-same words as a group ([above](#access-rules)). `federation.yaml` next to
-the fleet file holds it as `share`; `from` there sets the Allowed IPs, the addresses of
-the linked network that may come: its groups by name, or single addresses.
-
-```yaml
-kiwi2:
-  share: [cloud.papaya, lychee, papaya:22]   # a service, a whole node, one port of a node
-  from: [devices, 10.10.0.3]                 # their group devices and one device; empty: all of them
-```
-
-When the two networks have two admins, each gives the other a link file instead
-(nothing secret in it: the public half of the link's WireGuard key, the master's public IP
-address, the VPN subnet, the domain, the groups, the CA certificate and a certificate
-request per machine):
+With two admins, exchange link files instead. Each admin saves a file and accepts the other admin's file.
+On the control page, open **Linked networks** and choose **Save…** beside *Link file*.
+The command line gets the same file from the control node.
 
 ```bash
-kiwi-server link ~/kiwi/fleet.yaml --invite kiwi.card.yaml   # send this file to the other
-kiwi-server link ~/theirs/fleet.yaml --accept kiwi.card.yaml # they accept it and get their own file beside it
-kiwi-server link ~/kiwi/fleet.yaml --accept theirs.card.yaml # and you take theirs
+kiwi-server link ~/kiwi/fleet.yaml --invite mine.card.yaml
+kiwi-server link ~/kiwi/fleet.yaml --accept theirs.card.yaml
 ```
 
-When the network has a control node, `--invite` writes the link file that the control
-node makes from its own data, the same file as **Save…** beside *Link file* under *Linked networks*.
+The file contains the master's address, public link key, VPN subnet, domain, groups, CA certificate and certificate requests.
+It contains no secrets. Kiwi checks the link key to tell your own file from the other network's.
+A restored backup has the same key, so you cannot link the copy to the original.
+Kiwi also refuses to link two networks with different keys and the same outside name. This happens when one network's fleet file
+was copied from the other's. On a controller of the network that has no links yet, delete the line `outside_name:` under `defaults:`
+in `fleet.yaml` and run `kiwi-server control push FLEET`. Its next link file has a new name.
+When you accept a link file, the command writes your reply beside it unless your link file is already there.
 
-A link file names your network after its folder (`~/kiwi`: kiwi). A network with a control
-node is named after its domain's first label instead (`kiwi2.home`: kiwi2), on the node and
-on your computers alike. Once linked, the name stays: `federation.yaml` keeps it with each
-link (`our_name`), because a linked network of your domain sees yours under it.
+The masters connect over WireGuard on UDP port 51822. A new link shares nothing.
+Use [Access rules](#access-rules) or edit `federation.yaml` beside the fleet file.
+In this example, the other network's devices and one address can reach a service, a machine and an SSH port.
+
+```yaml
+berg-k7mq:
+  share: [cloud.papaya, lychee, papaya:22]
+  from: [devices, 10.10.0.3]
+```
+
+An empty `from` allows the entire linked network. Apply the changes on both sides.
+
+### Matching names
+
+Two networks can have the same name, folder, domain and VPN subnet.
+Setup picks a random VPN subnet of the form `10.X.0.0/16`, with X from 10 to 250.
+It avoids the home LAN and the VPN subnets on this controller. The advanced **VPN subnet** question shows the choice.
+Each master translates a matching subnet to a free /16 and records it in `seen_as.mesh`.
+Two partners of yours still need different VPN subnets from each other.
+Only the VPN subnets cross the link, so the LANs behind them can overlap.
+
+If the domains match, a new link uses the partner's outside name under your own domain.
+If both use `home`, your `papaya.home` stays yours. You reach the other network's machine as `papaya.berg-k7mq.home`.
+Kiwi records `berg-k7mq.home` in `seen_as.domain`. Existing links keep their names.
+Your master's Pi-hole sends these queries to its DNS proxy (`<prefix>-fed-dns`).
+The proxy asks the other network for `papaya.home` and gives you the translated address.
+The partner's web server answers under the name you use. Keep the original names in `share` and `from`.
+Several linked networks can have your domain. All of them call your machine by the same name, and each one's devices get the certificate
+that their own CA signed. The machine's web server picks it by the address that network's connections come from.
 
 ### A linked network's certificates on your devices
 
-A linked network's services carry certificates of its own CA. Your devices trust them once
-they import that CA. Since 2.222.0 `link` keeps the linked network's CA in
-`federation.yaml` (`ca:`). It is offered to your devices only when its name constraint
-permits nothing but the linked network's own domain, so it can sign nothing of yours:
+**Matching domains.** Your own CA signs the names your devices use for the partner's machines.
+For example, it can sign `papaya.berg-k7mq.home` even if it can sign only names under `home`.
+Your devices have nothing to import. Kiwi withholds the partner's CA because it could sign your own names.
 
-- the control page: *Linked networks*, a download with the CA's fingerprint;
-- Kiwi Server: the area *Linked networks*, *CA certificate*, *Save…*;
-- `kiwi-server link ~/kiwi/fleet.yaml --ca kiwi2` prints it;
-- `kiwi-server connect` puts it into this controller's browsers, beside your own CA.
+Since 2.226.0, linking both fleets on one computer signs these certificates in both directions.
+If a machine has no certificate yet, apply it first and run the link command again.
+Apply the machines after signing so their web servers show the new certificates.
 
-A linked network with your own domain (translated at the link) gets its names signed by
-your CA instead: `link` signs the names your devices use for its machines, and its
-machines show that certificate on them. Apply its machines afterwards. Between two
-admins (2.227.0) the link files carry the requests: `--accept` of the other network's link
-file writes `<you>.signed-for-<partner>.yaml` beside it; send it back, and the other admin
-takes it with `kiwi-server link THEIR-FLEET --accept` that file. When both networks have a
-control node, the certificates also go over the link without a file, are signed again before they
-run out, and follow a [rotation of the CA](design/rotate-ca-vpn.md). On the control page,
-*Link network* shows that file once under *Return to* followed by the other network's name.
-Press **Download**
-or **Copy** and send it to the other admin to import as a link file. Its own CA is not
-offered: it could sign your names. Networks linked before 2.222.0 bring their CA when they
-are linked again: on the control page, *CA certificate* says that their link file brought
-none, and *Their link file…* leads to *Link a network*, where their link file is taken again.
+Since 2.227.0, admins can exchange certificate requests in their link files.
+When you accept a file, **Return to** shows the reply once. Choose **Download** or **Copy** and send it back.
+On the command line, `--accept` writes `<you>.signed-for-<partner>.yaml` beside the link file.
+The other admin accepts that file with `kiwi-server link THEIR-FLEET --accept FILE` and applies the machines.
+If a machine had no certificate, exchange fresh files after its first apply.
+
+When both networks have a control node, the masters also exchange requests and certificates over the link.
+You can skip sending the signed file back. The nodes renew certificates before expiry and follow a [CA rotation](design/rotate-ca-vpn.md).
+
+**Different domains.** Each machine keeps its usual name. Each device that visits the other network imports its CA once.
+Without it, the browser warns. Since 2.222.0, Kiwi saves the partner's CA in `federation.yaml` under `ca`.
+Kiwi offers it only when its rules limit it to the partner's private domain or names below it.
+It must exclude your domains and names above or below them. The control page explains why a CA is unavailable.
+
+- On the control page, open **Linked networks** to check the fingerprint and download the CA certificate.
+- In Kiwi Server, open **Linked networks** and choose **Save…** beside **CA certificate**.
+- Run `kiwi-server connect` to import the offered certificates into this controller's browsers alongside your own CA.
+- To save the certificate from the command line, run the following command.
+
+```bash
+kiwi-server link ~/kiwi/fleet.yaml --ca berg-k7mq > berg.pem
+```
+
+Links from before 2.222.0 may lack the CA. **CA certificate** tells you if the old file brought none.
+Choose **Their link file…** and accept a new file under **Link a network**.
 
 ### End a link
 
-On the control page and in Kiwi Server: *Linked networks*, the **⋮** of the network, **End link…**. The question names what stops. On the
-command line:
+On the control page or in Kiwi Server, open **Linked networks** and choose **End link…** from the network's **⋮** menu.
+Kiwi tells you what will stop and asks for confirmation.
+The command line asks the same question. Use `--dry-run` to preview the changes or `--yes` to skip the question.
 
 ```bash
-kiwi-server link ~/kiwi/fleet.yaml --end kiwi2     # says what stops, then asks (--yes: does not ask, --dry-run: only says it)
+kiwi-server link ~/kiwi/fleet.yaml --end berg-k7mq
 ```
 
 It works for a link the other network never joined, too. The linked network leaves `federation.yaml` and the rules of the VPN groups, and
@@ -996,9 +1021,13 @@ can share a file or folder with a person of the other: *Share*, then the person'
 - Nobody needs an account on the other Nextcloud, and neither side sees the other's people, address books or other files.
 - The two servers talk to each other directly: apply both nodes after linking, so that each has the route to the other
   network and its CA certificate, and a site's gateway machine too, so that its DNS server knows the other network's names. Both networks need a control node, whose apply sets the nodes up to ask the masters for names.
-- Two networks with the same domain (both `home`) can link, but their Nextclouds cannot share: each calls itself by a
-  name that means another machine on the other side.
+- When both networks have the same domain, use the other network's outside name in the ID: `NAME@cloud.NODE.berg-k7mq.home`.
+  Your own people give theirs with your outside name in the same way. Nextcloud's own settings page shows the ID without it.
 - After an interruption of the link, Nextcloud looks after a share that did not answer once in ten minutes.
+- End the shares before you end the link. After *End link* a shared folder stays in both people's lists: the owner keeps the files,
+  the other person can no longer open them. Linking the two networks again brings the folder back within ten minutes.
+- A Nextcloud keeps what it learned about another server for a day. When both networks have the same domain, update and apply
+  both nodes before the first share.
 - Nextcloud takes five new shares in 20 minutes from another server; the next one fails with *Failed to create share*.
 
 ### Another exit every day

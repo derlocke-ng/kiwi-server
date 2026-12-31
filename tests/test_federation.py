@@ -55,7 +55,7 @@ class Linked(server.Base):
         data = yaml.safe_load(util.read_text(b))
         data["defaults"]["domain"] = "kiwi"
         server.write(b, yaml.safe_dump(data))
-        alias = federation.alias_label(os.path.basename(self.tmp)) + ".kiwi"
+        alias = "here-abcd.kiwi"
         federation.write(other, "first", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "mesh": "10.11.0.0/16",
                                           "domain": "kiwi", "seen_as": {"domain": alias}})
         path = os.path.join(other, federation.FILE)
@@ -129,23 +129,23 @@ class Linked(server.Base):
         for command in ("link", "federate"):
             rc, _out, err = self.run_cli(command, self.tmp, other, "--exit", "family")
             self.assertEqual(rc, 0, err)
-            self.assertEqual(federation.partners(self.tmp)["other"]["exit"], ["family"])
-            self.assertTrue(federation.partners(other)[os.path.basename(self.tmp)]["internet"])
+            self.assertEqual(federation.partners(self.tmp)["other-efgh"]["exit"], ["family"])
+            self.assertTrue(federation.partners(other)["here-abcd"]["internet"])
 
     def test_a_new_link_file_keeps_our_address_and_ca_history(self):
         a, b, other = self.two_fleets()
         self.assertEqual(self.run_cli("link", a, b)[0], 0)
         path = os.path.join(self.tmp, federation.FILE)
         data = yaml.safe_load(util.read_text(path))
-        data["other"].update({"as": "10.9.255.7", "from": ["devices"], "share": ["cloud.papaya"],
+        data["other-efgh"].update({"as": "10.9.255.7", "from": ["devices"], "share": ["cloud.papaya"],
                               "ca_was": "previous", "ca_since": "2026-12-22"})
         server.write(path, federation.dump(data))
         card = os.path.join(other, "moved.yaml")
-        new = dict(data["other"], endpoint="gate.example.org", public_key="B" * 43 + "=", groups={"devices": "10.10.5.0/24"})
-        server.write(card, federation.card_text("other", new))
+        new = dict(data["other-efgh"], endpoint="gate.example.org", public_key="B" * 43 + "=", groups={"devices": "10.10.5.0/24"})
+        server.write(card, federation.card_text("other-efgh", new))
         rc, out, err = self.run_cli("link", a, "--accept", card)
         self.assertEqual(rc, 0, err)
-        got = federation.partners(self.tmp)["other"]
+        got = federation.partners(self.tmp)["other-efgh"]
         self.assertEqual((got["endpoint"], got["public_key"], got["from"]), (new["endpoint"], new["public_key"], ["10.10.5.0/24"]))
         self.assertEqual((got["as"], got["ca_was"], got["ca_since"]), ("10.9.255.7", "previous", "2026-12-22"))
         self.assertIn("Shares kept", out)
@@ -155,8 +155,9 @@ class Linked(server.Base):
         card = os.path.join(other, "moved.yaml")
         self.assertEqual(self.run_cli("link", b, "--invite", card)[0], 0)
         with mock.patch.object(cli, "to_control_node", return_value=True), mock.patch.object(controlsync, "push_api"), \
-                mock.patch.object(controlsync, "pull_api"), mock.patch.object(controlsync, "link_accept_api",
-                    return_value={"network": "other", "share": ["cloud.papaya"]}):
+                mock.patch.object(controlsync, "pull_api"), \
+                mock.patch.object(controlsync, "link_accept_api",
+                    return_value={"network": "other-efgh", "share": ["cloud.papaya"]}):
             rc, out, err = self.run_cli("link", a, "--accept", card)
         self.assertEqual(rc, 0, err)
         self.assertIn("Shares kept", out)
@@ -167,11 +168,11 @@ class Linked(server.Base):
         self.assertEqual(self.run_cli("link", a, b)[0], 0)
         path = os.path.join(self.tmp, federation.FILE)
         data = yaml.safe_load(util.read_text(path))
-        data["other"]["from"] = ["devices"]
+        data["other-efgh"]["from"] = ["devices"]
         before = federation.dump(data)
         server.write(path, before)
         card = os.path.join(other, "changed.yaml")
-        server.write(card, federation.card_text("other", dict(data["other"], groups={})))
+        server.write(card, federation.card_text("other-efgh", dict(data["other-efgh"], groups={})))
         rc, _out, err = self.run_cli("link", a, "--accept", card)
         self.assertNotEqual(rc, 0)
         self.assertIn("devices", err)
@@ -266,16 +267,16 @@ class Linked(server.Base):
         certs.ensure_ca(ca, key_type="ecdsa-p256")
         certs.ensure_host_cert(ca, "papaya.kiwi")
         card = os.path.join(renamed, "mine.yaml")
-        for args in ((b, "--invite", card), (a, "--accept", card), (b, "--accept", os.path.join(renamed, os.path.basename(self.tmp) + ".card.yaml"))):
+        for args in ((b, "--invite", card), (a, "--accept", card), (b, "--accept", os.path.join(renamed, "here-abcd" + ".card.yaml"))):
             rc, _out, err = self.run_cli("link", *args)
             self.assertEqual(rc, 0, err)
-        domain = federation.seen(federation.partners(self.tmp)["My_Net"])[1]
-        self.assertEqual(domain, "my-net.kiwi")
+        domain = federation.seen(federation.partners(self.tmp)["other-efgh"])[1]
+        self.assertEqual(domain, "other-efgh.kiwi")
         fleet = config.Fleet.load(b)
         rules = fleet.hosts["papaya"].cfg["node"]["reverse-proxy"]["federation"]
         self.assertEqual(rules["alias"]["as"], domain)
-        name = os.path.basename(self.tmp)
-        rc, _out, err = self.run_cli("link", b, "--accept", os.path.join(renamed, name + ".signed-for-My_Net.yaml"))
+        name = "here-abcd"
+        rc, _out, err = self.run_cli("link", b, "--accept", os.path.join(renamed, name + ".signed-for-other-efgh.yaml"))
         self.assertEqual(rc, 0, err)
         self.assertEqual(linkinfo.told(fleet)[name]["requests"], {})
 
@@ -330,7 +331,7 @@ class Linked(server.Base):
         server.write(old, certs.sign_for(ca, key, [alias, "*." + alias]))
         federation.write(self.tmp, "other", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "mesh": "10.10.0.0/16",
                                              "domain": "home", "seen_as": {"domain": "other.home"}}, our_name="here")
-        self.assertIsNone(cli.alias_cert(config.Fleet.load(f.path).hosts["web"], key, alias))
+        self.assertEqual(cli.alias_certs(config.Fleet.load(f.path).hosts["web"], key, alias), {})
         self.assertTrue(os.path.isfile(old))
 
 

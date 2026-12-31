@@ -5,7 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
-from kiwiserver import clientagent
+import fake_token
+from kiwiserver import clientagent, unlock
 from fake_luks import Disks
 
 
@@ -67,6 +68,22 @@ retire_slots "$1"
     def log(self):
         with open(self.home + "/log") as f:
             return f.read()
+
+    def test_emergency_answer_cannot_retire_the_only_password(self):
+        del self.before["slots"]["7"]
+        self.set_head()
+        pins = [{"url": url, "adv": {}} for url in ("http://a", "http://b")]
+        tree = unlock.tree_of(pins, 2, pins[:1])
+        fake_token.reader(self.home + "/bin", "echo '%s'" % fake_token.token(tree))
+        self.assertEqual(self.retire(), "proof")
+        self.assertEqual(self.d.head(), self.before)
+        self.assertNotIn("luksKillSlot", self.log())
+        self.d.script("clevis", """case $1 in
+            decrypt) [ "$(cat)" = "%s" ] ;;
+            luks) case $2 in list) echo '1: sss {"t":1,"pins":{"tang":[{}]}}' ;; pass) echo of-tang ;; esac ;;
+        esac""" % fake_token.token(tree["pins"]["sss"][0]))
+        self.assertEqual(self.retire(), "done")
+        self.assertEqual(set(self.d.head()["slots"]), {"1"})
 
     def test_tang_and_personal_slots_stay(self):
         self.assertEqual(self.retire(), "done")

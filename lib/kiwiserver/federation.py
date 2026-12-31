@@ -34,6 +34,7 @@ import hashlib
 import ipaddress
 import os
 import re
+import secrets
 
 import yaml
 
@@ -209,12 +210,33 @@ def _links(fleet_dir):
     return data if isinstance(data, dict) else {}
 
 
-def network_name(fleet_dir, domain=""):
-    """This network's name in its link files. A linked network knows it by it (as <name>.<domain> when it has
-    this network's domain, and signs its machines' names under it), so once linked it stays: each link keeps
-    the name it was made with (our_name); links made before that kept none: its folder's, as then. Not linked
-    yet: its folder's (~/kiwi2: kiwi2), unless the network has a control node, whose folder (/fleet) says
-    nothing of it: its domain's first label then, on the node and on its computers alike."""
+def ensure_name(fleet):
+    """Only link writers call this. Read again under the lock in case another writer got there first. A network that is linked keeps
+    the name its links use: they would go on under it, and the invitation after the last of them under another one."""
+    from . import fleettext
+    with util.dir_lock(fleet.dir, None):
+        text = util.read_text(fleet.path)
+        data = yaml.safe_load(text)
+        defaults = dict(data.get("defaults") or {})
+        if defaults.get("outside_name"):
+            if not _NAME.fullmatch(str(defaults["outside_name"])):
+                raise KiwiError("The outside name in the fleet file is invalid.")
+            return str(defaults["outside_name"])
+        domain = str(defaults.get("domain") or "home").strip(".").split(".")[0]
+        label = config.dns_label(config.network_label(defaults.get("network_label"))) or config.dns_label(domain) or "home"
+        name = network_name(fleet.dir, outside="") if _links(fleet.dir) else ""
+        if not _NAME.fullmatch(name):
+            name = label + "-" + "".join(secrets.choice("abcdefghjkmnpqrstuvwx23456789") for _ in range(4))
+        updated = fleettext.put(text, ["defaults", "outside_name"], name)
+        if updated is None:
+            data["defaults"] = dict(defaults, outside_name=name)
+            updated = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=1000)
+        util.write_text(fleet.path, updated, 0o600)
+        return name
+
+
+def network_name(fleet_dir, domain="", outside=None):
+    """Read the name without making one. Links made before our_name used the folder."""
     folder = os.path.basename(os.path.abspath(fleet_dir).rstrip("/"))
     links = _links(fleet_dir)
     kept = [str(x["our_name"]) for x in links.values() if isinstance(x, dict) and x.get("our_name")
@@ -223,6 +245,13 @@ def network_name(fleet_dir, domain=""):
         return max(kept, key=kept.count)        # one name in every link; else the most common, the first of those
     if links:
         return folder
+    if outside is None:
+        path = os.path.join(fleet_dir, "fleet.yaml")
+        if os.path.isfile(path):
+            defaults = (yaml.safe_load(util.read_text(path)) or {}).get("defaults") or {}
+            outside = defaults.get("outside_name")
+    if outside and _NAME.fullmatch(str(outside)):
+        return str(outside)
     if os.environ.get("KIWI_CONTROL_HOST") or fleetstate.kept_elsewhere(fleet_dir):
         label = str(domain or "").strip(".").split(".")[0].lower()
         if LABEL.fullmatch(label):
@@ -305,8 +334,7 @@ def field_problems(name, spec, card=True):
 
     numbers = r"0-9A-Fa-f.:/\[\]"
     if not (_NAME.fullmatch(name if isinstance(name, str) else "") if card else only(r"A-Za-z0-9._-", name)):
-        bad.append("its name is made of letters, digits, dots, dashes and underscores (a network's name is its "
-                   "folder's: the other side renames it)")
+        bad.append("Its name can contain letters, digits, dots, dashes and underscores.")
     endpoint = spec.get("endpoint")
     if not ((_address(endpoint) or _HOST.fullmatch(endpoint if isinstance(endpoint, str) else "")) if card
             else only(r"A-Za-z0-9.:_\[\]-", endpoint)):
@@ -423,8 +451,9 @@ def ca_offer(entry, own_domain, permitted, side="cli"):
 def for_nodes(found, own_domain, ranges=()):
     """What a node needs to ask a linked network's services itself (StackSpec.linked in kiwi-modules), as Nextcloud does for a
     share between two clouds: the VPN subnet it sees the network at, and its CA where `ca_offer` offers it; while that CA
-    rotates also the one before. `ranges`: [(what, network)] of this node; a linked network whose addresses are among them is
-    left out: the node's own LAN or containers would go to it. (what they have for it, by `clash`)"""
+    rotates also the one before; and `domain`, what it is called here, when it has this network's own domain. `ranges`: [(what,
+    network)] of this node; a linked network whose addresses are among them is left out: the node's own LAN or containers would
+    go to it. (what they have for it, by `clash`)"""
     from . import certs
     out = []
     for name, p in sorted((found or {}).items()):
@@ -437,6 +466,8 @@ def for_nodes(found, own_domain, ranges=()):
                 continue
         if not clash(p, ranges):
             out.append({"name": name, "mesh": seen(p)[0], "cas": cas})
+            if (p.get("seen_as") or {}).get("domain"):
+                out[-1]["domain"] = seen(p)[1]
     return out
 
 
@@ -580,6 +611,12 @@ def inject(fleet_dir, data):
             rules = node_rules(found, name, domain)
             if alias:                    # a partner sees this network as <its name>.<domain>: its nginx answers that too
                 rules = dict(rules or {}, alias={"domain": domain, "as": alias})
+                same = {n: p["as"] for n, p in found.items() if str(p.get("domain") or "").lower() == str(domain).lower()}
+                others = [p["as"] for n, p in found.items() if n not in same]
+                if len(same) > 1 or others:     # several do, each with a CA of its own: which address is whose
+                    rules["alias"]["from"] = same
+                if others:      # the partners of another domain, which trust this network's own CA (Renderer.outside_records)
+                    rules["alias"]["others"] = others
             if rules:
                 block["reverse-proxy"] = dict(block.get("reverse-proxy") or {}, federation=rules)
 
@@ -632,6 +669,10 @@ def proposed(fleet_dir, partner, entry, our_name=None, flags=None, now=None):
     data = (yaml.safe_load(util.read_text(p)) or {}) if os.path.isfile(p) else {}
     partner = linked_as(data, partner, entry) or partner
     old = data.get(partner) or {}
+    # A copied fleet file repeats the name and the subnet. Never give another network's keys the old shares. (The same address: the
+    # network set up anew there, taken as before.)
+    if old.get("ca") and entry.get("ca") and all(old.get(k) != entry.get(k) for k in ("public_key", "ca", "endpoint")):
+        raise KiwiError("Another network has the same outside name as %s. The existing link stays as it is." % partner)
     if old and all(old.get(k) != entry.get(k) for k in ("mesh", "endpoint", "public_key")):
         raise KiwiError("%s is already the name of the linked network at %s. Give the other one a different name, or, when "
                         "it is the same network set up anew, end the old link first." % (partner, old.get("endpoint")))

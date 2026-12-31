@@ -59,6 +59,8 @@ trap reply EXIT
 
 def encrypted_disk(write, home, cut=""):
     """One password per line. A Tang binding opens its own slot, even after another slot is removed."""
+    import fake_token
+    fake_token.reader(home + "/bin", "echo %s" % fake_token.token(fake_token.ONE))
     for command, script in {
         "findmnt": 'case "$*" in *FSTYPE*) echo ext4 ;; *) echo /dev/mapper/root ;; esac',
         "lsblk": 'case "$*" in *NAME,TYPE*) echo "/dev/mapper/root crypt"; echo "/dev/vda3 part" ;; *) echo "/dev/vda3 crypto_LUKS" ;; esac',

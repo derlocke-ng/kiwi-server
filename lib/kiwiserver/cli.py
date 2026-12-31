@@ -160,32 +160,37 @@ def host_aliases(host):
     return []
 
 
-def alias_cert(host, key, alias):
-    """The certificate a partner's CA signed for this machine's name under that partner's alias
-    (secrets/ca/hosts/<hostname>/alias-<partner>.pem, `federate` writes it), when it fits: this
-    machine's key now (a new key leaves nginx unable to start with the old one), both names, and
-    not run out. None: the alias name shows the machine's own certificate, as before."""
+def alias_certs(host, key, alias):
+    """{linked network: the certificate its CA signed for this machine's name under `alias`, what those networks call this one}
+    (secrets/ca/hosts/<hostname>/alias-<partner>.pem, `federate` writes it), each one that fits: this machine's key now (a new key
+    leaves nginx unable to start with the old one), both names, not run out, and nginx can read it. One that does not is said and
+    left out, and the others stay. {}: the alias name shows the machine's own certificate."""
     import glob
-    mine = None
+    mine, out = None, {}
     linked = fedmod.partners(host.fleet.dir)
     for path in sorted(glob.glob(os.path.join(os.path.dirname(key), "alias-*.pem"))):
         partner = os.path.basename(path)[len("alias-"):-len(".pem")]
         if partner not in linked or str(linked[partner].get("domain") or "").lower() != host.domain.lower():
             continue        # the file stays when a link goes, but another network's devices do not trust it
-        pem = util.read_text(path)
         mine = mine or certs.public_key(key, private=True)
-        if certs.public_key(pem) != mine:
-            util.warn("%s: the certificate %s signed for %s is for its old key: link again (kiwi-server link) for a "
-                      "new one; until then that name shows this network's own" % (host.name, partner, alias))
-        elif not {alias, "*." + alias} <= set(certs.cert_names(path)):
-            util.warn("%s: the certificate %s signed is for other names than %s: link again" % (host.name, partner, alias))
-        elif not certs.cert_valid(path, 0):
-            util.warn("%s: the certificate %s signed for %s has run out: link again" % (host.name, partner, alias))
-        else:
-            if not certs.cert_valid(path, 30):
-                util.warn("%s: the certificate %s signed for %s runs out within 30 days: link again" % (host.name, partner, alias))
-            return pem
-    return None
+        try:
+            pem = util.read_text(path)
+            if certs.public_key(pem) != mine:
+                util.warn("%s: the certificate %s signed for %s is for its old key: link again (kiwi-server link) for a "
+                          "new one; until then that name shows this network's own" % (host.name, partner, alias))
+            elif not {alias, "*." + alias} <= set(certs.cert_names(path)):
+                util.warn("%s: the certificate %s signed is for other names than %s: link again" % (host.name, partner, alias))
+            elif not certs.cert_valid(path, 0):
+                util.warn("%s: the certificate %s signed for %s has run out: link again" % (host.name, partner, alias))
+            elif not certs.loads(pem, key):
+                raise KiwiError("a web server would not start with it")
+            else:
+                if not certs.cert_valid(path, 30):
+                    util.warn("%s: the certificate %s signed for %s runs out within 30 days: link again" % (host.name, partner, alias))
+                out[partner] = pem
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("%s: the certificate %s signed for %s cannot be used (%s): link again" % (host.name, partner, alias, str(e).splitlines()[0][:160]))
+    return out
 
 
 def linked_networks(fleet):
@@ -840,6 +845,18 @@ class Renderer:
         self.scan()
         return self._records
 
+    def outside_records(self):
+        """{name: address}: the names that linked networks of this network's own domain have for a machine with Nextcloud, when a
+        network of another domain is linked too. Nextcloud signs what it asks other servers under one name for all of them, that
+        one (kiwi-modules' cloud), and each of them asks for the key there: the other domain's network asks this one's DNS."""
+        at, out = {n: ip for ip, n in self.dns_records()}, {}
+        for h in self.fleet.hosts.values():
+            al = (((h.module_settings or {}).get("reverse-proxy") or {}).get("federation") or {}).get("alias") or {}
+            if al.get("others") and "cloud" in (h.modules or []):
+                end = "." + al["domain"]
+                out.update({n[:-len(end)] + "." + al["as"]: at[n] for n in self._names.get(h.hostname, []) if n in at and n.endswith(end)})
+        return out
+
     def use_cache(self, host, role):
         """The cache node of this host's site, when the fleet has one, as the host's registry mirrors and package proxy,
         unless the fleet file sets them (docs/design/local-first.md). Whether it is on the host's own LAN the host finds out
@@ -931,10 +948,19 @@ class Renderer:
         host.module_settings["reverse-proxy"]["tls_fullchain"] = "fullchain.pem"
         host.module_settings["reverse-proxy"]["tls_privkey"] = "privkey.pem"
         aliases = host_aliases(host)
-        pem = alias_cert(host, key, aliases[0]) if aliases else None
-        if pem:         # the name a partner gives it, with a certificate the partner's CA signed
-            mf["reverse-proxy/alias_fullchain"] = pem.encode()
-            host.module_settings["reverse-proxy"]["alias_fullchain"] = "alias-fullchain.pem"
+        signed = alias_certs(host, key, aliases[0]) if aliases else {}
+        if signed:      # the name a partner gives it, with a certificate the partner's CA signed
+            settings = host.module_settings["reverse-proxy"]
+            mf["reverse-proxy/alias_fullchain"] = next(iter(signed.values())).encode()
+            settings["alias_fullchain"] = "alias-fullchain.pem"
+            # several of them call it the same: each one's devices get what their own CA signed, anyone else the first
+            at = ((settings.get("federation") or {}).get("alias") or {}).get("from") or {}
+            chains = {at[n]: pem for n, pem in signed.items() if at.get(n)}
+            if "cloud" in host.modules:         # (outside_records: a linked network of another domain asks for this name too)
+                chains.update({ip: util.read_text(full) for ip in settings["federation"]["alias"].get("others") or ()})
+            if len(chains) > 1:
+                settings["alias_chains"] = chains
+                settings["alias_key"] = hashlib.sha256(certs.public_key(key, private=True).encode()).hexdigest()[:16]
 
     def ca_cert(self, host):
         """The fleet CA, embedded so the machine trusts the others' services.
@@ -1050,6 +1076,9 @@ class Renderer:
             host.module_settings["control"]["image"] = CONTROL_IMAGE_MAJOR.rsplit(":", 1)[0] + ":" + release
             # the same image as the settings name it: the data print names it so (roles.render_script)
             host.release_image = (host.module_settings["control"]["image"], CONTROL_IMAGE_MAJOR)
+        if "dns" in host.modules and self._partners and (outside := self.outside_records()):
+            dns = host.module_settings["dns"]
+            dns["extra_records"] = dict(outside, **(dns.get("extra_records") or {}))     # (what somebody wrote for such a name wins)
         if role.node_type != "master" and "dns" in host.modules and self._partners:
             # a node's Pi-hole asks its master for the linked networks' names (the master asks the partner)
             host.module_settings["dns"]["partner_domains"] = sorted({fedmod.seen(p)[1] for p in self._partners.values() if fedmod.seen(p)[1]})
@@ -3617,11 +3646,11 @@ def inputs_key(fleet, ms, hosts=True):
     for f in sorted(os.listdir(folder)):
         if f.endswith((".yaml", ".yml")):
             if f == os.path.basename(fleet.path):
-                # The display name is not a render input. host_print covers machines separately.
+                # The network's names alone do not change a render. host_print covers machines separately.
                 data = dict(fleet.raw)
                 if not hosts:
                     data.pop("hosts", None)
-                data["defaults"] = {k: v for k, v in fleet.defaults_raw.items() if k != "network_label"}
+                data["defaults"] = {k: v for k, v in fleet.defaults_raw.items() if k not in ("network_label", "outside_name")}
                 put("file", f, json.dumps(data, sort_keys=True, default=str))
                 continue
             with open(os.path.join(folder, f), "rb") as fh:
@@ -4415,7 +4444,7 @@ def ring_tree_files(fleet, roles, ms, h):
         tree = unlock.tree_of(pins(h.name), int(cfg.get("threshold") or 1), pins(h.name + ".now") if unlock.emergency(h) else None)
     except (KeyError, KiwiError, ValueError, TypeError):
         return {}
-    return {RING_TREE if unlock.agent_may_move(h) else RING_KEYS: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644),
+    return {RING_TREE if unlock.agent_may_move(h) else RING_KEYS: ((unlock.tree_text(tree) + "\n").encode(), 0o644),
             RING_WAY: ((unlock.way_print(tree) + "\n").encode(), 0o644)}
 
 
@@ -14454,6 +14483,11 @@ def _federation_side(args, path):
     """(fleet, its name, what a partner needs to know of it) for one fleet file."""
     a = argparse.Namespace(**dict(vars(args), fleet=path))
     fleet, roles, ms = load(a)
+    outside = fleet.defaults_raw.get("outside_name")
+    remote = to_control_node(fleet.dir)
+    if args.other and not outside and remote:
+        outside = invite_on_node(a)
+        fleet, roles, ms = load(a)
     masters = [h for h in fleet.hosts.values() if h.role in roles and roles[h.role].node_type == "master" and not h.standby_of]
     if len(masters) != 1:
         raise KiwiError("%s: a linked network needs exactly one master, found %d" % (path, len(masters)))
@@ -14467,12 +14501,22 @@ def _federation_side(args, path):
     # names, and it is what the partner checks the certificates this network signs for it against.
     # Made here when the fleet has none yet, as its first render would.
     tls = fleet.defaults.get("tls") or {}
-    ca = os.path.join(_fleet_ca(fleet, make=tls.get("auto", True) is not False), "kiwiCA.pem")
-    return fleet, fedmod.network_name(fleet.dir, fleet.defaults.get("domain")) or h.name, {
+    make = tls.get("auto", True) is not False and not (remote and args.accept)
+    ca = os.path.join(_fleet_ca(fleet, make=make), "kiwiCA.pem")
+    if not args.accept and not remote:
+        outside = fedmod.ensure_name(fleet)
+    return fleet, fedmod.network_name(fleet.dir, h.domain, outside) or h.name, {
         "endpoint": str(vs["wg_host"]), "public_key": fedmod.public_key(vs["federation_secret"]),
         "mesh": h.role_settings.get("mesh_subnet") or h.role_settings_raw.get("mesh_subnet") or "10.8.0.0/16",
         "domain": h.domain, "dns": vs.get("server_ip") or "", "groups": groups,
         "ca": util.read_text(ca) if os.path.isfile(ca) else ""}
+
+
+def _check_link(name, entry, them, theirs):
+    if entry["public_key"] == theirs["public_key"]:
+        raise KiwiError("This link file is your own network's. Take the other network's.")
+    if name == them:
+        raise KiwiError("Both networks have the same outside name. Kiwi did not link them.")
 
 
 def _seen_as(fleet, entry, them, theirs):
@@ -14510,7 +14554,9 @@ def _seen_as(fleet, entry, them, theirs):
         if label in fleet.hosts:
             raise KiwiError("%s would be seen here as %s.%s, which is the name of this network's machine %s: rename "
                             "one of them" % (them, label, entry["domain"], label))
-        out["domain"] = "%s.%s" % (label, entry["domain"])
+        # (the name it had goes on, but not one under a former domain of this network: the CA may not sign that)
+        kept = str(had.get("domain") or "")
+        out["domain"] = kept if kept.lower().endswith("." + str(entry["domain"]).lower()) else "%s.%s" % (label, entry["domain"])
     domain = str(out.get("domain") or theirs.get("domain") or "").lower().strip(".")
     for n, x in others.items():
         if domain and fedmod.seen(x)[1].lower().strip(".") == domain:
@@ -14560,6 +14606,7 @@ def _sign_requests(fleet, name, them, alias, requests, folder):
     for short, req in sorted(requests.items()):
         try:
             signed[short] = certs.sign_request(ca, req, ["%s.%s" % (short, alias), "*.%s.%s" % (short, alias)])
+            linkinfo.keep_signed(fleet, them, short, signed[short])
         except KiwiError as e:
             util.warn("%s's %s is not signed: %s" % (them, short, e))
     if signed:
@@ -14600,7 +14647,7 @@ def _take_signed(fleet, name, raw, path):
         raise KiwiError("%s: none of these certificates was taken" % path)
 
 
-def _alias_certs(signer, owner, seen, signer_name):
+def _alias_certs(signer, owner, seen, signer_name, owner_name):
     """`signer` sees `owner` under a domain of its own (seen_as.domain, translated at the link): the
     signer's CA signs, for the key of each of the owner's machines that has a certificate, the names
     the signer's devices use (papaya.kiwi2.home, *.papaya.kiwi2.home), into the owner's secrets
@@ -14625,10 +14672,11 @@ def _alias_certs(signer, owner, seen, signer_name):
         short = h.hostname[:-len(domain) - 1]
         pem = certs.sign_for(signer_ca, key, ["%s.%s" % (short, alias), "*.%s.%s" % (short, alias)])
         util.write_text(os.path.join(owner_ca, "hosts", h.hostname, "alias-%s.pem" % signer_name), pem, 0o644)
+        linkinfo.keep_signed(signer, owner_name, short, pem)
         signed.append(h.name)
     if signed:
         util.say("%s's CA signed what its devices call %s's machines (%s): apply them for their pages to be trusted there"
-                 % (signer_name, fedmod.network_name(owner.dir, owner.defaults.get("domain")), ", ".join(signed)))
+                 % (signer_name, owner_name, ", ".join(signed)))
     if later:
         util.say("%s: no certificate of their own yet; after their first apply, link again for theirs" % ", ".join(later))
 
@@ -14649,28 +14697,30 @@ def link_on_node(fleet, card_path, them, name):
             util.say("%s is a linked network of %s now, on the control node; nothing is shared yet: kiwi-server access %s %s WHAT"
                      % (linked, name, typed_path(fleet.path), linked))
     out = controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.link_accept_api(
-        fleet.dir, util.read_text(card_path)), said)
+        fleet.dir, util.read_text(card_path)))
+    name = fedmod.network_name(fleet.dir, fleet.defaults.get("domain")) or name
+    said(out)
     return str(out.get("network") or "") or them
 
 
 def invite_on_node(args):
     """This network's link file made by the control node (POST /api/federation/invite, as Download link file on its
     page), when the network has one and this is not it: from the node's data (its master's link key, its CA), not from
-    this copy, which makes nothing here then (no CA of its own). This copy goes there first, as before a change; nothing
-    changes there, so nothing comes back. Written where --invite says, as here. False: made here."""
+    this copy. The first invite records the outside name there. Bring it back even for a two-fleet link."""
     import yaml
     from . import controlsync
     fleet, _roles, _ms = load(args)
     if not to_control_node(fleet.dir):
         return False
-    controlsync.push_api(fleet.dir, os.path.basename(fleet.path))
-    card = controlsync.link_invite_api(fleet.dir)
+    card = controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.link_invite_api(fleet.dir))
     try:
         name = (yaml.safe_load(card) or {}).get("name")
     except (yaml.YAMLError, AttributeError):
         name = None
-    if not name:
-        raise KiwiError("the control node's link file could not be read")
+    if not isinstance(name, str) or not fedmod._NAME.fullmatch(name):
+        raise KiwiError("The control node's link file could not be read.")
+    if args.other:
+        return name
     util.write_text(args.invite, card if card.endswith("\n") else card + "\n", 0o644)
     util.say("%s's link file: %s. The other network's admin takes it with: kiwi-server link THEIR-NETWORK --accept %s"
              % (name, args.invite, os.path.basename(args.invite)))
@@ -14738,17 +14788,16 @@ def cmd_federate(args):
             if isinstance(raw, dict) and raw.get("federation-signed") == 1:
                 return _take_signed(fleet, name, raw, args.accept)
             them, theirs = fedmod.read_card(args.accept)
-            if them == name:
-                raise KiwiError("%s: the link file is of a network called %s, as this one: one of them needs another name "
-                                "(docs/network.md, Linked networks)" % (args.accept, them))
             requests = theirs.pop("requests", None) or {}
             linked = link_on_node(fleet, args.accept, them, name)
             if linked:              # the control node linked it; the copy here has it now (unless its pull failed: said)
                 them = linked
-                name = fedmod.network_name(fleet.dir, fleet.defaults.get("domain")) or name    # the one it was linked with there
+                fleet, name, entry = _federation_side(args, args.fleet)    # the node's name and CA for both replies
                 seen = (fedmod.partners(fleet.dir).get(them) or {}).get("seen_as")
                 _say_seen(them, seen)
             else:
+                name = fedmod.network_name(fleet.dir, entry["domain"], fedmod.ensure_name(fleet))
+                _check_link(name, entry, them, theirs)
                 seen = _seen_as(fleet, entry, them, theirs)
                 them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen), our_name=name, now=fedmod.addresses(fleet))
                 _say_seen(them, seen)
@@ -14776,8 +14825,7 @@ def cmd_federate(args):
         raise KiwiError("Name at least one VPN group or use --exit on its own for every device.")
     sides = [_federation_side(args, path) for path in (args.fleet, args.other)]
     (fa, na, ea), (fb, nb, eb) = sides
-    if na == nb:
-        raise KiwiError("both networks are called %s: one of them needs another name (docs/network.md, Linked networks)" % na)
+    _check_link(na, ea, nb, eb)
     if not ea["mesh"] or not eb["mesh"]:
         raise KiwiError("both VPN subnets must be set (%s, %s)" % (ea["mesh"], eb["mesh"]))
     seen_b, seen_a = _seen_as(fa, ea, nb, eb), _seen_as(fb, eb, na, ea)
@@ -14807,8 +14855,8 @@ def cmd_federate(args):
         raise KiwiError("Could not save the link. %s" % e)
     _say_seen(nb, seen_b)
     _say_seen(na, seen_a)
-    _alias_certs(fa, fb, seen_b, na)        # a translated partner's names, signed by the CA of the side that uses them
-    _alias_certs(fb, fa, seen_a, nb)
+    _alias_certs(fa, fb, seen_b, na, nb)        # a translated partner's names, signed by the CA of the side that uses them
+    _alias_certs(fb, fa, seen_a, nb, na)
     if args.exit or args.no_exit:
         # the first network leaves to the internet through the second, over the link: the
         # first says so (exit), the second allows it (internet)
@@ -18458,7 +18506,7 @@ def build_parser():
         return s
 
     s = sub("init", cmd_init); s.add_argument("path", nargs="?")
-    s.add_argument("--domain", help="the commented example with this domain (default home; .internal, .corp and .mail are the other safe ones)")
+    s.add_argument("--domain", help="Write the commented example with this domain. The example uses home by default.")
     s.add_argument("--example", action="store_true", help="the commented example fleet file instead of the first-run setup's questions")
     s.add_argument("--questions", action="store_true", help="the first-run setup's questions as JSON, with what this controller knows filled in (for Kiwi Server)")
     s.add_argument("--answers", metavar="FILE", help="the answers as JSON (- for stdin) instead of asking")

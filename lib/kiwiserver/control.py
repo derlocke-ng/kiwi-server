@@ -2586,7 +2586,7 @@ class Control:
         if gone or self._rotate_due or not identity or self._opening_changed() or any(self._follow_due()) or self._twice():
             if gone:
                 self._forget_persons(whose, gone, self._over_ids)
-            self._account_keys(whose, rotate=self._rotate_due or not identity)
+            self._person_keys(whose, rotate=self._rotate_due or not identity)
             for name in gone:
                 self._person_said("control", name, self.NOBODY, "")
             return
@@ -4965,15 +4965,17 @@ class Control:
         controller with a person), every hour else where a network uses roles, so that who comes back does not have a role
         that ended meanwhile. The logins of an account that has none any more end. What this node itself changes counts at
         once (accounts); this finds what was changed at the accounts, by the command line or by a directory. Accounts that
-        do not answer end nobody's login (KiwiError); how long a role counts then: account_role."""
+        do not answer end nobody's login (KiwiError); how long a role counts then: account_role.
+        While restored roles still depend on the backup's key lists, retry every minute."""
         idle = self.clock() - SESSION_IDLE_MINUTES * 60
         live = [u for u, t in self._live.items() if t > idle]
         if self.locked():
             return
         self.role_groups()
         busy = bool(live) or self._at_work > idle
-        used = now or busy or bool(self.admin_client()) or self.roles_on()
-        if not used or (not now and self._roles_looked > self.clock() - (600 if busy or not self._roles_read else 3600)):
+        used = now or busy or bool(self._roles_limited) or bool(self.admin_client()) or self.roles_on()
+        interval = 60 if self._roles_limited else 600 if busy or not self._roles_read else 3600
+        if not used or (not now and self._roles_looked > self.clock() - interval):
             return
         self._roles_looked = self.clock()
         for who in live if self.roles_read(preview=not now and bool(self.admin_client()) and self.has_accounts()) else []:
@@ -5434,7 +5436,33 @@ class Control:
             os.makedirs(self.dir, exist_ok=True)
             util.write_text(self._persons_file(), json.dumps(now, sort_keys=True) + "\n", 0o600)
 
-    def _whose_put(self, change):
+    def _person_keys(self, whose, approve="", **changes):
+        """Keep only restored keys still held by the same person. Only set_person can approve another.
+        An empty list still limits the person. A change here says nothing about when Accounts last answered."""
+        accounts = whose.get("mode") == "accounts"
+        self.role_groups()
+        if not self._roles_limited:
+            if accounts:
+                self._account_keys(whose, **changes)
+            return
+        with self._roles_lock:
+            sums = self._key_sums(whose)
+            owners = {sums[n]: e.get("person") for n, e in whose["controllers"].items()
+                      if n in sums and sums[n] in (e.get("keys") or [])}
+            limited = {p: [k for k in keys if owners.get(k) == p] for p, keys in self._roles_limited.items()}
+            person = owners.get(approve)
+            if person in limited and approve not in limited[person]:
+                limited[person].append(approve)
+            writes = {}
+            if limited != self._roles_limited:
+                writes[self._roles_file()] = self._roles_data(self._roles, self._roles_read, self._roles_said, limited)
+            if accounts:
+                self._account_keys(whose, writes=writes, limited=limited, **changes)
+            elif writes:
+                util.write_bytes(self._roles_file(), writes[self._roles_file()], 0o600)
+            self._roles_limited = limited
+
+    def _whose_put(self, change, approve=""):
         """The record changed by `change(record)`, into the store and then into the copy; under self.lock. Entries of keys
         that are no controller's any more go with it. One that cannot be read starts anew, with the roles on."""
         if self.locked():
@@ -5452,7 +5480,7 @@ class Control:
             got = json.loads(json.dumps(got))
         change(got)
         if got.get("mode") == "accounts":
-            self._account_keys(got)
+            self._person_keys(got, approve)
             return
         sums = self._key_sums(got)
         got["controllers"] = {n: e for n, e in got["controllers"].items() if n in sums and sums[n] in (e.get("keys") or [])}
@@ -5466,6 +5494,7 @@ class Control:
                 util.write_bytes(path, before, 0o600)
             raise
         self._whose_copy()
+        self._person_keys(got, approve)
 
     def _key_sums(self, whose=None):
         """{controller: the sum of its key}."""
@@ -5741,9 +5770,9 @@ class Control:
         """Whose the devices are, and who a form offers (persons.py)."""
         return personsmod.Persons(self)
 
-    def set_person(self, controller, person, user="admin", by_controller=False):
+    def set_person(self, controller, person, user="admin", by_controller=False, *, manual=True):
         """Whose a controller is, from now on: what the audit log has of it before stays as it was. `by_controller`:
-        `user` is a controller (whatever it is called), not the page's login."""
+        `user` is a controller (whatever it is called), not the page's login. Add sets `manual` to False."""
         person = str(person or "").strip().lower()
         if controller not in dict(self.controllers()) or controller in OWN_USERS:
             raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
@@ -5775,12 +5804,17 @@ class Control:
                 # other, 30 Dec 2026): the person is kept, and the roles come on with the first one set by an admin's
                 asks = person if user == controller else self.controller_persons(whose).get(user)
                 first = asks not in (None, "", self.NOBODY, self.SHARED) and self.account_role(asks) == "admin"
-            if whose is not None and mine == person and not first:
+            self.role_groups()
+            sums = self._key_sums()
+            approve = (manual and self._key_limited(person, sums[controller]) and user != controller
+                       and self.role_of(user, controller=by_controller) == "admin")
+            same = whose is not None and mine == person and not first
+            if same and not approve:
                 return
 
-            sums = self._key_sums()
-
             def change(got):
+                if same:       # approving the existing assignment preserves its account ID
+                    return
                 was = got["controllers"].pop(controller, None) or {}
                 stays = {k: was[k] for k in ("key", "device", "login") if k in was}      # (its key and its phone's place are not the person's)
                 if person or stays:
@@ -5789,7 +5823,7 @@ class Control:
                     got["controllers"][controller]["id"] = self._ids[person]
                 if first:
                     got["roles"] = True
-            self._whose_put(change)
+            self._whose_put(change, approve=sums[controller] if approve else "")
             self._no_ones.discard(sums[controller])
         if person not in ("", self.SHARED, self.NOBODY) and person not in self._ids:
             self._roles_looked = 0              # (its id with the next look at the accounts: _persons_ids)
@@ -6390,7 +6424,7 @@ class Control:
                 if whose is None:
                     raise KiwiError("The controller records cannot be read.")
                 whose["controllers"].pop(name, None)
-                self._account_keys(whose, remove=name)
+                self._person_keys(whose, remove=name)
             elif name in dict(self.store.ways()):
                 util.write_text(self._keys_note, "", 0o600)     # (a cut before the fleet files follow: the next opening does it)
                 self.store.remove(name)
@@ -6694,6 +6728,10 @@ class Control:
                 self._roles, self._roles_read, self._roles_said, self._roles_limited = {}, 0, {}, {}
         return self._roles
 
+    @staticmethod
+    def _roles_data(groups, read, learned, limited):
+        return storeopen.encode(dict({"at": int(read), "groups": groups, "said": learned}, **({"limited": limited} if limited else {})))
+
     def _roles_put(self, groups, said=None):
         """The roles kept: all of them just read, or (`said`) only this account's groups learned. The controller invites of
         who was an admin and is none now are void: what joined with one would be a controller with everything."""
@@ -6716,7 +6754,7 @@ class Control:
             read = now if said is None else self._roles_read
             learned = {} if said is None else dict({n: t for n, t in self._roles_said.items() if n in groups}, **{said: now})
             limited = {p: keys for p, keys in self._roles_limited.items() if said and p != said}
-            data = storeopen.encode(dict({"at": int(read), "groups": groups, "said": learned}, **({"limited": limited} if limited else {})))
+            data = self._roles_data(groups, read, learned, limited)
             changed = accounts and (groups != self._roles or limited != self._roles_limited)
             lost = admins - {n for n, gs in groups.items() if may.role_of_groups(gs) == "admin"}
             saved = False
@@ -6806,6 +6844,23 @@ class Control:
     def admin_accounts(self):
         return sorted(n for n in self.role_groups() if self.account_role(n) == "admin")
 
+    def _key_limited(self, person, key):
+        limited = self._roles_limited
+        return person in limited and key not in limited[person]
+
+    def waiting_for_accounts(self):
+        """Controllers whose person's role would count but for the restored key list."""
+        self.role_groups()
+        if not self._roles_limited:
+            return set()
+        whose = self._whose()
+        if whose is None:
+            return set()
+        sums = self._key_sums(whose)
+        return {n for n, p in self.controller_persons(whose).items()
+                if n not in storemod.OWN_WAYS and self._role_counts(n, whose)
+                and self._key_limited(p, sums.get(n)) and self.account_role(p)}
+
     def role_of(self, who, controller=False, watch=False, kept=False):
         """The role of who asks ("": none). The page's login: the network password's ("admin") is an admin's, an
         account's ("account:NAME") its groups'. `controller`: a controller by its name, never taken for a login of the
@@ -6834,7 +6889,7 @@ class Control:
                 said = may.least_of([said, may.SHARED_MOST])
             return said or ("viewer" if watch else "")
         role = self.account_role(person, kept)
-        if person in self._roles_limited and self._key_sums(whose).get(who) not in self._roles_limited[person]:
+        if person in self._roles_limited and self._key_limited(person, self._key_sums(whose).get(who)):
             return ""
         return role or ("admin" if self.stands_in(who, whose) else "")
 
@@ -8577,21 +8632,19 @@ class Control:
 
     def federation_card(self):
         """This network's card for a network someone else runs (`federate --invite`): its master's
-        address, its link key (the public one), its mesh and its names. Nothing changes."""
-        import shutil
+        address, its link key (the public one), its mesh and its names. The first one writes the network's outside name into the fleet
+        file, under the lock; later ones change nothing and do not wait for a running job."""
         import tempfile
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        tmp = tempfile.mkdtemp(dir=self.run)
-        try:
+        named = ((yaml.safe_load(util.read_text(self.fleet_path)) or {}).get("defaults") or {}).get("outside_name")
+        with contextlib.nullcontext() if named else self.lock, tempfile.TemporaryDirectory(dir=self.run) as tmp:
             path = os.path.join(tmp, "card.yaml")
             r = subprocess.run(list(self.kiwi) + ["federate", self.fleet_path, "--invite", path], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
             if r.returncode or not os.path.isfile(path):        # (in words: a command it names is the command line's)
                 raise util.failed(r.stderr, "the link file could not be made")
             return util.read_text(path)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
     def take_card(self, text, user="admin"):
         """Another network's card, taken (`federate --accept`): it is a partner from now on, and
@@ -10400,6 +10453,11 @@ class Control:
             own = {n: person for n, person in own.items() if n in devices}
         return ui.recovery_warnings(admins, own, tried, enrolled)
 
+    def _known_people(self):
+        """Names for the controller person picker while the accounts do not answer."""
+        names = set(self.controller_persons().values()) | set(self.role_groups())
+        return [{"name": n} for n in sorted(names - {"", self.SHARED, self.NOBODY})]
+
     def admins(self):
         """Controllers' Admins (ui.admins_group): the accounts in the control page's admin group with their last login here,
         whether account login is on, and whether the network password is for emergencies only."""
@@ -10410,13 +10468,17 @@ class Control:
         if not self.has_accounts():
             return dict(more, state="none")
         if self.accounts_wait():
-            return dict(more, state="waits", host=self.accounts_wait())
+            return dict(more, state="waits", host=self.accounts_wait(), all=self._known_people())
         from . import ui as uimod
         try:
-            people = uimod.account_people(self.accounts_read("list"), missing=self.missing_factors())
-        except KiwiError as e:
+            listed = self.accounts_read("list")
+            people = uimod.account_people(listed, missing=self.missing_factors())
+        except (KiwiError, OSError) as e:
             known = [{"name": n, "admin": True} for n in self.admin_accounts()]
-            return dict(more, state="down", why=str(e).splitlines()[-1], **self.recovery_warnings(known))
+            why = (str(e).splitlines() or ["The accounts do not answer."])[-1]
+            if "did not give its admin over" in why:        # (the app's script, when Kanidm is off: with the machine's address before it)
+                why = "The accounts do not answer."
+            return dict(more, state="down", why=why, all=self._known_people(), **self.recovery_warnings(known))
         last = self.last_logins()
         admins = [dict(p, last=last.get(p["name"])) for p in people if p["admin"]]
         first = self.first_admin()
@@ -10424,8 +10486,8 @@ class Control:
             if first and p["name"] == first["name"]:
                 p["link"] = first["link"]
         more.update(self.recovery_warnings(people))
-        return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins, "all": people,
-                "control_host": os.environ.get("KIWI_CONTROL_HOST") or "", **more}
+        return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins,
+                "all": people if listed is not None else self._known_people(), "control_host": os.environ.get("KIWI_CONTROL_HOST") or "", **more}
 
     def first_admin(self):
         """First-run's admin account and its password link ({name, link}), kept until its first login or a day."""
@@ -13337,13 +13399,14 @@ class Control:
         binds the disk without an apply. Where the machine agent can replace a binding itself (cli.ring_tree_files),
         this leaves it alone; without Boot SSH the agent does not (unlock.agent_may_move). And what an apply left waiting for a start of the
         machine is finished after it (unlock.NEXT_START_APPLY), with Tang servers or without. The job, or None."""
+        from . import tangkeys
         if self.locked() or self.restored() is not None:
             return None
         now = self.clock() if now is None else now
         tried = self.__dict__.setdefault("_bind_tried", {})
         rows = {h.get("host"): h for h in (self.status() or {}).get("hosts") or []}
-        kept = self._bound_to()
-        for name, (urls, places, by_itself, since, finish) in sorted(self._binds().items()):
+        kept, heard = self._bound_to(), tangkeys.heard(self._here())
+        for name, (urls, places, by_itself, since, finish, emergency) in sorted(self._binds().items()):
             row = rows.get(name) or {}
             seen = row.get("facts") or {}
             # (Boot SSH has to start once first: not asked before that start, and at once after it)
@@ -13352,7 +13415,7 @@ class Control:
                 continue
             disk, have = seen.get("encryption"), seen.get("tang_urls")
             # (its Tang server lost its keys and made new ones, tangkeys.lost: its agent cannot open the disk for them, only its password can)
-            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows)
+            dead = kept.get(name, {}).get("lost") and str(seen.get("rings_bind") or "").startswith("waits ") or self._keyless(name, kept, rows, heard, emergency)
             unbound = finish or dead or disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
             # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
             # password (unlock.data_disks; the binding of the system disk does both)
@@ -13376,16 +13439,22 @@ class Control:
         return None
 
     @staticmethod
-    def _keyless(name, kept, rows):
+    def _keyless(name, kept, rows, heard, emergency):
         """Does the report of a Tang server that this machine's disk is bound to say that it has no key for it: it is to answer for it
-        always, and does not (tang_said)? Its folder was emptied, or came back from a backup without it. Nobody asks it for a key until the
-        network changes, and without Boot SSH the machine would wait at its next start. The bind has it make one (tangkeys.advs)."""
+        always, and does not (tang_said), or it names its keys, and this one is not among them (On demand it is silent, with the key or
+        without)? Its folder was emptied, or came back from a backup without it. Nobody asks it for a key until the network changes, and
+        without Boot SSH the machine would wait at its next start. The bind has it make one (tangkeys.advs). A PC's is asked for with
+        its profile, every five minutes (_client_unlock). `emergency`: is its disk to have an emergency key? One that is known from before
+        and not used now is asked for by no bind: missing for ever."""
+        from . import tangkeys
         on = kept.get(name) or {}
+        names = [name] + ([name + tangkeys.NOW] if emergency and on.get("threshold", 1) > 1 else [])
         for ring in on.get("rings") or []:
             for server, row in rows.items():
                 said = ((row.get("facts") or {}).get("tang_said") or {}).get(ring) or {}
                 if (on.get("on") or {}).get(ring, server) == server and row.get("state") in ("ok", "warn", "bad") \
-                        and name in (said.get("always") or []) and name not in (said.get("now") or []):
+                        and (name in (said.get("always") or []) and name not in (said.get("now") or [])
+                             or tangkeys.missing(heard, server, ring, names, said)):
                     return True
         return False
 
@@ -13455,7 +13524,8 @@ class Control:
 
     def _binds(self):
         """{machine: ([the Tang URLs its disk is to be bound to], [where each answers: [(address, port)]], does its own agent
-        bind it again, since when it waits for its next start or 0, does an apply's step wait for that start)} for the machines that open
+        bind it again, since when it waits for its next start or 0, does an apply's step wait for that start, is its disk to have an
+        emergency key)} for the machines that open
         with Tang servers, and those with such a step; kept while the fleet's files stay."""
         from . import cli, config, luks, remote, roles as rolesmod, unlock
 
@@ -13471,7 +13541,7 @@ class Control:
                 waits, since = unlock.next_start(fleet, h.name)
                 finish = waits in unlock.NEXT_START_APPLY
                 if finish:
-                    out[h.name] = ([], [], False, since, True)
+                    out[h.name] = ([], [], False, since, True, False)
                 rings = [str(r) for r in cfg.get("rings") or []]
                 if not unlock.wanted(h) or any(r not in servers or servers[r][0] is h or isinstance(servers[r][0], unlock.OperatorRing)
                                                for r in rings):
@@ -13481,7 +13551,7 @@ class Control:
                 except KiwiError:           # (no way to one at boot: its settings say so)
                     continue
                 out[h.name] = (urls, [[(a, servers[r][1]) for a in remote.addresses(servers[r][0])] for r in rings],
-                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), since, finish)
+                               not unlock._forwarded_rings(h) and unlock.agent_may_move(h), since, finish, unlock.emergency(h))
             return out
         return self._read_once("binds", read)
 
@@ -13828,7 +13898,8 @@ class Control:
             linked = [fedmod.seen(x)[1] for x in fedmod.partners(fleet.dir).values() if fedmod.seen(x)[1] and fedmod.seen(x)[1] != domain]
             block = clientagent.names(fleet).get(name) or {}
             managed = clientagent.managed_of(block, self._accounts_url(fleet)) if block.get("kind") == "managed" else None
-            body = clientagent.profile(fleet, name, linked, self._client_unlock(fleet, name), managed, agent,
+            policy = self._client_unlock(fleet, name)
+            body = clientagent.profile(fleet, name, linked, policy, managed, agent,
                                        page=(machineagent.url(fleet, self._modules()), machineagent.addresses(fleet)))
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
         # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
@@ -13838,24 +13909,28 @@ class Control:
         return got["body"].encode(), got["sum"]
 
     def _client_unlock(self, fleet, name):
-        """The clevis policy of a client's disk, or None: from `kiwi-server client policy` (it asks the
-        rings' machines over SSH). Its last good answer is kept: a switch ring that is stopped
+        """The disk policy, UNBIND for no rings, or None when unknown. `kiwi-server client policy` asks the
+        rings' machines over SSH. Its last good answer is kept: a switch ring that is stopped
         (auto-unlock off) answers nothing, and the policy stays what it was."""
         from . import clientagent
-        if not ((clientagent.names(fleet).get(name) or {}).get("unlock") or {}).get("rings"):
+        block = clientagent.names(fleet).get(name)
+        if block is None:
             return None
-        keep = os.path.join(self.run, "client-unlock", name + ".json")
-        r = subprocess.run(list(self.kiwi) + ["client", "policy", self.fleet_path, name], capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=120, env=self._app_env())
+        if not (block.get("unlock") or {}).get("rings"):
+            return clientagent.UNBIND
+        keep, why = os.path.join(self.run, "client-unlock", name + ".json"), "no answer"
         try:
+            r = subprocess.run(list(self.kiwi) + ["client", "policy", self.fleet_path, name], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, timeout=120, env=self._app_env())
             got = json.loads(r.stdout) if r.returncode == 0 else None
-        except ValueError:
+            why = ((r.stderr or "").strip().splitlines() or [why])[-1][:200]
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             got = None
         try:
             kept = json.loads(util.read_text(keep))
         except (OSError, ValueError):
             kept = None
-        if got:
+        if isinstance(got, dict) and got:
             # a ring signs its advertisement anew each time it is asked (ECDSA): the same keys, other bytes. The
             # policy it is part of stays the one kept while its rings and their keys are the same, else every
             # profile was another and the computer bound its disk anew every five minutes (lab, 7 Dec 2026)
@@ -13864,13 +13939,10 @@ class Control:
             os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
             util.write_text(keep, json.dumps(got) + "\n", 0o600)
             return got
-        try:
-            if kept is None:
-                raise ValueError("none kept")
+        if isinstance(kept, dict) and kept:
             return kept
-        except (OSError, ValueError):
-            util.warn("control: the Clevis policy of %s: %s" % (name, ((r.stderr or "").strip().splitlines() or ["no answer"])[-1][:200]))
-            return None
+        util.warn("The disk policy for %s is unavailable. Its current binding stays. %s" % (name, why))
+        return None
 
     def client_profile(self, name, when, held, sign):
         """(profile, its signature) for a client that asks with its own key; else (None, why not). What is in it (a new LUKS
@@ -14049,7 +14121,7 @@ class Control:
     def desk_settings_now(self, name):
         """A desktop's settings as its Settings show them: {managed, tunnel, tunnel_choice, rings, apps, auto_connect}
         (`tunnel` "" on a desktop that is not managed: its person picks it), and the network's Tang servers it can be bound to."""
-        from . import clientagent, machtable
+        from . import clientagent, config, machtable
         import yaml
         data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
         raw = data.get("clients") or {}
@@ -14057,7 +14129,7 @@ class Control:
             raise KiwiError("no desktop called %s" % name)
         block = raw[name] if isinstance(raw[name], dict) else {}
         managed = block.get("kind") == "managed"
-        un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
+        un = config.disk_unlock(block["unlock"]) if isinstance(block.get("unlock"), dict) else {}
         tunnel, choice = clientagent.tunnel_shown(block) or ("", False)
         return {"settings": {"managed": managed, "tunnel": tunnel, "tunnel_choice": choice,
                              "rings": [str(r) for r in un.get("rings") or []], "apps": clientagent.app_ids(block.get("apps")) if managed else [],
@@ -15095,8 +15167,8 @@ class Control:
         """What each linked network said to this one's master, of its report: kept, and taken by the loop (links_tick)."""
         from . import facts, linkinfo
         body = facts.directives(body)
-        shows = linkinfo.SERVES.search(body.decode("utf-8", "replace")) if b"alias_cert=" in body else None
-        self._links_hears(("machine", name), shows and shows.group(1))     # (what this network tells its linked ones has it)
+        shows = linkinfo.SERVES.findall(body.decode("utf-8", "replace")) if b"alias_cert=" in body else None
+        self._links_hears(("machine", name), " ".join(shows) if shows else None)       # (what this network tells its linked ones has it)
         got = linkinfo.said(body)
         if not got or not any(h.get("name") == name and h.get("role") == "master" for h in (self.fleet_info() or {}).get("hosts") or []):
             return                          # (a master alone has the link: no other machine speaks for a linked network)
@@ -16991,7 +17063,7 @@ class Control:
                                                       managed=kind == "managed", tunnel_choice=tunnel_choice)
             out = {"kind": kind, "name": name, "join_code": code}
         if person and person not in (self.SHARED, self.NOBODY):     # (those two are a controller's: said with its invite)
-            self.persons().set(name, person, user)
+            self.persons().set(name, person, user, manual=False)
         if manage:
             out["invite"] = self.new_invite(base_url, user, meta=dict({"as": name}, **({"whose": person} if person else {})))
         return out

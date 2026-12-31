@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import util
 from .util import KiwiError, same_mark
 
 COOKIE = "kiwi_play"
@@ -128,9 +129,13 @@ def _get(url, ca, headers=None, data=None, opener=None):
         with (opener or urllib.request.urlopen)(req, timeout=20, context=_context(ca)) as r:
             return json.loads(r.read(200000) or b"{}")
     except urllib.error.HTTPError as e:
-        raise KiwiError("the accounts said no (%d) at %s" % (e.code, url.split("?")[0]))
+        detail = "the accounts said no (%d) at %s" % (e.code, url.split("?")[0])
+        if e.code not in (502, 503, 504):
+            raise KiwiError(detail)
     except (urllib.error.URLError, OSError, ValueError) as e:
-        raise KiwiError("the accounts do not answer at %s (%s)" % (url.split("?")[0], getattr(e, "reason", e)))
+        detail = "the accounts do not answer at %s (%s)" % (url.split("?")[0], getattr(e, "reason", e))
+    util.warn(detail)
+    raise KiwiError("The accounts do not answer.")
 
 
 def discover(issuer, ca, opener=None):

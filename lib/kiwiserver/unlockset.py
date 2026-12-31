@@ -44,9 +44,10 @@ def typed(groups, host, what, value):
     f = _field(groups, path) if path else None
     if f is None:
         raise KiwiError("%s has no such setting" % host)
+    if what in ("tang-on", "tang-off", "need"):
+        rings = list(dict.fromkeys(map(str, _now(_field(groups, ("unlock", "rings"))) or [])))
     if what in ("tang-on", "tang-off"):
         held = {p["value"]: p["on"] for p in f.get("picks") or []}
-        rings = [str(r) for r in _now(f) or []]
         if what == "tang-on":
             if value not in held:
                 raise KiwiError("no machine of the network runs that Tang server")
@@ -63,7 +64,6 @@ def typed(groups, host, what, value):
                 raise KiwiError("its last Tang server: without one, the network's default ones apply. Change it in Settings")
         return {f["name"]: " ".join(rings)}
     if what == "need":
-        rings = _now(_field(groups, ("unlock", "rings"))) or []
         try:
             n = int(value)
         except ValueError:

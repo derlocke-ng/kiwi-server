@@ -154,7 +154,8 @@ def _sftp(url, user, password, host_key, commands, into, runner=subprocess.run):
         # the confirmed one, under the name ssh looks for: its type and key, from a line of host_keys or as "TYPE KEY"
         line = "%s %s" % (_entry(host, port), " ".join(host_key.split()[-2:]))
         util.write_text(known, line + "\n", 0o600)
-        argv = ["sftp", "-q", "-P", str(port), "-o", "UserKnownHostsFile=" + known, "-o", "StrictHostKeyChecking=yes",
+        # (no -q: ssh then keeps "Permission denied" and a changed host key to itself, and all that is left is "Connection closed")
+        argv = ["sftp", "-P", str(port), "-o", "LogLevel=ERROR", "-o", "UserKnownHostsFile=" + known, "-o", "StrictHostKeyChecking=yes",
                 "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "PubkeyAuthentication=no",
                 "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=20", "-o", "BatchMode=no", "-b", "-", "--", "%s@%s" % (user, host)]
         env = remote.askpass_env(password, work)        # (the launcher reads it: RAM folders are mounted noexec here and there)
@@ -167,7 +168,9 @@ def _sftp(url, user, password, host_key, commands, into, runner=subprocess.run):
                 raise util.NamedError("offsite-login", "the offsite host does not take that user name and password")
             if "No such file" in said or "not found" in said:
                 raise util.NamedError("offsite-none", "the offsite host holds no network backup at that address (no folder %s)" % FOLDER)
-            raise util.NamedError("offsite-unreachable", "sftp: %s" % (said.strip().splitlines() or ["it did not answer"])[-1][:200])
+            why = [x for x in said.splitlines() if x.strip()] or ["it did not answer"]
+            why = [x for x in why if not x.startswith("Connection closed")] or why       # (sftp's own last word, after ssh's reason)
+            raise util.NamedError("offsite-unreachable", "sftp: %s" % why[-1].strip()[:200])
         return r.stdout or ""
     finally:
         shutil.rmtree(work, ignore_errors=True)

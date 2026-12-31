@@ -11347,7 +11347,7 @@ def make_app(control: Control):
         """{} -> {card, qr, until}: this network's link file, as *Download link file* gives it. `card` is the text the
         other network's admin pastes under *Link a new network*; `qr` the same as a QR code (SVG), "" when it is too
         long for one (a link file that carries the network's CA certificate is); `until` is null: a link file holds
-        nothing secret and does not run out. Nothing changes. 409: this network cannot be linked as it is (no master,
+        nothing secret and does not run out. The first invite records the outside name. 409: this network cannot be linked as it is (no master,
         the secret store closed), said."""
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -12472,6 +12472,7 @@ def make_app(control: Control):
 
     def shared_controllers(request, **kw):
         net, _ms, _st, _info = page_net(full=True)
+        net["waiting_accounts"] = control.waiting_for_accounts()
         links_shown(request, net.get("admins"))
         me = bearer(request)            # (Kiwi draws this place too: its phone is in with its own key, not the password)
         net["session"] = control.session(request.cookies.get(COOKIE)) or ""
@@ -13568,6 +13569,8 @@ def make_app(control: Control):
                            "name": person or name, "emergency": not controller and emergencylogin.is_one(name)},
                  "account_login": bool(control.admin_client() and control.admin_back()),
                  "password": {"taken": bool(why), "why": why}, "lock_after": control.lock_after()}
+        if controller and not mine and name in control.waiting_for_accounts():
+            shown["waits"] = "store" if control.locked() else "accounts"      # (nothing is asked with the store closed: roles_tick)
         if controller and control.locked():
             shown["opens"] = control.opens_it(name)
         elif controller and not mine and control.may_stand_in(name):

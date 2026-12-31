@@ -9898,7 +9898,13 @@ class Window(Adw.ApplicationWindow):
         if self.saving:
             self.toast("Saving on the control node…")
             return False
-        from kiwiserver import config
+        from kiwiserver import config, form
+        for scope in ["defaults"] + self.doc.hosts():
+            path = (("defaults",) if scope == "defaults" else ("hosts", scope)) + ("unlock", "rings")
+            rings = form._at(self.doc.data, path)
+            if rings != form._at(self.doc.base, path) and (why := config.repeated_tang(rings)):
+                self.show_wrong(scope, {"unlock.rings": why})
+                return False
         value = self.doc.get("defaults", ("network_label",))
         if value != (self.doc.base.get("defaults") or {}).get("network_label"):
             try:

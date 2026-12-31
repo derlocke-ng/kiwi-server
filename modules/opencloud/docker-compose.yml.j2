@@ -4,6 +4,8 @@ services:
     image: {{ image }}
     container_name: {{ container_prefix }}-opencloud
     user: "{{ user_id }}:{{ user_id }}"
+    x-kiwi-check: >-
+      /usr/bin/bash {{ (docker_dir ~ '/' ~ container_prefix ~ '-opencloud/owner.sh') | shquote }} {{ user_id }} config{{ '' if data_dir else ' data' }}
     entrypoint: ["/bin/sh"]
     command: ["/kiwi-start.sh"]
     environment:

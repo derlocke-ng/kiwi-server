@@ -241,6 +241,17 @@ http {
         text/javascript mjs;
     }
 
+{% if alias_chains %}
+    # Linked networks with this network's own domain all call this machine by one name here, and each one's devices trust what their
+    # own CA signed: the certificate for that name goes by the address the linked network's connections come from
+    map $remote_addr $kiwi_alias_cert {
+        default alias-fullchain.pem;
+{% for address in alias_chains %}
+        {{ address }} alias-{{ address }}.pem;
+{% endfor %}
+    }
+
+{% endif %}
     # the log has the path of a request and not what follows its "?": there are links in there that log somebody in (a password's
     # reset, a share, an app's code), and more people read this log than may use them. Nor a desktop's enrolment code, which
     # is part of the path on the control page (kiwi-server: /api/client/join/CODE, /api/desktops/enrol/CODE)
@@ -572,8 +583,13 @@ http {
 {% if v == 'alias' %}
         server_name {{ alias_name }};
         # signed by the partner's own CA, which its devices trust (kiwi-server federate)
+{% if alias_chains %}
+        ssl_certificate     /etc/nginx/$kiwi_alias_cert;
+        ssl_certificate_key /dev/shm/kiwi-alias/privkey.pem;     # (start.sh)
+{% else %}
         ssl_certificate     /etc/nginx/alias-fullchain.pem;
         ssl_certificate_key /etc/nginx/privkey.pem;
+{% endif %}
 {% else %}
         server_name {{ s.server_name }}{{ (' ' ~ alias_name) if alias_name and not own_block else '' }};
 {% endif %}

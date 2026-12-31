@@ -1164,11 +1164,11 @@ class TestNames(unittest.TestCase):
             accounts_give=lambda: True, roles_on=lambda whose=None: False, _roles_known=lambda: None, _whose=lambda: whose,
             controller_persons=lambda whose=None: {}, account_role={"anna": "admin", "olga": "operator"}.get,
             _key_sums=lambda: {"lime": "1", "pixel": "2"}, _follow_now=lambda: None, _person_said=lambda *a: None, person_of=lambda user: "",
-            join_logins=mock.Mock())
+            join_logins=mock.Mock(), role_groups=dict, _key_limited=lambda person, key: False)
         node._stays_admin = types.MethodType(controlmod.Control._stays_admin, node)
         self.assertEqual(self.raised(controlmod.Control.set_roles, node, True, "lime", True), "first-person")
         put = []
-        node._whose_put, node.audit = lambda change: put.append(change), lambda *a, **kw: None
+        node._whose_put, node.audit = lambda change, approve="": put.append(change), lambda *a, **kw: None
 
         def last():
             got = {"controllers": {}}

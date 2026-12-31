@@ -9,7 +9,7 @@ import re
 import yaml
 
 from . import targets as systems
-from . import access, machtable, pagelock, util
+from . import access, config, machtable, pagelock, util
 from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
@@ -61,7 +61,7 @@ BASE_GROUPS = [
         dict(path=("network_label",), type="string", label="Network name", scope="defaults", default="",
              help="Give this network a name of up to 40 characters, or leave it blank."),
         dict(path=("domain",), type="string", label="Domain", scope="defaults", default="home",
-             help="Machines are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
+             help="Services use <service>.<name>.<domain>. .internal is reserved for private networks. Avoid .local and public domains."),
         dict(path=("names",), type="enum", label="App naming", options=["machine", "service"], default="machine",
              labels={"machine": "Per machine", "service": "Per service"},
              help="Per machine: paste.<name>.<domain>. Per service: single-instance apps get paste.<domain>, kept when moved. Apply after a change"),
@@ -395,6 +395,8 @@ class Doc:
         for path, value in changes.items():
             path = tuple(path.split(".")) if isinstance(path, str) else tuple(path)
             was = self.get(host, path)
+            if path == ("unlock", "rings") and value != was and (why := config.repeated_tang(value)):
+                raise KiwiError(why)
             self.set(host, path, value)
             if self.get(host, path) != was:
                 keys.append(".".join(path))
@@ -781,6 +783,9 @@ def changes(found, posted):
         else:
             same = to_text(f["type"], new) == to_text(f["type"], f["value"])
         if same:                    # left alone, also where the file says what it would inherit anyway
+            continue
+        if path == ("unlock", "rings") and (why := config.repeated_tang(new)):
+            errors[name] = why
             continue
         if new is not None and new == f["inherited"] and f.get("moves"):
             new = Kept(new)         # the network's time on a machine whose window would else move: kept (a choice of its own)

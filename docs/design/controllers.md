@@ -137,7 +137,8 @@ A device that is in gets its challenge, and `join` with `name` and `yours` alone
 {"challenge", "session": true} once, to the address that asked: the person's login of the control page, encrypted to the key of the
 request.
 
-Tried: `tests/drills/join-login-kanidm.sh`, with Kanidm 1.12.4 and Chromium. Not tried: a passkey.
+Tried: `tests/drills/join-login-kanidm.sh`, with Kanidm 1.12.4 and Chromium. Tried on 31 December 2026 with an account that has a passkey only:
+the phone's own web view offers none for a private domain, *Log in on another device* works. Not tried: a passkey on a real phone or key.
 
 ## Whose a controller is (22 December 2026)
 

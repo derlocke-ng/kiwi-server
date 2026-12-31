@@ -1020,7 +1020,8 @@ can share a file or folder with a person of the other: *Share*, then the person'
 - The two servers talk to each other directly: apply both nodes after linking, so that each has the route to the other
   network and its CA certificate, and a site's gateway machine too, so that its DNS server knows the other network's names. Both networks need a control node, whose apply sets the nodes up to ask the masters for names.
 - Two networks with the same domain (both `home`) can link, but their Nextclouds cannot share: each calls itself by a
-  name that means another machine on the other side.
+  name that means another machine on the other side. Do not try it: Nextcloud says that it shared the folder, and offers it
+  to the person of that name in your own network if there is one.
 - After an interruption of the link, Nextcloud looks after a share that did not answer once in ten minutes.
 - Nextcloud takes five new shares in 20 minutes from another server; the next one fails with *Failed to create share*.
 

@@ -21,6 +21,7 @@
 #   tests/drills/two-names.sh ca a|b             a new CA for that network, applied, finished; the names after each step
 #   tests/drills/two-names.sh control a|b        that network gets a control node (this checkout) on its node
 #   tests/drills/two-names.sh cloud a|b [IMAGES-FROM]   a Nextcloud on the network's node, with an account in it, open to the other network
+#   tests/drills/two-names.sh share a|b          that network's person shares a folder with the other's: today it fails (docs/network-reference.md, two Nextclouds)
 #   tests/drills/two-names.sh kiwi NET ARGS... | on NET-MACHINE CMD | dev NET CMD | sh CMD | status | down
 #
 # Lab on VMHOST (default lemlab: ~/kiwi-dev/LEM-LAB.md). Test values only: the lab's key in this computer's RAM, the networks'
@@ -339,20 +340,53 @@ t_cloud() {     # NETWORK [IMAGES-FROM]: a Nextcloud on its node, open to the ne
     local n=$1 from=${2:-} f who; f=$(fleet $n); [ $n = a ] && who=nora || who=sara
     adm "grep -q 'cloud: {' $f || sed -i 's/^\( *\)modules: \[mesh, reverse-proxy, paste\(.*\)\]/\1modules: [mesh, reverse-proxy, paste\2, cloud]\n\1cloud: { collabora: false, imaginary: false }/' $f"
     h "grep -q '^MB=${CLOUD_MB:-2000}\$' /vms/${n}n.env || { sed -i 's/^MB=.*/MB=${CLOUD_MB:-2000}/' /vms/${n}n.env; systemctl restart vm@${n}n; }"; wait_for 240 answers ${IP[${n}n]}; check $? "$n's node has ${CLOUD_MB:-2000} MB"
-    [ -z "$from" ] || images_all ${from}n ${n}n
+    ! adm "grep -q 'modules:.*control' $f" || { open_control $n; check $? "$n's control node has its store open again"; pc $n; }
+    [ -z "$from" ] || images_from ${from}n ${n}n
     apply ${n}n ${n}m; wait_for 900 cloud_up $n; check $? "$n: https://cloud.$W.$DOMAIN answers ($(dev $n "curl -s -m 9 --cacert /run/dev/own-$n.pem https://cloud.$W.$DOMAIN/status.php"))"
     h "umask 077; touch /run/anna/people; grep -q '^$who ' /run/anna/people || echo \"$who \$(head -c 15 /dev/urandom | base64 | tr -d '+/=')\" >> /run/anna/people; sed -n 's/^$who //p' /run/anna/people" |
         on ${n}n "read -r p; podman exec -u 33 nextcloud-aio-nextcloud php occ user:info $who >/dev/null 2>&1 || podman exec -i -u 33 -e OC_PASS=\"\$p\" nextcloud-aio-nextcloud php occ user:add --password-from-env $who >/dev/null"; check $? "$n: $who has an account"
     k access $f "$(linked $n $([ $n = a ] && echo b || echo a))" $(app $n) cloud.$W >> "$LOGS/link.log" 2>&1 </dev/null; check $? "$n opens cloud.$W to the other network"; apply ${n}n ${n}m; }
 cloud_up() { dev $1 "curl -s -m 9 --cacert /run/dev/own-$1.pem https://cloud.$W.$DOMAIN/status.php" | grep -q '"installed":true'; }
-images_all() { h "F=/home/anna/${1:0:1}/kiwi G=/home/anna/${2:0:1}/kiwi; S='runuser -u anna -- ssh -o BatchMode=yes -o LogLevel=ERROR -o IdentitiesOnly=yes'
-        A=\"\$S -i \$F/secrets/admin_ed25519 -o UserKnownHostsFile=\$F/secrets/known_hosts core@${IP[$1]} sudo\" B=\"\$S -i \$G/secrets/admin_ed25519 -o UserKnownHostsFile=\$G/secrets/known_hosts core@${IP[$2]} sudo\"
-        for i in \$(\$A podman images --format {{.Repository}}:{{.Tag}} </dev/null | grep nextcloud); do \$B podman image exists \$i </dev/null || \$A podman save -q \$i </dev/null | \$B podman load -q >/dev/null; done"; check $? "$2 has the Nextcloud images of $1"; }
+images_from() { # NODE OTHER-NODE: OTHER-NODE reads NODE's images from a read-only layer of its disk. A second copy does not fit into the lab's 14 GB
+    h "systemctl is-active -q vm@$1 && test ! -e /vms/$1-store.qcow2" && { on $1 'systemctl poweroff' </dev/null
+        h "for i in \$(seq 1 90); do systemctl is-active -q vm@$1 || break; sleep 1; done; ! systemctl is-active -q vm@$1 && cd /vms && mv $1.qcow2 $1-store.qcow2 && chmod 444 $1-store.qcow2 &&
+            qemu-img create -q -f qcow2 -b $1-store.qcow2 -F qcow2 $1.qcow2 && systemctl start vm@$1"; wait_for 240 answers ${IP[$1]}; check $? "$1 runs on a new layer of its disk"; }
+    # its file system alone, without the partition table: both disks come from one image, so the partitions have the same IDs. Behind the network card, whose name the slot decides
+    local at size; read -r at size < <(on $1 'sfdisk -d /dev/vda' </dev/null | sed -n 's/^.*vda1 : start= *\([0-9]*\), size= *\([0-9]*\).*/\1 \2/p'); [ -n "$size" ] || { check 1 "$1's partition table"; return; }
+    h "u=/etc/systemd/system/vm@$2.service.d; test -s \$u/store.conf || { mkdir -p \$u; 
+        { echo '[Service]'; echo ExecStart=; echo \"\$(sed -n 's|-drive file=/vms/%i.qcow2,if=virtio|-drive file=/vms/%i.qcow2,if=none,id=root|; /^ExecStart=/p' /etc/systemd/system/vm@.service) -device virtio-blk-pci,drive=root,bootindex=1 -blockdev driver=qcow2,node-name=stq,read-only=on,file.driver=file,file.filename=/vms/$1-store.qcow2,file.read-only=on -blockdev driver=raw,node-name=st,read-only=on,offset=$((at * 512)),size=$((size * 512)),file=stq -device virtio-blk-pci,drive=st,serial=store\"; } > \$u/store.conf
+        systemctl daemon-reload; systemctl restart vm@$2; }"; wait_for 240 answers ${IP[$2]}
+    on $2 'mountpoint -q /srv/store && exit; mkdir -p /srv/store; echo "/dev/disk/by-id/virtio-store /srv/store ext4 ro,noload 0 0" >> /etc/fstab; systemctl daemon-reload; mount /srv/store || exit
+        printf "[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\ngraphroot = \"/var/lib/containers/storage\"\n[storage.options]\nadditionalimagestores = [ \"/srv/store/var/lib/containers/storage\" ]\n" > /etc/containers/storage.conf
+        podman images 2>/dev/null | grep -q aio-nextcloud' </dev/null; check $? "$2 has the images of $1"; }
+nc() {          # PERSON METHOD PATH [curl's arguments]: what a person does in their own cloud, from a device of their own network
+    local who=$1 n=a x=; [ $who = nora ] || n=b; x="-X $2 https://cloud.$W.$DOMAIN$3"; shift 3; [ $# = 0 ] || x="$x $(printf '%q ' "$@")"
+    h "umask 077; test -s /run/dev/$who.curl || sed -n 's/^$who \(.*\)/user = \"$who:\1\"/p' /run/anna/people > /run/dev/$who.curl
+       ip netns exec dev-$n curl -s -m 90 --cacert /run/dev/own-$n.pem -K /run/dev/$who.curl -H 'OCS-APIRequest: true' -H 'Accept: application/json' $x"; }
+t_share() {     # a|b: that network's person shares a folder with the other network's, who takes it, reads and writes in it
+    local n=$1 o f t d=drill$(date +%s) r id here there S=/ocs/v2.php/apps/files_sharing/api/v1; [ $n = a ] && { o=b f=nora t=sara; } || { o=a f=sara t=nora; }
+    here=cloud.$W.$(linked $o $n).$DOMAIN there=cloud.$W.$(linked $n $o).$DOMAIN
+    nc $f MKCOL /remote.php/dav/files/$f/$d; nc $f PUT /remote.php/dav/files/$f/$d/n.txt --data "of $f"; nc $f GET /remote.php/dav/files/$f/$d/n.txt | grep -qx "of $f"; check $? "$f has a folder with a file" || return
+    r=$(nc $f POST $S/shares --data-urlencode path=/$d --data shareType=6 --data permissions=31 --data-urlencode "shareWith=$t@$there"); grep -q '"statuscode":200' <<< "$r"; check $? "$f's cloud says that the folder is shared with $t@$there"
+    id=$(sed -n 's/.*"data":{"id":"\([0-9]*\)".*/\1/p' <<< "$r")
+    local offer; offer=$(nc $t GET $S/remote_shares/pending | python3 -c "import json, sys; print(*[x['id'] + ' ' + x['remote'] for x in json.load(sys.stdin)['ocs']['data'] if x['name'] == '/$d'])")
+    [ "${offer#* }" = "https://$here/" ]; check $? "$t is offered it from https://$here/ (${offer:-nothing arrived})"
+    [ -n "$offer" ] && nc $t POST $S/remote_shares/pending/${offer%% *} >/dev/null; r=$(nc $t GET /remote.php/dav/files/$t/Shared/$d/n.txt); [ "$r" = "of $f" ]; check $? "$t reads it ($(tr -d '\n' <<< "$r" | tail -c 90))"
+    nc $t PUT /remote.php/dav/files/$t/Shared/$d/m.txt --data "of $t" >/dev/null; r=$(nc $f GET /remote.php/dav/files/$f/$d/m.txt); [ "$r" = "of $t" ]; check $? "$f reads what $t wrote there"
+    # (its token lasts an hour, then the cloud asks for a new one: under its own name, as long as nothing tells it the other)
+    on ${o}n "podman exec nextcloud-aio-database sh -c \"psql -q -U \\\$POSTGRES_USER \\\$POSTGRES_DB -c \\\"update oc_share_external set access_token = 'x.y.z', access_token_expires = 1 where name = '/$d'\\\"\"" </dev/null
+    r=$(nc $t GET /remote.php/dav/files/$t/Shared/$d/n.txt); [ "$r" = "of $f" ]; check $? "$t reads it after the token has run out"
+    [ -n "$id" ] && nc $f DELETE $S/shares/$id >/dev/null
+    [ -n "$offer" ] && ! nc $t PROPFIND /remote.php/dav/files/$t/Shared/ -H 'Depth: 1' | grep -q "$d"; check $? "$f ends the share, and it is gone at $t"; }
+
+t_down() {      # the VM, its disks and its network: all that this drill made on the lab's host, nothing else
+    vh "$V destroy $N-host 2>/dev/null; $V undefine $N-host --nvram 2>/dev/null || $V undefine $N-host 2>/dev/null; $V net-destroy $N-net; $V net-undefine $N-net; cd ${D%/*} && rm -rf ./$N" >/dev/null
+    ! vh "$V list --all --name; $V net-list --all --name; ls ${D%/*}" | grep -x -e "$N" -e "$N-host" -e "$N-net"; check $? "nothing of $N is left on the lab's host"; rm -rf "$K"; }
 
 t_status() { h 'free -m; swapon --show; df -h / /vms | cat; systemctl list-units --no-legend "vm@*"; ip netns; echo "ksm: $(($(cat /sys/kernel/mm/ksm/pages_sharing) / 256)) MB saved"; uptime'; vh "du -sh $D; $V list --all"; "$HOME/kiwi-dev/tools/lemroom.sh" 0 0; }
 
 case ${1:-} in
-host|code|machines|network|device|link|check|unlink|reboot|container|docker|three|ca|control|cloud|status) c=$1; shift; "t_$c" "$@" ;;
+host|code|machines|network|device|link|check|unlink|reboot|container|docker|three|ca|control|cloud|share|down|status) c=$1; shift; "t_$c" "$@" ;;
 sh) shift; h "$@"; exit ;;
 on) shift; on "$@"; exit ;;
 kiwi) n=$2; shift 2; k "$@"; exit ;;

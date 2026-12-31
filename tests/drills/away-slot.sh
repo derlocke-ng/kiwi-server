@@ -12,15 +12,15 @@ end() { podman rm -f -t 1 kas-home kas-public >/dev/null 2>&1; podman rm -f -t 1
 trap 'end all' EXIT; end
 check() { if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2"; fails=$((fails + 1)); fi; }
 PYTHONDONTWRITEBYTECODE=1 python3 - "$here/lib" "$w" <<'P' || exit 2
-import sys
+import re, sys
 sys.path.insert(0, sys.argv[1])
 from kiwiserver import clientagent as c, luks, tangkeys
 s = c.SCRIPT % {"dir": "/w/agent", "version": c.VERSION, "cil": c.CIL}
 cut = lambda a, b: s[s.index(a):s.index(b)]
 open(sys.argv[2] + "/keys.sh", "w").write(tangkeys.SCRIPT)
 open(sys.argv[2] + "/c/agent.sh", "w").write(
-    "st=/w/st; mkdir -p $st; err=/w/err; NETKEY=\nsay() { echo \"said: $*\" >> /w/said; }; disksay() { say \"$@\"; }\n" + c.RETIRE + luks.TANG_ROOM
-    + cut("luks() {", 'if [ "${1:-}" = prove-disk ]') + cut("unlocked() {", "toml_list() {") + "luks() { echo /w/disk; }\n")
+    "st=/w/st; mkdir -p $st; err=/w/err; NETKEY=\nsay() { echo \"said: $*\" >> /w/said; }; disksay() { say \"$@\"; }\n" + c.RETIRE + luks.TANG_ROOM + re.search(r"^put\(\) .*\n", s, re.M).group(0)
+    + cut("luks() {", 'if [ "${1:-}" = prove-disk ]') + cut("tang_opens() {", "toml_list() {") + "luks() { echo /w/disk; }\n")
 P
 podman run -d --name kas-client --network none --security-opt label=disable -v "$w/c:/w" -w /w $client sleep 900 >/dev/null || exit 2
 for n in home:7501 public:7500; do

@@ -91,6 +91,16 @@ class AdminsPageTest(WebBase):
         with mock.patch.object(self.c, "locked", lambda: True):
             self.assertEqual(self.c.admins(), {"state": "locked"})
 
+    def test_accounts_that_are_off_are_a_plain_sentence(self):
+        """The accounts app's script names itself and the machine's address: not a sentence for Controllers."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))            # (it opens the store)
+        self.accounts_on()
+        for error, why in (("core@10.74.2.11: accounts: Kanidm did not give its admin over (is it running?)", "The accounts do not answer."),
+                           ("papaya: no space left on device", "papaya: no space left on device")):
+            with mock.patch.object(self.c, "accounts_read", side_effect=util.KiwiError(error)):
+                got = self.c.admins()
+            self.assertEqual((got["state"], got["why"]), ("down", why))
+
     def test_the_network_password_is_for_emergencies_while_the_accounts_answer(self):
         self.assertTrue(self.c.login(self.PW, "10.0.0.1"))            # (it opens the store)
         self.c.set_password_emergency(True)

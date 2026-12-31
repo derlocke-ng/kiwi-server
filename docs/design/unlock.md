@@ -501,6 +501,8 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
 - **At home nothing depends on a master or the Internet.** The slot for away is left alone while the LAN may still come: 6 s for a card without a
   link, 15 s for a cable without an address (Debian 20 s). After that a phone's turn comes, so a dock or a cable to a NAS ends there too.
   Clevis starts without waiting for Kiwi Agent. If a master is slow, Kiwi Agent also tries the home slot.
+  Clevis's own loop asks for both slots in turn. So with a phone connected, or when the LAN gets its address between the two, the public port may
+  open the disk at home too. That start is no slower, and the port answers only as *Away from home* says (lab, Fedora 45, 31 December 2026).
   On Debian it gives Clevis 15 seconds on the cable. A local Tang server needs no default route on either IPv4 or IPv6.
 - **Every PC bound to a Tang server gets that part**, away from home or not: Fedora's boot system has no network of its own, so such a PC never
   opened by itself at home. It goes with the binding.

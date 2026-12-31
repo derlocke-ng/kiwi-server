@@ -32,12 +32,12 @@ NETS = {"lk461-nat": "<forward mode='nat'/><bridge name='lk461n' stp='off' delay
 IMAGES = {"debian": os.path.dirname(D) + "/kiwi-lab/debian-13.qcow2", "fedora": os.path.dirname(D) + "/kiwi-lab/fedora-45.qcow2"}
 
 WORLD = r'''#!/bin/bash
-# world knocks: the connections to the public port so far. world internet on|off|nomaster (the master's packets are dropped, names are answered). world cable home|hotel|none|off (none: a cable in, and no DHCP), world phone on|off, world home|public on|off, world t home|public ARGS (the key script), world asked home|public
+# world knocks: the connections to the public port so far. world internet on|off|nomaster (the master's packets are dropped, names are answered). world cable home|home6|hotel|none|off (none: a cable in, and no DHCP), world phone on|off, world home|public on|off, world t home|public ARGS (the key script), world asked home|public
 C=$(ip -br link | awk '$3 == "52:54:00:46:1c:01" {print $1}'); U=$(ip -br link | awk '$3 == "52:54:00:46:1c:02" {print $1}')
 serve() { # NAME CARD ADDRESS
     pkill -f "[d]nsmasq.*$1.pid"; sleep .2
     dnsmasq -x "/run/$1.pid" -i "$2" --bind-dynamic --except-interface=lo -h -R -F "${3%.*}.100,${3%.*}.150,1h" -O "3,$3" -O "6,$3" --address=/vpn.example.org/203.0.113.1 \
-        --log-dhcp --log-facility="/root/$1.log" -l "/run/$1.leases"
+        ${4:+--enable-ra -F "$4,ra-only" --ra-param="$2,high,10" --dhcp-reply-delay=10} --log-dhcp --log-facility="/root/$1.log" -l "/run/$1.leases"
 }
 # (this VM is the LAN at home and the phone in one: by the phone no packet may reach the LAN at home, else its Tang server opens the disk and the
 # case shows nothing)
@@ -52,6 +52,7 @@ case "$1 $2" in
     [ "$2" != off ] || nft add rule inet outside pre iifname "{ $C, $U }" meta l4proto "{ tcp, udp }" th dport 53 counter drop ;;
 "cable "*) pkill -f "[d]nsmasq.*cable.pid"; ip addr flush dev "$C"; ip route del blackhole 192.168.50.0/24 2>/dev/null; ip link set "$C" up
     case $2 in home) ip addr add 192.168.50.1/24 dev "$C"; ip addr add 192.168.50.30/24 dev "$C"; serve cable "$C" 192.168.50.1 ;;
+    home6) ip addr add 192.168.50.1/24 dev "$C"; ip addr add 192.168.50.30/24 dev "$C"; ip addr add 2001:db8:50::1/64 dev "$C" nodad; serve cable "$C" 192.168.50.1 2001:db8:50:: ;;     # (IPv6 at once, IPv4 after 10 s)
     hotel) ip addr add 10.20.30.1/24 dev "$C"; ip route add blackhole 192.168.50.0/24; serve cable "$C" 10.20.30.1 ;; esac ;;
 "phone on") ip addr flush dev "$U"; ip link set "$U" up; ip addr add 10.77.5.143/24 dev "$U"; serve phone "$U" 10.77.5.143 ;;
 "phone off") pkill -f "[d]nsmasq.*phone.pid"; ip addr flush dev "$U" ;;
@@ -134,6 +135,9 @@ CASES = {
     "phone": ("away", "off", 1, 1, 1, "auto", None, "away by the phone's USB tethering: opens by itself"),
     "both": ("away", "hotel", 1, 1, 1, "auto", None, "a hotel's cable and the phone"),
     "home": ("away", "home", 0, 1, 1, "auto", None, "at home: the public port is not asked"),
+    "home6": ("away", "home6", 0, 1, 1, "auto", None, "a home with IPv6 too, whose IPv4 address comes later"),
+    "home6-away-demand": ("away", "home6", 0, 1, 1, "never", None, "the same, away On demand, and nobody presses anything"),
+    "home6-only": ("home", "home6", 0, 1, 1, "auto", None, "a PC that never leaves such a home"),
     "home-only": ("home", "home", 0, 1, 1, "auto", None, "a PC that never leaves home: by its LAN card"),
     "home-only-base": ("base", "home", 0, 1, 1, "auto", None, "the same without Kiwi Agent's part: as it was"),
     "home-only-usb": ("home", "home-usb", 1, 1, 1, "auto", None, "the same with a USB LAN adapter that has a phone's driver, and no other cable"),

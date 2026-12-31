@@ -17,7 +17,7 @@
 #   tests/drills/disk-unlock-lab.sh core_way   the same machine: a new way to its Tang server, a power cut while Boot SSH is only staged
 #   tests/drills/disk-unlock-lab.sh net_up     after `up`: the same machines as a whole network by real applies, without a master, with a
 #                                            control node on PREFIX-ctl (SUBNET.40) that runs this checkout; then these steps, on its page:
-#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind
+#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind
 #   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
@@ -526,7 +526,7 @@ print(json.dumps(clientagent.unlock_tree(P + '-pc', fleet.raw['clients'][P + '-p
     unlocked; kiwi unlock "$L/fleet.yaml" $P-m --bind --quiet 2>&1 | sed 's/^/    /'
 }
 
-NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind"        # (a network with its control node: net_up first)
+NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind"        # (a network with its control node: net_up first)
 STEPS="bound boot_ssh boot_ssh_gone boot_ssh_way boot_ssh_switch automatic on_demand data_locked unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two two_proof two_rotate rotate rotate_one removed data_disk groups"
 
 # ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
@@ -1664,6 +1664,24 @@ step_tang_keep() {
     done
 }
 
+ring_runs() { [ "$(on $T1 "podman inspect -f '{{.State.Running}}' kn-tang-t1" 2>/dev/null)" = true ]; }
+pressed() {     # a power cut of the machine: it waits, and Unlock disk on its page opens it by its Tang server
+    local o w; cut m; w=$(boot_only 60); page run unlock $P-m >/dev/null; o=$(opens 150) && by_tang; local r=$?; echo "it ${w}; Unlock disk: $o"; [[ $r = 0 && $w == waits ]]; }
+step_tang_off() {
+    say "== A Tang server that is switched off runs on after an Apply: Unlock disk needs it"
+    local ON_CTL=1 o
+    rings_on "hosts[P + '-m']['unlock'].update(rings=['t1'], threshold=1, at_boot='automatic', minutes=1)"; apply_page tang >/dev/null; apply_page m >/dev/null
+    settled; check $? "bound to t1 alone, Boot SSH out"
+    kiwi ring "$L/fleet.yaml" t1 off 2>&1 | tail -n 1 | command cut -c1-200; { ring_runs && ! always; }; check $? "t1 is switched off: it runs and answers for nobody"
+    o=$(pressed); check $? "before any Apply: $o"
+    apply_page tang; check $? "Apply on its machine is done"
+    { ring_runs && ! always; }; check $? "it runs still, and answers for nobody ($(on $T1 "podman ps -a --format '{{.Names}} {{.Status}}'" | grep tang | tr '\n' ' '))"
+    o=$(pressed); check $? "after the Apply: $o"
+    cut tang; answers $T1 200 >/dev/null; within 120 ring_runs >/dev/null; { ring_runs && ! always; }; check $? "its machine lost its power: it runs again and answers for nobody"
+    o=$(pressed); check $? "after that: $o"
+    apply_page >/dev/null; { ring_runs && ! always; }; check $? "Apply all: the same"
+    kiwi ring "$L/fleet.yaml" t1 on 2>&1 | tail -n 1 | command cut -c1-200; o=$(start_as automatic); check $? "switched on again: $o"
+}
 step_tang_lost() {
     say "== t1 loses its keys: noticed and bound anew, On demand too"
     local ON_CTL=1 o s t n b mode t2

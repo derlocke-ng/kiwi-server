@@ -1809,7 +1809,7 @@ class TestAdopt(Base):
         """A ring's keys were rotated: the URLs are the same, the keys not, so the disk is bound again."""
         listing = "device /dev/vda3\n2: sss '{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"http://192.168.2.61:7500\"}]}}'\n"
         tree = {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.61:7500", "adv": {"payload": "x"}}]}}
-        h = types.SimpleNamespace(name="papaya", cfg={"unlock": {"rings": ["house"]}})
+        h = types.SimpleNamespace(name="papaya", cfg={"unlock": {"rings": ["house"]}}, fleet=types.SimpleNamespace(resolve_path=lambda rel: "/nowhere/" + rel))
         ran = []
 
         def run(tgt, script, data=b""):
@@ -1863,7 +1863,7 @@ class TestAdopt(Base):
         self.assertTrue(unlock._right(lossy + tok, both))
         self.assertFalse(unlock._right(lossy + tok.replace(b64(head), b64(dict(head, clevis={"pin": "sss", "sss": {
             "t": 1, "jwe": [sss_jwe(2, [tang_jwe(url, "own"), tang_jwe(u2, "own2")])]}}))), both))   # without its emergency key
-        h = types.SimpleNamespace(name="papaya", cfg={"unlock": {"rings": ["house"]}})
+        h = types.SimpleNamespace(name="papaya", cfg={"unlock": {"rings": ["house"]}}, fleet=types.SimpleNamespace(resolve_path=lambda rel: "/nowhere/" + rel))
         now, ran = {"x": "general"}, []
 
         def run(tgt, script, data=b""):
@@ -9301,7 +9301,8 @@ class TestNoLockout(Base):
         for f in ("rpm-ostree", "sleep"):
             os.chmod(os.path.join(d, f), 0o755)
         body = unlock.PREPARE_DRACUT_SSHD
-        script = body[body.index("ostree() {"):body.index("cut -d' ' -f1,2 $k.pub")].replace("$d/", "/x/")
+        # (`sum`: what goes in, as the deployment names it. This one has another one still)
+        script = "sum=aa11\n" + body[body.index("ostree() {"):body.index('if [ -n "${MARK:-}" ]; then mkdir')].replace("$d/", "/x/")
         r = subprocess.run(["sh", "-c", "set -eu\nchanged=\n" + script + "echo done"], capture_output=True, text=True,
                            env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "done"), r.stderr)
@@ -9314,16 +9315,17 @@ class TestNoLockout(Base):
 
     def test_the_boot_systems_ssh_is_not_set_up_again_when_nothing_of_it_changed(self):
         """CoreOS: the set-up asks rpm-ostree four times, five seconds of every apply. Set up with the
-        same script and keys before (a fingerprint the machine keeps), and the boot system still
-        made with it: it leaves at once with the host key. Anything else: the whole set-up."""
+        same script and keys before (a fingerprint the machine keeps), and the boot system that starts next names exactly
+        that: it leaves at once with the host key. Anything else: the whole set-up."""
         etc = os.path.join(self.tmp, "etc")
         d = os.path.join(self.tmp, "bin2")
         for sub in ("kiwi-server", "ssh", "dracut-sshd", "kiwi-curl"):
             os.makedirs(os.path.join(etc, sub))
         os.makedirs(d)
         state = os.path.join(self.tmp, "regen")
-        write(state, "enabled")
-        write(os.path.join(d, "rpm-ostree"), "#!/bin/sh\necho \"Initramfs regeneration: $(cat %s)\"\n" % state)
+        write(state, "--arg=/etc/kiwi-boot-aa11")
+        write(os.path.join(etc, "dracut-sshd", "kiwi-sum"), "aa11\n")
+        write(os.path.join(d, "rpm-ostree"), "#!/bin/sh\nprintf '[ { \"booted\" : true, \"initramfs-args\" : [ \"%%s\" ] } ]\\n' \"$(cat %s)\"\n" % state)
         os.chmod(os.path.join(d, "rpm-ostree"), 0o755)
         write(os.path.join(etc, "ssh", "dracut_ssh_host_ed25519_key.pub"), "ssh-ed25519 AAAAHOSTKEY root@m\n")
         write(os.path.join(etc, "dracut-sshd", "authorized_keys"), "the keys\n")
@@ -9339,8 +9341,8 @@ class TestNoLockout(Base):
         self.assertEqual(run("mark-one"), "ssh-ed25519 AAAAHOSTKEY")            # as before: left at once
         self.assertEqual(run("mark-two"), "the whole set-up")                   # the script or the keys changed
         self.assertEqual(run("mark-one", "other keys\n"), "the whole set-up")   # the keys on the machine are not these
-        write(state, "disabled")
-        self.assertEqual(run("mark-one"), "the whole set-up")                   # the boot system is no longer made with it
+        write(state, "--arg=/etc/kiwi-boot-bb22")
+        self.assertEqual(run("mark-one"), "the whole set-up")                   # the boot system is not made with it (a power cut lost that one)
 
     def test_a_ring_that_does_not_answer_is_given_seconds_at_boot(self):
         """Seen in a power cut: a ring machine that is still starting swallows the request,

@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import types
@@ -444,6 +445,32 @@ class AppPlaces(unittest.TestCase):
         beside(*args)
         self.assertEqual(order, ["cloud.fig.home", "git.fig.home", "control credential-reset", "control emergency-logins", "control joins"])
         self.assertEqual((w.on_network, w._asks_beside), (False, set()))
+
+    def test_an_update_under_the_open_window_is_said(self):
+        """Kiwi Updater put 2.452.0 under a window of 2.449.0, and nothing said so (31 Dec 2026)."""
+        import kiwiserver
+        ran, there = [], [kiwiserver.VERSION]
+        w = types.SimpleNamespace(update_banner=mock.Mock(), busy=True, doc=types.SimpleNamespace(path="/n/fleet.yaml", dirty=False), area_dirty={}, toast=mock.Mock(),
+                                  end_login=mock.Mock(), stop_watch=mock.Mock(), confirm_discard=mock.Mock())
+        env = dict(self.env, installed_version=lambda: there[0], sys=types.SimpleNamespace(argv=["gui"], executable="py"), __file__=APP,
+                   os=types.SimpleNamespace(path=os.path, execv=lambda *a: ran.append(a)))
+        bind(w, env, "Window", "look_for_update", "restart_app")
+        for version, said in ((kiwiserver.VERSION, False), ("9.1.0", True), ("", False)):
+            there[0] = version
+            w.look_for_update()
+            self.assertEqual(w.update_banner.set_revealed.call_args.args[0], said, version)
+        w.restart_app()                                 # a job runs: it goes on
+        self.assertEqual((ran, w.toast.call_count), ([], 1))
+        w.busy, w.area_dirty = False, {"settings": 1}
+        w.restart_app()
+        self.assertEqual((ran, w.confirm_discard.call_count), ([], 1))       # what is not saved is asked for first
+        w.area_dirty = {}
+        w.restart_app()
+        self.assertEqual(ran, [("py", ["py", os.path.realpath(APP)])])
+        function = next(f for f in ast.parse(open(APP, encoding="utf-8").read()).body if isinstance(f, ast.FunctionDef) and f.name == "installed_version")
+        real = {"os": os, "re": re}
+        exec(compile(ast.Module([function], []), APP, "exec"), real)
+        self.assertEqual(real["installed_version"](), kiwiserver.VERSION)
 
     def test_a_store_not_asked_yet_is_opened_not_made_anew(self):
         """Open right after the network was read again ran Protect: "secrets.age already exists", and then the store was said to be

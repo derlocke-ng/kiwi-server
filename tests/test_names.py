@@ -25,6 +25,8 @@ import types
 import unittest
 from unittest import mock
 
+import yaml
+
 from kiwi_test import checkout as setUpModule, own_network  # noqa: F401
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -485,6 +487,46 @@ class TestNames(unittest.TestCase):
                 mock.patch("kiwiserver.merge.merge", lambda *a, **kw: ({}, [], ["fleet.yaml"])):
             self.assertEqual(self.raised(controlsync._reconcile, self.tmp, "fleet.yaml", None, {}, "k", "the control node"),
                              "changed-both-sides")
+
+    def test_what_the_control_node_says_at_home_counts(self):
+        """Its name leads nowhere, and at its LAN address the control node refuses: that is said, not only that the name gave no answer."""
+        util.make_folder(os.path.join(self.tmp, "control"))
+        util.write_text(os.path.join(self.tmp, controlsync.REMOTE), json.dumps({"url": "http://control.home", "name": "lime", "store": "s"}), 0o600)
+        silent = util.NamedError("control-node-silent", "the control node at control.home does not answer: no name")
+        for refused, name in ((util.NamedError("store-closed", "its store is closed"), "store-closed"), (silent, "control-node-silent"),
+                              (KiwiError("something else"), "control-node-silent"), (None, None)):
+            def login(api, *a, refused=refused, **kw):
+                if api.address is None:
+                    raise silent
+                if refused is not None:
+                    raise refused
+            with mock.patch.object(controlsync, "elsewhere", lambda d: ["192.0.2.7"]), mock.patch.object(controlsync.Api, "login", login), \
+                    mock.patch.object(controlsync.Api, "call", lambda *a, **kw: (200, {"role": "acting"})), contextlib.redirect_stderr(io.StringIO()):
+                if name:
+                    self.assertEqual(self.raised(controlsync.api_for, self.tmp, "k"), name, refused)
+                else:
+                    self.assertEqual(controlsync.api_for(self.tmp, "k")[0].address, "192.0.2.7")
+
+    def test_does_not_fit(self):
+        """This computer's copy of two weeks ago had a standby master that is a machine of its own there by now: each copy loads, the two
+        joined do not, and every command failed on both sides (31 Dec 2026)."""
+        def copy(hosts):
+            return {"fleet.yaml": yaml.safe_dump({"defaults": {"domain": "home"}, "hosts": hosts}).encode()}
+        old, new = {"plum": {"role": "master", "standby": {"plum-b": {}}}}, {"plum": {"role": "master"}, "plum-b": {"role": "node"}}
+        put = mock.Mock()
+        for here, there, refused in ((old, new, True), (new, old, True), (new, new, False), ({"plum": {"role": "master"}}, new, False)):
+            with mock.patch("kiwiserver.merge.load_base", lambda d, k, name="": None), mock.patch("kiwiserver.merge.put_tree", put), \
+                    mock.patch.object(controlsync, "_there_tree", lambda d, got, k, there=there: dict(copy(there), **{"secrets/b.conf": b"b"})), \
+                    mock.patch.object(controlsync, "_tree", lambda d, n, k, here=here: copy(here)), contextlib.redirect_stderr(io.StringIO()):
+                put.reset_mock()
+
+                def go():
+                    controlsync._reconcile(self.tmp, "fleet.yaml", mock.MagicMock(), {}, "k", "the control node's network data", keep="there")
+                if refused:
+                    self.assertEqual(self.raised(go), "does-not-fit")
+                else:
+                    go()
+            self.assertEqual(put.called, not refused, (here, there))        # (nothing is saved)
 
     def test_one_sided_kept(self):
         """A sync of a copy with no last sync to go by: what only one side had is in both, and the app says so."""

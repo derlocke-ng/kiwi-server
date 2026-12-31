@@ -605,6 +605,9 @@ def inject(fleet_dir, data):
             rules = node_rules(found, name, domain)
             if alias:                    # a partner sees this network as <its name>.<domain>: its nginx answers that too
                 rules = dict(rules or {}, alias={"domain": domain, "as": alias})
+                same = {n: p["as"] for n, p in found.items() if str(p.get("domain") or "").lower() == str(domain).lower()}
+                if len(same) > 1:        # several do, each with a CA of its own: which address is whose
+                    rules["alias"]["from"] = same
             if rules:
                 block["reverse-proxy"] = dict(block.get("reverse-proxy") or {}, federation=rules)
 

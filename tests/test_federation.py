@@ -331,7 +331,7 @@ class Linked(server.Base):
         server.write(old, certs.sign_for(ca, key, [alias, "*." + alias]))
         federation.write(self.tmp, "other", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "mesh": "10.10.0.0/16",
                                              "domain": "home", "seen_as": {"domain": "other.home"}}, our_name="here")
-        self.assertIsNone(cli.alias_cert(config.Fleet.load(f.path).hosts["web"], key, alias))
+        self.assertEqual(cli.alias_certs(config.Fleet.load(f.path).hosts["web"], key, alias), {})
         self.assertTrue(os.path.isfile(old))
 
 

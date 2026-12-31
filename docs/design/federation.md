@@ -58,7 +58,7 @@ public: certificates, certificate requests and fingerprints.
 | `trusts` | the fingerprint of the linked network's CA this network knows |
 | `machines`, `requests` | one domain on both sides: the machines here, and a certificate request for each one that needs a certificate for the name the other side gives it |
 | `signed`, `chain` | The local CA signs the requested names. The master sends the missing certificates and their chain. |
-| `has`, `serves` | which of the other side's certificates are here, and which of them the machines' web servers show (`alias_cert` in each one's report; without a control node, whether the machine was applied since) |
+| `has`, `serves` | which of the other side's certificates are here, and which of them the machines' web servers show (`alias_cert` in each one's report, a line for each certificate; without a control node, whether the machine was applied since) |
 
 A report holds about 35 requests and 25 certificates at a time (RSA-4096); the next ones follow as soon as those
 are taken, so a rotation reaches 100 machines within minutes.
@@ -325,6 +325,20 @@ A's devices already trust A's CA and have nothing to import. Importing B's CA wo
 Since 2.226.0, `kiwi-server federate A B` signs these names for the TLS key of each machine on B that has a certificate.
 B keeps the result in `secrets/ca/hosts/<host>/alias-<A>.pem`.
 Since kiwi-modules 0.99.0, nginx uses SNI to serve that certificate in a separate server block with the same rules and locations.
+
+**Several partners with B's domain** all use one name for B's machine (B has one outside name), and each trusts only its own CA.
+SNI cannot tell them apart. The node gets one file per partner, `alias-<address>.pem`, named after the address (`as`) that the partner's
+connections come from (`reverse-proxy.alias_chains`). In nginx.conf, a map from `$remote_addr` to the file name chooses the certificate.
+Any other visitor gets the first partner's. The render leaves out a certificate that does not fit, has run out or cannot be read, and warns.
+`nginx -t` does not open files behind a variable. If one of them breaks on the machine, only that partner's connections fail.
+A renewed certificate or a partner's CA rotation needs no restart.
+
+With a variable, nginx's worker loads certificate and key at each connection, as nginx's own user. `privkey.pem` stays root's alone (0600).
+`start.sh` writes a copy into the container's memory at each start (`/dev/shm/kiwi-alias/privkey.pem`, 0440).
+Its group, ID 2000000000, belongs only to the workers, so the machine's user with nginx's ID cannot read it.
+It is the machine's one TLS key, which the workers hold in memory anyway. A new key changes `start.sh`, and nginx restarts.
+nginx's `data:` form for a key was ruled out: when key and certificate did not fit, it wrote the whole key into the error log.
+With one such partner or none, there is no map, no copy and no `start.sh` for it.
 
 If a machine has no certificate yet, apply it once and run `federate` again.
 Since 2.227.0, renewing a machine's own certificate keeps its TLS key, so the partner's certificate still fits.

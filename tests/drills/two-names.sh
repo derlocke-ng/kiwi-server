@@ -259,7 +259,7 @@ t_check() {     # [X Y]
         h "ip netns pids dev-$y | xargs -r kill 2>/dev/null; true"; done; }
 
 left() {        # X Y: what is left of the link on X
-    say "SEEN $1: names of $2: '$(vpn_of $1 "$(app $2).$3")'; wg-fed on its master: $(on ${1}m 'podman exec km-vpn-server wg show wg-fed peers 2>/dev/null | wc -l' </dev/null) peer(s); partners in federation.yaml: $(h "python3 -c 'import yaml; print(len(yaml.safe_load(open(\"/home/anna/$1/kiwi/federation.yaml\")) or {}))' 2>/dev/null || echo none"); link certificates: $(h "find /home/anna/$1/kiwi/secrets/ca -name 'alias-*' | wc -l")"; }
+    say "SEEN $1: names of $2: '$(vpn_of $1 "$(app $2).$3")'; wg-fed on its master: $(on ${1}m 'c=podman; systemctl cat km-vpn-server >/dev/null 2>&1 || c=docker; $c exec km-vpn-server wg show wg-fed peers 2>/dev/null | wc -l' </dev/null) peer(s); partners in federation.yaml: $(h "python3 -c 'import yaml; print(len(yaml.safe_load(open(\"/home/anna/$1/kiwi/federation.yaml\")) or {}))' 2>/dev/null || echo none"); link certificates: $(h "find /home/anna/$1/kiwi/secrets/ca -name 'alias-*' | wc -l")"; }
 t_unlink() {    # [X Y]
     local x=${1:-a} y=${2:-b} dx dy; dx=$(linked $x $y domain) dy=$(linked $y $x domain)
     k link "$(fleet $x)" --end "$(linked $x $y)" --yes > "$LOGS/unlink.log" 2>&1 </dev/null; check $? "$x ends the link"

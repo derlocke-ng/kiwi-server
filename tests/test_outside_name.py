@@ -85,15 +85,17 @@ class OutsideName(server.Base):
         for f in (a, b):
             self.assertFalse(federation.partners(f.dir))
 
-    def twins(self):
+    def twins(self, count=2):
         fleets = []
-        for n in (1, 2):
+        for n in range(1, count + 1):
             path = os.path.join(self.tmp, str(n), "home", "fleet.yaml")
             data = {"defaults": self.base_defaults(network_label="Hütte", domain="home",
                                                     tls={"ca_key": "ecdsa-p256", "name_constraints": ["home"]}),
                     "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()},
                               "web": {"role": "node", "node": self.node_cloud()}}}
             data["hosts"]["gate"]["master"]["vpn-server"]["wg_host"] = "192.0.2.%d" % n
+            if n > 2:           # (the first two have one VPN subnet)
+                data["defaults"]["master"] = {"mesh_subnet": "10.%d.0.0/16" % (30 + n)}
             server.write(path, yaml.safe_dump(data))
             f = config.Fleet.load(path)
             server.write(f.resolve_path("secrets/wg.conf"), "[Interface]\nPrivateKey=x\n")
@@ -133,6 +135,56 @@ class OutsideName(server.Base):
         r = cli.Renderer(fleet, roles, self.tmp + "/out-" + machine, None, ms)
         h = fleet.hosts[machine]
         return r.bundle(h, r.prepare(h)).files
+
+    def test_two_linked_networks_with_this_networks_domain_each_get_their_own_certificate(self):
+        a, b, c = self.twins(3)
+        self.link(a, b.path)
+        alone = self.render(b, "web")
+        self.assertFalse([f for f in alone if f.startswith("kn-nginx/alias-10.") or f == "kn-nginx/start.sh"])
+        self.link(c, b.path)
+        name_a, name_c = (federation.network_name(f.dir) for f in (a, c))
+        alias = federation.network_name(b.dir) + ".home"
+        at = {n: p["as"] for n, p in federation.with_addresses(federation.partners(b.dir), "10.8.0.0/16").items()}
+
+        def text(files, f):
+            got = files["kn-nginx/" + f][0]
+            return got.decode() if isinstance(got, bytes) else got
+
+        def fits(files, *of):
+            conf = text(files, "nginx.conf")
+            for f, name in of:
+                pem = linkinfo.alias_path(config.Fleet.load(b.path), name, "web")
+                self.verify(f.resolve_path("secrets/ca/kiwiCA.pem"), "web." + alias, pem)
+                self.assertEqual(text(files, "alias-%s.pem" % at[name]), util.read_text(pem))
+                self.assertRegex(conf, r"\n +%s alias-%s\.pem;\n" % (at[name], at[name]))
+        both = self.render(b, "web")
+        fits(both, (a, name_a), (c, name_c))
+        self.assertIn("ssl_certificate     /etc/nginx/$kiwi_alias_cert;", text(both, "nginx.conf"))
+        self.assertIn(text(both, "alias-fullchain.pem"), [text(both, "alias-%s.pem" % x) for x in at.values()])
+        self.assertNotIn("PRIVATE KEY", text(both, "nginx.conf") + text(both, "start.sh"))
+        # the other CA rotates: its certificate alone is another one, for the same key, so nginx does not have to start again
+        self.assertEqual(self.run_cli("rotate", c.path, "ca")[0], 0)
+        self.link(c, b.path)
+        after = self.render(b, "web")
+        fits(after, (a, name_a), (c, name_c))
+        self.assertEqual({f for f in both if f.startswith("kn-nginx/") and text(both, f[9:]) != text(after, f[9:])} - {"kn-nginx/alias-fullchain.pem"},
+                         {"kn-nginx/alias-%s.pem" % at[name_c]})
+        # one that cannot be read is left out and said: the other one's stays
+        path = linkinfo.alias_path(b, name_c, "web")
+        good = util.read_text(path)
+        for bad in ("", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"):
+            server.write(path, bad)
+            with mock.patch.object(util, "warn") as warned:
+                left = self.render(b, "web")
+            self.assertEqual(text(left, "alias-fullchain.pem"), text(alone, "alias-fullchain.pem"))
+            self.assertFalse([f for f in left if f.startswith("kn-nginx/alias-10.")])
+            self.assertIn("the certificate %s signed" % name_c, " ".join(str(x) for x in warned.call_args_list))
+        server.write(path, good)
+        # the link ends: nothing of it stays
+        self.link(b, "--end", name_c, "--yes")
+        self.assertFalse(os.path.exists(path))
+        ended = self.render(b, "web")
+        self.assertEqual({f: x for f, x in ended.items() if f.startswith("kn-nginx/")}, {f: x for f, x in alone.items() if f.startswith("kn-nginx/")})
 
     def test_rendered_names(self):
         a, b = self.twins()

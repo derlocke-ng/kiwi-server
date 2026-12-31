@@ -15091,8 +15091,8 @@ class Control:
         """What each linked network said to this one's master, of its report: kept, and taken by the loop (links_tick)."""
         from . import facts, linkinfo
         body = facts.directives(body)
-        shows = linkinfo.SERVES.search(body.decode("utf-8", "replace")) if b"alias_cert=" in body else None
-        self._links_hears(("machine", name), shows and shows.group(1))     # (what this network tells its linked ones has it)
+        shows = linkinfo.SERVES.findall(body.decode("utf-8", "replace")) if b"alias_cert=" in body else None
+        self._links_hears(("machine", name), " ".join(shows) if shows else None)       # (what this network tells its linked ones has it)
         got = linkinfo.said(body)
         if not got or not any(h.get("name") == name and h.get("role") == "master" for h in (self.fleet_info() or {}).get("hosts") or []):
             return                          # (a master alone has the link: no other machine speaks for a linked network)

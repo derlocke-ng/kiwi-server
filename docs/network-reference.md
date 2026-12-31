@@ -949,7 +949,8 @@ Kiwi records `berg-k7mq.home` in `seen_as.domain`. Existing links keep their nam
 Your master's Pi-hole sends these queries to its DNS proxy (`<prefix>-fed-dns`).
 The proxy asks the other network for `papaya.home` and gives you the translated address.
 The partner's web server answers under the name you use. Keep the original names in `share` and `from`.
-Today a web server can serve one link alias and one certificate for it at a time.
+Several linked networks can have your domain. All of them call your machine by the same name, and each one's devices get the certificate
+that their own CA signed. The machine's web server picks it by the address that network's connections come from.
 
 ### A linked network's certificates on your devices
 

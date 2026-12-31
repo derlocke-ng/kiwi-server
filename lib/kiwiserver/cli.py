@@ -160,32 +160,37 @@ def host_aliases(host):
     return []
 
 
-def alias_cert(host, key, alias):
-    """The certificate a partner's CA signed for this machine's name under that partner's alias
-    (secrets/ca/hosts/<hostname>/alias-<partner>.pem, `federate` writes it), when it fits: this
-    machine's key now (a new key leaves nginx unable to start with the old one), both names, and
-    not run out. None: the alias name shows the machine's own certificate, as before."""
+def alias_certs(host, key, alias):
+    """{linked network: the certificate its CA signed for this machine's name under `alias`, what those networks call this one}
+    (secrets/ca/hosts/<hostname>/alias-<partner>.pem, `federate` writes it), each one that fits: this machine's key now (a new key
+    leaves nginx unable to start with the old one), both names, not run out, and nginx can read it. One that does not is said and
+    left out, and the others stay. {}: the alias name shows the machine's own certificate."""
     import glob
-    mine = None
+    mine, out = None, {}
     linked = fedmod.partners(host.fleet.dir)
     for path in sorted(glob.glob(os.path.join(os.path.dirname(key), "alias-*.pem"))):
         partner = os.path.basename(path)[len("alias-"):-len(".pem")]
         if partner not in linked or str(linked[partner].get("domain") or "").lower() != host.domain.lower():
             continue        # the file stays when a link goes, but another network's devices do not trust it
-        pem = util.read_text(path)
         mine = mine or certs.public_key(key, private=True)
-        if certs.public_key(pem) != mine:
-            util.warn("%s: the certificate %s signed for %s is for its old key: link again (kiwi-server link) for a "
-                      "new one; until then that name shows this network's own" % (host.name, partner, alias))
-        elif not {alias, "*." + alias} <= set(certs.cert_names(path)):
-            util.warn("%s: the certificate %s signed is for other names than %s: link again" % (host.name, partner, alias))
-        elif not certs.cert_valid(path, 0):
-            util.warn("%s: the certificate %s signed for %s has run out: link again" % (host.name, partner, alias))
-        else:
-            if not certs.cert_valid(path, 30):
-                util.warn("%s: the certificate %s signed for %s runs out within 30 days: link again" % (host.name, partner, alias))
-            return pem
-    return None
+        try:
+            pem = util.read_text(path)
+            if certs.public_key(pem) != mine:
+                util.warn("%s: the certificate %s signed for %s is for its old key: link again (kiwi-server link) for a "
+                          "new one; until then that name shows this network's own" % (host.name, partner, alias))
+            elif not {alias, "*." + alias} <= set(certs.cert_names(path)):
+                util.warn("%s: the certificate %s signed is for other names than %s: link again" % (host.name, partner, alias))
+            elif not certs.cert_valid(path, 0):
+                util.warn("%s: the certificate %s signed for %s has run out: link again" % (host.name, partner, alias))
+            elif not certs.loads(pem, key):
+                raise KiwiError("a web server would not start with it")
+            else:
+                if not certs.cert_valid(path, 30):
+                    util.warn("%s: the certificate %s signed for %s runs out within 30 days: link again" % (host.name, partner, alias))
+                out[partner] = pem
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("%s: the certificate %s signed for %s cannot be used (%s): link again" % (host.name, partner, alias, str(e).splitlines()[0][:160]))
+    return out
 
 
 def linked_networks(fleet):
@@ -931,10 +936,17 @@ class Renderer:
         host.module_settings["reverse-proxy"]["tls_fullchain"] = "fullchain.pem"
         host.module_settings["reverse-proxy"]["tls_privkey"] = "privkey.pem"
         aliases = host_aliases(host)
-        pem = alias_cert(host, key, aliases[0]) if aliases else None
-        if pem:         # the name a partner gives it, with a certificate the partner's CA signed
-            mf["reverse-proxy/alias_fullchain"] = pem.encode()
-            host.module_settings["reverse-proxy"]["alias_fullchain"] = "alias-fullchain.pem"
+        signed = alias_certs(host, key, aliases[0]) if aliases else {}
+        if signed:      # the name a partner gives it, with a certificate the partner's CA signed
+            settings = host.module_settings["reverse-proxy"]
+            mf["reverse-proxy/alias_fullchain"] = next(iter(signed.values())).encode()
+            settings["alias_fullchain"] = "alias-fullchain.pem"
+            # several of them call it the same: each one's devices get what their own CA signed, anyone else the first
+            at = ((settings.get("federation") or {}).get("alias") or {}).get("from") or {}
+            chains = {at[n]: pem for n, pem in signed.items() if at.get(n)}
+            if len(chains) > 1:
+                settings["alias_chains"] = chains
+                settings["alias_key"] = hashlib.sha256(certs.public_key(key, private=True).encode()).hexdigest()[:16]
 
     def ca_cert(self, host):
         """The fleet CA, embedded so the machine trusts the others' services.

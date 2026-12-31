@@ -26,7 +26,7 @@ MACHINES = 1000             # of a linked network's machines, at most
 ROOM = 60000                # characters of requests, and of certificates, said at a time
 ALL = 220000                # characters said in all: as base64 a report holds 300000 (facts.py)
 OTHER = "%s has another CA, and the one known here did not sign its cross certificate: take its link file again"
-SERVES = re.compile(r"^alias_cert=([0-9a-f]{64})$", re.M)       # a machine's report: the certificate its nginx has for the linked name
+SERVES = re.compile(r"^alias_cert=([0-9a-f]{64})$", re.M)       # a machine's report: a certificate its nginx has for the linked name
 LINE = "link_info="         # a master's report: link_info=NETWORK BASE64, or "-" where it said too much for a report
 
 
@@ -115,8 +115,8 @@ def _missing(fleet, name, entry):
 
 
 def _serves(fleet, name):
-    """{machine: the mark of the certificate it shows the linked network's devices}, as its last report says. One that shows
-    none, or another linked network's, counts as up to date: those devices lose nothing with it. One that has not reported
+    """{machine: the mark of the certificate it shows the linked network's devices}, as its last report says (it has one for each
+    linked network that calls it by that name). One that shows none, or only other linked networks', counts as up to date: those devices lose nothing with it. One that has not reported
     since the control node started is not in it. Without a control node nobody reports: a machine shows what is held here once
     it was applied after that came (one never applied shows nothing)."""
     from . import fleetstate, machineagent, rotate
@@ -134,8 +134,9 @@ def _serves(fleet, name):
     for short, (h, _key) in _machines(fleet).items():
         if short not in marks or (h.name in said and said[h.name] is None):
             continue
-        got = SERVES.search(said.get(h.name) or "")
-        out[short] = marks[short] if got is None or got.group(1) in others else got.group(1)[:16]
+        shown = SERVES.findall(said.get(h.name) or "")
+        old = [x[:16] for x in shown if x not in others]
+        out[short] = marks[short] if not old or marks[short] in old else old[0]
     return out
 
 

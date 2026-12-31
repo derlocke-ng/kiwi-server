@@ -146,6 +146,11 @@ class TestFirstRunApi(StoreBase):
                 for k in ("label", "type", "options", "when", "fields", "lookup", "secret", "required"):
                     self.assertEqual(g.get(k), m.get(k), (g["id"], k))
         qs = {q["id"]: q for s in out["steps"] for q in s["questions"]}
+        self.assertEqual(next(iter(qs)), "network_label")
+        self.assertFalse(qs["network_label"].get("advanced"))
+        self.assertTrue(qs["domain"]["advanced"])
+        self.assertIn(".internal", qs["domain"]["help"])
+        self.assertIn("home", qs["domain"]["help"])
         from kiwiserver import store as storemod
         self.assertEqual(qs["store_keys"]["default"], "combined" if storemod.pq_possible() else "classic")   # (hybrid: the default, 12 Dec 2026)
         self.assertFalse(qs["lan_subnet"]["advanced"])

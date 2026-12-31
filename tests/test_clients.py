@@ -1,6 +1,9 @@
 """People's computers as clients (docs/design/clients.md): the client agent's script run for real
 against a stand-in curl, its facts, its signature both sides make, and what the install script
 carries (never the key)."""
+import base64
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -14,7 +17,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 import desktop_keys  # noqa: E402
-from kiwiserver import answers, clientagent, machineagent  # noqa: E402
+import fake_token  # noqa: E402
+from kiwiserver import answers, clientagent, machineagent, unlock  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 KEY = desktop_keys.pair("control")[1]       # what the control node signs its answers with: its public half
@@ -600,15 +604,22 @@ luksDump)
     if [ "$2" = --dump-json-metadata ]; then
         echo '{"keyslots":{},"tokens":{}}'
         [ ! -e %(t)s/full ] || head -c 12000 /dev/zero | tr '\\0' x
-    else echo "Metadata area: 16384 [bytes]"; printf 'Version: 2\\nKeyslots:\\n  0: luks2\\n  2: luks2\\nTokens:\\nDigests:\\n'; fi ;;
+    else
+        [ ! -e %(t)s/unreadable ] || exit 1
+        echo "Metadata area: 16384 [bytes]"; printf 'Version: 2\\nKeyslots:\\n  0: luks2\\n'; sed 's/:.*/: luks2/; s/^/  /' %(t)s/slots
+        echo Tokens:; sed 's/:.*//; s/^/\\tKeyslot:    /' %(t)s/slots; echo Digests:
+    fi ;;
 open) [ ! -e %(t)s/no-proof ] && [ "$4" = 2 ] && [ "$(cat)" = the-old-key ] ;;
 *) exit 1 ;;
 esac
 """ % {"t": self.t}, 0o755)
         self.w("bin/clevis", 'echo "clevis $*" >> %(t)s/clevis\n'
-               'case "$1 $2" in "encrypt sss") echo jwe ;; "luks list") cat %(t)s/slots ;; "luks pass") echo the-old-key ;;'
+               'case "$1 $2" in "encrypt sss") echo jwe ;; "luks list") cat %(t)s/slots ;;'
+               ' "luks pass") [ ! -e %(t)s/opens ] || grep -qx "$6" %(t)s/opens || exit 1; echo the-old-key ;;'
                ' "luks bind") cat > %(t)s/bind-key; echo "2: sss {}" >> %(t)s/slots; if [ -e %(t)s/extra ]; then echo "3: sss {}" >> %(t)s/slots; fi ;;'
                ' "luks unbind") grep -v "^$6:" %(t)s/slots > %(t)s/slots.new; mv %(t)s/slots.new %(t)s/slots ;; esac\n' % {"t": self.t}, 0o755)
+        fake_token.reader(self.t + "/bin", "cat %s/token" % self.t)
+        self.w("token", fake_token.token(fake_token.ONE))
         self.w("bin/lsblk", "echo '/dev/vda3 crypto_LUKS'\n", 0o755)
         # the bind runs as root on a computer: here as whoever runs the tests (CI is no root)
         self.w("bin/id", '[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n', 0o755)
@@ -653,7 +664,11 @@ esac
         self.w("profile", body.decode())
         self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
+        # (what a power cut right after it leaves: both notes are on the disk before the new initramfs is made, which takes its time)
+        self.w("bin/sync", '#!/bin/sh\n[ "$*" != "-f %s/state" ] || cat %s/state/unlock.slot %s/state/unlock.sum > %s/synced\n' % ((self.t,) * 4), 0o755)
+        self.w("bin/update-initramfs", '#!/bin/sh\ncp %s/synced %s/synced-first\n' % (self.t, self.t), 0o755)
         self.run_agent()
+        self.assertEqual(self.read("synced-first"), "2\n%s\n" % hashlib.sha256(policy.encode()).hexdigest())
         self.assertLess(self.read("clevis").index("encrypt sss"), self.read("clevis").index("luks bind"))
         self.assertIn("luks bind -y -k - -d /dev/vda3 sss", self.read("clevis"))
         self.assertEqual(self.read("bind-key"), "abcdefgh23456789")
@@ -823,7 +838,7 @@ esac
             self.with_unlock('{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}')
             self.run_agent()
             self.assertLess(time.monotonic() - begun, 20)
-            self.assertIn("its Tang servers do not answer now", self.read("logged"))
+            self.assertIn("its Tang servers do not open the disk now", self.read("logged"))
             self.assertEqual(tries(), 1)
             self.run_agent()                                                # the next minute: others have their turn
             self.assertEqual(tries(), 1)
@@ -861,12 +876,231 @@ esac
         self.assertEqual(self.read("state/unlock.slot"), "1\n")
         self.assertEqual(self.read("slots"), "1: sss {}\n")
 
+    def test_the_emergency_key_alone_moves_no_disk(self):
+        """Two Tang servers required: Clevis gives the new slot's key also when only the emergency key of one answers. The part that needs both
+        is asked alone (`clevis decrypt`), and the old binding goes only when it opens."""
+        two = [{"url": u, "adv": {}} for u in ("http://192.168.2.30:7500", "http://192.168.2.31:7500")]
+        policy = unlock.tree_of(two, 2, two)
+        for opens, slot in (("exit 1", "1"), ("cat >/dev/null", "2")):
+            with self.subTest(opens=opens):
+                self.clevis_stub()
+                self.w("token", fake_token.token(policy))
+                self.w("bin/clevis", '[ "$1" != decrypt ] || { %s; exit; }\n' % opens + self.read("bin/clevis"), 0o755)
+                self.w("state/unlock.slot", "1\n")
+                self.w("state/unlock.sum", "an-older-policy\n")
+                self.with_unlock(json.dumps(policy))
+                if os.path.exists(self.t + "/state/unlock.tried"):
+                    os.utime(self.t + "/state/unlock.tried", (1, 1))
+                self.run_agent()
+                self.assertIn("luks pass -d /dev/vda3 -s 2", self.read("clevis"))
+                self.assertEqual((self.read("state/unlock.slot").strip(), self.read("slots")), (slot, slot + ": sss {}\n"))
+                self.assertIn("The new binding did not open the disk from here. The old binding stays.", self.read("logged"))     # (the first time)
+
+    def test_only_explicit_removal_unbinds_a_pc(self):
+        import hashlib
+        from kiwiserver import control
+        self.clevis_stub()
+        self.w("slots", "2: sss {}\n")
+        self.script = self.script.replace("/dev/disk/by-uuid/", self.t + "/")
+        self.w("abc", "")
+        state = {"slot": "2\n", "sum": "older", "json": json.dumps(fake_token.ONE), "uuid": "abc"}
+        for k, v in state.items():
+            self.w("state/unlock." + k, v)
+        block = {"install": {"disk_key": "own"}, "unlock": {"rings": ["infra"]}}
+        fleet = FakeFleet({"desk": block})
+        fleet.defaults = {}
+        fleet.resolve_path = lambda path: os.path.join(self.t, path)
+        c = mock.Mock(run=self.t, kiwi=["kiwi-server"], fleet_dir=self.t, fleet_path=self.t + "/fleet.yaml")
+
+        def give(body):
+            self.w("profile", body.decode())
+            self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
+            self.answer("profile " + hashlib.sha256(body).hexdigest())
+            self.run_agent()
+
+        with mock.patch.object(subprocess, "run", return_value=mock.Mock(returncode=1, stderr="offline")):
+            unknown = control.Control._client_unlock(c, fleet, "desk")
+        give(clientagent.profile(fleet, "desk", unlock=unknown, agent=clientagent.VERSION))
+        self.run_agent()    # A pending retry also waits for a known policy.
+        self.assertEqual(self.read("clevis"), "")
+        self.assertEqual({k: self.read("state/unlock." + k) for k in state}, state)
+        for line in (b"", b"unlock !!\n"):
+            give(self.profile + line)
+            self.assertEqual(self.read("state/unlock.slot"), "2\n")
+        block["unlock"]["rings"] = []
+        off = control.Control._client_unlock(c, fleet, "desk")
+        self.assertIsNot(off, unknown)
+        remove = clientagent.profile(fleet, "desk", unlock=off, agent=clientagent.VERSION)
+        os.unlink(self.t + "/abc")
+        give(remove)
+        self.assertEqual({k: self.read("state/unlock." + k) for k in state}, state)
+        self.w("abc", "")
+        tool = self.read("bin/clevis")
+        self.w("bin/clevis", "exit 1\n", 0o755)
+        give(self.profile + b"unbind yes\n")
+        self.assertEqual({k: self.read("state/unlock." + k) for k in state}, state)
+        self.w("bin/clevis", tool, 0o755)
+        # (shut off in the middle of its last new binding: the number it noted is the old one, which is gone; seen in the lab, 31 Dec 2026)
+        self.w("state/unlock.slot", "1\n")
+        self.w("state/unlock.before", "1 \n")
+        give(remove)
+        self.assertIn("luks unbind -d " + self.t + "/abc -s 2", self.read("clevis"))
+        self.assertFalse([n for n in os.listdir(self.t + "/state") if n in ("unlock.before", "unlock.json", "unlock.hold")])
+        self.assertEqual(self.read("state/unlock.slot"), "")
+
+    def test_shut_off_in_the_middle_of_a_new_binding(self):
+        """Both bindings are on the disk, and with a header of 16 KB it takes no third; or the old one is gone and the number of the new one is not
+        noted (both seen with the real Clevis, 31 Dec 2026). What opens the disk now stays, the new one first: the old Tang server may be
+        what went away."""
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}'
+        now = hashlib.sha256(policy.encode()).hexdigest()
+        for disk, noted, before, opens, left, slot, bound, made in (       # (its new one is slot 2 in each case)
+                ("1 2", "1", "1", "2", "2", "2", now, False),              # the old Tang server is gone
+                ("1 2", "1", "1", "1 2", "2", "2", now, False),
+                ("1 2", "1", "1", "1", "1", "1", "older", True),           # not proven: it goes, and another one is tried
+                ("1 2", "1", "1", "", "1 2", "1", "older", False),         # neither answers: both stay
+                ("2", "1", "1", "", "2", "2", now, False),                 # the old one went, after the proof
+                ("2", "2", "1", "", "2", "2", now, False),
+                ("1 2", "1", "1 2", "1 2", "1 2", "1", now, False)):       # (2 was there before: a person's own)
+            with self.subTest(disk=disk, noted=noted, before=before, opens=opens):
+                self.clevis_stub()
+                self.w("slots", "".join("%s: sss {}\n" % n for n in disk.split()))
+                self.w("opens", opens.replace(" ", "\n") + "\n")
+                self.w("clevis", "")
+                self.w("state/unlock.slot", noted + "\n")
+                self.w("state/unlock.sum", (now if noted == "2" or before == "1 2" else "older") + "\n")
+                self.w("state/unlock.before", "%s \n%s\n" % (before, now))
+                self.with_unlock(policy)
+                if os.path.exists(self.t + "/state/profile.sum"):
+                    os.unlink(self.t + "/state/profile.sum")
+                self.run_agent()
+                said = self.read("clevis")
+                self.assertEqual((self.read("slots").replace(": sss {}\n", " ").strip(), self.read("state/unlock.slot").strip(),
+                                  self.read("state/unlock.sum").strip()), (left, slot, bound), said)
+                self.assertEqual("luks bind" in said, made)
+                self.assertEqual(os.path.exists(self.t + "/state/unlock.before"), left == "1 2" and before == "1")
+        # neither answered: asked again after five minutes, not with every report
+        self.w("slots", "1: sss {}\n2: sss {}\n")
+        self.w("state/unlock.before", "1 \n%s\n" % now)
+        self.w("state/unlock.sum", now + "\n")        # (its settings were put back meanwhile)
+        self.w("state/unlock.tried", "")
+        self.w("opens", "2\n")
+        self.w("clevis", "")
+        self.run_agent()
+        self.assertEqual(self.read("clevis"), "")
+        os.utime(self.t + "/state/unlock.tried", (1, 1))
+        self.run_agent()
+        self.assertEqual((self.read("slots"), self.read("state/unlock.slot")), ("2: sss {}\n", "2\n"))
+
+    def test_what_a_new_binding_leaves_when_clevis_fails_in_between(self):
+        """The note of the slots from before stays until one binding is left: without it nobody knew the other one, and it kept its room."""
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}'
+        for fails, left, slot in (("luks list", "1 2", "1"), ("luks unbind", "1 2", "2")):
+            with self.subTest(fails=fails):
+                self.clevis_stub()
+                tool = self.read("bin/clevis")
+                self.w("bin/clevis", 'if [ "$1 $2" = "luks bind" ]; then : > %s/bound; elif [ "$1 $2" = "%s" ] && [ -e %s/bound ]; then exit 1; fi\n'
+                       % (self.t, fails, self.t) + tool, 0o755)
+                self.w("state/unlock.slot", "1\n")
+                self.w("state/unlock.sum", "older\n")
+                self.with_unlock(policy)
+                if os.path.exists(self.t + "/state/profile.sum"):
+                    os.unlink(self.t + "/state/profile.sum")
+                self.run_agent()
+                self.assertEqual((self.read("slots").replace(": sss {}\n", " ").strip(), self.read("state/unlock.slot").strip()), (left, slot))
+                self.assertTrue(self.read("state/unlock.before"))
+                os.unlink(self.t + "/bound")
+                self.w("bin/clevis", tool, 0o755)
+                self.w("clevis", "")
+                self.run_agent()
+                self.assertEqual(self.read("clevis"), "")          # (not with every report)
+                os.utime(self.t + "/state/unlock.tried", (1, 1))
+                self.run_agent()
+                self.assertEqual((self.read("slots"), self.read("state/unlock.slot"), self.read("state/unlock.sum").strip()),
+                                 ("2: sss {}\n", "2\n", hashlib.sha256(policy.encode()).hexdigest()))
+                self.assertNotIn("luks bind", self.read("clevis"))
+                self.assertFalse(os.path.exists(self.t + "/state/unlock.before"))
+
+    def test_the_replaced_binding_stays_when_the_new_one_is_gone(self):
+        """Its LUKS header was put back from a copy while the note was there: the old binding is the last one."""
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}'
+        self.clevis_stub()
+        self.w("slots", "1: sss {}\n")
+        self.w("state/unlock.slot", "2\n")
+        self.w("state/unlock.sum", "%s\n" % hashlib.sha256(policy.encode()).hexdigest())
+        self.w("state/unlock.before", "1 \n%s\n1\n" % hashlib.sha256(policy.encode()).hexdigest())
+        tool = self.read("bin/clevis")
+        self.w("bin/clevis", 'if [ "$1 $2" = "luks bind" ]; then exit 1; fi\n' + tool, 0o755)       # (and no new one can be made now)
+        self.with_unlock(policy)
+        self.run_agent()
+        self.assertEqual((self.read("slots"), self.read("state/unlock.slot")), ("1: sss {}\n", "1\n"))
+        self.assertFalse(os.path.exists(self.t + "/state/unlock.sum"))         # (known as the old one: it is bound anew when that can be done)
+
+    def test_shut_off_right_after_the_disk_was_unbound(self):
+        """The binding is gone, its notes are not: they were kept for ever, and the same policy given back was taken for bound."""
+        policy = '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}'
+        notes = {"slot": "1\n", "sum": hashlib.sha256(policy.encode()).hexdigest() + "\n", "json": policy, "uuid": "abc\n"}
+
+        def give(body):
+            self.w("profile", body.decode())
+            self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
+            self.answer("profile " + hashlib.sha256(body).hexdigest())
+            self.run_agent()
+        for back in (False, True):
+            with self.subTest(policy_given_back=back):
+                self.clevis_stub()
+                self.script = self.script.replace("/dev/disk/by-uuid/", self.t + "/")
+                self.w("abc", "")
+                self.w("slots", "")
+                for k, v in notes.items():
+                    self.w("state/unlock." + k, v)
+                self.w("unreadable", "")        # (a header that cannot be read is no proof)
+                give(self.profile + (b"unbind yes\n#1\n" if not back else b"unlock " + base64.b64encode(policy.encode()) + b"\n#1\n"))
+                self.assertEqual({k: self.read("state/unlock." + k) for k in notes}, notes)
+                os.unlink(self.t + "/unreadable")
+                give(self.profile + (b"unbind yes\n" if not back else b"unlock " + base64.b64encode(policy.encode()) + b"\n"))
+                self.assertEqual([self.read("state/unlock." + k) for k in ("slot", "sum", "uuid")], ["", "", ""])
+                self.assertEqual(self.read("state/unlock.json"), policy if back else "")
+                self.assertNotIn("luks unbind", self.read("clevis"))
+
+    def test_a_disk_whose_tang_server_lost_its_key(self):
+        """Its binding opens it no more. The LUKS password that the network keeps does, once the new policy's Tang servers answer for this
+        computer: until then the disk is left as it is, and one whose password only its person knows waits."""
+        real = None
+        for kept, there, opens, slot in (("the-networks-key", "", True, "2"), ("the-networks-key", "exit 1", True, "1"),
+                                         ("the-networks-key", "", False, "1"), (None, "", True, "1")):
+            with self.subTest(kept=kept, there=there, opens=opens):
+                self.clevis_stub()
+                real = self.read("bin/clevis")
+                self.w("bin/clevis", 'case "$*" in "luks pass"*"-s 1") exit 1 ;; decrypt) cat >/dev/null; %s ;; esac\n' % there + real, 0o755)
+                tool = self.read("bin/cryptsetup")
+                self.w("bin/cryptsetup", '[ "$1 $3" != "open --key-file" ] || { %s; exit; }\n' % ('grep -qx the-networks-key "$4"' if opens else "exit 2") + tool, 0o755)
+                self.w("clevis", "")
+                self.w("state/unlock.slot", "1\n")
+                self.w("state/unlock.sum", "an-older-policy\n")
+                if kept:
+                    self.w("state/disk.key", kept)
+                elif os.path.exists(self.t + "/state/disk.key"):
+                    os.unlink(self.t + "/state/disk.key")
+                self.with_unlock('{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}')
+                if os.path.exists(self.t + "/state/unlock.tried"):
+                    os.utime(self.t + "/state/unlock.tried", (1, 1))
+                self.run_agent()
+                self.assertEqual((self.read("state/unlock.slot").strip(), self.read("slots")), (slot, slot + ": sss {}\n"))
+                self.assertEqual("luks bind" in self.read("clevis"), slot == "2")
+
     def test_a_bound_disk_follows_its_policy_without_a_passphrase(self):
         self.clevis_stub()
         self.w("state/unlock.slot", "1\n")
         self.w("state/unlock.sum", "an-older-policy\n")
         self.with_unlock('{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}')
+        # (its new slot is on the disk before the slots from before are forgotten: a power cut brought the old number back. And while a profile
+        # is applied, the one before does not count as applied)
+        self.w("state/profile.sum", "an-older-profile\n")
+        self.w("bin/sync", '#!/bin/sh\ncase "$*" in *unlock.slot) cd "%s/state"; echo "$(cat unlock.slot)" $(ls unlock.before profile.sum 2>/dev/null) >> ../synced ;; esac\n'
+               % self.t, 0o755)
         self.run_agent()
+        self.assertEqual(self.read("synced"), "2 unlock.before\n")
         said = self.read("clevis")
         self.assertIn("luks pass -d /dev/vda3 -s 1", said)
         self.assertIn("luks bind -y -k - -d /dev/vda3 sss", said)
@@ -874,11 +1108,11 @@ esac
         self.assertIn("luks unbind -d /dev/vda3 -s 1 -f", said)
         self.assertEqual(self.read("state/unlock.slot").strip(), "2")
         # the policy taken away: the disk is unbound, its passphrase stays
-        self.with_unlock("")
-        self.w("profile", self.profile.decode())
-        self.w("profile.sign", desktop_keys.answer("profile", "desk", self.profile))
         import hashlib
-        self.answer("profile " + hashlib.sha256(self.profile).hexdigest())
+        body = self.profile + b"unbind yes\n"
+        self.w("profile", body.decode())
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
+        self.answer("profile " + hashlib.sha256(body).hexdigest())
         self.run_agent()
         self.assertIn("luks unbind -d /dev/vda3 -s 2 -f", self.read("clevis"))
         self.assertEqual(self.read("state/unlock.slot"), "")
@@ -1270,6 +1504,10 @@ esac
         facts = lambda server, ring, key: json.dumps({"ring": ring, "key": key})      # noqa: E731  (the PC's own key there)
         self.assertIsNone(clientagent.unlock_tree("desk", {}, servers, facts))
         tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home", "infra"]}}, servers, facts)
+        for extra in ({}, {"threshold": 2}, {"threshold": 3}, {"threshold": " 3 "}):
+            with self.subTest(extra=extra):
+                u = dict(extra, rings=["home", "home", "infra"])
+                self.assertEqual(clientagent.unlock_tree("desk", {"unlock": u}, servers, facts), tree)
         both = {"t": 2, "pins": {"tang": [{"url": "http://192.168.2.64:7500", "adv": {"ring": "home", "key": "desk"}},
                                           {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra", "key": "desk"}}]}}
         # both required: those, or its emergency key on any one of them (after Unlock disk only)
@@ -1537,6 +1775,28 @@ class TestClientAgent(unittest.TestCase):
 
 
 class TestDiskPolicyIsSteady(unittest.TestCase):
+    def test_a_pc_whose_policy_is_unknown_gets_the_rest_of_its_profile(self):
+        """An agent before 75 too: held back, it would get no newer agent, no VPN change and no kill switch until the policy is known, which
+        may take until a person corrects the settings. (Agent 75 keeps its binding without the line: test_only_explicit_removal_unbinds_a_pc.)"""
+        from kiwiserver import control
+        fleet = FakeFleet({"desk": {"unlock": {"rings": ["infra"]}}})
+        fleet.defaults, fleet.dir = {}, "."
+        fleet.resolve_path = lambda path: path
+        c = mock.Mock()
+        c._read_once.side_effect = lambda name, make, **kw: make()
+        with mock.patch("kiwiserver.config.Fleet.load", return_value=fleet), mock.patch("kiwiserver.federation.partners", return_value={}), \
+                mock.patch.object(machineagent, "url", return_value=""), mock.patch.object(machineagent, "addresses", return_value=[]):
+            for agent in ("74", "75"):
+                c._desk_facts.return_value = {"agent": agent}
+                got = []
+                for policy in ({"t": 1, "pins": {}}, None):
+                    c._client_unlock.return_value = policy
+                    got.append(control.Control._client_profile(c, "desk")[0].decode().splitlines())
+                self.assertEqual([x for x in got[0] if not x.startswith("unlock ")], got[1])
+                self.assertEqual(len(got[0]), len(got[1]) + 1)
+                self.assertNotIn("unbind yes", got[1])
+                self.assertIn("agent_version %d" % clientagent.VERSION, got[1])
+
     def test_a_ring_that_signs_anew_does_not_change_the_policy(self):
         """A ring signs its advertisement anew each time (ECDSA): the policy served stays the one kept while the
         rings and their keys are the same (lab, 7 Dec 2026: a desktop bound its disk anew every five minutes)."""
@@ -1563,6 +1823,9 @@ class TestDiskPolicyIsSteady(unittest.TestCase):
             answers.append(policy("sig-b"))                          # the same keys, signed anew
             self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), first)
             answers.append(policy("sig-c", payload="keys-2"))       # the ring has new keys: the new policy
+            self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), policy("sig-c", payload="keys-2"))
+        with mock.patch.object(controlmod.subprocess, "run", side_effect=subprocess.TimeoutExpired("policy", 120)), \
+                mock.patch("kiwiserver.clientagent.names", lambda f: {"desk": {"unlock": {"rings": ["infra"]}}}):
             self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), policy("sig-c", payload="keys-2"))
 
 

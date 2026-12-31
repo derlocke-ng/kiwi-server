@@ -8,7 +8,8 @@ request, so whether it answers for one machine is whether that machine's key is 
     /db/machines/may                    whom it may always answer for, as the control node said last; its time: when it confirmed it.
                                         NAME@UNTIL: a PC whose VPN group is Automatic until then (@0: until switched off)
     /db/.THUMBPRINT.jwk                 -> /dev/shm/kiwi/NAME.jwk, in the container's memory: there, it answers
-    /dev/shm/kiwi/NAME.now.last         when its emergency key went out of the memory last; `began`: since when the memory knows that
+    /dev/shm/kiwi/NAME.now.last         when its emergency key was seen closed after it answered last, "open" until then; `began`: since
+                                        when the memory knows that
 
 A publicly available Tang server (away.py) has a second container with a folder of its own, for laptops away from home. The same script
 keeps its keys. It goes by the control node's word only: never by its own list or another Tang host's.
@@ -17,13 +18,16 @@ Nothing answers from the disk: after a start the memory is empty, and `fill` put
 has said what holds now, or when it does not answer (HOST_SCRIPT's timer). A group's time is counted there by the machine's uptime, from
 the control node's word, and is in the memory only (docs/design/unlock.md, "A VPN group for some hours"). Everything here takes a set of machines: Pause, At
 boot, a Tang server's own switch and Unlock disk are different sets."""
+import base64
+import hashlib
 import json
+import os
 import re
 import shlex
 import threading
 import time
 
-from . import remote, unitsh, util
+from . import config, remote, unitsh, util
 from .util import KiwiError
 
 NOW, OLD = ".now", ".old"
@@ -42,7 +46,9 @@ SANE = 10 ** 15                                # a list's number is milliseconds
 LISTS = "secrets/tang_lists.json"              # {"MACHINE/TANG SERVER": [number, [names]]}: the lists as the control node numbered them
 GONE = "secrets/tang_gone.json"                # {"MACHINE/TANG SERVER": [names]}: keys of removed machines it still has (it was away)
 RENEWED = "secrets/tang_renewed.json"          # {PC: [home, away]} holds the expected binding checksums. Older entries only have a date.
-APPLIED = "secrets/tang_bound.json"            # {MACHINE: {"rings": [...], "threshold": N}}: what its disk was bound to last
+APPLIED = "secrets/tang_bound.json"            # {MACHINE: {"rings": [...], "threshold": N, "on": {TANG SERVER: its machine}}}: what its disk
+#                                                was bound to last, and where. "" for the machine: it gave that Tang server up since, or
+#                                                has lost its keys ("lost": when that was seen)
 
 # in the Tang server's container (sh -s -- COMMAND ARG...). Never set -x: it handles private keys. The folder in memory is
 # written out everywhere: nothing here deletes by a name that could be empty
@@ -64,9 +70,15 @@ into() {        # it answers for this key
     cp "machines/$1.jwk" "/dev/shm/kiwi/$1.new"; chown "$own" "/dev/shm/kiwi/$1.new"; mv -f "/dev/shm/kiwi/$1.new" "/dev/shm/kiwi/$1.jwk"
 }
 out() {
-    # (when an emergency key answered last is noted first: a start that it opened proves nothing for the others, `quiet`)
-    case $1 in *.now|*.now.old) if answers "$1"; then up 2>/dev/null > "/dev/shm/kiwi/${1%.old}.last" || rm -f /dev/shm/kiwi/began; fi ;; esac
+    # (an emergency key's end counts from when neither of its two was seen to answer any more: a start that it opened proves nothing
+    # for the others, `quiet`)
+    now_=; case $1 in *.now|*.now.old) now_=${1%.old}; if answers "$now_" || answers "$now_.old"; then :; else now_=; fi ;; esac
     rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min" "/dev/shm/kiwi/$1.lent" "/dev/shm/kiwi/$1.had"
+    if [ -n "$now_" ]; then closed "$now_"; fi
+}
+closed() {      # NAME.now: closed now, unless its other key answers still. Without the note nothing is known before the next minute
+    if answers "$1" || answers "$1.old"; then return 0; fi
+    up 2>/dev/null > "/dev/shm/kiwi/$1.last" || rm -f /dev/shm/kiwi/began
 }
 min_of() { local m; m=$(cat "/dev/shm/kiwi/$1.min" 2>/dev/null || true); case $m in ""|*[!0-9]*) m=0 ;; esac; echo "$m"; }     # the end of its minutes, 0: none
 make() {        # a key that has no advertisement yet was never given to anyone: made again
@@ -148,9 +160,12 @@ fill() {        # the keys of the list in the memory, and out every one that is 
 # An emergency key can also open a slot with a higher threshold. Report it on either side of the proof: that it answers, or for how many
 # seconds it surely has not (since this memory began, where nothing is noted: what was before a start of the container is not known)
 number() { local n; n=$(cat "$1" 2>/dev/null || true); case $n in ""|*[!0-9]*) n=0 ;; esac; echo "$n"; }
+# (an older timer that took it out of the memory noted nothing: the first look that finds it closed is when it ended)
+seen() { if [ "$(cat "/dev/shm/kiwi/$1.last" 2>/dev/null)" = open ]; then closed "$1"; fi; }
 emergency() {
     for name in "$@"; do
         if answers "$name.now" || answers "$name.now.old"; then echo "emergency $name"; continue; fi
+        seen "$name.now"
         s=$(number /dev/shm/kiwi/began) l=$(number "/dev/shm/kiwi/$name.now.last"); [ "$l" -le "$s" ] || s=$l
         echo "quiet $name $(( $(up) - s ))"
     done
@@ -159,6 +174,8 @@ emergency() {
 case $cmd in
 keys)
     for n in "$@"; do
+        [ -s "machines/$n.adv" ] || echo "made $n"
+        [ ! -s "machines/$n.old.adv" ] || echo "old $n"
         make "$n"; if always "$n"; then into "$n"; fi
         printf 'key %s %s %s\n' "$n" "$(thp "$n")" "$(tr -d '\n' < "machines/$n.adv")"
     done ;;
@@ -187,6 +204,7 @@ fill)   # every minute: after a start the memory is empty. By its own list only 
         # a public part: never by its own list
     [ ! -e /dev/shm/kiwi/may ] || listed
     over; sweep
+    for f in /dev/shm/kiwi/*.now.last; do [ ! -e "$f" ] || { f=${f##*/}; seen "${f%.last}"; }; done
     if [ -e /dev/shm/kiwi/may ] || [ ! -e machines/may ] || [ "${1:-}" = hold ]; then exit 0; fi
     up=$(cut -d. -f1 /proc/uptime); [ -e /dev/shm/kiwi/since ] || echo "$up" > /dev/shm/kiwi/since
     [ $((up - $(cat /dev/shm/kiwi/since))) -ge ALONE_S ] || { echo "silent: it waits for the newest list"; exit 0; }
@@ -216,8 +234,7 @@ open|open:*)   # MINUTES NAME... (NAME.now: its emergency key): it answers for t
                 [ -z "$theirs" ] || echo "$had" > "/dev/shm/kiwi/$x.had"
                 echo "${cmd#open}" > "$o.owner"
             fi
-            # (an emergency key's end is noted right now: a timer from before, which sweeps it out, would note nothing)
-            case $x in *.now|*.now.old) echo "$e" > "/dev/shm/kiwi/${x%.old}.last" ;; esac
+            case $x in *.now|*.now.old) echo open > "/dev/shm/kiwi/${x%.old}.last" ;; esac
             echo "$e" > "/dev/shm/kiwi/$x.min"; rm -f "/dev/shm/kiwi/$x.lent"; into "$x"; echo "open $x"
         done
     done ;;
@@ -277,10 +294,22 @@ new)    # a new key; the one before answers as it did until `done`. One cut off 
 done)   # the key before goes, never one its name still holds (a rotation cut off before its new key: `new` again first)
     for n in "$@"; do if [ "$(thp "$n")" != "$(thp "$n.old")" ]; then forget "$n.old"; fi; done; sync ;;
 gone) for n in "$@"; do for x in "$n" "$n.old" "$n.now" "$n.now.old"; do forget "$x"; done; done; sync ;;
-said)   # for its machine's report: whom it answers for always, whom now, and its list's number
+said)   # for its machine's report: whom it answers for always, whom now, and its list's number. `said keys`: which keys it has, too, those that
+    # it is silent for as well: the beginning of each one's thumbprint, and "." at the end, so that a list cut off is none
     now=; for f in /dev/shm/kiwi/*.jwk; do if [ -e "$f" ]; then f=${f##*/}; now="$now${f%.jwk},"; fi; done
     n=$(cat machines/may.n 2>/dev/null || true)
-    if [ -e /dev/shm/kiwi/may ]; then echo "always:$(tr '\n' ',' < /dev/shm/kiwi/may) now:$now n:${n:-0}"; else echo "silent now:$now n:${n:-0}"; fi ;;
+    if [ -e /dev/shm/kiwi/may ]; then said="always:$(tr '\n' ',' < /dev/shm/kiwi/may)"; else said=silent; fi
+    said="$said now:$now n:${n:-0}"
+    if [ "${1:-}" = keys ]; then
+        said="$said keys:"
+        for f in machines/*.adv; do
+            [ -s "$f" ] || continue
+            f=${f#machines/}; f=${f%.adv}; t=; read -r t < "machines/$f.thp" || [ -n "$t" ] || continue
+            said="$said$f:$(printf %.16s "$t"),"
+        done
+        said="$said."
+    fi
+    echo "$said" ;;
 whose) # THUMBPRINT...: the machines whose own keys these are (a boot system that asked and got no answer: it waits). Its emergency
     # key and an old one are left out: a boot system asks for every key it is bound to, and those are out after every Automatic start
     out=; for f in machines/*.thp; do
@@ -480,6 +509,34 @@ def _known(fleet):
     return unlock_json(fleet, ADVS)
 
 
+def _thumbs(adv):
+    """The thumbprints (RFC 7638, as `jose jwk thp`) of the exchange keys in an advertisement, as far as SCRIPT's `said keys` gives them."""
+    from . import unlock
+    out = set()
+    for crv, x, y in (k.split(":") for k in unlock._exchange(adv)):
+        jwk = json.dumps({"crv": crv, "kty": "EC", "x": x, "y": y}, sort_keys=True, separators=(",", ":"))
+        out.add(base64.urlsafe_b64encode(hashlib.sha256(jwk.encode()).digest()).decode()[:16])
+    return out
+
+
+def heard(fleet):
+    """(what each Tang server advertised last, from when on a machine's report says something about it: one that came less than two minutes
+    after the last word may be from before a new key), for `missing`."""
+    try:
+        return _known(fleet), os.path.getmtime(fleet.resolve_path(ADVS)) + 120
+    except OSError:
+        return {}, 0
+
+
+def missing(last, server, ring, names, said):
+    """Has this Tang server lost one of these keys (a machine's, and its emergency key where its disk is bound with one)? `said`: its word in its
+    machine's report (facts.py): "keys", {name: a thumbprint's beginning} of all it has. Without them it did not say. `last`: heard(). A
+    rotation keeps the key before beside the new one, and one that was never heard is not known to be lost."""
+    known, since, keys = last[0].get("%s/%s" % (server, ring)) or {}, last[1], said.get("keys")
+    return keys is not None and said.get("at", 0) >= since and any(
+        had and had.isdisjoint((keys.get(n), keys.get(n + OLD))) for n in names for had in [_thumbs(known.get(n) or "")])
+
+
 def advs(fleet, server, ring, names, fresh=False):
     """{name: its advertisement} from that Tang server, which makes the keys that are not there yet. Heard before and the Tang
     server away now: as heard. A rotation needs a fresh answer for every key."""
@@ -506,9 +563,11 @@ def advs(fleet, server, ring, names, fresh=False):
         if all(kept.get(n) for n in left):
             return dict(out, **{n: kept[n] for n in left})
         raise
-    got = {}
+    got, made, turning = {}, set(), set()
     for line in said.splitlines():
         p = line.split(None, 3)
+        if len(p) == 2 and p[0] in ("made", "old") and "." not in p[1]:
+            (made if p[0] == "made" else turning).add(p[1])
         if len(p) == 4 and p[0] == "key" and p[1] in left:
             try:
                 json.loads(p[3])
@@ -522,9 +581,33 @@ def advs(fleet, server, ring, names, fresh=False):
             _HEARD[(where, n)] = (now, adv)
         known = _known(fleet)
         if any((known.get(where) or {}).get(n) != adv for n, adv in got.items()):
+            # (it had one for them, and made another just now, or has another one and none of a rotation beside it: installed anew without
+            # its keys, or with those of an older backup. What is bound to it opens no more)
+            had = {n: _thumbs(adv) for n, adv in (known.get(where) or {}).items() if n in got and "." not in n}
+            _lost(fleet, server.name, ring, [n for n, k in had.items() if n in made and known[where][n] != got[n]
+                                             or n not in turning and k and k.isdisjoint(_thumbs(got[n]))])
             known[where] = dict(known.get(where) or {}, **got)
             util.write_text(fleet.resolve_path(ADVS), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
     return dict(out, **got)
+
+
+def _lost(fleet, server, ring, names):
+    """That Tang server no longer has the keys these machines' disks are bound to: noted until they are bound anew (applied_now). Not one
+    that is bound to it on another machine, where it ran meanwhile."""
+    known, new = unlock_json(fleet, APPLIED), {}
+    for n in names:
+        b = known.get(n)
+        if isinstance(b, dict) and ring in binding(b)["rings"] and (b.get("on") or {}).get(ring, server) == server:
+            new[n] = dict(b, on=dict(b.get("on") or {}, **{ring: ""}), lost=int(time.time()))
+    if new:
+        util.write_text(fleet.resolve_path(APPLIED), json.dumps(dict(known, **new), indent=1, sort_keys=True) + "\n", 0o600)
+        util.warn("%s: its Tang server %s had lost the keys of %s and made new ones. %s to be bound anew"
+                  % (server, ring, ", ".join(sorted(new)), "Its disk has" if len(new) == 1 else "Their disks have"))
+
+
+def lost(fleet, name):
+    """Since when a Tang server that its disk is bound to has no longer the key for it (seconds), or 0."""
+    return bound_to(fleet).get(name, {}).get("lost") or 0
 
 
 def forget_heard(server=None):
@@ -760,14 +843,30 @@ def blocks(fleet, every=False):
     out = {h.name: h.cfg.get("unlock") or {} for h in fleet.hosts.values()}
     for n, b in ((getattr(fleet, "raw", None) or {}).get("clients") or {}).items():
         if isinstance(b, dict) and isinstance(b.get("unlock"), dict):
-            out.setdefault(str(n), b["unlock"])
+            out.setdefault(str(n), config.disk_unlock(b["unlock"]))
     return {n: u for n, u in out.items() if every or u.get("rings")}
 
 
 def binding(unlock):
     """{rings, threshold} of an `unlock` block: the binding it names."""
-    rings = [str(r) for r in (unlock or {}).get("rings") or []]
-    return {"rings": rings, "threshold": int((unlock or {}).get("threshold") or 1) if rings else 0}
+    unlock = config.disk_unlock(unlock or {})
+    rings = [str(r) for r in unlock.get("rings") or []]
+    return {"rings": rings, "threshold": int(unlock.get("threshold") or 1) if rings else 0}
+
+
+def _bound_to(got):
+    """binding(), and the machine that ran each of its Tang servers then, as far as it is known."""
+    on = got.get("on") if isinstance(got.get("on"), dict) else {}
+    made = binding(got)
+    on = {r: str(on[r]) for r in made["rings"] if r in on}
+    if "" in on.values() and isinstance(got.get("lost"), int):
+        made["lost"] = got["lost"]
+    return dict(made, on=on) if on else made
+
+
+def bound_to(fleet):
+    """{machine: applied's binding, with "on": {Tang server: the machine that ran it then}}, for who asks which machine still opens it."""
+    return {n: dict({"on": {}}, **_bound_to(b)) for n, b in unlock_json(fleet, APPLIED).items() if isinstance(b, dict)}
 
 
 def applied(fleet):
@@ -775,26 +874,56 @@ def applied(fleet):
     return {n: binding(b) for n, b in unlock_json(fleet, APPLIED).items() if isinstance(b, dict)}
 
 
+def named_on(fleet, unlock):
+    """The binding that these settings name, with the machine that runs each of its Tang servers now."""
+    from . import rings
+    now, got = rings.holders(fleet), binding(unlock)
+    return _bound_to(dict(got, on={r: now[r] for r in got["rings"] if r in now}))
+
+
 def keep_applied(fleet):
-    """Before its settings change: each machine with no binding on record is bound to what its settings name now. Its disk
-    stays bound so until it is bound anew, and its Tang servers answer for it meanwhile (the next restart opens it)."""
+    """Before its settings change: each machine with no binding on record is bound to what its settings name now, on the machines that run
+    those Tang servers now. Its disk stays bound so until it is bound anew, and its Tang servers answer for it meanwhile (the next restart
+    opens it)."""
     with _LOCK:
         known = unlock_json(fleet, APPLIED)
-        more = {h.name: binding(h.cfg.get("unlock")) for h in fleet.hosts.values()
-                if h.name not in known and binding(h.cfg.get("unlock"))["rings"]}
+        more = {}
+        for h in fleet.hosts.values():
+            got, was = named_on(fleet, h.cfg.get("unlock")), known.get(h.name)
+            if not got["rings"] or was is not None and not (isinstance(was, dict) and binding(was) == binding(got)):
+                continue
+            new = got if was is None else _bound_to(dict(was, on=dict(got.get("on") or {}, **(was.get("on") or {}))))
+            if new != was:
+                more[h.name] = new
         if more:
             known.update(more)
             util.write_text(fleet.resolve_path(APPLIED), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
 
 
+def gave_up(fleet, name):
+    """This machine was applied: no disk opens any more with a Tang server that it does not run now, whatever is on record."""
+    from . import rings
+    now = rings.holders(fleet)
+    with _LOCK:
+        known, new = unlock_json(fleet, APPLIED), {}
+        for n, b in known.items():
+            on = b.get("on") if isinstance(b, dict) else None
+            if isinstance(on, dict) and any(m == name and now.get(r) != name for r, m in on.items()):
+                new[n] = dict(b, on={r: "" if m == name and now.get(r) != name else m for r, m in on.items()})
+        if new:
+            util.write_text(fleet.resolve_path(APPLIED), json.dumps(dict(known, **new), indent=1, sort_keys=True) + "\n", 0o600)
+
+
 def applied_now(fleet, name, got):
-    """Its disk is bound to `got` ({rings, threshold}) now: a bind that worked. None: to no Tang server, or it left."""
+    """Its disk is bound to `got` ({rings, threshold}, and "on" where it is known: named_on) now: a bind that worked. None: to no Tang
+    server, or it left."""
     with _LOCK:
         known = unlock_json(fleet, APPLIED)
         if got and got.get("rings"):
-            if known.get(name) == binding(got):
+            new = _bound_to(got)
+            if known.get(name) == new:
                 return
-            known[name] = binding(got)
+            known[name] = new
         elif known.pop(name, None) is None:
             return
         util.write_text(fleet.resolve_path(APPLIED), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)

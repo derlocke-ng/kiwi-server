@@ -455,11 +455,61 @@ class TestLinkInviteOnTheNode(NodeBase):
             rc, out, err = self.run_cli("link", self.copy, "--invite", self.out)
         self.assertEqual(rc, 0, err)
         self.assertEqual(util.read_text(self.out), self.card)
-        self.assertIn("kiwi's link file: %s. The other network's admin takes it with: kiwi-server link THEIR-NETWORK "
-                      "--accept mine.card.yaml" % self.out, out + err)
-        self.assertEqual(self.steps, ["push", "invite"])          # nothing changes there: nothing to pull
+        self.assertIn("kiwi's link file: %s." % self.out, out + err)
+        self.assertIn("kiwi-server link THEIR-NETWORK --accept mine.card.yaml", out + err)
+        self.assertEqual(self.steps, ["push", "invite", "pull"])
         self.assertEqual(util.read_text(self.copy), before)
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.copy), "secrets", "ca")))    # no CA made here
+
+    def test_two_fleet_link_uses_the_nodes_name_even_before_the_copy_catches_up(self):
+        other = self.network("other", remote=False)
+        write(os.path.join(os.path.dirname(other), "secrets", "seed"), "U" * 32)
+        with mock.patch.object(controlsync, "link_invite_api", return_value=self.card):
+            rc, out, err = self.run_cli("link", self.copy, other)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("kiwi", fedmod.partners(os.path.dirname(other)))
+
+    def test_invite_brings_the_outside_name_back_to_the_controller(self):
+        def pull(d, n, **kw):
+            data = yaml.safe_load(util.read_text(self.copy))
+            self.assertNotIn("outside_name", data["defaults"])
+            data["defaults"]["outside_name"] = "home-abcd"
+            write(self.copy, yaml.safe_dump(data))
+
+        card = fedmod.card_text("home-abcd", yaml.safe_load(self.card))
+        with mock.patch.object(controlsync, "link_invite_api", return_value=card), \
+                mock.patch.object(controlsync, "pull_api", pull):
+            rc, out, err = self.run_cli("link", self.copy, "--invite", self.out)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(fedmod.network_name(os.path.dirname(self.copy)), "home-abcd")
+        self.assertEqual(util.read_text(self.out), card)
+
+    def test_first_accept_writes_both_replies_beside_the_card_after_sync(self):
+        import shutil
+        from kiwiserver import certs
+        folder = os.path.join(self.tmp, "exchange")
+        card = os.path.join(folder, "theirs.yaml")
+        key, _ = certs.ensure_ca(os.path.join(self.tmp, "theirs"), key_type="ecdsa-p256")
+        entry = yaml.safe_load(self.card)
+        write(card, fedmod.card_text("kiwi", entry, {"web": certs.request_for(key, "web")}))
+
+        def pull(d, n, **kw):
+            data = yaml.safe_load(util.read_text(self.copy))
+            self.assertNotIn("outside_name", data["defaults"])
+            data["defaults"]["outside_name"] = "home-abcd"
+            write(self.copy, yaml.safe_dump(data))
+            fedmod.write(d, "kiwi", dict(entry, seen_as={"domain": "kiwi.home"}), our_name="home-abcd")
+            shutil.copytree(os.path.dirname(node_ca), os.path.join(d, "secrets", "ca"))
+
+        _, node_ca = certs.ensure_ca(os.path.join(self.tmp, "node"), key_type="ecdsa-p256", name_constraints=["home"])
+        with mock.patch.object(controlsync, "link_accept_api", return_value={"network": "kiwi"}), \
+                mock.patch.object(controlsync, "pull_api", pull):
+            rc, out, err = self.run_cli("link", self.copy, "--accept", card)
+        self.assertEqual(rc, 0, out + err)
+        reply = yaml.safe_load(util.read_text(os.path.join(folder, "home-abcd.card.yaml")))
+        signed = yaml.safe_load(util.read_text(os.path.join(folder, "home-abcd.signed-for-kiwi.yaml")))
+        self.assertEqual(reply["ca"], util.read_text(node_ca))
+        self.assertTrue(certs.signed_by(signed["certs"]["web"], reply["ca"]))
 
     def test_a_control_node_that_does_not_answer_writes_nothing(self):
         with mock.patch.object(controlsync, "link_invite_api", mock.Mock(side_effect=SILENT)):

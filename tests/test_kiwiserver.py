@@ -43,6 +43,8 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 import yaml  # noqa: E402
 
+import fake_token  # noqa: E402
+
 from kiwiserver import VERSION, backup, certs, cli, config, federation as fedmod, iso, modules as modmod, remote, roles as rolesmod, router, wgconf, wgplain  # noqa: E402
 from kiwiserver import address as addressmod, adopt as adoptmod, atrest, control as controlmod, controlsync, facts, form as formmod, luks, mtu, plan as planmod, recovery, setup as setupmod, sshca, sshport, store, unlock  # noqa: E402
 from kiwiserver.targets.armbian import image as armbian_t  # noqa: E402
@@ -320,7 +322,13 @@ class TestConfig(Base):
         self.assertTrue(any("tls.cert_days" in e for e in errs), errs)
 
     def test_domain_advice_and_fleet_findings(self):
-        self.assertIsNone(config.domain_advice("home"))
+        for ending in ("home", "internal", "corp", "mail"):
+            self.assertIsNone(config.domain_advice(ending))
+        for domain in ("dev", "madeup"):
+            message = config.domain_advice(domain)[1]
+            self.assertIn(".internal is reserved for private networks.", message)
+            self.assertIn(".home, .corp and .mail are not given out today.", message)
+            self.assertNotIn("never be delegated", message)
         self.assertIsNone(config.domain_advice("my.internal"))
         self.assertEqual(config.domain_advice("local")[0], "error")
         self.assertEqual(config.domain_advice("lan")[0], "warning")
@@ -1809,7 +1817,7 @@ class TestAdopt(Base):
         """A ring's keys were rotated: the URLs are the same, the keys not, so the disk is bound again."""
         listing = "device /dev/vda3\n2: sss '{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"http://192.168.2.61:7500\"}]}}'\n"
         tree = {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.61:7500", "adv": {"payload": "x"}}]}}
-        h = types.SimpleNamespace(name="papaya", cfg={"unlock": {"rings": ["house"]}})
+        h = types.SimpleNamespace(name="papaya", cfg={"unlock": {"rings": ["house"]}}, fleet=types.SimpleNamespace(resolve_path=lambda rel: "/nowhere/" + rel))
         ran = []
 
         def run(tgt, script, data=b""):
@@ -1863,7 +1871,7 @@ class TestAdopt(Base):
         self.assertTrue(unlock._right(lossy + tok, both))
         self.assertFalse(unlock._right(lossy + tok.replace(b64(head), b64(dict(head, clevis={"pin": "sss", "sss": {
             "t": 1, "jwe": [sss_jwe(2, [tang_jwe(url, "own"), tang_jwe(u2, "own2")])]}}))), both))   # without its emergency key
-        h = types.SimpleNamespace(name="papaya", cfg={"unlock": {"rings": ["house"]}})
+        h = types.SimpleNamespace(name="papaya", cfg={"unlock": {"rings": ["house"]}}, fleet=types.SimpleNamespace(resolve_path=lambda rel: "/nowhere/" + rel))
         now, ran = {"x": "general"}, []
 
         def run(tgt, script, data=b""):
@@ -5221,8 +5229,8 @@ class TestSetup(Base):
             self.assertEqual(rc, 0, err)
             quince = yaml.safe_load(util.read_text(path))["hosts"]["quince"]
             self.assertEqual((quince["debian"], quince.get("unlock")), ({"encrypt": True}, unlock), name)
-            # (home: the two unlock each other, so both have it)
-            self.assertEqual(config.Fleet.load(path).hosts["quince"].boot_ssh_reason, {"home": "circle", "away": ""}.get(name, "no-tang"))
+            # (home: the two unlock each other, so both have it. away: a master's gate may not know it at its start)
+            self.assertEqual(config.Fleet.load(path).hosts["quince"].boot_ssh_reason, {"home": "circle", "away": "tunnel"}.get(name, "no-tang"))
             self.assertEqual(errors(path), [], name)
         added = setupmod.add_home_machine(path, "minimal", "192.168.1.32", "fig", "debian")        # the page's Add a machine
         fig = yaml.safe_load(util.read_text(path))["hosts"][added]
@@ -5830,6 +5838,18 @@ class TestSetup(Base):
             got, full = judged(), judged(always=True)
             self.assertEqual((first[0], got[0]), (full[0], full[0]))      # the same machines as a full render, none missed
             return first
+        key = cli.inputs_key(fleet, r.ms)
+        self.assertEqual(change(lambda d: d["defaults"].update(network_label="Berg family")), ([], []))
+        self.assertEqual(change(lambda d: d["defaults"].update(outside_name="berg-family-abcd")), ([], []))
+        renamed = config.Fleet.load(dest)
+        self.assertEqual(cli.inputs_key(renamed, r.ms), key)
+        self.assertNotIn("Berg family", str(cli.fleet_state(renamed)))
+        # The public sign-up page still gets its own brand.
+        signup = renamed.hosts["quince"]
+        script, bundle = cli.Renderer(renamed, roles, os.path.join(self.tmp, "out"), None, cli.modset(renamed)).script(signup)
+        self.assertNotIn("Berg family", script)
+        self.assertNotIn("Berg family", str(bundle))
+        self.assertFalse(signup.module_settings["accounts"]["brand"])
         # a part's setting on one machine: that machine only, and only it is rendered
         got = change(lambda d: d["hosts"][node].setdefault("node", {}).setdefault(part, {}).update({"image": "portainer/portainer-ce:2.0"}))
         self.assertEqual(got, ([node], [node]))
@@ -6605,7 +6625,7 @@ class TestSetup(Base):
         return a, " ".join("\n".join(said).split())          # (the lines are wrapped: compared as one text)
 
     def test_the_terminal_asks_little_and_enter_takes_the_suggestion(self):
-        a, said = self.ask(["",                    # the hub: at netcup
+        a, said = self.ask(["", "",                    # the hub: at netcup
                             "198.51.100.4", "",    # its address, the exit: its own connection
                             "", "", "", "",        # a machine on site: yes, files and passwords, its apps as they are, the address
                             "",                    # no second one
@@ -6626,7 +6646,7 @@ class TestSetup(Base):
         """Reviews of #1296: the terminal took "-" as an offsite password for "empty" and asked again, and a VPN key of
         blanks passed the check (make cuts blanks off a key, so it became empty). A password is taken as typed, "-" and
         blanks too; a key is checked without its blanks."""
-        typed = ["7", "2", "192.168.1.9", "vpn", "vpn.example.org", "", "", "3", "", "192.168.1.1", "10.0.0.5", "-", "n",
+        typed = ["", "7", "2", "192.168.1.9", "vpn", "vpn.example.org", "", "", "3", "", "192.168.1.1", "10.0.0.5", "-", "n",
                  "1", "2", "ftp://x", "sftp://box.example.org/kiwi", "u1"]       # (as the test below answers)
         for given in ("-", " pass word "):
             with self.subTest(given), mock.patch("getpass.getpass", side_effect=[given, "asked again"]):
@@ -6650,14 +6670,25 @@ class TestSetup(Base):
                 mock.patch("getpass.getpass", side_effect=["-", " a key ", " - "]):
             a = setupmod.ask(found={}, read=lambda _p: self.fail("nothing else is asked"), show=lambda _t: None, everything=True)
         self.assertEqual((a["exit_key"], a["exit_psk"]), ("a key", ""))
-        # Kiwi Server's wizard takes a password row's text as it is (nobody ran the app for this: its source)
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")) as fh:
-            app = fh.read()
-        self.assertIn('get = (lambda r=row: r.get_text()) if q.get("secret") else (lambda r=row: r.get_text().strip())', app)
+
+    def test_wizard_keeps_names_and_passwords_as_typed_for_checking(self):
+        from test_app_places import bind
+        wizard = mock.Mock(get={}, entries={}, rows={}, machines=[])
+        bind(wizard, {"Adw": mock.Mock()}, "SetupWizard", "row_for", "answers")
+        for step in setupmod.questions(setupmod.detect(probe=False)):
+            for q in step["questions"]:
+                if q["id"] in ("network_label", "domain", "exit_key"):
+                    row = wizard.row_for(q, plain=True)
+                    row.get_text.return_value = " Berg 家 🥝\t"
+        answers = wizard.answers()
+        self.assertEqual(answers["exit_key"], " Berg 家 🥝\t")
+        self.assertEqual(answers["domain"], "Berg 家 🥝")
+        self.assertEqual(answers["network_label"], " Berg 家 🥝\t")
+        self.assertIn("network_label", setupmod.check(answers))
 
     def test_a_wrong_answer_is_asked_again_and_nothing_is_lost(self):
         with mock.patch("getpass.getpass", return_value="pw"):
-            a, said = self.ask(["12", "7",                      # no such choice, then: a rented server elsewhere
+            a, said = self.ask(["", "12", "7",                      # no such choice, then: a rented server elsewhere
                                 "192.168.1.9", "vpn", "vpn.example.org",    # an address at home, no name, a name
                                 "",
                                 "", "3", "", "192.168.1.1", "10.0.0.5", "-",    # a gateway: the router's address, another network, none
@@ -6676,9 +6707,11 @@ class TestSetup(Base):
         self.assertEqual((a["nodes"][0]["preset"], a["nodes"][0]["address"]), ("gateway", ""))
 
     def test_everything_is_asked_on_request_and_no_machine_at_home_is_said(self):
-        a, said = self.ask(["", "", "", "internal", "", "", "", "",      # the basics, the name ending changed
+        a, said = self.ask(["x" * 41, " Berg family ", "", "", "", "internal", "", "", "", "",
                             "8", "home.example.org", "", "parfait", "/dev/sda",
                             "n", "", ""], everything=True)                 # (Enter: At boot and the admin account as suggested)
+        self.assertIn("Use at most 40 characters.", said)
+        self.assertEqual(a["network_label"], "Berg family")
         self.assertEqual((a["domain"], a["master_name"], a["master_disk"], a["nodes"]), ("internal", "parfait", "/dev/sda", []))
         self.assertEqual(a["at_boot"], "automatic")
         self.assertIn("no place for your files yet", said)
@@ -6686,7 +6719,7 @@ class TestSetup(Base):
     def test_a_netcup_server_is_picked_from_a_list_instead_of_typed(self):
         rows = [{"id": 7, "address": "198.51.100.7", "label": "crumble · v2202 · 198.51.100.7"},
                 {"id": 9, "address": "198.51.100.9", "label": "trifle · v2203 · 198.51.100.9"}]
-        a, said = self.ask(["", "", "5", "2",              # netcup, sign in: yes, no such number, the second server
+        a, said = self.ask(["", "", "", "5", "2",              # netcup, sign in: yes, no such number, the second server
                             "", "n"],                      # the direct exit, no machine on site
                            lookup=lambda provider, show: (rows, "/run/x.token"))
         self.assertEqual((a["master_address"], a["provider_server"], a["provider_token"]), ("198.51.100.9", 9, "/run/x.token"))
@@ -6697,13 +6730,13 @@ class TestSetup(Base):
 
         def fails(provider, show):
             raise KiwiError("netcup is not reachable")
-        a, said = self.ask(["", "", "198.51.100.4", "", "n"], lookup=fails)      # then the address is typed after all
+        a, said = self.ask(["", "", "", "198.51.100.4", "", "n"], lookup=fails)      # then the address is typed after all
         self.assertIn("Type the address instead", said)
         self.assertEqual(a["master_address"], "198.51.100.4")
-        a, said = self.ask(["", "n", "198.51.100.4", "", "n"], lookup=fails)     # or the sign-in is declined
+        a, said = self.ask(["", "", "n", "198.51.100.4", "", "n"], lookup=fails)     # or the sign-in is declined
         self.assertEqual((a["master_address"], a.get("provider_server")), ("198.51.100.4", None))
         # the address typed one line too early, at the yes or no: asked again, not taken for a no
-        a, said = self.ask(["", "198.51.100.4", "n", "198.51.100.4", "", "n"], lookup=fails)
+        a, said = self.ask(["", "", "198.51.100.4", "n", "198.51.100.4", "", "n"], lookup=fails)
         self.assertIn("y or n, please", said)
         self.assertEqual(a["master_address"], "198.51.100.4")
 
@@ -6740,6 +6773,42 @@ class TestSetup(Base):
         self.assertEqual(setupmod.free_addresses("192.168.1.0/24", "192.168.1.1", want=3, run=run),
                          ["192.168.1.31/24", "192.168.1.33/24", "192.168.1.34/24"])
 
+    def test_the_network_name_suggests_the_domain(self):
+        for label, supplied, expected in (("  Große Hütte! ", "", "grosse-huette.internal"),
+                                          ("A" * 30, None, "a" * 20 + ".internal"), ("", "", "home"),
+                                          ("Berg", "home", "home"), ("Berg", "LAB.Corp", "lab.corp")):
+            answers = dict(self.ANSWERS, network_label=label, admin_key="~/.ssh/x.pub", domain=supplied)
+            if supplied is None:
+                del answers["domain"]
+            data = setupmod.make(answers, self.tmp)[0]["defaults"]
+            self.assertEqual(data["domain"], expected)
+            self.assertEqual(data["tls"]["name_constraints"], [expected])
+        typed = iter(["Berg", "", "", "", "", "", "", "", "", "8", "home.example.org", "", "parfait", "/dev/sda", "n", "", ""])
+        prompts = []
+        answers = setupmod.ask(self.FOUND, read=lambda p: prompts.append(p) or next(typed), show=lambda _: None, everything=True)
+        self.assertTrue(prompts[0].startswith("Network name"))
+        self.assertIn("Name ending [berg.internal]: ", prompts)
+        self.assertEqual(answers["domain"], "berg.internal")
+        answers, said = self.ask(["Berg", "", "198.51.100.4", "", "n"])
+        self.assertIn("berg.internal", said)
+        self.assertEqual(answers["domain"], "berg.internal")
+
+    def test_network_label_in_answers(self):
+        answers = os.path.join(self.tmp, "a.json")
+        dest = os.path.join(self.tmp, "fleet.yaml")
+        for bad in ("家" * 41, "a\nb", "name\t"):
+            write(answers, json.dumps(dict(self.ANSWERS, network_label=bad)))
+            self.assertIn("network_label", json.loads(self.run_cli("init", "--check", answers)[1]))
+            self.assertNotEqual(self.run_cli("init", dest, "--answers", answers, "--no-store")[0], 0)
+            self.assertFalse(os.path.exists(dest))
+        label = '家 < & " 🥝'.ljust(40, "家")
+        write(answers, json.dumps(dict(self.ANSWERS, network_label="  " + label + "  ")))
+        rc, out, err = self.run_cli("init", dest, "--answers", answers, "--no-store")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(config.Fleet.load(dest).as_file["defaults"]["network_label"], label)
+        for a in (self.ANSWERS, dict(self.ANSWERS, network_label="  ")):
+            self.assertNotIn("network_label", setupmod.make(dict(a, admin_key="~/.ssh/x.pub"), self.tmp)[0]["defaults"])
+
     def test_the_questions_and_what_is_refused(self):
         # (the questions ping each address at home they might suggest: not from a test, on whoever's network)
         with mock.patch.object(setupmod, "free_addresses", lambda subnet, gateway="", want=6, run=None: []):
@@ -6750,6 +6819,13 @@ class TestSetup(Base):
         for need in ("domain", "admin_key", "master_name", "master_where", "master_address", "exit", "nodes"):
             self.assertIn(need, qs)
         self.assertNotIn("store", qs)                            # the keys are always encrypted
+        self.assertEqual(qs["network_label"]["label"], "Network name")
+        self.assertFalse(qs["network_label"].get("required"))
+        self.assertEqual(next(iter(qs)), "network_label")
+        self.assertFalse(qs["network_label"].get("advanced"))
+        self.assertEqual(qs["domain"]["default"], "")
+        self.assertIn(".internal", qs["domain"]["help"])
+        self.assertIn("home", qs["domain"]["help"])
         self.assertTrue(qs["domain"]["advanced"] and qs["master_disk"]["advanced"])
         self.assertFalse(qs["master_address"].get("advanced"))
         self.assertEqual([st["id"] for st in d["steps"]], ["start", "master", "home", "backups", "keys"])
@@ -7008,6 +7084,7 @@ fi
         write(os.path.join(bin_, "logger"), "#!/bin/sh\nexit 0\n")
         for x in ("clevis", "cryptsetup", "findmnt", "lsblk", "logger"):
             os.chmod(os.path.join(bin_, x), 0o755)
+        fake_token.reader(bin_, "echo '%s'" % fake_token.token(fake_token.ONE))
 
         def tree(t, *urls):
             text = json.dumps({"pins": {"tang": [{"thp": "T" * 43, "url": u} for u in urls]}, "t": t}, separators=(",", ":"),
@@ -7025,33 +7102,86 @@ fi
             for x in marks:
                 write(os.path.join(st, x), "")
             write(os.path.join(st, "listing"), listing)
-            env = dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"], KIWI_AGENT_RUN=run)
+            env = dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"], KIWI_AGENT_RUN=run, KIWI_BOUND_ANEW=os.path.join(m, "anew", "bound"))
             subprocess.run(["bash", "-c", "eng=%s\n%s\nrings" % (shlex.quote(eng), body)], env=env, check=True, capture_output=True)
             said = util.read_text(os.path.join(eng, "rings")).strip() if os.path.exists(os.path.join(eng, "rings")) else None
             log = util.read_text(os.path.join(st, "log")).splitlines() if os.path.exists(os.path.join(st, "log")) else []
             return said, log
         a, b = "http://10.0.0.1:7500", "http://203.0.113.5:7612"
-        # its Boot SSH is out (cli.ring_tree_files): other Tang servers or another number are an apply's, new keys are not
-        stays = os.path.join(folder, "stays")
-        write(stays, "")
-        for listing, want in ((bound(1, b), tree(1, a)), (bound(1, a, b), tree(2, a, b)), (bound(1, a, b), tree(1, a))):
-            write(os.path.join(folder, "tree.json"), want + "\n")
+        # its Boot SSH is not confirmed (cli.ring_tree_files names the tree keys.json): other Tang servers, another number, the emergency key
+        # beside them, or one it does not know the way of are an apply's. New keys for exactly the way it is bound now are not
+        anew, way, summed, seen = (os.path.join(*x) for x in ((m, "anew", "bound"), (folder, "way"), (eng, "rings.sum"), (eng, "rings.way")))
+
+        def only_keys(text):
+            write(os.path.join(folder, "keys.json"), text + "\n")
+            write(way, unlock.way_print(json.loads(text)) + "\n")
+        plain, two = unlock.tree_of([{"url": a, "adv": {}}], 1), [{"url": u, "adv": {}} for u in (a, b)]
+        ways = {"one": plain, "two": unlock.tree_of(two, 2), "one of two": unlock.tree_of(two, 1),
+                "with the emergency key": unlock.tree_of(two, 2, [{"url": u, "adv": {"n": 1}} for u in (a, b)])}
+        self.assertEqual(len({unlock.way_print(t) for t in ways.values()}), 4)
+        renewed = unlock.tree_of([{"url": a, "adv": {"new": 1}}], 1)
+        self.assertEqual(unlock.way_print(renewed), unlock.way_print(plain))
+        for listing, was, want in ((bound(1, b), "one", plain), (bound(2, a, b), "with the emergency key", ways["two"]),
+                                   (bound(2, a, b), "two", ways["with the emergency key"]), (bound(1, a, b), "two", ways["one of two"]),
+                                   (bound(1, a), None, plain), (bound(1, a) + bound(1, a).replace("1:", "2:", 1), "one", plain)):
+            only_keys(json.dumps(want, separators=(",", ":"), sort_keys=True))
+            write(summed, "the keys before\n")
+            if was:
+                write(seen, unlock.way_print(ways[was]) + "\n")
+            elif os.path.exists(seen):
+                os.unlink(seen)
             said, log = go(listing)
-            self.assertEqual(log, [])
+            self.assertEqual(log, [], (listing, was, want))
             self.assertIn("Run Apply", said)
-        write(os.path.join(eng, "rings.sum"), "the keys before\n")
-        tree(1, a)
+        self.assertFalse(os.path.exists(anew))
+        only_keys(json.dumps(renewed, separators=(",", ":"), sort_keys=True))
+        write(summed, "the keys before\n")
+        write(seen, unlock.way_print(plain) + "\n")
+        go(bound(1, a), "transient")                                            # it did not take: tried again, not given to an apply
+        self.assertEqual(util.read_text(seen).strip(), unlock.way_print(plain))
+        os.utime(os.path.join(eng, "rings.tried"), (1, 1))
         self.assertEqual(go(bound(1, a))[1][-1], "unbind 1")
-        self.assertEqual(go(bound(1, a))[1], [])
-        for x in (stays, os.path.join(eng, "rings.sum")):
+        # (bound anew: this start says nothing of the binding that is there now, unlock.OPENED_BY_TANG)
+        self.assertTrue(os.path.exists(anew))
+        self.assertEqual((go(bound(1, a))[1], util.read_text(seen).strip()), ([], unlock.way_print(plain)))
+        os.unlink(os.path.join(folder, "keys.json"))
+        # Boot SSH was taken out on this machine (unlock.BOOT_SSH_OUT), and the files its agent has are from before that: the same
+        out = os.path.join(eng, "boot-ssh.out")
+        write(out, "")
+        write(way, unlock.way_print(ways["two"]) + "\n")
+        os.unlink(anew)
+        old, new_way = bound(1, a), json.dumps(ways["two"], separators=(",", ":"), sort_keys=True)
+        write(os.path.join(folder, "tree.json"), new_way + "\n")
+        said, log = go(old)
+        self.assertEqual((log, os.path.exists(anew)), ([], False))
+        self.assertIn("Run Apply", said)
+        # ... or goes right then: seen after the agent has noted its new binding, before it changes the disk
+        os.unlink(out)
+        tool = util.read_text(os.path.join(bin_, "clevis"))
+        write(os.path.join(bin_, "clevis"), tool.replace('"luks pass") ', '"luks pass") : > "%s"; ' % out))
+        said, log = go(old)
+        self.assertEqual((log, os.path.exists(anew)), ([], False))
+        self.assertIn("Run Apply", said)
+        self.assertEqual(util.read_text(seen).strip(), unlock.way_print(plain))
+        write(anew, "")                                                         # (noted by one before it, that did change the disk)
+        os.unlink(out)
+        os.utime(os.path.join(eng, "rings.tried"), (1, 1))
+        self.assertEqual((go(old)[1], os.path.exists(anew)), ([], True))
+        write(os.path.join(folder, "tree.json"), json.dumps(unlock.tree_of([{"url": a, "adv": {"new": 2}}], 1), separators=(",", ":"), sort_keys=True) + "\n")
+        write(way, unlock.way_print(plain) + "\n")                              # new keys for the way it is bound now: those are bound
+        self.assertEqual(go(old)[1][-1], "unbind 1")
+        write(os.path.join(bin_, "clevis"), tool)
+        for x in (out, way, seen, summed, anew, os.path.join(eng, "rings")):
             os.unlink(x)
-        os.unlink(os.path.join(eng, "rings"))
         tree(1, a)
+        self.assertEqual(go(bound(1, a))[1][-1], "unbind 1")                    # nobody noted with which keys it is bound: anew, once
+        os.unlink(os.path.join(eng, "rings"))
         self.assertEqual(go(bound(1, a)), ("ok", []))                           # bound as named: nothing to do
         new = tree(1, b)                                                        # its Tang server moved to the master
         said, log = go(bound(1, a))
         self.assertTrue(said.startswith("bound "), said)
         self.assertEqual(log, ["bind k1 %s" % new, "unbind 1"])                   # the new one first, then the old one goes
+        self.assertTrue(os.path.exists(anew))
         self.assertEqual([x for x in os.listdir(run) if x != "kiwi-apply.lock"], [])   # the key it opened with is gone
         self.assertEqual(go(bound(1, b))[1], [])                                # and now it is bound so
         tree(2, a, b)                                                           # two of them now
@@ -9146,7 +9276,7 @@ class TestNoLockout(Base):
     """A machine does not restart for updates while its unlock rings do not answer, and one
     that hangs is reset by its hardware watchdog. Both seen for real in one night."""
 
-    def answer(self, slots, up, luks=True, opens=None):
+    def answer(self, slots, up, luks=True, opens=None, policy=None, required=False):
         """The exit code and words of the check, with `slots` as clevis lists them and the
         rings in `up` answering. `opens`: clevis-luks-pass is there, and it gives the key for these slots."""
         d = os.path.join(self.tmp, "bin")
@@ -9155,9 +9285,16 @@ class TestNoLockout(Base):
         os.makedirs(d, exist_ok=True)
         write(os.path.join(d, "findmnt"), "#!/bin/sh\necho %s\n" % ("/dev/mapper/root" if luks else "/dev/sda1"))
         write(os.path.join(d, "lsblk"), "#!/bin/sh\n%s\n" % ("echo '/dev/mapper/root crypt'; echo '/dev/sda2 part'" if luks else "echo '/dev/sda1 part'"))
-        write(os.path.join(d, "clevis"), "#!/bin/sh\nif [ \"$1 $2\" = 'luks pass' ]; then\n"
-                                          "  for a; do s=$a; done; case ' %s ' in *\" $s \"*) echo thekey; exit 0 ;; esac; exit 1\nfi\n"
-                                          "cat <<'X'\n%s\nX\n" % (" ".join(opens or []), "\n".join(slots)))
+        part = fake_token.token(policy["pins"]["sss"][0]) if policy else ""
+        fake_token.reader(d, '[ "$2" = 1 ] && echo %s' % fake_token.token(policy) if policy else "return 1")
+        write(os.path.join(d, "clevis"), """#!/bin/sh
+if [ "$1" = decrypt ]; then [ "$(cat)" = "%s" ] && %s; exit; fi
+if [ "$1 $2" = 'luks pass' ]; then
+    for a; do s=$a; done; case ' %s ' in *" $s "*) echo thekey; exit 0 ;; esac; exit 1
+fi
+%s
+""" % (part, "true" if required else "false", " ".join(opens or []),
+       "exit 1" if slots is None else "cat <<'X'\n%s\nX" % "\n".join(slots)))
         if opens is not None:
             write(os.path.join(d, "clevis-luks-pass"), "#!/bin/sh\nexit 0\n")
             os.chmod(os.path.join(d, "clevis-luks-pass"), 0o755)
@@ -9170,6 +9307,26 @@ class TestNoLockout(Base):
         write(script, unlock.RINGS_ANSWER)
         r = subprocess.run(["sh", script], capture_output=True, text=True, env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
         return r.returncode, r.stdout + r.stderr
+
+    def test_a_restart_needs_the_required_servers_alone(self):
+        pins = [{"url": u, "adv": {}} for u in ("http://one", "http://two")]
+        tree = unlock.tree_of(pins, 2, pins[:1])
+        slot = "1: sss '%s'" % json.dumps(fake_token.shown(tree), separators=(",", ":"))
+        for required in (False, True):
+            with self.subTest(required=required):
+                rc, said = self.answer([slot], [], opens=["1"], policy=tree, required=required)
+                self.assertEqual(rc, 0 if required else 1)
+                self.assertNotIn("thekey", said)
+        opener = os.path.join(self.tmp, "opener")
+        write(opener, str(int(time.time())))
+        with mock.patch.dict(os.environ, {"KIWI_OPENER": opener}):
+            forwarded = slot.replace("http://one", "http://127.0.0.1:7500")
+            self.assertEqual(self.answer([forwarded], [], opens=["1"], policy=tree)[0], 1)
+        for listing in ([slot], None):
+            with self.subTest(listing=listing):
+                rc, said = self.answer(listing, [], opens=["1"])
+                self.assertEqual(rc, 0)
+                self.assertIn("could not be checked", said)
 
     def test_no_restart_while_the_rings_do_not_answer(self):
         one = ['1: sss \'{"t":1,"pins":{"tang":[{"url":"http://192.168.2.30:7500"}]}}\'']
@@ -9250,7 +9407,8 @@ class TestNoLockout(Base):
         for f in ("rpm-ostree", "sleep"):
             os.chmod(os.path.join(d, f), 0o755)
         body = unlock.PREPARE_DRACUT_SSHD
-        script = body[body.index("ostree() {"):body.index("cut -d' ' -f1,2 $k.pub")].replace("$d/", "/x/")
+        # (`sum`: what goes in, as the deployment names it. This one has another one still)
+        script = "sum=aa11\n" + body[body.index("ostree() {"):body.index('if [ -n "${MARK:-}" ]; then mkdir')].replace("$d/", "/x/")
         r = subprocess.run(["sh", "-c", "set -eu\nchanged=\n" + script + "echo done"], capture_output=True, text=True,
                            env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]))
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "done"), r.stderr)
@@ -9263,16 +9421,17 @@ class TestNoLockout(Base):
 
     def test_the_boot_systems_ssh_is_not_set_up_again_when_nothing_of_it_changed(self):
         """CoreOS: the set-up asks rpm-ostree four times, five seconds of every apply. Set up with the
-        same script and keys before (a fingerprint the machine keeps), and the boot system still
-        made with it: it leaves at once with the host key. Anything else: the whole set-up."""
+        same script and keys before (a fingerprint the machine keeps), and the boot system that starts next names exactly
+        that: it leaves at once with the host key. Anything else: the whole set-up."""
         etc = os.path.join(self.tmp, "etc")
         d = os.path.join(self.tmp, "bin2")
         for sub in ("kiwi-server", "ssh", "dracut-sshd", "kiwi-curl"):
             os.makedirs(os.path.join(etc, sub))
         os.makedirs(d)
         state = os.path.join(self.tmp, "regen")
-        write(state, "enabled")
-        write(os.path.join(d, "rpm-ostree"), "#!/bin/sh\necho \"Initramfs regeneration: $(cat %s)\"\n" % state)
+        write(state, "--arg=/etc/kiwi-boot-aa11")
+        write(os.path.join(etc, "dracut-sshd", "kiwi-sum"), "aa11\n")
+        write(os.path.join(d, "rpm-ostree"), "#!/bin/sh\nprintf '[ { \"booted\" : true, \"initramfs-args\" : [ \"%%s\" ] } ]\\n' \"$(cat %s)\"\n" % state)
         os.chmod(os.path.join(d, "rpm-ostree"), 0o755)
         write(os.path.join(etc, "ssh", "dracut_ssh_host_ed25519_key.pub"), "ssh-ed25519 AAAAHOSTKEY root@m\n")
         write(os.path.join(etc, "dracut-sshd", "authorized_keys"), "the keys\n")
@@ -9288,8 +9447,8 @@ class TestNoLockout(Base):
         self.assertEqual(run("mark-one"), "ssh-ed25519 AAAAHOSTKEY")            # as before: left at once
         self.assertEqual(run("mark-two"), "the whole set-up")                   # the script or the keys changed
         self.assertEqual(run("mark-one", "other keys\n"), "the whole set-up")   # the keys on the machine are not these
-        write(state, "disabled")
-        self.assertEqual(run("mark-one"), "the whole set-up")                   # the boot system is no longer made with it
+        write(state, "--arg=/etc/kiwi-boot-bb22")
+        self.assertEqual(run("mark-one"), "the whole set-up")                   # the boot system is not made with it (a power cut lost that one)
 
     def test_a_ring_that_does_not_answer_is_given_seconds_at_boot(self):
         """Seen in a power cut: a ring machine that is still starting swallows the request,
@@ -9352,7 +9511,7 @@ class TestFederation(Base):
         self.assertEqual(fedmod.node_rules(found, "lychee", "home")["deny"], ["10.9.255.2"])
 
     def test_federate_links_two_fleets_and_leaves_the_sharing_to_them(self):
-        a = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
+        a = self.fleet({"defaults": dict(self.base_defaults(outside_name="here-abcd"), master={"mesh_subnet": "10.9.0.0/16"}),
                         "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
         other = os.path.join(self.tmp, "other")
         os.makedirs(other)
@@ -9360,6 +9519,7 @@ class TestFederation(Base):
         with open(a.path) as fh:
             data = yaml.safe_load(fh)
         data["defaults"]["domain"] = a.defaults.get("domain")         # first the same domain as the other network
+        data["defaults"]["outside_name"] = "other-efgh"
         data["defaults"]["master"] = {"mesh_subnet": "10.10.0.0/16"}
         data["hosts"]["gate"]["master"]["vpn-server"]["wg_host"] = "198.51.100.9"
         for k in ("admin",):
@@ -9369,46 +9529,46 @@ class TestFederation(Base):
             shutil.copytree(os.path.join(self.tmp, d), os.path.join(other, d), dirs_exist_ok=True) if os.path.isdir(os.path.join(self.tmp, d)) else None
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path)
         self.assertEqual(rc, 0, err)                                                   # one domain: translated at the link
-        same = a.defaults.get("domain")
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["seen_as"], {"domain": "other." + same})
-        self.assertEqual(fedmod.partners(other)[os.path.basename(self.tmp)]["seen_as"],
-                         {"domain": "%s.%s" % (re.sub(r"[^a-z0-9-]", "-", os.path.basename(self.tmp).lower()).strip("-"), same)})
-        self.assertIn("seen here as other.%s, translated at the link" % same, err + out)
+        domain = a.defaults["domain"]
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["seen_as"], {"domain": "other-efgh." + domain})
+        self.assertEqual(fedmod.partners(other)["here-abcd"]["seen_as"], {"domain": "here-abcd." + domain})
+        self.assertIn("other-efgh." + domain, err + out)
+        data = yaml.safe_load(util.read_text(b_path))
         data["defaults"]["domain"] = "internal"
         write(b_path, yaml.safe_dump(data))
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path)
         self.assertEqual(rc, 0, err)
         with open(os.path.join(self.tmp, "federation.yaml")) as fh:
             mine = yaml.safe_load(fh)
-        partner = mine["other"]
+        partner = mine["other-efgh"]
         self.assertEqual((partner["mesh"], partner["domain"], partner["share"]), ("10.10.0.0/16", "internal", []))
         self.assertNotIn("seen_as", partner)                                           # different now: no alias any more
         loaded = config.Fleet.load(a.path)
-        self.assertEqual(loaded.hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]["as"], "10.9.255.1")
-        self.assertFalse(loaded.hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]["exit"])
+        self.assertEqual(loaded.hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]["as"], "10.9.255.1")
+        self.assertFalse(loaded.hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]["exit"])
         # the first network leaves through the second, over the link: it says so, the second allows it
-        mine_name = os.path.basename(self.tmp)
+        mine_name = "here-abcd"
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path, "--exit")
         self.assertEqual(rc, 0, err)
-        self.assertIn("exits through other, over their link", err + out)
-        self.assertEqual(fedmod.exit_through(self.tmp), "other")
+        self.assertIn("exits through other-efgh, over their link", err + out)
+        self.assertEqual(fedmod.exit_through(self.tmp), "other-efgh")
         self.assertTrue(fedmod.partners(other)[mine_name]["internet"])
         self.assertFalse(fedmod.partners(other)[mine_name]["exit"])
-        fed = config.Fleet.load(a.path).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]
+        fed = config.Fleet.load(a.path).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]
         self.assertEqual((fed["exit"], fed["internet"]), (True, False))
         rc, out, err = TestManage.run_cli(self, "validate", a.path)
-        self.assertIn("its devices exit through other, over the link", err + out)
+        self.assertIn("its devices exit through other-efgh, over the link", err + out)
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path)         # linking again keeps it
-        self.assertEqual(fedmod.exit_through(self.tmp), "other")
+        self.assertEqual(fedmod.exit_through(self.tmp), "other-efgh")
         # not through each other, and not through two
-        fedmod.set_flag(self.tmp, "other", "internet", True)
+        fedmod.set_flag(self.tmp, "other-efgh", "internet", True)
         with self.assertRaises(KiwiError) as e:
             fedmod.partners(self.tmp)
         self.assertIn("cannot leave through each other", str(e.exception))
-        fedmod.set_flag(self.tmp, "other", "internet", False)
+        fedmod.set_flag(self.tmp, "other-efgh", "internet", False)
         with open(os.path.join(self.tmp, "federation.yaml")) as fh:
             two = yaml.safe_load(fh)
-        two["third"] = dict(two["other"], mesh="10.11.0.0/16", exit=True)
+        two["third"] = dict(two["other-efgh"], mesh="10.11.0.0/16", exit=True)
         write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump(two))
         with self.assertRaises(KiwiError) as e:
             fedmod.partners(self.tmp)
@@ -9423,33 +9583,34 @@ class TestFederation(Base):
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path, "--exit", "family,devices")
         self.assertEqual(rc, 0, err)
         self.assertIn("groups family, devices exit through other", err + out)
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["exit"], ["family", "devices"])
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["exit"], ["family", "devices"])
         self.assertTrue(fedmod.partners(other)[mine_name]["internet"])
-        fed = config.Fleet.load(a.path).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]
+        fed = config.Fleet.load(a.path).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]
         self.assertEqual(fed["exit"], ["family", "devices"])
         rc, out, err = TestManage.run_cli(self, "validate", a.path)
         self.assertIn("its groups family, devices exit through other", err + out)
         with open(os.path.join(self.tmp, "federation.yaml")) as fh:
             bad = yaml.safe_load(fh)
-        bad["other"]["exit"] = ["fam ily"]
+        bad["other-efgh"]["exit"] = ["fam ily"]
         write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump(bad))
         with self.assertRaises(KiwiError) as e:
             fedmod.partners(self.tmp)
         self.assertIn("is not a group's name", str(e.exception))
-        bad["other"]["exit"] = ["family"]
+        bad["other-efgh"]["exit"] = ["family"]
         write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump(bad))
         rc, out, err = TestManage.run_cli(self, "federate", a.path, b_path, "--no-exit")
         self.assertEqual(rc, 0, err)
         self.assertIsNone(fedmod.exit_through(self.tmp))
 
     def two_fleets(self):
-        a = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
+        a = self.fleet({"defaults": dict(self.base_defaults(outside_name="here-abcd"), master={"mesh_subnet": "10.9.0.0/16"}),
                         "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
         other = os.path.join(self.tmp, "other")
         os.makedirs(other)
         with open(a.path) as fh:
             data = yaml.safe_load(fh)
         data["defaults"]["domain"] = "internal"
+        data["defaults"]["outside_name"] = "other-efgh"
         data["defaults"]["master"] = {"mesh_subnet": "10.10.0.0/16"}
         data["hosts"]["gate"]["master"]["vpn-server"]["wg_host"] = "198.51.100.9"
         data["hosts"]["gate"]["master"]["vpn-server"]["groups"] = {"devices": {"subnet": "10.10.3.0/24"}}
@@ -9473,31 +9634,31 @@ class TestFederation(Base):
         rc, out, err = TestManage.run_cli(self, "federate", a, b)
         self.assertEqual(rc, 0, err)
         domain = data["defaults"]["domain"]
-        mine = fedmod.partners(self.tmp)["other"]["seen_as"]
-        self.assertEqual(mine["domain"], "other." + domain)
+        mine = fedmod.partners(self.tmp)["other-efgh"]["seen_as"]
+        self.assertEqual(mine["domain"], "other-efgh." + domain)
         self.assertRegex(mine["mesh"], r"^10\.\d+\.0\.0/16$")
         self.assertNotEqual(mine["mesh"], "10.9.0.0/16")
         name_a = fedmod.partners(other)
-        self.assertEqual(list(name_a.values())[0]["seen_as"]["domain"].split(".", 1)[1], domain)
+        self.assertEqual(list(name_a.values())[0]["seen_as"]["domain"], "here-abcd." + domain)
         # federate again: the alias stays the one it was
         self.assertEqual(TestManage.run_cli(self, "federate", a, b)[0], 0)
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["seen_as"], mine)
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["seen_as"], mine)
         # the master's link: the alias, the partner's DNS in it, an address of its own on the link
-        fed = config.Fleet.load(a).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]
+        fed = config.Fleet.load(a).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]
         self.assertEqual(fed["seen_as"]["dns"], mine["mesh"].replace(".0.0/16", ".0.1"))
         self.assertEqual(fedmod.moved("10.8.0.1", "10.9.0.0/16", mine["mesh"]), "10.8.0.1")      # not of it: as it is
         self.assertEqual(fed["seen_as"]["link"], "10.9.255.254")
         # what A's people see: the alias (devices' split configs, connect, the picture)
         linked = cli.linked_networks(config.Fleet.load(a))[0]
-        self.assertEqual((linked["mesh"], linked["domain"], linked["translated"]), (mine["mesh"], "other." + domain, True))
+        self.assertEqual((linked["mesh"], linked["domain"], linked["translated"]), (mine["mesh"], "other-efgh." + domain, True))
         # B shares papaya with A: papaya answers the name A gives it, and its certificate has it
         fedmod.set_share(other, list(name_a)[0], ["papaya"])
         fb = config.Fleet.load(b)
         rules = fb.hosts["papaya"].cfg["node"]["reverse-proxy"]["federation"]
-        self.assertEqual(rules["alias"], {"domain": domain, "as": "other." + domain})
+        self.assertEqual(rules["alias"], {"domain": domain, "as": "other-efgh." + domain})
         h = fb.hosts["papaya"]
         h.module_settings = {"reverse-proxy": {"federation": rules}}
-        self.assertEqual(cli.host_aliases(h), ["papaya.other." + domain])
+        self.assertEqual(cli.host_aliases(h), ["papaya.other-efgh." + domain])
         # A's CA signs papaya's names under that alias, for papaya's own key: A's devices trust them
         def render_papaya():
             fleet, roles, ms = cli.load(argparse.Namespace(fleet=b, roles_dir=None))
@@ -9507,10 +9668,10 @@ class TestFederation(Base):
         render_papaya()                                   # papaya's own certificate and key first
         rc, out, err = TestManage.run_cli(self, "federate", a, b)
         self.assertEqual(rc, 0, err)
-        self.assertIn("CA signed what its devices call other's machines (papaya", out + err)
+        self.assertIn("CA signed what its devices call other-efgh's machines (papaya", out + err)
         hostdir = os.path.join(other, "secrets", "ca", "hosts", "papaya." + domain)
         signed = os.path.join(hostdir, "alias-%s.pem" % list(name_a)[0])
-        self.assertEqual(sorted(certs.cert_names(signed)), ["*.papaya.other." + domain, "papaya.other." + domain])
+        self.assertEqual(sorted(certs.cert_names(signed)), ["*.papaya.other-efgh." + domain, "papaya.other-efgh." + domain])
         a_ca = os.path.join(self.tmp, "secrets", "ca", "kiwiCA.pem")
         self.assertEqual(subprocess.run(["openssl", "verify", "-CAfile", a_ca, signed], capture_output=True).returncode, 0)
         files = render_papaya()
@@ -9531,15 +9692,15 @@ class TestFederation(Base):
         a, b, other = self.two_fleets()
         rc, out, err = TestManage.run_cli(self, "federate", a, b)
         self.assertEqual(rc, 0, err)
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["groups"], {"devices": "10.10.3.0/24"})
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["groups"], {"devices": "10.10.3.0/24"})
         with open(os.path.join(self.tmp, "federation.yaml")) as fh:
             data = yaml.safe_load(fh)
-        data["other"]["from"] = ["devices", "10.10.0.3"]
+        data["other-efgh"]["from"] = ["devices", "10.10.0.3"]
         write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump(data))
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["from"], ["10.10.3.0/24", "10.10.0.3/32"])
-        for bad, said in (("family", "neither an address nor a group of other (its groups: devices"),
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["from"], ["10.10.3.0/24", "10.10.0.3/32"])
+        for bad, said in (("family", "neither an address nor a group of other-efgh (its groups: devices"),
                           ("10.9.0.5", "is not in its VPN subnet 10.10.0.0/16")):
-            data["other"]["from"] = [bad]
+            data["other-efgh"]["from"] = [bad]
             write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump(data))
             with self.assertRaises(KiwiError) as e:
                 fedmod.partners(self.tmp)
@@ -9584,10 +9745,10 @@ class TestFederation(Base):
         rc, out, err = TestManage.run_cli(self, "federate", a, b)
         self.assertEqual(rc, 0, err)
         self.assertIn("ca: |", util.read_text(os.path.join(self.tmp, "federation.yaml")))
-        rc, out, err = TestManage.run_cli(self, "federate", a, "--ca", "other")
+        rc, out, err = TestManage.run_cli(self, "federate", a, "--ca", "other-efgh")
         self.assertEqual(rc, 0, err)
         self.assertEqual(out.strip(), util.read_text(pem).strip())
-        fed = config.Fleet.load(a).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other"]
+        fed = config.Fleet.load(a).hosts["gate"].cfg["master"]["vpn-server"]["federation"]["other-efgh"]
         self.assertNotIn("ca", fed)                                         # for the devices, not the machines
         # a card without one keeps the CA there; one that may sign any name is not offered
         rc, out, err = TestManage.run_cli(self, "federate", b, "--invite", os.path.join(self.tmp, "o.card.yaml"))
@@ -9597,7 +9758,7 @@ class TestFederation(Base):
         certs.ensure_ca(ca_dir)
         rc, out, err = TestManage.run_cli(self, "federate", a, b)
         self.assertEqual(rc, 0, err)
-        rc, out, err = TestManage.run_cli(self, "federate", a, "--ca", "other")
+        rc, out, err = TestManage.run_cli(self, "federate", a, "--ca", "other-efgh")
         self.assertNotEqual(rc, 0)
         self.assertIn("not limited to its own names", err)
         rc, out, err = TestManage.run_cli(self, "federate", a, "--ca", "nobody")
@@ -9630,29 +9791,29 @@ class TestFederation(Base):
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=b, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out-b"), None, ms)
         r.bundle(fleet.hosts["papaya"], r.prepare(fleet.hosts["papaya"]))             # papaya's key and certificate
-        mine = os.path.basename(self.tmp)
+        mine = "here-abcd"
         card_a = os.path.join(self.tmp, "mine.card.yaml")
         self.assertEqual(TestManage.run_cli(self, "federate", a, "--invite", card_a)[0], 0)
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card_a)
         self.assertEqual(rc, 0, err)
-        card_b = os.path.join(self.tmp, "other.card.yaml")
+        card_b = os.path.join(self.tmp, "other-efgh.card.yaml")
         self.assertEqual(sorted(yaml.safe_load(util.read_text(card_b))["requests"]), ["papaya"])
         self.assertNotIn("requests", util.read_text(os.path.join(other, "federation.yaml")))
         rc, out, err = TestManage.run_cli(self, "federate", a, "--accept", card_b)
         self.assertEqual(rc, 0, err)
-        signed = os.path.join(self.tmp, "%s.signed-for-other.yaml" % mine)
+        signed = os.path.join(self.tmp, "%s.signed-for-other-efgh.yaml" % mine)
         self.assertIn("--accept %s" % os.path.basename(signed), out + err)
         self.assertNotIn("PRIVATE", util.read_text(signed))
         # a file for someone else, or with a certificate for another key, is not taken
         bad = yaml.safe_load(util.read_text(signed))
         write(os.path.join(self.tmp, "x.yaml"), yaml.safe_dump(dict(bad, **{"for": "elsewhere"})))
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", os.path.join(self.tmp, "x.yaml"))
-        self.assertIn("for elsewhere, not for other", err)
+        self.assertIn("for elsewhere, not for other-efgh", err)
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", signed)
         self.assertEqual(rc, 0, err)
         kept = os.path.join(other, "secrets", "ca", "hosts", "papaya." + domain, "alias-%s.pem" % mine)
         self.assertTrue(certs.signed_by(util.read_text(kept), util.read_text(os.path.join(self.tmp, "secrets", "ca", "kiwiCA.pem"))))
-        self.assertIn("papaya.other." + domain, certs.cert_names(kept))
+        self.assertIn("papaya.other-efgh." + domain, certs.cert_names(kept))
         fedmod.set_share(other, mine, ["papaya"])
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=b, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out-b"), None, ms)
@@ -9661,7 +9822,7 @@ class TestFederation(Base):
         # papaya's key changed since the card: refused, and said why
         os.unlink(kept)
         bad["certs"]["papaya"] = certs.sign_for(os.path.join(self.tmp, "secrets", "ca"), os.path.join(self.tmp, "secrets", "ca", "kiwiCA.key"),
-                                                ["papaya.other." + domain, "*.papaya.other." + domain])
+                                                ["papaya.other-efgh." + domain, "*.papaya.other-efgh." + domain])
         write(os.path.join(self.tmp, "y.yaml"), yaml.safe_dump(bad))
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", os.path.join(self.tmp, "y.yaml"))
         self.assertNotEqual(rc, 0)
@@ -9675,72 +9836,76 @@ class TestFederation(Base):
         self.assertEqual(rc, 0, err)
         text = util.read_text(card)
         self.assertNotIn("secret", text.split("\n", 1)[1].lower())     # the link key's public half only
-        mine_name = os.path.basename(self.tmp)
+        mine_name = "here-abcd"
         self.assertEqual(yaml.safe_load(text)["name"], mine_name)
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card)          # the other operator
         self.assertEqual(rc, 0, err)
         self.assertEqual(fedmod.partners(other)[mine_name]["mesh"], "10.9.0.0/16")
-        answer = os.path.join(self.tmp, "other.card.yaml")                                 # their answer, beside it
+        answer = os.path.join(self.tmp, "other-efgh.card.yaml")                                 # their answer, beside it
         self.assertTrue(os.path.isfile(answer), out + err)
         rc, out, err = TestManage.run_cli(self, "federate", a, "--accept", answer)
         self.assertEqual(rc, 0, err)
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["groups"], {"devices": "10.10.3.0/24"})
-        self.assertEqual(fedmod.partners(self.tmp)["other"]["endpoint"], "198.51.100.9")
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["groups"], {"devices": "10.10.3.0/24"})
+        self.assertEqual(fedmod.partners(self.tmp)["other-efgh"]["endpoint"], "198.51.100.9")
         write(card, "name: x\n")
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card)
         self.assertNotEqual(rc, 0)
         self.assertIn("not a link file", err)
 
     def test_a_network_is_named_by_its_links_not_by_the_control_nodes_folder(self):
-        """Backlog 90: a control node keeps the network at /fleet/fleet.yaml, and its link file said `name: fleet`.
-        Not linked yet, a network is named after its folder, or with a control node after its domain's first label,
-        on the node and on its computers alike. Once linked the name stays (each link keeps it: our_name): a linked
-        network of its domain sees it as <name>.<domain> and signs its machines' names under it."""
+        """The control node and its copies remember the same name through a domain change."""
         a, b, other = self.two_fleets()
         node = os.path.join(self.tmp, "fleet")                         # a control node's folder
         shutil.copytree(self.tmp, node, ignore=lambda d, names: [n for n in names if n not in (os.path.basename(a), "secrets")]
                         if d == self.tmp else [])
         path = os.path.join(node, os.path.basename(a))
         data = yaml.safe_load(util.read_text(path))
-        data["defaults"]["domain"] = "kiwi2.home"
+        del data["defaults"]["outside_name"]
+        data["defaults"].update(domain="kiwi2.home", network_label="Private family")
         write(path, yaml.safe_dump(data))
+        self.assertEqual(config.Fleet.load(path).network_label, "Private family")
         self.assertEqual(fedmod.network_name(node, "kiwi2.home"), "fleet")      # its folder, on a computer without one
         card, theirs = os.path.join(self.tmp, "mine.card.yaml"), os.path.join(self.tmp, "theirs.card.yaml")
         self.assertEqual(TestManage.run_cli(self, "federate", b, "--invite", theirs)[0], 0)
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "gate"}):
             rc, out, err = TestManage.run_cli(self, "federate", path, "--invite", card)
             self.assertEqual(rc, 0, err)
-            self.assertEqual(yaml.safe_load(util.read_text(card))["name"], "kiwi2")         # its domain's, not "fleet"
+            self.assertNotIn("Private family", util.read_text(card))
+            outside = yaml.safe_load(util.read_text(card))["name"]
+            self.assertRegex(outside, "^private-family-[a-z2-9]{4}$")
             rc, out, err = TestManage.run_cli(self, "federate", path, "--accept", theirs)
             self.assertEqual(rc, 0, err)
-            self.assertIn("other is a linked network of kiwi2 now", out + err)
-            self.assertEqual(yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))["other"]["our_name"], "kiwi2")
+            self.assertIn("other-efgh is a linked network of %s now" % outside, out + err)
+            self.assertEqual(yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))["other-efgh"]["our_name"], outside)
+            self.assertNotIn("Private family", util.read_text(os.path.join(node, "federation.yaml")))
             # the domain changes: the name the link was made with stays
+            data = yaml.safe_load(util.read_text(path))
             data["defaults"]["domain"] = "lab.home"
             write(path, yaml.safe_dump(data))
             self.assertEqual(TestManage.run_cli(self, "federate", path, "--invite", card)[0], 0)
-            self.assertEqual(yaml.safe_load(util.read_text(card))["name"], "kiwi2")
+            self.assertEqual(yaml.safe_load(util.read_text(card))["name"], outside)
         # a computer of that network (control/remote) names it as its control node does
         mine = os.path.join(self.tmp, "computer")
         os.makedirs(os.path.join(mine, "control"))
         write(os.path.join(mine, "control", "remote"), "{}")
-        self.assertEqual(fedmod.network_name(mine, "kiwi2.home"), "kiwi2")
+        shutil.copy(path, os.path.join(mine, "fleet.yaml"))
+        self.assertEqual(fedmod.network_name(mine, "kiwi2.home"), outside)
         # a partner of its domain sees it under that name: its nodes answer it
         links = yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))
-        links["other"]["domain"] = "lab.home"
+        links["other-efgh"]["domain"] = "lab.home"
         write(os.path.join(node, "federation.yaml"), yaml.safe_dump(links))
         raw = {"defaults": {"domain": "lab.home"}, "hosts": {"papaya": {"role": "node"}}}
         fedmod.inject(node, raw)
-        self.assertEqual(raw["hosts"]["papaya"]["node"]["reverse-proxy"]["federation"]["alias"], {"domain": "lab.home", "as": "kiwi2.lab.home"})
+        self.assertEqual(raw["hosts"]["papaya"]["node"]["reverse-proxy"]["federation"]["alias"], {"domain": "lab.home", "as": outside + ".lab.home"})
         # linked before names were kept: the folder's, as then; the next link keeps it in every one
-        del links["other"]["our_name"]
+        del links["other-efgh"]["our_name"]
         write(os.path.join(node, "federation.yaml"), yaml.safe_dump(links))
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "gate"}):
             self.assertEqual(fedmod.network_name(node, "lab.home"), "fleet")
-            third = dict(links["other"], mesh="10.11.0.0/16", endpoint="192.0.2.4")
+            third = dict(links["other-efgh"], mesh="10.11.0.0/16", endpoint="192.0.2.4")
             self.assertEqual(fedmod.write(node, "third", third, our_name=fedmod.network_name(node, "lab.home")), "third")
         kept = yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))
-        self.assertEqual({n: x["our_name"] for n, x in kept.items()}, {"other": "fleet", "third": "fleet"})
+        self.assertEqual({n: x["our_name"] for n, x in kept.items()}, {"other-efgh": "fleet", "third": "fleet"})
         fedmod.write(node, "third", dict(third, endpoint="192.0.2.5"), our_name="kiwi2")         # a link's own stays
         self.assertEqual(yaml.safe_load(util.read_text(os.path.join(node, "federation.yaml")))["third"]["our_name"], "fleet")
 
@@ -9784,7 +9949,7 @@ class TestFederation(Base):
         # the honest card is taken as before
         rc, out, err = TestManage.run_cli(self, "federate", b, "--accept", card)
         self.assertEqual(rc, 0, err)
-        mine_name = os.path.basename(self.tmp)
+        mine_name = honest["name"]
         self.assertEqual(fedmod.partners(other)[mine_name]["mesh"], "10.9.0.0/16")
         # what was taken before cards were looked at, or written by hand, is said when the file is read
         stored = yaml.safe_load(util.read_text(os.path.join(other, fedmod.FILE)))
@@ -9830,12 +9995,13 @@ class TestJoinOverVpn(Base):
         f = self.site_fleet()
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
-        unlock._keep_json(fleet, unlock.CONTROLLER_KEYS_IN, {"nashi": False, "yuzu": False})
+        for name in ("nashi", "gate"):
+            unlock._boot_ssh_is(fleet.hosts[name], "gone")
         with mock.patch.object(util, "warn") as warned:
             r.render(fleet.hosts["nashi"])
         self.assertIn("not made yet", str(warned.call_args))               # render alone does not touch the master
-        # (its Boot SSH was taken out before: that says nothing of the system these media put there)
-        self.assertEqual(unlock._json_at(fleet, unlock.CONTROLLER_KEYS_IN), {"yuzu": False})
+        # (the system that runs goes on running: what is on record of its Boot SSH stays until the new one reports)
+        self.assertEqual([unlock.boot_ssh_word(fleet, name)[0] for name in ("nashi", "gate")], ["gone", "gone"])
         write(joinmod.path(fleet, fleet.hosts["nashi"]), joinmod.tunnel_config(self.WG, "10.9.0.0/16"))
         o, _produced = r.render(fleet.hosts["nashi"])
         files = os.path.join(o.dir, "nashi.kiwi-server")
@@ -10420,12 +10586,16 @@ ks_main() {
             "kiwano": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": []}},
             "plum": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": ["home"]}},
             "damson": {"role": "bare", "target": "ucore", "unlock": {"rings": ["home"]}}}})
-        unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {"plum": False})        # (an apply took Boot SSH out: Tang opens it)
-        unlock._keep_json(f, unlock.NEXT_START, {"damson": {"what": "replace", "at": 1}})      # (staged: a power cut loses it)
-        with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
-                mock.patch.object(unlock, "waiting_place", lambda h, tunnels=True: None):
-            rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
-        got = {h["host"]: [p["text"] for p in h["problems"] if p["key"] == "unreachable"] for h in json.loads(out)["hosts"]}
+        unlock._boot_ssh_is(f.hosts["plum"], "gone")            # (an apply took Boot SSH out: Tang opens it)
+        def seen():
+            with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
+                    mock.patch.object(unlock, "waiting_place", lambda h, tunnels=True: None):
+                rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
+            return {h["host"]: [p["text"] for p in h["problems"] if p["key"] == "unreachable"] for h in json.loads(out)["hosts"]}
+        unlock._boot_ssh_is(f.hosts["damson"], "out")           # (staged: it may have started without it)
+        self.assertRegex(seen()["damson"][0], r"; it may wait for its Tang servers, or its LUKS password at its screen$")
+        unlock._boot_ssh_is(f.hosts["damson"], "replace")       # (staged: a power cut loses it)
+        got = seen()
         self.assertEqual(len(got["fig"]), 1, got)
         self.assertRegex(got["fig"][0], r"^unreachable: fig does not answer \(.*\); it may wait for its LUKS password at its screen$")
         self.assertNotIn("LUKS password", " ".join(got["kiwano"]))
@@ -11904,6 +12074,7 @@ class TestUnlock(Base):
         reports = os.path.join(self.tmp, "reports")
         os.makedirs(reports, exist_ok=True)
         h = f.hosts["lychee"]
+        unlock._boot_ssh_is(h, "there")
         files = lambda: cli.ring_tree_files(f, self.roles, self.ms, h)                     # noqa: E731
         adv = {"payload": "x", "protected": "y", "signature": "z"}
         with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": reports}):
@@ -11929,37 +12100,78 @@ class TestUnlock(Base):
         self.assertTrue(unlock.tang_only(h))
         util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"papaya/infra": {"lychee": json.dumps({"payload": "x"})}}))
         c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: 10.0 ** 6, run_dir=os.path.join(self.tmp, "ram"))
-        row = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": ["http://192.168.2.99:7500"]}}
-        jobs, stays = [], os.path.join(os.path.dirname(cli.RING_TREE), "stays")
-        for out, waits, by_itself in ((None, "", True), (["a key"], "", True), (["a key"], "keys", True), (False, "", False),
-                                      (None, "install", False), (None, "replace", False)):
-            util.write_text(f.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps({} if out is None else {"lychee": out}))
-            util.write_text(f.resolve_path(unlock.NEXT_START), json.dumps({"lychee": {"what": waits, "at": 5}} if waits else {}))
+        row = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "uptime": 600, "tang_urls": ["http://192.168.2.99:7500"]}}
+        jobs = []
+        for word, at, by_itself, job in (("there", 5, True, 0), ("gone", 5, False, 1), ("try", 5, False, 1), ("off", 5, False, 1), ("", 0, False, 1),
+                                         # (it waits for its start: tried once it started, and not before)
+                                         ("install", 5, False, 1), ("replace", 5, False, 1), ("replace", 10 ** 6 - 60, False, 0), ("tpm", 5, False, 1)):
+            cli.change_state(f, lambda state, w=word, t=at: state.update(boot_ssh={"lychee": "%s %d" % (w, t)} if w else {}))
             c.__dict__.pop("_bind_tried", None)
             c._reads.clear()            # (what an ended job does)
-            with self.subTest(record=out, waits=waits), mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": self.tmp}), \
+            jobs.clear()
+            with self.subTest(word=word, at=at), mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": self.tmp}), \
                     mock.patch.object(controlmod.Control, "locked", lambda _self: False), \
                     mock.patch.object(c, "status", lambda: {"hosts": [row]}), mock.patch.object(c, "_tang_there", lambda p: True), \
                     mock.patch.object(c, "start", lambda action, hosts, user="": jobs.append((action, hosts)) or "job"):
                 files = cli.ring_tree_files(f, self.roles, self.ms, h)
-                self.assertIn(cli.RING_TREE, files)                             # (new keys at the same address are bound all the same)
-                self.assertEqual(stays not in files, by_itself)
-                self.assertEqual(c.bind_tick(), None if by_itself else "job")
-        self.assertEqual(jobs, [("nbde-bind", ["lychee"])] * 3)
+                # (new keys at the same address are bound all the same)
+                self.assertEqual(sorted(files), sorted([cli.RING_TREE if by_itself else cli.RING_KEYS, cli.RING_WAY]))
+                c.bind_tick()
+                self.assertEqual(jobs, [("nbde-bind", ["lychee"])] * job)
+
+    def test_the_control_node_finishes_what_waited_for_a_start(self):
+        """Boot SSH, or its removal, was staged, and an old binding waited for it: the start came, and a person had to press Apply on each such
+        machine, every new CoreOS machine among them. A machine without Tang servers too."""
+        f = self.unlock_fleet()
+        h = f.hosts["lychee"]
+        c = controlmod.Control(f.path, kiwi_cmd=["false"], clock=lambda: 10.0 ** 6, run_dir=os.path.join(self.tmp, "ram"))
+        urls = [unlock.url(h, r, *s) for r, s in unlock.ring_servers(
+            f, lambda x: rolesmod.resolve_settings(self.roles[x.role], x, self.ms)).items() if r == "infra"]
+        row, jobs = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "uptime": 600, "tang_urls": urls}}, []
+        for rings in (["infra"], []):
+            text = yaml.safe_load(util.read_text(f.path))
+            text["hosts"]["lychee"]["unlock"]["rings"] = rings
+            util.write_text(f.path, yaml.safe_dump(text))
+            for word, at, job in (("there", 5, 0), ("gone", 5, 0), ("install", 5, 0), ("out", 5, 1), ("remove", 5, 1), ("tpm", 5, 1), ("replace", 5, 1),
+                                  ("out", 10 ** 6 - 60, 0), ("tpm", 10 ** 6 - 60, 0)):
+                cli.change_state(f, lambda state, w=word, t=at: state.update(boot_ssh={"lychee": "%s %d" % (w, t)}))
+                c.__dict__.pop("_bind_tried", None)
+                c._reads.clear()
+                jobs.clear()
+                with self.subTest(rings=rings, word=word, at=at), mock.patch.object(controlmod.Control, "locked", lambda _self: False), \
+                        mock.patch.object(c, "status", lambda: {"hosts": [row]}), mock.patch.object(c, "_tang_there", lambda p: True), \
+                        mock.patch.object(c, "start", lambda action, hosts, user="": jobs.append((action, hosts)) or "job"):
+                    c.bind_tick()
+                    self.assertEqual(jobs, [("nbde-bind", ["lychee"])] * job)
+        done = []
+        with mock.patch.object(remote, "reach", lambda h: "t"), mock.patch.object(unlock, "bind", side_effect=AssertionError("no Tang server")), \
+                mock.patch.object(cli, "without_tang", lambda h, tgt, control=False: done.append((h.name, control))), \
+                mock.patch.object(cli, "data_disk_keys", lambda h, tgt: done.append("data")):
+            for name, own in (("papaya", False), ("lychee", True)):
+                with mock.patch.dict(os.environ, KIWI_CONTROL_HOST=name):
+                    self.assertFalse(cli.main(["unlock", f.path, "lychee", "--bind"]))
+                self.assertEqual(done, [("lychee", own), "data"])
+                done.clear()
 
     def test_what_waits_for_a_restart_is_noted_by_the_binding_alone_too(self):
         """Control.bind_tick's job: Boot SSH is only in the next boot system, and the old binding stays. No failure, and it is on record at
         once: without that the agent, or an apply, would take Boot SSH for there."""
         f = self.unlock_fleet()
-        util.write_text(f.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps({"lychee": False}))
+        unlock._boot_ssh_is(f.hosts["lychee"], "gone")
 
         def bind(h, tgt, servers):
-            h.boot_ssh_next = "replace"
+            unlock._boot_ssh_next(h, "replace")
             raise unlock.BootSSHWaits("The old Tang binding stays.")
         with mock.patch.object(unlock, "bind", bind), mock.patch.object(remote, "reach", lambda h: "t"), mock.patch.object(util, "say") as say:
             cli.main(["unlock", f.path, "lychee", "--bind"])
         self.assertIn("The old Tang binding stays.", say.call_args_list[-1].args[0])
         self.assertEqual(unlock.next_start(f, "lychee")[0], "replace")
+        # bound, and its boot system could not be made: the job said it went well, and the control node's page showed nothing to try again
+        for failed in ({"boot_ssh_failed": True}, {"_boot_left": (["6.12"], True)}):
+            with mock.patch.object(unlock, "bind", lambda h, *a, failed=failed: vars(h).update(failed)), \
+                    mock.patch.object(remote, "reach", lambda h: "t"), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertTrue(cli.main(["unlock", f.path, "lychee", "--bind"]))
+            self.assertIn("lychee: not all of its boot system is as set", err.getvalue())
         away = mock.Mock(side_effect=remote.Unreachable("lychee does not answer"))
         with mock.patch.object(unlock, "bind", away), mock.patch.object(remote, "reach", lambda h: "t"), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -14503,8 +14715,8 @@ class TestManage(Base):
     def test_a_boot_system_not_made_is_not_counted_as_applied(self):
         """A kernel's boot system that was not made (a full /boot) was said in the middle of the apply, which ended "applied", the
         machine counted as having all it was sent, and `apply --changed` left it out (the outside reviews of #1277, 26 Dec 2026).
-        Now it ends failed with that said, its fingerprint is put aside ("failed": counted as changed), and the rest of its apply
-        is done all the same; the next one with room counts it applied."""
+        Now it ends failed with that said, what is left stands beside its fingerprint (cli.BOOT_LEFT: counted as changed), and the rest of
+        its apply is done all the same; the next one with room counts it applied."""
         f = self.luks_host()
         said = {"out": b"image 6.1 failed 2048 - full\nimage 6.12 made\nimage-boots 6.12\n"}
         with mock.patch.object(unlock, "boot_ssh", lambda h, tgt: unlock.images_said(h, said["out"])):
@@ -14516,14 +14728,16 @@ class TestManage(Base):
         self.assertIn("not all boot systems are as set on d: the next apply tries again", err)
         self.assertNotIn("d: applied\n", out + err)
         st = cli.fleet_state(f)
-        self.assertEqual(st["rendered"]["d"], "failed")
+        self.assertEqual(st["boot_left"], {"d": "apply"})
         self.assertIn("d", st["applied"])
         self.assertTrue(any("logger -t kiwi-role" in c[0] for c in calls))      # (what comes after it in the apply: done)
         said["out"] = b"image 6.1 made\nimage 6.12 ok\nimage-boots 6.12\n"
         with mock.patch.object(unlock, "boot_ssh", lambda h, tgt: unlock.images_said(h, said["out"])):
             rc, out, err, calls = self.luks_apply(f, pending=False)
         self.assertEqual(rc, 0, err)
-        self.assertTrue(cli.fleet_state(f)["rendered"]["d"].startswith("v2:"))
+        st = cli.fleet_state(f)
+        self.assertTrue(st["rendered"]["d"].startswith("v2:"))
+        self.assertFalse(st.get("boot_left"))
 
     def test_apply_swaps_the_one_time_key_before_the_role_arrives(self):
         rc, out, err, calls = self.luks_apply(self.luks_host())
@@ -14539,10 +14753,11 @@ class TestManage(Base):
         boot = [c for c in calls if "if ! pkg_in dropbear-initramfs" in c[0] or "unlock-boot.mark" in c[0]]
         self.assertEqual(len(boot), 1)
         rest = [c for c in calls if c not in boot]
-        self.assertEqual(len(rest), 5)
-        self.assertIn("kiwi-key-only", rest[2][0])
-        self.assertIn("kiwi-leash.timer", rest[3][0])        # (no Tang servers: no leash either)
-        self.assertIn("logger -t kiwi-role", rest[4][0])
+        self.assertEqual(len(rest), 6)
+        self.assertIn("kiwi-leash.timer", rest[2][0])        # (no Tang servers: no leash either, and that first)
+        self.assertEqual(rest[3][0], "rm -f " + unlock.BOOT_SSH_OUT)        # (Boot SSH was seen in its boot system)
+        self.assertIn("kiwi-key-only", rest[4][0])
+        self.assertIn("logger -t kiwi-role", rest[5][0])
         with open(self.luks_file("key")) as fh:
             self.assertEqual(fh.read(), new)
         self.assertEqual(oct(os.stat(self.luks_file("key")).st_mode & 0o777), "0o600")
@@ -14779,8 +14994,8 @@ class TestManage(Base):
             self.assertEqual(calls[-4], ("stream", "admin@192.168.1.7", cli.run_role() + "; exit $rc"))
             self.assertIn("flock -w 900 -E 75 /run/kiwi-apply.lock bash -c 'bash /var/lib/kiwi-server/role.sh --force", calls[-4][2])
             self.assertIn("rm -f /var/lib/kiwi-server/role.sh", calls[-4][2])
-            self.assertIn("clevis luks list", calls[-3][2])
-            self.assertIn("kiwi-leash.timer", calls[-2][2])                                 # (no Tang servers: no leash either)
+            self.assertIn("kiwi-leash.timer", calls[-3][2])                                 # (no Tang servers: no leash either)
+            self.assertIn("clevis luks list", calls[-2][2])
             self.assertIn("logger -t kiwi-role 'applied: kiwi-server ", calls[-1][2])      # its History (kiwi-server history)
             self.assertEqual(calls[-5][1], "admin@192.168.1.7")
             self.assertIn("sh3: applied", out)
@@ -21760,6 +21975,56 @@ class TestControllerLan(WebBase):
 class TestWeb(WebBase):
     """The control page's own pages."""
 
+    def test_control_where_names_the_answering_node(self):
+        self.assertEqual(self.ask("/api/control/where")[0], 401)
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        data = self.f.as_file
+        data["hosts"] = {"damson": {"role": "node", "node": self.node_cloud(modules=["control"]),
+                                    "network": {"dhcp": False, "address": "192.168.1.30/24"}},
+                         "spare": {"role": "node", "node": self.node_cloud(modules=["control-spare"]), "hostname": "second.example"}}
+        write(os.path.realpath(self.f.path), yaml.safe_dump(data))
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST=""):
+            code, body = self.ask("/api/control/where")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body), {"name": "control.kiwi", "lan": ["192.168.1.30"], "network": "", "node": "damson.kiwi"})
+        data["defaults"]["network_label"] = ' 家 < & " 🥝 '
+        write(os.path.realpath(self.f.path), yaml.safe_dump(data))
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST="spare"):
+            code, body = self.ask("/api/control/where")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body), {"name": "control.kiwi", "lan": [], "network": '家 < & " 🥝', "node": "second.example"})
+
+    def test_network_label_on_the_control_page(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        label = '家 < & " 🥝' + "x" * 31
+        escaped = '家 &lt; &amp; &#34; 🥝' + "x" * 31
+        data = self.f.as_file
+        data["hosts"] = {"damson": {"role": "node", "node": self.node_cloud(modules=["control"])},
+                         "spare": {"role": "node", "node": self.node_cloud(modules=["control-spare"]), "hostname": "second.example"}}
+        for name in ("", label):
+            if name:
+                data["defaults"]["network_label"] = name
+            write(os.path.realpath(self.f.path), yaml.safe_dump(data))
+            rc, out, err = self.run_cli("list", self.f.path, "--porcelain")
+            self.assertEqual(rc, 0, err)
+            listed = json.loads(out)
+            self.assertNotIn("network_label", str(listed["hosts"]))
+            for look in ("classic", "shared"):
+                for me, node in (("", "damson.kiwi"), ("spare", "second.example")):
+                    with mock.patch.object(self.c, "fleet_info", return_value=listed), mock.patch.dict(
+                            os.environ, KIWI_UI=look, KIWI_CONTROL_HOST=me):
+                        code, body = self.ask("/devices")
+                    self.assertEqual(code, 200)
+                    self.assertIn("<title>Devices · %s</title>" % (escaped if name else "Kiwi"), body)
+                    if name:
+                        tag = '<b title="%s">%s</b><small title="%s">%s</small>' % (escaped, escaped, node, node)
+                        self.assertGreaterEqual(body.count(tag), 2)   # sidebar and narrow header
+                        self.assertNotIn(label, body)
+                    else:
+                        self.assertIn("Kiwi <small>.kiwi</small>", body)
+                        if look == "shared":
+                            self.assertIn("<b>Kiwi</b><small>.kiwi</small>", body)
+
     def test_the_runbook_without_apps_or_a_control_node_in_both_looks(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         rc, out, err = self.run_cli("list", self.f.path, "--porcelain")
@@ -21996,7 +22261,8 @@ class TestWeb(WebBase):
         self.assertEqual([(h["name"], h["site"], h["where"], h["moved"]) for h in out["hosts"]],
                          [("sorbet", "hoster", "hoster", False), ("papaya", "home", "home", False), ("lime", "home", "home", False),
                           ("kumquat", "friend", "friend", False), ("lychee", "home", "friend", True)])
-        self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved", "media")} for h in out["hosts"]], hosts)   # as they were
+        self.assertEqual([{k: v for k, v in h.items() if k not in ("where", "moved", "media", "join_waiting")} for h in out["hosts"]], hosts)   # as they were
+        self.assertEqual([h["join_waiting"] for h in out["hosts"]], [False] * len(hosts))       # (nobody waits for an app's apply)
         self.assertEqual({h["name"]: h["media"] for h in out["hosts"]}, {h["name"]: {"state": "none", "size": 0} for h in hosts})
         self.assertIsNone(out["restored"])                  # (nothing restored waits to be published)
         # a restored network that waits: said, and published by a controller (Kiwi's banner and button)
@@ -22934,6 +23200,17 @@ class TestWeb(WebBase):
         self.assertEqual(sorted(os.listdir(folder)), sorted(f for f in ("health.json", "info.json", "ca.pem")
                                                             if os.path.isfile(os.path.join(folder, f))))
 
+    def test_network_label_stays_private(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        with mock.patch.object(self.c, "fleet_info", return_value={"network_label": "Private family", "hosts": []}):
+            self.assertIn("Private family", self.ask("/devices")[1])
+            self.cookie = ""
+            for path in ("/login", "/status", "/status/public", "/api/registry", "/api/registry/public"):
+                with self.subTest(path=path):
+                    status, body = self.ask(path)
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("Private family", body)
+
     def test_the_status_page_needs_no_login_and_shows_no_admin_page(self):
         now = time.time()
         os.makedirs(self.c.dir, exist_ok=True)
@@ -23849,12 +24126,7 @@ class TestWeb(WebBase):
         self.assertEqual([x["name"] for x in config.Fleet.load(f.path).module_sources], ["mine"])     # the folder: here
 
     def test_a_link_file_taken_on_a_copy_with_a_control_node_is_taken_there(self):
-        """The control node's data is the truth (authority.md §1b, step 2): `link --accept` of another network's link
-        file on a controller whose network has a control node is Link network there (POST /api/federation/accept, taken
-        again when linked already, as here); this copy is not edited. --invite writes the link file the control node
-        makes (backlog 5, step 2: tests/test_node_writes.py); the certificates a linked network sends back are taken
-        here, for the names it was given. Its name is the one the control node gives it too (backlog 90: its domain's,
-        not the folder's)."""
+        """The control node takes the link file. The controller writes the reply beside it."""
         f = self.copy_with_a_control_node({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}),
                                            "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master()}}})
         before, sent = util.read_text(f.path), []
@@ -23863,22 +24135,25 @@ class TestWeb(WebBase):
                                                "mesh": "10.77.0.0/16", "domain": "internal", "dns": "10.77.0.1",
                                                "groups": {"devices": "10.77.3.0/24"}}))
         synced = []         # this copy goes there first, and follows after (the review of 13 Dec 2026)
+        def pull(d, n, **kw):
+            synced.append("pull")
+            data = yaml.safe_load(before)
+            data["defaults"]["outside_name"] = "kiwi-abcd"
+            write(f.path, yaml.safe_dump(data))
+
         with mock.patch.object(controlsync, "link_accept_api", lambda d, text, key=None: sent.append(text) or {"network": "kiwi2"}), \
                 mock.patch.object(controlsync, "push_api", lambda d, n, **kw: synced.append("push") or 0), \
-                mock.patch.object(controlsync, "pull_api", lambda d, n, **kw: synced.append("pull") or 0):
+                mock.patch.object(controlsync, "pull_api", pull):
             rc, out, err = self.run_cli("link", f.path, "--accept", card)
             self.assertEqual(rc, 0, err)
-            self.assertIn("kiwi2 is a linked network of kiwi now, on the control node", out + err)
-            self.assertTrue(os.path.isfile(os.path.join(self.tmp, "kiwi.card.yaml")))           # this network's, for them
-            mine = os.path.join(self.tmp, "mine.card.yaml")
-            with mock.patch.dict(os.environ, {"KIWI_NO_FORWARD": "1"}):                       # (made here, as without one)
-                self.assertEqual(self.run_cli("link", f.path, "--invite", mine)[0], 0)
-            self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "kiwi")              # the domain's, as on the node
-            write(os.path.join(self.tmp, "signed.yaml"), yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "kiwi", "certs": {}}))
-            rc, out, err = self.run_cli("link", f.path, "--accept", os.path.join(self.tmp, "signed.yaml"))
-            self.assertIn("not a linked network of kiwi", err)                                 # (the copy here has none)
+            self.assertIn("kiwi2 is a linked network of kiwi-abcd now, on the control node", out + err)
+            mine = os.path.join(self.tmp, "kiwi-abcd.card.yaml")
+            self.assertEqual(yaml.safe_load(util.read_text(mine))["name"], "kiwi-abcd")
+            signed = os.path.join(self.tmp, "signed.yaml")
+            write(signed, yaml.safe_dump({"federation-signed": 1, "by": "kiwi2", "for": "kiwi-abcd", "certs": {}}))
+            rc, out, err = self.run_cli("link", f.path, "--accept", signed)
+            self.assertIn("not a linked network of kiwi-abcd", err)
         self.assertEqual((sent, synced), ([util.read_text(card)], ["push", "pull"]))
-        self.assertEqual(util.read_text(f.path), before)
         self.assertFalse(os.path.exists(os.path.join(f.dir, fedmod.FILE)))
 
     def test_a_phone_sends_its_own_public_key(self):
@@ -24137,7 +24412,7 @@ if args[:2] == ["device", "groups"]:
         body = self.ask("/add?kind=phone")[1]
         for word in ('name="group"', "admins: everything, admin pages", 'data-admin="1"',
                      "exits: nothing of the network, only the Internet through the VPN", ">Controller<",
-                     "May manage the network", ">VPN traffic<", "Split tunnel", "Make QR code", "dataset.admin"):
+                     "This device may manage your network.", ">VPN traffic<", "Split tunnel", "Make QR code", "dataset.admin"):
             self.assertIn(word, body)
         self.assertNotIn("Who is it for", body)
         self.assertNotRegex(body, r'name="manage"[^>]* checked')    # family opens no admin pages: not ticked
@@ -24146,7 +24421,11 @@ if args[:2] == ["device", "groups"]:
         self.assertIn("closest('.adw-row').hidden=!m.checked", body)
         from kiwiserver import uihtml
         self.assertIn(".adw-row[hidden]{display:none}", open(uihtml.__file__, encoding="utf-8").read())
-        self.assertNotIn("dataset.admin", self.ask("/add?kind=pc&way=vpn")[1])         # ticked by itself only for a phone
+        for q in ("kind=phone", "kind=pc&way=vpn"):         # no group switches Controller on: the switch picks the group (backlog 773)
+            page = self.ask("/add?" + q)[1]
+            self.assertIn("m.addEventListener('change'", page)
+            self.assertNotIn("g.addEventListener", page)
+            self.assertNotRegex(page, r'name="manage"[^>]* checked')
         # a desktop: only the network, as before; a managed one, a phone and a computer with only its VPN: everything
         self.assertRegex(self.ask("/add?kind=pc&way=managed")[1], r'value="everything" selected')
         self.assertRegex(self.ask("/add?kind=pc&way=desktop")[1], r'value="network" selected')
@@ -24761,6 +25040,8 @@ if args[:2] == ["device", "groups"]:
         real = self.c.save_settings
         with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None), \
                 mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes, user)) or real(host, changes, user)):
+            code, out = api("POST", "/api/settings", "tok", {"values": {"network_label": "kiwi2"}, "apply": True})
+            self.assertEqual((code, out.get("job"), out.get("said")), (200, None, "The network name was saved."))
             code, out = api("GET", "/api/settings?host=a", "tok")
             self.assertEqual(code, 200, out)
             self.assertEqual(out["host"], "a")
@@ -25072,7 +25353,10 @@ class TestGamePage(WebBase):
         self.assertEqual(self.play("/play/")[0], 200)
         self.assertIn("waits for its admin", self.play("/play/")[1])                    # locked: nothing to do yet
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)              # the admin opens the store
-        self.assertIn("has no single sign-on with the network", self.play("/play/")[1])
+        with mock.patch.object(self.c, "fleet_info", return_value={"network_label": "Private family"}):
+            body = self.play("/play/")[1]
+            self.assertIn("has no single sign-on with the network", body)
+            self.assertNotIn("Private family", body)
         for _ in range(200):                # the login's look at every machine writes status.json too: let it end first
             if not self.c.looking:
                 break
@@ -27501,7 +27785,9 @@ class TestWebsite(WebBase):
                 return e.code, e.read()
 
     def test_the_site_at_its_names_and_nothing_else(self):
-        code, body = self.at("/")
+        with mock.patch.object(self.c, "fleet_info", return_value={"network_label": "Private family"}):
+            code, body = self.at("/")
+            self.assertNotIn(b"Private family", body)
         body = body.decode()
         self.assertEqual(code, 200)
         for words in ("<h1>Welcome</h1>", "dlhost", "Services for friends", '<a href="/terms">Join</a>', "<h2>Services</h2>",
@@ -27715,6 +28001,7 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask("/setup")
         self.assertEqual(status, 200)
         self.assertIn("Public IP address", body)
+        self.assertIn('name="network_label"', body)
         self.assertNotIn("Key to your machines", body)          # one answer: not asked
         self.assertIn("lets a new machine fetch it", body)
         self.assertIn("if the offsite copy includes a network backup", body)
@@ -27727,7 +28014,14 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(self.c.fresh())
         status, body, _ = self.ask("/setup", dict(self.FORM, password=self.PW, again="another one, long too", code=self.c.setup_code()))
         self.assertIn("The two passwords are not the same", body)
-        status, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
+        for bad in ("家" * 41, "x\n"):
+            status, body, _ = self.ask("/setup", dict(self.FORM, network_label=bad, password=self.PW, again=self.PW, code=self.c.setup_code()))
+            self.assertIn("Use at most" if len(bad) > 40 else "Use one line", body)
+            self.assertTrue(self.c.fresh())
+        status, body, cookie = self.ask("/setup", dict(self.FORM, network_label=" Berg family ", password=self.PW, again=self.PW,
+                                                       code=self.c.setup_code()))
+        self.assertEqual(self.data()["defaults"]["network_label"], "Berg family")
+        self.assertEqual(self.data()["defaults"]["domain"], "berg-family.internal")
         self.assertEqual(status, 200)
         self.assertIn("AGE-SECRET-KEY-", body)                  # the recovery key, once
         self.assertTrue(cookie.startswith("kiwi_session="))
@@ -28476,6 +28770,29 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Not saved: “Log retention (d)” is a number of days, 1 to 3650", body)
         self.assertEqual(util.read_text(os.path.join(self.dir, "fleet.yaml")), text)
 
+    def test_save_network_label(self):
+        cookie, csrf = self.made()
+        fleet_info = self.c.fleet_info
+        def applied(fresh=False):
+            info = fleet_info(fresh=fresh)
+            for h in info["hosts"]:
+                h["phase"] = "applied"
+            return info
+        with mock.patch.object(self.c, "fleet_info", applied), mock.patch.object(self.c, "start") as start:
+            status, where, _ = self.change("/settings", cookie, {"f:network_label": " Berg family ", "then": "apply"})
+            self.assertEqual(status, 303)
+            start.assert_not_called()
+            self.assertEqual(self.data()["defaults"]["network_label"], "Berg family")
+            body = self.ask(where, cookie=cookie)[1]
+            self.assertIn('<b title="Berg family">Berg family</b>', body)
+            self.assertIn("The network name was saved.", body)
+            self.assertNotIn("Update network brings it", body)
+        self.assertEqual(self.ask("/settings", {"csrf": csrf, "f:network_label": "x" * 41}, cookie)[0], 200)
+        self.assertEqual(self.data()["defaults"]["network_label"], "Berg family")
+        self.assertEqual(self.change("/settings", cookie, {"f:network_label": " "})[0], 303)
+        self.assertNotIn("network_label", self.data()["defaults"])
+        self.assertIn("<title>Devices · Kiwi</title>", self.ask("/devices", cookie=cookie)[1])
+
     def test_the_settings_for_every_machine(self):
         cookie, _csrf = self.made()
         page = "/hosts/%s/settings" % self.node()
@@ -28509,7 +28826,7 @@ class TestFirstRunPage(StoreBase):
         text = util.read_text(os.path.join(self.dir, "fleet.yaml"))
         status, body, _ = self.change("/settings", cookie, {"f:domain": "local"})
         self.assertEqual(status, 200)
-        self.assertIn("Not saved: domain", body)
+        self.assertIn("Not saved: The ending .local is mDNS.", body)
         self.assertEqual(util.read_text(os.path.join(self.dir, "fleet.yaml")), text)
         status, where, _ = self.ask("/machines/add", {"csrf": _csrf, "preset": "cloud", "name": "fig"}, cookie=cookie)
         self.assertEqual((status, where.split("?answer=")[0]), (303, "/hosts/fig"))           # a machine can still be added
@@ -28670,7 +28987,8 @@ class TestFirstRunPage(StoreBase):
         self.assertIn(uimod.local_time("2026-11-13T02:10:05Z"), body)          # (as Kiwi Server has it: the page said UTC)
         with mock.patch.object(util, "zone", return_value=util.zone_named("Pacific/Auckland")), \
                 mock.patch.object(self.c, "schema", return_value=catalogue):                    # (13 h ahead there in November)
-            self.assertIn("Fri 13 Nov 15:10", self.ask("/backups/papaya", cookie=cookie)[1])
+            # (with its year once it is another year there: noon UTC on New Year's Eve is 2027 in Auckland)
+            self.assertRegex(self.ask("/backups/papaya", cookie=cookie)[1], "Fri 13 Nov (2026 )?15:10")
         self.assertRegex(body, r'<h2 title="cloud">[^<]*Nextcloud')         # (an app by its name)
         self.assertIn("Nothing found on backup.fig.home", body)
         self.assertIn("What it has now is replaced", body)
@@ -30111,6 +30429,41 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(argv[-1], "--cancel")
         self.assertTrue(self.c.netboot_book.startswith(self.c.dir))          # on the disk; the installers in RAM
         self.assertTrue(self.c.netboot_dir.startswith(self.c.run))
+
+    @unittest.skipUnless(have("openssl"), "openssl not installed")
+    def test_no_pieces_from_before_a_change_after_a_task_that_gave_it(self):
+        """The network changed and an apply gave the change to a machine: until its pieces are made from the network as it is now, none are
+        named to its agent. It asks right after an apply, and ran the ones from before over it (the lab, 31 Dec 2026: a Tang server
+        that had moved there was gone again for five seconds, in which a disk was to be bound to it)."""
+        from kiwiserver import pieces
+        self.made()
+        fleet = config.Fleet.load(self.c.fleet_path)
+        name, other = [h.name for h in fleet.hosts.values() if h.role != "bare"][:2]
+        path = os.path.realpath(self.c.fleet_path)
+        self.c.publish(wait=True)
+        self.assertTrue(pieces.read_sums(self.c.pieces_dir, name))
+        made = self.c._made_at[name]
+
+        def task(action="apply", hosts=(name,), at=1, state="ok"):
+            job = {"id": "j", "action": action, "hosts": list(hosts), "state": state, "started": made + at if at is not None else None}
+            return mock.patch.object(self.c, "jobs", lambda *a: [job])
+        with mock.patch.object(self.c, "publish", lambda *a, **k: None):            # (the new ones are not made yet)
+            with task():
+                self.assertTrue(self.c.want(name))                                  # (nothing changed: the same as the apply gave it)
+            util.write_text(path, util.read_text(path) + "\n# changed\n", 0o600)
+            for state in ("running", "ok", "failed"):
+                with self.subTest(state=state), task(state=state):
+                    self.assertIsNone(self.c.want(name))
+                    self.assertFalse(self.c._older_than_its_task(other))
+            for hosts, action, at, want in (((), "rotate-ring", 1, False), ((name, other), "apply", 1, False), ((name,), "status", 1, True),
+                                            ((name,), "apply", -1, True), ((name,), "apply", None, True)):
+                with self.subTest(action=action, hosts=hosts, at=at), task(action, hosts, at):
+                    self.assertEqual(bool(self.c.want(name)), want)
+        with task(at=0):
+            self.c.publish(wait=True)
+            self.assertGreater(self.c._made_at[name], made)
+            util.write_text(path, util.read_text(path) + "\n# and again\n", 0o600)
+            self.assertTrue(self.c.want(name))                                      # (made since that task began: they have what it gave)
 
     @unittest.skipUnless(have("openssl") and have("curl") and have("flock") and have("logger"), "openssl, curl, flock or logger not installed")
     def test_a_machine_fetches_its_pieces_and_applies_them_by_itself(self):
@@ -33098,7 +33451,7 @@ class TestRecovery(Base):
                 mock.patch.object(unlock, "waiting_place", lambda h, **kw: None):
             rc, out, err = self.run_cli("unlock", f.path, "papaya")
             # without Boot SSH it may wait right now, and nobody can look: Tang opens it within seconds
-            unlock._keep_json(f, unlock.CONTROLLER_KEYS_IN, {"papaya": False})
+            unlock._boot_ssh_is(f.hosts["papaya"], "gone")
             _rc, said, more = self.run_cli("unlock", f.path, "papaya")
         self.assertEqual(rc, 0, err)
         self.assertIn("papaya unlocks now if it waits, or at its next start, until", said + more)
@@ -33803,6 +34156,7 @@ class TestRecovery(Base):
         self.assertNotIn("papaya", up)
         self.assertNotIn("papaya", waiting)
         hosts["papaya"].cfg["unlock"].update(ssh=False, at_boot="on-demand")
+        hosts["papaya"].boot_ssh_reason = "set"         # (switched off by a person)
         row = recovery.power_cut_checks(f, hosts, f.path)[0]
         self.assertEqual(row["do"], [{"label": "Disk unlock settings", "do": "/hosts/papaya?tab=settings&section=base:Disk+unlock"}])
 
@@ -34081,7 +34435,7 @@ class TestRecovery(Base):
         hosts = recovery._resolved(f, self.roles, self.ms)
         for new in (["lychee"], []):
             for capable in (True, False):
-                hosts["papaya"].cfg["unlock"]["ssh"] = capable
+                hosts["papaya"].cfg["unlock"]["ssh"], hosts["papaya"].boot_ssh_reason = capable, "set"
                 row, = recovery.unlock_checks(f, hosts, f.path, new=new)
                 self.assertEqual([x["do"] for x in row["do"]], ["run:unlock:papaya"] if capable else [])
 
@@ -34875,7 +35229,7 @@ class TestDesktopLuksPassword(Base):
         current = clientagent.disk_sum(clientagent.disk_password(f, "desk"))
         signing = clientagent.SIGNING % "desk"
         f.change_pins(lambda p: p.update({clientagent.HAD_DISK % "desk": current, signing: "first"}))
-        report = {"name": "desk", "state": "on", "facts": {"agent": str(clientagent.RETIRE_AGENT - 1), "disk": current}}
+        report = {"name": "desk", "state": "on", "facts": {"agent": "74", "disk": current}}
         self.assertEqual(clientagent.disk_retirement(f, "desk", report["facts"]), ({}, b""))
         self.assertIn("update", clientagent.disk_waits(f, reports=[report])["desk"])
         report["facts"]["agent"] = str(clientagent.RETIRE_AGENT)

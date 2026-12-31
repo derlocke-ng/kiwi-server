@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 
-from kiwiserver import config, control as controlmod, machineagent as agent, pieces
+from kiwiserver import config, control as controlmod, machineagent as agent, pieces, unlock
 from test_orders import REPLY  # noqa: E402
 from test_kiwiserver import StoreBase, _have_web, have, serve_app
 
@@ -53,11 +53,15 @@ class TestFirstKey(StoreBase):
     def test_the_media_key_is_not_the_machines_and_gets_it_once(self):
         media = mid()
         own = agent.key(self.fleet, self.host)
+        unlock._boot_ssh_is(self.host, "gone")
+        unlock._keep_json(self.fleet, unlock.CONTROLLER_KEYS_IN, {"a": ["x"], "b": ["y"]})
         self.assertNotEqual(agent.media_key(self.fleet, self.host, media), own)
         self.assertNotEqual(agent.media_key(self.fleet, self.host, media), agent.media_key(self.fleet, self.host, mid("00000001")))
         line, why = self.ask(media)
         self.assertIsNone(why)
         self.assertEqual(self.own_of(line, media), own)
+        # (another system than the one before: what was seen of that one's boot system is forgotten. Not when its media were made)
+        self.assertEqual((unlock.boot_ssh_word(self.fleet, "a")[0], unlock._json_at(self.fleet, unlock.CONTROLLER_KEYS_IN)), ("", {"b": ["y"]}))
         # its answer went missing: the same start of the same machine gets it again
         line, why = self.ask(media)
         self.assertEqual(self.own_of(line, media), own)

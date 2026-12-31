@@ -200,7 +200,10 @@ class Peers:
     def set_server_key(self, private, number=0):
         """A new key of the master itself (rotate): the peers keep theirs, each config gets the new public key. `number`: the one the
         master has it with (0: the next one)."""
-        self.state["server"].update(server_key(private, number or int(self.state["server"].get("number") or 0) + 1))
+        server = self.state["server"]
+        if key_sum(server["privateKey"]) and server["privateKey"] != private:         # (a standby that was away still runs with it: push)
+            server["had"] = ([key_sum(server["privateKey"])] + list(server.get("had") or []))[:20]
+        server.update(server_key(private, number or int(server.get("number") or 0) + 1))
         self.save()
 
     def free_address(self):
@@ -549,6 +552,10 @@ sum() { sha256sum < "$1" | cut -c1-64; }
 cat > "$f.new" && [ "$(sum "$f.new")" = @SUM@ ] || { echo "the WireGuard config did not arrive whole" >&2; exit 1; }
 has=$(sed -n 's/^# Key = \\([0-9]\\{1,15\\}\\) @OWNER@$/\\1/p' "$f" 2>/dev/null | head -n 1)
 if [ "${has:-0}" -gt @NUMBER@ ]; then echo "newer $has"; exit 0; fi
+there=$(sed -n 's/^PrivateKey *= *//p' "$f" 2>/dev/null | head -n 1 | tr -d ' \\r\\n')
+if [ @ANEW@ = no ] && [ -n "$there" ]; then
+    case " @KNOWN@ " in *" $(printf %s "$there" | sha256sum | cut -c1-64) "*) ;; *) echo other; exit 0 ;; esac
+fi
 if [ -f "$f" ] && [ "$(sum "$f")" = @SUM@ ]; then echo same
 else sync "$f.new" && mv "$f.new" "$f" && sync "${f%/*}" || exit 1; echo put; fi
 rm -f "$f.new"; trap - EXIT        # (before the lock goes: the next one writes a file of the same name)
@@ -556,21 +563,39 @@ exec 9>&-
 """
 
 
+def key_sum(private):
+    """What a machine compares a server's key by; "" for one that is damaged."""
+    return hashlib.sha256(private.strip().encode()).hexdigest() if isinstance(private, str) and private.strip() else ""
+
+
+def own_keys(host, text):
+    """The sums of the keys this network's master has (in the conf `text`) and had (set_server_key): a standby may still run with the
+    one before."""
+    mine = re.search(rb"(?m)^PrivateKey[ \t]*=[ \t]*(\S+)", text)
+    had = Peers(host.fleet, host).state["server"].get("had")
+    return [k for k in [key_sum(mine.group(1).decode(errors="replace")) if mine else ""] + (had if isinstance(had, list) else [])
+            if isinstance(k, str) and re.fullmatch("[0-9a-f]{64}", k)]
+
+
 def push(host, tgt, runner=subprocess.run, loaded=None, state=None):
     """The conf onto a running master now, loaded at once by its run.sh, so that a device added gets in at once; the pieces
     carry the same file at the master's next update. Whether the file changed there. `loaded` gets
     {host's name: whether its running VPN server has this conf now} (else it does within ten seconds). `state`: these peers and this
-    key, not the network's data (rotate: a master runs with its new key before the data name it)."""
+    key, not the network's data (rotate: a master runs with its new key before the data name it). A server whose key this
+    network never had is another network's: a made-up network's data went over a live master of the same name (24 Dec 2026)."""
     text = server_conf(state, owner(host)).encode() if state else util.read_bytes(conf_path(host.fleet, host.name))
     number, _whose = number_of(text)
     f = shlex.quote(_conf_on(host))
     script = "f=%s\n" % f + PUT_SH.replace("@SUM@", hashlib.sha256(text).hexdigest()).replace("@NUMBER@", str(number)).replace(
-        "@OWNER@", owner(host)) + LOADED_SH.replace("@CONF@", f)
+        "@OWNER@", owner(host)).replace("@ANEW@", "yes" if state else "no").replace(
+        "@KNOWN@", "" if state else " ".join(own_keys(host, text))) + LOADED_SH.replace("@CONF@", f)
     if loaded is not None:
         runner = remote.checked(runner)
     out = remote.run(tgt, script, text, runner=runner)
     if re.search(rb"(?m)^newer \d+$", out):
         raise KiwiError("%s has a newer WireGuard key than the network's data: end its key switch, or apply it" % host.name)
+    if b"other" in out.splitlines():
+        raise KiwiError("%s: the VPN server there has a key this network does not know. Nothing was changed: is it another network's machine?" % host.name)
     if b"none" in out.splitlines():
         raise KiwiError("%s has no VPN server yet: its peers come with its apply" % host.name)
     if not {b"same", b"put"}.intersection(out.splitlines()):

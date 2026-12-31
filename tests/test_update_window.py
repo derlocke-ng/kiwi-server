@@ -39,7 +39,7 @@ class UpdateWindow(unittest.TestCase):
         self.path = str(root / "fleet.yaml")
         self.win = w = self.Window()
         w.status = {"gate": "applied", "lime": "applied", "pear": "new"}
-        w.doc = SimpleNamespace(path=self.path, hosts=lambda: list(w.status), dirty=False)
+        w.doc = SimpleNamespace(path=self.path, hosts=lambda: list(w.status), dirty=False, get=lambda *_where: None, base={})
         w.phase_of = w.status.get
         w.control_host = lambda: "gate"
         w.ticked = {"lime"}

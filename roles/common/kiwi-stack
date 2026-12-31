@@ -484,6 +484,7 @@ up_all() { in_turn up_all_now; }
 up_all_now() { # docker: every service of the stack, but those, those whose own check says no, and what needs one of them
     local s no away=" " anew=" " stay=" " all=() rest=() leased=() remove=() rc=0 tries=0 said='' end=$((SECONDS + 660))
     local options=(--remove-orphans)
+    [[ ${KS_BRIDGE_STARTING:-} != fallback ]] || options=()  # A container outside the stack may hold the bridge.
     wait_for_stack_disks                # (before the look at what may start: a disk that comes between the two is waited for)
     disks_look
     no=" $(checked_no | tr '\n' ' ') "
@@ -943,9 +944,12 @@ units_before() {
 # waited for in kiwi-stack.service's own stop, each waits for the other until systemd gives up, and every restart of the
 # machine took 90 seconds longer (kiwi2, 20 Dec 2026). So that one is asked for, and not waited for
 host_units_stop() {
-    local u
+    local u down=''
+    # The machine goes down: no waiting. A unit that starts before the network stops after it, and the network waits for this
+    # stop: it stood until TimeoutStopSec, 180 s (kn-gateway-guard, kn-wg-conntrack). systemd stops them all in its order then
+    [[ $(systemctl is-system-running 2>/dev/null) != stopping ]] || down=1
     for u in $STACK_UNITS; do
-        if before_stack "$u"; then
+        if [[ -n $down ]] || before_stack "$u"; then
             systemctl stop --no-block "$u" 2>/dev/null || true
         else
             systemctl stop "$u" 2>/dev/null || true
@@ -1859,7 +1863,7 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
     # containers sharing it a few seconds later (BindsTo), and the first look caught them
     # stopped (an apply that changed the WireGuard server failed, found with federation)
     local s name down=() was=() asleep=() up=() off=() nodisk=() gone state tries=${KS_VERIFY_TRIES:-13}
-    if [[ $STACK_RUNTIME == docker && ${KS_VERIFY_WAIT_NETWORK:-0} == 1 && -r ${KS_VERIFY_SNAPSHOT:-} && -s $KS_VERIFY_SNAPSHOT ]]; then
+    if [[ ${KS_VERIFY_WAIT_NETWORK:-0} == 1 && -r ${KS_VERIFY_SNAPSHOT:-} && -s $KS_VERIFY_SNAPSHOT ]]; then
         # New containers cannot start until the new network exists. Still check every existing one.
         local STACK_SERVICES
         STACK_SERVICES=$(awk '$3 != "absent" {print $1}' "$KS_VERIFY_SNAPSHOT")
@@ -2003,8 +2007,8 @@ held() {
     local f=${KS_PENDING:-/etc/kiwi-server/restart-pending} svc img failed=0 n=0 ready=() left=() asleep=()
     local backups=${KS_BACKUP_HELD:-/etc/kiwi-server/backup-pending} verb
     local whole=${KS_PENDING_WHOLE:-${f%/*}/whole-pending}
-    [[ -s $f || ( $STACK_RUNTIME == docker && -e $whole ) ]] || { echo "nothing is held"; return 0; }
-    if [[ $STACK_RUNTIME == podman ]]; then
+    [[ -s $f || -s $whole || ( $STACK_RUNTIME == docker && -e $whole ) ]] || { echo "nothing is held"; return 0; }
+    if [[ $STACK_RUNTIME == podman && -s $f ]]; then
         while read -r svc; do
             [[ -n $svc && " $STACK_SERVICES " == *" $svc "* ]] || continue     # taken off the machine since: nothing to restart
             [[ -e ${KS_SLEEPING:-/run/kiwi-stack/sleeping}/$svc ]] && { asleep+=("$svc"); continue; }
@@ -2021,11 +2025,15 @@ held() {
         echo "Docker still needs images. Apply again to fetch them before running kiwi-stack held." >&2
         return 1
     fi
+    if [[ $STACK_RUNTIME == podman && -s $whole ]] && { (( ${#left[@]} )) || [[ -s ${f%/*}/pull-pending ]]; }; then
+        echo "The network change will wait until the missing images arrive. Apply again to fetch them." >&2
+        return 1
+    fi
     backup_held
-    if [[ $STACK_RUNTIME == docker ]]; then
+    if [[ $STACK_RUNTIME == docker || -s $whole ]]; then
         [[ -z $NOT_NOW ]] || return 1      # compose could start the app whose backup failed
         if [[ -e $whole ]]; then
-            systemctl restart kiwi-stack.service && rm -f "$f" "$whole" "$backups" "$(ks_pending_units)"
+            KS_STACK_RUNTIME=$STACK_RUNTIME KS_STACK_DIR=$STACK_DIR ks_restart_whole held && ks_whole_done "$backups" "$(ks_pending_units)"
             return
         fi
         # As on apply: compose replaces what changed, then only those still running with old files need a restart.
@@ -2205,8 +2213,25 @@ tries() {
 # name: it would miss a newer image of the unit's name, and restart the container for a newer one of the name it no longer
 # has. Such a one is asked for by its unit's name here, whatever podman's plan says of it.
 # podman's plan (it asks the registry and pulls nothing): "UNIT IMAGE pending|false" lines into FILE
+# (the library writes each pull down for a power cut, for an apply and for these)
+# shellcheck disable=SC1090
+pulls() { ( . "${KIWI_STACK_LIB:-/usr/local/lib/kiwi-stack/lib.sh}" && KS_STACK_RUNTIME=$STACK_RUNTIME && "$@" ) </dev/null; }
+pulls_end() { # RC IMAGE...: after their pull. 1: one of them must not be used
+    local said rc=0
+    said=$(pulls ks_pulled "$@" 2>&1) || rc=1
+    [[ -z $said ]] || printf '%s\n' "$said" >&2
+    (( ! rc || $1 )) || PULL_REASON=$(pull_reason "$said")
+    return "$rc"
+}
 update_plan() { podman auto-update --dry-run --format '{{.Unit}} {{.Image}} {{.Updated}}' > "$1"; }
-pull_new() {   # IMAGE   (podman) one that finds no room is pulled once more, when earlier images could make some
+pull_new() {   # IMAGE   (podman)
+    local rc=0
+    pulls ks_pull_mark "$1" || true
+    pull_tries "$1" || rc=1
+    pulls_end "$rc" "$1" || rc=1
+    return "$rc"
+}
+pull_tries() {   # IMAGE   one that finds no room is pulled once more, when earlier images could make some
     local said
     said=$(podman pull -q "$1" 2>&1 </dev/null >/dev/null) && return 0
     printf '%s\n' "$said" >&2
@@ -2294,6 +2319,15 @@ update_one_by_one() {   # [went-back]   (remember_images first)
 }
 # The update (the weekly timer, kiwi-server's apply --update, the page): newer images, and the containers that got one
 # restarted; each of those is checked before the old copies go (check_updated)
+pulled_update() {   # auto-update would pull and restart in one go: pulled before, each is on the disk when it only restarts
+    local image state seen=" " unmarked='' rc=0
+    while read -r _ image state; do
+        if [[ $state == pending && $seen != *" $image "* ]]; then seen+="$image "; pull_new "$image" || unmarked=1; fi
+    done < <(podman auto-update --dry-run --format '{{.Unit}} {{.Image}} {{.Updated}}' 2>/dev/null || true)
+    podman auto-update --format '{{.Unit}}|{{.Image}}|{{.Updated}}' || rc=$?
+    [[ -z $unmarked ]] || pulls ks_images_to_disk || true           # (it may have brought that one all the same)
+    return "$rc"
+}
 update_podman() {
     local rc=0 m=() out n unit image state
     remember_images
@@ -2301,11 +2335,13 @@ update_podman() {
     if tight; then old_images quiet || true; update_one_by_one; return 0; fi
     if awk '$6 == "back" {f = 1} END {exit !f}' "$WENT_BACK" 2>/dev/null; then update_one_by_one went-back; return 0; fi
     if (( ${#RENAMED[@]} )); then update_one_by_one renamed; return 0; fi
+    # (one that is pulled twice after a power cut: auto-update would take it into use when that fails)
+    if grep -qs ' again$' "${KS_PULLS:-/var/lib/kiwi-server/image-pulls}"; then update_one_by_one again; return 0; fi
     leave_first
     # podman puts the old image back by itself when a unit does not start on the new one (it never ran on it: nothing
     # can have changed data): "rolled back" in its report (a word podman writes with a space)
     out=$(mktemp)
-    tries podman auto-update --format '{{.Unit}}|{{.Image}}|{{.Updated}}' > "$out" || rc=$?
+    tries pulled_update > "$out" || rc=$?
     cat "$out"
     while IFS='|' read -r unit image state; do
         [[ -n $unit && -n $image ]] || continue
@@ -2362,7 +2398,9 @@ update_docker_tight() { # IMAGE...: service and before are from update_docker.
     for image; do
         echo "The disk is nearly full. Docker is updating $image before pulling the next image."
         rc=0
+        pulls ks_pull_mark "$image" || true
         tries compose pull "${service[$image]}" || rc=$?
+        pulls_end "$rc" "$image" || (( rc )) || rc=1
         if (( rc )); then
             if ! held_back "$image"; then
                 now=$(image_id "$image" || true)
@@ -2457,7 +2495,9 @@ update_docker() {
         image=${WAS_REF[$name]}
         if [[ ! -v before[$image] ]]; then before[$image]=$(image_id "$image" || true); fi
     done
+    pulls ks_pull_mark "${!before[@]}" || true
     tries compose pull || rc=$?
+    pulls_end "$rc" "${!before[@]}" || (( rc )) || rc=1
     # an image name a note holds back points at the image it had again, also after a pull cut short
     if (( rc == 0 )) && [[ ! -e $POSTPONED ]]; then keep_back complete; else keep_back; fi
     for image in "${!before[@]}"; do
@@ -2569,6 +2609,35 @@ update_verb() {   # [--go-back NAME | --forget NAME]
         (( UPDATE_RC )) || old_images quiet || true
     } 8>&-
 }
+# A pending start runs inside kiwi-stack.service too. Never queue a stop of that same service.
+bridge_start() {
+    local whole=$1 first cli=$0
+    [[ $cli == /* ]] || cli=$OLDPWD/$cli
+    # shellcheck disable=SC1090
+    . "${KIWI_STACK_LIB:-/usr/local/lib/kiwi-stack/lib.sh}"
+    # shellcheck disable=SC2034
+    KS_STACK_RUNTIME=$STACK_RUNTIME KS_STACK_DIR=$STACK_DIR
+    read -r first _ < "$whole" || return 1
+    if [[ $STACK_RUNTIME == docker && $first != docker || $STACK_RUNTIME == podman && $first != *.network ]]; then
+        ks_warn "The pending bridge does not match this stack. Check $whole and apply again."
+        KS_BRIDGE_STARTING=1 "$cli" start
+        return
+    fi
+    if ( ks_replace_bridge start ) && KS_BRIDGE_STARTING=1 "$cli" start && ks_bridge_ready "$whole"; then
+        ks_whole_done "$(ks_pending_units)"
+        return
+    fi
+    ks_warn "The bridge change is still pending. The stack will try IPv4. Check the network and apply again."
+    ks_bridge_files fallback || return 1
+    KS_BRIDGE_STARTING=fallback "$cli" start
+}
+# A pull the power cut short: its names lead to their earlier images again, before the first container starts
+case ${1:-} in start|up|stop|update) [[ ! -s ${KS_PULLS:-/var/lib/kiwi-server/image-pulls} ]] || pulls ks_pulls_back || true ;; esac
+if [[ ${1:-} == start && ${KS_BRIDGE_STARTING:-0} == 0 ]]; then
+    pending=${KS_PENDING:-/etc/kiwi-server/restart-pending}
+    whole=${KS_PENDING_WHOLE:-${pending%/*}/whole-pending}
+    if [[ -s $whole ]]; then bridge_start "$whole"; exit; fi
+fi
 # A direct stop leaves the systemd oneshot active. Its timers must still respect that stop.
 case ${1:-} in
     stop) mkdir -p /run/kiwi-stack && touch /run/kiwi-stack/stopped ;;
@@ -2584,7 +2653,7 @@ if [[ $STACK_RUNTIME == podman ]]; then
         stop)    "$0" leave || true; wait_for_disks; own_dns off; host_units_stop; systemctl stop kiwi-stack.target; mapfile -t u < <(units_down); (( ! ${#u[@]} )) || systemctl stop "${u[@]}" ;;
         restart) "$0" stop; "$0" start ;;
         update)  update_verb "${@:2}"; { mesh_route; "$0" stay || true; if any_restarted; then host_units restart --no-block; fi; images_said; exit "$UPDATE_RC"; } 8>&- ;;
-        status)  went_back_tidy; went_back_said; backup_waits_said; podman ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'; unit_status | quiet_conmon; verify now || true ;;
+        status)  went_back_tidy; went_back_said; cat "${KS_PULLS_SAID:-/run/kiwi-stack/images-said}" 2>/dev/null || true; backup_waits_said; podman ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'; unit_status | quiet_conmon; verify now || true ;;
         verify)  verify_settled ;;
         logs)    if [[ -n ${2:-} ]]; then journalctl -f -u "$2.service"; else mapfile -t u < <(units); journalctl -f "${u[@]/#/-u}"; fi ;;
         vpn-restart) vpn_restart ;;
@@ -2604,7 +2673,7 @@ else
         stop)    "$0" leave || true; wait_for_disks; own_dns off; host_units_stop; compose down ;;
         restart) "$0" stop; "$0" start ;;
         update)  update_verb "${@:2}"; { mesh_route; "$0" stay || true; if any_restarted; then host_units restart --no-block; fi; images_said; exit "$UPDATE_RC"; } 8>&- ;;
-        status)  went_back_tidy; went_back_said; backup_waits_said; compose ps; unit_status; verify now || true ;;
+        status)  went_back_tidy; went_back_said; cat "${KS_PULLS_SAID:-/run/kiwi-stack/images-said}" 2>/dev/null || true; backup_waits_said; compose ps; unit_status; verify now || true ;;
         verify)  verify_settled ;;
         logs)    compose logs --follow "${@:2}" ;;
         vpn-restart) vpn_restart ;;

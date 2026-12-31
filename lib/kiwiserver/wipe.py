@@ -372,6 +372,7 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None, options=None):
     a part of it}, None where it could not say), "theirs" ({client: the same of a machine that keeps its backups here}), "stores" ({server:
     {client: seconds, None: none}}, None for a silent one), "offsite", "copies" ({machine: "" or why its network backup does not count}, None:
     silent), "moved" (the store of a backup server that moved away is still here; None: not known), "server", "why_not"}."""
+    from . import cli
     hosts = recovery._resolved(fleet, roles, ms)
     h = hosts.get(name)
     if h is None:
@@ -413,7 +414,6 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None, options=None):
             return {"tgt": tgt, "why": str(e)}
 
     def snaps(x):
-        from . import cli
         servers = [s for s in _places(fleet, x) if s != x.name]
         tgt = "backup" in x.modules and servers and (ssh.get(x.name) or remote.answering(fleet.hosts[x.name]))
         # (restic there tries a silent backup server for many minutes: where each one is a machine of this network that is silent, or a
@@ -457,14 +457,14 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None, options=None):
             return e
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
         asked = {k: pool.submit(quiet, *v) for k, v in {
-            ("machine", ""): (machine,), ("snaps", ""): (snaps, h), ("offsite", ""): (offsite,), ("provider", ""): (provider,), ("moved", ""): (moved,),
+            ("machine", ""): (machine,), ("dark", ""): (cli.without_a_way_in, fleet, name), ("snaps", ""): (snaps, h), ("offsite", ""): (offsite,), ("provider", ""): (provider,), ("moved", ""): (moved,),
             **{("store", s): (store, s) for s in stores}, **{("copy", s): (kept_there, s) for s in kept},
             **{("theirs", x.name): (snaps, x) for x in clients}}.items()}
         got = {k: f.result() for k, f in asked.items()}
     at = got["provider", ""]
     seen = {"tgt": None, "found": None, "why": "", "snaps": _unless(got["snaps", ""], None), "offsite": _unless(got["offsite", ""], set()),
             "stores": {s: _unless(v, None) for (k, s), v in got.items() if k == "store"},
-            "copies": {s: _unless(v, None) for (k, s), v in got.items() if k == "copy"},
+            "copies": {s: _unless(v, None) for (k, s), v in got.items() if k == "copy"}, "dark": _unless(got["dark", ""], []),
             "theirs": {s: _unless(v, None) for (k, s), v in got.items() if k == "theirs"}, "moved": _unless(got["moved", ""], None),
             "server": None if isinstance(at, Exception) else at[0], "why_not": str(at) if isinstance(at, Exception) else at[1],
             "refused": str(at) if isinstance(at, (providers.Protected, providers.Changed)) else "",
@@ -634,9 +634,12 @@ def _in_folder(fleet, folder):
         return "the folder has none"
 
 
-def others(fleet, roles, ms, name):
+DARK = "Off now: it waits at its screen until an Apply"
+
+
+def others(fleet, roles, ms, name, dark=()):
     """[{"who", "what"}]: what the rest of the network loses with this machine: disks that its Tang servers open (the machines' and
-    the desktops'), the only gateway or DNS server of a site, the last master in use."""
+    the desktops'; `dark`: cli.without_a_way_in), the only gateway or DNS server of a site, the last master in use."""
     from . import cli, clientagent, unlock
     hosts = recovery._resolved(fleet, roles, ms)
     h, out = hosts[name], []
@@ -653,7 +656,7 @@ def others(fleet, roles, ms, name):
         left, need = [r for r in rings if r not in gone], int(u.get("threshold") or (len(rings) if n not in fleet.hosts else 1))
         own = [str(r) for k in ("switch",) for r in (u.get(k) if isinstance(u.get(k), list) else [u[k]] if u.get(k) else [])]
         if left != rings or set(own) & gone:
-            out.append({"who": n, "what": "Its disk needs its LUKS password at boot" if len(left) < need or set(own) & gone else
+            out.append({"who": n, "what": DARK if n in dark else "Its disk needs its LUKS password at boot" if len(left) < need or set(own) & gone else
                         "One Tang server less for its disk"})
         control = u.get("control")
         if gone & {str(r) for r in (control if isinstance(control, list) else [control] if control else [])}:
@@ -770,7 +773,7 @@ def question(fleet, roles, ms, name, seen, last=False):
     had = [] if seen["found"] is None and rec.get("step") in (ERASED, PART) else luks.data_ids(h)
     return dict(stands_against(fleet, ms, h, seen, last), **{
         "host": name, "disks": fates(seen["found"], seen["server"] is not None, had), "boot_copy": boot_copy(fleet, h),
-        "others": others(fleet, roles, ms, name), "lost": lost, "rented": seen["server"] is not None, "answers": bool(seen["tgt"]),
+        "others": others(fleet, roles, ms, name, seen.get("dark") or ()), "dark": list(seen.get("dark") or ()), "lost": lost, "rented": seen["server"] is not None, "answers": bool(seen["tgt"]),
         "provider": provider_rows(seen["server"]), "apps": apps, "opens": opens(h), "erased": rec.get("step") == ERASED,
         "outside": outside(fleet, h, apps, seen["snaps"]), "offsite": sorted(seen["offsite"]),
         "part": rec.get("step") == PART, "seen": shown_as(fleet, h, seen), "kept": list(rec.get("kept") or []) if rec.get("step") in (ERASED, PART) else [],

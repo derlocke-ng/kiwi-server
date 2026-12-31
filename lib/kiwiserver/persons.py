@@ -87,9 +87,19 @@ class Persons:
         if not self.c.has_accounts() or self.c.accounts_wait():
             return None
         try:
-            return ui.account_people(self.c.accounts_read("list") or [])
-        except KiwiError:
+            listed = self.c.accounts_read("list")
+            return ui.account_people(listed) if isinstance(listed, list) else None
+        except (KiwiError, OSError):
             return None
+
+    def check_new(self, name):
+        """Check again inside accounts_alone. An open form may outlive Accounts or another submission."""
+        self.c.accounts_anew("list")
+        people = self.accounts()
+        if people is None:
+            raise KiwiError("Accounts is unavailable. Try again when it answers.")
+        if any(p["name"] == name for p in people):
+            raise util.NamedError("account-exists", "The account %s already exists." % name)
 
     def everybody(self):
         """[{name, account, display, controllers, devices}]: the accounts, and who else stands at a controller or a device."""
@@ -105,19 +115,21 @@ class Persons:
         return self.c.has_accounts() or any(p not in (self.c.SHARED, self.c.NOBODY) for p in self.c.controller_persons(whose).values()) or (
             bool(record(whose)) and bool(self.named()))
 
-    def choices(self, asks="", controller=False):
+    def choices(self, asks="", controller=False, create=False):
         """Who a form offers, or None where it does not ask (addone.fields): a network without accounts where nobody was named yet has
         one admin, and no new question. {accounts: a list to choose from, names: [(name, label)], mine: who asks}.
         `controller`: only who has a role, since a controller of anybody else could do nothing."""
         people, named = self.accounts(), self.named()
         if people is None and not self.c.has_accounts():
             return {"accounts": False, "names": [(n, n) for n in named], "mine": ""} if named else None
+        create = create and people is not None and self.c.has_accounts()
         people = people or []
         have = [(p["name"], "%s (%s)" % (p["name"], p["display"]) if p.get("display") not in (None, "", p["name"]) else p["name"])
                 for p in people if not p.get("off") and (p.get("role") or not controller)]
         known = {p["name"] for p in people}
         mine = str(asks)[8:] if str(asks).startswith("account:") else self.c.person_of(asks) if asks else ""
         return {"accounts": True, "names": have + ([] if controller and people else [(n, n) for n in named if n not in known]),
+                **({"new_account": True} if create else {}),
                 "mine": mine if mine in [n for n, _l in have] else ""}
 
     def checked(self, person, controller=False):
@@ -139,7 +151,7 @@ class Persons:
             raise KiwiError("%s has no role: give the account one under Accounts first." % person)
         return person
 
-    def set(self, device, person, user="admin", by_controller=False):
+    def set(self, device, person, user="admin", by_controller=False, *, manual=True):
         """Whose a device or a desktop is from now on; "" takes the name off. A controller's own device is said at the controller."""
         device = str(device or "").strip().lower()
         if self.c.locked():
@@ -149,7 +161,7 @@ class Persons:
         person = self.checked(person)
         controller = self.controller_of(device)
         if controller:
-            return self.c.set_person(controller, person, user, by_controller)
+            return self.c.set_person(controller, person, user, by_controller, manual=manual)
         with self.c.lock:
             now = (record(self.c._whose()).get(device) or {}).get("person") or ""
             entry = dict({"person": person}, **({"id": self.c._ids[person]} if self.c._ids.get(person) else {}))

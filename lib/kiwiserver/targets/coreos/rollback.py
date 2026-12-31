@@ -31,6 +31,16 @@ os_up() {       # the containers that run and are not unhealthy, and those that 
     podman ps --format '{{.Names}} {{.Status}}' 2>/dev/null | awk '$2 == "Up" && !/unhealthy/ { print $1 }'
     find "$held" /run/kiwi-stack/sleeping -maxdepth 1 -type f -printf '%f\n' 2>/dev/null || true
 }
+os_back_ssh() {  # has the OS image it would go back to, the one after the one that runs, Boot SSH in its boot system?
+    local n got past=
+    for n in 0 1 2 3 4; do
+        got=$(rpm-ostree status --jsonpath "\$.deployments[$n]" 2>/dev/null | tr -d ' \n')
+        case $got in '[{'*) ;; *) return 1 ;; esac
+        if [ -n "$past" ]; then case $got in *kiwi-boot-*) return 0 ;; *) return 1 ;; esac; fi
+        case $got in *'"booted":true'*) past=1 ;; esac
+    done
+    return 1
+}
 update_failed() {   # AFTER TRIES: apps that ran before the restart into a new OS image and do not run in it: back to the one before
     local after=$1 tries=$2 cur known='' seen=0 back up gone n i
     if [ -s "$keep/os.hold" ] && [ $((now - $(cat "$keep/os.hold"))) -ge $((7 * 86400)) ]; then
@@ -69,6 +79,11 @@ update_failed() {   # AFTER TRIES: apps that ran before the restart into a new O
     # (or while the control node says that it sends the password: kiwi-key-only, exit 0)
     if [ -x "${KIWI_KEY_ONLY:-/usr/local/sbin/kiwi-key-only}" ] && ! "${KIWI_KEY_ONLY:-/usr/local/sbin/kiwi-key-only}" >/dev/null; then
         [ -e "$run/os.told" ] || { say "since the OS update to ${cur:0:8} not running: ${gone% }: its disk opens with its LUKS password only, so going back is left to a person"; touch "$run/os.told"; }
+        return 0
+    fi
+    # (bound anew since this start: no start has shown that binding, and without Boot SSH only its screen would be left)
+    if [ -e "${KIWI_BOUND_ANEW:-/run/kiwi-server/bound-anew}" ] && ! os_back_ssh; then
+        [ -e "$run/os.told" ] || { say "since the OS update to ${cur:0:8} not running: ${gone% }: its disk was bound anew since it started, and the OS image before has no Boot SSH, so going back is left to a person"; touch "$run/os.told"; }
         return 0
     fi
     if [ -x "${KIWI_RINGS_ANSWER:-/usr/local/sbin/kiwi-rings-answer}" ] && ! "${KIWI_RINGS_ANSWER:-/usr/local/sbin/kiwi-rings-answer}"; then return 0; fi

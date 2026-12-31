@@ -37,7 +37,7 @@ wrong codes, restart from the stick to try again.
   the one you press is erased and installed on, the others stay as they are.
   (Or unplug the others and start again.)
 - One disk that is too small (under 16 GB): it installs nothing and says so.
-- The disk is encrypted. Until a network adopts the machine, its TPM unlocks
+- The disk is encrypted. Until a network adopts the machine and it was rebooted once after that, its TPM unlocks
   it; then the network's Tang servers do (network unlock: NBDE, Network-bound disk encryption),
   or a LUKS password you type at its screen. A machine
   without a TPM 2.0 (look for TPM, fTPM or PTT in its firmware settings) or with
@@ -49,8 +49,9 @@ wrong codes, restart from the stick to try again.
   machine's screen or use *Unlock disk* in Kiwi on the same network if *Boot SSH*
   is on. Updates on a machine that needs its password take effect when you reboot it.
 - Kiwi keeps *Boot SSH* on for the control node and for machines that need it
-  to unlock. Where Tang can unlock the disk on its own, the first Apply after a
-  start that Tang unlocked turns Boot SSH off. To keep it on, use the switch in
+  to unlock, *On demand* and *Planned restarts* among them. Where Tang on the
+  same LAN unlocks every start, the first Apply after a start that Tang unlocked
+  turns Boot SSH off. To keep it on, use the switch in
   *Disk unlock*.
 - When an install stops, the page says why, with what the installer said.
 - A machine that is installed already: it starts that system and says to take
@@ -84,9 +85,10 @@ kiwi-server next                # does the next step and says what it did; run i
 
 `init` first lists the requirements: a master (the one machine reachable from
 the Internet, usually a small rented server), a machine on site for your
-files, a USB stick. Then it asks five things: where the master runs, its
-public IP address, how your devices reach the Internet, what the
-machine on site does, and where backups go. "No master yet"
+files, a USB stick. It asks for the network name first.
+Leave the advanced domain blank to use a name like `blue-hill.internal` for *Blue Hill*, or `home` without a name.
+Next it asks where the master runs, its public IP address and how devices reach the Internet.
+Then you choose what the machine on site does and where backups go. "No master yet"
 is an answer too: the machines on site then answer at their own addresses,
 on site only, and the first one answers for their names. A master can come
 later ([A network without a master](design/no-master.md)). Everything else

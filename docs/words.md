@@ -235,7 +235,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | LUKS password | the secret typed at a LUKS prompt | [clevis-luks-bind(1)](https://github.com/latchset/clevis/blob/master/src/luks/clevis-luks-bind.1.adoc) |
 | Self-unlock | a machine's TPM unlocking its own disk at its next reboot, once; *for updates*: at the reboot an update needs | [clevis-encrypt-tpm2(1)](https://github.com/latchset/clevis/blob/master/src/pins/tpm2/clevis-encrypt-tpm2.1.adoc) |
 | Control node unlock | the control node unlocking a waiting machine after a restart: it forwards a Tang server or types the LUKS password | [dropbear-initramfs](https://packages.debian.org/stable/dropbear-initramfs) |
-| Boot SSH | This switch lets Kiwi send the LUKS password over SSH at boot. It is usually off when Tang can unlock the disk on its own. | (same source) |
+| Boot SSH | This switch lets Kiwi send the LUKS password over SSH at boot. It is usually off when Tang on the same LAN unlocks every start. | (same source) |
 | initramfs | the early-boot system | [kernel docs](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html) |
 | Reboot on Tang loss | a machine restarting into the locked state when its Tang servers are gone for some minutes (the leash) | |
 | opener | the helper that opens an SSH tunnel to a waiting initramfs | |

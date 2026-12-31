@@ -9,7 +9,7 @@ import re
 import yaml
 
 from . import targets as systems
-from . import access, machtable, pagelock, util
+from . import access, config, machtable, pagelock, util
 from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
@@ -28,6 +28,9 @@ _FIREWALL = sorted(systems.every(), key=lambda s: (s.FIREWALL != "nftables", s.R
 ADVANCED_SECTIONS = ("admin", *(s.BLOCK for s in _EDITORS if s.ADVANCED), "post_script")
 SECTION_LABELS = {"admin": "Local admin user", **{s.BLOCK: s.SHORT_SECTION for s in _EDITORS if s.SHORT_SECTION},
                   "post_script": "Post script"}
+
+# (its switch in Disk unlock says the same; the rule: config.boot_ssh_reasons)
+BOOT_SSH_HELP = "Unlock disk sends its LUKS password over SSH at boot. Off by default only where Tang on its LAN unlocks every start."
 
 BASE_GROUPS = [
     ("Machine", [
@@ -55,8 +58,10 @@ BASE_GROUPS = [
              help="HH:MM: when it wakes again. Power on (Wake-on-LAN) wakes it earlier"),
         dict(path=("install", "over_vpn"), type="bool", label="Install over VPN", scope="host", default=False,
              help="No inbound access: media carry a one-time WireGuard config; setup over VPN, then removed."),
+        dict(path=("network_label",), type="string", label="Network name", scope="defaults", default="",
+             help="Give this network a name of up to 40 characters, or leave it blank."),
         dict(path=("domain",), type="string", label="Domain", scope="defaults", default="home",
-             help="Machines are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
+             help="Services use <service>.<name>.<domain>. .internal is reserved for private networks. Avoid .local and public domains."),
         dict(path=("names",), type="enum", label="App naming", options=["machine", "service"], default="machine",
              labels={"machine": "Per machine", "service": "Per service"},
              help="Per machine: paste.<name>.<domain>. Per service: single-instance apps get paste.<domain>, kept when moved. Apply after a change"),
@@ -149,7 +154,7 @@ BASE_GROUPS = [
         dict(path=("unlock", "minutes"), type="int", label="Unlock disk (min)", default=5,
              help="How long its Tang servers answer for it after Unlock disk, also when pressed before a restart."),
         dict(path=("unlock", "ssh"), type="bool", label="Boot SSH", default=None,
-             help="Turn this on to let Unlock disk send the LUKS password over SSH at boot."),
+             help=BOOT_SSH_HELP),
         dict(path=("unlock", "ssh_from"), type="list", label="Allowed networks", default=[],
              help="Boot SSH only from these addresses or networks, space separated. CoreOS only: Debian's has no such limit"),
         dict(path=("unlock", "leash"), type="int", label="Reboot on Tang loss (min)", default=0,
@@ -390,6 +395,8 @@ class Doc:
         for path, value in changes.items():
             path = tuple(path.split(".")) if isinstance(path, str) else tuple(path)
             was = self.get(host, path)
+            if path == ("unlock", "rings") and value != was and (why := config.repeated_tang(value)):
+                raise KiwiError(why)
             self.set(host, path, value)
             if self.get(host, path) != was:
                 keys.append(".".join(path))
@@ -656,6 +663,9 @@ def groups(schema, targets, data, host=None, fleet_dir=None):
 def _typed(f, text):
     """The value a text stands for; KiwiError says what is wrong with it in plain words."""
     ftype = f["type"]
+    if f["name"] == "network_label":
+        from .config import network_label
+        return network_label(text) or None
     text = text.replace("\r\n", "\n")
     if text.strip() == "":
         return None
@@ -773,6 +783,9 @@ def changes(found, posted):
         else:
             same = to_text(f["type"], new) == to_text(f["type"], f["value"])
         if same:                    # left alone, also where the file says what it would inherit anyway
+            continue
+        if path == ("unlock", "rings") and (why := config.repeated_tang(new)):
+            errors[name] = why
             continue
         if new is not None and new == f["inherited"] and f.get("moves"):
             new = Kept(new)         # the network's time on a machine whose window would else move: kept (a choice of its own)

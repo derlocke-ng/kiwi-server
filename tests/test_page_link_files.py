@@ -143,10 +143,10 @@ class LinkFilesOnThePageTest(StoreBase):
         self.assertNotIn("share and from in", body)                          # (backlog 97: a file and a command)
         self.assertIn('<h2 class="heading">Return to kiwi2</h2>', body)
         got = re.search(r'<a class="adw-btn suggested" href="data:application/yaml;charset=utf-8,([^"]+)" '
-                        r'download="node.signed-for-kiwi2.yaml">Download</a>', body)
+                        r'download="home-[a-z2-9]{4}.signed-for-kiwi2.yaml">Download</a>', body)
         self.assertTrue(got, body)
         sent = yaml.safe_load(urllib.parse.unquote(got.group(1).replace("&amp;", "&")))
-        self.assertEqual((sent["federation-signed"], sent["by"], sent["for"], sorted(sent["certs"])), (1, "node", "kiwi2", ["papaya"]))
+        self.assertEqual((sent["federation-signed"], sent["by"], sent["for"], sorted(sent["certs"])), (1, fedmod.network_name(self.dir), "kiwi2", ["papaya"]))
         pem = os.path.join(self.tmp, "papaya.pem")
         util.write_text(pem, sent["certs"]["papaya"])
         self.assertEqual(sorted(certs.cert_names(pem)), sorted(["papaya.kiwi2.%s" % domain, "*.papaya.kiwi2.%s" % domain]))
@@ -164,11 +164,11 @@ class LinkFilesOnThePageTest(StoreBase):
         _domain, card = self.same_domain_card()
         status, body, _c = self.page("/federation/card?look=classic", {"card": card, "csrf": self.csrf()})
         self.assertEqual(status, 200)
-        got = re.search(r'href="data:application/yaml;charset=utf-8,([^"]+)" download="node.signed-for-kiwi2.yaml"', body)
+        got = re.search(r'href="data:application/yaml;charset=utf-8,([^"]+)" download="home-[a-z2-9]{4}.signed-for-kiwi2.yaml"', body)
         self.assertIsNotNone(got)
         sent = yaml.safe_load(urllib.parse.unquote(got.group(1)))
-        self.assertEqual((sent["by"], sent["for"], sorted(sent["certs"])), ("node", "kiwi2", ["papaya"]))
-        self.assertNotIn("node.signed-for-kiwi2.yaml", self.page("/federation?look=classic")[1])
+        self.assertEqual((sent["by"], sent["for"], sorted(sent["certs"])), (fedmod.network_name(self.dir), "kiwi2", ["papaya"]))
+        self.assertNotIn(fedmod.network_name(self.dir) + ".signed-for-kiwi2.yaml", self.page("/federation?look=classic")[1])
         self.no_leftovers()
 
     def test_kiwi_gets_the_certificates_from_link_network(self):
@@ -176,7 +176,7 @@ class LinkFilesOnThePageTest(StoreBase):
         _domain, card = self.same_domain_card()
         st, out, _h = self.call("POST", "/api/federation/accept", {"card": card})
         self.assertEqual(st, 200, out)
-        self.assertEqual(out["signed"]["file"], "node.signed-for-kiwi2.yaml")
+        self.assertEqual(out["signed"]["file"], fedmod.network_name(self.dir) + ".signed-for-kiwi2.yaml")
         self.assertEqual(sorted(yaml.safe_load(out["signed"]["text"])["certs"]), ["papaya"])
         self.assertNotIn(self.c.run, " ".join(out["said"]))
         # a link file of a network with a domain of its own: nothing to send back

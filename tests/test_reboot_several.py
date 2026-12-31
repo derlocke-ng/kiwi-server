@@ -98,7 +98,7 @@ class Machines:
 
     def go(self, me=None):
         """(what it said, how it ended)"""
-        fleet = types.SimpleNamespace(hosts={h.name: h for h in self.hosts}, masters=lambda: [h for h in self.hosts if h.role == "master"])
+        fleet = types.SimpleNamespace(resolve_path=lambda rel: "/nowhere/" + rel, hosts={h.name: h for h in self.hosts}, masters=lambda: [h for h in self.hosts if h.role == "master"])
         said, err = io.StringIO(), ""
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said), \
                 mock.patch("kiwiserver.unlock._way", lambda h: "by a person" if h.person else "by itself"), \

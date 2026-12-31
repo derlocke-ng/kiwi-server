@@ -19,6 +19,7 @@ import os
 import sys
 import re
 import time
+import unicodedata
 import urllib.parse
 
 import yaml
@@ -227,7 +228,7 @@ DEFAULTS = {
 
 # The top-level label of the fleet's domain decides whether a name can leak or
 # be registered by a stranger:
-#   home corp mail   ICANN will not delegate these — too much private use already
+#   home corp mail   not given out today
 #   internal         reserved for private use (2024); arpa: home.arpa is the IETF's
 #   test             reserved for testing, never delegated
 #   local            mDNS (RFC 6762): Apple devices and systemd-resolved never ask a DNS server
@@ -248,6 +249,29 @@ def public_domain(domain):
     return tld in PUBLIC_TLDS
 
 
+def network_label(value):
+    """The private display name, independent of the domain and of links to other networks."""
+    if value is None:
+        return ""
+    if not isinstance(value, str) or re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", value):
+        raise KiwiError("Use one line of text without control characters.")
+    value = value.strip()
+    if len(value) > 40:
+        raise KiwiError("Use at most 40 characters.")
+    return value
+
+
+def dns_label(name):
+    """The short label shared by setup and link files. An empty label needs a fallback."""
+    name = unicodedata.normalize("NFC", name).casefold().translate(str.maketrans({
+        "ä": "ae", "ö": "oe", "ü": "ue", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l"}))
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+    return re.sub("[^a-z0-9]+", "-", plain).strip("-")[:20].rstrip("-")
+
+
+DOMAIN_HELP = ".internal is reserved for private networks. .home, .corp and .mail are not given out today."
+
+
 def domain_advice(domain):
     """(level, message) about a fleet domain, or None when it is a safe choice."""
     d = str(domain or "").strip().strip(".").lower()
@@ -257,19 +281,18 @@ def domain_advice(domain):
     if tld in PRIVATE_TLDS:
         return None
     if tld == "local":
-        return ("error", "domain %r: .local is mDNS — Apple devices and systemd-resolved never ask a DNS "
-                         "server for it; use .home (the default), .internal, .corp or .mail" % d)
+        return ("error", "The ending .local is mDNS. Apple devices and systemd-resolved do not ask your DNS server for it. "
+                         "Use .internal instead.")
     if tld == "lan":
         return ("warning", "domain %r: .lan is what OpenWrt and many routers use for their own LAN names; "
                            "such a router answers *.lan itself and never forwards the network's names to the "
                            "master unless its local domain is changed" % d)
     if public_domain(d):
-        return ("warning", "domain %r: .%s is a public top-level domain — a lookup that escapes the VPN "
-                           "reaches its registry, and anyone can register %s with a browser-trusted "
-                           "certificate; .home, .internal, .corp and .mail can never be delegated" % (d, tld, d))
-    return ("warning", "domain %r: .%s is not reserved for private use — if it is ever delegated as a "
-                       "public TLD the network's names can leak or be registered by others; .home, .internal, "
-                       ".corp and .mail are safe" % (d, tld))
+        return ("warning", ".%s is a public top-level domain. DNS requests outside the VPN can reveal your names. "
+                           "Others can register names there and get certificates for them. " % tld + DOMAIN_HELP)
+    return ("warning", ".%s is not reserved for private use. If it becomes public, others could register your names. " % tld
+            + DOMAIN_HELP)
+
 
 # Lists where a host ADDS to the defaults instead of replacing them.
 EXTEND_LISTS = {("admin", "ssh_keys")} | {(s.BLOCK, key) for s in _BLOCKS for key in s.EXTEND}
@@ -291,6 +314,8 @@ def unknown_keys(block, roles, where):
     if not isinstance(block, dict):
         return []
     known = set(DEFAULTS) | set(roles or ())
+    if where == "defaults":
+        known.update(("network_label", "outside_name"))
     errs = []
     for k in block:
         if k in known:
@@ -449,6 +474,29 @@ def dns_servers(net):
     return [str(d) for d in (net or {}).get("dns") or []] or ([str(net["gateway"])] if (net or {}).get("gateway") else [])
 
 
+def repeated_tang(rings):
+    """Refuse a new duplicate at Save. Existing files are read by disk_unlock."""
+    if isinstance(rings, list) and len(set(map(str, rings))) != len(rings):
+        return "List each Tang server only once."
+    return ""
+
+
+def disk_unlock(settings):
+    """Count each server once without editing the file or invalidating an existing threshold."""
+    rings = settings.get("rings")
+    if not repeated_tang(rings):
+        return settings
+    unique = list(dict.fromkeys(map(str, rings)))
+    out = dict(settings, rings=unique)
+    try:
+        need = int(settings.get("threshold"))
+    except (TypeError, ValueError, OverflowError):
+        return out
+    if len(unique) < need <= len(rings):
+        out["threshold"] = len(unique)
+    return out
+
+
 class Host:
     """One resolved machine: defaults merged with its overrides, plus the
     values computed from them (hostname, password hash, assigned address)."""
@@ -467,10 +515,12 @@ class Host:
         self.target = str(c.get("target") or "")
         self.role = str(c.get("role") or "")
         # Keep the disk check here, in the same order as the other settings. The choice needs the whole fleet.
-        c["unlock"] = dict(c["unlock"])
+        c["unlock"] = disk_unlock(dict(c["unlock"]))
         self.boot_ssh_disk = bool(systems.get(self.target).boot.SERVER) and self._disk_encrypted()
         # (an apply: its Boot SSH could not be put in or taken out; and what waits for its next start, unlock.next_start)
         self.boot_ssh_failed, self.boot_ssh_next = False, ""
+        self.bound_way = ""         # (after its binding: unlock.way_print of what is on its disk now)
+        self.bound_note = ""        # (...and unlock.bound_note)
         for where, block in (("defaults.%s" % self.role, fleet.defaults.get(self.role)),
                              ("hosts.%s.%s" % (name, self.role), overrides.get(self.role))):
             if self.role and block is not None and not isinstance(block, dict):      # (`node: cloud`: a Python error)
@@ -834,39 +884,37 @@ def serves_rings(host):
     return [str(r) for r in (rings if isinstance(rings, dict) and rings else {"infra": "7500"})]
 
 
-def _opens_after(h, ring, holders, masters):
-    """The machines that must be up before this Tang server can answer `h` at its boot; None: never without Boot SSH. The way is the one
-    unlock.url and unlock.relays give it: the LAN, a Tang server on a master, else the first master's port forward."""
+def _opens_after(h, ring, holders, gates):
+    """The machines that must be up before this Tang server can answer `h` at its boot; None: not surely, without Boot SSH. Only its own
+    LAN is a full way, and no master (`gates`: their addresses): its gate, in front of the Tang servers behind it and of its own, lets in
+    the addresses that WireGuard's peers have now, and forgets them with its container. A machine at its boot has no WireGuard to show
+    its own."""
     from . import unlock
     via, server = str(h.cfg["unlock"]["via"].get(ring) or ""), holders.get(ring)
-    if via.startswith("http://127.0.0.1:"):
+    if server is h or server is not None and server.role == "master":
         return None
-    need = {server.name} if server else set()       # (none of this network's: it is up, or the disk was never bound to it)
-    if via:
-        try:
-            there = (urllib.parse.urlsplit(via).hostname or "").lower()
-        except ValueError:
-            there = ""
-        need |= {m.name for m, public in masters if public == there}
-    elif server and masters and "vpn-server" not in configured_modules(server) and not unlock.one_lan(h, server):
-        need.add(masters[0][0].name)
-    return None if h.name in need else need
+    if not via:
+        return {server.name} if server is not None and unlock.one_lan(h, server) else None
+    lan = unlock._lan(h)
+    try:
+        there = ipaddress.ip_address(urllib.parse.urlsplit(via).hostname or "")
+    except ValueError:                  # (a name, or nothing an address can be read from)
+        return None
+    return ({server.name} if server else set()) if lan is not None and there in lan.network and str(there) not in gates else None
 
 
 def boot_ssh_reasons(fleet):
-    """Which machines need Boot SSH. Grow the set that can open first until no more can join it."""
-    from . import unlock
+    """Which machines need Boot SSH: all but those that Tang opens at every start by itself. Grow the set that can open first until no more
+    can join it."""
+    from . import tangkeys, unlock
     hosts = fleet.hosts.values()
-    holders, masters = {}, []
-    default = (fleet.defaults.get("master") or {}).get("mesh_subnet") if isinstance(fleet.defaults.get("master"), dict) else None
+    holders, gates = {}, set()
     for h in hosts:
         for r in serves_rings(h):
             holders.setdefault(r, h)
-        vpn = h.role_settings_raw.get("vpn-server")
-        if h.role == "master" and not h.standby_of and isinstance(vpn, dict) and vpn.get("wg_host"):
-            masters.append((h, str(vpn["wg_host"]).lower()))
-    # (the first one is the one that forwards: Fleet.masters' order. A form's fleet is no Fleet)
-    masters.sort(key=lambda m: ((m[0].role_settings_raw.get("mesh_subnet") or default) != default, m[0].name))
+        if h.role == "master":
+            vpn, lan = h.role_settings_raw.get("vpn-server"), unlock._lan(h)
+            gates |= {str(vpn.get("wg_host") if isinstance(vpn, dict) else ""), str(lan.ip) if lan else ""}
     reasons, opened, waiting = {}, set(), {}
     for h in hosts:
         u = h.cfg["unlock"]
@@ -874,12 +922,14 @@ def boot_ssh_reasons(fleet):
         # (malformed settings are left to validate(), in the usual order)
         rings = u["rings"] if isinstance(u.get("rings"), list) and all(isinstance(r, str) for r in u["rings"]) else []
         sound = bool(rings) and isinstance(u.get("threshold"), int) and isinstance(u.get("via"), dict)
-        ways = [_opens_after(h, r, holders, masters) for r in rings] if sound else []
+        ways = [_opens_after(h, r, holders, gates) for r in rings] if sound else []
         if not reason and h.boot_ssh_disk:
             if "control" in configured_modules(h):
                 reason = "control-node"
             elif not u.get("rings"):
                 reason = "no-tang"
+            elif tangkeys.mode(u) != tangkeys.MODES[0]:
+                reason = "person"           # (Planned restarts, On demand: with a dead control node only its LUKS password opens it)
             elif sound and (unlock._forwarded_rings(h) or len([w for w in ways if w is not None]) < u["threshold"]):
                 reason = "tunnel"           # (a spare way that somebody wrote down needs it as much as the only one)
         reasons[h.name] = reason
@@ -913,8 +963,12 @@ class Fleet:
         self.raw = self.as_file = data      # (as_file: without what the links fill in, see `of`; the one that may be written back)
         if not isinstance(data.get("defaults") or {}, dict):
             raise KiwiError("%s: defaults: must be a mapping" % path)
-        self.defaults = deep_merge(DEFAULTS, _sections(data.get("defaults") or {}, "defaults"))
         self.defaults_raw = data.get("defaults") or {}
+        # A display name belongs to the fleet alone. No machine inherits it.
+        defaults = _sections(self.defaults_raw, "defaults")
+        label = defaults.pop("network_label", None)
+        defaults.pop("outside_name", None)
+        self.defaults = deep_merge(DEFAULTS, defaults)
         # These are read from the defaults alone. An empty value has always meant there is nothing to do.
         for key in ("recovery", "lan"):
             if not isinstance(self.defaults.get(key) or {}, dict):
@@ -936,6 +990,11 @@ class Fleet:
         self._assign_addresses()
         # fleet-wide findings: the domain choice, the backup block, the module sources
         self.errors, self.warnings = [], _unknown_in(self.defaults_raw, "defaults", _WARN_BLOCKS, 0)
+        try:
+            self.network_label = network_label(label)
+        except KiwiError as e:
+            self.network_label = ""
+            self.errors.append("defaults.network_label: %s" % e)
         for h in self.hosts.values():
             vpn = h.role_settings_raw.get("vpn-server")
             if isinstance(vpn, dict) and VPN_UNUSED.intersection(vpn):

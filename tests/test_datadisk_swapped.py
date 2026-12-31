@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import fake_token
 import test_datadisk_keys as keys
 import test_kiwiserver
 from test_kiwiserver import write
@@ -694,6 +695,25 @@ class TestSilentForTheMachine(Machine):
         self.assertEqual(self.apply(keyed("before"), servers={}), {self.at: "bound"})
         self.assertEqual((len(self.binds()), self.let_for), (had, []))
         self.assertEqual(self.bound_to(), [unlock._exchange(adv("before"))])
+
+    def test_its_agent_leaves_what_an_apply_bound_alone(self):
+        """A new binding and one that was right already: each has the note with which its agent knows it (unlock.bound_note), and asks no Tang server."""
+        import hashlib
+        self.env["KIWI_AGENT_ENGINE"] = eng = os.path.join(self.t, "engine")
+        os.makedirs(eng)
+        want = keyed("after")
+        self.put(system={"slots": [PW, "its"], "clevis": {"1": {"tree": want, "cfg": json.dumps(fake_token.shown(want), separators=(",", ":")), "key": "its"}}})
+        self.system("system")
+        write(os.path.join(eng, "rings.sum"), hashlib.sha256(unlock.tree_text(want).encode()).hexdigest()[:32] + "\n")
+        summed = os.path.join(eng, "rings.uuid-a.sum")
+        self.set(silent=True)
+        for key, anew, right in (("after", True, True), ("after", False, True), ("before", True, False)):
+            self.apply(keyed(key), servers={}, anew=anew)
+            self.assertRegex(util.read_text(os.path.join(eng, "rings.uuid-a.bound")), "^[0-9a-f]{32} [0-9a-f]{32}\n$")
+            write(summed, "the keys before\n")
+            had = len(self.binds())
+            said = keys.TestTheAgent.rings(self, [], want)
+            self.assertEqual((said == "ok", len(self.binds())), (right, had), (key, said))
 
     def test_a_rotation_binds_the_data_disk_to_the_new_keys(self):
         self.assertEqual(self.apply(keyed("after"), servers={}, anew=True), {self.at: "bound"})

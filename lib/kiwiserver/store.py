@@ -2572,7 +2572,10 @@ class Store:
         if key:
             return key
         if not sys.stdin.isatty():
-            raise KiwiError(self.cut_off() or "no key in the keyring and nobody to ask: give the recovery key with --identity FILE")
+            if self.cut_off():
+                raise util.NamedError("store-key-missing", self.cut_off())
+            raise util.NamedError("store-key-missing", "no key in the keyring and nobody to ask: give the recovery key with --identity FILE",
+                                  page="This controller has no key for the secret store in its keyring.")
         if self.cut_off():
             util.warn(self.cut_off())
         key = getpass.getpass("Recovery key (AGE-SECRET-KEY-...): ").strip()

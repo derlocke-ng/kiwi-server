@@ -462,7 +462,7 @@ class Update(unittest.TestCase):
         hosts = [mock.Mock(overrides={}) for _ in range(3)]
         for h, n in zip(hosts, ("fig", "lime", "pear")):
             h.name = n
-        fleet = mock.Mock(dir=str(self.d))
+        fleet = mock.Mock(dir=str(self.d), hosts={}, resolve_path=lambda rel: "%s/%s" % (self.d, rel))
         fleet.select.return_value = hosts
         renderer = mock.Mock()
         renderer.pieces.side_effect = [util.KiwiError("a"), None, util.KiwiError("b")]

@@ -12,6 +12,7 @@ Another CA is taken only when the one held signed its cross certificate, or when
 rotation): the link alone proves nothing.
 """
 import base64
+import glob
 import hashlib
 import json
 import os
@@ -26,7 +27,7 @@ MACHINES = 1000             # of a linked network's machines, at most
 ROOM = 60000                # characters of requests, and of certificates, said at a time
 ALL = 220000                # characters said in all: as base64 a report holds 300000 (facts.py)
 OTHER = "%s has another CA, and the one known here did not sign its cross certificate: take its link file again"
-SERVES = re.compile(r"^alias_cert=([0-9a-f]{64})$", re.M)       # a machine's report: the certificate its nginx has for the linked name
+SERVES = re.compile(r"^alias_cert=([0-9a-f]{64})$", re.M)       # a machine's report: a certificate its nginx has for the linked name
 LINE = "link_info="         # a master's report: link_info=NETWORK BASE64, or "-" where it said too much for a report
 
 
@@ -115,8 +116,8 @@ def _missing(fleet, name, entry):
 
 
 def _serves(fleet, name):
-    """{machine: the mark of the certificate it shows the linked network's devices}, as its last report says. One that shows
-    none, or another linked network's, counts as up to date: those devices lose nothing with it. One that has not reported
+    """{machine: the mark of the certificate it shows the linked network's devices}, as its last report says (it has one for each
+    linked network that calls it by that name). One that shows none, or only other linked networks', counts as up to date: those devices lose nothing with it. One that has not reported
     since the control node started is not in it. Without a control node nobody reports: a machine shows what is held here once
     it was applied after that came (one never applied shows nothing)."""
     from . import fleetstate, machineagent, rotate
@@ -130,12 +131,14 @@ def _serves(fleet, name):
         return {}
     said = rotate.agent_reports(fleet, reports, rotate.reported(os.environ.get("KIWI_AGENTS_SEEN") or ""))[0]
     others = {mark(c) for n in federation.partners(fleet.dir) if n != name for c in held(fleet, n).values()}
+    others |= {mark(util.read_text(p)) for p in glob.glob(os.path.join(ca_dir(fleet), "hosts", "*", "cert.pem"))}   # (Renderer.tls_for: this network's own)
     out = {}
     for short, (h, _key) in _machines(fleet).items():
         if short not in marks or (h.name in said and said[h.name] is None):
             continue
-        got = SERVES.search(said.get(h.name) or "")
-        out[short] = marks[short] if got is None or got.group(1) in others else got.group(1)[:16]
+        shown = SERVES.findall(said.get(h.name) or "")
+        old = [x[:16] for x in shown if x not in others]
+        out[short] = marks[short] if not old or marks[short] in old else old[0]
     return out
 
 
@@ -285,6 +288,14 @@ def why_not(fleet, by, alias, short, pem, partner_ca):
 def alias_path(fleet, by, short):
     """Where this network keeps the certificate that `by` signed for its machine `short`."""
     return os.path.join(ca_dir(fleet), "hosts", "%s.%s" % (short, _domain(fleet)), "alias-%s.pem" % by)
+
+
+def keep_signed(fleet, name, short, pem):
+    """What this network's CA signed for the linked network's machine `short` outside of `_sign` (a link by one command, or by link files)
+    is kept as well: the end of a CA rotation compares it with what that machine shows, and waited for ever where it was not here."""
+    folder = os.path.join(ca_dir(fleet), FOLDER, name)
+    util.make_folder(folder)
+    util.write_text(os.path.join(folder, short + ".pem"), certs.first_cert(pem), 0o644)
 
 
 def _sign(fleet, name, alias, asked, machines):

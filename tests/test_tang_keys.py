@@ -1,8 +1,11 @@
 """A key for each machine on each Tang server (tangkeys.py; docs/design/unlock.md): who may be answered, the numbered and signed
 lists, and the scripts in the Tang server's container and on its machine, run here with stand-ins for jose, the container runtime
 and systemd."""
+import base64
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +14,7 @@ import time
 import unittest
 from unittest import mock
 
+import fake_token
 from kiwiserver import tangkeys, util
 from kiwiserver.util import KiwiError
 
@@ -109,6 +113,15 @@ class TestTheScriptInTheContainer(unittest.TestCase):
     def setUp(self):
         self.s = Sandbox(self)
         self.s.t("keys", "quince", "papaya", "quince.now")
+
+    def test_it_says_which_key_it_has_made_just_now(self):
+        said = lambda *names: [ln.split()[1] for ln in self.s.t("keys", *names).stdout.splitlines() if ln.startswith("made ")]
+        self.assertEqual(said("quince", "lime", "quince.now"), ["lime"])
+        self.s.t("new", "quince")
+        self.assertEqual(said("quince", "lime"), [])        # (a rotation: the key before still answers)
+        shutil.rmtree(os.path.join(self.s.db(), "machines"))
+        os.makedirs(os.path.join(self.s.db(), "machines"))
+        self.assertEqual(said("quince", "lime"), ["quince", "lime"])
 
     def test_repeated_number_with_different_contents_replaces_the_list(self):
         self.s.t("may", "4", "quince")
@@ -225,6 +238,28 @@ class TestTheScriptInTheContainer(unittest.TestCase):
 
     def test_silent_without_a_list_or_any_active_keys(self):
         self.assertEqual(self.s.t("said").stdout.strip(), "silent now: n:0")
+
+    def test_its_machines_report_names_the_keys_it_has(self):
+        """Those it is silent for too, and the one before in a rotation. A list that was cut off, or a script from before, names none."""
+        from kiwiserver import facts
+
+        def report():
+            said = self.s.h("rt", "kn-tang-infra", "0", "said", "keys").stdout.strip()
+            return facts.parse("tang_said=infra " + said, local_now=1798000000)["tang_said"]["infra"]
+        self.assertIn("0 said keys", facts.PROBE)
+        self.s.t("new", "quince")
+        self.assertEqual(report()["now"], [])
+        self.assertIn("old quince", self.s.t("keys", "quince").stdout.splitlines())
+        self.assertEqual((report()["keys"], report()["at"]), ({n: util.read_text(os.path.join(self.s.db(), "machines", n + ".thp")).strip()[:16]
+                                                               for n in ("papaya", "quince", "quince.old", "quince.now")}, 1798000000))
+        self.s.t("done", "quince")
+        self.assertNotIn("quince.old", report()["keys"])
+        self.assertNotIn("old quince", self.s.t("keys", "quince").stdout.splitlines())
+        shutil.rmtree(os.path.join(self.s.db(), "machines"))
+        self.assertEqual(report()["keys"], {})
+        for cut in ("", " keys:", " keys:quince:" + "x" * 16 + ",", " keys:quince:" + "x" * 9, " keys:quince:short,."):
+            got = facts.parse("tang_said=infra silent now: n:3" + cut)["tang_said"]["infra"]
+            self.assertEqual((got["n"], "keys" in got, "at" in got), (3, False, False), cut)
 
     def test_a_server_with_no_thumbprints_names_nobody(self):
         empty = Sandbox(self)
@@ -742,6 +777,79 @@ class TestWhoMay(unittest.TestCase):
                     tangkeys.advs(f, lime, "infra", ["quince"])
                 self.assertEqual(tangkeys._known(f), {})
 
+    def test_a_tang_server_installed_anew_without_its_keys_is_noted(self):
+        """The disks that are bound to it do not open with it any more, and nobody but their LUKS passwords can bind them anew."""
+        f = self.fleet(quince={"rings": ["infra"]}, papaya={"rings": ["home"]}, sloe={"rings": ["infra"]})
+        lime = f.hosts["lime"]
+        tangkeys.keep_applied(f)
+        answers = "key quince t {}\nkey sloe t {}\nkey papaya t {}\nkey fig t {}\nkey quince.now t {}\n"
+        names = ["quince", "sloe", "papaya", "fig", "quince.now"]
+        with mock.patch.object(tangkeys, "ask", return_value="made sloe\n" + answers):
+            tangkeys.advs(f, lime, "infra", names)
+        self.assertEqual(tangkeys.lost(f, "sloe"), 0)                   # (its first key there)
+        renewed = answers.replace("{}", '{"n":1}')
+        with mock.patch.object(tangkeys, "ask", return_value=renewed):
+            tangkeys.advs(f, lime, "infra", names, fresh=True)
+        self.assertEqual(tangkeys.lost(f, "quince"), 0)                 # (a rotation)
+        with mock.patch.object(tangkeys, "ask", return_value="made quince\nmade papaya\nmade fig\nmade quince.now\n" + answers), \
+                mock.patch.object(util, "warn") as warn, mock.patch.object(tangkeys.time, "time", return_value=1800000000.5):
+            tangkeys.advs(f, lime, "infra", names, fresh=True)
+        warn.assert_called_once_with("lime: its Tang server infra had lost the keys of quince and made new ones. Its disk has to be bound anew")
+        self.assertEqual({n: tangkeys.lost(f, n) for n in ("quince", "sloe", "papaya", "fig")}, {"quince": 1800000000, "sloe": 0, "papaya": 0, "fig": 0})
+        self.assertEqual(tangkeys.applied(f)["quince"], {"rings": ["infra"], "threshold": 1})
+        tangkeys.keep_applied(f)                                        # (a Save: it is still so)
+        self.assertEqual(tangkeys.lost(f, "quince"), 1800000000)
+        tangkeys.applied_now(f, "quince", tangkeys.named_on(f, f.hosts["quince"].cfg["unlock"]))
+        self.assertEqual(tangkeys.lost(f, "quince"), 0)
+        tangkeys.applied_now(f, "quince", {"rings": ["infra"], "threshold": 1, "on": {"infra": "lychee"}})
+        with mock.patch.object(tangkeys, "ask", return_value="made quince\n" + renewed):      # it moved back, and the disk opens with the one between
+            tangkeys.advs(f, lime, "infra", names, fresh=True)
+        self.assertEqual(tangkeys.lost(f, "quince"), 0)
+
+    # made by jose 14 in our Tang image: `jose jwk pub`, `jose jwk thp`
+    KEY = {"alg": "ECMR", "crv": "P-521", "key_ops": ["deriveKey"], "kty": "EC",
+           "x": "AWqVjSw2eZCOjG5XFqnOLwITAuwl-S0wd_Xvv7DW9xnHnosmR01Xa-nNHccMVXUxffFPgJZ4xYzCgykoVCfGy2hn",
+           "y": "AfPmvOyVy5uK2AOtQxF0RpuaPu9YCoWv5qnkazuYvyFUwj7xqBfUtLC3EAjRMWSXhkaBqUPh1TH5dd27urM4nUgN"}
+    THUMB = "hxoU32r_vOMD7_WC3g-MQSondxXb8xWbECQ_FjFMwS4"
+
+    def test_which_keys_are_missing(self):
+        import fake_token
+        f = self.fleet()
+        path = f.resolve_path(tangkeys.ADVS)
+        adv = json.dumps({"payload": fake_token.b64({"keys": [{"alg": "ES512", "crv": "P-521", "key_ops": ["verify"], "kty": "EC", "x": "s", "y": "s"}, self.KEY]})})
+        mine, other, heard = self.THUMB[:16], "x" * 16, 1798000000
+
+        def missing(known, keys, at=heard + 121, names=("quince", "quince.now")):
+            util.write_text(path, json.dumps({"lime/infra": known}))
+            os.utime(path, (heard, heard))
+            return tangkeys.missing(tangkeys.heard(f), "lime", "infra", names, {} if keys is None else {"keys": keys, "at": at})
+        for known, keys, lost in (
+                ({"quince": adv}, {"quince": mine}, False), ({"quince": adv}, {}, True), ({"quince": adv}, {"quince": other}, True),
+                ({"quince": adv}, {"quince": other, "quince.old": mine}, False),            # a rotation under way: the one before is there
+                ({"quince": adv}, None, False),                                             # a script from before, or its list cut off
+                ({}, {}, False), ({"quince": "no key"}, {}, False),                         # never heard from it, or not readable
+                ({"quince": adv, "quince.now": adv}, {"quince": mine}, True),               # its emergency key is gone
+                ({"quince": adv, "quince.now": adv}, {"quince": mine, "quince.now": other, "quince.now.old": mine}, False),
+                ({"fig": adv, "quince": adv}, {"quince": mine}, False)):
+            self.assertEqual(missing(known, keys), lost, (known, keys))
+        self.assertFalse(missing({"quince": adv, "quince.now": adv}, {"quince": mine}, names=["quince"]))       # (no emergency key in use)
+        # (a rotation or a new machine a moment ago: its machine's report was from before)
+        for at, lost in ((heard - 5, False), (heard + 30, False), (heard + 119, False), (heard + 120, True)):
+            self.assertEqual(missing({"quince": adv}, {}, at), lost, at)
+        os.unlink(path)
+        self.assertFalse(tangkeys.missing(tangkeys.heard(f), "lime", "infra", ["quince"], {"keys": {}, "at": heard + 9999}))
+
+    def test_a_tang_server_with_the_keys_of_an_older_backup(self):
+        """It made none, and has other ones than the machine's disk is bound to. In a rotation the one before is beside the new one."""
+        from test_datadisk_swapped import adv
+        f = self.fleet(quince={"rings": ["infra"]})
+        lime = f.hosts["lime"]
+        tangkeys.keep_applied(f)
+        for key, before, lost in (("first", "", False), ("second", "old quince\n", False), ("second", "", False), ("older", "", True)):
+            with mock.patch.object(tangkeys, "ask", return_value=before + "key quince t " + json.dumps(adv(key))), mock.patch.object(util, "warn") as warn:
+                tangkeys.advs(f, lime, "infra", ["quince"], fresh=True)
+            self.assertEqual((bool(tangkeys.lost(f, "quince")), warn.called), (lost, lost), key)
+
     def test_fresh_advertisements_are_reused_and_unchanged_ones_not_rewritten(self):
         f = self.fleet()
         lime = f.hosts["lime"]
@@ -1216,8 +1324,9 @@ class TestTheNewBindingFirst(unittest.TestCase):
     """The outside review of 25 Dec 2026 (3.4): BIND_SCRIPT took the old binding out without trying the new one, and where
     the header had no room it took it out first without a word."""
 
-    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n", fail_import=False, script=None):
-        """`room`: True, "swap" (for one binding only, as CoreOS' headers) or False (the new one fits nowhere)."""
+    def run_bind(self, passes, room=True, data=b"k\n/dev/vda3\n{}\n1\nprove\n", fail_import=False, script=None, policy=fake_token.ONE, required=True):
+        """`room`: True, "swap" (for one binding only, as CoreOS' headers) or False (the new one fits nowhere). `policy`: the new binding's,
+        and `required`: does a part of it that is asked alone answer (luks.required_open)."""
         from kiwiserver import unlock
         d = tempfile.mkdtemp(prefix="bind-")
         self.addCleanup(shutil.rmtree, d, True)
@@ -1226,17 +1335,19 @@ class TestTheNewBindingFirst(unittest.TestCase):
         slots = os.path.join(d, "slots")
         os.mkdir(slots)
         util.write_text(os.path.join(slots, "1"), "")
+        fake_token.reader(d, "echo '%s'" % (policy if isinstance(policy, str) else fake_token.token(policy)))
         tools = {
             # A folder stands for each header. Its files are the slots.
             "clevis": stub + """for last; do case ${before:-} in -d) [ "$last" = /dev/vda3 ] && at=%s || at=$last ;; esac; before=$last; done
 case "$1 $2" in
+"decrypt ") cat > /dev/null; exit %d ;;
 "encrypt sss") echo "$3" ;;
 "luks bind") touch "$at/2" ;;
 "luks list") for s in $(ls "$at"); do echo "$s: sss '{}'"; done ;;
 "luks pass") %s ;;
 "luks unbind") rm "$at/$last" ;;
 esac
-""" % (slots, "exit 1" if passes is None else "printf real" if passes else "printf wrong"),
+""" % (slots, not required, "exit 1" if passes is None else "printf real" if passes else "printf wrong"),
             "cryptsetup": stub + r"""for last; do dev=$before; before=$last; done
 live=%s; at=$last; [ "$at" != /dev/vda3 ] || at=$live
 case "$1" in
@@ -1266,7 +1377,8 @@ esac
             with open(os.path.join(d, n), "w") as f:
                 f.write(text)
             os.chmod(os.path.join(d, n), 0o755)
-        got = subprocess.run(["bash", "-c", script or unlock.BIND_SCRIPT], input=data, capture_output=True,
+        script = (script or unlock.BIND_SCRIPT).replace("/run/kiwi-server", d + "/run").replace("/var/lib/kiwi-server", d + "/lib")
+        got = subprocess.run(["bash", "-c", script], input=data, capture_output=True,
                              env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
         self.at, self.slots = slots, sorted(os.listdir(slots))
         return got, util.read_text(log) if os.path.exists(log) else ""
@@ -1311,7 +1423,7 @@ esac
 
     def test_the_forwarded_ring_can_answer_for_the_proof(self):
         from kiwiserver import unlock
-        h = types.SimpleNamespace(name="lime", fleet=object(),
+        h = types.SimpleNamespace(name="lime", fleet=types.SimpleNamespace(resolve_path=lambda rel: "/nowhere/" + rel),
                                   cfg={"unlock": {"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}})
         listing = """device /dev/vda3
 1: sss '{"t":1,"pins":{"tang":[{"url":"http://old"}]}}'
@@ -1340,6 +1452,44 @@ esac
         self.assertEqual((got.returncode, self.slots), (3, ["1"]), got.stderr)
         self.assertIn("luks pass", log)
 
+    def test_a_slot_that_only_its_emergency_key_opens_is_no_proof(self):
+        """Two Tang servers required, one away while the other's emergency key was open: Clevis gave the new slot's key by that one, and the old
+        binding went (the review of 2.453.0; real Clevis, 31 Dec 2026). The required part is asked alone."""
+        from kiwiserver import unlock
+        two = [{"url": u, "adv": {}} for u in ("http://one", "http://two")]
+        emergency = unlock.tree_of(two, 2, [dict(p, adv={"now": True}) for p in two])
+        ways = unlock.tree_of([dict(p, also=["http://relay"]) for p in two], 2)
+        verify = {"data": b"/dev/vda3\n1\n", "script": unlock.VERIFY_SCRIPT}
+        for policy, answers, proven in ((emergency, False, False), (emergency, True, True),
+                                        # nothing to ask: the slot's key is the proof
+                                        (unlock.tree_of(two, 2), False, True), (ways, False, True), (fake_token.ONE, False, True), (unlock.tree_of(two, 1), False, True),
+                                        (base64.urlsafe_b64encode(json.dumps(fake_token.head(fake_token.ONE), separators=(" , ", " : ")).encode()).decode().rstrip("=")
+                                         + "..a.b.c", False, True),
+                                        # what cannot be read is none
+                                        ("", True, False), ("e30..iv.ct.tag", True, False), ("not a token", True, False),
+                                        # (a header that is cut short, or names no pin)
+                                        (fake_token.b64({"alg": "dir", "clevis": {"pin": "tang"}})[:28] + "..a.b.c", True, False),
+                                        (fake_token.b64({"clevis": {}}) + "..a.b.c", True, False),
+                                        (fake_token.b64({"clevis": {"pin": "sss", "sss": {"t": 1, "jwe": []}}}) + "..a.b.c", True, False)):
+            for room in (True, "swap"):
+                with self.subTest(policy=policy, answers=answers, room=room):
+                    got, log = self.run_bind(True, room=room, policy=policy, required=answers)
+                    self.assertEqual((got.returncode, self.slots), (0, ["2"]) if proven else (3, ["1"]), got.stderr)
+                    self.assertEqual(b"The old binding stays." in got.stderr, not proven)
+                    self.assertEqual("clevis decrypt" in log, policy is emergency)
+            with self.subTest(policy=policy, answers=answers, script="verify"):        # (what takes Boot SSH out)
+                self.assertEqual(self.run_bind(True, policy=policy, required=answers, **verify)[0].stdout, b"proven 1\n" if proven else b"")
+
+    def test_only_a_disk_that_needs_more_than_one_server_has_an_emergency_key(self):
+        """The proof tells the two parts of a policy apart by that: with one server required, an emergency key beside it would pass for it."""
+        from kiwiserver import unlock
+        two = [{"url": u, "adv": {}} for u in ("http://one", "http://two")]
+        now = [dict(p, adv={"now": True}) for p in two]
+        self.assertEqual(unlock.tree_of(two, 1, now), unlock.tree_of(two, 1))
+        self.assertEqual([x["t"] for x in unlock.tree_of(two, 2, now)["pins"]["sss"]], [2, 1])
+        for rings, need, has in ((["a", "b"], 2, True), (["a", "b"], 1, False), (["a"], 1, False), (["a", unlock.OPERATOR], 2, False)):
+            self.assertEqual(unlock.emergency(types.SimpleNamespace(cfg={"unlock": {"rings": rings, "threshold": need}})), has, (rings, need))
+
     def test_the_old_one_goes_only_after_the_new_one_gave_the_key(self):
         got, log = self.run_bind(passes=True)
         self.assertEqual(got.returncode, 0, got.stderr)
@@ -1352,7 +1502,8 @@ esac
 
     def apply(self, before, room, passes=True, required=1, force=False):
         from kiwiserver import unlock
-        h = types.SimpleNamespace(name="lime", target="ucore", fleet=object(), relay_urls={"home": ["http://second"]},
+        h = types.SimpleNamespace(name="lime", target="ucore", fleet=types.SimpleNamespace(hosts={}, resolve_path=lambda rel: "/nowhere/" + rel),
+                                  relay_urls={"home": ["http://second"]},
                                   cfg={"unlock": {"rings": ["home", "other"][:required], "threshold": required}})
         main = [{"url": "http://first", "adv": {}}, {"url": "http://other", "adv": {}}][:required]
         now = [dict(p, adv={"emergency": True}) for p in main] if required > 1 else None
@@ -1373,8 +1524,10 @@ esac
                 error.status = got.returncode
                 raise error
             return got.stdout
-        listing = "device /dev/vda3\n1: sss '%s'\n"
-        with mock.patch.object(unlock, "_listing", side_effect=[listing % json.dumps(before), listing % json.dumps(plain)]), \
+        protected = lambda tree: fake_token.b64(fake_token.head(tree))         # noqa: E731
+        listing = lambda tree: "device /dev/vda3\n1: sss '%s'\ntoken %s\n" % (json.dumps(tree), json.dumps(     # noqa: E731
+            {"type": "clevis", "keyslots": ["1"], "jwe": {"protected": protected(tree)}}))
+        with mock.patch.object(unlock, "_listing", side_effect=[listing(before), listing(plain)]), \
                 mock.patch.object(unlock, "_bound_keys", lambda s: {"1": unlock._sig(json.loads(s.split("'")[1]), keys=True)}), \
                 mock.patch.object(unlock, "_coreos_key"), mock.patch.object(unlock.luks, "current_key", return_value="k"), \
                 mock.patch.object(unlock, "pins", pins), mock.patch.object(unlock, "leash_script", return_value="leash"), \
@@ -1384,8 +1537,18 @@ esac
                 mock.patch.object(tangkeys, "applied_now") as applied, mock.patch.object(util, "warn") as warn:
             changed = unlock.bind(h, "lime", {}, force=force)
         close.assert_called_once()
-        for script in (unlock.BOOT_NETWORK_COREOS, unlock.REMOVE_KEY_ONLY, unlock.INSTALL_RINGS_ANSWER, unlock.INSTALL_LEASH, unlock.RING_TIMEOUTS_COREOS):
+        for script in (unlock.BOOT_NETWORK_COREOS, unlock.REMOVE_KEY_ONLY, unlock.INSTALL_LEASH, unlock.RING_TIMEOUTS_COREOS):
             self.assertIn(script, ran)
+        # (its agent binds new keys only for exactly the way the disk is bound now: the one that stayed, or the one of the two that fits)
+        got, = [s for s in ran if s.endswith(unlock.INSTALL_RINGS_ANSWER)]
+        # (... and leaves that very binding alone: it knows it by the keys it is made with and by its token)
+        on = plain if changed or room is False and required > 1 else before
+        noted = lambda x: hashlib.sha256(x.encode()).hexdigest()[:32]           # noqa: E731
+        way, keys, token = re.fullmatch(r"KIWI_WAY=(\w{32}) KIWI_BOUND='(?:(\w{32}) (\w{32}))?'", got.splitlines()[0]).groups()
+        self.assertEqual((way, token), (unlock.way_print(on), noted(protected(plain if changed else before))))
+        # (one route of two that stayed is noted as that one: its agent, which is to bind both, does not take it for them)
+        trees = [unlock.tree_of(pins(h, {}), required, pins(h, {}, key="now") if now else None, route=r) for r in (None, 0, -1)]
+        self.assertEqual({unlock.way_print(t): noted(unlock.tree_text(t)) for t in trees}[way], keys)
         ssh.assert_called_once()
         disks.assert_called_once()
         applied.assert_called_once()

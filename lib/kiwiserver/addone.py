@@ -2,7 +2,7 @@
 owner, 8 Dec 2026: "just add what it is, smartphone or pc/laptop (managed/unmanaged)"). What it is
 comes first, then only what that kind needs:
 
-    phone     a smartphone. "May manage the network" ticked: one QR code for the Kiwi app (`phone_link`)
+    phone     a smartphone. *Controller* on: one QR code for the Kiwi app (`phone_link`)
               that puts the phone on the VPN and joins it as a controller (it may manage the network).
               Not ticked: its VPN config as a QR code (Kiwi's VPN, or the WireGuard app).
     desktop   a PC or laptop with the network's agent (Kiwi Agent): its join code, its install media.
@@ -22,6 +22,9 @@ import base64
 import re
 import urllib.parse
 import zlib
+
+from . import may, scim
+from .util import KiwiError
 
 KINDS = (
     ("phone", "Smartphone", "VPN, or a controller"),
@@ -86,7 +89,43 @@ PERSON_INFO_CONTROLLER = "Activity names this person. If they leave, this contro
 PERSON_RULE = "[a-z0-9][a-z0-9._-]{0,63}"           # (control.PERSON)
 
 
-def person_field(people, controller=False, there=False):
+NEW_ACCOUNT = "+"       # outside both account and person names
+ACCOUNT_ROLES = [(r, r.title()) for r in may.ROLES] + [("tech", "Tech")]
+DISPLAY_HELP = "Leave Display name empty to use the account name."
+
+
+def account_display(display):
+    if not display.strip():
+        return ""
+    try:
+        return scim.text_of(display)
+    except scim.ScimError:
+        raise KiwiError("Use up to 100 printable characters for the display name. Start with a character other than a dash.")
+
+
+def create_args(name, display):
+    """The same account rules and command in Accounts and Add, on the page and in Kiwi Server."""
+    name = name.strip().lower()
+    if not scim.NAME.fullmatch(name):
+        raise KiwiError("Use 2 to 32 lowercase letters, digits, dashes or underscores. Start with a letter.")
+    display = account_display(display)
+    return ["create", name] + ([display] if display else [])
+
+
+def person_args(values, controller):
+    """The Person choice as arguments to control add or invite, omitting hidden fields."""
+    person = values.get("person")
+    if person != NEW_ACCOUNT:
+        return ["--person", person] if person else []
+    args = ["--new-account", values.get("new_account") or ""]
+    if values.get("display"):
+        args += ["--display", values["display"]]
+    if controller and values.get("role"):
+        args += ["--role", values["role"]]
+    return args
+
+
+def person_field(people, controller=False, there=False, managed=False):
     """Whose a new device or controller is (persons.Persons.choices): one of the accounts, or a name that is typed once and offered
     again. A device may stay without; at a controller it is asked. A list of dicts, empty where nobody is asked (`people` None).
     Accounts that are not up yet have nobody to choose: a new device is not asked then (one that is `there` has its page all the
@@ -94,7 +133,8 @@ def person_field(people, controller=False, there=False):
     if not people:
         return []
     nobody = people["accounts"] and not people["names"]
-    if nobody and not controller and not there:
+    create = people["accounts"] and (people.get("new_account") or people.get("pending")) and not there
+    if nobody and not controller and not there and not create:
         return []
     f = {"name": "person", "label": PERSON, "help": PERSON_INFO_CONTROLLER if controller else PERSON_INFO, "required": controller and people["accounts"] and not nobody,
          "default": people.get("mine") or ("-" if nobody else "") if controller else ""}
@@ -102,7 +142,19 @@ def person_field(people, controller=False, there=False):
         return [dict(f, type="text", pattern=PERSON_RULE, most=64, suggestions=[n for n, _l in people["names"]])]
     first = [("", "Choose…")] * (not f["default"]) if controller else [("", "Nobody")]
     last = [("*", "Shared: whoever is logged in"), ("-", "Nobody: its own name")] if controller else []
-    return [dict(f, type="choice", choices=[{"value": v, "label": label} for v, label in first + list(people["names"]) + last])]
+    if create:
+        last.append((NEW_ACCOUNT, "New account…"))
+    out = [dict(f, type="choice", choices=[{"value": v, "label": label} for v, label in first + list(people["names"]) + last])]
+    if create:
+        out += [dict(name="new_account", label="Account name", type="text", pattern=scim.NAME.pattern,
+                     required=True, default="", when="new_account", placeholder="carla"),
+                dict(name="display", label="Display name", type="text", help=DISPLAY_HELP, required=False, default="", when="new_account",
+                     placeholder="Carla Berg")]
+        if not managed:
+            out.append(dict(name="role", label="Role", type="choice", default="", required=True, when="new_controller",
+                            help="Tech opens the terminal and KVM of managed desktops. On the control page Tech is a Viewer.",
+                            choices=[{"value": v, "label": label} for v, label in [("", "Choose…")] + ACCOUNT_ROLES]))
+    return out
 
 
 def fields(way, groups=(), pick="", name="", alone=False, people=None):
@@ -114,11 +166,14 @@ def fields(way, groups=(), pick="", name="", alone=False, people=None):
     phone, agent = way == "phone", way in ("desktop", "managed")
     out = [f("name", "Name", "text", default=name, required=True, pattern="[a-z0-9][a-z0-9-]*",
              placeholder="annas-phone" if phone else "work-laptop" if way == "vpn" else "annas-laptop",
-             **({"most": 28} if phone else {}))] + person_field(people)
+             **({"most": 28} if phone else {}))]
+    whose = person_field(people, managed=way == "managed")
+    out += [x for x in whose if x["name"] != "role"]
     if way != "managed":
         says, may = manage_says(groups)
         out.append(f("manage", MANAGE, "check", MANAGE_INFO_PHONE if phone else MANAGE_INFO_PC, phone and opens_admin(groups, pick),
                      sub=says, **({} if may else {"shut": True})))
+        out += [x for x in whose if x["name"] == "role"]        # (shown while Controller is on: right under it)
     if agent and not alone:
         out.append(f("vpn", "On the VPN", "check", ON_VPN_INFO, True))
     if groups:

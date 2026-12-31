@@ -65,7 +65,7 @@ import urllib.parse
 from collections import Counter
 
 from . import targets as systems
-from .form import ADVANCED_SECTIONS, SECTION_LABELS
+from .form import ADVANCED_SECTIONS, BOOT_SSH_HELP, SECTION_LABELS
 from . import addflow, addone, applyask, areas, bootopen, card, careful, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, providers, scim, selfunlock, timeline, util, volumeleft
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
@@ -3835,8 +3835,8 @@ def ways_to_unlock(machines, m, waiting=(), pending=False):
             sub = "It waits now: Unlock disk sends its LUKS password"
         if m.get("internet") and name not in waiting and on:
             sub = "%s sends it over the Internet" % m["refill"]
-        r = row(unlock.SSH, sub, lines=0, **({"info": "Only to its Boot SSH host key on record. Tang servers would keep the "
-                                                      "LUKS password off the Internet."} if m.get("internet") else {}))
+        r = row(unlock.SSH, sub, lines=0, info="Only to its Boot SSH host key on record. Tang servers would keep the LUKS password off the Internet."
+                if m.get("internet") else BOOT_SSH_HELP)
         if boot_ssh_can(m):
             r.update(boot_ssh_controls(m, bool(who), n))
         out.append(r)
@@ -4408,7 +4408,9 @@ def remove_place(q):
     name = q["host"]
     parts = [{"kind": "form", "title": "Remove", "do": "run:remove:" + name, "key": "remove", "info": REMOVE_INFO, "fields": [],
               "submit": dict(button("Remove", "run:remove:" + name, "destructive"),
-                             ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is.", "Remove"])}]
+                             ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is." + (
+                                 " %s then %s at %s screen until an Apply." % (facts.listed(q["dark"], 60), "waits" if len(q["dark"]) == 1 else "wait",
+                                                                              "its" if len(q["dark"]) == 1 else "their") if q.get("dark") else ""), "Remove"])}]
     place = {"key": "remove", "title": "Remove", "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
     if q.get("boot_copy"):
         parts.append({"kind": "note", "text": REMOVE_BOOT_COPY % q["boot_copy"], "links": []})
@@ -5660,7 +5662,7 @@ def add_rows(f, value=None):
     value = f.get("default") if value is None else value
     r = field(f["label"], f["name"], kind, value if kind == "switch" else "" if value is None else str(value),
               sub=f.get("sub") or "", hint=f.get("placeholder") or "", info=f.get("info") or f.get("help") or "")
-    r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions", "shut") if f.get(k)})
+    r["field"].update({k: f[k] for k in ("required", "pattern", "most", "suggestions", "shut", "when") if f.get(k)})
     if kind == "choice":
         r["field"]["options"] = [dict(o) for o in f.get("choices") or []]
     return r
@@ -5727,7 +5729,7 @@ def add_device_place(kind="", way="", groups=(), pick="", name="", missing="", a
         lacks, _dot, then = missing.partition(". ")
         parts.insert(0, group("", [row(lacks, then.rstrip("."), icon=["dialog-warning-symbolic", "warn", ""], go="/machines")]))
     after = "No master yet: it joins on your Wi-Fi." if alone and kind == "phone" else addone.NEXT.get(what, "")
-    form = sheet(parts, "add-device:" + what, addone.GO.get(what, "Add device"), after)
+    form = sheet(parts, "add-device:" + what, addone.GO.get(what, "Add device"), after, own=any(f.get("when") for f in asked))
     return dict(place, sub=title, back={"to": "/add?kind=pc", "label": addone.ASK["way"]} if way else {"to": "/add", "label": addone.ASK["kind"]},
                 parts=[dict(form, controller="auto" if any(f["name"] == "manage" for f in asked) else "")])
 
@@ -5737,9 +5739,17 @@ def account_new_place(kind=""):
     do = "account-new" + (":" + kind if kind else "")
     return {"key": "account-new", "title": "New public account" if kind else "New account", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
         {"kind": "form", "title": "", "do": do, "key": "acc-name", "submit": button("Create account", do, "suggested"),
-         "info": "It comes with a reset link that sets its password or a passkey: hand it to its person.",
-         "fields": [{"name": "name", "label": "Name", "hint": "lowercase letters and digits", "pattern": "[a-z][a-z0-9_-]{1,31}",
-                     "required": True}]}]}
+         "info": "Give the reset link to the person so they can set a password or passkey.",
+         "desc": "" if kind else addone.DISPLAY_HELP,
+         "fields": [{"name": "name", "label": "Name", "hint": "lowercase letters and digits", "pattern": scim.NAME.pattern,
+                     "required": True}] + ([] if kind else [{"name": "display", "label": "Display name"}])}]}
+
+
+def account_display_place(name, display):
+    do = "account-update:" + name
+    return {"key": "account-display", "title": "Display name", "sub": name, "back": BACK_TO_ACCOUNTS, "parts": [
+        {"kind": "form", "title": name, "do": do, "submit": button("Save", do, "suggested"),
+         "desc": addone.DISPLAY_HELP, "fields": [{"name": "display", "label": "Display name", "value": display}]}]}
 
 
 def invite_place(kind=""):
@@ -6098,12 +6108,16 @@ def _offboard_state(name, rec):
 
 def offboard_rows(recs):
     """Accounts' group while somebody is being offboarded: who, and what is left."""
+    from . import offboard
     rows = []
     for r in recs or []:
         steps = [s for s in r["steps"] if s["state"] != "skipped"]
         done, bad = sum(s["state"] == "ok" for s in steps), sum(s["state"] == "failed" for s in steps)
         hand = sum(not h["done"] for h in r["hand"])
-        said = ["%d of %d done" % (done, len(steps))] + (["%d failed" % bad] if bad else []) + (["%d by hand" % hand] if hand else [])
+        # (left out while nobody could say what they knew: the rest that is done is not all of it)
+        out = sum(s["state"] == "skipped" and s.get("why") == offboard.UNKNOWN for s in r["steps"])
+        said = ["%d of %d done" % (done, len(steps))] + (["%d failed" % bad] if bad else []) + (["%d not rotated" % out] if out else []) + (
+            ["%d by hand" % hand] if hand else [])
         rows.append(row(r["name"], " · ".join(said), dot="bad" if bad else "", buttons=[button("Open", "account-offboard:" + r["name"])],
                         go="account-offboard:" + r["name"]))
     return rows
@@ -6211,7 +6225,7 @@ def role_menu(p, last="", warning=""):
 
 
 LOSES = "Their public links close, and what they shared in Nextcloud stops for colleagues too: hand it over first."
-OPEN_INFO = ("The account is off. What an app keeps apart from it stays until you end it there. Looked at once a day.")
+OPEN_INFO = "What an app keeps apart from the account stays until you end it there. Asked once a day, without an answer every 5 minutes."
 
 
 def access_rows(a):
@@ -6347,7 +6361,8 @@ def accounts(v, now=None):
                         buttons=[button("Enable", "account-enable:" + p["name"]) if p.get("off") else
                                  button("Reset link", "account-link:" + p["name"])] + (
                                  [button("Download their data", "account-export:" + p["name"])] if v.get("export") else []),
-                        menu=([] if p["name"] in leaving else role_menu(p, last, warning)) + ([] if p.get("off") else [
+                        menu=[{"label": "Display name…", "do": "account-display:" + p["name"]}] +
+                             ([] if p["name"] in leaving else role_menu(p, last, warning)) + ([] if p.get("off") else [
                               {"label": "Disable…", "line": "No login, in the apps too. Enable undoes it", "do": "account-disable:" + p["name"],
                                "ask": ["Disable the account %s?" % p["name"], " ".join(filter(None, (
                                    last, "Its person is logged out everywhere. Their files stay.", LOSES))) + warning, "Disable"]}]) + ([] if p["name"] in leaving or not v.get("offboards", True) else [
@@ -6533,7 +6548,7 @@ def admins_add_place(people):
     rows = [row(p["name"], p["display"] if p.get("display") != p["name"] else "", mark=("account", p["name"]),
                 buttons=[button("Make admin", "account-group:admins:on:%s" % p["name"], "", [
                     "Make %s an admin?" % p["name"], "Manages the network; admin in Forgejo, Nextcloud, Immich and Paperless.", "Make admin"])])
-            for p in people or [] if not p.get("admin")]
+            for p in people or [] if p.get("admin") is False]
     return {"key": "admins-add", "title": "Add admin", "sub": "", "back": {"to": "/controllers", "label": "Controllers"},
             "parts": [group("Accounts", rows or [row("No other accounts", "New account… makes one", lines=0)],
                             buttons=[button("New account…", "/accounts/new", "flat", icon="list-add-symbolic")])]}
@@ -6687,16 +6702,18 @@ def controllers(net):
         rows.append(row("The control node did not answer", c))
     elif not c:
         rows.append(row("No list of controllers here", "The control node keeps it, and this network has none yet."))
-    accounts = "accounts" in (net.get("mode"), (net.get("admins") or {}).get("mode"))
-    people = (net.get("admins") or {}).get("state") in ("on", "off")        # (the network has accounts, and they answer)
-    named = people or (net.get("admins") or {}).get("state") == "none"      # (without accounts a name is typed, and nobody is asked for one)
+    admins = net.get("admins") or {}
+    accounts = "accounts" in (net.get("mode"), admins.get("mode"))
+    people = admins.get("state") in ("on", "off") or bool(admins.get("all"))
+    named = people or admins.get("state") == "none"      # (without accounts a name is typed, and nobody is asked for one)
     alone = sum("person" in x for x in c) == 1 if isinstance(c, list) else False
     for x in c if isinstance(c, list) else []:
         # (not for the controller asking: nobody sets whose their own controller is, but for the only one: Control.set_person)
         whose = [{"label": "Person…", "line": "Who the audit log names", "do": "controller-person:%s" % x["name"]}] \
             if named and "person" in x and (not x.get("me") or alone and not x["person"]) else []
         words = "Control node" if accounts and x["name"] == "control" else x.get("words") or areas.controller_words(x["name"], x.get("kind"))
-        rows.append(row(x["name"], " · ".join(w for w in (words, of_person(x.get("person")), "admin here" if x.get("admin_here") else "") if w),
+        waits = "Waits for the accounts." if x["name"] in net.get("waiting_accounts", ()) else ""
+        rows.append(row(x["name"], " · ".join(w for w in (words, of_person(x.get("person")), "admin here" if x.get("admin_here") else "", waits) if w),
                         tag="this controller" if x.get("me") else "", mark=("controller", x["name"]), gap=True,
                         buttons=[button("Set person…", "controller-person:%s" % x["name"])] if whose and people and not x["person"] else [],
                         menu=whose + ([{"label": "Lost or stolen…", "line": "Rotate keys: what it knew; Remove… takes it off", "do": "lost"},

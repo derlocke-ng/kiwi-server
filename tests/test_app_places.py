@@ -4,6 +4,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
 import tempfile
 import types
 import unittest
@@ -66,7 +68,7 @@ class AppPlaces(unittest.TestCase):
                         Gtk=mock.Mock(), Adw=mock.Mock(), GLib=mock.Mock(idle_add=lambda f, *a: f(*a)), Column=mock.Mock(),
                         KiwiError=util.KiwiError, DeviceDialog=type("DeviceDialog", (), {}), shared_column=mock.Mock(),
                         menu_button=mock.Mock(), svg_picture=mock.Mock(), threading=mock.Mock())
-        exec(compile(ast.Module([f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "person_menu"], []), APP, "exec"), self.env)
+        exec(compile(ast.Module([f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name in ("person_menu", "account_scroll", "account_reset")], []), APP, "exec"), self.env)
         self.env["threading"].Thread.side_effect = lambda target, daemon: types.SimpleNamespace(start=target)
         methods = [f.name for f in classes["Window"].body if isinstance(f, ast.FunctionDef)]
         self.w = w = mock.Mock(spec=methods + ["doc", "split", "b_add"], ui_local=None, status={}, fleet_info={}, computer_reports=None, me={}, area_bins={}, store={}, generation=1)
@@ -178,7 +180,7 @@ class AppPlaces(unittest.TestCase):
         w.ticked_desks = set()
         cards, back = self.card_handlers()
         accounts = local("AccountsDialog", "build")
-        own = {k: accounts for k in ("accounts", "account-new", "account-erase", "account-import", "invite-new", "scim", "account-offboard")}
+        own = {k: accounts for k in ("accounts", "account-new", "account-display", "account-erase", "account-import", "invite-new", "scim", "account-offboard")}
         own.update({"activity": local("ActivityDialog", "fill"), "access": local("AccessDialog", "build"),
                     "federation": local("FederationDialog", "build"), "rotate": local("RotateDialog", "show"),
                     "card": cards, "delete-network": local("Window", "delete_network_dialog"),
@@ -205,7 +207,7 @@ class AppPlaces(unittest.TestCase):
                                        "accounts": ["anna"], "users": [{"user": "office", "name": "", "has": "2 documents", "how": "join", "account": "", "noted": ""}]})
                      for on in (False, True)),
                    ui.account_erase_place(), ui.account_import_place(),
-                   ui.account_new_place(), ui.account_new_place("public"), *(ui.invite_place(k) for k in ("", "public", "xmpp"))]
+                   ui.account_display_place("anna", "Anna Berg"), ui.account_new_place(), ui.account_new_place("public"), *(ui.invite_place(k) for k in ("", "public", "xmpp"))]
         for place in places:
             key = place["key"]
             w.ui_local = own.get(key, {})
@@ -404,6 +406,103 @@ class AppPlaces(unittest.TestCase):
         asked.cancel.assert_called_once()
         self.assertEqual((w.file_dialogs, [c.set_content.called for c in w.clips]), ([], [True, False]))
 
+    def test_the_machines_show_before_any_name_is_asked(self):
+        """With the VPN away each name waited 10 seconds for its DNS server, before the window showed the machines (31 Dec 2026)."""
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        util.write_text(os.path.join(folder, "remote"), "{}")
+        os.makedirs(os.path.join(folder, "control"))
+        os.rename(os.path.join(folder, "remote"), os.path.join(folder, "control", "remote"))
+        order, later = [], []
+        threads = types.SimpleNamespace(Thread=lambda target, args=(), daemon=None: types.SimpleNamespace(start=lambda: later.append((target, args))))
+
+        def run_cli(_cli, args, timeout):
+            order.append(" ".join(args[:2]) if args[0] in ("secrets", "control", "client") else "list here" if "--here" in args else args[0])
+            rows = {"secrets": {"store": True, "open": True}, "list": {"domain": "home", "hosts": [{"phase": "applied", "sites": ["cloud.fig.home", "git.fig.home"]}]}}
+            return 0, json.dumps(rows.get(args[0], {})), types.SimpleNamespace(names=())
+
+        def connect(at, timeout):
+            order.append(at[0])
+            raise OSError("no answer")
+        w = types.SimpleNamespace(doc=types.SimpleNamespace(path=os.path.join(folder, "fleet.yaml"), data={}), polling=False, busy=False, covered=None, cli="cli", generation=1,
+                                  on_network=None, _listed="", _asks_beside=set(), look=lambda gen, path: order.append("machines"))
+        for name in ("ask_me", "watch_control", "b_refresh", "update_rows", "render_current", "answer_reset", "answer_logins", "answer_joining", "answer_computers", "answer_machines"):
+            setattr(w, name, mock.Mock())
+        w.answer_fleet = lambda *a: order.append("shown")
+        env = dict(self.env, os=os, json=json, time=mock.Mock(**{"time.return_value": 1.0}), threading=threads, GLib=types.SimpleNamespace(idle_add=lambda f, *a: f(*a)),
+                   run_cli=run_cli, split_names=lambda t, n: t, socket=types.SimpleNamespace(create_connection=connect))
+        bind(w, env, "Window", "poll", "answer_on_network")
+        w.poll()
+        later.pop(0)[0]()
+        self.assertEqual(order, ["secrets status", "list here", "shown", "list", "shown", "machines"])
+        beside, args = later.pop()
+        w.polling = False
+        w.poll()                                # the next look while the names still wait: they are not asked twice
+        later.pop(0)[0]()
+        self.assertEqual(order[-4:], ["secrets status", "list", "shown", "machines"])      # (known already: one list)
+        self.assertEqual((later, w._asks_beside), ([], {w.doc.path}))
+        order.clear()
+        beside(*args)
+        self.assertEqual(order, ["cloud.fig.home", "git.fig.home", "control credential-reset", "control emergency-logins", "control joins"])
+        self.assertEqual((w.on_network, w._asks_beside), (False, set()))
+
+    def test_an_update_under_the_open_window_is_said(self):
+        """Kiwi Updater put 2.452.0 under a window of 2.449.0, and nothing said so (31 Dec 2026)."""
+        import kiwiserver
+        ran, there = [], [kiwiserver.VERSION]
+        w = types.SimpleNamespace(newer_banner=mock.Mock(), busy=True, doc=types.SimpleNamespace(path="/n/fleet.yaml", dirty=False), area_dirty={}, toast=mock.Mock(),
+                                  end_login=mock.Mock(), stop_watch=mock.Mock(), confirm_discard=mock.Mock())
+        env = dict(self.env, installed_version=lambda: there[0], sys=types.SimpleNamespace(argv=["gui"], executable="py"), __file__=APP,
+                   os=types.SimpleNamespace(path=os.path, execv=lambda *a: ran.append(a)))
+        bind(w, env, "Window", "look_for_update", "restart_app")
+        for version, said in ((kiwiserver.VERSION, False), ("9.1.0", True), ("", False)):
+            there[0] = version
+            w.look_for_update()
+            self.assertEqual(w.newer_banner.set_revealed.call_args.args[0], said, version)
+        w.restart_app()                                 # a job runs: it goes on
+        self.assertEqual((ran, w.toast.call_count), ([], 1))
+        w.busy, w.area_dirty = False, {"settings": 1}
+        w.restart_app()
+        self.assertEqual((ran, w.confirm_discard.call_count), ([], 1))       # what is not saved is asked for first
+        w.area_dirty = {}
+        w.restart_app()
+        self.assertEqual(ran, [("py", ["py", os.path.realpath(APP)])])
+        function = next(f for f in ast.parse(open(APP, encoding="utf-8").read()).body if isinstance(f, ast.FunctionDef) and f.name == "installed_version")
+        real = {"os": os, "re": re}
+        exec(compile(ast.Module([function], []), APP, "exec"), real)
+        self.assertEqual(real["installed_version"](), kiwiserver.VERSION)
+
+    def test_a_store_not_asked_yet_is_opened_not_made_anew(self):
+        """Open right after the network was read again ran Protect: "secrets.age already exists", and then the store was said to be
+        not protected; and whatever was in the way, the recovery key was asked for (31 Dec 2026)."""
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        now = types.SimpleNamespace(Thread=lambda target, args=(), daemon=None: types.SimpleNamespace(start=lambda: target(*args)))
+        said, ran = [0, ""], []
+
+        def run_cli(_cli, args, input=None):
+            ran.append(args[1])
+            return said[0], "", said[1]
+        w = types.SimpleNamespace(doc=types.SimpleNamespace(path=os.path.join(folder, "fleet.yaml"), dir=folder), store={}, cli="cli", poll=mock.Mock(),
+                                  protect=mock.Mock(), alert=mock.Mock(), recovery_key_dialog=mock.Mock(), sync=mock.Mock())
+        adw = mock.Mock()
+        env = dict(self.env, os=os, threading=now, GLib=types.SimpleNamespace(idle_add=lambda f, *a: f(*a)), run_cli=run_cli, told=util.told, Adw=adw)
+        bind(w, env, "Window", "toggle_store", "store_did_not_open", "locked")
+        w.toggle_store()                        # no store at all: it is made
+        self.assertEqual((ran, w.protect.call_count), ([], 1))
+        util.write_text(os.path.join(folder, "secrets.age"), "x")
+        w.toggle_store()
+        self.assertEqual((ran, w.protect.call_count, w.store), (["unlock"], 1, {"store": True, "open": True}))
+        w.toggle_store()
+        self.assertEqual(ran, ["unlock", "lock"])
+        for text, offered in (("error: secrets exists and is not the secret store's link: move it away first", False), ("error: no space left on device", False),
+                              ("error: no key in the keyring and nobody to ask", True), ("error: that key does not open this secret store", True)):
+            adw.AlertDialog.reset_mock()
+            w.alert.reset_mock()
+            w.store, said[:] = {"store": True, "open": False}, [1, text]
+            w.toggle_store()
+            self.assertEqual((adw.AlertDialog.called, w.alert.called), (offered, not offered), text)
+
     def test_the_local_copy_closes_before_the_first_look_and_opens_after_it_closed(self):
         ends = []
         w = self.locked_window("close_here", "own_again", run_cli_then=lambda _c, args, done, **_k: (w.ran.append(args[1]), ends.append(done)))
@@ -584,6 +683,131 @@ class AppPlaces(unittest.TestCase):
         d.offboard_ways()["offboard-give"]("carla:over:cloud@fig", {"to": "anna"})
         d.offboard_ways()["offboard-give"]("carla:over:cloud@fig", {"to": ""})
         self.assertEqual(ran[1:], [["--mark", "give=over:cloud@fig", "--over", "cloud@fig=anna", "--porcelain"], ["--mark", "give=over:cloud@fig", "--porcelain"]])
+
+    def test_account_fields_follow_the_person_and_controller(self):
+        sheet = ui.add_device_place("phone", people={"accounts": True, "names": [], "new_account": True})["parts"][0]
+        form = types.SimpleNamespace()
+        rows = {r["field"]["name"]: mock.Mock(ks_field=r["field"]["name"]) for r in sheet["parts"][0]["rows"]}
+        values = dict(name="mobile", person="", new_account="", display="May Ray", role="", manage=None)
+        win = mock.Mock()
+
+        def draw(parts, slots, fields):
+            fields.update({k: lambda k=k: values[k] for k in values})
+            return [mock.Mock()]
+        win.ui_draw.side_effect = draw
+        self.env["below"] = lambda g: rows.values()
+        bind(form, self.env, "AddForm", "__init__", "account_rows", "values", "lacks", "use_account")
+        form.__init__(win, sheet)
+        rows["display"].set_visible.assert_called_with(False)
+        self.assertEqual(form.lacks(), "")
+        values.update(person="+")
+        form.account_rows()
+        rows["display"].set_visible.assert_called_with(True)
+        rows["role"].set_visible.assert_called_with(False)
+        self.assertEqual(form.lacks(), "Account name")
+        values.update(new_account="may", manage="yes")
+        form.account_rows()
+        rows["role"].set_visible.assert_called_with(True)
+        self.assertEqual(form.lacks(), "Role")
+        values.update(role="operator")
+        self.assertEqual(addone.person_args(form.values(), True), ["--new-account", "may", "--display", "May Ray", "--role", "operator"])
+        self.assertNotIn("--role", addone.person_args(form.values(), False))
+        rows["person"].get_selected.return_value = 1
+        form.use_account("may")
+        rows["role"].set_selected.assert_called_with(0)
+        rows["new_account"].set_text.assert_called_with("")
+        self.assertEqual(addone.person_args(form.values(), True), ["--person", "may"])
+
+    def test_tall_account_form_scrolls(self):
+        defs = [f for f in classes["DeviceDialog"].body if isinstance(f, ast.FunctionDef) and f.name == "step_page"]
+        exec(compile(ast.Module(defs, []), APP, "exec"), self.env)
+        scroll = self.env["Gtk"].ScrolledWindow
+        self.env["step_page"]("Phone", [])
+        scroll.assert_not_called()
+        self.env["step_page"]("Phone", [], account=True)
+        self.assertIs(self.env["Adw"].NavigationPage.call_args.kwargs["child"], scroll.return_value)
+        self.assertEqual(scroll.call_args.kwargs["hscrollbar_policy"], self.env["Gtk"].PolicyType.NEVER)
+
+    def test_copy_only_the_account_reset_link(self):
+        self.w.get_clipboard = mock.Mock()
+        box = mock.Mock()
+        self.env["account_reset"](self.w, {"link": "invite"}, box)
+        box.append.assert_not_called()
+        self.env["account_reset"](self.w, {"person": "ada", "link": "invite", "reset_link": "secret"}, box)
+        self.assertEqual(self.env["Adw"].ActionRow.call_args.kwargs["title"], "Reset link")
+        self.env["Gtk"].Button.return_value.connect.call_args.args[1]()
+        self.w.get_clipboard().set.assert_called_once_with("secret")
+        box.append.assert_called_once()
+
+    def test_new_account_device_uses_the_node_even_without_manage(self):
+        d = types.SimpleNamespace(win=self.w, form=mock.Mock(), go=mock.Mock(), note=mock.Mock(), clean=lambda: "desk",
+                                  form_kind="managed", add_computer=mock.Mock())
+        d.form.values.return_value = dict(person="+", new_account="may", display="May Ray", name="desk", vpn=None)
+        self.w.cli = "kiwi-server"
+        self.env.update(run_cli=mock.Mock(return_value=(1, json.dumps({"person": "may", "reset_link": "secret"}),
+                                                       "The account may was created.")), told=lambda *a: False, account_reset=mock.Mock())
+        bind(d, self.env, "DeviceDialog", "add_agent", "by_control_node", "person_typed")
+        d.add_agent()
+        args = self.env["run_cli"].call_args.args[1]
+        self.assertIn("--no-vpn", args)
+        self.assertNotIn("--manage", args)
+        self.assertEqual(args[args.index("--new-account"):][:4], ["--new-account", "may", "--display", "May Ray"])
+        d.form.use_account.assert_called_once_with("may")
+        d.note.set_label.assert_called_with("The account may was created.")
+        d.add_computer.assert_not_called()
+
+    def test_new_phone_was_made_but_the_copy_is_away(self):
+        d = types.SimpleNamespace(win=self.w, form=mock.Mock(), go=mock.Mock(), note=mock.Mock())
+        self.env["account_reset"] = mock.Mock()
+        bind(d, self.env, "DeviceDialog", "done")
+        created = {"person": "may", "reset_link": "secret", "name": "mobile"}
+        d.done(0, "", "mobile", created=created)
+        d.form.use_account.assert_called_once_with("may")
+        self.env["account_reset"].assert_called_once_with(self.w, created)
+        why = d.note.set_label.call_args.args[0]
+        self.assertIn("may", why)
+        self.assertIn("mobile", why)
+        self.assertNotIn("secret", why)
+
+    def test_invite_with_account_stays_open_on_failure(self):
+        w = self.w
+        bind(w, self.env, "Window", "invite", "invite_controller")
+        people = {"accounts": True, "names": [], "new_account": True}
+        w.with_persons.side_effect = lambda then: then({"choices": {"controller": people}})
+        w.cli = "kiwi-server"
+        run = mock.Mock(side_effect=lambda cli, args, done, timeout: done(1, "", "Accounts is unavailable."))
+        self.env.update(Area=mock.Mock(), run_cli_then=run, account_reset=mock.Mock(), InviteDialog=mock.Mock())
+        w.invite_controller()
+        dlg, place, ways = w.person_dialog.call_args.args
+        make = ways["add-controller-make"]
+        typed = dict(person="+", new_account="may", display="May Ray", role="viewer")
+        make("", typed)
+        dlg.close.assert_not_called()
+        args = run.call_args.args[1]
+        self.assertEqual(args[-6:], ["--new-account", "may", "--display", "May Ray", "--role", "viewer"])
+        made = dict(person="may", reset_link="secret")
+        run.side_effect = lambda cli, args, done, timeout: done(1, json.dumps(made), "The invite failed.")
+        make("", typed)
+        self.assertEqual(w.person_dialog.call_args.args[1]["parts"][0]["parts"][0]["rows"][0]["field"]["value"], "may")
+        self.env["account_reset"].assert_called_once_with(w, made)
+        data = dict(made, link="invite", qr="picture")
+        run.side_effect = lambda cli, args, done, timeout: done(0, json.dumps(data), "")
+        w.invite_controller()
+        w.person_dialog.call_args.args[2]["add-controller-make"]("", typed)
+        self.env["InviteDialog"].assert_called_with(w, "invite", "picture", created=data)
+
+    def test_accounts_display_commands(self):
+        dialog = types.SimpleNamespace(act=mock.Mock(), win=self.w)
+        bind(dialog, self.env, "AccountsDialog", "create", "update_display")
+        dialog.of = lambda kind: []
+        dialog.create("--public", "", "anna")
+        dialog.act.assert_not_called()
+        dialog.create("anna", "", "Anna Green")
+        self.assertEqual(dialog.act.call_args.args[0], ["create", "anna", "Anna Green"])
+        dialog.update_display("anna", {"display": "Anna G"})
+        self.assertEqual(dialog.act.call_args.args[0], ["update", "anna", "Anna G"])
+        dialog.update_display("anna", {"display": ""})
+        self.assertEqual(dialog.act.call_args.args[0], ["update", "anna", "anna"])
 
     def test_a_new_devices_person_is_said_when_the_control_node_has_it(self):
         did = []

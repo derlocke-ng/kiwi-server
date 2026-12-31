@@ -2,17 +2,19 @@
 """Stand-ins for the disk tools the data disks' scripts call (tests/test_datadisk_keys.py): cryptsetup, clevis, blkid,
 findfs, wipefs, mkfs.*, findmnt, mount and systemctl, as one program (its first argument: the tool). The disks are a JSON file
 ($FAKE_LUKS): {"disks": {DEVICE: {"uuid", "luks", "slots": {SLOT: sha256 of the key}, "clevis": {SLOT: {"cfg", "key"}},
-"fs", "open", "mounted", "content": bytes at its beginning that no tool knows, "size": its megabytes (1), "blocks": {MEGABYTE: bytes
-there that no tool knows}, "dump_fails": luksDump does}}, "tang": does a Tang server answer, "dead": [the URLs of those that do not],
+"luks": true, or 1 for LUKS1, "fs", "open", "mounted", "content": bytes at its beginning that no tool knows, "size": its megabytes (1), "blocks": {MEGABYTE: bytes
+there that no tool knows}, "dump_fails": luksDump does, "used": bytes of its metadata area in use, "each": ...and by each binding}}, "tang": does a Tang server answer, "dead": [the URLs of those that do not],
+"now": the URLs of the servers whose emergency key is open (then a binding opens as its whole policy says),
 "busy": does something use what is mounted, "silent": a Tang server answers, but not for this machine's keys (its At boot)}.
 A binding keeps the tree it was made with ("tree"): luksDump lists it among the tokens, and `cryptsetup token export` gives
 its token as Clevis writes it (the advertisements in the JWE's protected header). A key slot opens with the key whose sum it holds, as LUKS
 does, so the tests see what really opens a disk after a script ran. Every call is a line of $FAKE_LUKS.log."""
-import base64
 import hashlib
 import json
 import os
 import sys
+
+from fake_token import b64, head, opens, shown, token
 
 STATE = os.environ["FAKE_LUKS"]
 
@@ -66,18 +68,11 @@ def free_slot(d):
     return str(n)
 
 
-def b64(o):
-    return base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip("=")
-
-
-def jwe_head(cfg):
-    """The protected header of Clevis's sss JWE for this tree: each Tang server's URL and advertisement, nested as bound."""
-    pins = cfg.get("pins") or {}
-    inner = [b64({"alg": "ECDH-ES", "clevis": {"pin": "tang", "tang": {"url": p["url"], "adv": p.get("adv")}}}) + "..iv.ct.tag"
-             for p in pins.get("tang") or []]
-    subs = pins.get("sss") or []
-    inner += [b64(jwe_head(x)) + "..iv.ct.tag" for x in (subs if isinstance(subs, list) else [subs])]
-    return {"alg": "dir", "clevis": {"pin": "sss", "sss": {"t": cfg.get("t", 1), "jwe": inner}}}
+def answers(s):
+    """Does the server of a Tang pin answer: not one that is away ("dead"), and for an emergency key (its advertisement says "now") only one
+    whose minutes run ("now": their URLs)."""
+    return lambda p: bool(s.get("tang")) and not s.get("silent") and p["url"] not in (s.get("dead") or []) \
+        and (not (p.get("adv") or {}).get("now") or p["url"] in (s.get("now") or []))
 
 
 def cryptsetup(args, s):
@@ -93,7 +88,7 @@ def cryptsetup(args, s):
         d = disk(s, args[-1])
         if token not in d["clevis"] or "tree" not in d["clevis"][token]:
             return 1
-        print(json.dumps({"type": "clevis", "keyslots": [token], "jwe": {"protected": b64(jwe_head(d["clevis"][token]["tree"]))}}))
+        print(json.dumps({"type": "clevis", "keyslots": [token], "jwe": {"protected": b64(head(d["clevis"][token]["tree"]))}}))
         return 0
     if cmd == "luksFormat":
         opt(args, "--luks2-metadata-size")
@@ -152,23 +147,27 @@ def cryptsetup(args, s):
         if d.get("dump_fails"):
             return 1
         if "--dump-json-metadata" in args:
-            print(json.dumps({"keyslots": {}, "tokens": {}, "fill": "x" * d.get("used", 900)}))
+            print(json.dumps({"keyslots": {}, "tokens": {}, "fill": "x" * (d.get("used", 900) + d.get("each", 0) * len(d["clevis"]))}))
+            return 0
+        print("Version:       \t%d" % (2 if d["luks"] is True else 1))
+        if d["luks"] is not True:
+            print("Key Slot 0: ENABLED")
             return 0
         print("Metadata area: %d [bytes]" % d.get("area", 16384))
         print(json.dumps({"slots": sorted(d["slots"]), "clevis": sorted(d["clevis"])}))
         print("Keyslots:" + "".join("\n  %s: luks2" % n for n in sorted(d["slots"])))
-        tokens = sorted(n for n, c in d["clevis"].items() if "tree" in c)
-        if tokens:
-            print("Tokens:" + "".join("\n  %s: clevis\n\tKeyslot:    %s" % (n, n) for n in tokens))
-            print("Digests:")
+        print("Tokens:" + "".join("\n  %s: clevis\n\tKeyslot:    %s" % (n, n) for n in sorted(d["clevis"])))
+        print("Digests:")
         return 0
     return 1
 
 
 def clevis(args, s):
     if args[:2] == ["encrypt", "sss"]:
-        print(b64(jwe_head(json.loads(args[2]))) + "..iv.ct.tag")
+        print(token(json.loads(args[2])))
         return 0
+    if args == ["decrypt"]:             # (a part of a binding's policy, asked alone)
+        return 0 if opens(sys.stdin.read(), answers(s)) else 1
     if args[:1] != ["luks"]:
         return 1
     cmd = args[1]
@@ -177,6 +176,8 @@ def clevis(args, s):
     dev, slot, key, name = opt(args, "-d"), opt(args, "-s"), opt(args, "-k"), opt(args, "-n")
     d = disk(s, dev)
     if cmd == "list":
+        if d["luks"] is not True and not d["clevis"]:      # (so on Debian 13, Ubuntu 26.04 and Fedora 45: "The … device is not valid!")
+            return 1
         for k in sorted(d.get("clevis") or {}):
             print("%s: sss '%s'" % (k, d["clevis"][k]["cfg"]))
         return 0
@@ -184,18 +185,10 @@ def clevis(args, s):
         if sum_of(key) not in d["slots"].values():
             return 2
         cfg = json.loads(args[-1])
-
-        def shown(c):       # (as clevis luks list prints a tree: the URLs, no advertisement)
-            pins = c.get("pins") or {}
-            out = {}
-            if pins.get("sss"):
-                out["sss"] = [{"t": x["t"], "pins": shown(x)} for x in pins["sss"]]
-            out["tang"] = [{"url": p["url"]} for p in pins.get("tang") or []]
-            return out
         n = free_slot(d)
         secret = "clevis-key-%s-%s" % (dev, n)
         d["slots"][n] = hashlib.sha256(secret.encode()).hexdigest()
-        d["clevis"][n] = {"cfg": json.dumps({"t": cfg["t"], "pins": shown(cfg)}, separators=(",", ":")), "key": secret, "tree": cfg}
+        d["clevis"][n] = {"cfg": json.dumps(shown(cfg), separators=(",", ":")), "key": secret, "tree": cfg}
         return 0
     if cmd == "unbind":
         if slot not in d["clevis"]:
@@ -203,12 +196,21 @@ def clevis(args, s):
         del d["clevis"][slot]
         d["slots"].pop(slot, None)
         return 0
+    if cmd == "read-slot":              # (clevis-luks-common-functions: OnTheMachine.setUp)
+        if slot not in d["clevis"]:
+            return 1
+        print(token(d["clevis"][slot].get("tree") or json.loads(d["clevis"][slot]["cfg"])))
+        return 0
     if cmd == "pass":
         if slot not in d["clevis"] or not s.get("tang") or d["clevis"][slot].get("old_keys"):      # (bound to Tang keys that are gone)
             return 2
         if s.get("silent"):
             return 2
-        if any('"%s"' % u in d["clevis"][slot]["cfg"] for u in s.get("dead") or []):
+        one = d["clevis"][slot]
+        if "now" in s:                  # (which part of its policy opens it: with an emergency key either does)
+            if not opens(token(one.get("tree") or json.loads(one["cfg"])), answers(s)):
+                return 2
+        elif any('"%s"' % u in one["cfg"] for u in s.get("dead") or []):
             return 2
         if s.get("low_memory"):     # (cryptsetup's own warning, which Clevis lets through: tests/test_opens.py)
             print("Warning: keyslot operation could fail as it requires more than available memory.")

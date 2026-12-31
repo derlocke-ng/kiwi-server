@@ -4,7 +4,7 @@ module:
   name: opencloud
   title: Files (OpenCloud)
   summary: "Files and sharing, smaller than Nextcloud"
-  version: 1.0.3
+  version: 1.0.4
   description: "OpenCloud, files and sharing in one Go binary, behind the reverse proxy at opencloud.<hostname>"
   category: productivity
   node_types: [node]
@@ -24,9 +24,11 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   start: start.sh.j2
+  owner: ../prepare-data.sh.j2
 
 outputs:
   start: { path: "{{ container_prefix }}-opencloud/start.sh", mode: 0755 }
+  owner: { path: "{{ container_prefix }}-opencloud/owner.sh", mode: 0700 }
 
 derived:
   opencloud_host: "{{ opencloud_domain or 'opencloud.' ~ hostname }}"

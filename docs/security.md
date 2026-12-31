@@ -36,7 +36,7 @@ Open **Disk unlock** on the control page. It shows which machine unlocks which, 
 
 Tang normally unlocks the disk. If Tang is silent, the control node can send the LUKS password on the
 same LAN when **Boot SSH** is on and only one reply is required. Kiwi keeps Boot SSH on for the control
-node and for machines that need it. You can turn it on for any encrypted server in **Disk unlock**.
+node, for *On demand* and *Planned restarts*, and where a Tang server is not on the machine's own LAN. You can turn it on for any encrypted server in **Disk unlock**.
 If the machine shows *Waiting for unlock*, press **Unlock disk** on its page.
 
 On a machine with a TPM 2.0, choose **⋮ → Reboot with self-unlock…** for one reboot. For updates, use

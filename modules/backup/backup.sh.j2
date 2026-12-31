@@ -71,14 +71,29 @@ before() { # MODULE
     esac
 }
 
-# A container's state in the runtime's words, "silent" when it says nothing in time: a runtime that hangs held up every app's backup,
-# and its silence is not "not running"
+# Only an explicit answer proves that a container is missing or stopped.
+# Ask again if the runtime gives no clear answer or a failed pause leaves the container running.
 INSPECT_LIMIT=${KIWI_INSPECT_LIMIT:-60}
-state_of() { # CONTAINER
-    local s
-    s=$(timeout -k 5 "$INSPECT_LIMIT" {{ runtime }} inspect --format '{% raw %}{{.State.Status}}{% endraw %}' "$1" 2>/dev/null)
-    case $? in 124|137) s=silent ;; esac
-    echo "$s"
+state_of() { # CONTAINER [freeze]
+    local s attempt
+    for attempt in 1 2; do
+        (( attempt == 1 )) || sleep 3
+        # Keep missing container errors without mixing other warnings into the status.
+        s=$(timeout -k 5 "$INSPECT_LIMIT" {{ runtime }} inspect --format '{% raw %}{{.State.Status}}{% endraw %}' "$1" \
+            2> >(grep -iE 'no such (object|container)'))
+        case $? in
+            0) case $s in
+                   running) [[ ${2:-} == freeze && $attempt == 1 ]] && continue ;;
+                   exited|stopped|created|configured|initialized|dead|paused) ;;       # (Podman has words of its own)
+                   *) continue ;;
+               esac
+               echo "$s"; return ;;
+            124|137) break ;;               # (it hangs: a second look would only hold the other apps up as long again)
+            *)  # (in any wording of either runtime, and never "no such file": that is its socket)
+                case ${s,,} in *"no such object"*|*"no such container"*) echo missing; return ;; esac ;;
+        esac
+    done
+    echo silent
 }
 
 # What COMMAND, run in CONTAINER, writes, into the module's DUMPS as NAME: a database's dump.
@@ -484,9 +499,12 @@ backup_to() { # every module to $TARGET
             # A hangup can arrive as pause returns, before the next line runs.
             FROZEN_NOW+=("$c")
             {{ runtime }} pause "$c" >/dev/null 2>&1 && continue
+            case $(state_of "$c" freeze) in
+                paused) continue ;;
+                exited|stopped|created|configured|initialized|dead|missing) ;;
+                *) writes+=" $c" ;;
+            esac
             unset 'FROZEN_NOW[-1]'
-            # not running: its files are not changing either
-            case $(state_of "$c") in running|silent) writes+=" $c" ;; esac
         done
         if [[ -n $writes ]]; then
             echo "backup: $m:$writes could not be stopped for it and goes on writing: its database is not stored like that" >&2

@@ -68,10 +68,10 @@ class Net:
         write(self.path, yaml.safe_dump(data))
 
     def reports(self, **shows):
-        """Its control node's reports: each machine's, with the certificate it shows (PEM text; None: it shows none)."""
+        """Its control node's reports: each machine's, with the certificate it shows (PEM text; None: it shows none), or several."""
         for n, pem in shows.items():
             write(os.path.join(os.path.dirname(self.heard), "reports", n + ".txt"),
-                  "now=1\n" + ("alias_cert=%s\n" % linkinfo.mark(pem) if pem else ""))
+                  "now=1\n" + "".join("alias_cert=%s\n" % linkinfo.mark(x) for x in (pem if isinstance(pem, tuple) else (pem,)) if x))
 
     def tells(self):
         """linkinfo.told, on its control node when it has reports."""
@@ -183,6 +183,26 @@ class TestLinkedCa(unittest.TestCase):
 
     def rotate(self, net, **how):
         return rotate.ca(net.fleet, say=lambda *a: None, **how)
+
+    def test_a_web_server_with_a_certificate_for_each_linked_network_says_all_of_them(self):
+        one, two = self.one, self.two
+        self.settle((one, two), (two, one))
+        old = one.shows(two)
+        write(os.path.join(one.ca, "hosts", "web.home", "alias-corp.pem"), one.text("hosts", "web.home", "fullchain.pem"))     # another one's
+        other = one.shows(self.corp)
+        self.rotate(two)
+        self.settle((one, two), (two, one))
+        new = one.shows(two)
+        self.assertNotEqual(linkinfo.mark(old), linkinfo.mark(new))
+        for shown, want in (((other, new), new), ((new, other), new), ((other, old), old), ((old, other), old), ((other,), new), (None, new),
+                            ((other, old, new), new)):
+            one.reports(web=shown)
+            self.assertEqual(one.tells()["two"]["serves"], {"web": linkinfo.short_mark(want)}, shown)
+        # this network's own certificate, shown to a linked network of another domain under the same name
+        os.unlink(os.path.join(one.ca, "hosts", "web.home", "alias-corp.pem"))
+        for shown, want in (((other,), new), ((other, old), old), ((other, new), new)):
+            one.reports(web=shown)
+            self.assertEqual(one.tells()["two"]["serves"], {"web": linkinfo.short_mark(want)}, shown)
 
     # ---- the whole way ----
     def test_a_network_of_another_domain_learns_the_new_ca_and_the_rotation_waits_for_it(self):
@@ -331,7 +351,7 @@ class TestLinkedCa(unittest.TestCase):
         two.reports(web=None)                                                               # it shows them none: nothing to lose
         one.hears(two)
         self.assertNotIn("two", one.waits())
-        two.reports(web=util.read_text(os.path.join(two.ca, "hosts", "web.home", "cert.pem")))      # another one than is held for them
+        two.reports(web=one.text("kiwiCA.pem"))                                             # another one than is held for them
         one.hears(two)
         self.assertIn("two", one.waits())
 
@@ -750,7 +770,7 @@ class TestTheReportCarriesIt(unittest.TestCase):
                        + part.replace("/run/kiwi-server/links", self.t + "/links"))
 
     def test_a_machine_says_which_certificate_its_web_server_has(self):
-        begin = facts.PROBE.index("    # the certificate its nginx shows a linked network's devices")
+        begin = facts.PROBE.index("    # the certificates its nginx shows linked networks' devices")
         part = facts.PROBE[begin:facts.PROBE.index("    # the local AI", begin)]
         ca = os.path.join(self.t, "ca")
         certs.ensure_ca(ca, key_type="ecdsa-p256")
@@ -760,6 +780,10 @@ class TestTheReportCarriesIt(unittest.TestCase):
         write(os.path.join(self.t, "stack", "kn-nginx", "alias-fullchain.pem"), "x")
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
         self.assertEqual((linkinfo.SERVES.findall(r.stdout), r.stderr), ([linkinfo.mark(util.read_text(os.path.join(ca, "kiwiCA.pem")))], ""))
+        write(os.path.join(self.t, "stack", "kn-nginx", "alias-10.9.255.2.pem"), "x")       # one for each linked network of this one's domain
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        self.assertEqual((len(linkinfo.SERVES.findall(r.stdout)), r.stderr), (2, ""))
+        os.unlink(os.path.join(self.t, "stack", "kn-nginx", "alias-10.9.255.2.pem"))
         write(os.path.join(self.t, "said"), "")                         # the container does not answer: no certificate anybody holds
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
         self.assertEqual(len(linkinfo.SERVES.findall(r.stdout)), 1)

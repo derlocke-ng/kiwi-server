@@ -238,9 +238,10 @@ less, use `target: debian`.
 
 **The starter stick** encrypts too, before there is any Tang server (a service on another
 machine that lets the disk unlock at boot, see [Disk unlock](#disk-unlock)): the machine's TPM 2.0 unlocks
-the disk until the network adopts it. Then `apply` adds the LUKS password for the console,
-binds the disk to the network's Tang servers (or leaves the LUKS password alone, when there is
-no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. A machine
+the disk until the network adopts it. Then `apply` adds the LUKS password for the console and Boot SSH, which needs a reboot.
+After that reboot the control node binds the disk to the network's Tang servers (or leaves the LUKS password alone, when there is
+no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. Until then the machine's page shows **TPM binding:
+Stays until its next reboot**, and whoever has the whole machine can start it. A machine
 without a TPM is installed plain only after PLAIN at its console. A disk that unlocks only with
 its LUKS password (no Tang server) means the machine no longer reboots automatically for updates:
 they are fetched and take effect with the next reboot, which someone does, with the LUKS
@@ -248,8 +249,7 @@ password at the console or sent by Kiwi if Boot SSH is on. A disk that is not en
 (under *Problems*), on the machine's page and in `status`.
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
-when they answer at build time, else the TPM until the first apply. A uCore machine that needs Boot SSH to reach its Tang servers
-uses the TPM for two restarts. The first apply sets up Boot SSH and replaces the TPM binding with Tang. First-run setup picks the
+when they answer at build time, else the TPM at first, as with the starter stick. First-run setup picks the
 Tang servers: the first machine on site with a static IP address runs the Tang server `home`,
 and the others are unlocked by it at boot; that first machine is unlocked with its LUKS
 password (a Tang server cannot unlock the machine it runs on). After a power cut someone types
@@ -333,9 +333,9 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
   reboots these machines too, so it is for the ones that hold something
   worth it.
 - **Boot SSH** lets Kiwi send the LUKS password at boot. Tang normally unlocks the disk on its own.
-  Kiwi keeps Boot SSH on for the control node and for machines without Tang servers.
-  It also keeps it on if the machine reaches a Tang server through an SSH tunnel or if
-  the machines that would unlock it, or the master on the way to them, have to wait for it to start. PCs have no Boot SSH.
+  Kiwi keeps Boot SSH on for the control node, for machines without Tang servers and for machines
+  that are not *Automatic* at boot. It also keeps it on if a Tang server is not on the machine's own LAN
+  or if the machines that would unlock it have to wait for it to start. PCs have no Boot SSH.
   Use the switch in **Disk unlock** or set `unlock.ssh: true` or `unlock.ssh: false` for a machine.
   A choice under `defaults:` applies to every machine that has no choice of its own.
   Unless you switch it off yourself, Boot SSH stays until Tang has unlocked the disk at a start with
@@ -362,7 +362,7 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
   When you remove the last Tang server, Apply sets up Boot SSH first unless you switched it off.
   If setup fails, the disk keeps its Tang binding. Fedora CoreOS and uCore start with the new Boot SSH only after a
   reboot. Until then the old Tang binding stays, also when a machine without Boot SSH moves to other Tang servers.
-  Its page says what waits. Reboot it, then apply again.
+  Its page says what waits. Reboot it. The control node finishes it then. Without a control node, apply again.
 - **Network unlock on and off for one machine**: its *At boot* (`unlock.at_boot`): *Automatic* (after every restart),
   *Planned restarts* (the restarts Kiwi makes; after a power cut it waits) or *On demand* (it always waits). Each machine
   has a Tang key of its own on each Tang server, and that key is in the Tang server's memory only while its At boot lets it

@@ -342,7 +342,7 @@ class BootSystem:
 
     def here(self, script):
         script = script.replace('"$DESTDIR/', '"$DESTDIR@')     # (inside the boot system that is made: as it is)
-        for a in ("/etc/", "/var/lib/kiwi-server", "/var/lib/dpkg/", "/boot/", "/lib/modules/", "/usr/share/initramfs-tools"):
+        for a in ("/etc/", "/var/lib/kiwi-server", "/run/kiwi-server", "/var/lib/dpkg/", "/boot/", "/lib/modules/", "/usr/share/initramfs-tools"):
             script = script.replace(a, self.root + a)
         return script.replace('"$DESTDIR@', '"$DESTDIR/')
 
@@ -432,7 +432,7 @@ done
     # (the lab of 26 Dec 2026: an image cut short lists what it reads, then "unmkinitramfs: zstd failed", exit 1)
     "lsinitramfs": 'echo "$1" >> "$R/state/listed"; cat "$1"\n'
                    'if [ -e "$R/state/unread-${1##*initrd.img-}" ]; then echo "unmkinitramfs: zstd failed" >&2; exit 1; fi\n',
-    "sync": 'tail -n 1 "$R/state/built" >> "$R/state/synced"\n',
+    "sync": '[ ! -e "$R/state/sync-fails" ] || exit 1\ntail -n 1 "$R/state/built" >> "$R/state/synced"\n',
     # u-boot's: a header of 64 bytes, then the image as it is (an Orange Pi 4 LTS: uInitrd 64 bytes bigger than its initrd.img)
     "mkimage": 'for a; do s=${d:-}; d=$a; done\n{ printf "%064d" 0; cat "$s"; } > "$d"\n'
                'if [ -e "$R/state/mkimage-cut" ]; then truncate -s 100 "$d"; echo "mkimage: write error" >&2; exit 1; fi\n',
@@ -477,7 +477,8 @@ case "$1 ${2:-}" in
     esac ;;
 "status --jsonpath")
     [ ! -e $S/no-answer ] || { echo "error: Unknown option --jsonpath" >&2; exit 1; }
-    [ "$3" = '$.deployments[0]' ] || { echo "rpm-ostree $*: not stood in for" >&2; exit 9; }
+    # (beside a staged one: the deployment that runs, and nothing after that)
+    [ "$3" = '$.deployments[0]' ] || { printf '[\n'; [ "$3" != '$.deployments[1]' ] || cat $S/running 2>/dev/null; printf ']\n'; exit 0; }
     if [ -e $S/pending ]; then
         printf '[\n  %s\n]\n' "$(next)" | sed 's/"booted" : true/"booted" : false/; s/"staged" : false/"staged" : true/'
     else
@@ -567,7 +568,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                   "etc/initramfs-tools/scripts/init-bottom/kiwi-relay", "etc/initramfs-tools/conf.d/kiwi-relay",
                   bootrelay.POST_UPDATE_PATH[1:], "var/lib/kiwi-server/boot-ssh-off.due"):
             self.assertFalse(m.exists(*p.split("/")), p)
-        self.assertIs(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN).get("quince"), False)
+        self.assertEqual((unlock.boot_ssh_word(h.fleet, "quince")[0], unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN).get("quince")), ("gone", []))
         # the next apply: nothing there, nothing made
         built = open(m.path("state", "built")).read()
         self.assertEqual(self.off(m, h), (False, ["quince"]))
@@ -599,7 +600,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                     os.unlink(m.path("state", failure))
                 # With no Boot SSH to start with there is no "removed" line, and no reason to keep the note either.
                 self.assertEqual(self.off(m, h)[0], bool(failure))
-                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), {"lime": ["abc"], "quince": False})
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), {"lime": ["abc"], "quince": []})
 
     def test_coreos_and_ucore(self):
         m = BootSystem(self, COREOS_TOOLS)
@@ -649,7 +650,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                 def apply():
                     if not ssh:
                         return self.off(m, h)
-                    with mock.patch.object(unlock.remote, "run", lambda tgt, script, data: m.run(script, data)), \
+                    with mock.patch.object(unlock.remote, "run", lambda tgt, script, data=b"": m.run(script, data)), \
                             mock.patch.object(unlock.remote, "addresses", return_value=["192.0.2.7"]), \
                             mock.patch.object(bootrelay, "boot_targets", return_value=[]), \
                             mock.patch.object(bootrelay, "coreos_part", return_value=("", "")), \
@@ -664,10 +665,141 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
                     self.assertEqual(unlock.boot_keys_out(h.fleet), [])
                 os.remove(m.path("state", "pending"))
                 apply()
-                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"], [] if ssh else False)
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"], [])
                 self.assertEqual(unlock.takes_password(h), ssh)
                 self.assertEqual(unlock.boot_keys_out(h.fleet), [("pixel", "quince")])
                 self.assertEqual(unlock.boot_keys_out(h.fleet), [])
+
+    def test_coreos_a_deployment_lost_in_a_power_cut_is_no_confirmation(self):
+        """rpm-ostree stages the new boot system, and a power cut before the shutdown loses it. The files and the mark in /etc stay, and with
+        them the next apply left early and wrote down that the running boot system has the new keys: it still let the removed controller in,
+        and not the new one. The deployment that runs names what went into it."""
+        for target in ("coreos", "ucore"):
+            m, h = BootSystem(self, COREOS_TOOLS), self.host(target, ssh=True)
+
+            def apply(*keys):
+                with mock.patch.object(unlock.remote, "run", lambda tgt, script, data=b"": m.run(script, data)), \
+                        mock.patch.object(unlock.remote, "addresses", return_value=["192.0.2.7"]), \
+                        mock.patch.object(bootrelay, "boot_targets", return_value=[]), mock.patch.object(bootrelay, "coreos_part", return_value=("", "")), \
+                        mock.patch.object(bootrelay, "named", side_effect=lambda h, lines, key: lines), mock.patch.object(bootrelay, "took"), \
+                        mock.patch.object(unlock, "authorized_lines", return_value=["restrict " + k for k in keys]), \
+                        mock.patch.object(unlock, "controller_keys", return_value={k: k for k in keys}):
+                    unlock._initramfs_ssh(h, "root@quince")
+                return unlock.boot_ssh_word(h.fleet, "quince")[0], unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"]
+            old, new = "ssh-ed25519 AAAAold", "ssh-ed25519 AAAAnew"
+            self.assertEqual(apply(old), ("there", [unlock.key_print(old)]))
+            runs = open(m.path("state", "regen")).read()
+            util.write_text(m.path("state", "pending"), "")
+            self.assertEqual(apply(new), ("keys", [unlock.key_print(old)]))
+            self.assertEqual(apply(new), ("keys", [unlock.key_print(old)]))
+            os.remove(m.path("state", "pending"))
+            staged = open(m.path("state", "regen")).read()
+            self.assertNotEqual(staged, runs)
+            util.write_text(m.path("state", "regen"), runs)             # the power cut: the deployment from before runs on
+            run, m.run = m.run, lambda script, data=b"": util.write_text(m.path("state", "pending"), "") or run(script, data)
+            self.assertEqual(apply(new), ("keys", [unlock.key_print(old)]))         # (staged once more, not taken as there)
+            m.run = run
+            self.assertEqual(open(m.path("state", "regen")).read(), staged)
+            os.remove(m.path("state", "pending"))
+            self.assertEqual(apply(new), ("there", [unlock.key_print(new)]))        # (it started with it)
+            # an OS update waits beside it: nothing of Boot SSH is new there, and it stays confirmed
+            util.write_text(m.path("state", "pending"), "")
+            self.assertEqual(apply(new), ("there", [unlock.key_print(new)]))
+
+    def install(self, m, h, *keys):
+        with mock.patch.object(unlock.remote, "run", lambda tgt, script, data=b"": m.run(script, data)), \
+                mock.patch.object(unlock.remote, "addresses", return_value=["192.0.2.7"]), \
+                mock.patch.object(bootrelay, "boot_targets", return_value=[]), mock.patch.object(bootrelay, "coreos_part", return_value=("", "")), \
+                mock.patch.object(bootrelay, "named", side_effect=lambda h, lines, key: lines), mock.patch.object(bootrelay, "took"), \
+                mock.patch.object(unlock, "authorized_lines", return_value=["restrict " + k for k in keys]), \
+                mock.patch.object(unlock, "controller_keys", return_value={k: k for k in keys}):
+            unlock._initramfs_ssh(h, "root@quince")
+        return unlock.boot_ssh_word(h.fleet, "quince")[0], unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN).get("quince")
+
+    def staged(self, m, update=False):
+        """Something waits for the next start beside the deployment that runs; `update`: an OS update, with all that one has."""
+        util.write_text(m.path("state", "running"), m.run("rpm-ostree status --jsonpath '$.deployments[0]'").decode().strip()[1:-1].strip() + "\n")
+        if update:
+            util.write_text(m.path("state", "pending"), "")
+
+    def test_coreos_with_an_os_update_that_waits_is_known(self):
+        """An OS update is staged for weeks on a machine nobody restarts. What the network did not know by then, a first Boot SSH or one that
+        went, stayed "not sure" for as long: the deployment that boots next said nothing of the one that runs, and that one was not asked
+        (a reader, 31 Dec 2026)."""
+        old, new = "ssh-ed25519 AAAAold", "ssh-ed25519 AAAAnew"
+        for target in ("coreos", "ucore"):
+            m, h = BootSystem(self, COREOS_TOOLS), self.host(target, ssh=True)
+            self.install(m, h, old)
+            self.staged(m, update=True)
+            for word in ("install", "keys", "try", "", "gone"):
+                unlock._boot_ssh_is(h, word)
+                unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {})
+                self.assertEqual(self.install(m, h, old), ("there", [unlock.key_print(old)]), word)
+            # other keys are only in the one that waits: the boot system of now takes the ones of before
+            unlock._boot_ssh_is(h, "try")
+            self.assertEqual(self.install(m, h, new), ("keys", [unlock.key_print(old)]))
+            self.assertEqual(self.install(m, h, new), ("keys", [unlock.key_print(old)]))
+            # it goes: out of the next one, and it is there until that one started
+            h.cfg["unlock"]["ssh"] = False
+            self.off(m, h)
+            self.assertEqual(unlock.boot_ssh_word(h.fleet, "quince")[0], "out")
+            self.off(m, h)
+            self.assertEqual(unlock.boot_ssh_word(h.fleet, "quince")[0], "out")
+            os.remove(m.path("state", "pending"))
+            self.staged(m, update=True)             # (started without it, and the next OS update is staged already)
+            self.off(m, h)
+            self.assertEqual((unlock.boot_ssh_word(h.fleet, "quince")[0], unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"]), ("gone", []))
+
+    def test_the_machine_knows_that_it_went_because_tang_does_it_alone(self):
+        """Its agent goes by files from before the removal, or by a spare's copy of the network's record (a reader, 31 Dec 2026): the mark is
+        on the machine before anything goes, and goes only when Boot SSH is in its boot system again. A binding that its agent made since
+        the start that is the proof leaves Boot SSH where it is."""
+        for target in ("debian", "coreos"):
+            with self.subTest(target=target):
+                m, h = self.debian() if target == "debian" else self.coreos_with_rollback(), self.host(target)
+                if target == "debian":
+                    self.prepare(m)
+                mark, anew = m.path(*unlock.BOOT_SSH_OUT[1:].split("/")), m.path("run", "kiwi-server", "bound-anew")
+                has = lambda m=m, target=target: m.exists("pkgs", "dropbear-initramfs") if target == "debian" else m.exists("state", "dracut-sshd")
+                unlock._boot_ssh_is(h, "there")
+                os.makedirs(os.path.dirname(anew))
+                util.write_text(anew, "")
+                with mock.patch.object(unlock, "tang_only", return_value=True):
+                    said = []
+
+                    def goes():
+                        with mock.patch.object(unlock.remote, "run", lambda tgt, script, data=b"", **k: m.run(script, data)), \
+                                mock.patch.object(bootrelay, "no_boot_ssh"), mock.patch.object(util, "say", said.append):
+                            return unlock.boot_ssh_off(h, "root@quince", proven=True), unlock.boot_ssh_word(h.fleet, "quince")[0], has(), os.path.exists(mark)
+                    self.assertEqual(goes(), (False, "there", True, False))
+                    self.assertIn("quince: Boot SSH stays until Tang has unlocked the disk at a start: it was bound anew just now", said)
+                    os.remove(anew)
+                    tools = m.path("bin", "dpkg-query" if target == "debian" else "rpm-ostree")
+                    text = util.read_text(tools)
+                    util.write_text(tools, text.replace("\n", "\n[ -e %s ] || exit 9\n" % mark, 1))      # (before anything is touched)
+                    os.chmod(tools, 0o755)
+                    self.assertEqual(goes(), (True, "gone", False, True))
+                    util.write_text(tools, text)
+                    os.chmod(tools, 0o755)
+                    self.assertEqual(goes(), (False, "gone", False, True))
+                    util.write_text(anew, "")                       # (new keys for the same way since: it is still out)
+                    self.assertEqual(goes(), (False, "gone", False, True))
+                    if target == "debian":                          # (and one of before that is back goes)
+                        self.prepare(m)
+                        self.assertEqual(goes(), (True, "gone", False, True))
+                    os.remove(anew)
+                if target == "coreos":
+                    h.cfg["unlock"]["ssh"] = True
+                    self.staged(m, update=True)
+                    self.assertEqual(self.install(m, h, "ssh-ed25519 AAAAa")[0], "install")
+                    self.assertTrue(os.path.exists(mark))           # (only its next start has it)
+                    os.remove(m.path("state", "pending"))
+                    self.assertEqual(self.install(m, h, "ssh-ed25519 AAAAa")[0], "there")
+                    self.assertFalse(os.path.exists(mark))
+                util.write_text(mark, "")                           # switched off by a person: that one's to know, and nothing waits for an apply
+                h.cfg["unlock"]["ssh"] = False
+                self.off(m, h)
+                self.assertFalse(os.path.exists(mark))
 
     def test_coreos_clevis_time_limits_come_back_beside_a_rollback(self):
         """The whole status was read, the rollback's arguments named kiwi-curl: the time limits were never carried in again
@@ -819,6 +951,31 @@ class TestBootSSHIsInEveryBootSystem(Machine, unittest.TestCase):
         util.write_text(m.path("boot", "initrd.img-6.12"), "\n".join(SSH_IN_IT) + "\n")
         self.assertEqual(self.on(m), [])
         self.assert_ssh(m, "6.1", "6.12")
+
+    def test_an_image_that_did_not_reach_the_disk_is_not_made(self):
+        """`sync` failed (a boot partition with a bad block), and the image counted as made: the old Tang binding went, and a power cut then left
+        a boot system without Boot SSH, or none (Codex, 30 Dec 2026). It is said by its kernel, and the next apply makes it again."""
+        for target in ("debian", "armbian"):
+            m, said = self.debian(), []
+            h = self.host(target, ssh=True)
+            util.write_text(m.path("state", "sync-fails"), "")
+            self.assertEqual(self.on(m, h, said), ["6.1", "6.12"])
+            self.assertEqual((unlock.images_left(h)[1], unlock.boot_ssh_word(h.fleet, "quince")[0]), (True, "try"))
+            self.assertFalse(unlock.agent_may_move(h))
+            self.assertIn("it could not be written to the disk", said[0])
+            os.remove(m.path("state", "sync-fails"))
+            built = open(m.path("state", "built")).read()
+            self.assertEqual(self.on(m, h), [])
+            self.assertEqual(open(m.path("state", "built")).read(), built * 2)
+            self.assertEqual(unlock.boot_ssh_word(h.fleet, "quince")[0], "there")
+
+    def test_only_an_older_kernel_without_it_leaves_it_there(self):
+        """The kernel it starts by default has it: that is the boot system that counts. Not made for that one: not sure."""
+        for bad, word in (("6.1", "there"), ("6.12", "try")):
+            m, h = self.debian(), self.host("debian", ssh=True)
+            util.write_text(m.path("state", "full-" + bad), "")
+            self.assertEqual(self.on(m, h, []), [bad])
+            self.assertEqual(unlock.boot_ssh_word(h.fleet, "quince")[0], word)
 
     def test_an_apply_that_changes_nothing_makes_and_reads_nothing(self):
         m = self.debian()

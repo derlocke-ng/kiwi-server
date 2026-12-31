@@ -183,7 +183,7 @@ class FirstUse(unittest.TestCase):
         self.assertIn("Tick one app", setup.check(a)["nodes.0.apps"])
 
     def test_the_terminal_takes_more_apps_by_name(self):
-        typed = iter(["2", "203.0.113.7", "2", "", "1", "?", "immich git -portainer", "", "", ""])
+        typed = iter(["", "2", "203.0.113.7", "2", "", "1", "?", "immich git -portainer", "", "", ""])
         found = {"subnet": "192.168.1.0/24", "gateway": "192.168.1.1", "timezone": "UTC", "keyboard": "us", "locale": "en_US.UTF-8",
                  "addresses": ["192.168.1.31"], "ssh_key": "", "this": ""}
         said = []

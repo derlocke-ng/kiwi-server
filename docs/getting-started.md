@@ -37,7 +37,7 @@ and waits until your network takes it in.
    one on that page. The page asks for the code on the machine's screen.
 3. Its screen then shows an address, a setup code and a QR code. Scan it with Kiwi, or open the address in a browser.
 
-Use the encrypted install. The TPM unlocks the disk until setup. Afterwards a machine alone on site can need
+Use the encrypted install. The TPM unlocks the disk until the first reboot after setup. From then on a machine alone on site needs
 its LUKS password. Choose *Show LUKS password…* in the machine's ⋮ menu. Write it down and keep it away from the machine.
 
 ## Make a network

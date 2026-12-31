@@ -1458,6 +1458,67 @@ class Accounts(tk.StoreBase):
         self.assertIn("other", storeopen.read(new.fleet_dir)["for"])
         new.lock_store()
 
+    def test_emergency_login_assigns_the_restoring_phone(self):
+        self.c.switch_to_accounts()
+        archive = backup.create_copy(self.f)
+        self.c.lock_store()
+        self.keys["phone"], public = store.keygen(self.c.store.pq())
+        c = self.node(os.path.join(self.tmp, "restore"))
+        c.restore_run(c.setup_code(), "", archive, self.recovery, controller=("phone", public))
+        key = c._key_sum(public)
+        before = json.loads(util.read_text(c._roles_file()))
+        self.assertFalse(c.role_of("phone", controller=True))
+        c.set_person("phone", "mira", "emergency (mira)")
+        self.assertEqual(c.role_of("phone", controller=True), "admin")
+        before["limited"]["mira"].append(key)
+        self.assertEqual(json.loads(util.read_text(c._roles_file())), dict(before, said={}))
+        c.lock_store()
+        c = self.node(c.fleet_dir)
+        self.assertTrue(c.open_with_key("phone", **self.request_key(c, "phone")))
+        self.assertEqual(c.role_of("pixel", controller=True), "admin")
+        c.set_person("phone", "anna")
+        self.assertNotIn(key, c._roles_limited["mira"])
+        self.assertIn(key, c._roles_limited["anna"])
+        c.set_person("phone", "-")
+        self.assertNotIn(key, c._roles_limited["anna"])
+        self.assertNotIn("phone", storeopen.read(c.fleet_dir)["for"])
+        c.set_person("phone", "mira", "laptop", True)
+        c.remove("phone")
+        self.assertNotIn(key, json.loads(util.read_text(c._roles_file()))["limited"]["mira"])
+        c.remove("pixel")
+        self.assertEqual(c._roles_limited["mira"], [])
+        c.lock_store()
+
+    def test_only_a_manual_assignment_approves_a_waiting_key(self):
+        c = self.c
+        c.switch_to_accounts()
+        c._restore_roles(None)
+        c._roles = None
+        with c.lock:
+            c._let_in("joined", store.keygen(c.store.pq())[1], person="anna")
+            c._let_in("invited", store.keygen(c.store.pq())[1], {"whose": "anna"})
+            c._let_in("synced", store.keygen(c.store.pq())[1])
+        rev, files = self.pushed(lambda people, ways: people["synced"].update(person="anna", id="original"))
+        self.assertTrue(c.replace(rev, files, "pixel"))
+        for name in ("joined", "invited", "synced"):
+            self.assertEqual(c.controller_persons()[name], "anna")
+            self.assertFalse(c.role_of(name, controller=True))
+            self.assertNotIn(name, dict(c.store.ways()))
+        c.set_person("synced", "anna", "pixel", True)
+        self.assertEqual(c.role_of("synced", controller=True), "admin")
+        self.assertEqual(c._whose()["controllers"]["synced"]["id"], "original")
+        self.assertIn("synced", storeopen.read(self.tmp)["for"])
+        self.assertFalse(c.role_of("joined", controller=True))
+        self.assertFalse(c.role_of("invited", controller=True))
+        rev, files = self.pushed(lambda people, ways: people["synced"].update(person="-"))
+        self.assertTrue(c.replace(rev, files, "pixel"))
+        self.assertNotIn(c._key_sums()["synced"], c._roles_limited["anna"])
+        c.accounts_read = lambda *a: [{"name": ["mira"], "memberof": ["admins"]}, {"name": ["anna"]}]
+        self.assertTrue(c.roles_read())
+        self.assertEqual(c._roles_limited, {})
+        self.assertFalse(c.role_of("laptop", controller=True))
+        self.assertEqual(set(storeopen.read(self.tmp)["for"]), {"pixel"})
+
     def test_sync_and_backup(self):
         c = self.c
         c.switch_to_accounts()

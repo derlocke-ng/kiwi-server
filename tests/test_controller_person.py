@@ -178,6 +178,65 @@ class PersonTest(WebBase):
         with self.assertRaises(util.KiwiError):
             self.c.set_person("control", "anna")
 
+    def test_controller_choices_while_accounts_are_down(self):
+        self.c.set_person("lime", "caro")
+        self.c.set_person("pixel", "-")
+        with unittest.mock.patch.object(self.c, "accounts_read", side_effect=util.KiwiError("offline")):
+            self.assertIn("/controllers/pixel/person", self.ask("/controllers?look=shared")[1])
+            page = self.ask("/controllers/pixel/person")[1]
+            for name in ("anna", "bert", "caro"):
+                self.assertIn('value="%s"' % name, page)
+            self.assertNotIn("Anna Berg", page)
+            status, add_admin = self.ask("/controllers/admins")
+            self.assertEqual(status, 200)
+            self.assertNotIn("caro", add_admin)
+        self.c.set_person("lime", "anna")
+        with unittest.mock.patch.object(self.c, "accounts_wait", return_value="mango"):
+            status, out = self.call("lime", "GET", "/api/controllers")
+            self.assertEqual(status, 200)
+            self.assertEqual(out["admins"]["all"], [{"name": "anna"}, {"name": "bert"}])
+        self.assertEqual(self.call("lime", "GET", "/api/controllers")[1]["admins"]["all"], ui.account_people(PEOPLE))
+        with unittest.mock.patch.object(self.c, "accounts_read", side_effect=TimeoutError()):
+            self.assertEqual(self.c.admins()["all"], [{"name": "anna"}, {"name": "bert"}])
+        with unittest.mock.patch.object(self.c, "accounts_read", return_value=None):
+            self.assertEqual(self.c.admins()["all"], [{"name": "anna"}, {"name": "bert"}])
+        with unittest.mock.patch.object(self.c, "accounts_read", return_value=[]):
+            self.assertEqual(self.c.admins()["all"], [])
+
+    def test_device_add_cannot_approve_a_controller_by_name(self):
+        c = self.c
+        c.set_person("lime", "anna")
+        c._roles_limited = {"anna": [c._key_sums()["lime"]]}
+        with unittest.mock.patch.object(c, "devices", return_value=["pixel"]), \
+                unittest.mock.patch.object(c, "add_device", return_value=""), unittest.mock.patch.object(c, "device_said", return_value=""):
+            c.add_one("vpn", "pixel", person="anna")
+            self.assertFalse(c.role_of("pixel", controller=True))
+            c.set_person("pixel", "anna", "account:bert")
+            self.assertFalse(c.role_of("pixel", controller=True))
+            c.persons().set("pixel", "anna")
+            self.assertEqual(c.role_of("pixel", controller=True), "admin")
+
+    def test_only_admin_saves_can_extend_the_restored_roles(self):
+        c = self.c
+        c.set_person("lime", "anna")
+        c.role_note("caro", "viewers", True)
+        c._roles_limited = {"anna": [c._key_sums()["lime"]], "bert": []}
+        before = json.loads(util.read_text(c._roles_file()))
+        path, key = "/api/controllers/pixel/person", c._key_sums()["pixel"]
+        self.assertEqual(self.call("lime", "POST", path, {"person": "bert"})[0], 200)
+        self.assertEqual(c.role_of("pixel", controller=True), "operator")
+        self.assertEqual(json.loads(util.read_text(c._roles_file())), dict(before, limited=c._roles_limited))
+        for person in ("bert", "caro"):
+            c.set_person("pixel", person)
+            self.assertEqual(self.call("pixel", "POST", "/api/controllers/lime/person", {"person": "bert"})[0], 403)
+            self.assertNotIn(c._key_sums()["lime"], c._roles_limited["bert"])
+        self.assertNotIn(key, c._roles_limited["bert"])
+        page = self.ask("/controllers/pixel/person")[1]
+        csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+        self.assertEqual(self.ask("/controllers/person", {"name": "pixel", "person": "anna", "csrf": csrf})[0], 303)
+        self.assertIn(key, c._roles_limited["anna"])
+        self.assertEqual(c.role_of("pixel", controller=True), "admin")
+
     def test_the_page(self):
         status, body = self.ask("/controllers?look=shared")
         self.assertIn("Set person…", body)

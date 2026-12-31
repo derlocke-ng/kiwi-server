@@ -309,6 +309,7 @@ def node_digest(fleet_dir):
 VPN_ONLY = "%s opens on the VPN only: turn the VPN on. If it is on, the VPN group of this device may not open it"
 VPN_ONLY_MARK = b"content='vpn-only'"
 CONNECT_TAKES = 5       # seconds a control node gets to take a connection; what it is asked may take longer
+NAME_TAKES = 7          # ... and its name to resolve: more than one DNS server that is away costs (5), less than all of them do
 
 
 def _dial(address, timeout=None, *more):
@@ -316,6 +317,8 @@ def _dial(address, timeout=None, *more):
     an answer, 60 s, before its machines were asked from here (the owner's network, 24 Dec 2026: 94 s for 8 machines, and the
     app had given up at 90)."""
     limit = timeout if isinstance(timeout, (int, float)) else None
+    if remote._lookup(address[0], NAME_TAKES) is None:
+        raise socket.gaierror(socket.EAI_AGAIN, "no DNS server answers here")
     sock = socket.create_connection(address, min(limit, CONNECT_TAKES) if limit else CONNECT_TAKES, *more)
     sock.settimeout(limit)
     return sock
@@ -625,7 +628,7 @@ def link_end_api(fleet_dir, name, key=None):
 
 def link_invite_api(fleet_dir, key=None):
     """This network's link file, made by the control node as its *Download link file* does (POST
-    /api/federation/invite): from the node's data, not a copy (authority.md §1b, step 2). Its text; nothing changes."""
+    /api/federation/invite): from the node's data, not a copy (authority.md §1b, step 2). The first invite records the outside name."""
     api, _key = api_for(fleet_dir, key, timeout=180)
     status, out = api.call("POST", "/api/federation/invite", {})
     if status in (404, 405) and not (out or {}).get("error"):
@@ -675,14 +678,16 @@ def api_for(fleet_dir, key=None, timeout=None, again=False):
             note_remote(fleet_dir, url=r["next"], next=None, asked=None)
             return api, key
         for address in elsewhere(fleet_dir):
-            api = Api(r["url"], ca, address)
+            api, there = Api(r["url"], ca, address), False
             try:
                 status, said = api.call("GET", "/api/charge", timeout=8)        # (a machine that is off costs seconds)
                 if address == r.get("address") or status != 200 or said.get("role") != "acting":
                     continue
-                api.timeout = timeout or api.timeout
+                api.timeout, there = timeout or api.timeout, True
                 api.login(r["name"], key, os.path.join(fleet_dir, "control"))
-            except KiwiError:
+            except KiwiError as no:
+                if there and util.error_name(no) not in (None, "", "control-node-silent"):
+                    raise           # (the control node in charge said it: more than that its name leads nowhere)
                 continue
             if address in _NAMED:       # (said once: a command that asks for every machine comes here for each)
                 return api, key
@@ -774,18 +779,29 @@ def home_address(fleet_dir):
     return None
 
 
-def invite_api(fleet_dir, key=None, person=""):
+class AccountCreated(KiwiError):
+    """The device failed. Keep the one-time result separate from the error text."""
+    def __init__(self, answer):
+        super().__init__(answer["error"])
+        self.answer = answer
+
+
+def invite_api(fleet_dir, key=None, person="", account=None):
     """An invite link for one more computer, made by the control node for this one: what the
     page's button makes, without opening the page. It works once, for fifteen minutes. `person`: whose the new one will be."""
     api, _key = api_for(fleet_dir, key)
-    status, out = api.call("POST", "/api/invite", {"person": person} if person else {})
+    status, out = api.call("POST", "/api/invite", account or ({"person": person} if person else {}),
+                           **({"timeout": 600} if account else {}))
+    if account and out.get("person") and out.get("error"):
+        raise AccountCreated(out)
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or make the controller invite on "
                         "its page (Controllers, Add controller)")
     if status != 200 or "link" not in out:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
     # under the address this computer knows the control node by, whatever the node heard itself called
-    return "%s/#join=%s" % (remote_of(fleet_dir)["url"].rstrip("/"), parse_invite(out["link"])[1])
+    link = "%s/#join=%s" % (remote_of(fleet_dir)["url"].rstrip("/"), parse_invite(out["link"])[1])
+    return dict(out, link=link) if account else link
 
 
 def invites_api(fleet_dir, withdraw=None, key=None):
@@ -846,7 +862,7 @@ ADMINS_ONLY = "Only an admin sees the network's controllers."      # (the contro
 def persons_api(fleet_dir, key=None):
     """Who has which controllers and devices ({accounts, persons, choices}, GET /api/persons)."""
     api, _key = api_for(fleet_dir, key)
-    status, out = api.call("GET", "/api/persons")
+    status, out = api.call("GET", "/api/persons?can=new-account")
     if status != 200:
         raise KiwiError(out.get("error") or "the control node refused (%d)" % status)
     return out
@@ -1009,7 +1025,7 @@ def rotation_api(fleet_dir, key=None):
     return rot
 
 
-def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=None, person=""):
+def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=None, vpn=None, tunnel_choice=None, person="", account=None):
     """Add a phone or computer through the control node (POST /api/add, addone.py): what the page's flow
     makes, for the desktop app. A phone that may manage the network gets its one QR code there: the
     invite is the control node's, and so is its one-time place on the VPN, which it takes off by itself."""
@@ -1018,7 +1034,10 @@ def add_api(fleet_dir, kind, name, group="", manage=False, traffic=None, key=Non
                                                     **({"traffic": traffic} if traffic else {}),
                                                     **({"tunnel_choice": tunnel_choice} if tunnel_choice is not None else {}),
                                                     **({"person": person} if person else {}),
-                                                    **({"vpn": bool(vpn)} if vpn is not None else {})))
+                                                    **({"vpn": bool(vpn)} if vpn is not None else {}), **(account or {})),
+                           **({"timeout": 600} if account else {}))
+    if account and out.get("person") and out.get("error"):
+        raise AccountCreated(out)
     if status in (404, 405):
         raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or add it on its control page")
     if status != 200 or not out.get("name"):
@@ -1828,6 +1847,34 @@ def _older_list(st, got):
     return any(not back and r[0] in keys and not knows.get(r) for r, back in storemod.list_removed(util.read_text(st.recipients)).items())
 
 
+def _does_not_load(fleet_dir, tree):
+    """Why the network file of this copy does not load, or ""."""
+    import yaml
+    from . import config, federation
+    if "fleet.yaml" not in tree:
+        return ""
+    try:
+        data = yaml.safe_load(tree["fleet.yaml"])
+        federation.inject(fleet_dir, data)          # (as Fleet.load reads the file)
+        config.Fleet(os.path.join(fleet_dir, "fleet.yaml"), data)
+    except KiwiError as e:
+        return str(e)
+    except (yaml.YAMLError, ValueError, TypeError, KeyError, AttributeError) as e:
+        return "%s: %s" % (type(e).__name__, e)
+    return ""
+
+
+def _fits_together(fleet_dir, merged, here, there, other):
+    """Two copies that each load, and one that does not when they are joined: nothing is saved on either side. A computer that was away
+    for two weeks brought back a standby master that had become a machine of its own; every command then failed on both (31 Dec 2026)."""
+    why = _does_not_load(fleet_dir, merged)
+    if why and not _does_not_load(fleet_dir, there) and not _does_not_load(fleet_dir, here):
+        raise util.NamedError("does-not-fit", "This controller's network data and %s do not fit together (%s). Nothing was saved. kiwi-server control "
+                              "pull --force takes the control node's whole; this controller's changes since the last sync go" % (other, why),
+                              page="This controller's network data and %s do not fit together (%s). Nothing was saved. Join as controller… takes the "
+                                   "control node's whole; this controller's changes since the last sync go" % (other, why))
+
+
 def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP, back=False, folder=None, its_keys=False):
     """Both copies changed since they last agreed: this copy becomes the two together. `got`
     is the other side's files as they travel. Returns the paths taken from there; raises when
@@ -1894,6 +1941,7 @@ def _reconcile(fleet_dir, fleet_name, st, got, key, other, keep=None, way=STAMP,
                               "kiwi-server control push --keep here keeps this controller's, --keep there %s; everything "
                               "else is merged either way" % ("another value on each side" if alone or folder and keys else
                                                              "changed on both sides since the last sync", ", ".join(both), other))
+    _fits_together(fleet_dir, merged, here, there, other)
     with st.alone():
         # A local save during the merge belongs in the next comparison, before even the record of what came.
         if _tree(fleet_dir, fleet_name, key) != here:

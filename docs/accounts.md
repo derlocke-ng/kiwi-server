@@ -51,6 +51,9 @@ On a controller, `join` leaves it to the control node: a job there does it at on
 The sign-up page is at `https://id.<machine>.<domain>/join`. It opens on the VPN only. For people who are not on your VPN there is an app of
 its own: [public accounts](#public-accounts).
 
+Under **New account…**, leave **Display name** blank to use the account name.
+An admin can change it later under **⋮ → Display name…** in the account's row.
+
 ### From a CSV file
 
 In **Accounts**, choose **⋮ → Import CSV…**, or run

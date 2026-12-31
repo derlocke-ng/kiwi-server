@@ -2,7 +2,11 @@
 alone (backlog 473)."""
 import io
 import os
+import shutil
+import socket
 import subprocess
+import tempfile
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -189,8 +193,43 @@ class TestOffsiteSftp(unittest.TestCase):
         with self.assertRaises(KiwiError):
             offsite.fetch(self.URL, "u1", "pw", runner=place)                  # (none confirmed: nothing goes there)
 
+    @unittest.skipUnless(shutil.which("sshd") and shutil.which("sftp") and (os.geteuid() or os.path.isdir("/run/sshd")), "no sshd here")
+    def test_a_real_server_says_what_is_wrong(self):
+        """A wrong password read "sftp: Connection closed" under the address: `sftp -q` keeps ssh's own words back (Kiwi's trial, 31
+        Dec 2026), and a changed host key read the same."""
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        for n in ("hk", "other"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(d, n)], check=True)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        with open(os.path.join(d, "conf"), "w") as f:
+            f.write("HostKey %s/hk\nPidFile none\nListenAddress 127.0.0.1\nPort %d\nStrictModes no\nPasswordAuthentication yes\n"
+                    "KbdInteractiveAuthentication no\nUsePAM no\nSubsystem sftp internal-sftp\n" % (d, port))
+        server = subprocess.Popen([shutil.which("sshd"), "-D", "-e", "-f", os.path.join(d, "conf")], stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        for _ in range(200):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.05)
+        self.enterContext(mock.patch.dict(os.environ, KIWI_SERVER_BIN=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                                                   "bin", "kiwi-server")))
+        url, key = "sftp://127.0.0.1:%d/kiwi" % port, lambda n: util.read_text(os.path.join(d, n + ".pub"))
+        for name, want, said in (("hk", "offsite-login", "user name and password"), ("other", "offsite-host-key", "another host key")):
+            with self.subTest(want), self.assertRaises(KiwiError) as e:
+                offsite.names(url, "nobody-here", "wrong pw", host_key=" ".join(key(name).split()[:2]))
+            self.assertTrue(util.named(e.exception, want), e.exception)
+            self.assertIn(said, str(e.exception))
+        server.kill()
+        server.wait()
+        with self.assertRaises(KiwiError) as e:
+            offsite.names(url, "nobody-here", "wrong pw", host_key=" ".join(key("hk").split()[:2]))
+        self.assertTrue(util.named(e.exception, "offsite-unreachable"))
+        self.assertIn("refused", str(e.exception))                                  # (ssh's reason, not sftp's "Connection closed")
+
     def test_the_confirmed_key_stays_with_the_restored_network(self):
-        import tempfile
         d = self.enterContext(tempfile.TemporaryDirectory())
         path = os.path.join(d, "fleet.yaml")
         with open(path, "w") as f:

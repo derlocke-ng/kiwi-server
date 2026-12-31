@@ -98,7 +98,7 @@ class TestJobQueue(QueueBase):
         key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9q"
         fleet = config.Fleet.load(self.c.fleet_path)
         for n in ("b", "c"):
-            fleet.hosts.setdefault(n, mock.Mock())
+            fleet.hosts.setdefault(n, mock.Mock(boot_ssh_disk=False))
         self.enterContext(mock.patch.object(config.Fleet, "load", lambda *a, **k: fleet))
         self.enterContext(mock.patch.object(cli, "boot_systems", lambda f, names=(): [type("H", (), {"name": n}) for n in HOSTS]))
         states = {"c": "down"}

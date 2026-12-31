@@ -32,13 +32,15 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   machines on site run one each.
 - **Boot SSH** runs in the initramfs and takes only the machine's LUKS password. Tang normally opens the disk.
   The switch sets `unlock.ssh: true` or `unlock.ssh: false`. A machine's choice takes precedence over one under
-  `defaults:`. Without either choice, an encrypted server uses Boot SSH if it is the control node, has no Tang
-  servers or reaches one of them through an SSH tunnel, also when that one is only the spare way.
+  `defaults:`. Without either choice, an encrypted server has no Boot SSH only where Tang opens every start of it without a
+  person: *At boot* is *Automatic*, it is not the control node, and each of its Tang servers is on its own LAN. *On demand* and
+  *Planned restarts* keep it: a person opens those starts, and with a dead control node only the phone's unlock kit does, over
+  Boot SSH. A Tang server that it reaches through an SSH tunnel or a master's port forward keeps it too, also when that one is
+  only the spare way. A master's gate knows only the WireGuard endpoints of now and forgets them with its container, and a
+  machine at its boot prompt has no WireGuard (`config._opens_after`). The same goes for a Tang server on a master.
   To find machines that would wait for one another, Kiwi starts with machines that have Boot SSH, machines without
   an encrypted disk and masters that run in RAM. It adds any machine that can get enough replies from that set to
-  meet `unlock.threshold`. The master whose port forward leads to a Tang server has to be in the set as well: two
-  rented masters that reach the one Tang server at home through each other would both wait. A ring outside the fleet
-  counts as a reply too. Kiwi repeats this until the set stops growing. It turns on Boot SSH for the encrypted
+  meet `unlock.threshold`. A ring outside the fleet counts as a reply too. Kiwi repeats this until the set stops growing. It turns on Boot SSH for the encrypted
   servers still waiting unless you turned it off.
   A new machine keeps Boot SSH through its first boots. An apply takes it out by itself after Tang has unlocked the
   disk at a start, with the binding that is still there. The boot system says so (`bootopen.py`); a check on the
@@ -47,27 +49,65 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   does not stop this as long as enough others answer. Where more than one has to answer, the emergency key may have
   opened that start, and Clevis does not say which part of the binding it was. So each of its Tang servers says for how
   long its emergency key has surely not answered (`quiet` in `tangkeys.SCRIPT`); all of them have to cover the time since
-  that start. One that cannot be asked, or that started since, cannot say it, and Boot SSH stays.
+  that start. One that cannot be asked, or that started since, cannot say it, and Boot SSH stays. Neither can one that opened
+  its emergency key and did not see it closed: that counts from the first look that finds it closed.
   Until then each apply keeps Boot SSH up to date, with the controllers' keys of now, and counts as done. A start
   with Self-unlock on, or a new binding, waits for the next start.
-  As long as the new way into a disk has opened no start, the old way stays, Boot SSH or the old Tang binding. When a
-  machine comes to need Boot SSH, whether you switched it on or not, Apply installs it before the old Tang binding goes. So
-  it does for a machine whose Boot SSH is out already when its Tang servers get another address, route or threshold: no start
-  has shown that its boot system reaches them there. If the installation fails, the old binding stays, the apply fails and the
-  next one tries again. New Tang keys at the same address bring nothing back. On CoreOS and uCore the installation is only
-  staged: the deployment that runs has no Boot SSH, and a power cut can lose the staged one. There the old binding, or the last
-  one of a machine that has no Tang server any more, stays until a start had Boot SSH. The apply is done all the same;
-  `secrets/unlock_next_start.json` has what waits and since when, the machine's page and `kiwi-server status` say it, and
-  after that start the machine counts as changed until an apply has finished it.
-  The machine's own agent, which binds its disk to other Tang servers by itself, does not while its Boot SSH is out or waits
-  for a start (`unlock.agent_may_move`): the control node does it then, Boot SSH first. On Debian and Armbian a new boot image
-  is on the disk (`sync`) before an apply goes on.
+  As long as the new way into a disk has opened no start, the old ways stay: Boot SSH, each old Tang binding, and the TPM's
+  slot of a machine from the starter stick. When a machine comes to need Boot SSH, whether you switched it on or not, Apply
+  installs it before any of them goes. So it does for a machine whose Boot SSH is out already when its Tang servers get another
+  address, route or threshold: no start has shown that its boot system reaches them there. That does not wait for the new
+  Tang servers to answer (`unlock.another_way`). If the installation fails, the old
+  binding stays, the apply fails, no update restarts the machine, and the next apply tries again. New Tang keys at the same
+  address bring nothing back. On CoreOS and uCore the installation is only staged: the deployment that runs has no Boot SSH, and
+  a power cut can lose the staged one. An OS update that is staged beside it says nothing: the deployment that runs is asked too
+  (`boot-running`, `boot-clean`). There the old ways stay until a start had Boot SSH, also those of a machine that has no
+  Tang server any more. The apply is done all the same. The machine's page and `kiwi-server status` say what waits, and after
+  that start the control node finishes it by itself (`Control.bind_tick`). Without one the machine counts as changed until an
+  apply has finished it.
+  Whether Boot SSH is in the boot system that a machine starts now is one word for each machine in what the network remembers
+  (`unlock.BOOT_SSH`). It is there only when the running boot system was looked at and had it, and out only when it was seen out.
+  Everything else means "not sure": being installed or taken out, staged, failed, cut off, no word, a file that cannot be read.
+  Then nothing that opens the disk goes. The word for "not sure" is written before an attempt begins, and only a look that
+  confirms it changes that. On CoreOS and uCore the deployment itself names what went into its boot system, as its files in
+  `/etc` outlive a power cut that loses it. A restored network backup brings none of these words back, and a machine that was
+  installed anew loses its word when it reports.
+  **A Tang server moves or leaves.** Jobs for several machines and the control node's own round take turns (`rings.in_turn`):
+  first the machines that get a Tang server, then those whose disk is bound anew, last the one that gives it up. If a disk is still
+  bound to it then (`secrets/tang_bound.json`, `on`), the one that gives it up is left out, and the job names whom it still opens.
+  Applied alone it goes through with a warning: a machine that is gone for good must not hold it up. That apply, *Remove* and
+  *Erase and remove* first put Boot SSH back on the machines that only this one unlocks, before its Tang keys go. Those that do
+  not answer are named: they wait at their screens until an apply.
+  **A Tang server that was installed anew without its keys** makes new ones and says so (`made` in `tangkeys.SCRIPT`). The disks
+  bound to it are noted (`lost`). Their agents cannot open them for a new binding and report that, and the control node then
+  puts Boot SSH back and binds them with their LUKS passwords (`Control.bind_tick`). One that lost its keys without an apply is
+  seen in its report: it is to answer for a machine always and has no key for it, or the list of the keys it has lacks that
+  machine's (`said keys` in `tangkeys.SCRIPT`; On demand it is silent with the key and without it). Each key is named there by the
+  first 16 characters of its thumbprint. A list that was cut off says nothing, nor does one from less than two minutes after the
+  control node heard a key, nor a Tang server that does not answer; in a rotation the key before is still on the list. The
+  emergency key counts only while the disk is bound with one: nobody asks for one from before again, so it would be missed for ever
+  (`Control._keyless`, `tangkeys.missing`). A PC's key is asked for with its profile, every five minutes, and made then.
+  An apply notes on the machine which keys it bound each disk to, and the sum of the token that it saw there afterwards
+  (`unlock.bound_note`, `rings.bound`). The machine's agent leaves such a binding alone and asks no Tang server about it, which may
+  be silent for that machine: before, it bound the same keys once more, and On demand it said that a restart needs the LUKS password.
+  With another token on the disk, or without that note, it binds anew.
+  The machine's own agent, which binds its disk to other Tang servers by itself, does not unless Boot SSH is there
+  (`unlock.agent_may_move`): the control node does it then, Boot SSH first. It still binds new Tang keys, for exactly the way the
+  disk is bound now: servers, addresses, threshold and emergency key. What the control node remembers, and the files that it gave
+  the agent, can be older than the removal. So the removal leaves a mark on the machine before anything goes
+  (`unlock.BOOT_SSH_OUT`), and with it the agent binds new keys only. The mark goes when Boot SSH was seen in the boot system
+  that runs. The agent notes a new binding before it makes one and looks for the mark after that, and a removal that finds such a
+  note stops. A spare control node that takes over with its own copy starts without these words, as a restored network does.
+  An app's runbook on CoreOS does not go back to an OS image without Boot SSH while the disk's binding has opened no start.
+  The control node also puts Boot SSH back where a machine needs it from now on, with or without a phone in the network
+  (`unlock.boot_keys_left`): a spare that became the control node, *At boot* set to *On demand*, its last Tang server gone.
+  On Debian and Armbian a new boot image is on the disk
+  (`sync`) before an apply goes on.
   A machine without Boot SSH that does not answer is shown as unreachable with "it may wait for its Tang servers, or its
   LUKS password at its screen". Switching Boot SSH off yourself needs no Tang check. Add and the first questions never write
-  `unlock.ssh`: it is a person's word alone.
-  `secrets/unlock_controllers.installed.json` has the controllers' keys in each boot system, and `false` for a
-  machine whose Boot SSH was taken out. A machine that is not in it counts as having it. New install media and the
-  first apply of a new machine take the `false` away.
+  `unlock.ssh`: it is a person's word alone. The one exception is a rented master in a network whose `defaults:` switch Boot SSH
+  off: it gets `ssh: true`, as nobody is at its screen.
+  `secrets/unlock_controllers.installed.json` has the controllers' keys in each boot system.
   `unlock.boot_ssh_off` removes the SSH server, its login keys, its host key and the tunnel key from the boot system.
   On CoreOS and uCore this takes effect at the next boot. The previous deployment keeps it until the next OS update. Every
   apply looks again, so a deployment of before that is back (a rollback, a power cut before the change was written) is cleaned.
@@ -201,13 +241,27 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
 - **Rotate keys** of a Tang server (`rotate ring`): every machine bound to it gets a new key of its own there (`new`), and its
   disks, data disks too, are bound to it with the LUKS password. A binding made anew is proven while the Tang servers answer
   for the machine for two minutes, also where its At boot keeps them silent ([Data disks](disks.md)). Bound is what the
-  disk's Clevis tokens say. The key before goes when that machine is bound anew (`done`); the old general keys go at the end,
-  never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
+  disk's Clevis tokens say. With an emergency key Clevis opens the disk by either part of its policy and does not say by which: so
+  the part with the required Tang servers is asked alone, on the machine itself (`required_open` in `luks.TANG_ROOM`), and the old
+  binding goes only when that part opens. The control node's scripts, the machine agent and Kiwi Agent do the same. The key
+  before goes when that machine is bound anew (`done`); the old general keys go at the end, never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
   rotation: Kiwi Agent binds a PC anew only while its key answers.
 - **A PC or laptop whose disk was copied** (`rotate tang NAME`, 30 December 2026): a new key on each of its Tang servers (`new`), which
   its next profile names. Kiwi Agent binds the disk to it by the binding it has and says which policy the disk is bound to
-  (`bound_to`, agent 74). Only then does the control node take the key before out (`done`). Until then both answer as one, so a PC that is
+  (`bound_to`, agent 76). Only then does the control node take the key before out (`done`). Until then both answer as one, so a PC that is
   away keeps opening. Its page says what it waits for.
+- A power cut in the middle of a new binding leaves two of them on the disk. The next apply keeps one that opens the disk and removes
+  the others before it makes a new one: a header of 16 KB has no room for a third. Where the bindings cannot be
+  listed after that, no other one is made.
+- A data disk's Tang servers are asked first, with a value sealed by the new policy (`tang_answers`): while a required one is away, no
+  binding is made and the header is not written, however often the control node tries again. They answer for the machine for these two
+  minutes, also beside a Tang server that reaches it by a forwarded port alone. A first binding that is not proven after all is removed.
+  Without a proven one the disk keeps its key file until the next apply. (The machine agent and Kiwi Agent do not ask first.)
+- A LUKS1 disk without a binding makes `clevis luks list` fail: it counts as one without a binding (`unlock.BINDS`); any other disk that
+  cannot be read is left as it is. The header of a LUKS1 system disk has no tokens, so its apply cannot note the keys of its binding:
+  the machine agent takes a binding with the right Tang servers for right at its first look, and notes the keys then.
+- A Tang server that stands twice in `unlock.rings` counts once (`config.disk_unlock`); a number of required servers that was right
+  only with the repeat becomes the number of servers there are. The file is left as it is; a changed list with a repeat is refused.
 - The general key stays for the control node's secret store (`unlock.control`).
 
 Tried on 25 December 2026 with our Tang image and Clevis: a key out answers nothing at once, without a restart; back in, the
@@ -369,6 +423,26 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
 - Several required Tang servers on machines that must be up for the PC to boot say "everything runs": a missing one makes it wait,
   and Unlock disk opens it anyway.
 - Kiwi Agent binds the disk and keeps the binding right (`clientagent.unlock_tree`). It takes no part in when the PC may unlock:
+  that is the Tang servers' folder. Where its Tang servers lost their keys, the old binding opens the disk no more: it binds with
+  the LUKS password that the network keeps for a managed PC, once the new keys answer. Another PC's person binds it once more
+  (`kiwi-client-agent bind`).
+- Kiwi Agent removes a PC's binding only when its profile says so (`unbind yes`: no Tang servers in its settings). A profile without a
+  policy means that the control node could not work it out: the binding stays, and no new one is made before the next profile with a
+  policy (`unlock.hold`). An agent older than 75 still takes a missing policy for no Tang servers. It gets its profile all the same, and
+  with it the newer agent: held back, it would get no VPN change either until the policy is known, which can take until a person corrects
+  the settings (a Tang server that no machine runs, more required than named, no static address and no `unlock.via`). The binding for
+  away from home goes the same way: only `unbind_away yes` removes it.
+- Before a new binding Kiwi Agent notes the disk's key slots, the policy and the binding to be replaced (`unlock.before`). The note goes
+  only when one binding is left, also after a Clevis call that failed. After a power cut in the middle it keeps the
+  new binding when the old one is gone, or when its Tang servers open the disk now; else the old one, when that opens it. When neither
+  does, both stay, and it asks again after five minutes. Where the disk was unbound and only the notes are left, they go. While a profile
+  is applied, none counts as applied: one that was interrupted is applied again.
+- The slot for away from home is noted for itself (`away.slot`, and `away.rollback` before it is made). It never counts as something a new
+  binding left, as another way to open the disk, or as proof that the network's old LUKS password may go: On demand nothing answers for
+  it, and it goes with its switch.
+- Not solved: a PC's Tang server that its settings no longer name stops answering for it at once, before the PC has its new binding; and
+  with a LUKS header of 16 KB two required servers with the emergency key leave no room for a new binding, so the old one stays
+  (seen together in the lab, 31 December 2026: the PC then asks for its LUKS password). Installs since 30 December have a larger header.
   that is the Tang servers' folder. To bind the disk anew it needs the binding it has, also On demand: while a reporting PC is bound to
   an older policy than its profile has, the control node lets its Tang servers answer for it for ten minutes, three times at most
   for one policy, and no longer than until it is bound (`Control.pc_bind_tick`). Only a report of the PC itself begins that, signed with its key

@@ -1,0 +1,17 @@
+#!/bin/bash
+# An app that runs as a fixed user ID cannot write its data folder where Kiwi's own user has another one (another user of the machine
+# has 1000, as on many cloud images). Runs as root before the container starts. It never keeps the container from starting.
+owner=$(id -u -- {{ service_user | shquote }} 2>/dev/null) || exit 0
+app=$1
+shift
+[[ $owner != "$app" ]] || exit 0
+
+# only empty folders that Kiwi made, beside this script, in a folder of root's
+parent=${0%/*}
+[[ ! -L $parent && -O $parent ]] && cd -- "$parent" || exit 0
+for dir in "$@"; do
+    [[ -d $dir && ! -L $dir && $(stat -c %u "$dir") == "$owner" && $(find "$dir" -maxdepth 0 -empty -print) ]] || continue
+    # the machine's own user with the app's ID must not get in: closed before the owner changes
+    chmod go-rwx . && chown -h --from="$owner" "$app:$app" "$dir"
+done
+exit 0

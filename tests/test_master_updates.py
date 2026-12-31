@@ -89,6 +89,13 @@ class TestTheControlNodesWord(Base):
                 raise OSError("refused")
             return mock.MagicMock(__enter__=lambda s: mock.Mock(status=200), __exit__=lambda *a: None)
         with mock.patch.object(controlmod.Control, "locked", lambda _self: False), mock.patch("urllib.request.urlopen", urlopen):
+            # its Tang server is brought to it over Boot SSH: no word, and no restart, while that is not known to be there
+            for word in ("", "try", "off", "install", "replace"):
+                unlock._boot_ssh_is(f.hosts["sorbet"], word)
+                c._reads.clear()
+                self.assertIsNone(c.opens_line("sorbet"), word)
+            unlock._boot_ssh_is(f.hosts["sorbet"], "keys")      # (there, and other keys come with its next start)
+            c._reads.clear()
             kind, at, sign = c.opens_line("sorbet").split(" ")
             self.assertEqual((kind, at), ("opens", "1000"))
             self.assertEqual(sign, agent.opens_signature(agent.key(f, f.hosts["sorbet"]), "sorbet", 1000))
@@ -117,6 +124,9 @@ class TestTheControlNodesWord(Base):
             write(os.path.join(self.tmp, "secrets", "luks", "sorbet.key"), "words of the disk\n")
             self.assertIsNone(line())                           # it would not know whom it sends the password to
             write(unlock._known_hosts(h), "[203.0.113.40]:2222 ssh-ed25519 AAAAbootkey\n")
+            unlock._boot_ssh_is(h, "try")                       # its Boot SSH was not made: it would wait there for nobody
+            self.assertIsNone(line())
+            unlock._boot_ssh_is(h, "there")
             self.assertEqual(line().split(" ")[:2], ["opens", "1000"])
         # an update may restart it when its own guard agrees; without a control node a person has to be there, as before
         from kiwiserver import careful

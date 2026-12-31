@@ -142,6 +142,17 @@ def find_cli():
     return shutil.which("kiwi-server")
 
 
+def installed_version():
+    """The release that lies on this computer now, "" when it cannot be read: an update puts it under an app that is open."""
+    import kiwiserver
+    try:
+        with open(os.path.join(os.path.dirname(kiwiserver.__file__), "__init__.py"), encoding="utf-8") as fh:
+            found = re.search(r'(?m)^VERSION = "([^"]+)"', fh.read())
+    except OSError:
+        return ""
+    return found.group(1) if found else ""
+
+
 # the commands that only read, which the resident kiwi-server (`kiwi-server agent`) answers without
 # starting a new one; its socket is only this user's
 AGENT_READS = {("list",), ("logins",), ("version",), ("names",), ("validate",), ("secrets", "status")}
@@ -433,6 +444,11 @@ class FleetDoc:
     def remove_host(self, name):
         self.data["hosts"].pop(name, None)
         self.dirty = True
+
+    def renamed_only(self):
+        def without_label(data):
+            return dict(data, defaults={k: v for k, v in (data.get("defaults") or {}).items() if k != "network_label"})
+        return self.data != self.base and without_label(self.data) == without_label(self.base)
 
     def save(self, path=None):
         self.path = path or self.path
@@ -983,7 +999,10 @@ class Form:
             btn.add_css_class("flat")
             btn.connect("clicked", lambda *_: self.pick_file(row))
             row.add_suffix(btn)
-        if field.get("apply"):
+        if field["path"] == ("network_label",):
+            # Keep control characters until Save can explain why they are refused.
+            row.connect("changed", lambda r: self.write(field, r.get_text() or None))
+        elif field.get("apply"):
             # writing this field rebuilds the form (the module list): commit on Enter
             # or the apply button, not on every keystroke
             row.set_show_apply_button(True)
@@ -3717,7 +3736,8 @@ class AccountsDialog(OffboardPages, Area):
         self.handlers = {
             "signup-accept": lambda rest: self.answer("accept", rest), "signup-deny": lambda rest: self.answer("deny", rest),
             "invite-revoke": lambda rest: self.answer("revoke", rest), "invite-make": self.make_invite,
-            "account-new": lambda kind, typed: self.create(typed.get("name", ""), kind), "account-link": self.reset_link,
+            "account-new": lambda kind, typed: self.create(typed.get("name", ""), kind, typed.get("display", "")),
+            "account-display": self.edit_display, "account-update": self.update_display, "account-link": self.reset_link,
             "account-delete": self.delete, "sso-public": lambda rest: self.single_sign_on(rest, ["--public"]),
             "account-disable": lambda rest: self.switch("disable", rest), "account-enable": lambda rest: self.switch("enable", rest),
             "account-erase": lambda name, typed=None: self.erase(name or (typed or dict()).get("name", "")),
@@ -3867,11 +3887,29 @@ class AccountsDialog(OffboardPages, Area):
         page.connect("hidden", lambda *_: self.load())      # asking again replaces the whole view, including the one-time links
         self.push(page)
 
-    def create(self, name, kind=""):
-        name = name.strip().lower()
-        if name:
-            self.act(["create", name] + self.of(kind), "Account made", ("The account is made", "link", "Hand this reset link to its person: it sets "
-                                                        "the password or a passkey. It works for a day, once."))
+    def create(self, name, kind="", display=""):
+        try:
+            args = addone.create_args(name, display)
+        except KiwiError as e:
+            return self.win.toast(str(e))
+        self.act(args + self.of(kind), "Account made",
+                 ("The account is made", "link", "Give this reset link to the person. It works once within a day."))
+
+    def edit_display(self, name):
+        display = next(p["display"] for p in self.people_now if p["name"] == name)
+        place = uimod.account_display_place(name, display)
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], local=self.handlers))
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.push(Adw.NavigationPage(child=tb, title=place["title"]))
+
+    def update_display(self, name, typed):
+        try:
+            display = addone.account_display(typed["display"])
+        except KiwiError as e:
+            return self.win.toast(str(e))
+        self.act(["update", name, display or name], "The display name for %s has changed." % name)
 
     def delete(self, rest):
         kind, name = uimod.account_kind(rest)
@@ -4005,12 +4043,12 @@ class AccountsDialog(OffboardPages, Area):
             page.add(g)
         if people is not None:
             g = Adw.PreferencesGroup(title="The accounts")
-            new = Adw.EntryRow(title="New account: a name")
+            new = Adw.EntryRow(title="Account name")
+            display = Adw.EntryRow(title="Display name")
             new.set_show_apply_button(True)
-            new.connect("apply", lambda e: self.act(["create", e.get_text().strip().lower()], "Account made",
-                                                    ("The account is made", "link", "Hand this link to its person: it sets the password or a "
-                                                     "passkey. It works for a day, once.")))
+            new.connect("apply", lambda e: self.create(e.get_text(), display=display.get_text()))
             g.add(new)
+            g.add(display)
             for p_ in sorted(people, key=lambda x: (x.get("name") or [""])[0]):
                 name = (p_.get("name") or [""])[0]
                 row = Adw.ActionRow(title=name, subtitle=(p_.get("displayname") or [""])[0])
@@ -4025,6 +4063,19 @@ class AccountsDialog(OffboardPages, Area):
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=4, margin_bottom=4,
                               margin_start=4, margin_end=4)
                 pop = Gtk.Popover(child=box)
+                change = Gtk.Button(label="Display name…", css_classes=["flat"])
+
+                def edit(_b, n=name, shown=(p_.get("displayname") or [name])[0], menu=pop):
+                    menu.popdown()
+                    dlg = Adw.AlertDialog(heading="Display name", body=n)
+                    entry = Gtk.Entry(text=shown)
+                    dlg.set_extra_child(entry)
+                    dlg.add_response("cancel", "Cancel")
+                    dlg.add_response("save", "Save")
+                    dlg.connect("response", lambda _d, r: r == "save" and self.update_display(n, {"display": entry.get_text()}))
+                    dlg.present(self.win)
+                change.connect("clicked", edit)
+                box.append(change)
                 erase = Gtk.Button(label="Erase everywhere…", halign=Gtk.Align.FILL, css_classes=["flat"],
                                    tooltip_text="All app data, then the account")
                 erase.connect("clicked", lambda _b, n=name, p=pop: (p.popdown(), EraseDialog(self, n).present(self)))
@@ -5604,9 +5655,41 @@ class AddForm:
         if sheet.get("note"):
             self.groups.append(Adw.PreferencesGroup(description=sheet["note"]))
         self.rows = {w.ks_field: w for g in self.groups for w in below(g) if getattr(w, "ks_field", None)}
+        self.hidden = set()
+        if "new_account" in self.rows:
+            self.rows["person"].connect("notify::selected", self.account_rows)
+            if "manage" in self.rows:
+                self.rows["manage"].connect("notify::active", self.account_rows)
+            self.account_rows()
         preset = next((f for _t, f in self.asked if f["name"] == "preset"), None)
         if preset is not None:
             self.rows["preset"].connect("notify::selected", lambda r, _p: self.tick(preset["options"][r.get_selected()]["apps"]))
+
+    def account_rows(self, *_):
+        new = self.fields["person"]() == addone.NEW_ACCOUNT
+        controller = "manage" not in self.fields or bool(self.fields["manage"]())
+        self.hidden = set()
+        for _title, f in self.asked:
+            if f.get("when"):
+                visible = new and (f["when"] != "new_controller" or controller)
+                self.rows[f["name"]].set_visible(visible)
+                if not visible:
+                    self.hidden.add(f["name"])
+
+    def use_account(self, name):
+        """Keep the other rows in place when only the account was made."""
+        person = self.rows["person"]
+        options = next(f["options"] for _t, f in self.asked if f["name"] == "person")
+        at = len(options) - 1
+        options.insert(at, {"value": name, "label": name})
+        self.fields["person"] = lambda: options[person.get_selected()]["value"]
+        person.get_model().splice(at, 0, [name])
+        person.set_selected(at)
+        for key in ("new_account", "display"):
+            self.rows[key].set_text("")
+        if "role" in self.rows:
+            self.rows["role"].set_selected(0)
+        self.account_rows()
 
     def apps_group(self, p):
         """The apps by what they are for, each category a row that opens; those with an app that is on stand open."""
@@ -5633,12 +5716,12 @@ class AddForm:
             ex.set_expanded(any(n in on for n in names))
 
     def values(self):
-        return {k: get() for k, get in self.fields.items()}
+        return {k: get() for k, get in self.fields.items() if k not in self.hidden}
 
     def lacks(self):
         """The first field that has to be filled in and is not, by its title, or ""."""
         v = self.values()
-        return next((t for t, f in self.asked if f.get("required") and not str(v.get(f["name"]) or "").strip()), "")
+        return next((t for t, f in self.asked if f.get("required") and f["name"] not in self.hidden and not str(v.get(f["name"]) or "").strip()), "")
 
 
 class AddMachineDialog(Adw.Dialog):
@@ -5981,8 +6064,8 @@ class SetupWizard(Adw.Dialog):
         else:
             row = (Adw.PasswordEntryRow if q.get("secret") else Adw.EntryRow)(title=q["label"])
             row.set_text(str(q.get("default") or ""))
-            # (a password as typed, blanks too: setup.make cuts them off a key, never off a password)
-            get = (lambda r=row: r.get_text()) if q.get("secret") else (lambda r=row: r.get_text().strip())
+            # Keep passwords as typed and let setup.check see any control characters in the name.
+            get = row.get_text if q.get("secret") or q["id"] == "network_label" else (lambda r=row: r.get_text().strip())
         if q.get("help") and not plain:
             row.add_suffix(help_button(q["help"], DOCS + "README.md"))
         (into if into is not None else self.get)[q["id"]] = get
@@ -6666,6 +6749,36 @@ class ControlSetupDialog(Adw.Dialog):
         return False
 
 
+def account_scroll(child, extra):
+    """Keep the buttons within reach when account rows or a reset link make a page taller."""
+    if not extra:
+        return child
+    return Gtk.ScrolledWindow(child=child, propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+
+
+def account_reset(win, data, box=None):
+    """Only the answer to Add gets this link. Copy just the link, never the device code."""
+    link = data.get("reset_link")
+    if not link:
+        return
+    text = "Give this reset link to %s. It works once within a day." % data["person"]
+    if data.get("used"):
+        text += " " + uimod.used_text(data["used"])
+    row = Adw.ActionRow(title="Reset link", subtitle=link, use_markup=False, subtitle_lines=0)
+    copy = Gtk.Button(label="Copy", valign=Gtk.Align.CENTER)
+    copy.connect("clicked", lambda *_: (win.get_clipboard().set(link), copy.set_label("Copied")))
+    row.add_suffix(copy)
+    group = Adw.PreferencesGroup(description=text)
+    group.add(row)
+    if box is None:         # only the account was made
+        dlg = Adw.AlertDialog(heading="Reset link")
+        dlg.set_extra_child(group)
+        dlg.add_response("close", "Close")
+        dlg.present(win)
+    else:
+        box.append(group)
+
+
 class DeviceDialog(Area):
     """The phones and computers on the VPN and the people's computers, with one Add a phone or computer
     (kiwiserver.addone, the owner 8 Dec 2026): what it is, then only what that kind needs, then its code."""
@@ -6787,12 +6900,12 @@ class DeviceDialog(Area):
         self.nav.push(self.step_page(place["sub"] or place["title"], self.win.ui_draw(place["parts"], local=here)))
 
     @staticmethod
-    def step_page(title, widgets):
+    def step_page(title, widgets, account=False):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         for w in widgets:
             box.append(w)
-        return Adw.NavigationPage(title=title, child=Adw.Clamp(child=box, maximum_size=640))
+        return Adw.NavigationPage(title=title, child=account_scroll(Adw.Clamp(child=box, maximum_size=640), account))
 
     def show_form(self, kind):
         self.nav.push(self.form_page(kind))
@@ -6825,7 +6938,7 @@ class DeviceDialog(Area):
         if "vpn" in rows:
             rows["vpn"].connect("notify::active", lambda sw, _p: [w.set_sensitive(sw.get_active()) for w in (self.group, self.traffic) if w is not None])
         self.traffic_shown()
-        return self.step_page(place["sub"] or place["title"], self.form.groups + [self.note, self.go])
+        return self.step_page(place["sub"] or place["title"], self.form.groups + [self.note, self.go], account="new_account" in rows)
 
     def picked_group(self):
         """The group that is chosen ("none": No group), "" where none is asked."""
@@ -7078,8 +7191,8 @@ class DeviceDialog(Area):
                 return
             note.set_label(why)
             note.set_visible(True)
-        if v.get("manage"):
-            return self.by_control_node("desktop", name, v.get("group"), v.get("traffic"), failed)
+        if v.get("manage") or v.get("person") == addone.NEW_ACCOUNT:
+            return self.by_control_node(self.form_kind, name, v.get("group"), v.get("traffic"), failed)
         traffic = v.get("traffic") or addone.traffic_default(self.form_kind)        # (without a master neither is asked)
         self.add_computer(name, bool(v.get("vpn")), traffic == "everything", v.get("group"), failed, managed=self.form_kind == "managed")
 
@@ -7126,12 +7239,20 @@ class DeviceDialog(Area):
         threading.Thread(target=work, daemon=True).start()
 
     def by_control_node(self, kind, name, group, traffic, failed):
-        """A controller (a desktop, or a computer with only its VPN): `kiwi-server control add … --manage`, made by the
-        control node, which also checks that its group opens the admin pages. Then this copy is brought up to date,
-        and its join code or its config is shown with its invite."""
-        win = self.win
-        args = ["control", "add", win.doc.path, kind, name, "--manage", "--porcelain"] + \
-            (["--person", self.person_typed()] if self.person_typed() else []) + (["--traffic", traffic] if traffic else []) + (["--group", group] if group else [])
+        """The control node makes a controller or a device with a new account. Then this copy catches up."""
+        win, values = self.win, self.form.values()
+        manage = bool(values.get("manage"))
+        args = ["control", "add", win.doc.path, kind, name, "--porcelain"] + addone.person_args(values, manage)
+        if manage:
+            args.append("--manage")
+        if kind in ("desktop", "managed") and not values.get("vpn"):       # (as the page: its switch counts for a controller too)
+            args.append("--no-vpn")
+        if traffic:
+            args += ["--traffic", traffic]
+        if group:
+            args += ["--group", group]
+        if kind == "phone" and manage:
+            args += ["--tunnel-choice", "on" if values.get("tunnel_choice") else "off"]
 
         def work():
             rc, out, err = run_cli(win.cli, args, timeout=600)
@@ -7139,10 +7260,13 @@ class DeviceDialog(Area):
 
         def done(rc, out, err):
             try:
-                data = json.loads(out) if rc == 0 else {}
+                data = json.loads(out)
             except ValueError:
                 data = {}
-            if not data.get("name"):
+            if rc or not data.get("name"):
+                if data.get("person"):
+                    self.form.use_account(data["person"])
+                    account_reset(win, data)
                 why = (err.strip().replace("error: ", "").splitlines() or ["the control node did not answer"])[-1]
                 if told(err, why, "not-joined", "join it first"):
                     why = "A controller is made by the control node, and this controller belongs to none (Controllers)."
@@ -7150,12 +7274,14 @@ class DeviceDialog(Area):
                 return False
 
             def shown():
-                if kind == "vpn":
-                    self.done(0, "", name, invite=False, computer=True)
+                if kind in ("phone", "vpn"):
+                    self.done(0, "", name, computer=kind == "vpn", created=data)
                 else:
-                    ComputerJoinDialog(win, name, code=data.get("join_code")).present(win)
+                    ComputerJoinDialog(win, name, code=data.get("join_code"), created=data).present(win)
                 if data.get("invite"):
                     InviteDialog(win, data["invite"], data.get("invite_qr") or "").present(win)
+            if kind == "phone" and manage:
+                return self.phone_code(rc, out, err, addone.GO[kind])
             win.sync(pull_only=True, then=shown)
             return False
         threading.Thread(target=work, daemon=True).start()
@@ -7370,28 +7496,18 @@ class DeviceDialog(Area):
         label = self.go.get_label()
         self.go.set_sensitive(False)
         self.go.set_label("Adding…")
-        if self.form_kind == "phone" and manage:        # one QR code, made by the control node: its invite and VPN
-            args = ["control", "add", self.win.doc.path, "phone", name, "--manage", "--porcelain"] + (["--group", group] if group else []) + [
-                "--traffic", "network" if self.traffic.get_selected() == 1 else "everything",
-                "--tunnel-choice", "on" if self.tunnel_choice.get_active() else "off"] + (["--person", self.person_typed()] if self.person_typed() else [])
-
-            def made():
-                rc, out, err = run_cli(self.win.cli, args, timeout=300)
-                GLib.idle_add(self.phone_code, rc, out, err, label)
-            threading.Thread(target=made, daemon=True).start()
-            return
-        args = ["enroll", self.win.doc.path, name]
-        if group:
-            args += ["--group", group]
-        if self.traffic.get_selected() == 1:
-            args.append("--split")
-        if manage:          # a computer with only its VPN, as a controller: made by the control node, which checks its group
+        if manage or self.person_typed() == addone.NEW_ACCOUNT:
             def failed(why):
                 self.note.set_label(why)
                 self.note.set_visible(True)
                 self.go.set_label(label)
                 self.go.set_sensitive(True)
-            return self.by_control_node("vpn", name, group, "network" if self.traffic.get_selected() == 1 else "everything", failed)
+            return self.by_control_node(self.form_kind, name, group, "network" if self.traffic.get_selected() == 1 else "everything", failed)
+        args = ["enroll", self.win.doc.path, name]
+        if group:
+            args += ["--group", group]
+        if self.traffic.get_selected() == 1:
+            args.append("--split")
         invite, person = False, self.person_typed()
 
         def work():
@@ -7418,6 +7534,7 @@ class DeviceDialog(Area):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="%s: its QR code" % name, xalign=0, css_classes=["title-2"]))
+        account_reset(self.win, data, box)
         box.append(Gtk.Label(label=addone.KIWI_JOIN, wrap=True, xalign=0))
         pic = svg_picture(data.get("qr") or "", 320)
         if pic is not None:
@@ -7442,17 +7559,22 @@ class DeviceDialog(Area):
         buttons.append(close)
         box.append(buttons)
         self.go.set_label(label)
-        self.nav.push(Adw.NavigationPage(title="Its QR code", child=Adw.Clamp(child=box, maximum_size=640), can_pop=False))
+        page = account_scroll(Adw.Clamp(child=box, maximum_size=640), data.get("reset_link"))
+        self.nav.push(Adw.NavigationPage(title="Its QR code", child=page, can_pop=False))
         self.win.sync(pull_only=True)   # the control node made its one-time place on the VPN: the copy here learns it
         return False
 
-    def done(self, rc, text, name, label="Add device", invite=False, computer=False, person=""):
+    def done(self, rc, text, name, label="Add device", invite=False, computer=False, person="", created=None):
         """`person`: whose it is, said once the control node has the device."""
         def whose():
             if person:
                 self.win.set_device_person(name, person)
         conf = os.path.join(self.win.doc.dir, "secrets", "devices", name + ".conf")
         if rc != 0 or not os.path.isfile(conf):
+            if created and created.get("person"):
+                self.form.use_account(created["person"])
+                account_reset(self.win, created)
+                text = "The account %s and device %s were created. Sync to get the VPN configuration." % (created["person"], name)
             self.note.set_label((text.replace("error: ", "").strip().splitlines() or ["It did not work."])[-1])
             self.note.set_visible(True)
             self.go.set_label(label)
@@ -7462,6 +7584,8 @@ class DeviceDialog(Area):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="%s is ready" % name, xalign=0, css_classes=["title-2"]))
+        if created:
+            account_reset(self.win, created, box)
         untold = jobsummary.untold_words(jobsummary.not_told(str(text or "").splitlines()))
         if untold:              # a master enroll did not reach: it gets the device with its next update (as the page says it)
             box.append(Gtk.Label(label=untold, wrap=True, xalign=0, css_classes=["warning"]))
@@ -7470,7 +7594,7 @@ class DeviceDialog(Area):
             close = Gtk.Button(label="Done", css_classes=["suggested-action"], halign=Gtk.Align.CENTER)
             close.connect("clicked", lambda *_: self.finish())
             box.append(close)
-            self.nav.push(Adw.NavigationPage(title="Ready", child=box, can_pop=False))
+            self.nav.push(Adw.NavigationPage(title="Ready", child=account_scroll(box, created and created.get("reset_link")), can_pop=False))
             if person:
                 self.win.sync(after_save=True, then=whose)
             return False
@@ -7522,7 +7646,7 @@ class DeviceDialog(Area):
         box.append(buttons)
         box.append(Gtk.Label(label="Whoever has the QR code or the WireGuard config is on your VPN as this device.", wrap=True,
                              xalign=0, css_classes=["dim-label", "caption"]))
-        self.nav.push(Adw.NavigationPage(title="Ready", child=box, can_pop=False))
+        self.nav.push(Adw.NavigationPage(title="Ready", child=account_scroll(box, created and created.get("reset_link")), can_pop=False))
         if text is not None and rc == 0 and text != "":
             self.win.sync(after_save=True, then=whose)      # the control node learns the new device
         if invite:                              # it may manage the network: its invite for Kiwi Server, from the control node
@@ -7600,7 +7724,7 @@ class ComputerJoinDialog(Adw.Dialog):
     invite --code`), for Kiwi Agent on the computer. A code to type or paste, never a command (the
     owner, 7 Dec 2026)."""
 
-    def __init__(self, win, name, code=None):
+    def __init__(self, win, name, code=None, created=None):
         super().__init__(title="%s: its enrolment code" % name, content_width=520)
         self.win, self.name = win, name
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18,
@@ -7623,8 +7747,10 @@ class ComputerJoinDialog(Adw.Dialog):
         self.copy = Gtk.Button(label="Copy", css_classes=["suggested-action", "pill"], visible=False, halign=Gtk.Align.CENTER)
         self.copy.connect("clicked", lambda *_: (self.get_clipboard().set(self.code), win.toast("Copied")))
         box.append(self.copy)
+        if created:
+            account_reset(win, created, box)
         self.code = ""
-        tb = Adw.ToolbarView(content=box)
+        tb = Adw.ToolbarView(content=account_scroll(box, created and created.get("reset_link")))
         tb.add_top_bar(Adw.HeaderBar())
         self.set_child(tb)
         if code:            # made a moment ago by the control node (a controller added there): no second code
@@ -7718,7 +7844,7 @@ class FolderDialog(Adw.Dialog):
 class InviteDialog(Adw.Dialog):
     """The invite link for one more computer: to copy, and as a QR code."""
 
-    def __init__(self, win, link, svg):
+    def __init__(self, win, link, svg, created=None):
         super().__init__(title="Add controller", content_width=460)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
@@ -7750,7 +7876,9 @@ class InviteDialog(Adw.Dialog):
             copy.set_label("Copied")
         copy.connect("clicked", copied)
         box.append(copy)
-        self.set_child(box)
+        if created:
+            account_reset(win, created, box)
+        self.set_child(account_scroll(box, created and created.get("reset_link")))
 
 
 def join_asks(out):
@@ -8788,6 +8916,8 @@ class Window(Adw.ApplicationWindow):
         self.computer_why = ""          # why there is no such answer
         self.open_computer = None       # the computer whose entry under Devices opens next
         self.on_network = None    # do the network's names open from this computer? None: not looked yet
+        self._listed = ""               # the network whose list was asked for last (poll)
+        self._asks_beside = set()       # the networks whose names and control node are being asked (poll)
         self.last_seen = {}       # host: when it last answered
         self.store = {}           # `secrets status --porcelain`
         self.checked = None       # when the machines last answered
@@ -8943,6 +9073,8 @@ class Window(Adw.ApplicationWindow):
         # a deletion that was cut off (the app closed, the computer off): said until it is finished, or the rest is kept
         self.delete_banner = Adw.Banner(revealed=False, button_label="Go on…", title="Deleting this network is not finished")
         self.delete_banner.connect("button-clicked", lambda *_: self.delete_network_dialog())
+        self.newer_banner = Adw.Banner(revealed=False, use_markup=False, button_label="Restart")       # (look_for_update)
+        self.newer_banner.connect("button-clicked", lambda *_: self.restart_app())
         self.empty = Adw.StatusPage(icon_name="network-server-symbolic", title="Welcome",
                                     description="The Kiwi Server app sets up and looks after your own private network: a few "
                                                 "machines, your files, photos and passwords on them, reachable from "
@@ -9020,6 +9152,7 @@ class Window(Adw.ApplicationWindow):
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_: [r.draw() for r in self.rows()])
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content_box.append(self.store_banner)
+        content_box.append(self.newer_banner)
         content_box.append(self.down_banner)
         content_box.append(self.delete_banner)
         content_box.append(self.pages)
@@ -9233,34 +9366,28 @@ class Window(Adw.ApplicationWindow):
         dlg.add_response("close", "Close")
         dlg.present(self)
 
-    def invite(self, person=""):
-        """The link for one more computer, made here (`kiwi-server control invite`), shown with
-        a button that copies it and as a QR code. `person`: whose it will be."""
+    def invite(self, person="", typed=None, finished=None):
+        """Show the new controller invite once. Keep the form open until the control node answers."""
         self.toast("Asking the control node for a link…")
-
-        def work():
-            try:
-                r = subprocess.run([self.cli, "control", "invite", self.doc.path, "--porcelain"] + (["--person", person] if person else []),
-                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-                rc, out, err = r.returncode, r.stdout, r.stderr
-            except (OSError, subprocess.TimeoutExpired) as e:
-                rc, out, err = 1, "", str(e)
-            GLib.idle_add(done, rc, out, err)
+        args = ["control", "invite", self.doc.path, "--porcelain"] + addone.person_args(typed or {"person": person}, True)
 
         def done(rc, out, err):
             try:
-                data = json.loads(out) if rc == 0 else {}
+                data = json.loads(out)
             except ValueError:
                 data = {}
-            if not data.get("link"):
-                why = (err.replace("error: ", "").strip().splitlines() or ["no link came back"])[-1]
+            if finished:
+                finished(data)
+            if rc or not data.get("link"):
+                why = (err.replace("error: ", "").strip().splitlines() or ["The control node did not send a link."])[-1]
                 dlg = Adw.AlertDialog(heading="No link", body=why[:300])
                 dlg.add_response("close", "Close")
                 dlg.present(self)
-                return False
-            InviteDialog(self, data["link"], data.get("qr") or "").present(self)
-            return False
-        threading.Thread(target=work, daemon=True).start()
+                if data.get("reset_link"):
+                    account_reset(self, data)
+                return
+            InviteDialog(self, data["link"], data.get("qr") or "", created=data).present(self)
+        run_cli_then(self.cli, args, done, timeout=600 if "--new-account" in args else 60)
 
     def no_master(self):
         """A network without a master (docs/design/no-master.md): there is no VPN."""
@@ -9704,7 +9831,6 @@ class Window(Adw.ApplicationWindow):
         recent = [path] + [p for p in load_recent() if p != path]
         save_recent(recent)
         self.rebuild_recent(recent)
-        self.title.set_subtitle(tilde(path))
         if was is None:                     # another network: what was changed and not saved in the one before is not its
             self.area_dirty.clear()
             for holder in self.area_bins.values():
@@ -9772,6 +9898,20 @@ class Window(Adw.ApplicationWindow):
         if self.saving:
             self.toast("Saving on the control node…")
             return False
+        from kiwiserver import config, form
+        for scope in ["defaults"] + self.doc.hosts():
+            path = (("defaults",) if scope == "defaults" else ("hosts", scope)) + ("unlock", "rings")
+            rings = form._at(self.doc.data, path)
+            if rings != form._at(self.doc.base, path) and (why := config.repeated_tang(rings)):
+                self.show_wrong(scope, {"unlock.rings": why})
+                return False
+        value = self.doc.get("defaults", ("network_label",))
+        if value != (self.doc.base.get("defaults") or {}).get("network_label"):
+            try:
+                self.doc.set("defaults", ("network_label",), config.network_label(value) or None)
+            except KiwiError as e:
+                self.show_wrong("defaults", {"network_label": str(e)})
+                return False
         self.undo_discard = None        # (what was saved now would be undone with it)
         where, done = self.save_on_node()
         if where == "node":
@@ -9801,7 +9941,10 @@ class Window(Adw.ApplicationWindow):
 
     def save_and_apply(self, host):
         """Save and apply: the apply runs from this copy of the settings, so only once it holds what was saved."""
+        renamed = not host and self.doc.renamed_only()
         saved = self.save()
+        if renamed:
+            return
         if saved is SAVED_THERE:
             self.toast("Saved on the control node; apply once this copy follows (Sync now)", "warn")
         elif saved:
@@ -9950,8 +10093,33 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(done)
         threading.Thread(target=work, daemon=True).start()
 
+    def update_title(self):
+        from kiwiserver import config, form
+        try:
+            label = config.network_label(self.doc.get("defaults", ("network_label",)))
+        except KiwiError:       # Still being typed. Save marks the field.
+            label = ""
+        path = self.doc.path
+        busy = getattr(self, "_busy_msg", "")
+        subtitle = busy or (tilde(path) if path else "no network open")
+        if label and not busy:          # (what runs now is said there, as without a name)
+            # A new file or a sync is shown before the first list answer comes back.
+            doc = form.Doc(dict(self.doc.data, hosts=dict(self.doc.data["hosts"])))
+            domain = doc.value(None, ("domain",), config.DEFAULTS["domain"])
+            subtitle = "." + str(domain) if domain else ""
+            for name in doc.hosts():
+                role = str(doc.value(name, ("role",), "bare"))
+                modules = doc.value(name, (role, "modules"))
+                if "control" in (form._as_list(modules) or []):
+                    ending = doc.value(name, ("domain",), domain)
+                    subtitle = doc.value(name, ("hostname",)) or ("%s.%s" % (name, ending) if ending else name)
+                    break
+        self.title.set_title((label or "Kiwi Server") + (" •" if self.doc.dirty else ""))
+        self.title.set_subtitle(str(subtitle))
+        self.title.set_tooltip_text(path if label else None)
+
     def mark_dirty(self):
-        self.title.set_title("Kiwi Server" + (" •" if self.doc.dirty else ""))
+        self.update_title()
         self.update_changes()
         self.update_rows()
 
@@ -12857,11 +13025,23 @@ class Window(Adw.ApplicationWindow):
             if not people:
                 return self.move_dialog()
             place = uimod.add_controller_place(people)
-            dlg = Area(title=place["title"], content_width=480, content_height=300)
+            dlg = Area(title=place["title"], content_width=480, content_height=480 if people.get("new_account") else 300)
+
+            def finished(data):
+                if data.get("link"):
+                    dlg.close()
+                elif data.get("person"):
+                    dlg.close()
+                    name = data["person"]
+                    people["names"].append((name, name))
+                    people["mine"] = name
+                    shown(got)
+                else:
+                    dlg.set_sensitive(True)
 
             def make(_rest, typed=None):
-                dlg.close()
-                self.invite(str((typed or {}).get("person") or ""))
+                dlg.set_sensitive(False)
+                self.invite(typed=typed, finished=finished)
             self.person_dialog(dlg, place, {"add-controller-make": make})
         if self.doc.path and self.control_host():
             return self.with_persons(shown)
@@ -15609,9 +15789,12 @@ class Window(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def store_did_not_open(self, action, text):
-        """What `secrets open`/`close` said when it failed; a store that did not open is offered the recovery key."""
+        """What `secrets open`/`close` said when it failed. The recovery key is offered where this computer's own key is missing or does
+        not fit, and only there: it was asked for when something else was in the way (31 Dec 2026)."""
         if action != "unlock":
             return self.alert("The secret store did not close", text.strip())
+        if not told(text, text, ("store-key-missing", "store-key-wrong"), "no key in the keyring", "does not open this secret store"):
+            return self.alert("Store not opened", text.strip())
         dlg = Adw.AlertDialog(heading="Store not opened",
                               body="%s\n\nYour recovery key opens it as well." % text.strip())
         dlg.add_response("close", "Close")
@@ -15658,7 +15841,7 @@ class Window(Adw.ApplicationWindow):
             if rc != 0:
                 self.alert("Store not opened", "%s\n\nIs it this network's recovery key?" % said)
             else:
-                self.store = dict(self.store or {}, open=True)
+                self.store = dict(self.store or {}, store=True, open=True)
                 self.toast("The secret store is open")
             self.poll()
             return False
@@ -15667,10 +15850,11 @@ class Window(Adw.ApplicationWindow):
 
     def toggle_store(self, then=None):
         """Open or close this computer's copy. `then`: once it is open."""
-        if not (self.store or {}).get("store"):
-            return self.protect()
-        action = "unlock" if self.locked() else "lock"
         path = self.doc.path
+        # (not asked yet, right after the network was read again, is no "not protected": Protect was run on an encrypted store, 31 Dec 2026)
+        if not (self.store or {}).get("store") and not (path and os.path.exists(os.path.join(self.doc.dir, "secrets.age"))):
+            return self.protect()
+        action = "lock" if (self.store or {}).get("store") and not self.locked() else "unlock"
 
         def worker(password=None):
             args = ["secrets", action, path] + (["--password-stdin"] if password is not None else [])
@@ -15687,7 +15871,7 @@ class Window(Adw.ApplicationWindow):
             if rc != 0:
                 self.store_did_not_open(action, text)
             elif action == "unlock":
-                self.store = dict(self.store or {}, open=True)
+                self.store = dict(self.store or {}, store=True, open=True)
                 if getattr(self, "_sync_waits", False):        # what waited for the store
                     self._sync_waits = False
                     self.sync()
@@ -15717,12 +15901,33 @@ class Window(Adw.ApplicationWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     # ---- what the CLI says ----
+    def look_for_update(self):
+        """Kiwi Updater installs while the window is open: the window went on with the code of before and its commands with the new one
+        (31 Dec 2026), and nothing said so."""
+        import kiwiserver
+        there = installed_version()
+        self.newer_banner.set_title("Kiwi Server %s is installed" % there if there else "")
+        self.newer_banner.set_revealed(bool(there) and there != kiwiserver.VERSION)
+
+    def restart_app(self):
+        if self.busy:
+            return self.toast("A job is running. Restart when it is done")
+
+        def go():
+            self.end_login()
+            self.stop_watch()
+            again = [self.doc.path] if len(sys.argv) > 1 and self.doc.path else []       # (without a name the last network opens)
+            os.execv(sys.executable, [sys.executable, os.path.realpath(__file__)] + again)
+        self.confirm_discard(go) if self.doc.dirty or self.area_dirty else go()
+
     def tick(self):
+        self.look_for_update()
         if self.is_active():
             self.poll()
         return True
 
     def on_focus(self):
+        self.look_for_update()
         if self.is_active() and self.doc.path and (not self.checked or time.time() - self.checked > POLL_SECONDS):
             self.poll()
 
@@ -15914,7 +16119,35 @@ class Window(Adw.ApplicationWindow):
                 GLib.idle_add(self.answer_fleet, gen, store, None, "")
                 GLib.idle_add(self.answer_machines, gen, None)
                 return
+            if self._listed != path and os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):
+                known, _err = ask(["list", path, "--porcelain", "--here"])      # (just opened: what is known here, before the control node is asked)
+                if known:
+                    GLib.idle_add(self.answer_fleet, gen, store, known, "")
             listing, err = ask(["list", path, "--porcelain"])
+            self._listed = path
+            GLib.idle_add(self.answer_fleet, gen, store, listing, err)      # (at once: what is known waits for no machine and no name server)
+            if path not in self._asks_beside:       # (one at a time for each network)
+                self._asks_beside.add(path)
+                threading.Thread(target=beside, args=(listing,), daemon=True).start()
+            if isinstance(self.doc.data.get("clients"), dict) and self.doc.data["clients"] and self.doc.path == path:
+                # the desktops, for the Machines table: what the control node last heard of each
+                got, cerr = ask(["client", "list", path, "--porcelain"], 60)
+                GLib.idle_add(self.answer_computers, gen, got, cerr)
+            GLib.idle_add(self.answer_machines, gen, self.look(gen, path))
+
+        def beside(listing):
+            """What the machines' rows do not wait for. With the VPN away each name took its DNS server's 10 seconds before the
+            window showed anything (31 Dec 2026)."""
+            try:
+                sites_open(listing)
+                if os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):       # (to a control node)
+                    GLib.idle_add(self.answer_reset, gen, ask(["control", "credential-reset", path, "--porcelain"], 60)[0])
+                    GLib.idle_add(self.answer_logins, gen, ask(["control", "emergency-logins", path, "--porcelain"], 60)[0])
+                    GLib.idle_add(self.answer_joining, gen, ask(["control", "joins", path, "--porcelain"], 60)[0])
+            finally:
+                self._asks_beside.discard(path)
+
+        def sites_open(listing):
             # the services open by name, and only from a device on the network: is this computer one?
             # (a name that resolves is not enough: some resolvers answer every name with something)
             # (only the network's own names: a public one, a relay's, opens from anywhere)
@@ -15928,18 +16161,15 @@ class Window(Adw.ApplicationWindow):
                         return True
                     except OSError:
                         return False
-                self.on_network = any(opens(n) for n in sites[:3])
-            GLib.idle_add(self.answer_fleet, gen, store, listing, err)
-            if os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):       # (to a control node)
-                GLib.idle_add(self.answer_reset, gen, ask(["control", "credential-reset", path, "--porcelain"], 60)[0])
-                GLib.idle_add(self.answer_logins, gen, ask(["control", "emergency-logins", path, "--porcelain"], 60)[0])
-                GLib.idle_add(self.answer_joining, gen, ask(["control", "joins", path, "--porcelain"], 60)[0])
-            if isinstance(self.doc.data.get("clients"), dict) and self.doc.data["clients"] and self.doc.path == path:
-                # the desktops, for the Machines table: what the control node last heard of each
-                got, cerr = ask(["client", "list", path, "--porcelain"], 60)
-                GLib.idle_add(self.answer_computers, gen, got, cerr)
-            GLib.idle_add(self.answer_machines, gen, self.look(gen, path))
+                GLib.idle_add(self.answer_on_network, gen, any(opens(n) for n in sites[:3]))
         threading.Thread(target=worker, daemon=True).start()
+
+    def answer_on_network(self, gen, on):
+        if gen == self.generation and on != self.on_network:
+            self.on_network = on
+            self.update_rows()
+            self.render_current()
+        return False
 
     def answer_fleet(self, gen, store, listing, err):
         if gen != self.generation:
@@ -17252,7 +17482,7 @@ class Window(Adw.ApplicationWindow):
             self._pulse = None
         self.set_actions_sensitive()
         self.store_button.set_sensitive(not busy)
-        self.title.set_subtitle(msg if msg else (tilde(self.doc.path) if self.doc.path else "no network open"))
+        self.update_title()
 
     def _do_pulse(self):
         self.progress.pulse()

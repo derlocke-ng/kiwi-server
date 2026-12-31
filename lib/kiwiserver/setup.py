@@ -218,7 +218,7 @@ def add_standby(path, address, name=""):
     # required to build an ISO"), and once written in, media without Boot SSH, which waited at its console for a LUKS
     # password while Set up said nothing of it (the simulated network, 25 Dec 2026, backlog 523)
     in_ram = systems.get((hosts[master] or {}).get("target") or (data.get("defaults") or {}).get("target")).IN_RAM
-    opens = master_unlock(list(rings_at_home(data)))
+    opens = master_unlock(list(rings_at_home(data)), data.get("defaults"))
     have[name] = {"endpoint": ip} if in_ram else dict({"endpoint": ip, "disk": "auto"}, **({"unlock": opens} if opens else {}))
     text = fleettext.put(util.read_text(path), ["hosts", master, "standby"], have)
     if text is None:
@@ -313,10 +313,13 @@ def rings_at_home(data):
     return {r: out[r] for r in AT_HOME if r in out}
 
 
-def master_unlock(rings):
+def master_unlock(rings, defaults=None):
     """`unlock` of a master away from home: the Tang servers at home, one of them is enough. Boot SSH is on by itself, with them and
-    without (config.boot_ssh_reasons): `ssh` is a person's word alone (backlog 770)."""
-    return {"rings": list(rings), "via": {r: FORWARDED[r] for r in rings}} if rings else {}
+    without (config.boot_ssh_reasons): `ssh` is a person's word alone (backlog 770). Written where the network's `defaults` switch it off
+    for every machine: a rented one that no Tang server opens without it waits at a screen nobody sees, and here its owner finds it on."""
+    all_of_them = (defaults or {}).get("unlock") or {}
+    on = {"ssh": True} if all_of_them.get("ssh") is False and (rings or not all_of_them.get("rings")) else {}
+    return dict(on, **({"rings": list(rings), "via": {r: FORWARDED[r] for r in rings}} if rings else {}))
 
 
 def second_tang(data, name):
@@ -510,11 +513,14 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         address = str(address or "").strip()     # one YAML string, even a name like yes or 123
         system = systems.get(target) if target else systems.for_add("master")
         if hasattr(system, "ENCRYPT_LINE") or master_target(provider) and not system.IN_RAM:   # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
-            rings = list(rings_at_home(data))       # the Tang servers at home open it, as every machine (FORWARDED)
+            opens = master_unlock(list(rings_at_home(data)), data.get("defaults"))      # the Tang servers at home open it, as every machine
+            says = ["ssh: true"] if opens.get("ssh") else []
+            if opens.get("rings"):
+                says += ["rings: [%s]" % ", ".join(opens["rings"]), "via: { %s }" % ", ".join('%s: "%s"' % x for x in opens["via"].items())]
             if hasattr(system, "ENCRYPT_LINE"):
                 lines.append(system.ENCRYPT_LINE)
-            if rings:
-                lines.append("    unlock: { rings: [%s], via: { %s } }" % (", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)))
+            if says:
+                lines.append("    unlock: { %s }" % ", ".join(says))
         lines += ["" if target else "    target: %s" % system.NAME, "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
                   "      vpn-server: { wg_host: %s }" % json.dumps(address) if address else     # (empty: `validate` asks for it)
@@ -817,14 +823,16 @@ def questions(found=None):
                    "Found on this computer: time zone %s, keyboard %s, %s."
                    % (found["timezone"], found["keyboard"], lan)],
          "questions": [
+            {"id": "network_label", "label": "Network name", "default": "",
+             "help": "Use up to 40 characters or leave this blank. Linked networks see a short version of this name."},
             {"id": "timezone", "label": "Time zone", "default": found["timezone"], "advanced": True},
             {"id": "keyboard", "label": "Keyboard of the machines", "default": found["keyboard"], "advanced": True,
              "help": "de, us, fr …: it matters when you type on one of them."},
             {"id": "locale", "label": "Language of the machines", "default": found["locale"], "advanced": True,
              "help": "Like de_DE.UTF-8 or en_US.UTF-8."},
-            {"id": "domain", "label": "Name ending", "default": "home", "advanced": True,
-             "help": "Your machines are called <name>.home. Keep home unless you know you need another; internal, corp "
-                     "and mail are the other safe ones (not local)."},
+            {"id": "domain", "label": "Name ending", "default": "", "advanced": True,
+             "help": "Leave this empty to use the network name followed by .internal. "
+                     "For example, Blue Hill gives blue-hill.internal. Without a name, the ending is home."},
             {"id": "mesh", "label": "VPN subnet", "default": free_mesh(found["subnet"]), "advanced": True,
              "help": "10.X.0.0/16, X chosen at random: a network you link with one day needs another one. "
                      "Change it only if X is in use where you are."},
@@ -997,11 +1005,23 @@ def master_problem(addr):
     return ""
 
 
+def _domain(a):
+    typed = str(a.get("domain") or "").strip()
+    if typed:
+        return typed.strip(".").lower()
+    label = config.dns_label(str(a.get("network_label") or ""))
+    return label + ".internal" if label else "home"
+
+
 def check(a):
     """{question id: what is wrong, in a sentence} for these answers; a machine's fields are
     `nodes.<number>.<field>`. Empty when all is well."""
     bad = {}
-    d = str(a.get("domain") or "home").strip(".").lower()
+    try:
+        config.network_label(a.get("network_label"))
+    except KiwiError as e:
+        bad["network_label"] = str(e)
+    d = _domain(a)
     if not d or not all(config._LABEL.match(x) for x in d.split(".")):
         bad["domain"] = "The name ending is made of letters, digits and hyphens, like home or my.corp."
     else:
@@ -1149,7 +1169,7 @@ def _answers_valid(a):
     bad = check(a)
     if bad:
         raise KiwiError(next(iter(bad.values())))
-    return str(a.get("domain") or "home").strip(".").lower()
+    return _domain(a)
 
 
 def preset_modules(preset):
@@ -1255,6 +1275,9 @@ def make(answers, fleet_dir, run=None):
         # a new network keeps the logs that name people briefly (privacy.py); one made before has none set
         "privacy": dict(privacy.NEW),
     }
+    label = config.network_label(a.get("network_label"))
+    if label:
+        defaults["network_label"] = label
     # the VPN's /16, at random unless chosen: two networks that link need their own
     defaults.update(mesh_settings(str(a.get("mesh") or "").strip() or free_mesh(str(a.get("lan_subnet") or ""))))
     m = a["master_name"]
@@ -1547,7 +1570,13 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                 prompt = "%s%s: " % (q["label"], " [%s]" % q["default"] if q.get("default") else "")
                 got = __import__("getpass").getpass(prompt) if q.get("secret") else read(prompt)
                 # a password is taken as typed, "-" and blanks too; "-" leaves any other answer out, a WireGuard key as well
-                if not q.get("secret") or q["id"] in ("exit_key", "exit_psk"):
+                if q["id"] == "network_label":
+                    try:
+                        value = config.network_label(got)
+                    except KiwiError as e:
+                        show(_wrap(str(e), "   "))
+                        continue
+                elif not q.get("secret") or q["id"] in ("exit_key", "exit_psk"):
                     got = got.strip()
                     value = "" if got == "-" else (got or q.get("default", ""))
                 else:
@@ -1634,6 +1663,10 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                 continue
             if q["id"] in answers:              # a lookup gave the answer already
                 continue
+            if q["id"] == "domain":
+                q = dict(q, default=_domain(answers))
+                if not everything:
+                    show("   Your machines will use the domain %s." % q["default"])
             if (q.get("advanced") and not everything) or (kind == "choice" and len(q["options"]) == 1):
                 answers[q["id"]] = q["options"][0]["value"] if kind == "choice" and len(q["options"]) == 1 else q.get("default", "")
                 continue

@@ -75,10 +75,45 @@ class Controls(t.Base):
             "lime/home": {host: json.dumps(ADV), host + ".now": json.dumps(ADV)}}))
         with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": reports}):
             got = cli.ring_tree_files(f, self.roles, self.ms, f.hosts[host])
-        return json.loads(got[cli.RING_TREE][0].decode()) if got else None
+        return json.loads((got.get(cli.RING_TREE) or got[cli.RING_KEYS])[0].decode()) if got else None
 
 
 class TestTang(Controls):
+    def test_existing_repeated_names_count_once_without_changing_the_file(self):
+        for rings, need, count in ((["infra", "infra", "home"], 2, 2), (["infra", "infra", "home"], 3, 2), (["home", "home"], 2, 1)):
+            with self.subTest(rings=rings, need=need):
+                f = network(self, lychee={"rings": rings, "threshold": need})
+                h = f.hosts["lychee"]
+                self.assertEqual(h.validate(self.roles), [])
+                tree = self.bound(f, h.name)
+                required = tree["pins"]["sss"][0] if count > 1 else tree
+                self.assertEqual((required["t"], len(required["pins"]["tang"])), (count, count))
+                self.assertEqual(h.cfg["unlock"]["rings"], list(dict.fromkeys(rings)))
+                self.assertEqual(h.cfg["unlock"]["threshold"], count)
+                self.assertEqual(f.raw["hosts"][h.name]["unlock"]["rings"], rings)
+                self.assertEqual(form.changes(self.groups(f, h.name), {"unlock.rings": " ".join(rings)}), ({}, {}))
+
+    def test_saving_repeated_tang_servers_is_refused(self):
+        from kiwiserver import machtable
+        f = network(self)
+        why = "List each Tang server only once."
+        for host in (None, "lychee"):
+            with self.subTest(host=host, save="form"):
+                self.assertEqual(form.changes(self.groups(f, host), {"unlock.rings": "home infra home"}), ({}, {"unlock.rings": why}))
+            with self.subTest(host=host, save="settings"):
+                doc = form.Doc.parse(util.read_text(f.path))
+                with self.assertRaisesRegex(KiwiError, re.escape(why)):
+                    doc.apply(host, {"unlock.rings": ["infra", "infra"]})
+        with self.assertRaisesRegex(KiwiError, re.escape(why)):
+            machtable.desk_settings({}, rings=["home", "home"], network_rings=["infra", "home"])
+
+    def test_controls_count_each_existing_server_once(self):
+        f = network(self, lychee={"rings": ["home", "home"]})
+        groups = self.groups(f, "lychee")
+        with self.assertRaises(KiwiError):
+            unlockset.typed(groups, "lychee", "need", "2")
+        self.assertEqual(unlockset.typed(groups, "lychee", "tang-on", "infra"), {"unlock.rings": "home infra"})
+
     def test_a_tang_server_switched_on_is_shown_and_bound(self):
         f = network(self)
         f = self.set_from_row(f, "lychee", "tang-on", "home")

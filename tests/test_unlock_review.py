@@ -11,7 +11,7 @@ from unittest import mock
 import test_kiwiserver as t
 import test_tang_keys
 import test_unlock_set as us
-from kiwiserver import cli, config, controlsync, form, tangkeys, ui, unlock, unlockset, util
+from kiwiserver import cli, config, controlsync, form, luks, tangkeys, ui, unlock, unlockset, util
 from kiwiserver.util import KiwiError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -313,6 +313,128 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
         self.assertEqual(self.settled, [1])
         self.assertEqual(self.lists(f), {"infra": ["fig"], "home": ["lychee"]})
         self.assertEqual(c.applied_tick(), [])              # (once)
+
+    def test_a_tang_server_that_lost_its_keys(self):
+        """Installed anew without them: the report of before says "ok" and the same Tang server. Only a binding since then ends it, by its agent
+        (another Tang server opened the disk for it) or by the control node, when the agent says that it cannot."""
+        f = us.network(self)
+        tangkeys.keep_applied(f)
+        with mock.patch.object(tangkeys.time, "time", return_value=1798000000), mock.patch.object(util, "warn"):
+            tangkeys._lost(f, "papaya", "infra", ["lychee"])
+        url = "http://203.0.113.5:7500"
+        c = self.control(f)
+        with mock.patch.object(luks, "current_key", return_value="test-key"):
+            url = c._binds()["lychee"][0][0]
+        for said, bound, job in (("ok", False, False), ("bound 1797999999", False, False), ("waits Its new Tang binding waits.", False, True),
+                                 ("bound 1798000005", True, False)):
+            c = self.control(f, [{"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": [url], "rings_bind": said}}])
+            jobs = []
+            with mock.patch.object(luks, "current_key", return_value="test-key"), mock.patch.object(c, "_tang_there", lambda p: True), \
+                    mock.patch.object(c, "start", lambda action, hosts, user="", jobs=jobs: jobs.append((action, hosts)) or "job-1"):
+                c.bind_tick()
+            self.assertEqual(jobs, [("nbde-bind", ["lychee"])] if job else [], said)
+            self.assertEqual((c.applied_tick(), bool(tangkeys.lost(f, "lychee"))), (["lychee"] if bound else [], not bound), said)
+
+    def test_a_tang_server_whose_keys_went_without_an_apply(self):
+        """Its folder was emptied: nobody asked it for a key until the network changed, and the disk of a machine without Boot SSH would have
+        waited at its next start (the lab, 31 Dec 2026). Its report says it: it is to answer for that machine, and has no key for it."""
+        f = us.network(self)
+        tangkeys.keep_applied(f)
+        with mock.patch.object(luks, "current_key", return_value="test-key"):
+            url = self.control(f)._binds()["lychee"][0][0]
+        on = tangkeys.bound_to(f)["lychee"]
+        ring = on["rings"][0]
+        server = (on.get("on") or {}).get(ring) or "papaya"
+        for always, now, there, job in ((["lychee"], ["lychee"], server, False), (["lychee"], [], server, True), ([], [], server, False),
+                                        (["fig"], [], server, False), (["lychee"], [], "fig", False)):
+            c = self.control(f, [{"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": [url], "rings_bind": "ok"}},
+                                 {"host": there, "state": "ok", "facts": {"tang_said": {ring: {"silent": False, "always": always, "now": now, "n": 5}}}}])
+            jobs = []
+            with mock.patch.object(luks, "current_key", return_value="test-key"), mock.patch.object(c, "_tang_there", lambda p: True), \
+                    mock.patch.object(c, "start", lambda action, hosts, user="", jobs=jobs: jobs.append((action, hosts)) or "job-1"):
+                c.bind_tick()
+                c.bind_tick()           # (its report of before the bind: not again at once)
+            self.assertEqual(jobs, [("nbde-bind", ["lychee"])] if job else [], (always, now, there))
+
+    def test_a_tang_server_that_is_silent_for_a_machine_and_lost_its_key(self):
+        """On demand and for Planned restarts nobody noticed: it is silent with the key and without it. Its machine's report names the keys it has."""
+        import json
+        import fake_token
+        from kiwiserver import facts
+        from test_tang_keys import TestWhoMay
+        adv = json.dumps({"payload": fake_token.b64({"keys": [TestWhoMay.KEY]})})
+        mine, base = "keys:lychee:%s,." % TestWhoMay.THUMB[:16], 1798000000
+        for mode in ("planned", "on-demand"):
+            f = us.network(self, lychee={"at_boot": mode})
+            tangkeys.keep_applied(f)
+            util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"papaya/infra": {"lychee": adv}}))
+            os.utime(f.resolve_path(tangkeys.ADVS), (base, base))
+            row = {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": [self.INFRA], "rings_bind": "ok"}}
+            server = {"host": "papaya", "state": "ok"}
+            c = self.control(f, [row, server])
+
+            def said(text, at=base + 300):
+                server["facts"] = facts.parse("tang_keys=infra \ntang_said=infra always: now: n:2 " + text, local_now=at)
+            with mock.patch.object(c, "_tang_there", return_value=True), mock.patch.object(c, "start", return_value="job") as start:
+                for text in (mine, "keys:lychee:%s,lychee.old:%s,." % ("z" * 16, TestWhoMay.THUMB[:16]), "keys:fig:%s," % ("z" * 16), ""):
+                    said(text)
+                    self.assertIsNone(c.bind_tick(now=base + 300), text)
+                said("keys:.")
+                for of, field, value in ((server, "state", "down"), (server, "host", "fig"), (row, "state", "down")):
+                    was, of[field] = of[field], value           # (not there, another machine's Tang server, or the machine itself is off)
+                    self.assertIsNone(c.bind_tick(now=base + 300), (field, value))
+                    of[field] = was
+                said("keys:.", base + 60)                       # (from before the last word with that Tang server)
+                self.assertIsNone(c.bind_tick(now=base + 300))
+                start.assert_not_called()
+                said("keys:.")
+                times = [t for t in range(base + 300, base + 300 + 6 * 3600, 60) if c.bind_tick(now=t)]
+            self.assertEqual([t - times[0] for t in times], [0, 1800, 5400, 12600], mode)      # (while it does not work: less and less often)
+            self.assertEqual(start.call_args_list, [mock.call("nbde-bind", ["lychee"], user="control")] * 4)
+
+    def test_an_emergency_key_that_is_not_used_any_more_is_not_missed(self):
+        """Two Tang servers, both required before and one of them now. One lost its keys, and no bind asks it for the emergency key again: seen in
+        the lab (31 Dec 2026) as a binding with nothing to do, half an hour after half an hour."""
+        import json
+        import fake_token
+        from test_tang_keys import TestWhoMay
+        adv, base = json.dumps({"payload": fake_token.b64({"keys": [TestWhoMay.KEY]})}), 1798000000
+        for bound, wanted, lost in ((1, 1, False), (2, 2, True), (2, 1, False), (1, 2, False)):
+            f = us.network(self, lychee={"rings": ["infra", "home"], "threshold": bound})
+            if os.path.exists(f.resolve_path(tangkeys.APPLIED)):
+                os.unlink(f.resolve_path(tangkeys.APPLIED))
+            tangkeys.keep_applied(f)
+            f.hosts["lychee"].cfg["unlock"]["threshold"] = wanted
+            util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"papaya/infra": {"lychee": adv, "lychee.now": adv}}))
+            os.utime(f.resolve_path(tangkeys.ADVS), (base, base))
+            c = self.control(f, [])
+            c.status = lambda: {"hosts": [
+                {"host": "lychee", "state": "ok", "facts": {"encryption": "bound", "tang_urls": c._binds()["lychee"][0], "rings_bind": "ok"}},
+                {"host": "papaya", "state": "ok", "facts": {"tang_said": {"infra": {"always": ["lychee"], "now": ["lychee"], "at": base + 300,
+                                                                                   "keys": {"lychee": TestWhoMay.THUMB[:16]}}}}}]}
+            with mock.patch.object(config.Fleet, "load", return_value=f), mock.patch.object(c, "_tang_there", return_value=True), \
+                    mock.patch.object(c, "start", return_value="job") as start:
+                times = [t for t in range(base + 300, base + 300 + 4 * 3600, 60) if c.bind_tick(now=t)]
+            self.assertEqual(bool(times), lost, (bound, wanted))
+            self.assertEqual(start.called, lost)
+
+    def test_a_pcs_key_is_asked_for_every_five_minutes(self):
+        """With its profile: a Tang server that lost it makes a new one then, and the policy is another. Its reports in between ask nobody."""
+        import time as clock
+        from kiwiserver import clientagent, machineagent
+        f = us.network(self)
+        f.raw["clients"] = {"desk": {"unlock": {"rings": ["infra"]}}}
+        c = self.control(f)
+        at = [1000.0]
+        with mock.patch.object(config.Fleet, "load", return_value=f), mock.patch.object(c, "_desk_facts", return_value={}), \
+                mock.patch.object(c, "_client_unlock", side_effect=[{"key": n} for n in range(9)]) as policy, mock.patch.object(c, "_modules", return_value={}), \
+                mock.patch.object(clientagent, "profile", lambda _f, _n, _l, unlock, *_a, **_k: str(unlock).encode()), \
+                mock.patch.object(machineagent, "url"), mock.patch.object(machineagent, "addresses"), mock.patch.object(clock, "monotonic", lambda: at[0]):
+            sums = []
+            for _minute in range(15):
+                sums.append(c._client_profile("desk")[1])
+                at[0] += 60
+        self.assertEqual((policy.call_count, len(set(sums))), (3, 3))
 
     def test_a_second_save_before_the_bind_keeps_the_binding_its_disk_has(self):
         f = us.network(self)

@@ -1,5 +1,6 @@
 """When Boot SSH is needed, and when an apply may safely remove it."""
 import base64
+import copy
 import json
 import os
 import subprocess
@@ -13,11 +14,11 @@ import yaml
 import test_kiwiserver as t
 import test_tang_keys
 import test_unlock_set
-from kiwiserver import cli, config, controlsync, setup, tangkeys, targets, ui, unlock, util, windows
+from kiwiserver import cli, config, controlsync, form, setup, tangkeys, targets, ui, unlock, util, windows
 from kiwiserver.targets.debian import install as debian
 
 
-LEND, UNLEND = tangkeys.lend, tangkeys.unlend
+LEND, UNLEND, WAYS_OF = tangkeys.lend, tangkeys.unlend, unlock._ways_of
 
 
 def server(ring, *needs, **settings):
@@ -25,7 +26,26 @@ def server(ring, *needs, **settings):
             "unlock": dict(rings=list(needs), **settings)}
 
 
-class TestBootSSH(t.Base):
+def on_one_lan(data):
+    """The network with its machines on one LAN, and there each Tang server that none of them runs: the way that needs no Boot SSH. A
+    machine with an address or a way of its own keeps it."""
+    data = copy.deepcopy(data)
+    served = {r for h in data["hosts"].values() for r in ((h.get("node") or {}).get("tang") or {}).get("rings") or {}}
+    for n, h in enumerate(data["hosts"].values(), 5):
+        h.setdefault("network", {"dhcp": False, "address": "10.1.1.%d/24" % n, "gateway": "10.1.1.1"})
+        u = h.get("unlock") or {}
+        for i, r in enumerate(u.get("rings", ((data.get("defaults") or {}).get("unlock") or {}).get("rings")) or [], 201):
+            if r not in served and r not in (u.get("via") or {}):
+                h.setdefault("unlock", {}).setdefault("via", {})[r] = "http://10.1.1.%d:7500" % i
+    return data
+
+
+class Near(t.Base):
+    def near(self, data):
+        return self.fleet(on_one_lan(data))
+
+
+class TestBootSSH(Near):
     def check(self, h, on, why):
         self.assertIs(h.cfg["unlock"]["ssh"], on, h.name)
         self.assertEqual(h.boot_ssh_reason, why, h.name)
@@ -37,12 +57,14 @@ class TestBootSSH(t.Base):
             "master": {"role": "master", "standby": {"spare": {}}},
             "pc": {"target": "pc"}, "ram": {"target": "coreos-ram"},
             "plain": {"encryption": False, "unlock": {"rings": []}}}}
+        data = on_one_lan(data)
         f = config.Fleet("fleet.yaml", data)
         h = f.hosts
         self.check(h["client"], False, "")
         self.check(h["control"], True, "control-node")
         self.check(h["alone"], True, "no-tang")
-        for name in ("spare", "pc", "plain", "ram"):
+        self.check(h["spare"], True, "tunnel")          # (nothing says that it is on the LAN of that Tang server)
+        for name in ("pc", "plain", "ram"):
             self.check(h[name], False, "")
         self.assertIsNot(h["control"].cfg["unlock"], h["client"].cfg["unlock"])
         self.assertIsNone(f.defaults["unlock"]["ssh"])
@@ -62,6 +84,7 @@ class TestBootSSH(t.Base):
         data = {"hosts": {"plain": dict(server("one"), encryption=False),
                           "ram": dict(server("two", "three"), target="coreos-ram"),
                           "client": server("three", "one", "two", threshold=2)}}
+        data = on_one_lan(data)
         for h in self.fleet(data).hosts.values():
             self.check(h, False, "")
         plan = windows.from_data(data)
@@ -69,54 +92,70 @@ class TestBootSSH(t.Base):
         self.assertFalse(plan["client"]["boot_ssh"])
 
     def test_an_explicit_off_does_not_break_a_circle(self):
-        h = self.fleet({"hosts": {"a": server("one", "two", ssh=False),
+        h = self.near({"hosts": {"a": server("one", "two", ssh=False),
                                   "b": server("two", "one")}}).hosts
         self.check(h["a"], False, "set")
         self.check(h["b"], True, "circle")
 
     def test_a_tunnel_needs_ssh_also_as_the_spare_way(self):
         u = {"rings": ["home", "operator"], "via": {"operator": "http://127.0.0.1:7500"}}
-        h = self.fleet({"hosts": {"either": {"unlock": u}, "both": {"unlock": dict(u, threshold=2)},
-                                  "outside": {"unlock": {"rings": ["operator"]}}}}).hosts
+        h = self.near({"hosts": {"either": {"unlock": u}, "both": {"unlock": dict(u, threshold=2)},
+                                  "outside": {"unlock": {"rings": ["elsewhere"]}}}}).hosts
         self.check(h["either"], True, "tunnel")
         self.check(h["both"], True, "tunnel")
         self.check(h["outside"], False, "")
 
     def test_a_circle_and_a_machine_waiting_on_it(self):
         hosts = {"a": server("one", "two"), "b": server("two", "one"), "c": server("three", "two")}
-        for h in self.fleet({"hosts": hosts}).hosts.values():
+        for h in self.near({"hosts": hosts}).hosts.values():
             self.check(h, True, "circle")
         hosts["a"]["unlock"]["ssh"] = True
-        h = self.fleet({"hosts": hosts}).hosts
+        h = self.near({"hosts": hosts}).hosts
         self.check(h["a"], True, "set")
         for name in ("b", "c"):
             self.check(h[name], False, "")
 
-    def test_the_master_that_passes_tang_on_is_part_of_the_circle(self):
-        """Two rented masters, their Tang server at home: each is reached through the other one's port forward. Both off at once, and
-        neither opened, though the Tang server at home was up all the time. The first one keeps Boot SSH: its own forward is of no
-        use to it. Whoever comes after it needs none."""
-        def master(name):
-            return {"role": "master", "master": {"vpn-server": {"wg_host": name + ".example"}}, "unlock": {"rings": ["home"]}}
+    def test_only_its_own_lan_is_a_full_way(self):
+        """A master lets in the addresses that its VPN server knows of its peers now, and forgets them with its container. A machine that was
+        off meanwhile asked for its Tang server through it, at its boot, and nobody answered (a reader, 31 Dec 2026)."""
         lan = lambda n, **more: dict({"network": {"dhcp": False, "address": "10.1.1.%d/24" % n, "gateway": "10.1.1.1"}}, **more)  # noqa: E731
-        hosts = {"fig": master("fig"), "plum": master("plum"), "node": lan(5, **server("home")), "near": lan(6, unlock={"rings": ["home"]}),
-                 "away": {"unlock": {"rings": ["home"]}}}
+        away = {"dhcp": False, "address": "10.9.9.4/24", "gateway": "10.9.9.1"}
+        gate = {"role": "master", "master": {"vpn-server": {"wg_host": "fig.example"}}, "unlock": {"rings": ["home"]}}
+        hosts = {"fig": gate, "node": lan(5, **server("home")), "near": lan(6, unlock={"rings": ["home"]}),
+                 "away": {"network": away, "unlock": {"rings": ["home"]}}, "moves": {"unlock": {"rings": ["home"]}}}
         h = self.fleet({"hosts": hosts}).hosts
-        self.check(h["fig"], True, "tunnel")
-        for name in ("plum", "near", "away"):
-            self.check(h[name], False, "")
-        # by hand to its own address: no way at its boot; to the other master's: as if it were filled in
-        for at, on in (("plum", True), ("fig", False)):
-            hosts["plum"]["unlock"]["via"] = {"home": "http://%s.example:7600" % at}
-            self.check(self.fleet({"hosts": hosts}).hosts["plum"], on, "tunnel" if on else "")
-        # the forward leads to two machines that open each other: the master in front of them is up, they are not
-        only = {"fig": master("fig"), "node": lan(5, **server("home", "two")), "far": server("two", "home")}
-        h = self.fleet({"hosts": only}).hosts
-        for name, why in (("fig", "tunnel"), ("node", "circle"), ("far", "circle")):
-            self.check(h[name], True, why)
+        for name, why in (("fig", "tunnel"), ("node", "no-tang"), ("near", ""), ("away", "tunnel"), ("moves", "tunnel")):
+            self.check(h[name], bool(why), why)
+        # a way written down: an address on its own LAN, unless a master is there
+        for at, why in (("10.1.1.9:7500", ""), ("203.0.113.7:7600", "tunnel"), ("fig.example:7600", "tunnel"), ("10.1.1.2:7600", "tunnel"),
+                        ("127.0.0.1:7500", "tunnel")):
+            hosts["near"]["unlock"]["via"] = {"home": "http://" + at}
+            hosts["fig"]["network"] = lan(2)["network"]
+            self.check(self.fleet({"hosts": hosts}).hosts["near"], bool(why), why)
+        # a master's own Tang server is behind the same gate, on its own LAN too
+        del hosts["near"]["unlock"]["via"]
+        gate["master"].update(modules=["vpn-server", "tang"], tang={"rings": {"gate": 7500}})
+        hosts["near"]["unlock"]["rings"] = ["gate"]
+        self.check(self.fleet({"hosts": hosts}).hosts["near"], True, "tunnel")
+        hosts["near"]["unlock"].update(rings=["gate", "home"], threshold=1)        # (one full way is enough)
+        self.check(self.fleet({"hosts": hosts}).hosts["near"], False, "")
+        hosts["near"]["unlock"].update(threshold=2)
+        self.check(self.fleet({"hosts": hosts}).hosts["near"], True, "tunnel")
+
+    def test_a_machine_that_needs_a_person_at_a_start_keeps_it(self):
+        """At boot On demand or Planned restarts: Tang does not open it unasked. With a dead control node nobody can ask, and the LUKS password
+        from a phone's kit goes over Boot SSH."""
+        hosts = {"fig": server("home"), "plum": {"unlock": {"rings": ["home"]}}}
+        for at, why in (("automatic", ""), ("planned", "person"), ("on-demand", "person")):
+            hosts["plum"]["unlock"]["at_boot"] = at
+            self.check(self.near({"hosts": hosts}).hosts["plum"], bool(why), why)
+            f = self.near({"defaults": self.base_defaults(unlock={"at_boot": at}), "hosts": {"fig": server("home"), "plum": {"unlock": {"rings": ["home"]}}}})
+            self.check(f.hosts["plum"], bool(why), why)
+        hosts["plum"]["unlock"]["ssh"] = False
+        self.check(self.near({"hosts": hosts}).hosts["plum"], False, "set")
 
     def test_two_that_run_the_control_app_both_keep_it(self):
-        h = self.fleet({"hosts": {n: {"role": "node", "node": {"modules": ["control"]}, "unlock": {"rings": ["infra"]}} for n in ("a", "b")}}).hosts
+        h = self.near({"hosts": {n: {"role": "node", "node": {"modules": ["control"]}, "unlock": {"rings": ["infra"]}} for n in ("a", "b")}}).hosts
         for m in h.values():
             self.check(m, True, "control-node")
 
@@ -124,14 +163,14 @@ class TestBootSSH(t.Base):
         for names in (["one", "two"], ["one", "two", "three"]):
             hosts = {name: server(name, other, "outside", threshold=2)
                      for name, other in zip(names, names[1:] + names[:1])}
-            for h in self.fleet({"hosts": hosts}).hosts.values():
+            for h in self.near({"hosts": hosts}).hosts.values():
                 self.check(h, True, "circle")
             hosts[names[-1]]["unlock"]["threshold"] = 1
-            for h in self.fleet({"hosts": hosts}).hosts.values():
+            for h in self.near({"hosts": hosts}).hosts.values():
                 self.check(h, False, "")
 
     def test_an_emergency_reply_cannot_count_as_two_regular_replies(self):
-        f = self.fleet({"hosts": {"server": server("infra"), "second": server("two"),
+        f = self.near({"hosts": {"server": server("infra"), "second": server("two"),
                                   "client": {"unlock": {"rings": ["infra", "two"], "threshold": 2}}}})
         servers = {"infra": (f.hosts["server"], 7500)}
         box = test_tang_keys.Sandbox(self)
@@ -153,18 +192,19 @@ class TestBootSSH(t.Base):
             defaults = self.base_defaults(unlock={"ssh": on})
             hosts = {"one": server("one", "two"), "two": server("two", "one", ssh=not on),
                      "three": server("three", "one"), "alone": {"unlock": {"ssh": False}}}
-            f = self.fleet({"defaults": defaults, "hosts": hosts})
+            f = self.near({"defaults": defaults, "hosts": hosts})
             for name, value in (("one", on), ("two", not on), ("three", on), ("alone", False)):
                 self.check(f.hosts[name], value, "set")
-            self.assertEqual(f.raw["hosts"], hosts)
+            self.assertEqual(f.raw["hosts"], on_one_lan({"hosts": hosts})["hosts"])
 
 
-class TestSafeApply(t.Base):
+class TestSafeApply(Near):
     def setUp(self):
         super().setUp()
         self.tree = {"t": 2, "pins": {"tang": [{"url": "http://one"}, {"url": "http://two"}]}}
         self.listing = "device /dev/vda3\n1: sss '%s'\n" % json.dumps(self.tree)
         self.enterContext(mock.patch.object(unlock, "tree", return_value=self.tree))
+        self.enterContext(mock.patch.object(unlock, "_ways_of", side_effect=lambda *a: (self.tree,)))
         self.enterContext(mock.patch.object(unlock.luks, "current_key", return_value="password"))
         self.enterContext(mock.patch.object(unlock, "_coreos_key"))
         self.enterContext(mock.patch.object(unlock, "_listing", side_effect=lambda *a: self.listing))
@@ -194,9 +234,13 @@ class TestSafeApply(t.Base):
             return got.stdout
         return b""
 
+    def host_as_it_is(self, target=None, **kw):
+        return self.near({"hosts": {"client": dict({"unlock": dict(rings=["one", "two"], threshold=2, **kw)},
+                                                    **({"target": target} if target else {}))}}).hosts["client"]
+
     def host(self, **kw):
-        h = self.fleet({"hosts": {"client": {"unlock": dict(rings=["one", "two"], threshold=2, **kw)}}}).hosts["client"]
-        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {})
+        h = self.host_as_it_is(**kw)
+        unlock._boot_ssh_is(h, "there")
         return h
 
     def record(self, h):
@@ -210,10 +254,13 @@ class TestSafeApply(t.Base):
         self.assertTrue(unlock.takes_password(h))
         self.assertIs(h.boot_ssh_failed, pending)
 
+    def word(self, h):
+        return unlock.boot_ssh_word(h.fleet, "client")[0]
+
     def gone(self, h):
         self.remove.assert_called_once()
         self.install.assert_not_called()
-        self.assertIs(self.record(h), False)
+        self.assertEqual((self.word(h), self.record(h)), ("gone", []))
         self.assertFalse(unlock.takes_password(h))
         self.assertFalse(h.boot_ssh_failed)
 
@@ -240,6 +287,21 @@ class TestSafeApply(t.Base):
         self.assertIn("clevis luks pass -d /dev/vda3 -s 1", self.proofs[0])
         self.assertIn("cryptsetup open --test-passphrase --key-slot 1", self.proofs[0])
         self.assertNotIn("luks bind", self.proofs[0])
+
+    def test_it_does_not_go_while_a_person_has_to_open_the_disk(self):
+        """Automatic unlock paused, or its Tang server switched off: for that time the LUKS password from a phone's kit is a way in."""
+        hosts = {"fig": server("one"), "plum": server("two"), "client": {"unlock": {"rings": ["one", "two"], "threshold": 1}}}
+        for paused, stopped, stays in ((True, [], True), (False, ["one"], False), (False, ["one", "two"], True), (False, [], False)):
+            data = copy.deepcopy({"defaults": {"unlock": {"paused": paused}}, "hosts": hosts})
+            for n, ring in (("fig", "one"), ("plum", "two")):
+                data["hosts"][n]["node"]["tang"]["stopped"] = [r for r in stopped if r == ring]
+            h = self.near(data).hosts["client"]
+            self.assertTrue(unlock.tang_only(h))
+            unlock._boot_ssh_is(h, "there")
+            self.remove.reset_mock()
+            unlock.bind(h, "t", {})
+            with self.subTest(paused=paused, stopped=stopped):
+                (self.stays if stays else self.gone)(h)
 
     def test_nothing_is_asked_or_put_back_once_it_is_out(self):
         h = self.host()
@@ -268,7 +330,7 @@ class TestSafeApply(t.Base):
         for listing, back in ((same.replace("http://one", "http://old"), True), (same.replace('"t": 2', '"t": 1'), True),
                               ("device /dev/vda3\n", True), (same + token, False)):
             h = self.host()
-            unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+            unlock._boot_ssh_is(h, "gone")
             order = []
             self.install.side_effect = lambda *a: order.append("ssh") or (b"ssh-ed25519 AAAAboot", [])
             self.remove.reset_mock()
@@ -281,7 +343,7 @@ class TestSafeApply(t.Base):
             else:
                 self.gone(h)
         h = self.host()
-        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+        unlock._boot_ssh_is(h, "gone")
         self.proofs = []
         self.install.side_effect = util.KiwiError("full")
         with mock.patch.object(unlock, "_listing", return_value=same.replace("http://one", "http://old")), \
@@ -292,21 +354,91 @@ class TestSafeApply(t.Base):
 
     PENDING = (b"ssh-ed25519 AAAAboot\nboot-pending\n", [])         # CoreOS: staged beside the deployment that runs
 
-    def moved(self, record=False):
-        """Out or not known, and its Tang servers are at other addresses now."""
+    def moved(self, word="gone"):
+        """Out, or not known (""), and its Tang servers are at other addresses now."""
         h = self.host()
-        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {} if record is None else {"client": record})
+        unlock._boot_ssh_is(h, word)
         self.listing = self.listing.replace("http://one", "http://old")
         self.proofs = []
         for m in (self.install, self.remove, self.said):
             m.reset_mock()
         return h
 
+    def test_its_new_tang_server_does_not_answer(self):
+        """Out, and its Tang server moves to another machine, which does not answer in the same apply. Nothing was bound, "gone" stayed gone and
+        the apply was done; the old Tang server went, and the machine waited at its screen (a reader, 31 Dec 2026). One that is only silent
+        changes nothing."""
+        def apply(h, bound=None):
+            silent = util.KiwiError("dora: timed out")
+            for m in (self.install, self.remove, self.said):
+                m.reset_mock()
+            unlock.forget_images(h)
+            with mock.patch.object(unlock, "tree", side_effect=silent), self.assertRaises(util.KiwiError):
+                unlock.bind(h, "t", {})
+            with mock.patch.object(util, "warn") as warn, mock.patch.object(cli, "data_disk_keys"), \
+                    mock.patch.object(unlock, "rings_bound", return_value=[("1", 2, ["http://old"])]):
+                cli.tang_away(h, "t", {}, silent)
+            return " ".join(str(c.args[0]) for c in warn.call_args_list + self.said.call_args_list)
+        one = self.listing
+        for listing in (one.replace("http://one", "http://old"), one.replace('"t": 2', '"t": 1'), "device /dev/vda3\n",
+                        "device /dev/vda3\n1: tpm2 '{}'\n"):
+            h = self.moved()
+            self.listing = listing
+            with self.subTest(listing=listing):
+                self.assertIn("is a new one", apply(h))
+                self.stays(h)
+                self.assertEqual(self.word(h), "there")
+                self.assertNotIn("is a new one", apply(h))          # (it is there: brought up to date, as before)
+                self.stays(h)
+                # its boot system could not be made: that apply is not done, and says so
+                unlock._boot_ssh_is(h, "gone")
+                self.install.side_effect = util.KiwiError("full")
+                self.assertIn("could not be brought up to date", apply(h))
+                self.assertTrue(unlock.not_as_set(h))
+                self.assertNotEqual(self.word(h), "gone")
+                h.boot_ssh_failed, self.install.side_effect = False, None
+        # its disk cannot be looked at: by the record of its last binding
+        for bound, back in ({"rings": ["old", "two"], "threshold": 2}, True), ({"rings": ["one", "two"], "threshold": 2}, False):
+            h = self.moved()
+            tangkeys.applied_now(h.fleet, "client", bound)
+            with mock.patch.object(unlock, "_listing", side_effect=util.KiwiError("no answer")):
+                self.assertEqual("is a new one" in apply(h), back)
+        self.listing = one
+        h = self.moved()
+        self.listing = one
+        apply(h)
+        self.assertEqual((self.word(h), self.install.called, h.boot_ssh_failed), ("gone", False, False))
+
+    def test_the_way_of_its_settings_is_known_while_no_tang_server_answers(self):
+        """Its Tang servers' addresses and how many must answer, with the emergency key beside them, over one master or two."""
+        hosts = {"fig": server("one"), "plum": server("two"), "client": {"unlock": {"rings": ["one", "two"], "threshold": 2}}}
+        h = self.near({"hosts": hosts}).hosts["client"]
+        servers = {"one": (h.fleet.hosts["fig"], 7500), "two": (h.fleet.hosts["plum"], 7501)}
+        adv = {"keys": [{"kty": "EC"}]}
+
+        def bound(n, *urls, emergency=True):
+            group = [{"url": u, "adv": adv} for u in urls]
+            return "device /dev/vda3\n1: sss '%s'\n" % json.dumps(unlock.tree_of(group, n, group if emergency else None))
+        mine = ("http://10.1.1.5:7500", "http://10.1.1.6:7501")
+        with mock.patch.object(unlock, "_ways_of", WAYS_OF):
+            for listing, other in ((bound(2, *mine), False), (bound(2, *mine, emergency=False), True), (bound(1, *mine, emergency=False), True),
+                                   (bound(2, mine[0], "http://10.1.1.9:7501"), True)):
+                self.listing = listing
+                self.assertIs(unlock.another_way(h, "t", servers), other, listing)
+            h.relay_urls = {"two": ["http://203.0.113.7:7600"]}
+            self.listing = bound(2, *mine)                      # (through the first master only: there was no room for both)
+            self.assertFalse(unlock.another_way(h, "t", servers))
+            # no machine runs one of them any more: the record of its binding says it
+            self.assertEqual(unlock._ways_of(h, {"one": servers["one"]}), ())
+            for rings, other in ((["one", "two"], False), (["one", "old"], True)):
+                tangkeys.applied_now(h.fleet, "client", {"rings": rings, "threshold": 2})
+                self.assertIs(unlock.another_way(h, "t", {"one": servers["one"]}), other)
+
     def test_a_staged_boot_ssh_replaces_no_binding(self):
         """CoreOS: the deployment with Boot SSH is staged, the one that runs has none, and a power cut loses the staged one. The old binding
-        stays until a start had it, whether Boot SSH was taken out before (the old False took the staged one out again) or never started."""
-        for record in (False, None):
-            h = self.moved(record)
+        stays until a start had it, whether Boot SSH was taken out before (it was taken out again then) or never started."""
+        for word in ("gone", ""):
+            h = self.moved(word)
             self.install.return_value = self.PENDING
             for _again in range(2):                         # (and the next apply without a restart changes nothing either)
                 with self.assertRaisesRegex(unlock.BootSSHWaits, "Reboot it") as waits:
@@ -327,7 +459,7 @@ class TestSafeApply(t.Base):
             self.listing = self.listing.replace("http://old", "http://one")
 
     def test_a_first_binding_does_not_wait_and_leaves_the_staged_boot_ssh(self):
-        """Nothing goes with it: Tang is one way more, and what was staged for it is not taken out by the False of before."""
+        """Nothing goes with it: Tang is one way more, and what was staged for it is not taken out because it was out before."""
         h = self.moved()
         self.install.return_value = self.PENDING
         with mock.patch.object(unlock, "_listing", side_effect=["device /dev/vda3\n", self.listing.replace("http://old", "http://one")]):
@@ -337,62 +469,171 @@ class TestSafeApply(t.Base):
         self.assertEqual((h.boot_ssh_failed, h.boot_ssh_next), (False, "install"))
 
     def test_its_page_says_what_waits_for_the_next_start(self):
-        """The apply is done, and its page names what waits. After that start an apply has to finish it: it counts as changed, until then not."""
+        """The apply is done, and its page names what waits. After that start an apply has to finish it: it counts as changed, until then not.
+        What its agent reports of the role in between does not take that away, and an apply that left a boot system behind goes on counting."""
         h = self.host()
-        cli.record_rendered(h.fleet, "client", "the role")
-        rendered = lambda: cli.fleet_state(h.fleet)["rendered"]["client"]       # noqa: E731
+        left = lambda: (cli.fleet_state(h.fleet).get("boot_left") or {}).get("client")       # noqa: E731
         self.assertEqual(cli.next_start_note(h.fleet, h, 900, time.time()), [])
         for what, title, after in (("replace", "Old Tang binding", "Apply finishes the change"), ("remove", "Old Tang binding", "Apply finishes the change"),
+                                   ("tpm", "TPM binding", "Apply finishes the change"),
                                    ("out", "Boot SSH", "Apply finishes the change"), ("install", "Boot SSH", ""), ("keys", "Boot SSH", "")):
             cli.record_rendered(h.fleet, "client", "the role")
-            h.boot_ssh_next = what
-            unlock.note_next_start(h)
+            unlock._boot_ssh_next(h, what)
             now = time.time() + 600
             for uptime in (0, 900):                     # (not known yet, and the same start still)
                 note, = cli.next_start_note(h.fleet, h, uptime, now)
                 self.assertEqual((note.title, note.line), (title, unlock.NEXT_START_WORDS[what][1]))
                 self.assertIn("next reboot", note)
-                self.assertNotEqual(rendered(), "failed")
+                self.assertIsNone(left())
             got = cli.next_start_note(h.fleet, h, 60, now)
             self.assertEqual([n.line for n in got], [after] if after else [])
-            self.assertEqual(rendered() == "failed", bool(after))
-            unlock.note_next_start(h, only_keys=True)
-            self.assertEqual(unlock.next_start(h.fleet, "client")[0], what)
-        unlock.forget_images(h)
-        h.boot_ssh_next = "replace"
-        unlock.note_next_start(h)
-        unlock.forget_images(h)
-        unlock.note_next_start(h, only_keys=True)           # (the SSH keys alone were written: the binding still waits)
-        self.assertEqual(unlock.next_start(h.fleet, "client")[0], "replace")
-        unlock.note_next_start(h)
-        self.assertEqual(unlock.next_start(h.fleet, "client"), ("", 0))
+            self.assertEqual(left(), "start" if after else None)
+            unlock._boot_ssh_is(h, "there")             # (the control node finished it meanwhile)
+            self.assertEqual(cli.next_start_note(h.fleet, h, 60, now), [])
+            self.assertIsNone(left())
+        cli.record_rendered(h.fleet, "client", "the role", whole=False)
+        cli.next_start_note(h.fleet, h, 60, now)
+        self.assertEqual(left(), "apply")
+        cli.record_rendered(h.fleet, "client", "the role")
+        self.assertIsNone(left())
 
-    def test_an_apply_that_failed_forgets_nothing_that_waits(self):
-        """Boot SSH is only in its next boot system, and the next apply could not look at it: without the word its agent took Boot SSH for
-        there and moved the disk to the new Tang servers by itself (unlock.agent_may_move)."""
-        h = self.host(ssh=True, target="ucore")
-        for what in ("install", "replace", "remove"):
-            unlock.forget_images(h)
-            h.boot_ssh_next = what
-            unlock.note_next_start(h)
+    def test_new_ssh_keys_alone_leave_what_waits_as_it_is(self):
+        """The job that writes the controllers' keys into a boot system: an old Tang binding that waits still does, and since when it did. The
+        note was written anew with every job, so the start in between did not count, and nobody was told to apply (Codex, 30 Dec 2026)."""
+        h = self.host(ssh=True)
+        for word in ("replace", "remove", "tpm"):
+            unlock._boot_ssh_is(h, word)
             before = unlock.next_start(h.fleet, "client")
-            with mock.patch.object(unlock.time, "time", lambda: before[1] + 900):
-                for only_keys in (False, True):
-                    unlock.forget_images(h)
-                    h.boot_ssh_failed = True
-                    unlock.note_next_start(h, only_keys=only_keys)
+            with mock.patch.object(unlock.time, "time", lambda at=before[1] + 900: at):
+                for answer in (self.PENDING, (b"ssh-ed25519 AAAAboot", []), util.KiwiError("full")):
+                    self.install.side_effect = [answer]
+                    if isinstance(answer, Exception):
+                        self.assertRaises(util.KiwiError, unlock._initramfs_ssh, h, "t", only_keys=True)
+                    else:
+                        unlock._initramfs_ssh(h, "t", only_keys=True)
                     self.assertEqual(unlock.next_start(h.fleet, "client"), before)
             self.assertFalse(unlock.agent_may_move(h))
-        unlock.forget_images(h)
-        unlock.note_next_start(h)
-        self.assertTrue(unlock.agent_may_move(h))
+            self.install.side_effect = [(b"ssh-ed25519 AAAAboot", [])]
+            unlock._initramfs_ssh(h, "t")               # (an apply looks at the binding itself next)
+            self.assertEqual(self.word(h), "there")
+            self.assertTrue(unlock.agent_may_move(h))
+
+    def test_media_made_for_a_machine_that_runs_change_nothing_there(self):
+        """New install media: a machine installed from them takes the password. The one that runs keeps its Boot SSH out, and its word."""
+        h = self.host()
+        unlock._boot_ssh_is(h, "gone")
+        self.assertFalse(unlock.takes_password(h))
+        with mock.patch.object(unlock.luks, "on_media", return_value=("once", "")), mock.patch.object(cli, "not_installed", return_value=set()), \
+                mock.patch.object(unlock, "_way", return_value="by itself"):
+            self.assertTrue(unlock.takes_password(h))
+            self.assertEqual(cli.boot_systems(h.fleet), [])             # (no job writes the SSH keys there: that put it in again)
+            unlock._boot_ssh_is(h, "there")
+            self.assertEqual(cli.boot_systems(h.fleet), [h])
+        self.assertEqual(self.word(h), "there")
+
+    def test_only_what_the_running_boot_system_confirmed_counts_as_there(self):
+        """One safe reading: every step writes "not sure" before it begins, so one that fails or is cut off leaves that behind. The record of
+        2.452.0 said nothing then, and nothing counted as "Boot SSH is there": the agent moved the disk and the old binding went (Codex)."""
+        class Cut(BaseException):
+            pass
+        ok = (b"ssh-ed25519 AAAAboot", [])
+        for before in ("there", "gone", "", "keys", "install"):
+            for word, answer in (("there", ok), ("try", util.KiwiError("full")), ("try", Cut()), ("try", (b"", [])),
+                                 ("keys" if before in ("there", "keys") else "install", self.PENDING)):
+                h = self.host(ssh=True)
+                unlock._boot_ssh_is(h, before)
+                seen = []
+                self.install.side_effect = lambda *a, answer=answer: seen.append(self.word(h)) or (    # noqa: B023
+                    self.raises(answer) if isinstance(answer, BaseException) else answer)
+                try:
+                    unlock._initramfs_ssh(h, "t")
+                except (util.KiwiError, Cut):
+                    pass
+                with self.subTest(before=before, answer=answer):
+                    self.assertEqual((seen, self.word(h)), (["try"], word))
+                    self.assertIs(unlock.agent_may_move(h), word == "there")
+                    self.assertTrue(unlock.takes_password(h))
+        self.install.side_effect = None
+        for word, answer in (("gone", (b"removed\n", [])), ("off", util.KiwiError("full")), ("off", Cut()), ("off", (b"", ["6.1"])),
+                             ("out", (b"removed\nboot-pending\n", []))):
+            h = self.host()
+            self.remove.side_effect = [answer]
+            with mock.patch.object(util, "warn"):
+                try:
+                    unlock.boot_ssh_off(h, "t", proven=True)
+                except Cut:
+                    pass
+            with self.subTest(removal=answer):
+                self.assertEqual(self.word(h), word)
+                self.assertFalse(unlock.agent_may_move(h))
+                self.assertIs(unlock.takes_password(h), word != "gone")
+
+    def test_a_record_that_cannot_be_read_says_nothing_and_is_not_written_over(self):
+        """The state file or the list of the keys, cut short on a full disk: read as "nothing there", and written back with one machine in it.
+        All others were unknown from then on, and a removed controller's key in them was named nowhere."""
+        h = self.host()
+        state, keys = h.fleet.resolve_path(".kiwi-state.json"), h.fleet.resolve_path(unlock.CONTROLLER_KEYS_IN)
+        for bad in (state, keys):
+            h = self.host()
+            unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"other": ["a key"]})
+            before = util.read_text(bad)
+            util.write_text(bad, before[:-9])
+            if bad == state:
+                self.assertEqual(self.word(h), "")
+                self.assertFalse(unlock.agent_may_move(self.host_as_it_is(ssh=True)))
+                self.assertTrue(unlock.takes_password(h))
+            self.remove.reset_mock()
+            for step in (lambda: unlock._initramfs_ssh(h, "t"), lambda: unlock.boot_ssh_off(h, "t", proven=True)):     # noqa: B023
+                with mock.patch.object(util, "warn"):
+                    try:
+                        step()
+                    except util.KiwiError:
+                        h.boot_ssh_failed = True
+                self.assertTrue(h.boot_ssh_failed)
+                h.boot_ssh_failed = False
+                self.assertEqual(util.read_text(bad), before[:-9])
+            util.write_text(bad, before)
+
+    def test_a_network_backup_brings_no_word_of_boot_ssh_back(self):
+        """Restored from last month's copy, where it was there: the agent may move no disk by that."""
+        from kiwiserver import fleetstate
+        h = self.host()
+        util.write_bytes(h.fleet.resolve_path(fleetstate.FILE), fleetstate.restored(util.read_bytes(h.fleet.resolve_path(fleetstate.FILE))))
+        self.assertEqual(self.word(h), "")
+        self.assertFalse(unlock.agent_may_move(self.host_as_it_is(ssh=True)))
+
+    def test_the_last_controllers_key_goes_out_of_a_boot_system_that_was_being_made(self):
+        """Its only controller went while its new boot system waited for a start: nothing on record named that key, and no job wrote it out."""
+        h = self.host(ssh=True)
+        for word, due in (("there", False), ("gone", True), ("", False), ("install", True), ("keys", True), ("try", True)):
+            unlock._boot_ssh_is(h, word)
+            self.assertEqual("client" in unlock.boot_keys_left(h.fleet, ["client"]), due, word)
+
+    def test_an_apply_whose_boot_ssh_is_not_known_puts_it_in_before_anything_goes(self):
+        """The network's record names nothing for it (its last apply was cut off, or it is a network from 2.452.0): the new Tang servers were
+        bound and the old binding removed, and its Boot SSH was taken out by the word of Tang alone."""
+        for word in ("", "try"):
+            h = self.moved(word)
+            self.install.side_effect = util.KiwiError("full")
+            with self.assertRaises(unlock.BootSSHFailed):
+                unlock.bind(h, "t", {})
+            self.assertEqual((self.proofs, self.word(h)), ([], "try"))          # (the old binding was not touched)
+            self.install.side_effect = None
+            self.listing = self.listing.replace("http://old", "http://one")
+            h = self.host()
+            unlock._boot_ssh_is(h, word)
+            unlock.bind(h, "t", {})                     # Tang opened this start, and nothing else changes
+            self.stays(h)
+            self.assertEqual(self.word(h), "there")
+            unlock.bind(h, "t", {})                     # seen there: this apply takes it out
+            self.gone(h)
 
     def test_the_way_over_one_master_alone_is_no_new_way(self):
         """No room for the second one: every apply tries again, and Boot SSH must not come and go with each."""
         both = {"t": 1, "pins": {"tang": [{"url": "http://one"}, {"url": "http://two"}, {"url": "http://three"}]}}
         h, e = self.host(), util.KiwiError("no room")
         e.status = 4
-        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+        unlock._boot_ssh_is(h, "gone")
         with mock.patch.object(unlock, "_binding_trees", return_value=(both, [self.tree])), mock.patch.object(util, "warn"), \
                 mock.patch.object(unlock.remote, "run", side_effect=lambda t, script, *a, **k: self.raises(e) if script == unlock.BIND_SCRIPT else b""):
             unlock.bind(h, "t", {})
@@ -457,6 +698,39 @@ class TestSafeApply(t.Base):
             cli.tang_away(h, "t", {}, util.KiwiError("silent"))
         self.assertEqual(unlock.not_as_set(h), ["Boot SSH"])
 
+    def test_its_tang_server_lost_its_keys(self):
+        """Installed anew without them: the same way, and nothing opens it until it is bound anew. Boot SSH is back before that, and one that
+        could not be made holds nothing up: what the disk is bound to opens nothing."""
+        for failed in (None, util.KiwiError("full")):
+            h = self.host()
+            unlock._boot_ssh_is(h, "gone")
+            tangkeys.applied_now(h.fleet, "client", tangkeys.named_on(h.fleet, h.cfg["unlock"]))
+            with mock.patch.object(util, "warn"):
+                tangkeys._lost(h.fleet, tangkeys.bound_to(h.fleet)["client"]["on"].get("one", "x"), "one", ["client"])
+            self.assertTrue(unlock.another_way(h, "t", {}))
+            order = []
+
+            def install(*_a, failed=failed, order=order):
+                order.append("Boot SSH")
+                if failed:
+                    raise failed
+                return b"ssh-ed25519 AAAAboot", []
+
+            def run(tgt, script, data=None, order=order, **kw):
+                if script == unlock.BIND_SCRIPT:
+                    order.append("bound")
+                    return b""
+                return self.run_remote(tgt, script, data, **kw)
+            self.install.side_effect = install
+            with mock.patch.object(unlock, "_right", side_effect=lambda listing, tree: "bound" in order), \
+                    mock.patch.object(unlock.remote, "run", run), mock.patch.object(util, "warn") as warn:
+                self.assertTrue(unlock.bind(h, "t", {}))
+            self.assertEqual(order[:2], ["Boot SSH", "bound"])
+            self.assertEqual(tangkeys.lost(h.fleet, "client"), 0)
+            self.assertEqual(self.word(h), "try" if failed else "there")
+            self.assertEqual(unlock.not_as_set(h), ["Boot SSH"] if failed else [], str(warn.call_args_list))
+            self.install.side_effect = None
+
     def test_switch_off_does_not_need_proof(self):
         h = self.host(ssh=False)
         self.opened = False
@@ -482,7 +756,7 @@ class TestSafeApply(t.Base):
         self.gone(h)
 
     def test_last_server_stays_until_boot_ssh_is_in(self):
-        h = self.fleet({"hosts": {"client": {"target": "debian", "debian": {"encrypt": True}}}}).hosts["client"]
+        h = self.near({"hosts": {"client": {"target": "debian", "debian": {"encrypt": True}}}}).hosts["client"]
         calls = []
         with mock.patch.object(unlock, "unbind_rings", side_effect=lambda *a: calls.append("unbind")), \
                 mock.patch.object(unlock, "_initramfs_ssh") as install, mock.patch.object(util, "warn") as warn:
@@ -497,7 +771,7 @@ class TestSafeApply(t.Base):
             cli.without_tang(h, "t", control=True)
             unlock.forget_images(h)
             self.assertEqual(calls, [])
-            install.side_effect = lambda *a: calls.append("installed") or []
+            install.side_effect = lambda *a: calls.append("installed") or unlock._boot_ssh_is(h, "there") or []
             cli.without_tang(h, "t", control=True)
             self.assertEqual(calls, ["installed", "unbind"])
 
@@ -509,8 +783,8 @@ class TestSafeApply(t.Base):
                             ("debian", (key + "image 6.12 failed 0 - full\nimage-boots 6.12").encode())):
             boot = targets.get(target).boot
             for old in (self.listing.replace("http://one", "http://old"), "device /dev/vda3\n"):
-                h = self.fleet({"hosts": {"client": {"target": target, "unlock": {"rings": ["one", "two"], "threshold": 2, "ssh": True}}}}).hosts["client"]
-                unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+                h = self.near({"hosts": {"client": {"target": target, "unlock": {"rings": ["one", "two"], "threshold": 2, "ssh": True}}}}).hosts["client"]
+                unlock._boot_ssh_is(h, "gone")
                 self.assertEqual(h.boot_ssh_reason, "set")
                 self.proofs, order = [], []
 
@@ -532,7 +806,7 @@ class TestSafeApply(t.Base):
 
     def test_switched_on_by_hand_and_staged_the_binding_waits_too(self):
         h = self.host(ssh=True)
-        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+        unlock._boot_ssh_is(h, "gone")
         self.install.return_value = self.PENDING
         with mock.patch.object(unlock, "_listing", return_value=self.listing.replace("http://one", "http://old")), \
                 self.assertRaises(unlock.BootSSHWaits):
@@ -544,11 +818,11 @@ class TestSafeApply(t.Base):
 
     def test_the_last_server_of_a_coreos_machine_stays_until_boot_ssh_has_started(self):
         """Boot SSH was only staged, and the binding went: a power cut then, and nothing but its screen opened the disk."""
-        h = self.fleet({"hosts": {"client": {}}}).hosts["client"]
+        h = self.near({"hosts": {"client": {}}}).hosts["client"]
         util.make_folder(os.path.dirname(unlock.luks.key_file(h)))
         util.write_text(unlock.luks.key_file(h), "password", 0o600)
         self.assertTrue(unlock.ssh_only(h))
-        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+        unlock._boot_ssh_is(h, "gone")
         tangkeys.applied_now(h.fleet, "client", {"rings": ["one"], "threshold": 1})
         ran, bound = [], [b"bound /dev/vda3\n"]
 
@@ -563,7 +837,6 @@ class TestSafeApply(t.Base):
             with mock.patch.object(unlock, "data_rows", return_value=[("/data", "file")]):
                 unlock.data_disks.reset_mock()
                 cli.data_disk_keys(h, "t")
-            unlock.note_next_start(h)
             return (unlock.UNBIND_SCRIPT in ran, "client" in tangkeys.applied(h.fleet), unlock.next_start(h.fleet, "client")[0],
                     unlock.data_disks.call_args.kwargs, h.boot_ssh_failed)
 
@@ -575,12 +848,132 @@ class TestSafeApply(t.Base):
             self.install.return_value = (b"ssh-ed25519 AAAAboot", [])
             self.assertEqual(apply(), (True, False, "", {}, False))
             # one that was never bound waits for nothing but its Boot SSH
-            unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {})
-            self.install.return_value, bound[0] = self.PENDING, b""
+            unlock._boot_ssh_is(h, "")
+            self.install.return_value, bound[0] = self.PENDING, b"free /dev/vda3\n"
             self.assertEqual(apply()[2:], ("install", {}, False))
 
+    def test_every_old_way_waits_not_only_the_first(self):
+        """The disk is bound twice (a new binding that was cut off, or one a person made), or has the slot of its TPM: only the first Tang
+        binding was looked at, and each of the others was removed before Boot SSH had started once (Codex, 30 Dec 2026)."""
+        other, tpm = self.listing.replace("http://one", "http://old").splitlines()[1].replace("1:", "2:"), "3: tpm2 '{\"hash\":\"sha256\"}'"
+        first = self.listing
+        for name, listing, word in (("a second Tang binding", first + other + "\n", "replace"), ("the TPM", first + tpm + "\n", "tpm"),
+                                    ("the TPM alone", "device /dev/vda3\n" + tpm + "\n", "tpm"),
+                                    ("both", first + other + "\n" + tpm + "\n", "replace")):
+            for target in ("ucore", "debian"):
+                h = self.host_as_it_is(ssh=True, target=target)
+                boot = targets.get(target).boot
+                with self.subTest(old=name, target=target), mock.patch.object(boot, "prepare", return_value=""), \
+                        mock.patch.object(boot, "before_bind", create=True), \
+                        mock.patch.object(boot, "install_ssh", return_value=self.PENDING) as install:
+                    self.listing, self.proofs = listing, []
+                    unlock._boot_ssh_is(h, "gone")
+                    with self.assertRaises(unlock.BootSSHWaits) as waits:
+                        unlock.bind(h, "t", {})
+                    self.assertIn("TPM binding" if word == "tpm" else "old Tang binding", str(waits.exception))
+                    self.assertEqual((self.proofs, self.word(h), h.boot_ssh_next), ([], word, word))
+                    install.side_effect = util.KiwiError("full")
+                    with self.assertRaises(unlock.BootSSHFailed):
+                        unlock.bind(h, "t", {})
+                    self.assertEqual(self.proofs, [])
+                    install.side_effect, install.return_value = None, (b"ssh-ed25519 AAAAboot", [])
+                    sent = []
+                    with mock.patch.object(unlock, "_listing", side_effect=[listing, first]), mock.patch.object(
+                            unlock.remote, "run", lambda t, script, data=None, **k: sent.append(data) or b"" if script == unlock.BIND_SCRIPT else b""):
+                        unlock.bind(h, "t", {})             # it started with it: now all of them go
+                    self.assertEqual([d.decode().splitlines()[3] for d in sent], [" ".join(ln[0] for ln in listing.splitlines()[1:])])
+        self.listing = first
+
+    def test_the_tpms_slot_of_a_coreos_machine_stays_until_boot_ssh_has_started(self):
+        """No Tang server, or none that answers, and the TPM's slot from its install is the one way in: it went with the apply that only
+        staged Boot SSH. After a power cut its boot system had neither (Codex, 30 Dec 2026)."""
+        ran = []
+
+        def run(tgt, script, data=None, **kw):
+            ran.append(script)
+            return b"dev /dev/vda3\n1: tpm2 '{}'\n" if "bindings \"$d\"" in script else b"free /dev/vda3\n" if script == unlock.BOUND_SCRIPT else b""
+        with mock.patch.object(unlock.remote, "run", run):
+            for settings, step in (({"rings": []}, lambda h: cli.without_tang(h, "t")),
+                                   ({"rings": []}, lambda h: cli.without_tang(h, "t", control=True)),
+                                   ({"rings": ["one"], "ssh": True}, lambda h: cli.tang_away(h, "t", {}, util.KiwiError("silent")))):
+                h = self.near({"hosts": {"client": {"target": "ucore", "unlock": settings}}}).hosts["client"]
+                util.make_folder(os.path.dirname(unlock.luks.key_file(h)))
+                util.write_text(unlock.luks.key_file(h), "password", 0o600)
+                self.listing = "device /dev/vda3\n1: tpm2 '{}'\n"
+                with mock.patch.object(util, "warn"), mock.patch.object(cli, "data_disk_keys"):
+                    unlock._boot_ssh_is(h, "")
+                    for answer, gone, word in ((self.PENDING, False, "tpm"), (self.PENDING, False, "tpm"), (util.KiwiError("full"), False, "tpm"),
+                                               ((b"ssh-ed25519 AAAAboot", []), True, "there")):
+                        ran.clear()
+                        unlock.forget_images(h)
+                        self.install.side_effect = [answer]
+                        step(h)
+                        with self.subTest(settings=settings, answer=answer):
+                            self.assertEqual((unlock.DROP_TPM_SCRIPT in ran, self.word(h)), (gone, word))
+            # switched off by a person: it goes, as it did
+            h = self.near({"hosts": {"client": {"target": "ucore", "unlock": {"rings": [], "ssh": False}}}}).hosts["client"]
+            ran.clear()
+            cli.without_tang(h, "t")
+            self.assertIn(unlock.DROP_TPM_SCRIPT, ran)
+
+    def test_a_listing_that_says_nothing_is_no_disk_without_a_binding(self):
+        """Clevis failed, or named no binding though the disk's header has one: read as "not bound", the machine was bound anew without
+        waiting for Boot SSH, its TPM's slot went, and its Tang servers forgot it (Codex, 30 Dec 2026)."""
+        dump = "LUKS header information\nVersion:       \t2\nTokens:\n%sDigests:\n  0: pbkdf2\n"
+        token = "  %d: clevis\n\tKeyslot:    1\n"
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("clevis", 'cat "$D/list"; exit "$(cat "$D/rc")"'), ("cryptsetup", '[ -s "$D/dump" ] && cat "$D/dump"')):
+                util.write_text(os.path.join(d, name), "#!/bin/bash\n" + text + "\n")
+                os.chmod(os.path.join(d, name), 0o755)
+            for listed, rc, header, says in (
+                    ("1: sss '{}'\n", 0, dump % (token % 0), "bound"), ("1: tang '{}'\n", 0, "", "bound"), ("", 0, dump % "", "free"),
+                    ("", 1, dump % "", "free"), ("1: tpm2 '{}'\n", 0, dump % (token % 0), "free"), ("", 0, dump % (token % 0), "unknown"),
+                    ("", 1, dump % (token % 0), "unknown"), ("1: tpm2 '{}'\n", 0, dump % (token % 0 + token % 1), "unknown"),
+                    ("", 0, "", "unknown"), ("", 1, "", "unknown"), ("", 1, "Version:       \t1\n", "free")):
+                for name, text in (("list", listed), ("rc", str(rc)), ("dump", header)):
+                    util.write_text(os.path.join(d, name), text)
+                got = subprocess.run(["bash", "-c", "set -eu\n" + unlock.BINDS + "binds /dev/vda3"], capture_output=True, text=True, check=True,
+                                     env={"PATH": d + ":" + os.environ["PATH"], "D": d}).stdout.strip()
+                self.assertEqual(got, says, (listed, rc, header))
+        h = self.host()
+        for out, is_ in ((b"", None), (b"unknown /dev/vda3\n", None), (b"free /dev/vda3\nunknown /dev/vdb\n", None),
+                         (b"free /dev/vda3\nbound /dev/vdb\n", True), (b"free /dev/vda3\n", False)):
+            with mock.patch.object(unlock.remote, "run", return_value=out):
+                self.assertIs(unlock.tang_bound(h, "t"), is_, out)
+        # its Tang servers go on answering for it while one of its disks may have a binding
+        h = self.near({"hosts": {"client": {}}}).hosts["client"]
+        tangkeys.applied_now(h.fleet, "client", {"rings": ["one"], "threshold": 1})
+        with mock.patch.object(unlock.remote, "run", return_value=b"left /dev/vda3\n"), self.assertRaisesRegex(util.KiwiError, "may still have"):
+            unlock.unbind_rings(h, "t")
+        self.assertIn("client", tangkeys.applied(h.fleet))
+        # and nothing of the machine's own changes where the binding is not known
+        ran = []
+        with mock.patch.object(unlock, "rings_bound", side_effect=util.KiwiError("no answer")), mock.patch.object(util, "warn"), \
+                mock.patch.object(cli, "data_disk_keys"), \
+                mock.patch.object(unlock.remote, "run", lambda tgt, script, data=None, **kw: ran.append(script) or b""):
+            cli.tang_away(h, "t", {}, util.KiwiError("silent"))
+        self.assertNotIn(unlock.DROP_TPM_SCRIPT, ran)
+
+    def test_the_listing_of_an_apply_that_lacks_what_the_header_names(self):
+        self.doCleanups()
+        super().setUp()
+        h = self.host_as_it_is()
+        code = lambda text: base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")  # noqa: E731
+        inner = {"clevis": {"pin": "tang", "tang": {"url": "http://one", "adv": {"keys": [{"key_ops": ["deriveKey"], "crv": "P-521", "x": "x", "y": "y"}]}}}}
+        top = {"clevis": {"pin": "sss", "sss": {"t": 1, "jwe": [code(json.dumps(inner)) + ".x"]}}}
+        token = "token %s\n" % json.dumps({"type": "clevis", "keyslots": ["1"], "jwe": {"protected": code(json.dumps(top))}})
+        for out, bad in (("device /dev/vda3\n" + token, "did not list"), ("", "no disk"),
+                         ("device /dev/vda3\n1: tang '{\"url\":\"http://one\"}'\n" + token, None),        # (one a person made: left alone)
+                         ("device /dev/vda3\n1: sss '{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"http://one\"}]}}'\n" + token, None), ("device /dev/vda3\n", None)):
+            with mock.patch.object(unlock.remote, "run", return_value=out.encode()), mock.patch.object(unlock.luks, "keep_opens"), \
+                    mock.patch.object(unlock.luks, "known_opens", return_value=""):
+                if bad:
+                    self.assertRaisesRegex(util.KiwiError, bad, unlock._listing, h, "t", "k")
+                else:
+                    self.assertEqual(unlock._listing(h, "t", "k"), out)
+
     def test_a_new_control_node_gets_ssh_before_replacing_a_binding(self):
-        h = self.fleet({"hosts": {"client": {"role": "node", "node": {"modules": ["control"]},
+        h = self.near({"hosts": {"client": {"role": "node", "node": {"modules": ["control"]},
                                              "unlock": {"rings": ["one", "two"], "threshold": 2}}}}).hosts["client"]
         self.install.side_effect = util.KiwiError("full")
         with mock.patch.object(unlock, "_rebind") as rebind, self.assertRaises(unlock.BootSSHFailed):
@@ -591,7 +984,7 @@ class TestSafeApply(t.Base):
     def test_an_older_kernel_does_not_hold_the_binding_up(self):
         """A control node with a full /boot, or a kernel whose modules are gone: its first Tang binding, and new Tang keys, waited for ever.
         The kernel it starts by default has Boot SSH; the older one is started by a person at its screen."""
-        h = self.fleet({"hosts": {"client": {"role": "node", "node": {"modules": ["control"]},
+        h = self.near({"hosts": {"client": {"role": "node", "node": {"modules": ["control"]},
                                              "unlock": {"rings": ["one", "two"], "threshold": 2}}}}).hosts["client"]
         for boots, bound in (("6.12", True), ("6.1", False)):
             said = ("image 6.1 failed 0 - modules\nimage 6.12 ok\nimage-boots %s" % boots).encode()
@@ -607,24 +1000,25 @@ class TestSafeApply(t.Base):
     def test_install_media_take_the_password_whatever_was_there_before(self):
         """One given in the settings is no one-time password: its first boot has to be opened and its new key accepted all the same."""
         for settings in ({}, {"ssh": False}):
-            h = self.fleet({"hosts": {"client": {"target": "debian", "debian": {"encrypt": True, "passphrase": "correct horse battery"},
+            h = self.near({"hosts": {"client": {"target": "debian", "debian": {"encrypt": True, "passphrase": "correct horse battery"},
                                                  "unlock": dict(rings=["one"], **settings)}}}).hosts["client"]
             self.assertFalse(h.cfg["unlock"]["ssh"])
             self.assertEqual(debian._ssh_at_boot(h), not settings)
-            unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})        # (an earlier install of that name)
+            unlock._boot_ssh_is(h, "gone")        # (an earlier install of that name)
             self.assertFalse(unlock.takes_password(h))
             unlock.luks.install_key(h)
             self.assertEqual(unlock.takes_password(h), not settings)
 
     def test_the_first_apply_of_another_machine_under_that_name(self):
         h = self.host()
-        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False, "other": False})
+        unlock._boot_ssh_is(h, "gone")
+        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": [], "other": []})
         done = {"applied": {"client": 10}}
         self.assertFalse(cli.new_machine(h, SimpleNamespace(), done))
         for args, state in (({"as": "root@client"}, done), ({"new_host_key": True}, done), ({}, {})):
             self.assertTrue(cli.new_machine(h, SimpleNamespace(**args), state))
         unlock.boot_ssh_anew(h)
-        self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), {"other": False})
+        self.assertEqual((self.word(h), unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)), ("", {"other": []}))
         self.assertTrue(unlock.takes_password(h))
 
     def test_a_reinstall_with_an_older_key_on_record_can_still_use_its_media(self):
@@ -641,6 +1035,7 @@ class TestSafeApply(t.Base):
         """A record that is missing (one kernel's image failed under an earlier release): its keys are looked after, the password goes there, and
         no phone is told that it can log in."""
         h = self.host()
+        unlock._boot_ssh_is(h, "")
         mine = {"phone": "ssh-ed25519 " + "A" * 68}
         util.write_text(h.fleet.resolve_path(unlock.CONTROLLER_KEYS), json.dumps(mine))
         self.assertIsNone(self.record(h))
@@ -685,7 +1080,7 @@ class TestSafeApply(t.Base):
 
     def test_an_emergency_answer_of_a_server_nobody_could_ask_before(self):
         """Two of three needed. The first call to the one with the open emergency key fails, the second one sees it: that key may have opened it."""
-        h = self.fleet({"hosts": {"client": {"unlock": dict(rings=["one", "two", "three"], threshold=2)}}}).hosts["client"]
+        h = self.near({"hosts": {"client": {"unlock": dict(rings=["one", "two", "three"], threshold=2)}}}).hosts["client"]
         with mock.patch.object(tangkeys, "lend", return_value={("one", "fig"): "away"}), \
                 mock.patch.object(tangkeys, "unlend", return_value={("one", "fig"): tangkeys.EMERGENCY_OPEN}):
             unlock.bind(h, "t", {})
@@ -708,8 +1103,8 @@ class TestSafeApply(t.Base):
             return boxes[ring].t(cmd, *map(str, minutes), *names).stdout
 
         def apply(gone, up):
-            h = self.fleet({"hosts": hosts}).hosts["client"]
-            unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {})
+            h = self.near({"hosts": hosts}).hosts["client"]
+            unlock._boot_ssh_is(h, "there")
             servers.update(one=(h.fleet.hosts["fig"], 7500), two=(h.fleet.hosts["plum"], 7500))
             self.up = up
             self.remove.reset_mock()
@@ -734,7 +1129,8 @@ class TestSafeApply(t.Base):
             away.add("two")
             apply(False, 1800)                          # one that cannot be asked cannot say it
             away.clear()
-            for minutes_end, proven in (("close", True), ("", False)):      # "": by a timer of an older release, which notes nothing
+            # "": by a timer of an older release, which notes nothing: its end counts from the first look that finds it closed
+            for minutes_end, proven in (("close", True), ("", False)):
                 at(6000)
                 boxes["two"].t("open", "15", "client.now")
                 at(6060)
@@ -744,6 +1140,19 @@ class TestSafeApply(t.Base):
                     os.remove(os.path.join(boxes["two"].ram(), "client.now.jwk"))
                 at(6500)
                 apply(proven, 400)
+            at(7000)
+            apply(True, 450)                            # (it started after that look)
+            # its five minutes are over, no timer ran, and it answers still: a start then, and only later it goes, unseen. The end of its
+            # minutes was taken for the end of its answers (Codex, 30 Dec 2026)
+            boxes["two"].t("open", "5", "client.now")
+            at(8100)
+            os.remove(os.path.join(boxes["two"].ram(), "client.now.jwk"))
+            at(8400)
+            apply(False, 400)                           # (this look is the first that finds it closed)
+            at(8500)
+            apply(False, 300)
+            at(8900)
+            apply(True, 300)
             at(20)                                      # the Tang servers' machine started since: what was before is not known
             for ring in boxes:
                 for name in os.listdir(boxes[ring].ram()):
@@ -755,7 +1164,7 @@ class TestSafeApply(t.Base):
 
     def test_unlock_all_takes_a_machine_only_its_tang_servers_know_of(self):
         h = self.host()
-        unlock._keep_json(h.fleet, unlock.CONTROLLER_KEYS_IN, {"client": False})
+        unlock._boot_ssh_is(h, "gone")
         folder = os.path.join(self.tmp, "reports")
         os.makedirs(folder)
         util.write_text(folder + "/fig.txt", "tang_asks=one client,gone\n")
@@ -813,7 +1222,7 @@ class TestSafeApply(t.Base):
         self.stays(h)
 
 
-class TestSwitch(test_unlock_set.Controls):
+class TestSwitch(test_unlock_set.Controls, Near):
     def test_row_settings_and_command_agree(self):
         f = test_unlock_set.network(self)
         self.assertIs(self.shown(f, "lychee", "ssh"), False)
@@ -826,6 +1235,8 @@ class TestSwitch(test_unlock_set.Controls):
         self.assertEqual(m["ssh_reason"], "")
         ssh = next(r for r in ui.ways_to_unlock(rows, m) if r["title"] == "Boot SSH")
         self.assertEqual(ssh["sub"], "Off: Tang unlocks it")
+        self.assertEqual(ssh["info"], form.BOOT_SSH_HELP)
+        self.assertIn("Tang on its LAN unlocks every start", form.BOOT_SSH_HELP)
         self.assertEqual(ssh["switch"]["do"], "unlock-set:ssh:on:lychee")
         lines = []
         unlock.say_picture(rows, out=lines.append)
@@ -854,7 +1265,7 @@ class TestSwitch(test_unlock_set.Controls):
             self.assertEqual(f.hosts["lychee"].cfg["unlock"]["ssh"], "Unlock disk" in question)
 
     def test_a_pc_has_no_boot_ssh_even_with_an_inherited_choice(self):
-        f = self.fleet({"defaults": self.base_defaults(unlock={"ssh": True}),
+        f = self.near({"defaults": self.base_defaults(unlock={"ssh": True}),
                         "hosts": {"pc": {"target": "pc", "unlock": {"rings": ["infra"]}}}})
         rows = unlock.picture(f, self.roles, self.ms)
         self.assertTrue(f.hosts["pc"].cfg["unlock"]["ssh"])
@@ -879,7 +1290,7 @@ class TestSwitch(test_unlock_set.Controls):
         for system, more in (("debian", {}), ("ucore", {}), ("coreos", {}), ("armbian", {"board": "odroidm1", "builder": "fig"})):
             util.write_text(path, yaml.safe_dump({"defaults": self.base_defaults(), "hosts": {
                 "gate": {"role": "master", "target": "debian", "debian": {"encrypt": True}, "unlock": {"ssh": True}, "master": {"vpn-server": {"wg_host": "203.0.113.7"}}},
-                "fig": {"role": "node", "node": {"modules": ["mesh"]}}}}))
+                "fig": {"role": "node", "node": {"modules": ["mesh"]}, "network": {"dhcp": False, "address": "192.168.2.30/24", "gateway": "192.168.2.1"}}}}))
             add(path, "quince", system, **more)
             setup.add_host(path, "gate-two", "master", target="debian")
             data = yaml.safe_load(util.read_text(path))
@@ -893,6 +1304,25 @@ class TestSwitch(test_unlock_set.Controls):
                 now = config.Fleet(path, data).hosts
                 self.assertTrue(unlock.tang_only(now["quince"]))
                 self.assertEqual((now["gate"].boot_ssh_reason, now["gate"].cfg["unlock"]["ssh"]), ("set", True))        # (a person's stays)
+
+    def test_a_rented_master_is_added_with_boot_ssh_where_the_network_switched_it_off(self):
+        """defaults: unlock.ssh false, and no Tang server at home, or one that comes through Boot SSH's own tunnel: the standby master was added
+        without a word, inherited "off", and waited at a screen nobody sees. 2.452.0 wrote it on (Codex, 30 Dec 2026)."""
+        path = os.path.join(self.tmp, "rented.yaml")
+        for tang, off, on in ((False, True, True), (True, True, True), (False, False, False), (True, False, False)):
+            node = {"role": "node", "node": {"modules": ["mesh", "tang"], "tang": {"rings": {"home": 7500}}} if tang else {"modules": ["mesh"]}}
+            util.write_text(path, yaml.safe_dump({"defaults": self.base_defaults(**({"unlock": {"ssh": False}} if off else {})), "hosts": {
+                "gate": {"role": "master", "target": "debian", "debian": {"encrypt": True}, "unlock": {"ssh": True},
+                         "master": {"vpn-server": {"wg_host": "203.0.113.7"}}},
+                "fig": dict(node, network={"dhcp": False, "address": "192.168.2.30/24", "gateway": "192.168.2.1"})}}))
+            setup.add_standby(path, "203.0.113.8")
+            setup.add_host(path, "plum", "master", target="debian", address="203.0.113.9")
+            data, hosts = yaml.safe_load(util.read_text(path))["hosts"], config.Fleet.load(path).hosts
+            for name, own in (("gate-b", data["gate"]["standby"]["gate-b"]), ("plum", data["plum"])):
+                with self.subTest(name=name, tang=tang, off=off):
+                    self.assertEqual((own.get("unlock") or {}).get("ssh"), True if on else None)
+                    self.assertEqual((own.get("unlock") or {}).get("rings"), ["home"] if tang else None)
+                    self.assertTrue(hosts[name].cfg["unlock"]["ssh"])
 
     def test_settings_in_the_app_and_on_the_page_show_the_same_choice(self):
         # Exercise the app's Settings rows without a display, as in TestForm.

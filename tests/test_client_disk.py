@@ -55,7 +55,7 @@ class TestClientDisk(unittest.TestCase):
 
     def test_the_bind_keeps_the_uuid_and_a_profile_without_unlock_forgets_it(self):
         self.assertIn('cryptsetup luksUUID "$dev" > "$st/unlock.uuid"', clientagent.SCRIPT)
-        self.assertIn('"$st/unlock.sum" "$st/unlock.uuid"; away_boot off; return 0', clientagent.SCRIPT)
+        self.assertIn('"$st/unlock.sum" "$st/unlock.uuid" "$st/unlock.hold" "$st/unlock.before"; away_boot off; return 0', clientagent.SCRIPT)
 
 
 if __name__ == "__main__":

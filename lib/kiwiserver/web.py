@@ -316,7 +316,7 @@ details.pm>summary:focus-visible{outline:2px solid var(--accent);outline-offset:
 .side{position:sticky;top:0;height:100vh;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:14px 10px;
 border-right:1px solid var(--line);background:var(--side)}
 .brand{display:flex;align-items:center;gap:10px;padding:4px 10px 14px;font-weight:700;font-size:1.05rem;color:var(--fg);text-decoration:none}
-.brand svg{width:26px;height:26px;flex:none}.brand small{font-weight:400;color:var(--muted);font-size:.8rem}
+.brand svg{width:26px;height:26px;flex:none}.brand small{font-weight:400;color:var(--muted);font-size:.8rem}.brand span{min-width:0}.brand b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.brand b+small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2}
 .nav{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:6px;color:var(--fg);text-decoration:none}
 .nav:hover{background:var(--hover)}.nav.on{background:var(--btn);color:var(--fg)}
 .ico{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
@@ -507,7 +507,7 @@ button.hb{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;font-s
 {% if cls == "nav" and group != seen.group %}{% set seen.group = group %}<span class="grp">{{ group }}</span>{% endif %}
 <a class="{{ cls }}{% if nav == href %} on{% endif %}" href="{{ href }}">{{ icon(pic) }}<span>{{ label }}</span>{% if cls == "nav" and sh.counts.get(href) %}<span class="count">{{ sh.counts[href] }}</span>{% endif %}</a>{% endfor %}{% endmacro %}
 {% macro theme() %}<button type="button" class="icon" title="Style" aria-label="Style" onclick="var d=document.documentElement,t=(d.dataset.theme||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))=='dark'?'light':'dark';d.dataset.theme=t;document.cookie='kiwi_theme='+t+';path=/;max-age=31536000;samesite=strict'">{{ icon("moon") }}</button>{% endmacro %}
-{% macro brand() %}<a class="brand" href="{{ open_frame.home if open_frame else "/" }}">{{ icon("kiwi") }}<span>{% if open_frame %}{{ open_frame.name }}{% else %}Kiwi <small>{{ sh.domain }}</small>{% endif %}</span></a>{% endmacro %}
+{% macro brand() %}<a class="brand" href="{{ open_frame.home if open_frame else "/" }}">{{ icon("kiwi") }}<span>{% if open_frame %}{{ open_frame.name }}{% elif sh.network %}<b>{{ sh.network }}</b><small>{{ (sh.node ~ sh.domain) if sh.node else sh.domain }}</small>{% else %}Kiwi <small>{{ sh.domain }}</small>{% endif %}</span></a>{% endmacro %}
 {% from "menus.html" import addmenu with context %}
 <div class="shell{% if not open_frame and sh.side %} adw-shell{% endif %}">{% if not open_frame and sh.side %}{% set sd = sh.side %}<aside class="side adw-side" id="adw-side" aria-label="Sidebar">
 {#- Kiwi Server's sidebar (kiwiserver.ui.sidebar): its header bar (the main menu, +, the network, Preferences), Find,
@@ -4015,6 +4015,7 @@ def make_app(control: Control):
         return dict(n, total=sum(n.values()), level="bad" if wrong else "warn" if n["warn"] else "ok",
                     word="%d critical or unreachable" % wrong if wrong else "%d %s" % (n["warn"], "warning" if n["warn"] == 1 else "warnings") if n["warn"] else "all OK",
                     domain="." + info["domain"] if info.get("domain") else "",
+                    network=os.environ.get("KIWI_PIC_NET", ""), node=os.environ.get("KIWI_PIC_NODE", ""),
                     counts={"/machines": len(info.get("hosts") or []), "/devices": len(control.devices())},
                     machines=[(h["name"], machtable.kind(h.get("role") or "bare", h.get("standby_of") or ""))
                               for h in info.get("hosts") or [] if h.get("name")], side=side)

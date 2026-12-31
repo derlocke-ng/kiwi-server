@@ -74,8 +74,8 @@ lab() {         # [NAME=VALUE...] COMMAND: in that container
 kiwi() {        # (ON_CTL=1: on the lab's control node, step_net_up; its network's folder is /fleet)
     [ -z "${ON_CTL:-}" ] || { local a q=; for a; do q+=" $(printf %q "${a/#$L\/fleet.yaml//fleet/fleet.yaml}")"; done; on $CTL "podman exec -i kn-control python3 -m kiwiserver$q"; return; }
     lab ${REPORTS:+KIWI_AGENT_REPORTS="$REPORTS"} bash "$top/bin/kiwi-server" "$@"; }
-on() {          # ADDRESS COMMAND: as root on a lab machine, with the network's admin key
-    ssh -o BatchMode=yes -o ConnectTimeout=10 -o ProxyJump="$VMHOST" -o IdentitiesOnly=yes -o IdentityAgent=none -i "$L/secrets/admin_ed25519" \
+on() {          # ADDRESS COMMAND: as root on a lab machine, with the network's admin key (a machine switched off meanwhile: given up after 30 s)
+    ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o ProxyJump="$VMHOST" -o IdentitiesOnly=yes -o IdentityAgent=none -i "$L/secrets/admin_ed25519" \
         -o UserKnownHostsFile="$L/secrets/known_hosts" -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR "core@$1" "sudo sh -c $(printf %q "$2")"; }
 console() { host "tail -c ${2:-4000} $D/$1.console 2>/dev/null" | tr -d '\r' | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g'; }
 
@@ -1705,6 +1705,7 @@ cutter() {      # WHEN|"" [any]: the machine's power goes in the new binding of 
 #!/bin/sh
 read -r at dev < /etc/kiwi-lab-cut; [ "$dev" = any ] || dev=" $(readlink -f "$dev") "
 case "$* " in *"${dev#any}"*) ;; *) at= ;; esac
+case "$at $1 $2" in "bind luks bind"|"unbind luks unbind"|[0-9]*" luks bind") : > /etc/kiwi-lab-cut; sync ;; esac     # (once)
 case "$at $1 $2" in
 "bind luks bind"|"unbind luks unbind") /usr/bin/clevis "$@"; echo b > /proc/sysrq-trigger; sleep 9 ;;
 [0-9]*" luks bind") (sleep "$at"; echo b > /proc/sysrq-trigger) & ;;
@@ -1813,23 +1814,30 @@ step_lookup() {
 pc_right() { pc_now; local s; s=$(pc_state); [[ $s == *"hold no, agent 75"* ]]; }
 
 step_pc_cut() {
-    say "== A PC goes off in the middle of a new binding (its settings name another number of Tang servers it needs; Rotate keys leaves a PC's)"
-    local ON_CTL=1 at s o a need=2
+    say "== A PC goes off in the middle of a new binding (its settings name other Tang servers; Rotate keys leaves a PC's keys)"
+    local ON_CTL=1 at s o a now="'t1', 't2'"
+    # (two required with the emergency key, 9 KB, leave no room for another binding in this VM's 16 KB header: its person binds it to one of the two first)
+    pc_rings "$now"; s=$(within 900 pc_told); check $? "its settings need one of t1 and t2 ($s)"
+    pc 'd=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1); for s in $(clevis luks list -d $d | cut -d: -f1); do clevis luks unbind -f -d $d -s $s; done; rm -f /var/lib/kiwi-client/unlock.slot'
+    printf '%s' "$PW" | pc "/usr/local/sbin/kiwi-client-agent bind --stdin >/run/pc.log 2>&1"; check $? "its person binds it: $(pc_state)"; now="'t1'"
     for at in ${CUTS:-bind unbind}; do
         pc "systemctl stop kiwi-client-agent.timer"; a=$(pc_state)
         M=$PC cutter "$at" any
-        need=$((3 - need)); pc_needs $need; o=$(M=$PC boot_id)
-        for i in $(seq 30); do pc_now; s=$(M=$PC boot_id); [ -z "$s" ] || [ "$s" = "$o" ] || break; [ -n "$s" ] || break; sleep 15; done
+        o=$(M=$PC boot_id); pc_rings "$now"; [ "$now" = "'t1'" ] && now="'t1', 't2'" || now="'t1'"
+        for i in $(seq 40); do      # (not waited for: its SSH connection would stand after the cut)
+            [ "$(M=$PC boot_id)" = "$o" ] || break
+            pc "rm -f /run/kiwi-client-agent.last; systemctl start --no-block kiwi-client-agent.service"; sleep 15; done
         s=$(M=$PC opens 200 "$o"); check $? "off at $at: it starts without a password ($s): $(pc_state)"
         M=$PC cutter ""
         s=$(within 700 pc_one); check $? "   one binding, the one its agent knows ($s): $a -> $(pc_state)"
         o=$(pc_starts); check $? "   a power cut: it starts without a password ($o)"
     done
 }
-pc_needs() { kpy "
+pc_rings() { kpy "
 import yaml
-raw = yaml.safe_load(open(fleet.path)); raw['clients'][P + '-pc']['unlock'] = {'rings': ['t1', 't2'], 'threshold': $1}
+raw = yaml.safe_load(open(fleet.path)); raw['clients'][P + '-pc']['unlock'] = {'rings': [$1], 'threshold': 1}
 util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"; }
+pc_told() { pc_now; pc 'f=/var/lib/kiwi-client/unlock.json; ! grep -q "\"sss\"" $f && [ "$(grep -o "\"url\"" $f | wc -l)" = 2 ]'; }        # (one of two: no emergency part)
 pc_one() { pc_now; pc 's=/var/lib/kiwi-client; [ "$(clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | cut -d: -f1)" = "$(cat $s/unlock.slot)" ] && [ "$(sha256sum < $s/unlock.json | cut -d" " -f1)" = "$(cat $s/unlock.sum)" ] && [ ! -e $s/unlock.before ]'; }
 
 step_pc_unbind() {
@@ -1837,7 +1845,7 @@ step_pc_unbind() {
     local ON_CTL=1 s
     kpy "
 import yaml
-raw = yaml.safe_load(open(fleet.path)); raw['clients'][P + '-pc'].pop('unlock')
+raw = yaml.safe_load(open(fleet.path)); raw['clients'][P + '-pc'].pop('unlock', None)
 util.write_text(fleet.path, yaml.safe_dump(raw, sort_keys=False), 0o600)"
     s=$(within 400 pc_free); check $? "its agent unbinds its disk ($s): $(pc_state)"
     ! pc "ls /var/lib/kiwi-client | grep -q '^unlock\.[a-z]*$' && ls /var/lib/kiwi-client | grep '^unlock' | grep -v told"; check $? "and keeps no file of it"

@@ -925,8 +925,12 @@ esac
         give(self.profile + b"unbind yes\n")
         self.assertEqual({k: self.read("state/unlock." + k) for k in state}, state)
         self.w("bin/clevis", tool, 0o755)
+        # (shut off in the middle of its last new binding: the number it noted is the old one, which is gone; seen in the lab, 31 Dec 2026)
+        self.w("state/unlock.slot", "1\n")
+        self.w("state/unlock.before", "1 \n")
         give(remove)
         self.assertIn("luks unbind -d " + self.t + "/abc -s 2", self.read("clevis"))
+        self.assertFalse([n for n in os.listdir(self.t + "/state") if n in ("unlock.before", "unlock.json", "unlock.hold")])
         self.assertEqual(self.read("state/unlock.slot"), "")
 
     def test_shut_off_in_the_middle_of_a_new_binding(self):
@@ -983,7 +987,11 @@ esac
         self.w("state/unlock.slot", "1\n")
         self.w("state/unlock.sum", "an-older-policy\n")
         self.with_unlock('{"t":1,"pins":{"tang":[{"url":"http://192.168.2.31:7500"}]}}')
+        # (its new slot is on the disk before the slots from before are forgotten: a power cut brought the old number back)
+        self.w("bin/sync", '#!/bin/sh\ncase "$*" in *unlock.slot) echo "$(cat "%s/state/unlock.slot") $(ls "%s/state" | grep -c "^unlock.before$")" >> "%s/synced" ;; esac\n'
+               % (self.t, self.t, self.t), 0o755)
         self.run_agent()
+        self.assertEqual(self.read("synced"), "2 1\n")
         said = self.read("clevis")
         self.assertIn("luks pass -d /dev/vda3 -s 1", said)
         self.assertIn("luks bind -y -k - -d /dev/vda3 sss", said)

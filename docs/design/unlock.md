@@ -246,6 +246,12 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   binding goes only when that part opens. The control node's scripts, the machine agent and Kiwi Agent do the same. The key
   before goes when that machine is bound anew (`done`); the old general keys go at the end, never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
   rotation: Kiwi Agent binds a PC anew only while its key answers.
+- A power cut in the middle of a new binding leaves two of them on the disk. The next apply keeps one that opens the disk and removes
+  the others before it makes a new one: a header of 16 KB has no room for a third. The first binding of a data disk that is not proven
+  is removed, and the disk keeps its key file until the next apply. A LUKS1 disk without a binding makes `clevis luks list` fail: it
+  counts as one without a binding (`unlock.BINDS`); any other disk that cannot be read is left as it is.
+- A Tang server that stands twice in `unlock.rings` counts once, and no more servers are required than there are
+  (`config.disk_unlock`). The file is left as it is; a changed list with the same server twice is refused.
 - The general key stays for the control node's secret store (`unlock.control`).
 
 Tried on 25 December 2026 with our Tang image and Clevis: a key out answers nothing at once, without a restart; back in, the
@@ -410,6 +416,11 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
   that is the Tang servers' folder. Where its Tang servers lost their keys, the old binding opens the disk no more: it binds with
   the LUKS password that the network keeps for a managed PC, once the new keys answer. Another PC's person binds it once more
   (`kiwi-client-agent bind`).
+- Kiwi Agent removes a PC's binding only when its profile says so (`unbind yes`: no Tang servers in its settings). A profile without a
+  policy means that the control node could not work it out: the binding stays, and no new one is made before the next profile with a
+  policy (`unlock.hold`). An agent older than 75 takes a missing policy for no Tang servers, so it gets no profile at all until the policy is known.
+- Before a new binding Kiwi Agent notes the disk's key slots (`unlock.before`). After a power cut in the middle it removes what that binding
+  left, or takes it as the binding when the old one is gone already.
 - Away from home a laptop reaches no Tang server and asks for its LUKS password. Tang is the standard for a PC too; Boot SSH is
   to be a switch for each PC, off by default (decided 30 December 2026, not built yet: a PC has no Boot SSH today). The switch
   says what it means for a stolen laptop: its boot partition is not encrypted.

@@ -8,6 +8,10 @@
 - **Two Tang servers required:** a disk keeps its old Tang binding until all the Tang servers that the new one requires have opened it. Before, an open emergency key was enough while one of them was away: the old binding went, and the machine could wait at its next start. This counts for servers, their data disks and PCs.
 - **At boot** *On demand* and *Planned restarts*: after new Tang keys and an Apply, a machine no longer says that its next restart needs the LUKS password. An Apply's binding is left as it is; before, the machine made the same one again a minute later.
 - **A Tang server that lost its keys** is noticed for machines *On demand* and with *Planned restarts* too, and their disks are bound to its new keys. A managed PC binds its disk to them with the LUKS password that the network keeps for it.
+- **PCs keep their Tang binding** while the control node cannot read the Tang servers' keys. Before, Kiwi Agent could take that for a PC without Tang servers and remove the binding, and the next start asked for the LUKS password.
+- **A power cut during a new Tang binding** no longer blocks later ones: with the usual LUKS header there was no room for another. This applies to data disks and PCs.
+- **Data disks:** a new disk whose Tang servers do not all answer yet keeps its key file and is bound with the next apply.
+- A Tang server that is named twice in a machine's settings counts once.
 - Stack: kiwi-modules 0.253.0.
 
 ## 2.453.0 — Boot SSH only where it is needed, and repairs for Kiwi Server, sync, accounts and the VPN

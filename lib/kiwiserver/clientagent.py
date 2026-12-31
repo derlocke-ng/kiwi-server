@@ -675,6 +675,16 @@ unlocked() {    # POLICY or an explicit request to unbind
     local cfg=$1 dev slot key new sum before proof
     [ -n "$cfg" ] || [ "${2:-}" = unbind ] || return 0
     dev=$(luks); slot=$(cat "$st/unlock.slot" 2>/dev/null)
+    # Shut off in the middle of a new binding: the slot it made then is not among those that it noted before. While the old one is there the new
+    # one is not proven, and goes (with both there was no room for another any more); else it was, and is the one (to unbind too)
+    if [ -n "$dev" ] && [ -n "$slot" ] && [ -s "$st/unlock.before" ] && before=$(slots "$dev" | tr '\n' ' ') && [ -n "$before" ]; then
+        for new in $before; do
+            [[ " $(cat "$st/unlock.before") $slot " != *" $new "* ]] || continue
+            if [[ " $before" == *" $slot "* ]]; then clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1
+            else slot=$new; echo "$slot" > "$st/unlock.slot.new" && put "$st/unlock.slot"; fi
+        done
+        rm -f "$st/unlock.before"
+    fi
     if [ "${2:-}" = unbind ]; then
         if [ -n "$slot" ]; then
             if [ -z "$dev" ] || ! can_unbind "$dev" "$slot"; then
@@ -694,16 +704,6 @@ unlocked() {    # POLICY or an explicit request to unbind
         # (the network keeps its key: the agent binds it itself, disk_network; else its person does, once)
         [ -f "$st/unlock.told" ] || [ -n "${NETKEY:-}" ] || { say "its disk waits for its Clevis binding to the network's Tang servers: sudo kiwi-client-agent bind, once, at the computer (it asks for the disk's LUKS password)"; : > "$st/unlock.told"; }
         return 0
-    fi
-    # Shut off in the middle of a new binding: the slot it made then is not among those that it noted before. While the old one is there the new
-    # one is not proven, and goes (with both there was no room for another any more); else it was, and is the one
-    if [ -s "$st/unlock.before" ] && before=$(slots "$dev" | tr '\n' ' ') && [ -n "$before" ]; then
-        for new in $before; do
-            [[ " $(cat "$st/unlock.before") $slot " != *" $new "* ]] || continue
-            if [[ " $before" == *" $slot "* ]]; then clevis luks unbind -d "$dev" -s "$new" -f >/dev/null 2>&1
-            else slot=$new; echo "$slot" > "$st/unlock.slot"; fi
-        done
-        rm -f "$st/unlock.before"
     fi
     [ "$sum" = "$(cat "$st/unlock.sum" 2>/dev/null)" ] && return 0
     # the policy changed (another ring, a new key): bound anew from the binding it has, no passphrase;
@@ -733,7 +733,8 @@ unlocked() {    # POLICY or an explicit request to unbind
             return 0
         fi
         clevis luks unbind -d "$dev" -s "$slot" -f >/dev/null 2>&1
-        echo "$new" > "$st/unlock.slot"; echo "$sum" > "$st/unlock.sum"
+        # (on the disk before unlock.before goes: a power cut right after it brought the old number back, lab, 31 Dec 2026)
+        echo "$new" > "$st/unlock.slot.new" && put "$st/unlock.slot"; echo "$sum" > "$st/unlock.sum.new" && put "$st/unlock.sum"
         say "its disk unlocks by the network's Tang servers as they are now (slot $new)"
     else
         say "its disk could not be bound anew: $(tr '\n' ' ' < "$err" | cut -c1-160)"

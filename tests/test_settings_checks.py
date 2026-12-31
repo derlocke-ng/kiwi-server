@@ -386,7 +386,7 @@ class Settings(server.Base):
         exec(compile(ast.Module(body=[dialog], type_ignores=[]), path, "exec"), env)
 
         def edit(old, new):
-            adw.EntryRow.side_effect = lambda title, text: mock.Mock(get_text=lambda: new if title == "Network name" else text)
+            adw.EntryRow.side_effect = lambda title, text: mock.Mock(get_text=lambda: new if title == "Name" else text)
             env["group_dialog"](editor, groups, old, save)
             gtk.Button.return_value.connect.call_args.args[1]()
         for name in access.RESERVED:

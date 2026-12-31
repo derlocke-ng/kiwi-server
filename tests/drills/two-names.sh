@@ -3,13 +3,13 @@
 # subnet, the machines' names. One VM on the lab's host holds it all and is the Internet, the routers and the administrators'
 # computer; the networks' machines are VMs in it (nested KVM), so the lab's limits count one VM.
 #
-#   networks a, b: each the master `tarte` and the node `quince` (Pastebin, shared; 2FAuth, not); c: a master with a Pastebin, a VPN subnet of its own
+#   networks a, b: each the master `tarte` and the node `quince` (Pastebin, shared; 2FAuth, not); c: the same without 2FAuth, with a VPN subnet of its own
 #   198.51.100.0/24 the Internet with the masters, 10.88.1.0/24 .2 .3 the sites behind NAT: nothing enters a site from outside
 #   a device of each network is a network namespace in the VM (dev-a, dev-b, dev-c), which trusts its own network's CA alone
 #
 #   tests/drills/two-names.sh host               the VM (4 threads, 6 GB, 14 GB of disk) and what it needs
 #   tests/drills/two-names.sh code               kiwi-server of this checkout into it (KM=CHECKOUT: with that kiwi-modules)
-#   tests/drills/two-names.sh machines NAME...   am an bm bn cm: Debian 13 VMs
+#   tests/drills/two-names.sh machines NAME...   am an bm bn cm cn: Debian 13 VMs
 #   tests/drills/two-names.sh network a|b|c      the first-run questions, the master and the node adopted, a device
 #   tests/drills/two-names.sh link one|files     a and b linked: on one computer, or by link files as two admins do; b (and a) share
 #   tests/drills/two-names.sh check [X Y]        what the devices of X and Y (a b) reach of the other network, and what not
@@ -17,6 +17,7 @@
 #   tests/drills/two-names.sh reboot             both masters restarted: seconds until the link and the names are back
 #   tests/drills/two-names.sh container          both VPN servers' containers restarted: the kernel settings inside, seconds until the names are back
 #   tests/drills/two-names.sh docker             both masters changed from Podman to Docker
+#   tests/drills/two-names.sh three              a linked to b and to c (link one a c first): who opens whose page
 #   tests/drills/two-names.sh ca a|b             a new CA for that network, applied, finished; the names after each step
 #   tests/drills/two-names.sh control a|b        that network gets a control node (this checkout) on its node
 #   tests/drills/two-names.sh kiwi NET ARGS... | on NET-MACHINE CMD | dev NET CMD | sh CMD | status | down
@@ -34,11 +35,11 @@ LOGS=${LOGS:-$HOME/kiwi-dev/h-797/logs}; mkdir -p "$LOGS"; mkdir -p -m 700 "$K"
 V="virsh -c qemu:///system"
 [ $VMHOST != lemlab ] || { sed "s#^\( *ControlPath\).*#\1 $K/c-%C#" "$HOME/kiwi-dev/lem-lab/ssh.conf" > "$K/ssh.conf"; ssh() { /usr/bin/ssh -F "$K/ssh.conf" "$@"; }; SSHCONF="-F $K/ssh.conf"; }
 declare -A IP=([am]=198.51.100.10 [bm]=198.51.100.20 [cm]=198.51.100.30 [an]=10.88.1.11 [bn]=10.88.2.11 [cn]=10.88.3.11)
-declare -A MB=([am]=${MASTER_MB:-1100} [bm]=${MASTER_MB:-1100} [cm]=${MASTER_MB:-1100} [an]=${NODE_MB:-1100} [bn]=${NODE_MB:-1100} [cn]=${NODE_MB:-1100})
+declare -A MB=([am]=${MASTER_MB:-1100} [bm]=${MASTER_MB:-1100} [cm]=1200 [an]=${NODE_MB:-1100} [bn]=${NODE_MB:-1100} [cn]=900)
 declare -A MESH=([a]=10.77.0.0/16 [b]=10.77.0.0/16 [c]=10.78.0.0/16)
 M=tarte W=quince DOMAIN=home
-app() { [ $1 = c ] && echo paste.$M || echo paste.$W; }        # NETWORK: its shared page (c is a master alone, for the lab's room)
-all_of() { [ $1 = c ] && echo cm || echo ${1}m ${1}n; }        # NETWORK: its machines
+app() { echo paste.$W; }              # NETWORK: its shared page
+all_of() { echo ${1}m ${1}n; }        # NETWORK: its machines
 fails=0 passes=0
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 check() { if [ "$1" = 0 ]; then say "PASS $2"; passes=$((passes + 1)); else say "FAIL $2"; fails=$((fails + 1)); return 1; fi; }
@@ -82,7 +83,7 @@ XML
         apt-get -qq update; apt-get -qq install -y --no-install-recommends qemu-system-x86 qemu-utils btrfs-progs python3-yaml python3-jinja2 openssl xorriso cpio curl xz-utils wireguard-tools rsync git sudo dnsutils netcat-openbsd nftables iproute2 iputils-ping zstd >/dev/null
         apt-get clean
         # the machines disks: compressed, one base image under all; memory pages that are the same are kept once; what is over goes to compressed memory
-        grep -q " /vms " /proc/mounts || { blkid /dev/vdb >/dev/null || mkfs.btrfs -q /dev/vdb; mkdir -p /vms; mount -o compress=zstd:3,noatime,discard=async /dev/vdb /vms; echo "/dev/vdb /vms btrfs compress=zstd:3,noatime,discard=async 0 0" >> /etc/fstab; }
+        grep -q " /vms " /proc/mounts || { blkid /dev/vdb >/dev/null || mkfs.btrfs -q /dev/vdb; mkdir -p /vms; mount -o compress-force=zstd:3,noatime,discard=async /dev/vdb /vms; echo "/dev/vdb /vms btrfs compress-force=zstd:3,noatime,discard=async 0 0" >> /etc/fstab; }
         [ -s /vms/base.qcow2 ] || qemu-img convert -O qcow2 /dev/vdc /vms/base.qcow2
         cat > /etc/tmpfiles.d/adm.conf <<X
 d /run/anna 0700 anna anna -
@@ -175,16 +176,14 @@ JSON
         adm "grep -q disk-plain $f"; check $? "$n: the first-run questions make the network" || exit 1
     fi
     [ -z "$from" ] || images ${from}m ${n}m
-    [ $n != c ] || adm "sed -i 's/^      - reverse-proxy\$/&\n      - paste/; s/^      dns:\$/      paste: { title: \"Paste of c\" }\n&/' $f"
     k adopt $f $M --as "root@${IP[${n}m]}" --new-host-key > "$LOGS/adopt-${n}m.log" 2>&1 </dev/null; check $? "$n: the master $M is adopted" || exit 1
-    [ $n != c ] || { t_device c; return; }
     adm "grep -q '^  $W:' $f || cat >> $f" <<YAML
   $W:
     role: node
     target: debian
     node:
       preset: minimal
-      modules: [mesh, reverse-proxy, paste, authenticator]
+      modules: [mesh, reverse-proxy, paste$([ $n = c ] || echo , authenticator)]
       paste: { title: "Paste of $n" }
     network: { dhcp: false, address: ${IP[${n}n]}/24, gateway: ${IP[${n}n]%.*}.1 }
     quiet: [disk-plain]
@@ -249,9 +248,9 @@ t_check() {     # [X Y]
         for c in auth.$W $W status.$W pihole.$M $M control nobody.$W; do p=$(dev $x "curl -sk -m 12 -o /dev/null -w '%{http_code}' --connect-to ::${a:-192.0.2.1}:443 https://$c.$d/; echo \" \$?\"" 2>/dev/null)
             # (whatever its certificate says: 403, or the web server hangs up)
             case "$p" in 403*|"000 92"|"000 52") true ;; *) false ;; esac; check $? "$x's device does not open $c.$d ($p)"; done
-        open=$(ports $x "${a:-192.0.2.1}" $all); want="443 "; [ $y != c ] || want="53 443 "; [ "$open" = "$want" ]; check $? "$y's machine with the page answers $x's device on ${want% } and no other port (open: $open)"
-        [ $y = c ] || { a=$(vpn_of $x $M.$d); [ -n "$a" ] || a=$(linked $x $y mesh | sed 's#\.0\.0/16#.0.1#'); open=$(ports $x "$a" $all 51821 51824)
-        [ "$open" = "53 51824 " ]; check $? "$y's master answers $x's device with its DNS and what the masters tell each other, nothing else (${a:-?}, open: $open)"; }
+        open=$(ports $x "${a:-192.0.2.1}" $all); want="443 "; [ "$open" = "$want" ]; check $? "$y's machine with the page answers $x's device on ${want% } and no other port (open: $open)"
+        a=$(vpn_of $x $M.$d); [ -n "$a" ] || a=$(linked $x $y mesh | sed 's#\.0\.0/16#.0.1#'); open=$(ports $x "$a" $all 51821 51824)
+        [ "$open" = "53 51824 " ]; check $? "$y's master answers $x's device with its DNS and what the masters tell each other, nothing else (${a:-?}, open: $open)"
         a=$(h "ip -n dev-$y -4 -o addr show wg-$y | awk '{print \$4}' | cut -d/ -f1"); p=$(linked $x $y mesh); a=${p%.*.*}.${a#*.*.}
         h "ip netns exec dev-$y timeout 20 nc -lk -p 8000 >/dev/null 2>&1 &"; sleep 1
         dev $y "nc -z -w 3 127.0.0.1 8000" 2>/dev/null && [ -z "$(ports $x "$a" 8000)" ] && ! dev $x "ping -c1 -W3 $a" >/dev/null 2>&1; check $? "$y's device ($a from $x) answers $x's neither on a port that is open there nor to ping"
@@ -282,6 +281,13 @@ t_reboot() {    # both masters at once
 t_docker() {    # both masters from Podman to Docker
     local n; for n in a b; do adm "sed -i 's/^    master:\$/&\n      runtime: docker/' $(fleet $n)"; adm "grep -q '^      runtime: docker' $(fleet $n)" || { check 1 "$n's fleet file"; return 1; }; done
     apply am bm; }
+
+t_three() {     # a is linked to b and to c, and all three are called home: who opens whose page, with the own CA alone
+    local x y pair d c; for pair in "a b" "a c" "b a" "c a"; do set -- $pair; x=$1 y=$2 d=$(linked $1 $2 domain)
+        c=$(page $x $(app $y).$d); [ "$c" = "Paste of $y" ]; check $? "$x's device: https://$(app $y).$d is $y's, its certificate valid with $x's CA alone ('$c', $(code_of $x $(app $y).$d))"; done
+    for x in a b c; do page_is $x $(app $x).$DOMAIN "Paste of $x"; check $? "$x's device opens its own"; done
+    for pair in "b c" "c b"; do set -- $pair; x=$1 y=$2 d=$(linked a $2 domain)
+        ! page_is $x $(app $y).$d "Paste of $y"; check $? "$x's device does not open $(app $y).$d: $x and $y are not linked ('$(vpn_of $x $(app $y).$d)')"; done; }
 
 t_ca() {        # X [Y]: a new CA for X, as its administrator rotates it; Y's names for X's devices after each step
     local x=${1:-a} y=${2:-b} f; f=$(fleet $x)
@@ -326,7 +332,7 @@ t_control() {   # NETWORK (one of them: the computer is on one VPN at a time)
 t_status() { h 'free -m; swapon --show; df -h / /vms | cat; systemctl list-units --no-legend "vm@*"; ip netns; echo "ksm: $(($(cat /sys/kernel/mm/ksm/pages_sharing) / 256)) MB saved"; uptime'; vh "du -sh $D; $V list --all"; "$HOME/kiwi-dev/tools/lemroom.sh" 0 0; }
 
 case ${1:-} in
-host|code|machines|network|device|link|check|unlink|reboot|container|docker|ca|control|status) c=$1; shift; "t_$c" "$@" ;;
+host|code|machines|network|device|link|check|unlink|reboot|container|docker|three|ca|control|status) c=$1; shift; "t_$c" "$@" ;;
 sh) shift; h "$@"; exit ;;
 on) shift; on "$@"; exit ;;
 kiwi) n=$2; shift 2; k "$@"; exit ;;

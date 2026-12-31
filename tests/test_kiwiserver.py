@@ -9881,13 +9881,13 @@ class TestJoinOverVpn(Base):
         f = self.site_fleet()
         fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
         r = cli.Renderer(fleet, roles, os.path.join(self.tmp, "out"), None, ms)
-        for name in ("nashi", "yuzu"):
+        for name in ("nashi", "gate"):
             unlock._boot_ssh_is(fleet.hosts[name], "gone")
         with mock.patch.object(util, "warn") as warned:
             r.render(fleet.hosts["nashi"])
         self.assertIn("not made yet", str(warned.call_args))               # render alone does not touch the master
         # (the system that runs goes on running: what is on record of its Boot SSH stays until the new one reports)
-        self.assertEqual([unlock.boot_ssh_word(fleet, name)[0] for name in ("nashi", "yuzu")], ["gone", "gone"])
+        self.assertEqual([unlock.boot_ssh_word(fleet, name)[0] for name in ("nashi", "gate")], ["gone", "gone"])
         write(joinmod.path(fleet, fleet.hosts["nashi"]), joinmod.tunnel_config(self.WG, "10.9.0.0/16"))
         o, _produced = r.render(fleet.hosts["nashi"])
         files = os.path.join(o.dir, "nashi.kiwi-server")
@@ -33904,6 +33904,7 @@ class TestRecovery(Base):
         self.assertNotIn("papaya", up)
         self.assertNotIn("papaya", waiting)
         hosts["papaya"].cfg["unlock"].update(ssh=False, at_boot="on-demand")
+        hosts["papaya"].boot_ssh_reason = "set"         # (switched off by a person)
         row = recovery.power_cut_checks(f, hosts, f.path)[0]
         self.assertEqual(row["do"], [{"label": "Disk unlock settings", "do": "/hosts/papaya?tab=settings&section=base:Disk+unlock"}])
 
@@ -34182,7 +34183,7 @@ class TestRecovery(Base):
         hosts = recovery._resolved(f, self.roles, self.ms)
         for new in (["lychee"], []):
             for capable in (True, False):
-                hosts["papaya"].cfg["unlock"]["ssh"] = capable
+                hosts["papaya"].cfg["unlock"]["ssh"], hosts["papaya"].boot_ssh_reason = capable, "set"
                 row, = recovery.unlock_checks(f, hosts, f.path, new=new)
                 self.assertEqual([x["do"] for x in row["do"]], ["run:unlock:papaya"] if capable else [])
 

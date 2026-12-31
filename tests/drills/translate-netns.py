@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Two networks with one mesh and one domain, linked and translated at the link (docs/design/
 federation.md), on this computer's kernel: throwaway network namespaces in a user namespace, no
-root, nothing of this computer's own network touched. Each master runs the federation part of the
-start.sh kiwi-modules renders for it, over a real WireGuard link.
+root, nothing of this computer's own network touched. Each master runs the whole start.sh kiwi-modules
+renders for it, over a real WireGuard link.
 
     gate-a (10.9.0.1, wg0 to client 10.9.0.20) ==wg-fed== gate-b (10.9.0.1, wg0 to node web 10.9.0.5)
-    a sees b as 10.209.0.0/16 and b.home; b sees a as 10.210.0.0/16 and a.home; b shares web.
+    a sees b as 10.209.0.0/16 and berg-k7mq.home; b sees a as 10.210.0.0/16 and tal-x2ab.home; b shares web.
 
 Checks, one PASS or FAIL line each: the client reaches web at its alias address and web sees b's
 address for a (`as`); what b does not share is refused; a's own mesh is still a's; the link's DNS
-answers web.b.home with web's alias address; each master tells the other its part over the link (fed-link),
+answers web.berg-k7mq.home with web's alias address; each master tells the other its part over the link (fed-link),
 and nobody on the VPN.
 
     python3 tests/drills/translate-netns.py --home KIWI-MODULES-CHECKOUT      (or a kiwi-server checkout)
@@ -33,8 +33,9 @@ opts = ap.parse_args()
 home = os.path.abspath(opts.home)
 
 if os.environ.get("KIWI_NETNS_INNER") != "1":
-    # once more, inside a user namespace with its own mounts: root there, nobody here
-    sys.exit(subprocess.run(["unshare", "-rnm", "--propagation", "private", sys.executable] + sys.argv,
+    # once more, inside a user namespace with its own mounts: root there, nobody here. And with processes of its own: what the
+    # masters' scripts leave running ends with it
+    sys.exit(subprocess.run(["unshare", "-rnmpf", "--mount-proc", "--kill-child", "--propagation", "private", sys.executable] + sys.argv,
                             env=dict(os.environ, KIWI_NETNS_INNER="1")).returncode)
 
 sys.path.insert(0, os.path.join(home, "lib"))
@@ -72,7 +73,7 @@ def master(name, me, other, seen_mesh, seen_domain, share):
             "dns_records": [["10.9.0.1", "%s.home" % name], ["10.9.0.5", "web.home"]],
             "master": {"modules": ["vpn-server", "dns"], "mesh_subnet": "10.9.0.0/16",
                        "vpn-server": {"wg_host": me["ip"], "server_ip": "10.9.0.1", "wg_subnet": "10.9.0.0/24",
-                                      "wg_default_address": "10.9.0.x", "federation_secret": me["secret"],
+                                      "wg_default_address": "10.9.0.x", "server_config": "secrets/wg0.conf", "federation_secret": me["secret"],
                                       "link_info": {other["name"]: {"ca": "what %s tells %s" % (name, other["name"])}},
                                       "federation": {other["name"]: {
                                           "endpoint": other["ip"], "public_key": wg_public(other["secret"]),
@@ -87,6 +88,8 @@ def render(m):
     os.makedirs(os.path.join(d, "secrets"))
     with open(os.path.join(d, "secrets", "seed"), "wb") as fh:
         fh.write(b"S" * 32)
+    with open(os.path.join(d, "secrets", "wg0.conf"), "w") as fh:       # (wg0 is a veth pair here: only the link is WireGuard)
+        fh.write("[Interface]\nPrivateKey = %s\nAddress = 10.9.0.1/24\n" % wg_private(m["name"]))
     path = os.path.join(d, "machine.json")
     with open(path, "w") as fh:
         json.dump(m, fh)
@@ -99,15 +102,14 @@ def render(m):
         raise SystemExit("render %s: %s" % (m["name"], rc.stderr[-800:]))
     with open(os.path.join(out, "km-vpn-server", "start.sh")) as fh:
         start = fh.read()
-    link = start[start.index("# federation (docs/design/federation.md"):]
-    # the link's private key is a file beside it, /etc/wireguard/ in the container
-    return link.replace("/etc/wireguard/", os.path.join(out, "km-vpn-server") + "/"), out
+    # the files beside it are in /etc/wireguard/ in the container, and what it keeps for itself in /run/
+    return start.replace("/etc/wireguard/", os.path.join(out, "km-vpn-server") + "/").replace("/run/kiwi-", os.path.join(d, "run-")), out
 
 
 a = {"name": "gate-a", "ip": "192.0.2.1", "secret": "drill-secret-a"}
 b = {"name": "gate-b", "ip": "192.0.2.2", "secret": "drill-secret-b"}
-link_a, out_a = render(master("gate-a", a, b, "10.209.0.0/16", "gate-b.home", []))
-link_b, out_b = render(master("gate-b", b, a, "10.210.0.0/16", "gate-a.home", ["web:80"]))
+link_a, out_a = render(master("gate-a", a, b, "10.209.0.0/16", "berg-k7mq.home", []))
+link_b, out_b = render(master("gate-b", b, a, "10.210.0.0/16", "tal-x2ab.home", ["web:80"]))
 
 # ---- the namespaces: two masters, a client of a, b's node web, the Internet between the masters ----
 sh("mount -t tmpfs none /run && mkdir -p /run/netns")
@@ -144,7 +146,7 @@ for ns, script in (("A", link_a), ("B", link_b)):
         print("---- gate-%s stderr:\n%s" % (ns.lower(), r.stderr))
     said = [x for x in r.stderr.splitlines() if x.strip() and "Cannot find device" not in x and "No such file" not in x
             and "FIB table does not exist" not in x and "Flush terminated" not in x]
-    check(not said, "gate-%s runs its link%s" % (ns.lower(), (": " + said[0][:140]) if said else ""))
+    check(not said and r.returncode == 0, "gate-%s runs its link%s" % (ns.lower(), (": " + said[0][:140]) if said else ""))
 up = sh("wg show wg-fed latest-handshakes", "A", check_rc=False).stdout
 sh("ip netns exec client ping -c1 -W2 10.209.0.1 >/dev/null 2>&1 || true")      # wakes the link
 
@@ -194,7 +196,7 @@ check(own == 0, "a's own 10.9.0.1 is still a's (the client pings its master)")
 got = get("http://10.209.0.6/")
 check(got == "", "an address b does not share answers nothing")
 
-# ---- the link's DNS: web.gate-b.home through a's fed-dns, from b's DNS -----------------------------
+# ---- the link's DNS: web.berg-k7mq.home through a's fed-dns, from b's DNS -----------------------------
 dns_b = textwrap.dedent('''
     import socket, struct, sys
     sys.path.insert(0, %r)
@@ -215,8 +217,8 @@ dnsb = subprocess.Popen(["ip", "netns", "exec", "B", sys.executable, "-c", dns_b
 dnsa = subprocess.Popen(["ip", "netns", "exec", "A", sys.executable, fd_src,
                          os.path.join(out_a, "km-vpn-server", "fed-dns", "fed-dns.json")], stderr=subprocess.PIPE, text=True)
 time.sleep(1.5)
-ans = sh("dig +short +time=3 +tries=1 @127.0.0.1 -p 5353 web.gate-b.home", "A", check_rc=False).stdout.strip()
-check(ans == "10.209.0.5", "a's link DNS answers web.gate-b.home with 10.209.0.5 (b's DNS said 10.9.0.5): %r" % ans)
+ans = sh("dig +short +time=3 +tries=1 @127.0.0.1 -p 5353 web.berg-k7mq.home", "A", check_rc=False).stdout.strip()
+check(ans == "10.209.0.5", "a's link DNS answers web.berg-k7mq.home with 10.209.0.5 (b's DNS said 10.9.0.5): %r" % ans)
 if ans != "10.209.0.5" and os.environ.get("KIWI_DRILL_DEBUG"):
     for ns, cmds in (("A", ("iptables -t nat -S -v", "iptables -t mangle -S -v", "ss -lun")), ("B", ("iptables -S INPUT -v", "iptables -t mangle -S -v", "ss -lun"))):
         for cmd in cmds:

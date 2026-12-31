@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
 from kiwiserver import addone, control as controlmod, machtable, persons, store as storemod, ui, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 
 PEOPLE = [{"name": ["anna"], "displayname": ["Anna Berg"], "memberof": ["admins@id.papaya.example"], "uuid": ["0a"]},
           {"name": ["bert"], "displayname": ["bert"], "memberof": ["operators@id.papaya.example"], "uuid": ["0b"]},
@@ -87,6 +88,29 @@ class PersonsTest(WebBase):
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
+
+    def test_accounts_that_are_not_set_up_yet_give_and_take_no_role(self):
+        """A network that is being set up has the Accounts app in a machine's settings and nobody's account: a phone made for ben came in
+        without any role, and a person said on the page turned the roles on for every controller (31 Dec 2026)."""
+        self.accounts()
+        self.c.accounts_wait, self.c.accounts_read = (lambda *a: "papaya"), mock.Mock(side_effect=KiwiError("papaya is not installed"))
+        self.p.set("berts-pixel", "ben")
+        self.assertEqual(self.p.checked("ben", controller=True), "ben")
+        with self.c.lock:
+            self.c._let_in("evas-phone", storemod.keygen(self.c.store.pq())[1], {"whose": "ben"})
+        self.c.set_person("thinkpad", "ben")
+        with self.assertRaisesRegex(KiwiError, "roles need the Accounts app"):
+            self.c.set_roles(True)
+        self.assertFalse(self.c.roles_on())
+        self.assertEqual({n: self.c.controller_persons().get(n) for n in ("evas-phone", "thinkpad")}, {"evas-phone": "ben", "thinkpad": "ben"})
+        for name in ("evas-phone", "thinkpad", "annas-pc"):
+            self.assertIn(name, dict(self.c.store.ways()))
+            self.assertEqual(self.call(name, "GET", "/api/controllers")[0], 200, name)
+        # set up: from now on an account's groups say it, and the one who sets the first person has to be an admin by them
+        self.accounts()
+        self.c.set_person("thinkpad", "anna")
+        self.assertTrue(self.c.roles_on())
+        self.assertNotEqual(self.call("evas-phone", "GET", "/api/controllers")[0], 200)
 
     def test_one_admin_without_accounts_gets_no_question(self):
         self.assertFalse(self.p.asks())

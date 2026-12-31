@@ -5657,7 +5657,7 @@ class Control:
     def set_roles(self, on, user="admin", by_controller=False):
         """The controllers' roles on or off. Off: every controller is an admin, whoever's it is; the persons stay, for the
         audit log. `by_controller`: `user` is a controller, which must stay an admin by it."""
-        if on and not self.has_accounts():
+        if on and not self.accounts_give():
             raise KiwiError("roles need the Accounts app: an account's groups give them")
         if on:
             self._roles_known()
@@ -5752,7 +5752,7 @@ class Control:
         who = self.person_of(user)          # (before the write: whose the asking controller is now)
         if person not in ("", self.NOBODY):
             self.join_logins.may_bring(user)
-        gives = person not in ("", self.NOBODY) and self.has_accounts()
+        gives = person not in ("", self.NOBODY) and self.accounts_give()
         if gives and not self.roles_on():
             self._roles_known()
         with self._changing_controllers(), self.lock:
@@ -5834,9 +5834,9 @@ class Control:
         from . import may
         entry = {"keys": [self._key_sum(key)]}
         whose = "" if person else str((meta or {}).get("whose") or "")
-        if whose and whose not in (self.SHARED, self.NOBODY) and self.has_accounts():
+        if whose and whose not in (self.SHARED, self.NOBODY) and self.accounts_give():
             person = whose
-        elif whose:                             # (without accounts a name for the audit log and Offboard: it gives no role)
+        elif whose:                             # (without accounts a name for the audit log and Offboard: it gives no role and takes none)
             entry["person"] = whose
         if person:
             entry.update(person=person, login=True, **({"id": self._ids[person]} if self._ids.get(person) else {}),
@@ -9715,6 +9715,11 @@ class Control:
         from . import machtable
         return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or []
                      if module in (h.get("modules") or []) and h.get("phase") in machtable.FRESH), "")
+
+    def accounts_give(self):
+        """Can an account have a role here? Not while the Accounts app only stands in a machine's settings: a network that is being set up
+        has nobody's account yet, and roles that counted then would leave every controller without one."""
+        return self.has_accounts() and not self.accounts_wait()
 
     def has_jabber_join(self):
         """Jabber's sign-up page runs somewhere (xmpp: invites or requests). The list does not say

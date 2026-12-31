@@ -20,8 +20,10 @@
 #   tests/drills/two-names.sh three              a linked to b and to c (link one a c first): who opens whose page
 #   tests/drills/two-names.sh ca a|b             a new CA for that network, applied, finished; the names after each step
 #   tests/drills/two-names.sh control a|b        that network gets a control node (this checkout) on its node
-#   tests/drills/two-names.sh cloud a|b [IMAGES-FROM]   a Nextcloud on the network's node, with an account in it, open to the other network
-#   tests/drills/two-names.sh share a|b [json]   that network's person shares a folder with the other's, who reads and writes in it, also once the token has run out
+#   tests/drills/two-names.sh cloud a|b|c [IMAGES-FROM [LINKED]]   a Nextcloud on the network's node, with an account in it, open to the other network
+#   tests/drills/two-names.sh kept make|open|ended|gone  shares that last: made, read, looked at after `unlink`, ended; `clouds` says which names both Nextclouds have
+#   tests/drills/two-names.sh same               a second apply of both nodes changes nothing of their Nextclouds
+#   tests/drills/two-names.sh share a|b|c [json|form [OTHER]]   that network's person shares a folder with the other's, who reads and writes in it, also once the token has run out
 #   tests/drills/two-names.sh kiwi NET ARGS... | on NET-MACHINE CMD | dev NET CMD | sh CMD | status | down
 #
 # Lab on VMHOST (default lemlab: ~/kiwi-dev/LEM-LAB.md). Test values only: the lab's key in this computer's RAM, the networks'
@@ -37,9 +39,11 @@ LOGS=${LOGS:-$HOME/kiwi-dev/h-797/logs}; mkdir -p "$LOGS"; mkdir -p -m 700 "$K"
 V="virsh -c qemu:///system"
 [ $VMHOST != lemlab ] || { sed "s#^\( *ControlPath\).*#\1 $K/c-%C#" "$HOME/kiwi-dev/lem-lab/ssh.conf" > "$K/ssh.conf"; ssh() { /usr/bin/ssh -F "$K/ssh.conf" "$@"; }; SSHCONF="-F $K/ssh.conf"; }
 declare -A IP=([am]=198.51.100.10 [bm]=198.51.100.20 [cm]=198.51.100.30 [an]=10.88.1.11 [bn]=10.88.2.11 [cn]=10.88.3.11)
-declare -A MB=([am]=${MASTER_MB:-1100} [bm]=${MASTER_MB:-1100} [cm]=1200 [an]=${NODE_MB:-1100} [bn]=${NODE_MB:-1100} [cn]=900)
+declare -A MB=([am]=${MASTER_MB:-1100} [bm]=${MASTER_MB:-1100} [cm]=${MASTER_MB:-1200} [an]=${NODE_MB:-1100} [bn]=${NODE_MB:-1100} [cn]=900)
 declare -A MESH=([a]=10.77.0.0/16 [b]=10.77.0.0/16 [c]=10.78.0.0/16)
 M=tarte W=quince DOMAIN=home
+declare -A WHO=([a]=nora [b]=sara [c]=mia)      # the person of each network
+dom() { [ $1 = c ] && echo "${DOMAIN_C:-$DOMAIN}" || echo $DOMAIN; }    # NETWORK: its domain; DOMAIN_C=south.internal: c has another one than a and b
 app() { echo paste.$W; }              # NETWORK: its shared page
 all_of() { echo ${1}m ${1}n; }        # NETWORK: its machines
 fails=0 passes=0
@@ -172,7 +176,7 @@ t_network() {   # NETWORK [IMAGES-FROM]
     local n=$1 from=${2:-} f; f=$(fleet $n)
     if ! adm "test -s $f"; then
         adm "tee /home/anna/answers-$n.json >/dev/null" <<JSON
-{"network_label": "Berg", "domain": "$DOMAIN", "mesh": "${MESH[$n]}", "timezone": "Etc/UTC", "keyboard": "us", "locale": "en_US.UTF-8", "admin_account": "anna",
+{"network_label": "Berg", "domain": "$(dom $n)", "mesh": "${MESH[$n]}", "timezone": "Etc/UTC", "keyboard": "us", "locale": "en_US.UTF-8", "admin_account": "anna",
  "master_where": "vps", "master_name": "$M", "master_address": "${IP[${n}m]}", "exit": "direct", "nodes": [], "backup": "later"}
 JSON
         adm "mkdir -p ${f%/*}"; k init $f --answers /home/anna/answers-$n.json 2>&1 | grep -v AGE-SECRET-KEY > "$LOGS/init-$n.log"
@@ -188,7 +192,7 @@ JSON
     target: debian
     node:
       preset: minimal
-      modules: [mesh, reverse-proxy, paste$([ $n = c ] || echo , authenticator)]
+      modules: [mesh, reverse-proxy, paste, authenticator]
       paste: { title: "Paste of $n" }
     network: { dhcp: false, address: ${IP[${n}n]}/24, gateway: ${IP[${n}n]%.*}.1 }
     quiet: [disk-plain]
@@ -208,7 +212,7 @@ t_device() {    # NETWORK: a device of it as a network namespace, everything thr
         ip -n dev-$n link set wg-$n mtu 1280 up; ip -n dev-$n route add default dev wg-$n
         mkdir -p /etc/netns/dev-$n; sed -n 's/^ *DNS *= *\([0-9.]*\).*/nameserver \1/p' \$c > /etc/netns/dev-$n/resolv.conf
         printf 'hosts: files dns\n' > /etc/netns/dev-$n/nsswitch.conf; printf '127.0.0.1 localhost\n' > /etc/netns/dev-$n/hosts" 2>> "$LOGS/device-$n.log"; check $? "$n: the device's namespace stands"
-    wait_for 60 page_is $n $(app $n).$DOMAIN "Paste of $n"; check $? "$n: the device opens its own $(app $n).$DOMAIN"; }
+    wait_for 60 page_is $n $(app $n).$(dom $n) "Paste of $n"; check $? "$n: the device opens its own $(app $n).$(dom $n)"; }
 
 page() { dev "$1" "curl -s -m 12 --cacert /run/dev/own-$1.pem https://$2/ | grep -o 'Paste of [a-z]' | head -n 1" 2>/dev/null; }     # DEVICE'S-NETWORK NAME: whose pastebin answers, its certificate checked with the own CA alone
 page_is() { [ "$(page "$1" "$2")" = "$3" ]; }
@@ -219,7 +223,7 @@ vpn_of() { dev "$1" "dig +short +time=3 $2 | tail -n 1" 2>/dev/null; }
 linked() {      # X Y [FIELD]: what X calls Y (its name; or a field of it: seen_as.domain), read from X's federation.yaml by Y's link address
     h "python3 -c 'import sys, yaml
 for n, p in (yaml.safe_load(open(\"/home/anna/$1/kiwi/federation.yaml\")) or {}).items():
-    if isinstance(p, dict) and p.get(\"endpoint\") == \"${IP[${2}m]}\": print({\"\": n, \"domain\": (p.get(\"seen_as\") or {}).get(\"domain\"), \"mesh\": (p.get(\"seen_as\") or {}).get(\"mesh\") or p[\"mesh\"]}[\"${3:-}\"])' 2>/dev/null"; }
+    if isinstance(p, dict) and p.get(\"endpoint\") == \"${IP[${2}m]}\": print({\"\": n, \"domain\": (p.get(\"seen_as\") or {}).get(\"domain\") or p.get(\"domain\"), \"mesh\": (p.get(\"seen_as\") or {}).get(\"mesh\") or p[\"mesh\"]}[\"${3:-}\"])' 2>/dev/null"; }
 apply() {       # MACHINE...: each network's in their order, the networks beside each other
     local m n r=0; rm -f "$K"/applied-*
     for n in a b c; do ( for m; do [ ${m:0:1} = $n ] || continue
@@ -247,9 +251,9 @@ t_check() {     # [X Y]
     local pair x y d a own c p open want all="22 53 80 111 443 3306 5432 7510 8000 8080 8443 8740 9000 9443 11434"
     for pair in "${1:-a} ${2:-b}" "${2:-b} ${1:-a}"; do set -- $pair; x=$1 y=$2 d=$(linked $1 $2 domain); d=${d:-?}
         c=$(page $x $(app $y).$d); [ "$c" = "Paste of $y" ]; check $? "$x's device: https://$(app $y).$d is $y's, its certificate valid with $x's CA alone ('$c', $(code_of $x $(app $y).$d))"
-        c=$(page $x $(app $x).$DOMAIN); [ "$c" = "Paste of $x" ]; check $? "$x's device: https://$(app $x).$DOMAIN is still $x's own ('$c')"
-        own=$(vpn_of $x $(app $x).$DOMAIN) a=$(vpn_of $x $(app $y).$d); p=$(linked $x $y mesh); [ -n "$a" ] && [ "$own" != "$a" ] && [ "${a%.*.*}" = "${p%.*.*}" ]; check $? "the two names lead to two addresses (own $own, $y's $a in $p)"
-        c=$(code_of $x $(app $y).$DOMAIN "${a:-192.0.2.1}"); [ "$c" = "000 60" ]; check $? "$y's own name at $y's address is not trusted by $x's device ($c: 60 = another CA)"
+        c=$(page $x $(app $x).$(dom $x)); [ "$c" = "Paste of $x" ]; check $? "$x's device: https://$(app $x).$(dom $x) is still $x's own ('$c')"
+        own=$(vpn_of $x $(app $x).$(dom $x)) a=$(vpn_of $x $(app $y).$d); p=$(linked $x $y mesh); [ -n "$a" ] && [ "$own" != "$a" ] && [ "${a%.*.*}" = "${p%.*.*}" ]; check $? "the two names lead to two addresses (own $own, $y's $a in $p)"
+        c=$(code_of $x $(app $y).$(dom $y) "${a:-192.0.2.1}"); [ "$c" = "000 60" ]; check $? "$y's own name at $y's address is not trusted by $x's device ($c: 60 = another CA)"
         for c in auth.$W $W status.$W pihole.$M $M control nobody.$W; do p=$(dev $x "curl -sk -m 12 -o /dev/null -w '%{http_code}' --connect-to ::${a:-192.0.2.1}:443 https://$c.$d/; echo \" \$?\"" 2>/dev/null)
             # (whatever its certificate says: 403, or the web server hangs up)
             case "$p" in 403*|"000 92"|"000 52") true ;; *) false ;; esac; check $? "$x's device does not open $c.$d ($p)"; done
@@ -269,7 +273,7 @@ t_unlink() {    # [X Y]
     k link "$(fleet $y)" --end "$(linked $y $x)" --yes >> "$LOGS/unlink.log" 2>&1 </dev/null; check $? "$y ends the link"
     apply $(all_of $x) $(all_of $y); sleep 5; left $x $y $dx; left $y $x $dy
     ! page_is $x $(app $y).$dx "Paste of $y" && ! page_is $y $(app $x).$dy "Paste of $x"; check $? "neither opens the other's any more"
-    page_is $x $(app $x).$DOMAIN "Paste of $x" && page_is $y $(app $y).$DOMAIN "Paste of $y"; check $? "each still opens its own"; }
+    page_is $x $(app $x).$(dom $x) "Paste of $x" && page_is $y $(app $y).$(dom $y) "Paste of $y"; check $? "each still opens its own"; }
 
 settings() {    # MASTER: what the kernel is told inside its VPN server's container
     on $1 'c=podman; systemctl cat km-vpn-server >/dev/null 2>&1 || c=docker; echo "$c: $($c exec km-vpn-server sh -c "cd /proc/sys/net/ipv4/conf; for i in all default eth0 wg0 wg-fed; do echo -n \"\$i accept_local \$(cat \$i/accept_local) rp_filter \$(cat \$i/rp_filter); \"; done")"' </dev/null; }
@@ -290,7 +294,7 @@ t_docker() {    # both masters from Podman to Docker
 t_three() {     # a is linked to b and to c, and all three are called home: who opens whose page, with the own CA alone
     local x y pair d c; for pair in "a b" "a c" "b a" "c a"; do set -- $pair; x=$1 y=$2 d=$(linked $1 $2 domain)
         c=$(page $x $(app $y).$d); [ "$c" = "Paste of $y" ]; check $? "$x's device: https://$(app $y).$d is $y's, its certificate valid with $x's CA alone ('$c', $(code_of $x $(app $y).$d))"; done
-    for x in a b c; do page_is $x $(app $x).$DOMAIN "Paste of $x"; check $? "$x's device opens its own"; done
+    for x in a b c; do page_is $x $(app $x).$(dom $x) "Paste of $x"; check $? "$x's device opens its own"; done
     for pair in "b c" "c b"; do set -- $pair; x=$1 y=$2 d=$(linked a $2 domain)
         ! page_is $x $(app $y).$d "Paste of $y"; check $? "$x's device does not open $(app $y).$d: $x and $y are not linked ('$(vpn_of $x $(app $y).$d)')"; done; }
 
@@ -337,17 +341,17 @@ t_control() {   # NETWORK (one of them: the computer is on one VPN at a time)
     own_control $n && open_control $n; check $? "$n's control node runs this checkout, its store open"; pc $n
     k control pull $f >> "$LOGS/control-$n.log" 2>&1 </dev/null; check $? "$n's administrator is in sync with it"; }
 
-t_cloud() {     # NETWORK [IMAGES-FROM]: a Nextcloud on its node, open to the network it is linked to, with one person who has an account there
-    local n=$1 from=${2:-} f who; f=$(fleet $n); [ $n = a ] && who=nora || who=sara
+t_cloud() {     # NETWORK [IMAGES-FROM [LINKED-NETWORK]]: a Nextcloud on its node, open to the network it is linked to, with one person who has an account there
+    local n=$1 from=${2:-} o=${3:-} f who; f=$(fleet $n) who=${WHO[$n]}; o=${o:-$([ $n = a ] && echo b || echo a)}
     adm "grep -q 'cloud: {' $f || sed -i 's/^\( *\)modules: \[mesh, reverse-proxy, paste\(.*\)\]/\1modules: [mesh, reverse-proxy, paste\2, cloud]\n\1cloud: { collabora: false, imaginary: false }/' $f"
     h "grep -q '^MB=${CLOUD_MB:-2000}\$' /vms/${n}n.env || { sed -i 's/^MB=.*/MB=${CLOUD_MB:-2000}/' /vms/${n}n.env; systemctl restart vm@${n}n; }"; wait_for 240 answers ${IP[${n}n]}; check $? "$n's node has ${CLOUD_MB:-2000} MB"
     ! adm "grep -q 'modules:.*control' $f" || { open_control $n; check $? "$n's control node has its store open again"; pc $n; }
     [ -z "$from" ] || images_from ${from}n ${n}n
-    apply ${n}n ${n}m; wait_for 900 cloud_up $n; check $? "$n: https://cloud.$W.$DOMAIN answers ($(dev $n "curl -s -m 9 --cacert /run/dev/own-$n.pem https://cloud.$W.$DOMAIN/status.php"))"
+    apply ${n}n ${n}m; wait_for 900 cloud_up $n; check $? "$n: https://cloud.$W.$(dom $n) answers ($(dev $n "curl -s -m 9 --cacert /run/dev/own-$n.pem https://cloud.$W.$(dom $n)/status.php"))"
     h "umask 077; touch /run/anna/people; grep -q '^$who ' /run/anna/people || echo \"$who \$(head -c 15 /dev/urandom | base64 | tr -d '+/=')\" >> /run/anna/people; sed -n 's/^$who //p' /run/anna/people" |
         on ${n}n "read -r p; podman exec -u 33 nextcloud-aio-nextcloud php occ user:info $who >/dev/null 2>&1 || podman exec -i -u 33 -e OC_PASS=\"\$p\" nextcloud-aio-nextcloud php occ user:add --password-from-env $who >/dev/null"; check $? "$n: $who has an account"
-    k access $f "$(linked $n $([ $n = a ] && echo b || echo a))" $(app $n) cloud.$W >> "$LOGS/link.log" 2>&1 </dev/null; check $? "$n opens cloud.$W to the other network"; apply ${n}n ${n}m; }
-cloud_up() { dev $1 "curl -s -m 9 --cacert /run/dev/own-$1.pem https://cloud.$W.$DOMAIN/status.php" | grep -q '"installed":true'; }
+    k access $f "$(linked $n $o)" $(app $n) cloud.$W >> "$LOGS/link.log" 2>&1 </dev/null; check $? "$n opens cloud.$W to the other network"; apply ${n}n ${n}m; }
+cloud_up() { dev $1 "curl -s -m 9 --cacert /run/dev/own-$1.pem https://cloud.$W.$(dom $1)/status.php" | grep -q '"installed":true'; }
 images_from() { # NODE OTHER-NODE: OTHER-NODE reads NODE's images from a read-only layer of its disk. A second copy does not fit into the lab's 14 GB
     h "systemctl is-active -q vm@$1 && test ! -e /vms/$1-store.qcow2" && { on $1 'systemctl poweroff' </dev/null
         h "for i in \$(seq 1 90); do systemctl is-active -q vm@$1 || break; sleep 1; done; ! systemctl is-active -q vm@$1 && cd /vms && mv $1.qcow2 $1-store.qcow2 && chmod 444 $1-store.qcow2 &&
@@ -361,12 +365,39 @@ images_from() { # NODE OTHER-NODE: OTHER-NODE reads NODE's images from a read-on
         printf "[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\ngraphroot = \"/var/lib/containers/storage\"\n[storage.options]\nadditionalimagestores = [ \"/srv/store/var/lib/containers/storage\" ]\n" > /etc/containers/storage.conf
         podman images 2>/dev/null | grep -q aio-nextcloud' </dev/null; check $? "$2 has the images of $1"; }
 nc() {          # PERSON METHOD PATH [curl's arguments]: what a person does in their own cloud, from a device of their own network
-    local who=$1 n=a x=; [ $who = nora ] || n=b; x="-X $2 https://cloud.$W.$DOMAIN$3"; shift 3; [ $# = 0 ] || x="$x $(printf '%q ' "$@")"
+    local who=$1 n x=; for n in a b c; do [ ${WHO[$n]} != $who ] || break; done; x="-X $2 https://cloud.$W.$(dom $n)$3"; shift 3; [ $# = 0 ] || x="$x $(printf '%q ' "$@")"
     h "umask 077; test -s /run/dev/$who.curl || sed -n 's/^$who \(.*\)/user = \"$who:\1\"/p' /run/anna/people > /run/dev/$who.curl
        ip netns exec dev-$n curl -s -m 90 --cacert /run/dev/own-$n.pem -K /run/dev/$who.curl -H 'OCS-APIRequest: true' -H 'Accept: application/json' $x"; }
-t_share() {     # a|b [json]: that network's person shares a folder with the other network's, who takes it, reads and writes in it (json: as Nextcloud's page asks for it)
-    local n=$1 how=${2:-form} o f t d=drill$(date +%s) r id here there S=/ocs/v2.php/apps/files_sharing/api/v1; [ $n = a ] && { o=b f=nora t=sara; } || { o=a f=sara t=nora; }
-    here=cloud.$W.$(linked $o $n).$DOMAIN there=cloud.$W.$(linked $n $o).$DOMAIN
+nc_code() { nc "$@" -o /dev/null -w '%{http_code}_after_%{time_total}_s'; }
+t_kept() {      # make|open|ended|gone: shares that last, each network's person with the other's; what they do while the link is there, and after its end
+    local n o f t r id S=/ocs/v2.php/apps/files_sharing/api/v1
+    for n in a b; do [ $n = a ] && { o=b f=nora t=sara; } || { o=a f=sara t=nora; }; case $1 in
+        make) nc $f MKCOL /remote.php/dav/files/$f/kept-$n >/dev/null; nc $f PUT /remote.php/dav/files/$f/kept-$n/n.txt --data "of $f" >/dev/null
+            nc $f POST $S/shares -H 'Content-Type: application/json' --data "{\"path\":\"/kept-$n\",\"shareType\":6,\"permissions\":31,\"shareWith\":\"$t@cloud.$W.$(linked $n $o).$DOMAIN\"}" | grep -q '"statuscode":200'; check $? "$f shares kept-$n"
+            id=$(nc $t GET $S/remote_shares/pending | python3 -c "import json,sys; print(*[x['id'] for x in json.load(sys.stdin)['ocs']['data'] if x['name'].strip('/') == 'kept-$n'][:1])"); [ -n "$id" ] && nc $t POST $S/remote_shares/pending/$id >/dev/null; check $? "$t takes it" ;;
+        open) r=$(nc $t GET /remote.php/dav/files/$t/$(kept_at $t $n)/n.txt); [ "$r" = "of $f" ]; check $? "$t reads kept-$n ($(tr -d '\n' <<< "$r" | tail -c 90))" ;;
+        ended) say "SEEN $t opens kept-$n: $(nc_code $t GET /remote.php/dav/files/$t/$(kept_at $t $n)/n.txt); $t's list of files: $(nc_code $t PROPFIND /remote.php/dav/files/$t/ -H 'Depth: 1')"
+            r=$(nc $f GET /remote.php/dav/files/$f/kept-$n/n.txt); [ "$r" = "of $f" ]; check $? "$f still has the folder"
+            r=$(nc $f GET "$S/shares?path=/kept-$n&format=json" | python3 -c "import json,sys; print(*[x['share_with'] for x in json.load(sys.stdin)['ocs']['data']])"); say "SEEN $f's cloud still says that kept-$n is shared with: $r" ;;
+        gone) id=$(nc $f GET "$S/shares?path=/kept-$n" | python3 -c "import json,sys; print(*[x['id'] for x in json.load(sys.stdin)['ocs']['data']][:1])"); say "SEEN $f ends kept-$n: $(nc_code $f DELETE $S/shares/$id)" ;;
+        esac; done; }
+kept_at() { nc $1 GET /ocs/v2.php/apps/files_sharing/api/v1/remote_shares | python3 -c "import json,sys; print(*[x['mountpoint'].strip('/').replace(' ', '%20') for x in json.load(sys.stdin)['ocs']['data'] if x['name'].strip('/') == 'kept-$2'][:1])"; }
+cloud_is() {    # MACHINE: which names its Nextcloud has, how many answers of other servers it keeps, and since when what runs
+    on $1 'o() { podman exec -u 33 nextcloud-aio-nextcloud php occ "$@"; }
+        echo "asked by its own name it says $(curl -sk --resolve cloud.'$W.$(dom ${1:0:1})':443:127.0.0.1 https://cloud.'$W.$(dom ${1:0:1})'/.well-known/ocm | grep -o "cloud\.[a-z0-9.-]*" | sort -u | tr "\n" " ")"
+        echo "OVERWRITEHOST: $(podman exec nextcloud-aio-nextcloud printenv OVERWRITEHOST || echo none)"
+        x=$(o config:app:get core ocm_signed_request_identity_external) && echo "signs as: $x" || echo "signs as: no name set"
+        echo "mark: $(podman exec nextcloud-aio-nextcloud cat config/kiwi-linked 2>/dev/null || echo none)"
+        echo "answers kept: $(podman exec nextcloud-aio-redis sh -c "redis-cli -a \"\$REDIS_HOST_PASSWORD\" --no-auth-warning --scan --pattern \"*ocm-*\"" | wc -l)"
+        echo "units: $(cd /etc/systemd/system; ls | grep cloud-.*linked | tr "\n" " "; ls -d /var/lib/kiwi-cloud 2>/dev/null)"
+        echo "Nextcloud since $(podman inspect nextcloud-aio-nextcloud --format "{{.State.StartedAt}}" | cut -c12-19), the script since $(systemctl show -p ExecMainStartTimestamp --value kn-cloud-linked 2>/dev/null)"' </dev/null; }
+t_same() {      # a second apply of both nodes: nothing of Nextcloud's restarts, and the script does not run
+    # (how many answers of others it keeps changes by itself: they expire)
+    local n x y; for n in ${*:-a b}; do x=$(cloud_is ${n}n | grep -v "^answers kept"); apply ${n}n; y=$(cloud_is ${n}n | grep -v "^answers kept"); [ "$x" = "$y" ] || diff <(echo "$x") <(echo "$y"); [ "$x" = "$y" ]; check $? "$n's Nextcloud is untouched by an apply without a change: $(tail -n 1 <<< "$x")"; done; }
+t_clouds() { local n; for n in ${*:-a b}; do say "SEEN ${n}n:"; cloud_is ${n}n | sed 's/^/    /'; done; }
+t_share() {     # a|b [json|form [OTHER]]: that network's person shares a folder with the other network's, who takes it, reads and writes in it (json: as Nextcloud's page asks for it)
+    local n=$1 how=${2:-form} o f t d=drill$(date +%s) r id here there S=/ocs/v2.php/apps/files_sharing/api/v1; o=${3:-$([ $n = a ] && echo b || echo a)} f=${WHO[$n]} t=${WHO[$o]}
+    here=cloud.$W.$(linked $o $n domain) there=cloud.$W.$(linked $n $o domain)
     nc $f MKCOL /remote.php/dav/files/$f/$d; nc $f PUT /remote.php/dav/files/$f/$d/n.txt --data "of $f"; nc $f GET /remote.php/dav/files/$f/$d/n.txt | grep -qx "of $f"; check $? "$f has a folder with a file" || return
     # (somebody of the same name in the own cloud was offered it before kiwi-modules 0.255.0)
     on ${n}n "podman exec -u 33 nextcloud-aio-nextcloud php occ user:info $t >/dev/null 2>&1 || podman exec -u 33 -e OC_PASS=\$(head -c 15 /dev/urandom | base64) nextcloud-aio-nextcloud php occ user:add --password-from-env $t >/dev/null" </dev/null; check $? "there is a $t in $n's cloud too"
@@ -392,7 +423,7 @@ t_down() {      # the VM, its disks and its network: all that this drill made on
 t_status() { h 'free -m; swapon --show; df -h / /vms | cat; systemctl list-units --no-legend "vm@*"; ip netns; echo "ksm: $(($(cat /sys/kernel/mm/ksm/pages_sharing) / 256)) MB saved"; uptime'; vh "du -sh $D; $V list --all"; "$HOME/kiwi-dev/tools/lemroom.sh" 0 0; }
 
 case ${1:-} in
-host|code|machines|network|device|link|check|unlink|reboot|container|docker|three|ca|control|cloud|share|down|status) c=$1; shift; "t_$c" "$@" ;;
+host|code|machines|network|device|link|check|unlink|reboot|container|docker|three|ca|control|cloud|share|kept|same|clouds|down|status) c=$1; shift; "t_$c" "$@" ;;
 sh) shift; h "$@"; exit ;;
 on) shift; on "$@"; exit ;;
 kiwi) n=$2; shift 2; k "$@"; exit ;;

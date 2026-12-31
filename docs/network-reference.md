@@ -1024,6 +1024,10 @@ can share a file or folder with a person of the other: *Share*, then the person'
 - When both networks have the same domain, use the other network's outside name in the ID: `NAME@cloud.NODE.berg-k7mq.home`.
   Your own people give theirs with your outside name in the same way. Nextcloud's own settings page shows the ID without it.
 - After an interruption of the link, Nextcloud looks after a share that did not answer once in ten minutes.
+- End the shares before you end the link. After *End link* a shared folder stays in both people's lists: the owner keeps the files,
+  the other person can no longer open them. Linking the two networks again brings the folder back.
+- A Nextcloud keeps what it learned about another server for a day. When both networks have the same domain, update and apply
+  both nodes before the first share.
 - Nextcloud takes five new shares in 20 minutes from another server; the next one fails with *Failed to create share*.
 
 ### Another exit every day

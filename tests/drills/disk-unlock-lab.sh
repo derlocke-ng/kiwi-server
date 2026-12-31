@@ -1615,8 +1615,11 @@ new_key_bound() { local n; n=$(key_of $T1 t1); [ -n "$n" ] && [ "$n" != "$1" ] &
 
 # ---- a binding that is right is left alone (backlog 793), and a Tang server that lost its keys is noticed whatever At boot says (794) ------
 epoch() { on $M "cryptsetup luksDump \$(blkid -t TYPE=crypto_LUKS -o device | grep -v loop | head -n 1) | sed -n 's/^Epoch:[[:space:]]*//p'"; }      # one more with every change of its LUKS header
-still() {   # SECONDS: nobody changes its disk's header, while its agent comes round every minute
-    local a b; a=$(epoch); sleep "$1"; b=$(epoch); echo "in $1 s: header $a -> $b, its agent: $(agent_says)"; [ -n "$a" ] && [ "$a" = "$b" ] && [[ $(agent_says) != waits* ]]; }
+idle() { page jobs 5 >/dev/null; ! grep -qw running "$L/page.txt"; }                                            # no task runs on the control node
+noted() {   # is the binding on its disk the very one that the control node made last (unlock.bound_note)? One made by its agent has another token
+    on $M ". /dev/stdin; d=\$(blkid -t TYPE=crypto_LUKS -o device | grep -v loop | head -n 1); s=\$(clevis luks list -d \$d | cut -d: -f1); read -r _ k < /var/lib/kiwi-server/engine/rings.bound; [ -n \"\$k\" ] && [ \"\$(token_sum \$d \$s)\" = \"\$k\" ]" < <(python3 -c "import sys; sys.path.insert(0, '$top/lib'); from kiwiserver import luks; print(luks.TANG_ROOM)"); }
+still() {   # SECONDS: nobody changes its disk's header, while its agent comes round every minute. (A task that still runs may: it ends first)
+    local a b; within 180 idle >/dev/null; a=$(epoch); sleep "$1"; b=$(epoch); echo "in $1 s: header $a -> $b, its agent: $(agent_says)"; [ -n "$a" ] && [ "$a" = "$b" ] && [[ $(agent_says) != waits* ]]; }
 binds_run() { page jobs 60 >/dev/null; grep -c nbde-bind "$L/page.txt"; }                                       # the control node's own bindings so far
 keys_there() { [ "$(kids_m | wc -w)" = "$1" ]; }                                                              # with how many keys it is bound
 has_key() { [[ " $(kids_m) " == *" $1 "* ]]; }
@@ -1668,7 +1671,7 @@ step_tang_lost() {
         t=$(key_of $T1 t1); b=$(binds_run); lose_t1; check $? "t1's folder is emptied, t1 runs again"
         o=$(within 1200 new_key_in "$t"); check $? "bound to its new key on t1 ($o)"
         say "     Boot SSH: $(recorded); $(images_ssh)"
-        o=$(still 200); check $? "after it: $o"
+        o=$(still 200); check $? "after it: $o"; noted; check $? "...and the binding is the control node's own"
         n=$(binds_run); [ $((n - b)) = 1 ]; check $? "the control node bound it once ($((n - b)))"
         o=$(start_as $mode); check $? "a power cut: $o"
     done; done

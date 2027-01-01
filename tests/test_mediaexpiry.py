@@ -14,6 +14,8 @@ from kiwiserver import cli, clientiso, config, install, mediaexpiry as expiry, t
 
 DAY = 86400
 NOW = 1798761600  # 1 Jan 2027
+BARE = "this ISO carries no role and none of its secrets\n"
+RAM = "This ISO carries no role. It has the SSH host key and the administrator password hash.\n"
 
 
 class Media(unittest.TestCase):
@@ -122,6 +124,40 @@ class Media(unittest.TestCase):
         self.assertTrue(self.iso.exists())
         self.assertFalse(self.removed)
 
+    def test_links_above_output(self):
+        home = self.base / "var" / "home"
+        network = home / "sam" / "network"
+        network.mkdir(parents=True)
+        (self.base / "home").symlink_to(home)
+        (self.base / "work").symlink_to(network)
+        self.root.rename(network / "output")
+        for parent in (self.base / "home" / "sam" / "network", self.base / "work"):
+            with self.subTest(parent=parent), mock.patch.object(util, "warn") as warning:
+                root = parent / "output"
+                image = root / "plum" / "plum.iso"
+                image.write_text("keys")
+                self.assertTrue(expiry.record(root, "plum", image))
+                self.assertEqual(expiry.created(image), NOW)
+                expiry.sweep(root, now=NOW + 7 * DAY)
+                self.assertFalse(image.exists())
+                warning.assert_not_called()
+
+    def test_linked_network_does_not_allow_a_linked_machine(self):
+        self.make()
+        network = self.base / "network"
+        network.symlink_to(self.base)
+        root = network / "output"
+        image = root / "plum" / "plum.iso"
+        self.assertEqual(expiry.created(image), NOW)
+        self.host.rename(self.base / "outside")
+        self.host.symlink_to(self.base / "outside")
+        self.assertIsNone(expiry.created(image))
+        with mock.patch.object(util, "warn"):
+            self.assertFalse(expiry.record(root, "plum", image))
+        expiry.sweep(root, now=NOW + 7 * DAY)
+        self.assertTrue(self.host.is_symlink())
+        self.assertEqual(image.read_text(), "keys")
+
     def test_no_links_and_no_changed_image(self):
         self.make()
         self.iso.rename(self.base / "real")
@@ -196,6 +232,38 @@ class Media(unittest.TestCase):
         self.sweep(14)
         self.assertEqual(list(self.host.iterdir()), [])
 
+    def test_device_number_changes_after_a_build(self):
+        self.iso.write_bytes(b"x" * (2 * expiry._SAMPLE + 1))
+        side = self.host / "plum.ign"
+        side.write_text("keys")
+        expiry.record(self.root, "plum", self.iso, [side])
+        note = Path(str(self.iso) + expiry.END)
+        data = json.loads(note.read_text())
+        for stamp in data["files"].values():
+            stamp[0] += 1
+        note.write_text(json.dumps(data))
+        self.assertEqual(expiry.created(self.iso), NOW)
+        self.sweep()
+        self.assertEqual(list(self.host.iterdir()), [])
+
+    def test_device_number_changes_before_first_look(self):
+        self.iso.write_text("image")
+        Path(str(self.iso) + ".id").write_text("0123456789abcdef\n")
+        install.made(self.fleet.hosts["plum"], str(self.iso))
+        record = Path(str(self.iso) + ".install")
+        data = json.loads(record.read_text())
+        device = data["stamp"][0]
+        data["stamp"][0] = None
+        record.write_text(json.dumps(data))
+        self.sweep(0)
+        self.assertIsNone(expiry.created(self.iso))
+        data["stamp"][0] = device + 1
+        record.write_text(json.dumps(data))
+        self.sweep(0)
+        self.assertEqual(expiry.created(self.iso), NOW)
+        self.sweep()
+        self.assertEqual(list(self.host.iterdir()), [])
+
     def test_old_image_starts_its_clock_even_when_the_store_is_locked(self):
         self.iso.write_text("image")
         Path(str(self.iso) + ".id").write_text("0123456789abcdef\n")
@@ -220,6 +288,84 @@ class Media(unittest.TestCase):
         for f in (image, desktop):
             self.assertTrue(f.exists())
             self.assertIsNone(expiry.created(str(f)))
+
+    def test_old_bare_images_start_at_first_look(self):
+        for suffix, text in ((".iso", BARE), (".iso.thin", RAM), (".img", BARE), (".img.xz", BARE)):
+            with self.subTest(suffix=suffix):
+                image = self.host / ("plum" + suffix)
+                marker = self.host / (image.name.removesuffix(".thin") + ".bare")
+                image.write_text("image")
+                os.utime(image, (1, 1))
+                marker.write_text(text)
+                with thin.shared_file(image):
+                    self.sweep(0)
+                    self.assertIsNone(expiry.created(image))
+                self.sweep(2)
+                self.assertEqual(expiry.created(image), NOW + 2 * DAY)
+                self.sweep(9 - 1 / DAY)
+                self.assertTrue(image.exists())
+                self.sweep(9)
+                self.assertEqual(list(self.host.iterdir()), [])
+
+    def test_old_media_id_needs_sixteen_hex_digits(self):
+        self.iso.write_text("image")
+        mid = self.host / "plum.iso.id"
+        bare = self.host / "plum.iso.bare"
+        bare.write_text(BARE + "extra\n")
+        for value in ("a" * 15, "a" * 17, "0123456789abcdeg", " " + "a" * 16):
+            mid.write_text(value)
+            self.sweep(0)
+            self.assertIsNone(expiry.created(self.iso))
+        for suffix in (".iso", ".img", ".img.xz"):
+            with self.subTest(suffix=suffix):
+                image = self.host / ("plum" + suffix)
+                image.write_text("image")
+                Path(str(image) + ".id").write_text("0123456789aBcDeF\n")
+                self.sweep(0)
+                self.assertEqual(expiry.created(image), NOW)
+                self.sweep()
+                self.assertEqual(list(self.host.iterdir()), [bare])
+
+    def test_old_markers_only_cover_the_matching_machine_image(self):
+        for path in (self.root / "plum.iso", self.host / "mine.iso", self.host / "plum.tar"):
+            path.write_text("mine")
+            Path(str(path) + ".bare").write_text(BARE)
+        self.iso.write_text("image")
+        bare = self.host / "plum.iso.bare"
+        bare.symlink_to(self.host / "mine.iso.bare")
+        self.sweep(0)
+        self.assertIsNone(expiry.created(self.iso))
+        bare.unlink()
+        bare.write_text(BARE)
+        (self.host / "plum.iso.id").write_text("0123456789abcdef")
+        self.sweep(0)
+        self.sweep()
+        self.assertFalse(self.iso.exists())
+        self.assertTrue((self.root / "plum.iso").exists())
+        self.assertEqual(sorted(p.name for p in self.host.iterdir()), ["mine.iso", "mine.iso.bare", "plum.tar", "plum.tar.bare"])
+
+    def test_old_board_date_on_the_page_and_in_read_only_list(self):
+        from kiwiserver import control, ui
+        self.path.write_text("hosts: {plum: {target: armbian, armbian: {board: odroidm1}}}\n")
+        image = self.host / "plum.img"
+        image.write_text("board")
+        (self.host / "plum.img.bare").write_text(BARE)
+
+        def listed():
+            before = {p: p.stat().st_mtime_ns for p in self.host.iterdir()}
+            with mock.patch.object(sys, "stdout", io.StringIO()) as out:
+                self.assertEqual(cli.main(["list", str(self.path), "--porcelain"]), 0)
+            self.assertEqual({p: p.stat().st_mtime_ns for p in self.host.iterdir()}, before)
+            return json.loads(out.getvalue())["hosts"][0]["media_deletion"]
+
+        self.assertEqual(listed(), "")
+        self.sweep(0)
+        line = "It will be deleted on 8 Jan."
+        self.assertEqual(listed(), line)
+        c = control.Control(str(self.path), run_dir=str(self.base / "run"))
+        state = c.media_state("plum")
+        self.assertEqual(state["deletion"], line)
+        self.assertIn(line, str(ui.media_place("plum", state, target="armbian")))
 
     def test_an_incomplete_old_record_does_not_name_a_build(self):
         self.iso.write_text("image")

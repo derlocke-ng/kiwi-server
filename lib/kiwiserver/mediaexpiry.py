@@ -21,17 +21,20 @@ DEFAULT = 7
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 _NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
+_IMAGES = (".iso", ".iso.thin", ".img", ".img.xz")
+_BARE = ("this ISO carries no role and none of its secrets\n",
+         "This ISO carries no role. It has the SSH host key and the administrator password hash.\n")
 
 
 @contextlib.contextmanager
-def _directory(path):
-    fd = os.open("/", _DIR)
+def _directory(root, host=""):
+    # O_NOFOLLOW applies to the last component. Only the parents of the output folder may be links.
+    fd = os.open(os.path.abspath(root), _DIR)
     try:
-        for part in os.path.abspath(path).split("/"):
-            if part:
-                child = os.open(part, _DIR, dir_fd=fd)
-                os.close(fd)
-                fd = child
+        if host:
+            child = os.open(host, _DIR, dir_fd=fd)
+            os.close(fd)
+            fd = child
         yield fd
     finally:
         os.close(fd)
@@ -71,10 +74,11 @@ def _fingerprint(fd, name):
 
 def _matches(fd, name, saved):
     current = _identity(fd, name)
-    if not current or current[:3] != saved[:3]:
+    # The device number can change on remount. Keep it for checks between open files.
+    if not current or current[1:3] != saved[1:3]:
         return False
     # Ignore a touch only when we can check every byte.
-    if current != saved[:5] and current[2] > 2 * _SAMPLE:
+    if current[3:] != saved[3:5] and current[2] > 2 * _SAMPLE:
         return False
     actual = _fingerprint(fd, name)
     return actual and actual[-1] == saved[-1] and _identity(fd, name) == current
@@ -114,12 +118,12 @@ def _allowed(host, image, flat, name, export=False):
         return name == image and (image.endswith(".tar") or image.startswith(host + "-") and image.endswith(".iso"))
     if image.endswith(".tar"):
         return name == image
-    if image not in (host + end for end in (".iso", ".iso.thin", ".img", ".img.xz", ".bu", ".preseed.cfg")):
+    if image not in (host + end for end in _IMAGES + (".bu", ".preseed.cfg")):
         return False
     if name == image:
         return True
     if image.endswith((".img", ".img.xz")):
-        return name in (image + ".sha256", image + ".bare")
+        return name in (image + ".sha256", image + ".bare", image + ".id")
     if image.startswith(host + ".iso") and name in (host + ".iso" + s for s in (".id", ".install", ".bare")):
         return True
     return (name in (host + ".bu", host + ".ign", host + ".preseed.cfg") or
@@ -164,7 +168,7 @@ def record(root, host, path, files=(), made=None, keep=DEFAULT, *, export=False)
     if folder not in (root, os.path.join(root, host)) or not _allowed(host, image, folder == root, image, export):
         return
     try:
-        with _directory(folder) as fd:
+        with _directory(root, "" if folder == root else host) as fd:
             note = image + END
             try:
                 os.stat(note, dir_fd=fd, follow_symlinks=False)
@@ -194,10 +198,12 @@ def record(root, host, path, files=(), made=None, keep=DEFAULT, *, export=False)
 
 def created(path):
     folder, image = os.path.split(os.path.abspath(path))
+    root, host = os.path.split(folder)
+    if not image.startswith(host + "."):
+        root, host = folder, ""
     try:
-        with _directory(folder) as fd:
-            host = os.path.basename(folder)
-            data = _load(fd, image, host if image.startswith(host + ".") else "")
+        with _directory(root, host) as fd:
+            data = _load(fd, image, host)
             saved = data["files"][image]
             if _identity(fd, image) == saved[:5] or _matches(fd, image, saved):
                 return data["made"]
@@ -222,8 +228,8 @@ def _unused(fd, image):
         yield source
 
 
-def _legacy(fd, host, image, now, days):
-    """Pre-change machine ISOs have a build record specific to this copy. A bare name or checksum proves too little."""
+def _legacy_record(fd, host, image, stamp):
+    """An existing install record must match this copy of the ISO."""
     from . import targets
     iso = host + ".iso"
     rec = json.loads(_read(fd, iso + ".install"))
@@ -234,20 +240,43 @@ def _legacy(fd, host, image, now, days):
             or len(rec["stamp"]) != (5 if image == iso else 10)
             or rec["name"] != host or rec["id"] != mid or not re.fullmatch("[0-9a-f]{16}", mid)
             or not re.fullmatch("[0-9a-f]{64}", rec["sha256"]) or not isinstance(rec["bare"], bool)
-            or rec["stamp"][:5] != _identity(fd, image)):
+            or type(rec["stamp"][0]) is not int or rec["stamp"][1:5] != stamp[1:]):
+        raise ValueError
+    return rec
+
+
+def _legacy(fd, host, image, now, days):
+    stamp = _identity(fd, image)
+    if not stamp:
+        return
+    base = image.removesuffix(".thin")
+    record, mid, bare = base + ".install", base + ".id", base + ".bare"
+    try:
+        os.stat(record, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        rec = None
+        markers = []
+        with contextlib.suppress(ValueError):
+            if re.fullmatch(r"[0-9a-fA-F]{16}\n?", _read(fd, mid)):
+                markers.append(mid)
+    else:
+        if base != host + ".iso":
+            return
+        rec = _legacy_record(fd, host, image, stamp)
+        markers = [record, mid]
+    with contextlib.suppress(ValueError):
+        if (not rec or rec["bare"]) and _read(fd, bare) in _BARE:
+            markers.append(bare)
+    if not markers:
         return
     with _unused(fd, image) as source:
         if not source:
             return
-        files = {p: _fingerprint(fd, p) for p in (image, iso + ".id", iso + ".install")}
-        if not all(files.values()) or files[image][:5] != rec["stamp"][:5]:
+        files = {p: _fingerprint(fd, p) for p in [image, *markers]}
+        if not all(files.values()) or files[image][:5] != stamp:
             return
-        if image == iso and files[image][2] <= 2 * _SAMPLE and files[image][-1] != rec["sha256"]:
+        if rec and image == base and stamp[2] <= 2 * _SAMPLE and files[image][-1] != rec["sha256"]:
             return
-        if rec["bare"] and _identity(fd, iso + ".bare") and _read(fd, iso + ".bare") in (
-                "this ISO carries no role and none of its secrets\n",
-                "This ISO carries no role. It has the SSH host key and the administrator password hash.\n"):
-            files[iso + ".bare"] = _fingerprint(fd, iso + ".bare")
         _save(fd, image + END, dict(kiwi=1, host=host, made=now, seen=now, days=days, files=files))
 
 
@@ -341,7 +370,7 @@ def _candidates(fd, folder, until, busy, host=""):
             if name.endswith(END):
                 yield fd, folder, host, name
             elif host:
-                if name in (host + ".iso", host + ".iso.thin"):
+                if name in (host + end for end in _IMAGES):
                     yield fd, folder, host, name
             elif name not in busy and _NAME.fullmatch(name) and entry.is_dir(follow_symlinks=False):
                 try:

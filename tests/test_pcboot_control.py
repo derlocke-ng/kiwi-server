@@ -373,6 +373,12 @@ class Send(Desktop):
         with self.assertRaisesRegex(util.KiwiError, "does not answer over SSH"):
             self.press(runner=early)
 
+    def test_the_first_report_after_a_long_wait(self):
+        """OnBootSec is over when the disk opens late, and its report goes out before there is an address: one more counts from the system's start,
+        well inside the two minutes that Unlock disk waits."""
+        timer = clientagent.install_script(self.f, "desk", "https://control.test", "CA").partition("[Timer]")[2].partition("[Install]")[0]
+        self.assertIn("OnBootSec=30s\nOnActiveSec=20s\nOnUnitActiveSec=1min\n", timer)
+
     def test_timeout_keeps_neither_output_nor_nested_exception(self):
         run = mock.Mock(side_effect=subprocess.TimeoutExpired("ssh", 30, output=self.password, stderr=self.password))
         with self.assertRaises(util.KiwiError) as error:

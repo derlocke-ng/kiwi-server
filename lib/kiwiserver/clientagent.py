@@ -3980,7 +3980,9 @@ pc_job
 '''
 SERVICE = ("[Unit]\nDescription=kiwi-server: tell the network's control node how this computer is\n"
            "After=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\n" % SCRIPT_PATH)
-TIMER = ("[Unit]\nDescription=kiwi-server: report to the control node every minute\n\n[Timer]\nOnBootSec=30s\n"
+# A disk that waited for its password for longer than OnBootSec: the first report came at once, before Debian had an address, the next one a
+# minute later, and Unlock disk waits for it (lab, 1 Jan 2027). OnActiveSec counts from the system's own start
+TIMER = ("[Unit]\nDescription=kiwi-server: report to the control node every minute\n\n[Timer]\nOnBootSec=30s\nOnActiveSec=20s\n"
          "OnUnitActiveSec=1min\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n")
 # Auto-connect's watch (backlog 196, 18 Dec 2026): installed with every agent, enabled by its profile (a place on the VPN,
 # Auto-connect not off)

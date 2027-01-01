@@ -520,6 +520,30 @@ def on_():
 
 
 @step
+def cable():
+    """The cable out right after the LUKS password was sent."""
+    becomes("on")
+    power_off()
+    if not power_on("with Boot SSH"):
+        return
+    check(waits()[0], "it answers on port 2222")
+    ssh(NET + ".2", "rm -f /root/ssh.said")
+    p = subprocess.Popen([sys.executable, __file__, "-", "python3 /root/home.py unlock desk-" + system], stdout=subprocess.PIPE, text=True)
+    must(ssh(NET + ".2", "until [ -s /root/ssh.said ]; do sleep 0.05; done", timeout=60), "the password is sent")
+    must(on("%s domif-setlink %s %s down" % (V, PC, MAC[system])), "the cable")
+    try:
+        at = wait(lambda: seen(rb"login:"), 90, 2)
+        got = json.loads(p.communicate()[0].splitlines()[-1])
+        say("      unlock: rc %s after %s s: %s (its ssh: %s)" % (got["rc"], got["took"], got["said"], got["ended"]))
+        check(at, "the cable pulled as the password was sent: its system starts (login after %s s)" % at, screen())
+        check(got["rc"] != 0 and "has not reported yet" in got["said"] and "is unlocked" not in got["said"], "Unlock disk ends after %s s and says that no report came" % got["took"], got)
+    finally:
+        on("%s domif-setlink %s %s up" % (V, PC, MAC[system]))
+    opens("with the cable back it answers")
+    becomes("on")
+
+
+@step
 def refused():
     """What it does not take, and what it never gets."""
     f = becomes("on")
@@ -763,6 +787,7 @@ def leave():
         switch_on()
         power_off()
         power_on("with Boot SSH")
+        check(waits()[0], "it answers on port 2222")
         sent("the sent LUKS password opens it")
         becomes("on")
     rc, out = pc("/usr/local/sbin/kiwi-client-agent leave", timeout=1500)

@@ -942,6 +942,9 @@ class Renderer:
         more = [n for n in self._names.get(host.hostname, []) + self.ready_names(host)
                 if own and n.endswith(own) and n != host.hostname and not (n.endswith(under) and "." not in n[:-len(under)])]
         more = list(dict.fromkeys(more))
+        al = (((host.module_settings or {}).get("reverse-proxy") or {}).get("federation") or {}).get("alias") or {}
+        if al.get("as") and own:        # what linked networks call those (cloud.berg-k7mq.home), as host_aliases for its own name
+            more += [n[:-len(own)] + "." + str(al["as"]) for n in more if not n.endswith("." + str(al["as"]))]
         key, full = self.certificate(host, more)
         mf["reverse-proxy/tls_fullchain"] = util.read_bytes(full)
         mf["reverse-proxy/tls_privkey"] = util.read_bytes(key)
@@ -14607,7 +14610,7 @@ def _sign_requests(fleet, name, them, alias, requests, folder):
     ca, signed = _fleet_ca(fleet, make=True), {}
     for short, req in sorted(requests.items()):
         try:
-            signed[short] = certs.sign_request(ca, req, ["%s.%s" % (short, alias), "*.%s.%s" % (short, alias)])
+            signed[short] = certs.sign_request(ca, req, linkinfo.signed_names(short, alias))     # (its apps' other names: over the link)
             linkinfo.keep_signed(fleet, them, short, signed[short])
         except KiwiError as e:
             util.warn("%s's %s is not signed: %s" % (them, short, e))
@@ -14663,7 +14666,7 @@ def _alias_certs(signer, owner, seen, signer_name, owner_name):
     certs.ensure_ca(signer_ca, int(tls.get("days") or certs.DAYS), tls.get("name_constraints") or [], tls.get("ca_key"))
     owner_ca = owner.resolve_path((owner.defaults.get("tls") or {}).get("ca_dir") or "secrets/ca")
     domain = str(owner.defaults.get("domain") or "home")
-    signed, later = [], []
+    signed, later, more = [], [], linkinfo.services(owner)
     for h in sorted(owner.hosts.values(), key=lambda x: x.name):
         if h.standby_of or not h.hostname.endswith("." + domain):
             continue
@@ -14672,7 +14675,7 @@ def _alias_certs(signer, owner, seen, signer_name, owner_name):
             later.append(h.name)
             continue
         short = h.hostname[:-len(domain) - 1]
-        pem = certs.sign_for(signer_ca, key, ["%s.%s" % (short, alias), "*.%s.%s" % (short, alias)])
+        pem = certs.sign_for(signer_ca, key, linkinfo.signed_names(short, alias, more.get(short, ())))
         util.write_text(os.path.join(owner_ca, "hosts", h.hostname, "alias-%s.pem" % signer_name), pem, 0o644)
         linkinfo.keep_signed(signer, owner_name, short, pem)
         signed.append(h.name)

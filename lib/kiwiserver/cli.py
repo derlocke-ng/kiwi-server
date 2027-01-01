@@ -5497,10 +5497,12 @@ def cmd_recover(args):
             return server.get("state")
         except ValueError:
             return None
+    unlocking = set(os.environ.get("KIWI_UNLOCKING", "").split())
+    unlocking.update(n for n in state.get("unlock_restarts") or {} if unlock.restart_until(state, n, fleet))
     events = watchdog.step(fleet, kinds, said, state, time.time(), restart, where, waits, open_it,
                            point if can_point else None, last=last, words=words,
                            site={n: site_of(fleet.hosts[n]) for n in kinds}, reached=reached,
-                           provider=provider if not args.dry_run else None)
+                           provider=provider if not args.dry_run else None, unlocking=unlocking)
     if not args.dry_run:
         steps = statemod.diff(looked, state)     # only what this look changed: a change meanwhile stays
         try:
@@ -16468,11 +16470,17 @@ def cmd_netboot(args):
     netbootmod.boot_next(host, mac, True, restart=args.restart)
 
 
+def _can_send_password(host, control):
+    """Can the control node use a recorded password and boot key on a known route?"""
+    return (control not in (None, host) and unlock.password_over_ssh(host) and bool(unlock._boot_key_of(host))
+            and (unlock.reached_at_boot(host, control) or any(via for _, _, via in unlock.ways_in(host))))
+
+
 def _unlocking(args, host):
     """The control node's restart job already says when it will send the password."""
-    return (args.action == "restart" and args.yes and not args.dry_run and not args.porcelain and not args.no_unlock
+    return (args.action == "restart" and args.yes and not args.dry_run and not args.porcelain and not getattr(args, "no_unlock", False)
             and bool(os.environ.get("KIWI_CONTROL_JOB")) and unlock.ssh_only(host)
-            and agentmod.control_host(host.fleet) not in (None, host))
+            and _can_send_password(host, agentmod.control_host(host.fleet)))
 
 
 def reboot_several(args, fleet, roles, ms, hosts):
@@ -16498,10 +16506,31 @@ def reboot_several(args, fleet, roles, ms, hosts):
         raise KiwiError("nothing done: add --yes to reboot %s" % ", ".join(names))
     if forward_to_control(fleet, "reboot", names, "", at="no-unlock" if getattr(args, "no_unlock", False) else ""):
         return
-    opened = unlock_too(fleet, roles, ms, hosts, skip=args.no_unlock)
+    skip = getattr(args, "no_unlock", False)
+    later = {h.name for h in hosts if not skip and me not in (None, h) and unlock.ssh_only(h)}
+    opened = unlock_too(fleet, roles, ms, [h for h in hosts if h.name not in later], skip=skip)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), None, ms)
     r.scan()
-    carefulmod.reboot(fleet, roles, hosts, r, me=os.environ.get("KIWI_CONTROL_HOST"), opened=opened)
+
+    def before(h):
+        return _restart_window(fleet, roles, ms, h) if h.name in later else contextlib.nullcontext()
+
+    carefulmod.reboot(fleet, roles, hosts, r, me=os.environ.get("KIWI_CONTROL_HOST"), opened=set(opened) | later,
+                      **({"before_restart": before} if later else {}))
+
+
+@contextlib.contextmanager
+def _restart_window(fleet, roles, ms, host):
+    """Start the minutes only after the reboot checks pass."""
+    opened = unlock_too(fleet, roles, ms, [host])
+    if host.name not in opened and unlock.ssh_only(host):
+        util.say("Use Unlock disk on the page for %s if it waits for its LUKS password." % host.name)
+    try:
+        yield
+    except (KiwiError, OSError, KeyboardInterrupt):
+        if host.name in opened:
+            _cancel_restarts(fleet, [host.name])
+        raise
 
 
 def cmd_power(args):
@@ -16530,14 +16559,16 @@ def cmd_power(args):
         raise KiwiError("nothing done: add --yes to %s %s" % ("power off" if args.action == "off" else "reboot", host.name))
     if self_on and not args.ssh and forward_to_control(fleet, "reboot", [host.name], "", at="self"):
         return                      # (its audit log says who)
-    if args.action == "restart":
-        unlock_too(fleet, roles, ms, [host], skip=args.no_unlock)
+    skip = getattr(args, "no_unlock", False)
+    if args.action == "restart" and skip:
+        _cancel_restarts(fleet, [host.name])
     in_use = [m.name for m in fleet.masters()]
     if host.name in in_use and len(in_use) > 1:
         # two masters in use are never away at once (docs/design/two-masters.md): with a control node this is its job,
         # where a master's restart waits until the other one is back, also from Kiwi Server and the command line (a
         # review, 22 Dec 2026: only the page's button waited)
-        if not args.ssh and forward_to_control(fleet, "poweroff" if args.action == "off" else "reboot", [host.name], ""):
+        if not args.ssh and forward_to_control(fleet, "poweroff" if args.action == "off" else "reboot", [host.name], "",
+                                                at="no-unlock" if skip and args.action == "restart" else ""):
             return
         # the master its turn waited for reported again: its VPN server and its Pi-hole first (its report can come
         # before them where it reaches the control node without its own VPN server)
@@ -16571,11 +16602,11 @@ def cmd_power(args):
                 except (KiwiError, OSError) as e:
                     util.warn("%s. Restarting %s may leave the VPN down until it returns." % (str(e).rstrip("."), host.name))
                 take.pending = True  # Asynchronous. The machine ends this turn at boot.
-            powermod.run(host, args.action, args.ssh)
+            with _restart_window(fleet, roles, ms, host) if args.action == "restart" and not skip else contextlib.nullcontext():
+                powermod.run(host, args.action, args.ssh)
         except (KiwiError, OSError, KeyboardInterrupt) as e:
             if carefulmod.restart_refused(e):
                 take.pending = False
-                _cancel_restarts(fleet, [host.name])
             if self_on:                 # refused: it runs on, and nothing of it is left on
                 selfunlock.turn_off(host, remote.reach(host, args.ssh))
             raise
@@ -16693,6 +16724,13 @@ def self_unlock(args, fleet):
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
+    if getattr(args, "restart_window", False):
+        h = fleet.hosts.get(args.host)
+        until = unlock.restart_until(fleet_state(fleet), args.host, fleet)
+        if not until or h is None or not unlock.ssh_only(h):
+            raise KiwiError(unlock.RESTART_REFUSED % args.host)
+        unlock.type_key(h, timeout=until - time.time(), restart=until)
+        return
     if getattr(args, "self_unlock", None):
         return self_unlock(args, fleet)
     if getattr(args, "hours", None) is not None or getattr(args, "question", None):
@@ -17143,19 +17181,21 @@ def unlock_by_control(fleet, names, args):
     raise SystemExit(1)                 # (it ran there and did not unlock: its log said why)
 
 
-def _window_lock(fleet, name):
-    # Unlock disk must not come between taking back the planned minutes here and closing the keys on the Tang servers.
-    return util.dir_lock(fleet.resolve_path("output"), ".unlock-" + name)
+_window_lock = unlock.window_lock
 
 
 def _window_open(st, name, until, planned, restart=False, paused=False):
     """The end of a machine's unlock minutes: a person's and a planned restart's stand beside each other (unlock.minutes_until), so
     that neither shortens or ends the other's."""
     st.setdefault("unlock_planned" if planned else "unlock_windows", {})[name] = until
-    if restart and not planned:
+    if planned:
+        return
+    if restart:
         # Wake can start with an old power-off mark. A pause already in force also yields to the request.
         st.setdefault("unlock_restarts", {})[name] = {
-            "until": until, "off": (st.get("off") or {}).get(name), "paused": paused}
+            "since": int(time.time()), "until": until, "off": (st.get("off") or {}).get(name), "paused": paused}
+    else:
+        (st.get("unlock_restarts") or {}).pop(name, None)
 
 
 def _cancel_restarts(fleet, names=None):
@@ -17253,21 +17293,15 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                 failed.append(name)
             continue
         h = hosts[name]
-        if not person and not planned and not unlock.wanted(h) and not unlock.opened_unasked(h):
-            # The control node's job may have waited. Check the boot key and the same window again.
-            until = unlock.restart_until(fleet_state(fleet), name, fleet)
-            place = unlock.waiting_place(h) if until and unlock.ssh_only(h) else None
-            if not place:
-                raise KiwiError(unlock.RESTART_REFUSED % name)
-            unlock.type_key(h, ways=[place], restart=until)
-            continue
+        if not person and not planned and os.environ.get("KIWI_CONTROL_JOB") and not unlock.wanted(h) and not unlock.opened_unasked(h):
+            raise KiwiError(unlock.RESTART_REFUSED % name)
         mins = max(1, min(int(minutes or h.cfg["unlock"].get("minutes") or 5), 1440))
         if planned or restart:
             mins = max(mins, PLANNED_MINUTES)
         with _window_lock(fleet, name):
             until = time.time() + mins * 60
             control = agentmod.control_host(fleet) if restart and person and unlock.ssh_only(h) else None
-            asked = control not in (None, h) and not unlock.reached_at_boot(h, control)
+            asked = control not in (None, h)
             change_state(fleet, lambda st: _window_open(st, name, until, planned, restart=asked, paused=tangkeys.paused(fleet)))
             by = []
             if unlock.wanted(h):
@@ -17286,6 +17320,11 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                     change_state(fleet, lambda st: _window_end(st, name, until))     # (no restart: nothing opens)
                     util.warn("%s: %s of its Tang servers could be told. Try again when they answer." % (name, "too few" if by else "none"))
                 continue
+        if asked:
+            words = ("%s unlocks at its next start, until %s." if _can_send_password(h, control) else
+                     "Kiwi will try to unlock %s until %s.")
+            util.say(words % (name, util.at(until)))
+            continue
         ssh = unlock.takes_password(h)
         place = unlock.waiting_place(h, tunnels=tunnels) if ssh and address is None else None
         # A spare route through Boot SSH may be configured even when enough servers answer directly.
@@ -17295,7 +17334,7 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                 # (without Boot SSH it may wait right now: its boot system asks its Tang servers every few seconds)
                 words = ("%s unlocks at its next start, until %s" if ssh and unlock.password_reaches(h) else
                          "%s unlocks now if it waits, or at its next start, until %s")
-                util.say(words % (name, util.at(until)) + ("." if asked else ""))
+                util.say(words % (name, util.at(until)))
             else:
                 failed.append(name)
                 util.warn("%s: none of its Tang servers could be told, and it has no Boot SSH: its LUKS password at its screen" % name)
@@ -17317,10 +17356,7 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                 raise KiwiError("its Tang server %s did not open it; without --ring its LUKS password goes over Boot SSH" % ring)
             if not person and unlock.wanted(h):
                 raise KiwiError("its Tang servers did not open it: its LUKS password is not sent by itself")
-            if asked:
-                unlock.type_key(h, ways=[place], restart=until)
-            else:
-                unlock.type_key(h, address=address, port=port, timeout=timeout, tunnels=tunnels)
+            unlock.type_key(h, address=address, port=port, timeout=timeout, tunnels=tunnels)
             util.say("%s is unlocked. It boots." % name)
         except unlock.NoPrompt as e:
             if len(hosts) == 1:
@@ -19546,6 +19582,7 @@ def build_parser():
     s.add_argument("--stop", action="store_true", help="with --group: they are Automatic no longer")
     s.add_argument("--minutes", type=int, metavar="N", help="how long its Tang servers answer for it (default: unlock.minutes, 5)")
     s.add_argument("--planned", action="store_true", help="the control node's own, before a planned restart: no emergency key")
+    s.add_argument("--restart-window", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--no-emergency", action="store_true",
                    help="the control node's own beside other jobs: no emergency key, no LUKS password to a machine with Tang servers")
     s.add_argument("--over", action="store_true", help="the control node's own: the planned restart is over, its minutes end now")

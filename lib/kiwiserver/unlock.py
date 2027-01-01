@@ -1242,8 +1242,13 @@ def minutes_until(state, name):
 RESTART_REFUSED = "Kiwi could not verify the boot key and unlock request for %s."
 
 
-def restart_until(state, name, fleet=None):
-    """Only the person's original window can authorize this restart through a master."""
+def window_lock(fleet, name):
+    """Serialize changes to one machine's window with the handover of its password."""
+    return util.dir_lock(fleet.resolve_path("output"), ".unlock-" + name)
+
+
+def restart_until(state, name, fleet):
+    """Only the person's original window can authorize this restart."""
     from . import tangkeys
     request = (state.get("unlock_restarts") or {}).get(name) or {}
     until = (state.get("unlock_windows") or {}).get(name)
@@ -1255,12 +1260,15 @@ def restart_until(state, name, fleet=None):
 
 
 def end_restart(state, name, until=None):
-    """Cancel a request, or claim that exact window once just before sending the password."""
-    current = restart_until(state, name)
-    if not current or until is not None and current != until:
+    """End the request without closing any window that replaced it."""
+    requests = state.get("unlock_restarts") or {}
+    request = requests.get(name)
+    if not request or until is not None and request.get("until") != until:
         return False
-    del state["unlock_restarts"][name]
-    del state["unlock_windows"][name]
+    del requests[name]
+    windows = state.get("unlock_windows") or {}
+    if name in windows and windows[name] == request.get("until"):
+        del windows[name]
     return True
 
 
@@ -2949,13 +2957,13 @@ TYPED_TAKES = 150    # seconds a boot system gets to open the disk with the pass
 DOUBTED = 45        # seconds a tunnel through a master may stay unproven: the boot system dials again within 20 s
 
 
-def _not_sure(host, a, sshport, doubts, clock):
+def _not_sure(host, a, sshport, doubts, clock, retry=False):
     """Before anything goes through a master: do the masters say that the connection which holds this machine's tunnel comes
     from an address that is let in (bootrelay.tunnel_doubt)? True: not now, nothing may be sent there; asked again after a
     while. `doubts`: {(address, port): (since, asked, why)}."""
     from . import bootrelay
     since, asked, _why = doubts.get((a, sshport)) or (None, None, "")
-    if asked is not None and (asked - since > DOUBTED or clock() - asked < 10):
+    if asked is not None and (clock() - asked < 10 or not retry and asked - since > DOUBTED):
         return True
     why = bootrelay.tunnel_doubt(host, a, sshport)
     if not why:
@@ -2983,11 +2991,33 @@ def _until(ways, wrong, doubts, deadline):
     return deadline
 
 
+def _send_restart(host, runner, argv, key, until):
+    """Only one job can use the request. A lost session counts once the boot system confirms delivery."""
+    def attempt(*args, **kwargs):
+        try:
+            return runner(*args, **kwargs)
+        except subprocess.TimeoutExpired as e:
+            return subprocess.CompletedProcess(e.cmd, 255, e.output, e.stderr)
+
+    from . import config
+    with window_lock(host.fleet, host.name):
+        # The tunnel check can take minutes. A later pause or power off wins.
+        fleet = config.Fleet.load(host.fleet.path)
+        current = fleet.hosts.get(host.name)
+        if current is None or not ssh_only(current) or restart_until(fleetstate.read(fleet.dir), host.name, fleet) != until:
+            fleetstate.change(fleet.dir, lambda st: end_restart(st, host.name, until))
+            raise KiwiError(RESTART_REFUSED % host.name)
+        result = _send_password(host, attempt, argv, key)
+        if result.returncode != 255 or GIVEN.encode() in (result.stdout or b""):
+            fleetstate.change(fleet.dir, lambda st: end_restart(st, host.name, until))
+        return result
+
+
 def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep,
              tunnels=True, ways=None, restart=None):
     """The disk's key, handed to the initramfs over SSH, for when no ring can help. It goes
     on stdin without a line end: Debian passes stdin to cryptsetup as it is. `tunnels` False: never through a master.
-    `ways`: send only by these routes. `restart`: claim this window after verifying the route."""
+    `ways` limits the routes. A restart request lasts until delivery or the end of its window."""
     # A reinstall can have both an old host key on record and new media. The usual host key checks below still apply.
     if not takes_password(host) and not (tang_only(host) and any(luks.on_media(host))):
         raise KiwiError("%s: its boot system has no SSH (unlock.ssh): type the LUKS password at its console" % host.name)
@@ -3006,7 +3036,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
           and not os.environ.get("KIWI_SSH_JUMP") else None)
     elsewhere = (me is not None and me.name != host.name and _site(me) != _site(host)
                  and not any(via for _a, _p, via in ways))
-    if elsewhere:
+    if elsewhere and restart is None:
         deadline = min(deadline, clock() + 30)
     # tunnels where another key answered: nothing sent there, and not asked again; the others and the LAN are tried on,
     # one wrong tunnel does not stop the unlock (the review of 18 Dec 2026). So on its LAN too: its name answered with the key of
@@ -3046,12 +3076,16 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             raise NoPrompt(_NO_PROMPT)
         raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again"
                         % (host.name, said))
-    while clock() < _until(ways, wrong, doubts, deadline):
+    while clock() < (deadline if restart is not None else _until(ways, wrong, doubts, deadline)):
+        if restart is not None and (not restart or restart_until(fleetstate.read(fleet.dir), host.name, fleet) != restart):
+            raise KiwiError(RESTART_REFUSED % host.name)
         answered = False
         for a, sshport, via in ways:
-            if (a, sshport) in wrong or not remote._answers(a, sshport):
+            if (restart is None and (a, sshport) in wrong) or not remote._answers(a, sshport):
                 continue
-            if via and _not_sure(host, a, sshport, doubts, clock):
+            if restart is not None and via and not _proves_boot_key(host, a, sshport, runner):
+                continue
+            if via and _not_sure(host, a, sshport, doubts, clock, retry=restart is not None):
                 continue
             argv = _initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via)
             # With more than one installer, try the known boot key first. A new one gets only its one-time password below.
@@ -3062,12 +3096,12 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                     and (luks.supplied_key(host) or luks.current_key(host) or luks.earlier_keys(host))):
                 argv[strict] = "StrictHostKeyChecking=yes"
             on_record, first_meeting = (argv[strict] == "StrictHostKeyChecking=" + x for x in ("yes", "accept-new"))
-            if restart is not None:
-                # The tunnel check can take minutes. A later pause or power off wins.
-                if not on_record or not fleetstate.change(fleet.dir, lambda st: end_restart(st, host.name, restart)):
-                    raise KiwiError(RESTART_REFUSED % host.name)
             sent, seen = key, []
-            if first_meeting:
+            if restart is not None:
+                if not on_record:
+                    raise KiwiError(RESTART_REFUSED % host.name)
+                r = _send_restart(host, runner, argv, sent, restart)
+            elif first_meeting:
                 # Whoever answers first is only on record once this password opened the disk: else the next try would take a
                 # stranger for the machine and give it the others.
                 with tempfile.TemporaryDirectory() as d:
@@ -3080,7 +3114,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             else:
                 r = _send_password(host, runner, argv, sent)
             # Never give another password to a boot key that SSH just accepted for the first time.
-            if on_record and r.returncode not in (0, 255):
+            if restart is None and on_record and r.returncode not in (0, 255):
                 others = [luks.pending_key(host)]           # (a change that was cut off: the disk has it, or the one just sent)
                 if systems.get(host.target).PASSWORD_ON_MEDIA:
                     others += [luks.current_key(host), luks.supplied_key(host), luks.one_time_key(host)] + luks.earlier_keys(host)[::-1]
@@ -3092,6 +3126,8 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                         r = _send_password(host, runner, argv, sent)
             if _key_not_on_record(r):
                 # (through a tunnel only the boot key on record: a stranger there gets nothing, not even the one-time key)
+                if (a, sshport) in wrong:
+                    continue
                 wrong[(a, sshport)] = via or a
                 if not via and restart is None:
                     strangers.append((a, sshport))

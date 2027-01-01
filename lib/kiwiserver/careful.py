@@ -830,7 +830,7 @@ def _opener_gone(host, tgt, gone, run=remote.run, reach=remote.reach, sleep=time
 
 
 def reboot(fleet, roles, hosts, renderer, me=None, run=None, reach=None, sleep=time.sleep, holds=holds,
-           clock=time.monotonic, opened=()):
+           clock=time.monotonic, opened=(), before_restart=None):
     """The machines rebooted one after the other. Of two masters in use one goes only while the other is well (look), as in a
     careful apply. KiwiError at the first that is not back or not well (the ones after it are not touched), and at the end
     for those left out."""
@@ -909,12 +909,13 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=None, reach=None, sleep=t
             script = systems.restart_now(h, manual=bool(why)) + reason + power.DO["restart"] + power.RESULT
             take.pending = mine
             try:
-                if why:
-                    send_restart(run, tgt, script)
-                    util.say("%s: not waited for: %s" % (h.name, why))
-                    gone[h.name] = (h, boot)
-                    continue
-                restart_and_wait(h, lambda h=h: reach(h), boot, script=script, tgt=tgt, **how)
+                with before_restart(h) if before_restart else contextlib.nullcontext():
+                    if why:
+                        send_restart(run, tgt, script)
+                        util.say("%s: not waited for: %s" % (h.name, why))
+                        gone[h.name] = (h, boot)
+                        continue
+                    restart_and_wait(h, lambda h=h: reach(h), boot, script=script, tgt=tgt, **how)
             except KiwiError as e:
                 if restart_refused(e):
                     take.pending = False

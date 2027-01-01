@@ -22,7 +22,6 @@ import hashlib
 DIR = "/etc/kiwi-away"
 DRIVERS = ("rndis_host", "cdc_ether", "cdc_ncm")
 MARK = "http://away@"               # how the address of a public part begins in a disk's binding (away.policy)
-# An address of a LAN or of the VPN: no master's, whatever its port
 
 LOOP = r'''#!/bin/bash
 # Kiwi Agent: in the boot system. While this disk's password is asked for: the network for its Tang servers, and the one away from home is asked too

@@ -240,7 +240,7 @@ ACTIONS = {
                       "--switch --anyway --named --finish --back --cancel --skip --why --tell"),
         "vpn-key": ("<master>", "the same as wireguard", "--switch --anyway --named --finish --back --cancel --skip --why --tell"),
         "luks": ("<machine...>", "a new LUKS password for its disk, the old one out", "--own --anew"),
-        "tang": ("<machine...>", "a new Tang key for these machines alone, their disks bound to it", ""),
+        "tang": ("<machine...>", "a new Tang key for these machines, PCs or laptops alone, their disks bound to it", ""),
     },
     "power": {
         "off": ("", "power it off (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
@@ -249,6 +249,8 @@ ACTIONS = {
     "ring": {
         "off": ("", "the Tang server answers nobody: its machines wait for Unlock disk", ""),
         "on": ("", "the Tang server answers as its machines' At boot says", ""),
+        "public": ("", "Publicly available: laptops away from home reach it through a master", ""),
+        "private": ("", "...no longer", ""),
     },
     "toolchain": {
         "status": ("", "which build tools are here, native or in the container image (the default)",
@@ -271,7 +273,7 @@ ARGUMENTS = {
     "container": {"name": "restart stop start logs go-back forget"},
     "sshca": {"key": "sign"},
     "rotate": {"hosts": "ssh seed machine-key ring wireguard vpn-key luks tang"},
-    "ring": {"ring": "off on"},
+    "ring": {"ring": "off on public private"},
 }
 ACTION_WORD = ("action", "what", "state")       # the parser's names for the action word
 

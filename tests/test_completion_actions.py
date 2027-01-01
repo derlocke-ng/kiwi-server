@@ -82,7 +82,7 @@ class TestCompletionOfActions(unittest.TestCase):
         self.assertEqual(self.complete("kiwi-server", "power", "fleet.yaml", "papaya", ""), ["off", "restart"])
         self.assertEqual(self.complete("kiwi-server", "power", "papaya", "re"), ["restart"])
         self.assertEqual(self.complete("kiwi-server", "ring", "fleet.yaml", "lime-tang", "o"), ["off", "on"])
-        self.assertEqual(self.complete("kiwi-server", "ring", "lime-tang", ""), ["off", "on"])      # (window went with At boot)
+        self.assertEqual(self.complete("kiwi-server", "ring", "lime-tang", ""), ["off", "on", "public", "private"])      # (window went with At boot)
         self.assertEqual(self.complete("kiwi-server", "ring", "fleet.yaml", ""), [])     # a Tang server's name: no machine's
         # a new name that says the action itself: no second one after its machine
         self.assertEqual(self.complete("kiwi-server", "machine", "restart", "papaya", ""), ["papaya", "fig"])

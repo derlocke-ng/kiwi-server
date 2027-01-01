@@ -17,6 +17,7 @@ the machines follow by themselves even when the control node is reachable only t
 import contextlib
 import copy
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -962,6 +963,93 @@ def machine_tang(fleet, host, servers, rebind, say=util.say):
     for r in rings:
         unlockmod.retire(servers[r][0], r, keys)
     say("%s: a new Tang key of its own on %s; the key before is gone" % (host.name, ", ".join(sorted({servers[r][0].name for r in rings}))))
+
+
+PC_LEND = 10        # minutes that a PC's Tang servers answer for it while Kiwi Agent binds its disk anew (it tries every five)
+
+
+def pc_keys(name, unlock):
+    """The keys that a PC's disk is bound to on each of its Tang servers, as clientagent.unlock_tree names them."""
+    unlock = config.disk_unlock(unlock)
+    rings = unlock.get("rings") or []
+    return [name] + ([name + ".now"] if len(rings) > 1 and int(unlock.get("threshold") or len(rings)) > 1 else [])
+
+
+def _pc_rings(name, unlock, servers):
+    from . import unlock as unlockmod
+    rings = [str(r) for r in config.disk_unlock(unlock).get("rings") or [] if str(r) in servers and not isinstance(servers[str(r)][0], unlockmod.OperatorRing)]
+    if not rings:
+        raise KiwiError("%s is bound to no Tang server of this network" % name)
+    return rings
+
+
+def _pc_away(name, unlock, servers):
+    """[(the public part that unlocks it away from home, its machine)], or []."""
+    from . import away
+    block = {"unlock": unlock}
+    r = away.part_for(servers, block) if away.setting(block) != "off" and not away.cannot(servers, block) else None
+    return [(r, away.parts(servers)[r][0])] if r else []
+
+
+def _pc_binding(fleet, name, unlock, servers, advertisements):
+    from . import away, clientagent
+
+    def adv(server, ring, key):
+        try:
+            return advertisements["%s/%s" % (server.name, ring)][key]
+        except KeyError:
+            raise KiwiError("A Tang server has yet to supply its new key.")
+
+    block = {"unlock": unlock}
+    home = clientagent.unlock_tree(name, block, servers, adv)
+    other = away.policy(fleet, servers, name, block, adv)
+    if not home or not other and _pc_away(name, unlock, servers):
+        raise KiwiError("The laptop has no policy for one of its new keys.")
+    return [hashlib.sha256(clientagent.policy_bytes(p)).hexdigest()[:12] if p else "" for p in (home, other)]
+
+
+def pc_tang(fleet, name, unlock, servers, say=util.say):
+    """machine_tang for a PC or laptop, whose disk only Kiwi Agent on it can bind: a new key on each of its Tang servers, which its next
+    profile names; the one before opens it until its agent says that the disk is bound to the new one (pc_tang_done, by the control
+    node). Nothing answers for an On demand PC by this: that begins with the report of the PC itself, running and unlocked
+    (Control.pc_bind_tick), never for one that is off and in somebody else's hands. The same again goes on."""
+    from . import tangkeys, unlock as unlockmod
+    rings, keys = _pc_rings(name, unlock, servers), pc_keys(name, unlock)
+    with _one(fleet, "pc:" + name):
+        tangkeys.note_renewed(fleet, name)          # (under way: the control node goes on with it when this is cut off, Control.pc_bind_tick)
+        fresh = {}
+        targets = [(r, servers[r][0], keys) for r in rings] + [(r, s, [name]) for r, s in _pc_away(name, unlock, servers)]
+        for r, s, names in targets:
+            unlockmod.renew(s, r, names)
+            fresh["%s/%s" % (s.name, r)] = tangkeys.advs(fleet, s, r, names, fresh=True)
+        tangkeys.note_renewed(fleet, name, _pc_binding(fleet, name, unlock, servers, fresh))
+    say("%s: a new Tang key of its own on %s. Its disk takes it when it reports next; the key before opens it until then"
+        % (name, ", ".join(sorted({servers[r][0].name for r in rings}))))
+
+
+def pc_tang_done(fleet, name, unlock, servers, say=util.say):
+    """Its disk is bound to its new keys: the ones before are gone."""
+    from . import clientagent, tangkeys, unlock as unlockmod
+    with _one(fleet, "pc:" + name):
+        if not isinstance(tangkeys.unlock_json(fleet, tangkeys.RENEWED).get(name, []), list):
+            raise KiwiError("Not every Tang server of %s has its new key yet." % name)
+        reports = os.environ.get("KIWI_AGENT_REPORTS")
+        row = clientagent.rows(reports, [name])[0] if reports else {}
+        facts = row.get("facts") or {}
+        # What its Tang servers have for it now, never what was heard before: a profile made while one was away names the key before
+        away = _pc_away(name, unlock, servers)
+        targets = [(r, servers[r][0], pc_keys(name, unlock)) for r in _pc_rings(name, unlock, servers)] + [(r, s, [name]) for r, s in away]
+        home, other = _pc_binding(fleet, name, unlock, servers, {"%s/%s" % (s.name, r): tangkeys.advs(fleet, s, r, names, fresh=True) for r, s, names in targets})
+        # (no second slot: Away from home is new or Off, its LUKS header has no room, or it runs an OS image. One for the key before stays in the way)
+        if row.get("state") != "on" or not home or facts.get("bound_to") != home or facts.get("away_to", "") not in ("", other):
+            raise KiwiError("The laptop has yet to confirm its new disk binding.")
+        for r in _pc_rings(name, unlock, servers):
+            unlockmod.retire(servers[r][0], r, pc_keys(name, unlock))
+        for r, s in away:
+            unlockmod.retire(s, r, [name])
+        tangkeys.note_renewed(fleet, name, False)
+        tangkeys.unlend(fleet, servers, [name])
+    say("%s: its disk is bound to its new Tang key; the key before is gone" % name)
 
 
 def ring_pcs(fleet, ring):
@@ -2091,6 +2179,9 @@ def plan(fleet, control_ways=(), ms=None, unknown=(), disk_waits=None):
         if disk_waits is None:
             disk_waits = clientagent.disk_waits(fleet, os.environ.get("KIWI_AGENT_REPORTS"))
         rows.extend(("%s (LUKS password)" % name, why, "") for name, why in disk_waits.items())
+        folder = os.environ.get("KIWI_AGENT_REPORTS")
+        rows.extend(("%s (Tang key)" % name, why, "") for name, why in clientagent.tang_waits(
+            fleet, clientagent.rows(folder, clientagent.names(fleet)) if folder else []).items())
         if any(config.mounts_of(h.cfg) for h in fleet.hosts.values()):
             rows.append(("LUKS keys of the machines' data disks", "kept as they are", "not built yet"))
         if any(onion.services_raw(h) for h in fleet.hosts.values()):

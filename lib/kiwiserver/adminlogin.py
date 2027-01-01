@@ -159,8 +159,20 @@ class Switch:
             elif not missing and name in names:
                 self.without = [n for n in names if n != name]
 
+    def kept_admins(self):
+        return {n for n in self.c.role_groups() if self.c.account_role(n, kept=True) == "admin"}
+
+    def report_roles(self, fresh):
+        """The report's admins, and the roles kept here read anew where they name others: an admin made or ended by the command line
+        is known here only with the next look at the roles, up to ten minutes later, and nothing is wrong at the accounts then."""
+        data = self.report()[1]
+        if data[0] and data[1] != self.kept_admins() and (fresh or self.c.clock() - self.c._roles_looked > 60):
+            with contextlib.suppress(util.KiwiError, OSError):
+                self.c.roles_tick(now=True)
+        return data
+
     def second_factor(self, fresh):
-        data = self.probe("factor", lambda: self.report()[1], fresh)
+        data = self.probe("factor", lambda: self.report_roles(fresh), fresh)
         if data is None:
             return check("factor", "Second factor", "checking", "Checking…")
         if not data:
@@ -170,7 +182,7 @@ class Switch:
         if not required:
             line, more = "Not required yet", {"host": next((h["name"] for h in (self.c.fleet_info() or {}).get("hosts") or []
                                                          if "accounts" in (h.get("modules") or ())), "")}
-        elif not admins or admins != {n for n in self.c.role_groups() if self.c.account_role(n, kept=True) == "admin"}:
+        elif not admins or admins != self.kept_admins():
             line = "Check the admins in Accounts"
         elif reset:
             line = "Set a second factor for each admin"
@@ -270,7 +282,10 @@ class Switch:
                 meta.update(started=c.clock(), state="running")
                 c._write(meta)
                 # (these wait for Accounts: before any lock, so that somebody can lose the admin role meanwhile)
-                seen, rows = c.role_groups(), [self.app(True), self.second_factor(True)] if meta["mode"] == "accounts" else []
+                for _ in range(2):          # (twice where the first look brought other roles: no change under way, `verified`)
+                    seen, rows = c.role_groups(), [self.app(True), self.second_factor(True)] if meta["mode"] == "accounts" else []
+                    if c.role_groups() == seen:
+                        break
                 with c._changing_controllers():
                     job = (meta, token, address, recovery, seen, rows)
                     if meta["mode"] == "accounts":

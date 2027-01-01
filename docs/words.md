@@ -220,6 +220,8 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | At boot | a machine's setting: *Automatic* (unlocked without a person after every restart), *Planned restarts* (after restarts Kiwi made), *On demand* (it waits for Unlock disk) | [Red Hat](https://docs.redhat.com/en/documentation/Red_Hat_Enterprise_Linux/10/html/security_hardening/configuring-automated-unlocking-of-encrypted-volumes-by-using-policy-based-decryption) |
 | Tang server | one Tang instance; each machine and PC has a key of its own on it, and it answers only for those it may | [Tang](https://github.com/latchset/tang) |
 | Pause automatic unlock | the network's one switch: while it is on, every Automatic machine acts as Planned restarts | |
+| Publicly available | a Tang server's switch: laptops away from home reach it through a master's public port. It has the keys of the laptops chosen for it, never a machine's | |
+| Away from home | a laptop's setting there: *Off*, *On demand*, *Automatic*, or *Automatic* for some hours | |
 | Unlock disk | Its Tang servers answer for a few minutes or Kiwi sends the LUKS password if Boot SSH is on. | |
 | Emergency key | a machine's second disk key. After Unlock disk, one Tang server can answer for it even when the usual policy needs several | |
 | Tang keys | a Tang server's own key pair; it never holds part of a disk's key | (same source) |

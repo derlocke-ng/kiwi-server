@@ -15,7 +15,7 @@ def checkout():
 
 def own_server_locks(shard=None):
     """An install's lock holds for the whole computer (cli._local_install), and every test installs the same made-up server 7:
-    each process of run-parallel.py has a name of its own for it (28 Dec 2026: two installs of two shards met). `shard`: that
+    each process of run-parallel.py has a name of its own for it, at every provider (28 Dec 2026, 1 Jan 2027: two installs of two shards met). `shard`: that
     process says so for itself and for those its tests start; without one, a process that a test started asks."""
     if shard:
         os.environ["KIWI_TEST_SHARD"] = str(shard)
@@ -25,7 +25,7 @@ def own_server_locks(shard=None):
 
     def named(real):
         def call(self, address):
-            ours = isinstance(address, str) and address.startswith("\0kiwi-server-netcup-")
+            ours = isinstance(address, str) and address.startswith("\0kiwi-server-")
             return real(self, address + "-" + mark if ours else address)
         return call
     for what in ("bind", "connect"):

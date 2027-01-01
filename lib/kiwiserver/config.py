@@ -1014,7 +1014,8 @@ class Fleet:
         self.warnings += self._groups_on_one()
         if data.get("clients"):         # (desktops: what the network has more of than their kill switch takes in its file)
             from . import clientagent
-            self.errors += clientagent.tunnel_problems(data["clients"])
+            from . import away
+            self.errors += clientagent.tunnel_problems(data["clients"]) + away.problems(data["clients"])
             self.warnings += clientagent.killswitch_problems(self)
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):
@@ -1440,6 +1441,10 @@ class Fleet:
             return os.path.join(private, p[len("secrets"):].lstrip("/"))
         return p if os.path.isabs(p) else os.path.join(self.dir, p)
 
+    def preview_secrets(self):
+        """Let the resolver check a new network without saving a seed. Use only on a disposable fleet."""
+        self._preview_seed = os.urandom(32)
+
     def seed(self):
         """32 random bytes in secrets/seed, made on first use: what generated
         secrets (database passwords and the like) are derived from, so every
@@ -1447,6 +1452,8 @@ class Fleet:
         a new seed rotates every generated secret."""
         p = self.resolve_path("secrets/seed")
         made = util.there(p)
+        if not made and hasattr(self, "_preview_seed"):
+            return self._preview_seed
         if not made and not getattr(self, "make_seed", True):
             raise KiwiError("this network has no seed yet (secrets/seed): nothing is made here")
         if not made:

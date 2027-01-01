@@ -460,14 +460,18 @@ def control_rings(host):
     return [str(r) for r in (got or []) if str(r).strip()]
 
 
-def ring_servers(fleet, resolve):
+def ring_servers(fleet, resolve, missing=None):
     """ring -> (host, port), for every ring a host of this fleet serves, and the operator's.
-    `resolve(host)` fills in its settings; a host that cannot be resolved serves nothing."""
+    `resolve(host)` fills in its settings; a host that cannot be resolved serves nothing. `missing`: a list that gets each of those, with why:
+    what is not in the answer may be there all the same."""
     out = {OPERATOR: (OperatorRing(fleet), 0)}
     for h in fleet.hosts.values():
         try:
             resolve(h)
-        except KiwiError:
+        except KiwiError as e:
+            if missing is not None:
+                why = str(e).splitlines()[0]
+                missing.append(why if why.startswith(h.name + ":") else "%s: %s" % (h.name, why))
             continue
         if "tang" not in h.modules:
             continue
@@ -3291,13 +3295,16 @@ def picture(fleet, roles, ms, new=()):
     # the Tang servers themselves, on the machine that runs them: one row each, with its switch (the owner, 20 Dec 2026: "just
     # disable the Tang server"); who waits while it is off; a disk that is not encrypted, where its Tang keys lie readable
     byname = {r["name"]: r for r in rows}
+    from . import away
     for ring, (server, _port) in servers.items():
         if isinstance(server, OperatorRing) or server.name not in byname:
             continue
         on, who = not ringsmod.is_stopped(servers, ring), ringsmod.bound(fleet, ring)
         alone = [n for n in who if n in byname and sum(1 for x in byname[n]["rings"] if x["ring"] != ring and x["on"])
                  < max(1, byname[n]["threshold"])]
-        byname[server.name].setdefault("serves", []).append({"ring": ring, "on": on, "unlocks": who, "alone": alone,
+        public = ring in away.of(server)
+        byname[server.name].setdefault("serves", []).append({"ring": ring, "on": on, "unlocks": who, "alone": alone, "public": {
+            "on": public, "why": "" if public else away.switch_cannot(fleet, servers, ring), "masters": [m.name for m, _a in away.ways(fleet, server)]},
                                                              "plain": byname[server.name]["way"] == "not encrypted",
                                                              "rented": bool(server.provider())})
     could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: Disk unlock offers it)
@@ -3356,6 +3363,43 @@ def groups_now(rows, times, said=None):
         t = times.get(g["name"]) or {}
         out.append({"name": g["name"], "at_boot": g["at_boot"], "members": members, "until": t.get("until"), "hours": t.get("hours"),
                     "by": t.get("by") or "", "can": any(m["chip"] == TANG and m["acts"] not in ("", "automatic") for m in members)})
+    return out
+
+
+def pc_rows(fleet, servers):
+    """Every PC and laptop with Kiwi Agent, for Disk unlock: [{name, groups: its VPN groups (None: not known), acts, rings: [{ring,
+    server, on}], threshold, off: too few of them are on, minutes}]. Never a machine. pcs_now() adds what changes by the minute."""
+    from . import config, rings as ringsmod, tangkeys
+    blocks, out = tangkeys.clients(fleet), []
+    for name, groups in sorted(tangkeys.computers(fleet).items()):
+        u = config.disk_unlock(blocks[name]["unlock"]) if isinstance(blocks[name].get("unlock"), dict) else {}
+        named = [str(r) for r in u.get("rings") or []]
+        rings = [{"ring": r, "server": servers[r][0].name, "on": not ringsmod.is_stopped(servers, r)} for r in named
+                 if r in servers and not isinstance(servers[r][0], OperatorRing)]
+        need = int(u.get("threshold") or len(named))        # (it needs every Tang server it names, unless its settings say fewer)
+        out.append({"name": name, "groups": groups, "acts": tangkeys.acts(fleet, u, groups), "rings": rings, "threshold": need,
+                    "off": sum(1 for r in rings if r["on"]) < need, "minutes": int(u.get("minutes") or 5)})
+    return out
+
+
+def pcs_now(rows, times, said=None):
+    """pc_rows with what is true now: `times` (tangkeys.group_times) and Kiwi Agent's last word (`said`: {name: its row of
+    clientagent.rows}). Each: kind (PC or laptop), chip and line in the words of a machine's (by), until (a VPN group's time runs; 0:
+    until switched off), waits: it waits for unlock at boot now (waits_away: and it is not at home), can: Unlock disk opens it, away: how it
+    unlocks away from home (away.shown_now), None while no Tang server is publicly available."""
+    from . import tangkeys
+    out = []
+    for r in rows:
+        row = (said or {}).get(r["name"]) or {}
+        f = row.get("facts") or {}
+        until = tangkeys.ends_last(times, r["groups"] or [])
+        bound = bool(r["rings"]) and f.get("clevis") != 0
+        chip, text = by(dict(r, way="not encrypted" if f.get("crypt") == 0 else "", rings=r["rings"] if bound else [], over_ssh=False,
+                             acts="automatic" if until is not None else r["acts"]))
+        if r["rings"] and not bound and chip:
+            text = "Its disk is not bound to Tang yet"
+        out.append(dict(r, kind="laptop" if f.get("chassis") == "laptop" else "PC", chip=chip, line=text, until=until,
+                        waits=bool(row.get("waits")), waits_away=bool(row.get("waits_away")), away=row.get("away"), can=chip == TANG))
     return out
 
 
@@ -3512,9 +3556,9 @@ def summary(rows):
     return state, " ".join(["After a restart: " + words + (" " + then if then else "")] + ram_words(rows))
 
 
-def say_picture(rows, groups=(), out=print):
-    """The rows in words: one line per machine with its chip, each VPN group with computers, and what a restart does."""
-    width = max([len(r["name"]) for r in rows] + [6])
+def say_picture(rows, groups=(), out=print, pcs=()):
+    """The rows in words: one line per machine with its chip, each PC and laptop, each VPN group with computers, and what a restart does."""
+    width = max([len(r["name"]) for r in rows] + [len(p["name"]) for p in pcs] + [6])
     for r in rows:
         ssh = ""
         if "ssh" in r and systems.get(r.get("target")).boot.SERVER and r.get("way") not in ("in RAM", "not encrypted"):
@@ -3523,6 +3567,12 @@ def say_picture(rows, groups=(), out=print):
         if ssh and chip == SSH:
             chip = ""
         out("%-*s  %s%s%s" % (width, r["name"], r["line"], "  [%s]" % chip if chip else "", ssh))
+    if pcs:
+        from . import ui
+        out("")
+        out("PCs and laptops")
+        for p in pcs:
+            out("%-*s  %s%s" % (width, p["name"], ui.unlock_pc_line(p), "  [%s]" % p["chip"] if p["chip"] else ""))
     if groups:
         from . import ui
         out("")

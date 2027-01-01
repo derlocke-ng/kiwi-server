@@ -1,4 +1,4 @@
-# tang: one container per ring, its keys in a directory of its own
+# Each ring has its own container and key directory.
 services:
 {% for ring, port in rings.items() %}
   {{ container_prefix }}-tang-{{ ring }}:
@@ -40,4 +40,45 @@ services:
         max-size: 10m
     volumes:
       - {{ docker_dir }}/{{ container_prefix }}-tang/{{ ring }}:/db:z
+{% endfor %}
+{% for ring, port in public.items() %}
+  # the Tang server {{ ring }} for laptops away from home, asked by anyone on the Internet through a master: a folder of its own,
+  # so the keys of the machines (above) are not in it, and as few rights as its script (public.sh) needs
+  {{ container_prefix }}-tang-{{ ring }}-public:
+    image: {{ image }}
+    container_name: {{ container_prefix }}-tang-{{ ring }}-public
+    # (a backup from before this part was there has no folder for it, and a restore takes it away. Made beside the machines' one only: where
+    # that is missing, a disk is not mounted)
+    x-kiwi-check: /usr/bin/test -d {{ docker_dir }}/{{ container_prefix }}-tang/{{ ring }} && /usr/bin/mkdir -p {{ docker_dir }}/{{ container_prefix }}-tang/{{ ring }}-public
+    entrypoint: ["/bin/sh"]
+    command: ["/public.sh"]
+    environment:
+      - TZ={{ timezone }}
+    networks:
+      {{ network_name }}: {}
+    ports:
+      - "{{ port }}:7500"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
+    # (with this, AppArmor on Debian 13 lets no process in here send another one a signal: a `timeout` or `kill` in public.sh does nothing there)
+    security_opt: ["no-new-privileges"]
+    # (public.sh takes 180 connections at once, about 240 MB: a flood fills this container and never the machine)
+    pids_limit: 700
+    labels:
+      kiwi.update.go-back: "true"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "-o", "/dev/null", "http://localhost:7500/adv"]
+      interval: 300s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+    volumes:
+      - {{ docker_dir }}/{{ container_prefix }}-tang/{{ ring }}-public:/db:z
+      - {{ docker_dir }}/kiwi/tang/public.sh:/public.sh:ro,z
 {% endfor %}

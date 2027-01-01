@@ -823,6 +823,7 @@ def parse(data, local_now=None):
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     tang_said = {}                  # ...and whom they answer for: {ring: {silent, always, now, n}} (tangkeys.py)
+    tang_at = {}                    # {Tang server: those of them}
     tang_asks = set()               # ...and the machines whose boot system asks them in vain now: they wait for unlock
     bypath = {}                     # /dev/NAME -> its by-path name
     disk_health = {}                # whole disk name -> smartctl, nvme or eMMC answer
@@ -885,7 +886,10 @@ def parse(data, local_now=None):
         elif key == "tang_asks":
             ring, _, who = value.partition(" ")
             if re.fullmatch(r"[a-z0-9-]+", ring):
-                tang_asks |= {x for x in who.strip().split(",") if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", x)}
+                asks_now = {x for x in who.strip().split(",") if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", x)}
+                tang_asks |= asks_now
+                if asks_now:
+                    tang_at[ring[:70]] = sorted(asks_now)[:50]
         elif key == "tang_said":
             ring, _, said = value.partition(" ")
             said, _, has = said.partition(" keys:")
@@ -1202,7 +1206,7 @@ def parse(data, local_now=None):
     if tang_said:
         out["tang_said"] = tang_said
     if tang_asks:
-        out["tang_asks"] = sorted(tang_asks)[:50]
+        out["tang_asks"], out["tang_asks_at"] = sorted(tang_asks)[:50], tang_at
     if silenced:
         out["silenced"] = silenced
     if raw.get("ai_models") or raw.get("ai_said"):     # its local AI's models and its load after a start (backlog 41)

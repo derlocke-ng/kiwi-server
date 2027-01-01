@@ -336,7 +336,7 @@ class TestTheKeyInATerminal(unittest.TestCase):
 
     def test_no_line_is_asked_where_the_key_says_nothing(self):
         got, out = self.run_it({"state": "login"}, {"state": "yes", "by": ["anna-pc"], "reason": "new-factor"})
-        self.assertIn("The second factor is less than a day old.", out)
+        self.assertIn("The second factor is new.", out)
         self.assertEqual((got, "recovery key" in out), ([], False))
 
 

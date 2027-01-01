@@ -33552,7 +33552,7 @@ class TestRecovery(Base):
                 mock.patch.object(backup, "ssh_target", lambda h, o=None: "core@" + h.name):
             rc, _out, err = self.run_cli("backup", f.path, "lychee", "papaya", "--local", stick, "--passphrase-file", pw)
         self.assertEqual(rc, 0, err)
-        self.assertEqual(stored, ["core@lychee", "core@papaya"])
+        self.assertEqual(sorted(stored), ["core@lychee", "core@papaya"])
         rec = cli.fleet_state(f)["copy"]
         self.assertEqual(sorted(rec["hosts"]), ["lychee", "papaya"])
         self.assertEqual(rec["local"]["dir"], stick)

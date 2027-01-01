@@ -95,6 +95,11 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/pki/ca-trust/source/anchors", self.t + "/anchors")
                        .replace("/usr/local/share/ca-certificates", self.t + "/no-certificates")
                        .replace("/etc/default/grub.d", self.t + "/grub.d")
+                       .replace("/etc/kiwi-away", self.t + "/sys/kiwi-away")
+                       .replace("/etc/initramfs-tools", self.t + "/sys/initramfs-tools")
+                       .replace("/etc/dracut.conf.d", self.t + "/sys/dracut.conf.d")
+                       .replace("/etc/resolv.conf", self.t + "/sys/resolv.conf")
+                       .replace("/etc/initrd-release", self.t + "/sys/initrd-release")
                        .replace("/etc/systemd/system", self.t + "/units")
                        .replace("/etc/kanidm", self.t + "/sys/kanidm")
                        .replace("/etc/authselect", self.t + "/sys/authselect")
@@ -604,7 +609,7 @@ luksDump)
         echo "Metadata area: 16384 [bytes]"; printf 'Version: 2\\nKeyslots:\\n  0: luks2\\n'; sed 's/:.*/: luks2/; s/^/  /' %(t)s/slots
         echo Tokens:; sed 's/:.*//; s/^/\\tKeyslot:    /' %(t)s/slots; echo Digests:
     fi ;;
-open) [ ! -e %(t)s/no-proof ] && [ "$4" = 2 ] && [ "$(cat)" = the-old-key ] ;;
+open) if [ "$4" = /dev/vda3 ]; then [ "$(cat)" != a-wrong-password ]; else [ ! -e %(t)s/no-proof ] && [ "$4" = 2 ] && [ "$(cat)" = the-old-key ]; fi ;;
 *) exit 1 ;;
 esac
 """ % {"t": self.t}, 0o755)
@@ -1784,12 +1789,12 @@ class TestDiskPolicyIsSteady(unittest.TestCase):
             for agent in ("74", "75"):
                 c._desk_facts.return_value = {"agent": agent}
                 got = []
-                for policy in ({"t": 1, "pins": {}}, None):
-                    c._client_unlock.return_value = policy
+                for policy in ({"t": 1, "pins": {}}, None):         # (and the one for away from home is not known either)
+                    c._client_unlock.side_effect = lambda fleet, name, away=False: None if away else policy
                     got.append(control.Control._client_profile(c, "desk")[0].decode().splitlines())
                 self.assertEqual([x for x in got[0] if not x.startswith("unlock ")], got[1])
                 self.assertEqual(len(got[0]), len(got[1]) + 1)
-                self.assertNotIn("unbind yes", got[1])
+                self.assertFalse([x for x in got[1] if x.startswith("unbind")])
                 self.assertIn("agent_version %d" % clientagent.VERSION, got[1])
 
     def test_a_ring_that_signs_anew_does_not_change_the_policy(self):

@@ -74,9 +74,42 @@ class AccountTest(unittest.TestCase):
         self.o._role_groups.assert_not_called()
 
     def test_no_id_for_a_deleted_account(self):
-        # gone before its id was known: this step cannot be skipped, so it goes on with the name
+        # gone before its id was known: it may have another name only, so it is not said to be disabled
         self.c.accounts_read.return_value = []
-        self.assertEqual(self.o._account(self.rec), "")
+        with self.assertRaisesRegex(KiwiError, "check the account ID"):
+            self.o._account(self.rec)
+        self.c.accounts.assert_not_called()
+
+    def test_an_account_with_another_name_by_now_is_disabled(self):
+        mine, other = dict(person("carla2"), uuid=[str(uuid.uuid4())]), person("carla")
+        pid = self.rec["steps"][0]["pid"] = mine["uuid"][0]
+        for there in ([mine], [other, mine]):
+            self.c.reset_mock()
+            self.c.accounts_read.return_value = there
+            self.c.accounts.return_value = dict(active=False, name="carla2", id=pid)
+            self.o._role_groups.return_value = ["admin"]
+            self.assertEqual(self.o._account(self.rec), pid)
+            self.assertEqual([c.args for c in self.c.accounts.call_args_list], [("disable", "carla2"), ("member", "admin", "carla2", "off")])
+            self.o._role_groups.assert_called_with("carla2")
+            self.assertEqual([c.args[0] for c in self.c.sessions_end.call_args_list], ["carla", "carla2"])
+
+    def test_a_name_that_somebody_else_takes_in_that_second_ends_nothing(self):
+        mine = dict(person("carla2"), uuid=[str(uuid.uuid4())])
+        self.rec["steps"][0]["pid"] = mine["uuid"][0]
+        self.c.accounts_read.return_value = [mine]
+        self.c.accounts.return_value = dict(active=False, name="carla2", id=str(uuid.uuid4()))
+        with self.assertRaisesRegex(KiwiError, "check the account ID"):
+            self.o._account(self.rec)
+        self.o._step.assert_not_called()
+        self.o._role_groups.assert_not_called()
+
+    def test_only_a_name_goes_into_a_command(self):
+        for name in ("--public", "", None, "a b", ["carla2"]):
+            with self.subTest(name=name), self.assertRaisesRegex(KiwiError, "the account's name"):
+                mine = dict(person("carla2"), name=[name])
+                self.rec["steps"][0]["pid"] = mine["uuid"][0]
+                self.c.accounts_read.return_value = [mine]
+                self.o._account(self.rec)
         self.c.accounts.assert_not_called()
 
     def test_somebody_else_with_the_name_keeps_their_account(self):
@@ -586,7 +619,9 @@ class OffboardTest(WebBase):
         hand = {h["key"]: h for h in v["hand"]}
         self.assertEqual((hand["password"]["do"], hand["devices"]["why"]), ("network-password", "Is one theirs? tablet"))      # (bert's is known)
         csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
-        self.assertEqual(self.ask("/accounts/offboard/carla", {"rotate:ssh": "yes", "csrf": csrf})[0], 303)
+        with mock.patch.object(self.c, "accounts_read") as read:
+            self.assertEqual(self.ask("/accounts/offboard/carla", {"rotate:ssh": "yes", "csrf": csrf})[0], 303)
+        read.assert_not_called()
         rec = offboard.Offboarding(self.c).under_way("carla")
         self.assertEqual({s["key"]: s["state"] for s in rec["steps"] if not s["key"].startswith(("ring", "wire"))},
                          {"controller:carlas-pc": "ok", "device:carlas-pc": "ok", "device:carlas-ipad": "ok", "ssh": "running", "seed": "skipped", "ca": "skipped"})
@@ -641,12 +676,13 @@ class OffboardTest(WebBase):
 
     def test_the_accounts_going_away_hold_up_nobody_s_leaving(self):
         """The person's row was just read; the accounts are away the moment after. Their access ends all the same, and the account
-        itself is tried again."""
+        itself is tried again, by its id: it may have another name by then."""
         o = self.c.offboarding()
+        pid = o._entry("carla")["uuid"][0]
         with mock.patch.object(o, "_entry", side_effect=KiwiError("The accounts did not answer.")):
             o.begin("carla", ["ssh"], "annas-pixel")
         account = next(s for s in o.under_way("carla")["steps"] if s["key"] == "account")
-        self.assertEqual((account["state"], account["pid"]), ("waiting", ""))
+        self.assertEqual((account["state"], account["pid"]), ("waiting", pid))
         self.assertIn("carla", self.c.barred()[1])
 
     def test_a_second_begin_after_the_same_preview_cannot_replace_the_first(self):

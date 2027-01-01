@@ -75,7 +75,7 @@ class TestClientPart(unittest.TestCase):
         got = controlsync.join_state(SaysApi((403, {"join": dict(state="yes", reason="new-factor", by=["phone"])})), "desk", ID)
         window = mock.Mock(fingerprint="ABCD")
         locks.gui_method("heard", uimod=ui)(window, window.asking, got)
-        self.assertIn("The second factor is less than a day old.", window.say.call_args.args[0])
+        self.assertIn("The second factor is new.", window.say.call_args.args[0])
         self.assertIn("ABCD", window.say.call_args.args[0])
 
     def test_cancel_and_the_recovery_key(self):
@@ -348,7 +348,7 @@ class TestJoins(Joins):
     def test_passkey_or_password_with_code_after_one_whole_day(self):
         self.optional_factor(age=86399.9)
         ident = self.waits()
-        self.assertIn("The second factor is less than a day old.", self.page(ident)[1])
+        self.assertIn("The second factor is new.", self.page(ident)[1])
         self.assertEqual(self.state(ident)["reason"], "new-factor")
         self.now[0] += 0.1
         self.adds(self.ident(name="tab"))
@@ -1324,7 +1324,7 @@ class TestElsewhere(Marked):
         mira = self.account("mira")
         self.optional_factor(age=1)
         to = self.send("/join-request/allow", form={"name": "pixel", "csrf": self.c.csrf(mira.partition("=")[2])}, cookie=mira)[2]
-        self.assertIn("The second factor is less than a day old.", self.send(to["location"], cookie=mira)[1])
+        self.assertIn("The second factor is new.", self.send(to["location"], cookie=mira)[1])
 
     def test_another_key_under_that_name_is_not_let_in(self):
         self.marked()

@@ -1130,7 +1130,7 @@ def emergency_part(logins, accounts_mode=False):
 
 
 JOIN_ANSWERS = ("allow", "refuse", "not-me", "again")
-NEW_FACTOR = "The second factor is less than a day old."
+NEW_FACTOR = "The second factor is new."
 
 
 def _joins(r):

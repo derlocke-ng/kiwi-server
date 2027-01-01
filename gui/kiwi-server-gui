@@ -5831,8 +5831,7 @@ class AddMachineDialog(Adw.Dialog):
                 from kiwiserver import adopt
                 keys = adopt.fingerprints(names)
                 if "host-key-new" in names and keys and win.doc.path == path:
-                    self.confirm_key(kind, filled, keys, adopt.asked_why(names), bool(fingerprint))
-                    return
+                    return self.confirm_key(kind, filled, keys, adopt.asked_why(names), bool(fingerprint))
             win.open_path(path, sync=False)
             if picked:          # the install knows where and which, and keeps the login, as the page's add does
                 at, server, token = picked["provider"], picked["server"], picked["token"]
@@ -5852,15 +5851,16 @@ class AddMachineDialog(Adw.Dialog):
                 win.mark_dirty()
             if form != "router":
                 win.select_scope(name)
-        win._after_spawn = after
-        self.close()
-        win.spawn([path if a == "{fleet}" else a for a in args], msg, secret=v.get("password") or None,
-                  on_name=names.append if form == "debian" else None)
+        after.asks = "host-key-new" if form == "debian" else ""
+        if win.spawn([path if a == "{fleet}" else a for a in args], msg, secret=v.get("password") or None,
+                     on_name=names.append if form == "debian" else None):
+            win._after_spawn = after        # (after the start: another job's would have been taken, and this form stays open)
+            self.close()
 
     def confirm_key(self, kind, filled, keys, why, again):
         """Keep the original password entry in this dialog, never in the command line."""
         group = Adw.PreferencesGroup(description=uimod.SSH_COMPARE + why)
-        pick = Adw.ComboRow(title=uimod.SSH_HOST_KEY, model=Gtk.StringList.new([fp.split()[1] for fp in keys]))
+        pick = Adw.ComboRow(title=uimod.SSH_HOST_KEY, model=Gtk.StringList.new([fp.split()[1].strip("()") for fp in keys]))
         pick.add_suffix(info_button(uimod.SSH_KEY_INFO))
         group.add(pick)
         shown = Gtk.Label(label=keys[0], selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR,
@@ -17323,7 +17323,10 @@ class Window(Adw.ApplicationWindow):
         self._job_ok = rc == 0
         self._said_last = next((x[len("error: "):] for x in reversed(str(said).splitlines()) if x.startswith("error: ")), "")
         self.set_busy(False, "")
-        if rc != 0 and args[:1] == ["apply"] and told(said, said, "host-key-changed", "host key is not the one on record"):
+        asks = getattr(getattr(self, "_after_spawn", None), "asks", "")
+        if rc != 0 and asks and told(said, said, asks):
+            self.jobbar_end(True)               # (a question of the form that started it, no failure)
+        elif rc != 0 and args[:1] == ["apply"] and told(said, said, "host-key-changed", "host key is not the one on record"):
             self.other_host_key(args, said)
         elif rc != 0 and args[:1] == ["next"] and "--install-again" in args and args[1] == self.doc.path \
                 and told(said, said, "install-changed"):

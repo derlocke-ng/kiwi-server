@@ -706,7 +706,10 @@ def host_keys(host, port, runner=subprocess.run, timeout=15, jump=""):
     """Read public keys only. A lab jump host can reach machines on its private network."""
     cmd = ["ssh-keyscan", "-p", str(port), "-t", "ed25519,ecdsa,rsa", "--", host]
     if jump:
-        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ControlPath=none", "--", jump, shlex.join(cmd)]
+        *before, last = jump.split(",")     # as ProxyJump takes them: [user@]host[:port], several with a comma
+        if not last.startswith("ssh://") and re.search(r"(^|@)(\[[^]]*\]|[^:\[\]]*):\d+$", last):
+            last = "ssh://" + last
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ControlPath=none"] + (["-J", ",".join(before)] if before else []) + ["--", last, shlex.join(cmd)]
     r = runner(cmd, capture_output=True, text=True, timeout=timeout)
     lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip() and not ln.startswith("#")]
     return fingerprints(lines, runner, timeout)

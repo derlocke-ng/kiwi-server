@@ -99,7 +99,14 @@ class AppPlaces(unittest.TestCase):
         bind(dialog, env, "AddMachineDialog", "go", "confirm_key")
         filled.values.side_effect = lambda: dict(name="fig", address="192.168.1.50", password="used once", login="root")
         filled.lacks.return_value = ""
+        w._after_spawn, w.spawn.return_value = None, False      # (another job runs: the form stays, and that job's end is its own)
         dialog.go("home", "debian", filled)
+        self.assertIsNone(w._after_spawn)
+        dialog.close.assert_not_called()
+        w.spawn.return_value = True
+        dialog.go("home", "debian", filled)
+        dialog.close.assert_called_once()
+        self.assertEqual(w._after_spawn.asks, "host-key-new")
         choices = ["SHA256:one (ED25519)", "SHA256:two (RSA)"]
         answer = w.spawn.call_args.kwargs["on_name"]
         for fp in choices:
@@ -109,7 +116,7 @@ class AppPlaces(unittest.TestCase):
         self.assertIn("SSH host key", str(dialog.page.call_args))
         self.assertIn("Compare it with the one on the machine.", str(env["Adw"].mock_calls))
         env["info_button"].assert_called_with(ui.SSH_KEY_INFO)
-        env["Gtk"].StringList.new.assert_called_with(["(ED25519)", "(RSA)"])
+        env["Gtk"].StringList.new.assert_called_with(["ED25519", "RSA"])
         self.assertEqual(env["Gtk"].Label.call_args.kwargs["label"], choices[0])
         label, again = dialog.page.call_args.args[-1]
         self.assertEqual(label, "Continue")

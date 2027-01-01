@@ -1965,6 +1965,10 @@ def add_machine_there(args, body, take_over):
             raise KiwiError("the control page restarted while job %s ran, and the job ended with it: %s's page shows "
                             "where it stopped" % (jid, name))
         if state != "ok":
+            api, _key = controlsync.api_for(d)
+            job = api.call("GET", "/api/jobs/%s" % jid)[1] or {}
+            if job.get("reason") == "host-key-new" and job.get("fingerprints"):
+                adoptmod.question(job["fingerprints"], adoptmod.asked_why(job.get("error") or "").strip())
             raise KiwiError("taking %s over failed on the control node (job %s, its log above)" % (name, jid))
         return True
     util.say("%s is added on the control node%s" % (name, "; its page shows the next step" if made.get("next") or jid is None
@@ -8532,11 +8536,12 @@ def cmd_adopt(args):
         script, _b = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet)).script(hosts[0])
         tgt = adoptmod.run_coreos(hosts[0], getattr(args, "as"), script, key=args.key)
     else:
-        login = getattr(args, "as")
+        login, proven = getattr(args, "as"), False
         if reinstallmod.record(hosts[0]):
             reinstallmod.first_login(hosts[0], lambda: remote.address_of(login))
+            proven = bool(reinstallmod.record(hosts[0]))
             args.new_host_key = False
-        tgt = adoptmod.run(hosts[0], login, new_host_key=args.new_host_key, password=password, fingerprint=args.fingerprint or "",
+        tgt = adoptmod.run(hosts[0], login, new_host_key=args.new_host_key, password=password, fingerprint=args.fingerprint or "", proven=proven,
                            taken=lambda: record_adopted(fleet, hosts[0].name))
         args.new_host_key = False       # apply must keep the key which just proved the login
     util.say("%s: adopted; now its role" % hosts[0].name)

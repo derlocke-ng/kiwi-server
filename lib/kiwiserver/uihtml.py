@@ -1033,15 +1033,19 @@ f.addEventListener("submit",async function(e){
   e.preventDefault();
   if(f.inert)return;
   f.inert=true;
-  const status=document.createElement("p");
-  status.className="banner";
-  status.textContent="Kiwi is checking the SSH host key.";
-  f.after(status);
+  f.parentNode.querySelector("#adopt-said")?.remove();
+  const status=Object.assign(document.createElement("p"),{id:"adopt-said",className:"banner",textContent:"Kiwi is checking the SSH host key."});
+  const say=text=>{status.textContent=text;status.setAttribute("role","alert");f.inert=false;status.scrollIntoView({block:"center"})};
+  f.before(status);status.scrollIntoView({block:"center"});
   let job;
   try{
-    const reply=await fetch(f.action,{method:"POST",body:new FormData(f)});
+    const reply=await fetch(f.action,{method:"POST",body:new FormData(f),headers:{Accept:"application/json"}});
     const path=new URL(reply.url).pathname;
-    if(!path.startsWith("/jobs/")){location.href=reply.url;return}
+    if(!path.startsWith("/jobs/")){
+      const no=reply.status==400&&await reply.json().catch(()=>0);
+      if(no&&no.error)return say(no.error);       /* the form keeps what was typed */
+      location.reload();return                    /* locked or logged out: the page asks for that */
+    }
     job=path;
     make(status,"a","Open job",{href:job});
     for(;;){
@@ -1056,8 +1060,7 @@ f.addEventListener("submit",async function(e){
     }
   }catch(err){
     if(job){location.href=job;return}
-    status.textContent="Kiwi could not check the SSH host key. Check Activity before trying again.";
-    f.inert=false;
+    say("Kiwi could not check the SSH host key. Check Activity before trying again.");
   }
 });
 })(%s)</script>"""

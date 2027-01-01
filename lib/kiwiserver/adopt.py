@@ -133,7 +133,11 @@ def asked_why(said):
 
 
 def _question(keys, why=""):
-    fingerprints = [fp for _, fp in keys]
+    question([fp for _, fp in keys], why)
+
+
+def question(fingerprints, why=""):
+    """Ends the command with the question which of these a person sees on the machine."""
     first = fingerprints[0].split()[0]
     prefix = why + " " if why else ""
     if why:
@@ -175,9 +179,9 @@ def image_key(host):
     return ""
 
 
-def _host_key(host, login, tmp, runner, new, fingerprint, terminal):
-    """SSH options, the key to record after login, and what to say when the machine shows another one ("": it is refused). A key that
-    Kiwi handed out itself (a setup's, a board image's) is the only one that counts. One that is merely on record for the address may be that of
+def _host_key(host, login, tmp, runner, new, fingerprint, terminal, proven=False):
+    """SSH options, the key to record after login, what to say when the machine shows another one ("": it is refused), and the keys that
+    count. A key that Kiwi handed out itself (a setup's, a board image's) or proved (`proven`: an install of its own) is the only one. One that is merely on record for the address may be that of
     a machine that had it before: a person who compares the fingerprint replaces it."""
     address, port = remote.address_of(login), remote.port_of(login)
     trust = remote.setup_opts(login)
@@ -191,16 +195,17 @@ def _host_key(host, login, tmp, runner, new, fingerprint, terminal):
     image = "" if trust else image_key(host)
     if image:
         known, trust = [image], _pin(tmp, image)
+    fixed = bool(image or proven or remote.setup_opts(login))
     if trust:
         # A retry may carry a fingerprint after the previous login already put its key on record.
         if fingerprint:
             for line, fp in remote.fingerprints(["kiwi-setup " + k for k in known], runner):
                 if fp.split()[0] == fingerprint:
-                    return _pin(tmp, line.split(" ", 1)[1]), image, ""
-            if image or remote.setup_opts(login):
+                    return _pin(tmp, line.split(" ", 1)[1]), image, "", known
+            if fixed:
                 raise KiwiError("The SSH host key differs from the one on record.")
         else:
-            return trust, image, "" if image or remote.setup_opts(login) else OTHER_KEY
+            return trust, image, "" if fixed else OTHER_KEY, known
 
     keys = _shown(login, runner)
     if not fingerprint and terminal and sys.stdin.isatty():
@@ -211,7 +216,7 @@ def _host_key(host, login, tmp, runner, new, fingerprint, terminal):
     for line, fp in keys:
         if fingerprint and fp.split()[0] == fingerprint:
             key = " ".join(line.split()[1:3])
-            return _pin(tmp, key), key, ANOTHER_KEY
+            return _pin(tmp, key), key, ANOTHER_KEY, [key]
     _question(keys, ANOTHER_KEY if fingerprint else "")
 
 
@@ -231,15 +236,31 @@ def _remember(login, key, new):
                 for old in known:
                     remote.replace_key([name], old, key)
                 return
-        with open(remote.KNOWN_HOSTS, "a", encoding="utf-8") as f:
+        with open(os.open(remote.KNOWN_HOSTS, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as f:
             f.write("%s %s\n" % (name, key))
 
 
-def run(host, login, runner=subprocess.run, new_host_key=False, password=None, taken=None, fingerprint=""):
+def _other_keys(login, known, runner, said):
+    """The keys the machine shows now, where the login failed because none of them counts; [] for every other failure. `said`: what ssh
+    said, None where it said it on the terminal."""
+    if said is not None and not any(word in said for word in (b"Host key verification failed", b"HOST IDENTIFICATION HAS CHANGED",
+                                                              b"no matching host key type")):
+        return []
+    try:
+        keys = _shown(login, runner)
+    except KiwiError:
+        if said is not None:
+            raise
+        return []
+    return [] if said is None and any(" ".join(line.split()[1:3]) in known for line, _ in keys) else keys
+
+
+def run(host, login, runner=subprocess.run, new_host_key=False, password=None, taken=None, fingerprint="", proven=False):
     """Copy the bundle and run it, asking for the login's password and sudo's on this
     terminal if they are needed; `password`: given once instead (the control page, the app), to
     ssh through an askpass that reads it from a file in RAM, and to sudo on its stdin. "": a key and no prompt.
     `taken`: called once the machine has all an adoption puts on it, before the last look at its login.
+    `proven`: the SSH host key on record is that of an install of Kiwi's own; no other one counts.
     Returns the admin target."""
     _ssh_system(host)
     user = (login[len("ssh://"):] if login.startswith("ssh://") else login).rsplit("@", 1)
@@ -249,7 +270,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
         raise KiwiError("Give one SSH login and address.")
     sudo = "" if user[0] == "root" else "sudo "
     with tempfile.TemporaryDirectory(prefix="kiwi-adopt-", dir=remote.ram_folder()) as tmp:
-        trust, key, another = _host_key(host, login, tmp, runner, new_host_key, fingerprint, password is None)
+        trust, key, another, known = _host_key(host, login, tmp, runner, new_host_key, fingerprint, password is None, proven)
         env = remote.no_desktop_askpass()     # on this terminal, never the desktop's dialog
         if password:                        # no terminal: ssh asks the launcher, which reads it from RAM
             env = remote.askpass_env(password, tmp)
@@ -272,14 +293,14 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
         # nobody accepted like that is not taken over at all
         r = runner(["ssh"] + opts + [login, "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s && { %s}"
                                      % (dest, dest, dest, atrest.PROBE)],
-                   input=bundle(host), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if r.returncode and another and any(word in (r.stderr or b"") for word in
-                                        (b"Host key verification failed", b"HOST IDENTIFICATION HAS CHANGED", b"no matching host key type")):
-            _question(_shown(login, runner), another)
+                   # (without a password given, ssh asks on this terminal: what it says belongs there too, as "Permission denied, please try again.")
+                   input=bundle(host), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE if password is not None else None)
+        if r.returncode == 255 and another and (keys := _other_keys(login, known, runner, r.stderr)):
+            _question(keys, another)
         if r.stderr:
             sys.stderr.write(r.stderr.decode(errors="replace"))
             if password is not None and r.returncode != 0 and b"Permission denied" in r.stderr:
-                # (it said "could not copy the adopt files … a board flashed again": the password was wrong)
+                # (it said "could not copy the adopt files": the password was wrong)
                 if password:
                     raise util.NamedError("login-refused", "%s: %s does not let %s in with this password. Is it the right one, and does its "
                                           "SSH server take passwords for %s?" % (host.name, user[1], user[0], user[0]))
@@ -289,8 +310,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
                 if r.returncode == 255:
                     raise KiwiError("Check the user name and its SSH key.")
         if r.returncode != 0:
-            raise KiwiError("%s: could not copy the adopt files to %s (a board flashed again shows a new "
-                            "host key: --new-host-key forgets the old one)" % (host.name, login))
+            raise KiwiError("%s: could not copy the adopt files to %s" % (host.name, login))
         _remember(login, key, new_host_key or bool(fingerprint))
         why = atrest.refusal(host, atrest.said(r.stdout or b""))
         if why:

@@ -464,6 +464,26 @@ if sys.argv[1] == "adopt":
                       'name="fingerprint" value="%s"' % fp, "Continue"):
             self.assertIn(words, body)
         self.assertNotIn(SECRET, body + json.dumps(job) + self.caught())
+        # The names are the control node's. A reader gets the log without them, also in pieces.
+        jid = where.split("/")[-1]
+        with open(self.c._log_path(jid), "rb") as f:
+            raw = f.read()
+        self.assertIn(b"kiwi-note: fingerprint " + fp.encode(), raw)
+        whole = self.call("GET", "/api" + where + "/log")[1]["text"]
+        self.assertIn("error: Compare the SSH host key", whole)
+        self.assertNotIn("kiwi-", whole)
+        made, pieces, offset = dict(self.c.job(jid)), "", 0
+        with mock.patch.object(self.c, "_log_path", return_value=os.path.join(self.tmp, "growing.log")), \
+                mock.patch.object(self.c, "job", return_value=made):
+            del made["ended"]
+            for end in range(1, len(raw) + 1, 7):
+                with open(self.c._log_path(jid), "wb") as f:
+                    f.write(raw[:end])
+                text, offset = self.c.log(jid, offset)
+                pieces += text
+            with open(self.c._log_path(jid), "wb") as f:
+                f.write(raw)
+            self.assertEqual(pieces + self.c.log(jid, offset)[0], whole)
         st, out, _ = self.call("POST", "/api/machines/adopt", dict(form, plain=True, fingerprint="SHA256:" + "B" * 43))
         self.assertEqual(st, 200, out)
         other = self.call("GET", "/api/jobs/" + out["job"])[1]

@@ -11267,7 +11267,7 @@ class Control:
         login = (login or "").strip() or "root"
         if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", login):
             raise KiwiError("Its login is a user name like root or odroid.")
-        if fingerprint and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{1,43}", fingerprint):
+        if fingerprint and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint):
             raise KiwiError("Use the SSH host key fingerprint that starts with SHA256.")
         again = self._not_adopted_yet(ip, name)
         made = again or self.add_machine(preset, ip, name, systems.for_add("takeover").NAME, user=user, gateway=gateway, modules=modules, as_is=True, arch=arch,
@@ -12422,6 +12422,11 @@ class Control:
                 return "", offset
             fh.seek(offset)
             data = fh.read()
+        if job["action"] == "adopt-debian":     # without the names it gives this node (the question is made of them)
+            line = data[data.rfind(b"\n") + 1:]
+            if not job.get("ended") and line and any(n.encode().startswith(line[:len(n)]) for n in util.NAME_LINES):
+                data = data[:-len(line)]        # (half a line: with its rest)
+            return str(util.said(data.decode(errors="replace"))), offset + len(data)
         return data.decode(errors="replace"), offset + len(data)
 
     def _clock(self, t):

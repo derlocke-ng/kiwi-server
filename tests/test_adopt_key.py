@@ -205,6 +205,22 @@ class HostKey(server.Base):
         self.assertIn("Continue? [y/N]", ask.call_args.args[0])
         self.assertIn(self.ed[0], self.pin)
 
+    def test_terminal_keeps_what_ssh_says(self):
+        """Without a password given ssh asks on the terminal. Its own words stay there, and another key is still the question."""
+        util.write_text(self.known, "%s %s\n" % (self.address, self.ed[0]))
+        seen = []
+
+        def ssh(argv, **kw):
+            if argv[0] == "ssh" and "tar -xz" in argv[-1]:
+                seen.append(kw["stderr"])
+                return subprocess.CompletedProcess(argv, 255, b"", None)
+            return self.ssh(argv, **kw)
+        for keys, why in (([self.other], "^Kiwi knew another key at this address"), ([self.ed], "could not copy"), ([], "could not copy")):
+            self.keys = keys
+            with self.subTest(keys=keys), self.assertRaisesRegex(util.KiwiError, why):
+                adopt.run(self.host, self.login, runner=ssh)
+        self.assertEqual(seen, [None] * 3)
+
     def test_cli_and_local_add_again(self):
         from kiwiserver import addflow
         values = dict(name="lime", login="root", address=self.address, password="example",
@@ -245,6 +261,28 @@ class HostKey(server.Base):
         body = sent.call_args.args[1]
         self.assertEqual((body["fingerprint"], body["password"]), (self.ed[1], "example"))
 
+    def test_the_question_of_the_control_nodes_job(self):
+        from kiwiserver import controlsync
+        args = ["add", self.f.path, "node", "lime", "--take-over", self.login, "--password-stdin"]
+        prints, api = [self.ed[1] + " (ED25519)", self.ec[1] + " (ECDSA)"], mock.Mock()
+        job = {"state": "failed", "reason": "host-key-new", "fingerprints": prints,
+               "error": "Kiwi knew another key at this address. Compare the SSH host key %s and send it again." % self.ed[1]}
+        for out, named in ((job, True), ({"state": "failed", "error": "No."}, False)):
+            api.call.return_value = 200, out
+            with self.subTest(named=named), mock.patch.object(cli, "to_control_node", return_value=True), \
+                    mock.patch.multiple(controlsync, push_api=mock.DEFAULT, pull_after=mock.DEFAULT, api_for=mock.Mock(return_value=(api, "")),
+                                        machine_add_api=mock.Mock(return_value={"name": "lime", "job": "J1"}),
+                                        follow_job=mock.Mock(return_value="failed")), \
+                    mock.patch.dict(os.environ, {util.NAMES_ASKED: "1"}), mock.patch.object(sys, "stdin", io.StringIO("example\n")), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(args), 1)
+                said = util.said(err.getvalue())
+                self.assertEqual("host-key-new" in said.names, named)
+                self.assertEqual(adopt.fingerprints(said.names), prints if named else [])
+                self.assertEqual("Kiwi knew another key at this address. Compare the SSH host key and run this again with --fingerprint %s."
+                                 % self.ed[1] in said, named)
+                api.call.assert_called_with("GET", "/api/jobs/J1")
+
     def test_built_board_without_an_unlock_in_this_process(self):
         self.host = self.fleet({"defaults": self.base_defaults(target="armbian"), "hosts": {"fig": {
             "armbian": {"board": "orangepi4-lts", "builder": "lime", "encrypt": True}}}}).hosts["fig"]
@@ -271,6 +309,33 @@ class HostKey(server.Base):
             self.assertEqual(self.calls[0][0][0], "ssh")
             self.assertIn(self.ed[0], self.pin)
             self.assertFalse(apply.call_args.args[0].new_host_key)
+
+    def test_no_other_key_than_the_proven_one(self):
+        util.write_text(self.known, "%s %s\n" % (self.address, self.ed[0]))
+        rec = {"stage": cli.reinstallmod.PROVEN, "keys": [self.ed[0]]}
+        with mock.patch.object(cli, "check"), mock.patch.object(cli, "cmd_apply") as apply, \
+                mock.patch.object(cli.reinstallmod, "record", return_value=rec), mock.patch.object(cli.reinstallmod, "first_login"), \
+                mock.patch.object(adopt, "run", functools.partial(adopt.run, runner=self.ssh)):
+            self.assertEqual(cli.main(["adopt", self.f.path, "fig", "--as", self.login, "--fingerprint", self.ec[1]]), 1)
+            self.assertIn("differs from the one on record", sys.stderr.getvalue())
+            self.failure = b"Host key verification failed."
+            self.assertEqual(cli.main(["adopt", self.f.path, "fig", "--as", self.login]), 1)
+        self.assertNotIn("Compare the SSH host key", sys.stderr.getvalue())
+        self.assertEqual([c[0][0] for c in self.calls], ["ssh"])
+        apply.assert_not_called()
+        self.assertIn(self.ed[0], util.read_text(self.known))
+
+    def test_known_hosts_is_private(self):
+        self.take(fingerprint=self.ed[1])
+        self.assertEqual(os.stat(self.known).st_mode & 0o777, 0o600)
+
+    def test_jump_hosts_as_proxyjump_has_them(self):
+        for jump, want in (("lab", ["--", "lab"]), ("anna@lab:2222", ["--", "ssh://anna@lab:2222"]), ("one:22,two", ["-J", "one:22", "--", "two"]),
+                           ("ssh://lab:2222", ["--", "ssh://lab:2222"]), ("anna@[fd00::1]:22", ["--", "ssh://anna@[fd00::1]:22"]), ("fd00::1", ["--", "fd00::1"])):
+            run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+            with self.subTest(jump=jump):
+                remote.host_keys(self.address, 22, run, jump=jump)
+                self.assertEqual(run.call_args.args[0][5:-1], want)
 
     def test_behind_the_lab_jump_host(self):
         def through(argv, **kw):

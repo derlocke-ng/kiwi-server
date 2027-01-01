@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 KEYS = ["SHA256:5p1vTn7cJ0eW3uQkZ8mR2xYbL9dHsA4fGtKwNqE6oUi (ED25519)", "SHA256:Qe9ZrB3yMhV7tLkXw2CsJf8NpUa5DgRo1iHmTbK4xWc (ECDSA)",
         "SHA256:tY7uLp0aXs3DcVf6GbHn9JmKq2WeRz5TxUiOo8PlAsE (RSA)"]
 FORM, OUT = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2] if len(sys.argv) > 2 else ""
-posts, why = [], [""]
+posts, why, no = [], [""], []
 
 
 class Node(http.server.BaseHTTPRequestHandler):
@@ -22,6 +22,9 @@ class Node(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers["Content-Length"])).decode(errors="replace")
         if self.path != "/machines/adopt":
             return self.answer("")
+        if no:
+            status, said = no.pop()
+            return self.answer(json.dumps({"error": said}), "application/json", status if "json" in self.headers["Accept"] else 303)
         posts.append(dict(re.findall(r'name="([^"]+)"\r\n\r\n(.*?)\r\n', raw)))
         self.answer("", status=303, Location="/jobs/J%d" % len(posts))
 
@@ -55,6 +58,15 @@ with sync_playwright() as pw:
     adopt = page.locator(".adw-sbar [name=then]", has_text="Adopt")
     ask = page.locator("#adw-alert")
 
+    no.append((400, "192.168.1.340 is no IP address."))
+    adopt.click()
+    said = page.locator("#adopt-said", has_text="192.168.1.340 is no IP address.")
+    said.wait_for(state="visible")
+    check("a refusal is said, and the form keeps what was typed", said.evaluate("e => {const b = e.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight}")
+          and page.input_value("form [name=password]") == "made-up" and not posts)
+    if OUT:
+        page.screenshot(path=OUT + "/ask-refused.png")
+
     def press():
         adopt.click()
         ask.wait_for(state="visible")
@@ -81,5 +93,12 @@ with sync_playwright() as pw:
     page.wait_for_url(at + "/jobs/J3")
     check("Continue sends the chosen key and the password", (posts[-1].get("fingerprint"), posts[-1].get("password")) == (KEYS[1].split()[0], "made-up"))
     check("nothing is sent twice", len(posts) == 3)
+    page.goto(at + "/machines/add?kind=home&way=debian")
+    page.fill("form [name=address]", "192.168.1.34")
+    page.fill("form [name=password]", "made-up")
+    no.append((423, "locked"))
+    with page.expect_navigation():
+        adopt.click()
+    check("a locked page asks for the login", page.url.endswith("way=debian") and page.input_value("form [name=password]") == "" and len(posts) == 3)
 print("%d wrong" % len(bad))
 sys.exit(bool(bad))

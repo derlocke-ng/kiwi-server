@@ -2187,6 +2187,6 @@ prove)
     for s in $STEPS; do "step_$s"; done
     say "$fails FAIL"; exit $fails ;;
 *)
-    if [ -n "${1:-}" ] && [[ " $STEPS core core_way core_index $NET_STEPS " == *" $1 "* ]]; then "step_$1"; say "$fails FAIL"; exit $fails; fi
+    if [ -n "${1:-}" ] && [[ " $STEPS core core_way core_index $NET_STEPS media_disk " == *" $1 "* ]]; then "step_$1"; say "$fails FAIL"; exit $fails; fi
     echo "up, again, prove, down, steps, a step, or kiwi ARGS" >&2; exit 2 ;;
 esac

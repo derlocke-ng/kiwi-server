@@ -1005,6 +1005,30 @@ elif sys.argv[1] == "enroll":
             st, body, headers = self.call("GET", "/api/machines/mango/media", raw=True, headers={"Range": "bytes=3-"})
         self.assertEqual((st, body, headers.get("Content-Range")), (206, b"ginal", "bytes 3-7/8"))
 
+    def test_expiry_on_machine_page_and_media_page(self):
+        from kiwiserver import config, install, mediaexpiry
+        hosts = self.network()
+        name = next(n for n, h in hosts.items() if h.get("role") == "master")
+        iso = os.path.join(self.c.media_dir(), name, name + ".iso")
+        util.write_text(iso, "iso")
+        util.write_text(iso + ".id", "0123456789abcdef")
+        install.made(config.Fleet.load(self.c.fleet_path).hosts[name], iso)
+        mediaexpiry.record(self.c.media_dir(), name, iso, [iso + ".id", iso + ".install"])
+        self.c.fleet_info(fresh=True)
+        url = "/api/machines/%s/media?info=1" % name
+        info = self.call("GET", url)[1]
+        self.assertEqual(info["state"], "ready")
+        line = mediaexpiry.line(info["made"], 7)
+        for page in ("/hosts/%s/install-media", "/hosts/%s"):
+            html = self.page(page % name)[1]
+            self.assertTrue(line in html, page)
+        self.c.media_tick(info["made"] + 7 * mediaexpiry.DAY)
+        self.assertEqual(self.call("GET", url)[1]["state"], "ready")
+        self.c.media_tick(info["made"] + 7 * mediaexpiry.DAY + 3600)
+        self.assertEqual(self.call("GET", url)[1]["state"], "none")
+        html = self.page("/hosts/%s/install-media" % name)[1]
+        self.assertTrue(line not in html and "Make" in html)
+
     def test_only_matching_media_are_offered_by_hand(self):
         import yaml
         from kiwiserver import config, install
@@ -1215,6 +1239,8 @@ elif sys.argv[1] == "enroll":
             out = argv[argv.index("--output") + 1]
             os.makedirs(os.path.dirname(out), exist_ok=True)
             write(out, "an iso")
+            from kiwiserver import mediaexpiry
+            mediaexpiry.record(self.c.media_dir(), "pentest-1", out)
             meta.update(state="ok", rc=0)
             self.c._write(meta)
             made.append((list(argv), secret))
@@ -1255,6 +1281,8 @@ elif sys.argv[1] == "enroll":
         st, info, _h = self.call("GET", "/api/desktops/pentest-1/media?info=1")
         self.assertEqual((info["state"], info["kind"], info["sha256"]), ("ready", "iso", hashlib.sha256(b"an iso").hexdigest()))
         self.assertEqual(info["url"], "/api/desktops/pentest-1/media")
+        self.assertTrue(info["deletion"] in self.page("/desktops/pentest-1")[1])
+        self.assertEqual(self.page("/desktops/pentest-1/media")[0], 200)
         st, body, headers = self.call("GET", "/api/desktops/pentest-1/media", raw=True)
         self.assertEqual((st, body, headers["X-Content-SHA256"]), (200, b"an iso", hashlib.sha256(b"an iso").hexdigest()))
         st, part, _h = self.call("GET", "/api/desktops/pentest-1/media", headers={"Range": "bytes=3-"}, raw=True)

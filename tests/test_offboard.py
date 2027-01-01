@@ -685,6 +685,14 @@ class OffboardTest(WebBase):
         self.assertEqual((account["state"], account["pid"]), ("waiting", pid))
         self.assertIn("carla", self.c.barred()[1])
 
+    def test_the_person_of_the_preview_is_the_one_who_leaves(self):
+        """Renamed between the preview and the click, and somebody else has the name now: the account of the preview counts."""
+        o = self.c.offboarding()
+        pid = o._entry("carla")["uuid"][0]
+        with mock.patch.object(o, "_entry", return_value={"name": ["carla"], "uuid": ["another-person"]}):
+            rec = o.begin("carla", [], "annas-pixel")
+        self.assertEqual(next(s for s in rec["steps"] if s["key"] == "account")["pid"], pid)
+
     def test_a_second_begin_after_the_same_preview_cannot_replace_the_first(self):
         o = offboard.Offboarding(self.c)
         preview = o.view("carla")
@@ -1443,6 +1451,16 @@ class OffboardTest(WebBase):
         self.assertEqual(self.c.argv("rotate-luks", ["a", "fig"], at="fig")[-4:], ["a", "fig", "--anew", "fig"])
         with self.assertRaises(KiwiError):
             self.c.argv("rotate-luks", ["a"], at="--yes")
+
+    def test_an_open_page_follows_its_steps(self):
+        """They move after the audit log's line: the page stayed at "waiting" until it was opened anew (1 Jan 2027, on a phone)."""
+        o = offboard.Offboarding(self.c)
+        before = self.c.changes()
+        o.begin("carla", [], "admin")
+        begun = self.c.changes()
+        self.assertNotEqual(begun, before)
+        o._step("carla", "account", state="begun", why="Kiwi will retry the sign-outs below.")
+        self.assertNotEqual(self.c.changes(), begun)
 
     def test_a_shared_controller_cannot_begin_an_offboarding_for_a_barred_person(self):
         o = offboard.Offboarding(self.c)

@@ -9,7 +9,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from kiwiserver import cli  # noqa: E402
-from kiwiserver.util import KiwiError  # noqa: E402
+from kiwiserver.util import KiwiError, told  # noqa: E402
 
 
 class ImportRowsTest(unittest.TestCase):
@@ -89,6 +89,14 @@ class ImportPlacesTest(unittest.TestCase):
         self.assertEqual((form["do"], form["fields"][0]["name"], form["fields"][0]["file"]), ("account-import", "csv", True))
         self.assertIn({"label": "Import CSV…", "line": "Many accounts at once, with groups", "do": "accounts:import"},
                       ui.accounts({"available": True, "people": []})["menu"])
+
+    def test_no_answer_is_not_no_accounts(self):
+        """The accounts did not answer: nobody knows whether there are any, and an admin took the line for a loss."""
+        from kiwiserver import ui
+        for error, rows in (("", ["No accounts yet"]), ("The accounts did not answer.", [])):
+            group = next(p for p in ui.accounts({"available": True, "people": [], "error": error})["parts"] if p.get("title") == "Accounts")
+            self.assertEqual([r["title"] for r in group["rows"]], rows)
+            self.assertEqual([b["label"] for b in group["buttons"]], ["Invite code…", "New account…"])
         got = ui.account_imported_place([{"name": "jonas", "groups": ["computers"], "link": "https://id/reset?t=J"},
                                          {"name": "anna", "groups": ["computers"], "exists": True},
                                          {"name": "lena", "groups": [], "link": "https://id/reset?t=L", "failed": ["tech"]}])
@@ -128,6 +136,33 @@ class ImportAppTest(unittest.TestCase):
         name, callback = widget.connect.call_args.args
         self.assertEqual(name, signal)
         callback(widget)
+
+    def test_tell_for_one_link(self):
+        self.accounts.act = mock.Mock()
+        self.accounts.unreachable = ["bert"]
+        for on in (False, True):
+            self.accounts.reset_link("bert")
+            switch = self.adw.SwitchRow
+            self.assertEqual((switch.call_args.kwargs["title"], switch.call_args.kwargs["active"]), ("Tell the person", True))
+            self.assertEqual(switch.call_args.kwargs["subtitle"], "We cannot reach this person.")
+            switch.return_value.get_active.return_value = on
+            self.accounts.act.assert_not_called()
+            self.emit(self.adw.PreferencesGroup.return_value.add.call_args.args[0], "clicked")
+            self.assertEqual(self.accounts.act.call_args.args[0], ["link", "bert"] + ([] if on else ["--no-tell"]))
+            self.accounts.act.reset_mock()
+
+    def test_without_a_control_node(self):
+        self.accounts.unreachable = None
+        self.accounts.reset_link("bert")
+        self.assertEqual(self.adw.SwitchRow.call_args.kwargs["subtitle"], "We cannot reach this person.")
+
+    def test_link_warning_is_visible(self):
+        dialog = mock.Mock()
+        with mock.patch.dict(self.accounts.after.__globals__, TextDialog=dialog, told=told):
+            self.accounts.after(0, '{"link":"once"}', "warning: We could not tell the person.", "The reset link is ready.",
+                                ("Reset link", "link", "It works once within a day."))
+        self.assertIn("We could not tell the person.", dialog.call_args.args[1])
+        self.assertIn("once", dialog.call_args.args[1])
 
     def test_reset_links_until_back(self):
         link = "https://id/reset?t=J"

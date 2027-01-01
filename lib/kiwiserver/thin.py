@@ -10,6 +10,7 @@ The stock ISO is public and stays in the cache on the disk; nothing of the machi
 the media are none (`find`), and are made again. The SHA-256 is the one taken while the image was made, so whoever fetches the
 media sees a stock file that was changed since."""
 import base64
+import fcntl
 import hashlib
 import io
 import json
@@ -114,15 +115,20 @@ class Thin(io.RawIOBase):
     def __init__(self, path):
         super().__init__()
         self._base = None
-        d = _read(path)
-        if not d or not _good(d):
-            raise KiwiError("%s: the stock image these install media were made from is gone or another one now: make them again"
-                            % name_of(path))
-        self.name = path
-        self._base = open(d["base"], "rb")
-        self._size = int(d["size"])
-        self._own = [(int(at), base64.b64decode(b)) for at, b in d["ranges"]]
-        self._at = 0
+        self._source = shared_file(path)
+        try:
+            d = _read(path)
+            if not d or not _good(d):
+                raise KiwiError("%s: the stock image these install media were made from is gone or another one now: make them again"
+                                % name_of(path))
+            self.name = path
+            self._base = open(d["base"], "rb")
+            self._size = int(d["size"])
+            self._own = [(int(at), base64.b64decode(b)) for at, b in d["ranges"]]
+            self._at = 0
+        except BaseException:
+            self.close()
+            raise
 
     def readable(self):
         return True
@@ -155,12 +161,25 @@ class Thin(io.RawIOBase):
     def close(self):
         if self._base is not None:
             self._base.close()
+        if getattr(self, "_source", None):
+            self._source.close()
         super().close()
+
+
+def shared_file(path):
+    # Expiry needs an exclusive lock on the same inode, including while a response is streamed.
+    f = open(path, "rb")
+    try:
+        fcntl.flock(f, fcntl.LOCK_SH)
+        return f
+    except BaseException:
+        f.close()
+        raise
 
 
 def open_media(path):
     """The media to read from, thin or whole: read, seek, close."""
-    return io.BufferedReader(Thin(path), 1 << 20) if path.endswith(END) else open(path, "rb")
+    return io.BufferedReader(Thin(path), 1 << 20) if path.endswith(END) else shared_file(path)
 
 
 def write(argv, base, out, popen=subprocess.Popen):

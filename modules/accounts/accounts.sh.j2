@@ -271,7 +271,7 @@ note_name() {       # NAME [DAY ID]: a line for that id, or none of the name. Wh
         sync "$used.new" && mv -T "$used.new" "$used" && sync "${used%/*}" )
 }
 is_person() { k person get "$1" > "$work/person" 2>/dev/null && grep -Eq "^ *name: $1 *\$" "$work/person"; }
-person_id() { sed -n 's/^ *uuid: *\([0-9a-f-]\{36\}\) *$/\1/p' "$work/person" | head -1; }
+person_id() { sed -n 's/^ *uuid: *\([0-9a-f-]\{36\}\) *$/\1/p' "${1:-$work/person}" | head -1; }
 case "${1:-}" in
     create)     # NAME [DISPLAY] [MAIL] [--no-link [--disabled]]: as it was asked, or no account
         name_ok "$2"; not_own "$2"
@@ -287,9 +287,13 @@ case "${1:-}" in
         t=""; [ "${5:-}" = --no-link ] || t=$(token "$2"); t=${t:+$link$t}       # (none given: "", and Reset link makes one)
         printf '{"name": "%s", "link": "%s", "used": "%s"}\n' "$2" "$t" "$(used_until "$2")" ;;       # (used: until that day)
     reset)
-        name_ok "$2"; t=$(token "$2")
+        name_ok "$2"
+        # Capture the account under the same lock as the link. Failure to learn its id must not prevent a reset.
+        id=
+{% if internal %}        if is_person "$2"; then id=$(person_id); fi
+{% endif %}        t=$(token "$2")
         [ -n "$t" ] || { ! is_person "$2" || exit 4; echo "accounts: no account $2" >&2; exit 3; }
-        printf '{"name": "%s", "link": "%s%s"}\n' "$2" "$link" "$t" ;;
+        printf '{"name": "%s", "link": "%s%s", "account_id": "%s"}\n' "$2" "$link" "$t" "$id" ;;
     list)       # a JSON list of the accounts as Kanidm says them
         k person list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
     people)
@@ -434,8 +438,8 @@ case "${1:-}" in
         [ "$strong" = true ] || second=false
         sum=$(ways "$2")
         [ -n "$sum" ] || strong=false
-        printf '{"name": "%s", "required": %s, "second_factor": %s, "strong": %s, "factors": "%s", "credential": "%s"}\n' \
-            "$2" "$required" "$second" "$strong" "$sum" "$(sed -n 's/^uuid: *\([0-9a-f-]*\)$/\1/p' "$work/status" | head -n 1)" ;;
+        printf '{"name": "%s", "account_id": "%s", "required": %s, "second_factor": %s, "strong": %s, "factors": "%s", "credential": "%s"}\n' \
+            "$2" "$(person_id "$work/who")" "$required" "$second" "$strong" "$sum" "$(sed -n 's/^uuid: *\([0-9a-f-]*\)$/\1/p' "$work/status" | head -n 1)" ;;
     groups)     # a JSON list of the groups as Kanidm says them (their members as name@domain)
         k group list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
     group)

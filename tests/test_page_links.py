@@ -237,6 +237,8 @@ class PageLinks(unittest.TestCase):
         yield ui.admins_add_place([{"name": "anna", "display": "Anna"}])
         yield ui.account_new_place()
         yield ui.account_display_place("anna", "Anna Berg")
+        yield ui.account_link_place("anna")
+        yield ui.account_link_place("ida", public=True)
         yield ui.invite_place()
         yield ui.account_erase_place()
         yield ui.account_import_place()

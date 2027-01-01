@@ -187,6 +187,8 @@ def _logged(e):
     said = None if a in VERBS else auditwords.said(e)
     what, detail = said["title"] if said else VERBS.get(a, a[:1].upper() + a[1:]), str(e.get("error") or "")[:200]
     info = (said or {}).get("info") or ""
+    if auditwords.link_outcome(e):
+        detail = said["line"]
     if a in SSH and e.get("user") == "SSH key" and e.get("key"):    # (nobody's name: which key it was)
         detail = "Key %s" % e["key"]
         info = detail + "."

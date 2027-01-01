@@ -17,7 +17,7 @@
 #   tests/drills/disk-unlock-lab.sh core_way   the same machine: a new way to its Tang server, a power cut while Boot SSH is only staged
 #   tests/drills/disk-unlock-lab.sh net_up     after `up`: the same machines as a whole network by real applies, without a master, with a
 #                                            control node on PREFIX-ctl (SUBNET.40) that runs this checkout; then these steps, on its page:
-#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind
+#                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind
 #   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
@@ -526,7 +526,7 @@ print(json.dumps(clientagent.unlock_tree(P + '-pc', fleet.raw['clients'][P + '-p
     unlocked; kiwi unlock "$L/fleet.yaml" $P-m --bind --quiet 2>&1 | sed 's/^/    /'
 }
 
-NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind"        # (a network with its control node: net_up first)
+NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_off_away tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind public_up public public_cut"        # (a network with its control node: net_up first)
 STEPS="bound boot_ssh boot_ssh_gone boot_ssh_way boot_ssh_switch automatic on_demand data_locked unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two two_proof two_rotate rotate rotate_one removed data_disk groups"
 
 # ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
@@ -1425,10 +1425,12 @@ hosts:
       minutes: 1
 YAML
 }
-own_control() {  # its control node runs this checkout: the release's image with the checkout's files over it, by the same name
-    (cd "$top" && tar c --exclude=__pycache__ bin lib roles modules data kiwi.manifest 2>/dev/null) | on $CTL 'set -e; i=$(podman images --format "{{.Repository}}:{{.Tag}}" | grep server-control | head -n 1); [ -n "$i" ]
+own_control() {  # its control node runs this checkout: the image it runs with the checkout's files over it, by the same name, and by the one
+    # that an Apply of the control node asks for (the checkout's version: else Apply all brings the released code back)
+    (cd "$top" && tar c --exclude=__pycache__ bin lib roles modules data kiwi.manifest 2>/dev/null) | on $CTL 'set -e; i=$(podman inspect -f "{{.ImageName}}" kn-control); [ -n "$i" ]
         d=$(mktemp -d -p /var/tmp); mkdir $d/t; tar x -C $d/t --no-same-owner; printf "FROM %s\nCOPY t /opt/kiwi-server\n" "$i" > $d/Containerfile
-        podman build -q --pull=never -t "$i" $d >/dev/null; rm -rf $d; systemctl restart kn-control 2>/dev/null || podman restart kn-control >/dev/null' || return 1
+        v=$(sed -n "s/^VERSION = \"\(.*\)\"$/\1/p" $d/t/lib/kiwiserver/__init__.py); [ -n "$v" ]
+        podman build -q --pull=never -t "$i" -t "${i%:*}:$v" $d >/dev/null; rm -rf $d; systemctl restart kn-control 2>/dev/null || podman restart kn-control >/dev/null' || return 1
     on $CTL 'cat > /run/lab-page.py' < "$top/tests/drills/lab-page.py"
     [ "$(on $CTL "podman exec kn-control cat /opt/kiwi-server/lib/kiwiserver/clientagent.py" | sha256sum)" = "$(sha256sum < "$top/lib/kiwiserver/clientagent.py")" ] || return 1
     local i; for i in $(seq 40); do LINES_SAID=1 page say /machines > "$L/said.txt" && ! grep -q "not logged in\|Error" "$L/said.txt" && return 0; sleep 3; done; return 1; }      # (a login opens its store)
@@ -1664,6 +1666,40 @@ step_tang_keep() {
     done
 }
 
+ring_runs() { [ "$(on $T1 "podman inspect -f '{{.State.Running}}' kn-tang-t1" 2>/dev/null)" = true ]; }
+pressed() {     # a power cut of the machine: it waits, and Unlock disk on its page opens it by its Tang server
+    local o w; closed_again 150; cut m; w=$(boot_only 60); page run unlock $P-m >/dev/null; o=$(opens 150) && by_tang; local r=$?; echo "it ${w}; Unlock disk: $o"; [[ $r = 0 && $w == waits ]]; }
+step_tang_off() {
+    say "== A Tang server that is switched off runs on after an Apply: Unlock disk needs it"
+    local ON_CTL=1 o
+    rings_on "hosts[P + '-m']['unlock'].update(rings=['t1'], threshold=1, at_boot='automatic', minutes=1)"; apply_page tang >/dev/null
+    for o in 1 2 3; do apply_page m >/dev/null; settled; keys_there 1 && break; tang_start >/dev/null; done
+    keys_there 1 && bound_to_key "$(key_of $T1 t1)"; check $? "bound to t1 alone, Boot SSH out"       # (else t2's emergency key opens it, and nothing is proven)
+    kiwi ring "$L/fleet.yaml" t1 off 2>&1 | tail -n 1 | command cut -c1-200; { ring_runs && ! always; }; check $? "t1 is switched off: it runs and answers for nobody"
+    o=$(pressed); check $? "before any Apply: $o"
+    apply_page tang; check $? "Apply on its machine is done"
+    { ring_runs && ! always; }; check $? "it runs still, and answers for nobody ($(on $T1 "podman ps -a --format '{{.Names}} {{.Status}}'" | grep tang | tr '\n' ' '))"
+    o=$(pressed); check $? "after the Apply: $o"
+    cut tang; answers $T1 200 >/dev/null; within 120 ring_runs >/dev/null; sleep 100; { ring_runs && ! always; }; check $? "its machine lost its power: it runs again and answers for nobody, after 100 s too"   # (90 s: by its own list)
+    o=$(pressed); check $? "after that: $o"
+    apply_page >/dev/null; { ring_runs && ! always; }; check $? "Apply all: the same"
+    kiwi ring "$L/fleet.yaml" t1 on 2>&1 | tail -n 1 | command cut -c1-200; o=$(start_as automatic); check $? "switched on again: $o"
+}
+off_now() { host "$V destroy $P-$1 >/dev/null 2>&1; true"; }
+step_tang_off_away() {
+    say "== A Tang server is switched off while the machine is off, and while the Tang server's own machine is"
+    local ON_CTL=1 o w
+    keys_there 1 && bound_to_key "$(key_of $T1 t1)"; check $? "bound to t1 alone (tang_off before)"
+    kiwi ring "$L/fleet.yaml" t1 on >/dev/null 2>&1; closed_again 150; off_now m
+    kiwi ring "$L/fleet.yaml" t1 off 2>&1 | tail -n 1 | command cut -c1-200; sleep 100       # (its machine's agent has run its new pieces)
+    o=$(pressed); check $? "the machine was off meanwhile: $o"
+    kiwi ring "$L/fleet.yaml" t1 on >/dev/null 2>&1; closed_again 150; within 60 always >/dev/null; off_now tang; off_now m
+    kiwi ring "$L/fleet.yaml" t1 off 2>&1 | tail -n 1 | command cut -c1-250; cut tang; cut m; answers $T1 200 >/dev/null
+    w=$(boot_only 200); check $? "the Tang server's machine was off meanwhile, both start: the machine ${w} (200 s)"
+    { ring_runs && ! always; }; check $? "t1 runs and has heard it: it answers for nobody"
+    page run unlock $P-m >/dev/null; o=$(opens 150) && by_tang; check $? "Unlock disk: $o"
+    kiwi ring "$L/fleet.yaml" t1 on >/dev/null 2>&1; o=$(start_as automatic); check $? "switched on again: $o"
+}
 step_tang_lost() {
     say "== t1 loses its keys: noticed and bound anew, On demand too"
     local ON_CTL=1 o s t n b mode t2
@@ -1908,6 +1944,108 @@ step_pc_unbind() {
     s=$(within 400 pc_free); check $? "its agent unbinds its disk ($s): $(pc_state)"
     ! pc "ls /var/lib/kiwi-client | grep '^unlock' | grep -vE 'told|tried'"; check $? "and keeps no file of it"
 }
+MA=$N.60 AWAY=vpn.example.org     # the lab's master, by a name that the lab's own network answers
+pc_type() { host "printf '%s\\n' '$PW' > $D/n.keys"; }                                      # the LUKS password at its console
+pc_slots() { pc 's=/var/lib/kiwi-client; echo "home $(cat $s/unlock.slot 2>/dev/null), away $(cat $s/away.slot 2>/dev/null), on the disk $(clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | sed "s/:.*http:../=/; s/\".*//" | tr "\n" " ")"'; }
+home_port() {   # shut|open: the PC's network cards reach the Tang server for home or not (it is somewhere else then)
+    if [ "$1" = shut ]; then on $N.20 "nft add table inet lab_home; nft add chain inet lab_home in '{ type filter hook prerouting priority -350; }'; nft add rule inet lab_home in ip saddr { $PC, $N.100-$N.150 } tcp dport 7500 drop"
+    else on $N.20 "nft delete table inet lab_home 2>/dev/null; true"; fi; }
+step_public_up() {
+    say "== A master with a public address, a Tang server at home on the encrypted machine, and a PC that is bound to it"
+    local ON_CTL=1 s
+    host "$V net-update $NET add dns-host \"<host ip='$MA'><hostname>$AWAY</hostname></host>\" --live; $V net-update $NET add ip-dhcp-range \"<range start='$N.100' end='$N.150'/>\" --live" >/dev/null 2>&1
+    vm_make ma $MA 1024 && answers $MA 300; check $? "the master's VM answers"; on $MA "cloud-init status --wait >/dev/null 2>&1; true"
+    rings_on "net = {'address': '$MA/24', 'gateway': '$N.1', 'dhcp': False}
+hosts[P + '-ma'] = {'role': 'master', 'target': 'debian', 'network': net, 'quiet': ['disk-plain'], 'master': {'modules': ['vpn-server', 'dns'], 'vpn-server': {'wg_host': '$AWAY'}, 'dns': {'mullvad_socks': False}}}
+hosts[P + '-m']['node'].update(vpn=True, modules=['mesh', 'tang'], tang={'rings': {'home': '7500'}})"; check $? "both are in the network's settings"
+    if on $MA "test -e /var/lib/kiwi-server/role.done" 2>/dev/null; then apply_page ma; else kiwi adopt "$L/fleet.yaml" $P-ma --as core@$MA --new-host-key 2>&1 | tail -n 3 | command cut -c1-250; [ "${PIPESTATUS[0]}" = 0 ]; fi; check $? "$P-ma is adopted and applied"
+    page run setup only=1 $P-m; apply_page m; check $? "Connect to VPN, then Apply on $P-m"
+    s=$(within 120 on $M "podman exec kn-tang-home true 2>/dev/null; ping -c 1 -W 2 10.8.0.1 >/dev/null"); check $? "it has a Tang server, and reaches the master through the VPN ($s)"
+    rings_on "raw['clients'][P + '-pc'] = dict(raw['clients'].get(P + '-pc') or {}, unlock={'rings': ['home']})"
+    pc "rm -f /etc/initramfs-tools/conf.d/kiwi-unlock"        # (from its time as a machine of the network: a fixed address without DNS)
+    s=$(within 300 pc_waits); check $? "its agent has its profile with the Clevis policy ($s)"
+    printf '%s' "$PW" | pc "/usr/local/sbin/kiwi-client-agent bind --stdin >/run/pc.log 2>&1"; check $? "its person binds it: $(pc_slots)"
+}
+pub_port() { kpy "
+from kiwiserver import away
+print(away.port_of('home-public'))" | tail -n 1; }
+stranger() {    # PATH [PORT]: what somebody without a VPN gets from the master's public port (an HTTP status, 000: nothing there)
+    on $CTL "curl -s -m 5 -o /run/stranger -w '%{http_code}' http://$MA:${2:-$PORT}/$1"; }
+pc_cut() { M=$PC; host "$V destroy $P-n >/dev/null 2>&1; $V start $P-n >/dev/null"; }
+pc_by() { pc "cat /run/kiwi-away/*.log 2>/dev/null" | grep -o "unlocked by slot [0-9]*" | tail -n 1; }
+pc_two() { pc_now; pc 's=/var/lib/kiwi-client; [ -s $s/away.slot ] && [ "$(clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | wc -l)" = 2 ] && [ -s $s/boot.sum ]'; }
+pc_one_slot() { pc_now; pc 's=/var/lib/kiwi-client; [ ! -s $s/away.slot ] && [ "$(clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | wc -l)" = 1 ]'; }
+page_waits() { LINES_SAID=0 page say /desktops/$P-pc >/dev/null; grep -o "[A-Z][a-z ]*unlock, away from home" "$L/page.txt" | head -n 1 > "$L/waits.txt"; [ -s "$L/waits.txt" ]; }
+pc_key() { on $N.20 "podman exec kn-tang-$1 sh -c 'cat /db/machines/$P-pc.thp; echo; ls /db/machines | grep -c \"^$P-pc.old\"'" 2>/dev/null | tr '\n' ' '; }      # RING: its key there, and how many files of the one before
+pc_finished() { pc_finished_at home "$1"; }
+no_home() { [ "$(pc "curl -s -m 3 -o /dev/null -w '%{http_code}' http://$N.20:7500/adv")" = 000 ]; }
+pc_waits_away() {       # it is somewhere else, waits, and only Unlock disk opens it
+    local o w p; pc_cut; w=$(boot_only 60); p=$(within 120 page_waits); kiwi unlock "$L/fleet.yaml" $P-pc >/dev/null 2>&1
+    o=$(opens 120); local r=$?; echo "it ${w}; the page says \"$(cat "$L/waits.txt")\" ($p); Unlock disk: $o, $(pc_by)"; [[ $r = 0 && $w == waits ]] && no_home; }        # (by which loop: Clevis's own or ours, both ask on)
+pc_renew() {    # its agent has this checkout's version by now, maybe not its text: it fetches it as an older one
+    pc "sed -i 's/^VERSION=[0-9]*$/VERSION=75/' /usr/local/sbin/kiwi-client-agent; sed -n 's/^echo \"agent \([0-9]*\)\"$/\1/p' /etc/kiwi-client/facts.sh > /var/lib/kiwi-client/agent.want"; local s; s=$(within 300 pc_new_text); check $? "its agent is this checkout's ($s)"; }
+pc_asked() { on $N.20 "podman logs --since ${1}s kn-tang-home-public 2>&1 | grep -c '/rec/'"; }        # SECONDS: how often a computer asked the public part for its key
+pc_order() { pc 'LC_ALL=C cryptsetup luksDump $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | sed -n "/^Tokens:/,/^Digests:/s/^.*Keyslot: *//p" | tr "\n" " "'; }       # its slots as Debian's boot system asks them
+step_public() {
+    say "== Publicly available: a laptop away from home, the whole way"
+    local ON_CTL=1 M=$PC PORT o s k
+    home_port open; PORT=$(pub_port); M=$PC opens 60 >/dev/null || pc_type
+    if [ "$(stranger adv)" = 200 ]; then kiwi unlock "$L/fleet.yaml" $P-pc --away off >/dev/null 2>&1; within 300 pc_one_slot >/dev/null; kiwi ring "$L/fleet.yaml" home private >/dev/null 2>&1; fi      # (from an earlier run)
+    pc_renew
+    s=$(stranger adv); [ "$s" = 000 ]; check $? "before: nothing at the master's port $PORT ($s)"
+    kiwi ring "$L/fleet.yaml" home public 2>&1 | tail -n 4 | command cut -c1-200; on $N.20 "podman ps --format '{{.Names}}'" | grep -qx kn-tang-home-public; check $? "Publicly available is on: its second container runs"
+    s=$(stranger adv); [ "$s" = 200 ]; check $? "a stranger gets the public part's signing keys ($s)"
+    s=$(stranger adv 7500); [ "$s" = 000 ]; check $? "...and nothing at the port of the machines ($s)"
+    apply_page ma; s=$(stranger adv); [ "$s" = 200 ]; check $? "an Apply of the master alone leaves the port open ($s)"
+    kiwi unlock "$L/fleet.yaml" $P-pc --away on-demand 2>&1 | tail -n 1 | command cut -c1-160
+    s=$(within 400 pc_two); check $? "its agent binds the second slot and puts its part into the boot system ($s): $(pc_slots)"
+    pc_cut; o=$(opens 120); check $? "at home: it opens by itself ($o; $(pc_by))"
+    home_port shut; o=$(pc_waits_away); check $? "away, On demand: $o"
+    kiwi unlock "$L/fleet.yaml" $P-pc --away automatic 2>&1 | tail -n 1 | command cut -c1-160; sleep 5
+    pc_cut; o=$(opens 120); s=$(pc_by); no_home; check $? "away, Automatic: it opens by itself ($o; ${s:-by the loop of Clevis})"
+    home_port open; o=$(pc_slots) k=$(pc_key home); kiwi rotate "$L/fleet.yaml" tang $P-pc 2>&1 | tail -n 2 | command cut -c1-200; s=$(within 500 pc_rotated "$o"); check $? "a new Tang key for it: both slots are bound anew ($s): $(pc_slots)"
+    s=$(within 200 pc_finished "$k"); check $? "...and the key before is gone at the Tang server ($s)"
+    s=$(pc_order); [ "${s%% *}" = "$(pc 'cat /var/lib/kiwi-client/unlock.slot')" ]; check $? "its boot system asks for home's binding first (slots $s)"
+    sleep 30; pc_cut; o=$(opens 120); s=$(pc_asked 29); [ "$s" = 0 ]; check $? "at home after that: $o, the public part was asked $s times"
+    home_port shut; pc_cut; o=$(opens 120); check $? "away after that: $o, $(pc_by), the public part was asked $(pc_asked 60) times"
+    home_port open; k=$(pc_key home); kiwi rotate "$L/fleet.yaml" tang $P-pc >/dev/null 2>&1       # (and Away from home is Off before its agent reports again)
+    kiwi unlock "$L/fleet.yaml" $P-pc --away off 2>&1 | tail -n 1 | command cut -c1-160; s=$(within 300 pc_one_slot); check $? "Off: the second slot goes ($s): $(pc_slots)"
+    s=$(within 900 pc_finished "$k"); check $? "the new key of just before is not left half done: the one before is gone ($s)"
+    home_port shut; pc_cut; o=$(boot_only 60); check $? "away with Off: it ${o}"; pc_type; opens 60 >/dev/null; check $? "...and its LUKS password opens it"
+    home_port open; kiwi ring "$L/fleet.yaml" home private 2>&1 | tail -n 2 | command cut -c1-200; s=$(stranger adv); [ "$s" = 000 ]; check $? "Publicly available is off: nothing at the port ($s)"
+    ! on $N.20 "podman ps -a --format '{{.Names}}'" | grep -qx kn-tang-home-public; check $? "its container is gone"
+    pc_cut; o=$(opens 120); check $? "at home: it opens by itself ($o)"
+}
+# the PC's own clevis, which stops at the binding that goes (/run/cut-here: before|after, its slot). The next start knows nothing of it
+pc_hook() {     # before|after SLOT
+    pc "printf '%s\n' '#!/bin/bash' 'read -r at old 2>/dev/null < /run/cut-here || exec /usr/bin/clevis \"\$@\"' \
+        'if [[ \"\$* \" == \"luks unbind \"*\" -s \$old \"* ]]; then [ \$at = before ] || /usr/bin/clevis \"\$@\" </dev/null; : > /run/at-cut; sleep 3000; fi' \
+        'exec /usr/bin/clevis \"\$@\"' > /usr/local/sbin/clevis; chmod 0755 /usr/local/sbin/clevis; echo '$1 $2' > /run/cut-here"; }
+step_public_cut() {
+    say "== A power cut while the binding for away from home is replaced"
+    local ON_CTL=1 M=$PC PORT at o s k old
+    home_port open; PORT=$(pub_port); M=$PC opens 60 >/dev/null || pc_type
+    pc_renew
+    [ "$(stranger adv)" = 200 ] || kiwi ring "$L/fleet.yaml" home public 2>&1 | tail -n 1 | command cut -c1-200
+    kiwi unlock "$L/fleet.yaml" $P-pc --away automatic 2>&1 | tail -n 1 | command cut -c1-160; s=$(within 500 pc_two); check $? "Away from home is Automatic ($s): $(pc_slots)"
+    for at in before after; do
+        old=$(pc 'cat /var/lib/kiwi-client/away.slot'); o=$(pc_slots) k=$(pc_key home-public); pc_hook $at "$old"
+        kiwi rotate "$L/fleet.yaml" tang $P-pc 2>&1 | tail -n 1 | command cut -c1-200
+        s=$(within 500 pc "test -e /run/at-cut"); check $? "a new Tang key for it: its agent is at the old binding, slot $old ($s, $at it goes)"
+        echo "     $(pc_slots); noted: $(pc "head -n 1 /var/lib/kiwi-client/away.rollback")"
+        pc_cut; s=$(opens 200); check $? "power off and on, at home: it opens by itself ($s)"
+        s=$(within 500 pc_rotated "$o"); check $? "its agent comes to an end: one for home, one for away ($s): $(pc_slots)"
+        pc '! test -e /var/lib/kiwi-client/away.rollback'; check $? "...and nothing is left to settle"
+        s=$(within 900 pc_finished_at home-public "$k"); check $? "the key before is gone at the public part ($s)"
+        home_port shut; pc_cut; s=$(opens 200); check $? "away from home it opens by itself ($s, $(pc_by))"; home_port open
+    done
+    pc "rm -f /usr/local/sbin/clevis"
+    kiwi unlock "$L/fleet.yaml" $P-pc --away off 2>&1 | tail -n 1 | command cut -c1-160; s=$(within 300 pc_one_slot); check $? "Off: one binding is left ($s): $(pc_slots)"
+    kiwi ring "$L/fleet.yaml" home private >/dev/null 2>&1; pc_cut; s=$(opens 120); check $? "at home it opens by itself ($s)"
+}
+pc_new_text() { pc_now; [ "$(pc "sha256sum < /usr/local/sbin/kiwi-client-agent")" = "$(python3 -B -c "import sys; sys.path.insert(0, '$top/lib'); from kiwiserver import clientagent as c; print(c.SCRIPT % {'dir': c.DIR, 'version': c.VERSION, 'cil': c.CIL}, end='')" | sha256sum)" ]; }
+pc_finished_at() { [[ $(pc_key "$1") == *" 0 " && $(pc_key "$1") != "$2" ]]; }
+pc_rotated() { pc_two || return 1; local n; n=$(pc 's=/var/lib/kiwi-client; cat $s/unlock.slot $s/away.slot | tr "\n" " "'); [[ $1 != "home ${n%% *}, "* && $1 != *", away $(echo $n | command cut -d' ' -f2), "* ]]; }
 pc_free() { pc_now; [ -z "$(pc 'clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1)')" ]; }
 
 step_add_page() {

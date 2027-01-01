@@ -62,9 +62,9 @@ tang_fits() (
     case $json in *'"keyslots"'*'"tokens"'*|*'"tokens"'*'"keyslots"'*) ;; *) exit 1 ;; esac
     used=$(printf '%s' "$json" | sed 's/^ *//' | tr -d '\n' | wc -c)
     [ "$used" -gt 0 ] || exit 1
-    printf '%s\n' "$head" | enough_slots 1 || exit 4
+    [ -n "${3:-}" ] || printf '%s\n' "$head" | enough_slots 1 || exit 4       # ($3: the bytes of one binding that goes first)
     sample=$(printf '%054d' 0 | clevis encrypt sss "$2" -y 2>/dev/null) && [ -n "$sample" ] || exit 1
-    [ $((area - 4096 - used)) -ge $((${#sample} + 448)) ] || exit 4
+    [ $((area - 4096 - used + ${3:-0})) -ge $((${#sample} + 448)) ] || exit 4
 )
 # Print a slot only if exactly one new sss binding appeared. An ambiguous
 # result is never proof and never permission to remove either slot.

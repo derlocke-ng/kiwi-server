@@ -263,15 +263,27 @@ def held_off(host):
 
 def write_stopped(fleet_path, server, now_stopped):
     """tang.stopped of the ring's machine, in the fleet file."""
+    write_tang(fleet_path, server, "stopped", sorted(now_stopped))
+
+
+def write_tang(fleet_path, server, key, value):
+    """A setting of its `tang` app, in the fleet file; an empty one that is not there yet is not written."""
+    util.write_text(fleet_path, tang_text(fleet_path, server, key, value), 0o600)
+
+
+def tang_text(fleet_path, server, key, value):
     text = util.read_text(fleet_path)
     import yaml
     raw = (yaml.safe_load(text).get("hosts") or {}).get(server.name) or {}
     block = dict((raw.get(server.role) or {}).get("tang") or {})
-    block["stopped"] = sorted(now_stopped)
+    if value or key == "stopped":
+        block[key] = value
+    else:
+        block.pop(key, None)
     new = fleettext.put(text, ("hosts", server.name, server.role, "tang"), block)
     if not new:
-        raise KiwiError("%s: tang.stopped could not be written into the fleet file" % server.name)
-    util.write_text(fleet_path, new, 0o600)
+        raise KiwiError("%s: tang.%s could not be written into the fleet file" % (server.name, key))
+    return new
 
 
 def switch(fleet, server, ring, state, servers):

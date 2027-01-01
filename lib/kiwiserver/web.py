@@ -185,14 +185,14 @@ LIVE = """<script>(function () {
      tab in the background while notifications are allowed, and what changed is fetched when it is shown again */
   var later = false, N = window.Notification;
   function allowed() { return N && N.permission === "granted"; }
-  function waits(list) {
-    var seen = {}, before = {};
+  function waits(list, pcs) {
+    var seen = {}, before = {}, n = (list || []).length;
     try { before = JSON.parse(localStorage.getItem("kiwi-waits") || "{}"); } catch (x) {}
-    (list || []).forEach(function (w) {
+    (list || []).concat(pcs || []).forEach(function (w, i) {
       var k = w.name + ":" + w.since; seen[k] = 1;
       if (!before[k] && allowed()) {
-        var n = new N(w.name + " waits for unlock", {body: "Tap to unlock.", tag: k});
-        n.onclick = function () { window.focus(); location.href = "/hosts/" + encodeURIComponent(w.name); };
+        var note = new N(w.name + " waits for unlock", {body: "Tap to unlock.", tag: k});
+        note.onclick = function () { window.focus(); location.href = (i < n ? "/hosts/" : "/desktops/") + encodeURIComponent(w.name); };
       }
     });
     try { localStorage.setItem("kiwi-waits", JSON.stringify(seen)); } catch (x) {}
@@ -201,7 +201,7 @@ LIVE = """<script>(function () {
     if (es) return;
     es = new EventSource("/api/v1/events");
     es.addEventListener("change", function (e) { if (!meta) return; var m = JSON.parse(e.data).mark; if (m !== mark) { mark = m; if (document.hidden) later = true; else take(); } });
-    es.addEventListener("waiting", function (e) { waits(JSON.parse(e.data).waiting); });
+    es.addEventListener("waiting", function (e) { var d = JSON.parse(e.data); waits(d.waiting, d.waiting_pcs); });
     es.addEventListener("gone", stop);
     es.onopen = function () { if (planned && planned.quiet) planned = null; };        /* (a new stream says it again, if it still holds) */
     es.addEventListener("down", function (e) {
@@ -8156,6 +8156,8 @@ def make_app(control: Control):
             return login_page()
         hosts = list(dict.fromkeys(h for h in host if h))
         from_page = "/hosts/" + hosts[0] if len(hosts) == 1 and HOST.match(hosts[0]) else "/machines"
+        if action == "unlock" and len(hosts) == 1 and control.has_pc(hosts[0]):
+            from_page = "/desktops/" + hosts[0]
         if action in ("erase", "export"):
             from_page = "/accounts"
         if action not in ACTIONS:
@@ -11638,9 +11640,9 @@ def make_app(control: Control):
             waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
             # (and the one just saved from its row: a setting of Disk unlock waits for Apply, unlock_set)
             pending = {m["name"] for m in listed if m.get("pending") or m["name"] == request.query_params.get("saved")}
-            groups = [] if error else control.unlock_groups_shown()
+            groups, pcs = ([], []) if error else (control.unlock_groups_shown(), control.unlock_pcs_shown())
             return shared_place(request, "/unlock", lists(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending,
-                                                                                         groups)))
+                                                                                         groups, pcs)))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
     @app.post("/unlock/pause")
@@ -11704,6 +11706,22 @@ def make_app(control: Control):
         from . import unlock as unlockmod
         return went(request, "/unlock", "%s: %s." % (name or group or "Every machine", next(lab for v, lab, _l in unlockmod.AT_BOOT if v == at)))
 
+    @app.post("/unlock/away")
+    def unlock_away(request: Request, value: str = Form(""), name: str = Form(""), back: str = Form(""), csrf: str = Form("")):
+        """Away from home of a laptop (away.py): Off, On demand, Automatic, or Automatic for some hours. Its Tang server is told at once."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        where = "/desktops/" + urllib.parse.quote(name) if back == "desktop" and control.has_pc(name) else "/unlock"
+        if value == "until":                # (what it has now)
+            return went(request, where, "Nothing was changed.")
+        try:
+            control.start("unlock-away", [name] if name else [], user=u, at=value)
+        except KiwiError as e:
+            return went(request, where, error=e)
+        from . import away as awaymod
+        return went(request, where, "%s, away from home: %s." % (name, dict(awaymod.VALUES).get(value) or "Automatic for %s h" % value))
+
     @app.post("/unlock/set")
     def unlock_set(request: Request, name: str = Form(""), what: str = Form(""), value: str = Form(""), csrf: str = Form("")):
         """A setting of a machine's row of Disk unlock (unlockset.py): typed into its Settings form and saved as Save there
@@ -11752,7 +11770,8 @@ def make_app(control: Control):
         try:
             # (for who may allow one, POST /api/jobs {action: "address-allow", hosts: [machine], at: address}: the machines
             # that dial a master from an address it does not know, as the last look had it)
-            out = dict({"machines": control.unlock_picture(), "groups": control.unlock_groups_shown()}, **(control.dials_seen() if allowed(request, "controllers") else {}))
+            out = dict({"machines": control.unlock_picture(), "groups": control.unlock_groups_shown(), "pcs": control.unlock_pcs_shown()},
+                       **(control.dials_seen() if allowed(request, "controllers") else {}))
             who = bearer(request)
             if who:                     # a controller: how its unlock kit stands (docs/design/unlock-kit.md)
                 out["kit"] = control.unlock_kit_state(who)
@@ -11908,7 +11927,7 @@ def make_app(control: Control):
             x["starts"] = partstandby.offers(x, others)
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
                "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],
-               "release": control.release_state(),
+               "release": control.release_state(), "pcs_waiting": control.pcs_waiting(), "pcs_away": control.pcs_waiting(away=True),
                "device_count": len(control.devices())}
         up = {m["name"] for m in ms if m["state"] in ("ok", "warn", "bad")}
         net["silent"] = [x for x in control.health().get("services") or [] if not x["ok"] and x["host"] in up]
@@ -11931,10 +11950,19 @@ def make_app(control: Control):
     def tang_off_ask(ring):
         """What turning a Tang server off does, with the machines' names; "" when they cannot be read now."""
         try:
-            asked = next((r["switch"].get("ask") for r in uimod.tang_rows(control.unlock_picture()) if r.get("mark") == ("tang", ring)), None)
+            asked = next((r["switch"].get("ask") for r in uimod.tang_rows(control.unlock_picture(), control.unlock_pcs_shown()) if r.get("mark") == ("tang", ring)), None)
         except (KiwiError, OSError, TypeError, KeyError):
             return "Turn it off? The machines it unlocks then wait for Unlock disk after a restart."
         return " ".join(asked[:2]) if asked else ""
+
+    def tang_public_ask(ring):
+        """The same of Publicly available."""
+        try:
+            rows = [x for r in uimod.tang_rows(control.unlock_picture(), control.unlock_pcs_shown()) if r.get("mark") == ("tang", ring) for x in r.get("expand") or []]
+            asked = next((x["switch"].get("ask") for x in rows if x.get("switch")), None)
+        except (KiwiError, OSError, TypeError, KeyError):
+            asked = None
+        return " ".join(asked[:2]) if asked else "Change it?"
 
     ACT_FILES = re.compile(r"/backups/network\.tar|/federation/card\.yaml|/federation/[^/?]+/ca\.pem|/(hosts|desktops)/[^/?]+/media"
                            r"|/compliance/incident\.md")
@@ -12251,6 +12279,7 @@ def make_app(control: Control):
                 "updates-skip": {"post": "/updates/skip", "fields": {"machine": host, "on": "1" if rest.startswith("on:") else ""}},
                 "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},
                 "at-boot": {"post": "/unlock/at-boot", "fields": {"at": rest.split(":")[0], "name": host if ":" in rest else ""}},
+                "away": {"post": "/unlock/away", "fields": {"value": rest.split(":")[0], "name": host, "back": "desktop" if here.startswith("/desktops/") else ""}},
                 "unlock-all": {"post": "/unlock/all", "fields": {"hosts": rest}},
                 "unlock-group": {"post": "/unlock/group", "fields": {"hours": rest.partition(":")[0], "group": rest.partition(":")[2]}},
                 "at-boot-group": {"post": "/unlock/at-boot", "fields": {"at": rest.partition(":")[0], "group": rest.partition(":")[2]}},
@@ -12258,7 +12287,8 @@ def make_app(control: Control):
                 "unlock-set": {"post": "/unlock/set", "fields": dict(zip(("what", "value", "name"), unlocksetmod.parts(rest)))},
                 "ring": dict({"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
                              # (asked by the act too: Kiwi's switch knows no question of its own)
-                             **({"confirm": tang_off_ask(host)} if rest.startswith("off:") else {})),
+                             **({"confirm": tang_off_ask(host)} if rest.startswith("off:") else
+                                {"confirm": tang_public_ask(host)} if rest.startswith(("public:", "private:")) else {})),
                 "ticked": {"post": "/run-many", "fields": {"action": rest}},
                 "tell-test": {"post": "/run", "fields": {"action": "tell-test"}}, "disks": {"href": "/hosts/%s/disks" % host},
                 # Access rules, Linked networks: one form each; Accounts' buttons (accounts_do)
@@ -13684,14 +13714,16 @@ def make_app(control: Control):
                                     "not-me": "%s is out: change the password now, then rotate the keys." % name}[what])
 
     def waiting_now():
-        """The machines that wait for their unlock now, with since when (control.waiting_since)."""
+        """(the machines, the PCs and laptops) that wait for their unlock now, with since when (control.waiting_since)."""
         from . import machtable
         net = page_net()[0]
         # (one that waits where no master lets it in yet is said too, `new_address`: its address is allowed first)
         new = {m["name"]: p["key"] for m in net.get("machines") or [] for p in m.get("problems") or [] if p.get("key") in uimod.NEW_ADDRESS}
         names = [m["name"] for m in net.get("machines") or [] if machtable.state(m) == "unlock" or m["name"] in new]
-        return [dict({"name": n, "since": s}, **({"new_address": new[n]} if n in new else {}))
-                for n, s in sorted(control.waiting_since(names).items())]
+        pcs = net.get("pcs_waiting") or []
+        since = sorted(control.waiting_since(names + pcs).items())
+        return ([dict({"name": n, "since": s}, **({"new_address": new[n]} if n in new else {})) for n, s in since if n not in pcs],
+                [dict({"name": n, "since": s}, **({"away": True} if n in (net.get("pcs_away") or []) else {})) for n, s in since if n in pcs])
 
     @app.post("/api/watch")
     async def api_watch_make(request: Request):
@@ -13717,9 +13749,9 @@ def make_app(control: Control):
 
     @app.get("/api/watch")
     async def api_watch(request: Request):
-        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since, new_address}], down, emergencies: [{key, text,
-        since}], odd: [{key, text, at}], restarted: [{host, at, how}]}: the machines that wait for
-        their unlock now, `since` when this node first saw that wait (a notification once per name and since), and those down
+        """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since, new_address}], waiting_pcs: [{name, since, away}], down,
+        emergencies: [{key, text, since}], odd: [{key, text, at}], restarted: [{host, at, how}]}: the machines that wait for
+        their unlock now, and the PCs and laptops (`away`: true away from home, else left out), `since` when this node first saw that wait (a notification once per name and since), and those down
         on purpose (control.down), and those back from a restart nobody planned (control.restarted, a day). 401: the
         token is not (or no longer) valid; stop asking. From the VPN and from a controller LAN. ?device=NAME adds
         {vpn_next} of that device (null: none announced; left out: no such device)."""
@@ -13730,19 +13762,19 @@ def make_app(control: Control):
         if not maymod.allows(control.role_of(who, controller=True, watch=True), "read"):
             # (a role that ran out, or none: a credential reset is said to every controller. One that waits for its person hears of its own
             # place on the VPN besides, never of the network's machines)
-            out = {"waiting": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who), "joining": [], "restarted": []}
+            out = {"waiting": [], "waiting_pcs": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who), "joining": [], "restarted": []}
             device = (request.query_params.get("device") or "").strip().lower()
             if device and may_watch(who) and (control.own_device(who) or {}).get("name") == device:
                 await run_in_threadpool(vpn_said, out, who, device)
             return JSONResponse(out, headers={"Cache-Control": "no-store"})
         try:
-            waiting = await run_in_threadpool(waiting_now)
+            waiting, pcs = await run_in_threadpool(waiting_now)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         # what a closed Kiwi says something for: an emergency nobody has taken yet, and what is odd (control.odd). Read on a
         # lock screen: no address in it
         bare = lambda t: re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9a-f]{0,4}:){3,}[0-9a-f]{0,4}\b", "…", str(t))[:200]     # noqa: E731
-        out = {"waiting": waiting, "down": control.down(),
+        out = {"waiting": waiting, "waiting_pcs": pcs, "down": control.down(),
                "emergencies": [{"key": e["key"], "text": bare(e["text"]), "since": e["since"]} for e in control.emergencies() if not e["by"]],
                "odd": await run_in_threadpool(control.odd, who),
                # the machines back from a restart nobody planned, unlocked without a person (told by push once; kept a day)
@@ -14048,7 +14080,7 @@ def make_app(control: Control):
             return bool(bearer(request) or user(request) and not control.needs_factor(request.cookies.get(COOKIE))) and allowed(request, "read")
 
         async def stream():
-            last, quiet, waited, told, said = None, 0, [], [], None
+            last, quiet, waited, told, said = None, 0, ([], []), [], None
             bar, tick = None, 0         # (the applying bar told last, and how often it is asked while one runs)
             while not await request.is_disconnected() and control.charge.over is None:
                 if quiet >= EVENT_QUIET:
@@ -14077,7 +14109,7 @@ def make_app(control: Control):
                     except KiwiError:
                         now = waited
                     if now != waited:
-                        yield "event: waiting\ndata: %s\n\n" % json.dumps({"waiting": now})
+                        yield "event: waiting\ndata: %s\n\n" % json.dumps({"waiting": now[0], "waiting_pcs": now[1]})
                         waited = now
                 # the bar of a job on this node (ui.applying), whoever started it: when something changed, and every 3 s
                 # while one runs, as the page asks /api/applying (Kiwi Server shows it beside its own jobs: 521 A)

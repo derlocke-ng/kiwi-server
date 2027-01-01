@@ -427,14 +427,15 @@ class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
         c = self.control(f)
         at = [1000.0]
         with mock.patch.object(config.Fleet, "load", return_value=f), mock.patch.object(c, "_desk_facts", return_value={}), \
-                mock.patch.object(c, "_client_unlock", side_effect=[{"key": n} for n in range(9)]) as policy, mock.patch.object(c, "_modules", return_value={}), \
+                mock.patch.object(c, "_client_unlock", side_effect=lambda *_a, away=False: {"key": policy.call_count} if not away else clientagent.UNBIND) as policy, \
+                mock.patch.object(c, "_modules", return_value={}), \
                 mock.patch.object(clientagent, "profile", lambda _f, _n, _l, unlock, *_a, **_k: str(unlock).encode()), \
                 mock.patch.object(machineagent, "url"), mock.patch.object(machineagent, "addresses"), mock.patch.object(clock, "monotonic", lambda: at[0]):
             sums = []
             for _minute in range(15):
                 sums.append(c._client_profile("desk")[1])
                 at[0] += 60
-        self.assertEqual((policy.call_count, len(set(sums))), (3, 3))
+        self.assertEqual((len([x for x in policy.call_args_list if not x.kwargs.get("away")]), len(set(sums))), (3, 3))
 
     def test_a_second_save_before_the_bind_keeps_the_binding_its_disk_has(self):
         f = us.network(self)

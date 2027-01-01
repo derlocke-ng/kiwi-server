@@ -103,7 +103,7 @@ def product_name(name, title=""):
 # machines: what they are, whether they are on, their system. What is done with one is under Devices.
 DESKTOP_STATE = {"on": ("on", "ok"), "away": ("away", "dim"), "never": ("not joined", "dim")}     # API values: the Kiwi app reads them
 # what the page and the Kiwi Server app show for them (the word list of 8 Dec 2026)
-DESKTOP_WORDS = {"on": "Reporting", "away": "Away", "not joined": "Not enrolled"}
+DESKTOP_WORDS = {"on": "Reporting", "away": "Away", "not joined": "Not enrolled", "unlock": "Waiting for unlock"}
 ELSEWHERE = "elsewhere"     # a place no machine of the network stands at (a laptop on the road)
 
 
@@ -121,6 +121,8 @@ def desktops(clients, reports=None, why=""):
             words, level = ("–", "dim")
         else:
             words, level = DESKTOP_STATE.get(report.get("state"), (str(report.get("state") or "?"), "dim"))
+            if report.get("waits"):             # (at boot, its Tang servers do not answer for it: a machine's word for it)
+                words, level = "unlock", "warn"
         out.append({"name": name, "kind": "Managed desktop" if block.get("kind") == "managed" else "Desktop",
                     "state": words, "level": level, "system": str(facts.get("os") or ""), "place": str(facts.get("place") or ""),
                     "line": why if report is None else "runs on the VM host %s" % report["box_of"] if report.get("box_of") else ""})

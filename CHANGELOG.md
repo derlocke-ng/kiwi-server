@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **PCs and laptops** that wait for their disk unlock say so like machines, with **Unlock disk**. `rotate tang` gives one of them a new Tang key.
+- **Fedora PCs** whose disk is bound to a Tang server unlock by themselves at home: their boot system had no network. With the next reboot after the new Kiwi Agent.
+- **Laptops away from home** can unlock by a Tang server at home: **Publicly available** at the Tang server, then **Away from home** for each laptop, On demand, Automatic, or Automatic for some hours. Not on OS images (Bluefin, Silverblue) yet. Off by default. A master forwards the port and holds no key.
+
 ## 2.457.0 — Devices join with a passkey without Require 2FA, an app can open a backup
 
 - **A new phone or computer joins by the login alone when that login has a passkey, or a password with a second factor**, also while *Require 2FA* is off. The control node must have known the same ways to log in for a day. A reset link starts that day again. In every other case another device of yours or an admin says yes, as before.
@@ -6387,21 +6393,6 @@ With kiwi-modules 0.65.1.
 - Drills: `sso-browser.py --paperless`; `join-tor.py` waits as long as Tor needs and shows where it
   stopped.
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 ## 2.135.0 — signing up over Tor
 
 - The accounts as a hidden service (`kiwi-server onion <fleet> id.<machine> --anyway`): someone who
@@ -8983,7 +8974,6 @@ fixed. Nothing changes in the fleet file format; new settings have defaults.
   timers the v1 cron jobs did, systemd-resolved's stub listener turned off
   where Pi-hole needs port 53, `docker compose config` validation at render.
 - **License**: GPL-3.0-or-later, like the rest of the Kiwi Network apps.
-
 
 ## 2.0.0 — the kiwi-updater rewrite
 

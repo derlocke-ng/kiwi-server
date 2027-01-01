@@ -246,6 +246,12 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   binding goes only when that part opens. The control node's scripts, the machine agent and Kiwi Agent do the same. The key
   before goes when that machine is bound anew (`done`); the old general keys go at the end, never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
   rotation: Kiwi Agent binds a PC anew only while its key answers.
+- **A PC or laptop whose disk was copied** (`rotate tang NAME`, 30 December 2026): a new key on each of its Tang servers (`new`), which
+  its next profile names. Kiwi Agent binds the disk to it by the binding it has and says which policy the disk is bound to
+  (`bound_to`, agent 76). Only then does the control node take the key before out (`done`). A rotation that was cut off
+  before every Tang server had its new key goes on with the next report of that PC. When *Away from home* was changed meanwhile,
+  or the disk gets no second slot, the control node compares the disk with the keys that the Tang servers have now, every ten
+  minutes. Until then both answer as one, so a PC that is away keeps opening. Its page says what it waits for.
 - A power cut in the middle of a new binding leaves two of them on the disk. The next apply keeps one that opens the disk and removes
   the others before it makes a new one: a header of 16 KB has no room for a third. Where the bindings cannot be
   listed after that, no other one is made.
@@ -426,21 +432,111 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
   policy means that the control node could not work it out: the binding stays, and no new one is made before the next profile with a
   policy (`unlock.hold`). An agent older than 75 still takes a missing policy for no Tang servers. It gets its profile all the same, and
   with it the newer agent: held back, it would get no VPN change either until the policy is known, which can take until a person corrects
-  the settings (a Tang server that no machine runs, more required than named, no static address and no `unlock.via`).
+  the settings (a Tang server that no machine runs, more required than named, no static address and no `unlock.via`). The binding for
+  away from home goes the same way: only `unbind_away yes` removes it.
 - Before a new binding Kiwi Agent notes the disk's key slots, the policy and the binding to be replaced (`unlock.before`). The note goes
   only when one binding is left, also after a Clevis call that failed. After a power cut in the middle it keeps the
   new binding when the old one is gone, or when its Tang servers open the disk now; else the old one, when that opens it. When neither
   does, both stay, and it asks again after five minutes. Where the disk was unbound and only the notes are left, they go. While a profile
   is applied, none counts as applied: one that was interrupted is applied again.
+- The slot for away from home is noted for itself (`away.slot`, and `away.rollback` before it is made). It never counts as something a new
+  binding left, as another way to open the disk, or as proof that the network's old LUKS password may go: On demand nothing answers for
+  it, and it goes with its switch.
 - Not solved: a PC's Tang server that its settings no longer name stops answering for it at once, before the PC has its new binding; and
   with a LUKS header of 16 KB two required servers with the emergency key leave no room for a new binding, so the old one stays
   (seen together in the lab, 31 December 2026: the PC then asks for its LUKS password). Installs since 30 December have a larger header.
-- Away from home a laptop reaches no Tang server and asks for its LUKS password. Tang is the standard for a PC too; Boot SSH is
+- To bind the disk anew Kiwi Agent needs the binding it has, also On demand: while a reporting PC is bound to an older policy than its
+  profile has, the control node lets its Tang servers answer for it for ten minutes, three times at most for one policy in one network, and no longer than until it is bound (`Control.pc_bind_tick`).
+  One that a person bound by hand counts as bound once its Tang servers opened the disk (`unlock.unproved` until then): the key before goes on that report. Only a report of the PC itself begins that, signed with its key
+  and not older than a minute: it runs and is unlocked. A rotation alone opens nothing for a laptop that is off.
+- A PC waits when its key was asked for in vain and it has not reported since (`clientagent.waits_for_unlock`). It says so where a
+  machine does: Overview, its row, its page and Disk unlock, each with **Unlock disk**. *Unlock all* never opens a PC or laptop, since
+  it may be a stolen one.
+- Away from home a laptop reaches no Tang server and asks for its LUKS password, unless a Tang server is publicly available and it is chosen
+  for it (below). Tang is the standard for a PC too; Boot SSH is
   to be a switch for each PC, off by default (decided 30 December 2026, not built yet: a PC has no Boot SSH today). The switch
   says what it means for a stolen laptop: its boot partition is not encrypted.
 - Proven in VMs first (19 November 2026): a Debian desktop (GNOME) and Fedora Silverblue
   (`tests/drills/desktop-clevis-vm.sh`, `desktop-silverblue-vm.sh`).
 - No TPM, except for one restart when an admin turns it on: [Self-unlock](self-unlock.md).
+
+## Away from home
+
+A laptop in a hotel unlocks by the Tang server at home (backlog 461, 30 December 2026). The master forwards a public port and holds no key.
+
+```
+Tang servers
+papaya      Unlocks lychee, quince and laptop                    [on] ⌄
+  Publicly available   For laptops away from home, through sorbet       [on]
+  laptop                                             [On demand          ▾]
+  desk-2                                             [Off                ▾]
+```
+
+- **One switch at the Tang server**, off by default (`tang.public`, `kiwi-server ring FLEET NAME public|private`). It starts a second container
+  beside it, `kn-tang-NAME-public`, with a folder of its own and the same key script. **It has the keys of the chosen laptops and no
+  other**: never a machine's, never a general exchange key (`away.py` takes `clients:` only). A stolen Tang server opens nothing through it.
+- **Away from home** of each laptop (`unlock.away`, `kiwi-server unlock FLEET LAPTOP --away …`): Off, On demand, Automatic, or Automatic for 1,
+  4, 8 or 24 hours and then On demand. On its page and under the switch. Nobody is chosen when the switch goes on.
+- **On demand opens only by Unlock disk**, for five minutes at most: a planned restart, a proof of a binding and a VPN group's hours count
+  at home only. The key goes 20 seconds after its first answer (`public.sh`; Clevis asks twice, through two masters): whoever has a copy of the
+  LUKS header has that time and no more.
+- Its Tang key names the laptop that waits, wherever it is: it asks for `/rec/THUMBPRINT`, and the Tang server's machine reports the name. Asks
+  only the public part: *Away from home*.
+- **The masters** (`vpn-server.unlock_public`) forward one port for all laptops, from any address, with a limit for each address by itself. Each
+  master with a tunnel of its own to that machine does. The forward of the machines (`KIWI_RELAY`) stays as it is.
+- **Off, removed, stolen:** the key is gone from the public part at once, and the minutes of an Unlock disk with it. If that machine cannot be told, the masters close the port
+  within 5 seconds (`public.ports`, over SSH, no restart) until it has confirmed. An apply does not open it before. The control node tries again
+  every five minutes (`Control.away_tick`).
+- After a restart the public part answers nobody until the control node has told it whom. The home's part may go by its own list
+  after 90 seconds, this one never.
+- The switch cannot be on: on a master, on a machine whose disk is not encrypted, and without a master that has a public address and
+  reaches it. A PC that requires several Tang servers has no room for the binding in its LUKS header (11,674 of 12,288 bytes are taken).
+- **On the laptop** Kiwi Agent binds a second LUKS slot, the highest free one (31 with LUKS2, 7 with LUKS1): the home's is tried first and never
+  touched. A LUKS header without room keeps the home's slot; the row says *LUKS header full: LUKS password away from home*.
+  A new binding for home may take the room of the one for away, once a key of the disk is proven and only when that is enough.
+- **A power cut while the binding for away is replaced:** Kiwi Agent notes the new slot and its Tang servers before it binds. At its next run it removes the
+  new one, or keeps it when the old one is gone already. It removes no binding that names other Tang servers.
+- **The boot system's part comes first, the slot after it.** With the slot alone, a start at home would ask for both in turn. A computer whose boot
+  system gets no such part (neither initramfs-tools nor dracut with NetworkManager) gets no slot: *Not with its boot system*.
+- **Its token has the number of its slot** (LUKS2). Debian's boot system asks in the order of the tokens, and after a new key for home the one for
+  away from home was asked first (lab, Debian 13, 1 January 2027).
+- **Automatic: a new binding opens the disk before the one before it goes**, when the master's address answers from where the laptop is. When it does
+  not answer, and On demand, the first start away from home proves it.
+- **In a LUKS header without room** the one before goes first, but only after the new Tang server answered: with the key itself when it is Automatic, On
+  demand with the signature of the policy's keys. Else both stay as they are, and it is tried again.
+- **The agent removes the binding it made, not a slot number**: it keeps the sum of its token (`away.token`). A binding that a person put into that slot stays.
+- **The binding goes only when somebody switched it off.** An empty policy file is no such word. When the settings of a machine cannot be read, the control node does not know whether
+  a Tang server is publicly available, and the disk stays as it is.
+- **In its boot system** (`awayboot.py`) a loop runs beside Clevis's own while the password is asked for. It tries only the slot for away, and nothing while a
+  Tang server at home answers. A typed LUKS password never waits for it. Debian: by the cable, and by a phone's USB tethering in a network
+  namespace of its own (`cdc_ether`, `cdc_ncm`, `rndis_host`). Fedora: both by NetworkManager, which the loop starts.
+- **An OS image** (Bluefin, Silverblue, phoenix-desktop) keeps the boot system it came with. Clevis there asks for both slots in turn, the first
+  time before there is a network: in the lab the public port opened the disk at home in some starts, and away from home a start could take more than two
+  minutes. So its disk gets no slot for away, and *Away from home* says *Not with its OS image*. The slot is bound by itself after the first start with an image that brings
+  Kiwi Agent's part of the boot system.
+- **At home nothing depends on a master or the Internet.** The slot for away is left alone while the LAN may still come: 6 s for a card without a
+  link, 15 s for a cable without an address (Debian 20 s). After that a phone's turn comes, so a dock or a cable to a NAS ends there too.
+  Clevis starts without waiting for Kiwi Agent. If a master is slow, Kiwi Agent also tries the home slot.
+  Clevis's own loop asks for both slots in turn. So with a phone connected, or when the LAN gets its address between the two, the public port may
+  open the disk at home too. That start is no slower, and the port answers only as *Away from home* says (lab, Fedora 45, 31 December 2026).
+  On Debian it gives Clevis 15 seconds on the cable. A local Tang server needs no default route on either IPv4 or IPv6.
+- **Every PC bound to a Tang server gets that part**, away from home or not: Fedora's boot system has no network of its own, so such a PC never
+  opened by itself at home. It goes with the binding.
+- **Which computers are offered** under the switch: those whose SMBIOS chassis type is portable. Any other has *Away from home* on its own
+  page, and is in the list once it is chosen.
+- **The boot system knows the slot for away by its address**, `http://away@MASTER:PORT` in the disk's binding. Tang takes no notice of the `away@`. So a
+  Tang server at home may have any name and port.
+- **Two Tang servers can have the same public port**, as it comes from the name. The switch refuses the second one and names both.
+- **The switch goes off** while a laptop is away for weeks: the masters close the port at once and the public part answers nobody. Its folder keeps the keys, so
+  after the switch is on again the laptop's slot counts as before; if the laptop reported meanwhile, its slot is gone and is made anew. A
+  laptop that is removed, or set to Off, while the switch is off loses its key there before the part answers anybody again.
+- **A removed laptop** keeps its slots: nobody answers for them, only its LUKS password opens its disk. `sudo kiwi-client-agent leave` on it takes them out.
+- A laptop that waits On demand at home asks the public port too (Clevis tries every slot) and gets nothing there.
+- Whole starts of a laptop: `tests/drills/away-boot.py`; its slots with the real Clevis: `tests/drills/away-slot.sh`.
+- A stranger can get only the signed public keys of the laptops chosen for this server.
+  Someone sharing a laptop's public address at a hotel can slow it down.
+  Someone with many addresses can keep it out. The laptop then asks for its LUKS password.
+  A listener can learn the thumbprint and make the laptop appear to be waiting.
 
 ## lime: an encrypted Armbian disk image
 

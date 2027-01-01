@@ -19,6 +19,7 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_PREVIEW_AWAY=1: guava, medlar and quince are off, and quince cannot be woken; -e KIWI_SHOTS_JOB=woken: Power on for the
    three ended (/jobs/20261227-190000-wake); -e KIWI_SHOTS_TICK=guava,medlar: these ticked on /machines, and
    -e KIWI_SHOTS_OPEN=menu|ask: the bar's menu open, or its button pressed.
+-e KIWI_PREVIEW_LAPTOPS=home|waits|private|public|hours|away: PCs and laptops that a Tang server unlocks (madeup.py), on /unlock, / and /desktops/annas-laptop.
 -e KIWI_SHOTS_FILES="IMG_2071.jpg,Scans": these ticked in a folder of a backup.
 -e KIWI_SHOTS_FOLLOW=N: every machine fetches a saved change itself, N of them have not got it yet.
 -e KIWI_SHOTS_CHANGE=FIELD: the page as after a person changed that setting (a switch turned), for the Settings foot.
@@ -61,7 +62,7 @@ elif what == "backups" and "--porcelain" in sys.argv:
     print(json.dumps(madeup.snapshots(sys.argv[3])))
 elif what == "unlock" and "--porcelain" in sys.argv:
     sys.path.insert(0, %(lib)r)
-    print(json.dumps({"machines": madeup.nbde(), "groups": madeup.unlock_groups()}))
+    print(json.dumps({"machines": madeup.nbde(), "groups": madeup.unlock_groups(), "pcs": madeup.unlock_pcs()}))
 elif what in ("roles", "targets") and "--porcelain" in sys.argv:
     # what the program itself knows (roles, modules, their settings): the real CLI's answer, no network, no fleet,
     # so Add machine shows its presets and apps (a preview without them showed an empty Preset, 12 Dec 2026)
@@ -156,6 +157,15 @@ def main():
     case.c.onion = lambda: {"%s.%s" % (x["service"], x["host"]): x for x in madeup.hidden()["services"]}
     case.c.has_jabber_join = lambda: True
     case.c.unlock_groups = madeup.unlock_groups
+    if madeup.LAPTOPS:                                      # (PCs and laptops: Unlock disk, Publicly available, Away from home)
+        import yaml
+        with open(case.c.fleet_path) as fh:
+            data = yaml.safe_load(fh)
+        data["clients"] = madeup.laptop_blocks()
+        with open(case.c.fleet_path, "w") as fh:
+            yaml.safe_dump(data, fh, sort_keys=False)
+        case.c.unlock_pcs, case.c.clients = madeup.unlock_pcs, lambda: list(madeup.laptop_rows().values())
+        case.c.pcs_waiting = lambda away=False: [n for n, r in madeup.laptop_rows().items() if r.get("waits_away" if away else "waits")]
     case.ask("/login", {"password": case.PW})               # the store opens: the devices go into it, not beside it
     if os.environ.get("KIWI_PREVIEW_BOARD"):                # loquat's image, made up (madeup.py): its file here, its sum taken
         image = os.path.join(case.c.media_dir(), "loquat", "loquat.img.xz")

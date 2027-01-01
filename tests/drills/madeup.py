@@ -376,6 +376,8 @@ def nbde():
         machine("medlar", [], by_control=True,
                 serves=[dict(ring="medlar-tang", on=True, unlocks=["lychee"], alone=["lychee"], plain=False, rented=False)]),
     ]
+    if LAPTOPS in ("private", "public", "away", "hours"):
+        rows[4]["serves"][0]["public"] = {"on": LAPTOPS != "private", "why": "", "masters": ["sorbet"]}
     if os.environ.get("KIWI_PREVIEW_RAM") == "alone":      # no control node: nothing sets sorbet up again, nobody sends a password
         for r in rows:
             r.update(refill="", is_control=False, by_control=False)
@@ -395,6 +397,47 @@ def nbde():
         r["self_unlock"] = {"updates": r["name"] == "papaya", "hours": 8, "can": r["way"] != "in RAM"}
         r["attention"] = False
     return rows
+
+
+LAPTOPS = os.environ.get("KIWI_PREVIEW_LAPTOPS", "")
+#   KIWI_PREVIEW_LAPTOPS=home: PCs and laptops with Kiwi Agent whose disks lime's Tang server unlocks (annas-laptop On demand); =private: the
+#   same, and lime's Tang server can be made publicly available; =public: it is, for laptops away from home; =waits, =away: annas-laptop
+#   waits for unlock, at home or away from home; =hours: it is Automatic away from home for 8 h
+
+
+def laptop_blocks():
+    """What fleet.yaml says of them (clients: NAME: ...)."""
+    if not LAPTOPS:
+        return {}
+    u = lambda **k: {"unlock": dict({"rings": ["lime-tang"]}, **k)}         # noqa: E731
+    return {"annas-laptop": u(at_boot="on-demand", **({"away": "on-demand"} if LAPTOPS in ("public", "away", "hours") else {})),
+            "berts-laptop": u(**({"away": "automatic"} if LAPTOPS in ("public", "away", "hours") else {})), "carlas-laptop": u(), "office-pc": dict(u(), kind="managed")}
+
+
+def laptop_rows():
+    """The same as their agents and the control node say it (control.clients), one a name."""
+    if not LAPTOPS:
+        return {}
+    from kiwiserver import away
+    on, out, now = LAPTOPS in ("public", "away", "hours"), {}, time.time()
+    running = {"annas-laptop": {"until": -(-(int(now) + 8 * 3600) // 60) * 60, "by": "mira"}} if LAPTOPS == "hours" else {}
+    for n, b in laptop_blocks().items():
+        f = {"hostname": n, "os": "Debian 13", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": 1, "unlock": "bound", "bound_to": "0123456789ab",
+             "updates": "none-staged", "agent": "74", "chassis": "desktop" if n.endswith("-pc") else "laptop", "place": HOME, "profile": "1f3a9c2"}
+        a = {"set": away.setting(b), "why": "", "part": "lime-tang-public", "server": "lime"}
+        out[n] = {"name": n, "state": "on", "seen": now - 40, "facts": f, "kind": b.get("kind") or "device",
+                  "away": dict(away.shown_now({n: a}, running)[n], bound=True, full=False, start=False) if on else None}
+    if LAPTOPS in ("waits", "away"):
+        out["annas-laptop"].update(state="away", seen=now - 9 * 3600, waits=True, waits_away=LAPTOPS == "away")
+    return out
+
+
+def unlock_pcs():
+    """PCs and laptops on Disk unlock (unlock.pcs_now)."""
+    from kiwiserver import unlock
+    rows = [{"name": n, "groups": [], "acts": b["unlock"].get("at_boot") or "automatic", "rings": [{"ring": "lime-tang", "server": "lime", "on": True}], "threshold": 1,
+             "off": False, "minutes": 5} for n, b in sorted(laptop_blocks().items())]
+    return unlock.pcs_now(rows, {}, laptop_rows())
 
 
 def unlock_groups():
@@ -983,7 +1026,8 @@ def fleet_yaml():
                   "    armbian: {board: orangepi4-lts, encrypt: true, builder: papaya}", "    unlock: {ssh: true}",
                   "    network: {dhcp: false, address: 192.168.1.67/24, gateway: 192.168.1.1}"]
     # people's computers (clients() says how they are)
-    lines += ["clients:", "  annas-laptop: {}", "  pentest-stick: {}", "  office-pc: {kind: managed}"]
+    lines += ["clients:"] + ["  %s: %s" % (n, json.dumps(b)) for n, b in laptop_blocks().items()] if LAPTOPS else [
+        "clients:", "  annas-laptop: {}", "  pentest-stick: {}", "  office-pc: {kind: managed}"]
     return "\n".join(lines) + "\n"
 
 
@@ -1064,6 +1108,8 @@ def clients():
     as the control node knows them: one on, one a system on a stick that runs on another's hardware, one
     that has not joined."""
     now = time.time()
+    if LAPTOPS:
+        return {"clients": list(laptop_rows().values())}
     return {"clients": [
         {"name": "annas-laptop", "state": "on", "seen": now - 40,
          "facts": dict({"hostname": "annas-laptop", "os": "Bluefin 43", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": True, "place": HOME,
@@ -1237,7 +1283,7 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
         from kiwiserver import unlock as _unlock
         rows = nbde()
-        print(json.dumps({"machines": rows, "summary": list(_unlock.summary(rows))}))
+        print(json.dumps({"machines": rows, "summary": list(_unlock.summary(rows)), "pcs": unlock_pcs()}))
         sys.exit(0)
     if what == "power" and "--porcelain" in sys.argv:       # the question before Reboot and Power off, in power.words' sentences
         from kiwiserver import power as _power

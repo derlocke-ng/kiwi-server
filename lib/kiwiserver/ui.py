@@ -920,11 +920,15 @@ def waiting_part(net):
     if net.get("locked"):
         return []
     waits = [m for m in net.get("machines") or [] if machtable.state(m) == "unlock"]
-    if not waits:
+    pcs = net.get("pcs_waiting") or []
+    if not waits and not pcs:
         return []
     rows = [row(m["name"], waiting_line(m), dot="warn", lines=0,
                 go="/hosts/%s" % m["name"], machine=m["name"],
                 buttons=[button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]) for m in waits]
+    # (a PC or laptop has its own button only: "Unlock all" is for the machines, and never opens a laptop that somebody took)
+    rows += [row(n, "Away from home" if n in (net.get("pcs_away") or []) else "PC or laptop", dot="warn", lines=0, go="/desktops/%s" % n,
+                 buttons=[button("Unlock disk", "run:unlock:%s" % n, "suggested")]) for n in pcs]
     return [group("Waiting for unlock", rows, key="unlock-waits",
                   buttons=[button("Unlock all", "unlock-all:%s" % ",".join(m["name"] for m in waits), "flat")] if len(waits) > 1 else [])]
 
@@ -3584,22 +3588,73 @@ def inspect_place(name, show, said, now=None):
     return {"key": "inspect", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
-def tang_rows(machines):
+AWAY_INFO = ("Its Tang server at home unlocks it through a master's public port. On demand: only after Unlock disk.")
+TANG_PUBLIC_INFO = "A master passes a public port on to it. Only the laptops you choose have a key there, never a machine. Choose a PC on its page."
+
+
+def away_row(p, title="Away from home"):
+    """Away from home of a PC or laptop (away.py), a menu that acts at once: Off, On demand, Automatic, or Automatic for some hours. On its page
+    and under the Tang server that is publicly available (`title`: its name there). None while the network has none."""
+    from . import away, tangkeys
+    a = p.get("away")
+    if not a:
+        return None
+    if a["why"]:
+        return row(title, a["why"], lines=0, off=True)
+    options = ([("until", "Automatic until %s" % clock_at(a["until"]))] if a["until"] else []) + list(away.VALUES) + [
+        (str(h), "Automatic for %d h" % h) for h in tangkeys.HOURS]
+    line = "LUKS header full: LUKS password away from home" if a["set"] != "off" and a.get("full") else \
+        "From its next contact with the network" if a["set"] != "off" and a.get("bound") is False else \
+        "From its next start" if a["set"] != "off" and a.get("start") else \
+        "Paused: waits for Unlock disk" if a["set"] == "automatic" and a["acts"] == "on-demand" else \
+        "Opens at home too" if a["acts"] == "automatic" and p.get("acts") not in (None, "automatic") else ""
+    return row(title, line, lines=0, info=AWAY_INFO if title == "Away from home" else "",
+               choice={"value": "until" if a["until"] else a["set"], "options": options, "do": "away:%%s:%s" % p["name"]})
+
+
+def public_rows(m, s, pcs):
+    """Publicly available, inside a Tang server's row: the switch, and while it is on every laptop with its Away from home, and the PCs that
+    have one. [] in a network without a PC or laptop."""
+    p = s.get("public")
+    if not p or not pcs and not p["on"]:
+        return []
+    if not p["on"] and p["why"]:
+        return [row("Publicly available", p["why"], lines=0, off=True, info=TANG_PUBLIC_INFO)]
+    mine = [x for x in pcs if (x.get("away") or {}).get("part") == s["ring"] + "-public"]
+    chosen = [x["name"] for x in mine if x["away"]["set"] != "off" and not x["away"]["why"]]
+    from .unlock import _either
+    through = _either(p["masters"], "and")
+    r = row("Publicly available", "For laptops away from home, through %s" % through if p["on"] and through else "For laptops away from home", lines=0, info=TANG_PUBLIC_INFO,
+            switch={"on": p["on"], "do": "ring:%s:%s" % ("private" if p["on"] else "public", s["ring"]), "tip": "Publicly available",
+                    "ask": ["Turn off Publicly available?", "Its public port closes now.%s" % (
+                        " %s then need%s the LUKS password away from home." % (_either(chosen, "and"), "" if len(chosen) > 1 else "s") if chosen else ""), "Turn off"] if p["on"] else
+                    ["Tang on %s publicly available?" % m["name"], "%s and %s are applied, and VPN connections drop for a moment. Then choose the laptops." % (
+                        m["name"], through), "Turn on"]})
+    shown = [away_row(x, x["name"]) for x in sorted(mine, key=lambda x: (x["kind"] != "laptop", x["name"])) if x["kind"] == "laptop" or x["away"]["set"] != "off"]
+    return [r] + (shown if p["on"] else [])
+
+
+def tang_rows(machines, pcs=()):
     """The network's Tang servers, one row per machine that runs one, with its switch, the main one (the owner, 20 Dec 2026:
     "just disable the Tang server"): whom it unlocks, and who waits while it is off. One on a disk that is not encrypted says
-    so: its Tang keys are readable there."""
+    so: its Tang keys are readable there. `pcs`: every PC and laptop (unlock.pcs_now), one by its name, several by their number."""
     from .unlock import _either
     rows = []
     for m in machines:
         for s in m.get("serves") or []:
             who = s.get("unlocks") or []
             alone = [n for n in who if n in (s.get("alone") or [])]
+            theirs = [p for p in pcs if s["ring"] in [x["ring"] for x in p["rings"]]]
+            wait = [p["name"] for p in theirs if sum(1 for x in p["rings"] if x["on"] and x["ring"] != s["ring"]) < p["threshold"]]
+            theirs = [p["name"] for p in theirs]
+            who, alone = [a + (b if len(b) == 1 else ["%d PCs" % len(b)] if b else []) for a, b in ((who, theirs), (alone, wait))]
+            many = len(alone) + len(wait) > 2 or len(alone) > 1
             if not who:
                 sub = "Unlocks no machine now"
             elif s["on"]:
                 sub = "Unlocks %s" % _either(who, "and")
             else:
-                sub = ("Off: %s wait%s for you" % (_either(alone, "and"), "" if len(alone) > 1 else "s") if alone
+                sub = ("Off: %s wait%s for you" % (_either(alone, "and"), "" if many else "s") if alone
                        else "Off: the others unlock %s" % _either(who, "and"))
             r = row(m["name"], sub, lines=0, mark=("tang", s["ring"]),
                     switch={"on": bool(s["on"]), "do": "ring:%s:%s" % ("off" if s["on"] else "on", s["ring"]),
@@ -3607,7 +3662,7 @@ def tang_rows(machines):
             if s["on"]:
                 r["switch"]["ask"] = ["Turn off Tang on %s?" % m["name"],
                                       "%s then wait%s for Unlock disk after a restart. The machines go on running." % (
-                                          capital(_either(alone, "and")), "" if len(alone) > 1 else "s") if alone
+                                          capital(_either(alone, "and")), "" if many else "s") if alone
                                       else "No machine waits for it.", "Turn off"]
             if s.get("plain"):
                 r["icon"] = ["dialog-warning-symbolic", "warn", "Not encrypted: its Tang keys are readable"]
@@ -3616,6 +3671,9 @@ def tang_rows(machines):
                 r["info"] = "Rented server: its provider reads its disk, and with it these Tang keys."
             if s.get("heard") is False:
                 r["sub"] = "Not heard yet: a restart goes by its old list"       # (50 characters; the row is its machine's)
+            inside = public_rows(m, s, pcs)
+            if inside:
+                r["expand"] = inside
             rows.append(r)
     return rows
 
@@ -3816,6 +3874,24 @@ def unlock_group_line(g):
     return line + " · " + (g["by"] if len(g["by"]) <= left else g["by"][:max(1, left - 1)] + "…")
 
 
+def unlock_pc_line(p):
+    """The line of a PC or laptop on Disk unlock (unlock.pcs_now), the same on the command line; 50 characters."""
+    until = unlock_group_until(p)
+    return (" · ".join(x for x in (until, p["line"]) if x))[:50]
+
+
+def unlock_pc(p):
+    """A PC or laptop on Disk unlock: how it unlocks at boot, in a machine's words, with Unlock disk where a person has to press it."""
+    r = row(p["name"], unlock_pc_line(p), lines=0, mark=("desktop", p["name"]), go="/desktops/%s" % p["name"],
+            pills=[(p["chip"], "acc" if p["chip"] == "Tang" else "dim")] if p["chip"] else [])
+    if p["waits"]:
+        from . import unlock
+        r["pills"] = r["pills"] + [(unlock.WAITING, "warn")]
+    if p["waits"] or p["can"] and p["until"] is None and p["acts"] == "on-demand":
+        r["buttons"] = [button("Unlock disk", "run:unlock:%s" % p["name"], "suggested" if p["waits"] else "flat")]
+    return r
+
+
 def unlock_group(g):
     """A VPN group on Disk unlock (backlog 460; unlock.groups_now): its PCs and laptops unlock by themselves for some hours, or until
     Stop. Inside, each by name and one chip."""
@@ -3831,12 +3907,12 @@ def unlock_group(g):
                buttons=[button("Automatic for 8 h", "unlock-group:8:%s" % g["name"])] if g.get("can") else [], **more)
 
 
-def nbde(machines, said, error="", waiting=(), pending=(), groups=()):
+def nbde(machines, said, error="", waiting=(), pending=(), groups=(), pcs=()):
     """Disk unlock as page and apps have it (`unlock --porcelain`, unlock.picture; docs/design/unlock.md): on top the machines
     that wait now with Unlock disk (Unlock all for several), else what a restart does; Pause automatic unlock; each machine
     with its line and chip (unlock.by) and every way inside it; the Tang servers with their switches; Rotate keys.
     `waiting`: {machine: when it restarted, or 0} (or a list of names), the machines that wait for unlock now; `pending`: the
-    machines whose settings wait for Apply (the machine model's `pending`)."""
+    machines whose settings wait for Apply (the machine model's `pending`); `pcs`: every PC and laptop (unlock.pcs_now)."""
     if machines is None:
         return no_answer("unlock", "Disk unlock", error)
     if not machines:
@@ -3854,6 +3930,8 @@ def nbde(machines, said, error="", waiting=(), pending=(), groups=()):
     if len(waits) > 1:
         top.insert(0, row("%d machines wait for unlock" % len(waits), "In the order they need each other", lines=0,
                           buttons=[button("Unlock all", "unlock-all:%s" % ",".join(unlock_order_hint(machines, waits)), "suggested")]))
+    top += [row("%s waits for unlock" % p["name"], "Away from home" if p.get("waits_away") else p["line"], lines=0, mark=("desktop", p["name"]),
+                buttons=[button("Unlock disk", "run:unlock:%s" % p["name"], "suggested")]) for p in pcs if p["waits"]]
     if not top:
         words, then = unlock.restart_words(machines)
         state = (said or ("ok",))[0]
@@ -3898,6 +3976,8 @@ def nbde(machines, said, error="", waiting=(), pending=(), groups=()):
         rows.append(r)
     if rows:
         parts.append(group("Machines", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
+    if pcs:
+        parts.append(group("PCs and laptops", [unlock_pc(p) for p in pcs]))
     if none:
         # (a machine in RAM: who sets it up again, as the summary says it; nothing does: said, and a warning)
         by = {}
@@ -3907,7 +3987,7 @@ def nbde(machines, said, error="", waiting=(), pending=(), groups=()):
         parts.append(dict({"kind": "note", "text": "Nothing to unlock: %s." % ", ".join(none) + "".join(
             " %s sets %s up again." % (who, _either_and(ns)) for who, ns in by.items()) + (
             " Nothing sets %s up again." % _either_and(alone) if alone else "")}, **({"warn": True} if alone else {})))
-    tangs = tang_rows(machines)
+    tangs = tang_rows(machines, pcs)
     if tangs:
         parts.append(group("Tang servers", tangs, info="Off: it answers nobody. Who it unlocks waits for Unlock disk."))
     parts.append({"kind": "note", "text": "Machine stolen? Rotate the Tang keys.", "links": [("Rotate keys", "lost")]})
@@ -4074,6 +4154,9 @@ def device_row(d, groups=False):
                 "ask": ["Take %s off the VPN?" % d["name"], "Its connection stops working at once.", "Remove"]}]}
 
 
+UNLOCK_PC = "Its Tang servers answer for a few minutes"
+
+
 def desktop_row(d, masters=(), now=None):
     """A desktop's row from Kiwi Agent's reports (`client list --porcelain`): {name, kind, report, why}; under ⋮ what to do."""
     from . import machtable
@@ -4096,6 +4179,8 @@ def desktop_row(d, masters=(), now=None):
                 ": its reports are refused while its clock is off." if rep.get("clock_off") else "."))
         elif ks:        # (its kill switch: missing on a managed desktop, a file it refused, too old)
             state = cell(ks[0], pill=ks[1], tip=ks[2])
+        if rep.get("waits"):
+            state = cell(machtable.DESKTOP_WORDS["unlock"], pill="warn", tip="Its Tang servers do not answer for it")
     exit_ = machtable.desk_exit(f, masters)
     vpn = ", ".join(v.get("link") or "?" for v in f.get("vpn") or [])
     if f.get("crypt"):
@@ -4120,6 +4205,8 @@ def desktop_row(d, masters=(), now=None):
     enforce = desk_enforce(d["name"], f, kind == "managed")
     if enforce:
         menu.insert(0, {"label": "Enforce again", "line": enforce["line"], "do": "desk-order:enforce:%s" % d["name"], "ask": enforce["ask"]})
+    if (rep or {}).get("waits"):
+        menu.insert(0, {"label": "Unlock disk", "line": UNLOCK_PC, "do": "run:unlock:%s" % d["name"]})
     menu += device_person_menu(d) + [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:%s" % d["name"]},
              {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:%s" % d["name"], "apart": True,
               "ask": ["Remove %s?" % d["name"], "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}]
@@ -4586,14 +4673,16 @@ def desktop_place(v, tab="overview", now=None):
     locked = v.get("locked")
     said = desk_line(f, rep)
     managed = block.get("kind") == "managed"
+    tangs = isinstance(block.get("unlock"), dict) and block["unlock"].get("rings")
     level = row_.get("level") or "dim"
     hero = {"dot": {"ok": "ok", "warn": "warn", "bad": "bad"}.get(level, "unknown"), "title": name,
             "pill": ("secret store closed", "dim") if locked else (machtable.DESKTOP_WORDS.get(row_.get("state"), row_.get("state") or "–"), level),
-            "line": as_line((row_.get("kind"), f.get("os"), "at " + str(row_.get("site") or machtable.ELSEWHERE), row_.get("line"))),
+            "line": as_line((row_.get("kind"), f.get("os"), "away from home" if (rep or {}).get("waits_away") else "at " + str(row_.get("site") or machtable.ELSEWHERE), row_.get("line"))),
             "story": "", "pending": "", "chips": []}
     place = {"key": "desktop", "title": name, "sub": (row_.get("kind") or "desktop").lower(), "back": {"to": "/machines", "label": "Machines"},
              "hero": hero, "tab": tab,
-             "menu": [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:" + name},
+             "menu": ([{"label": "Unlock disk", "line": UNLOCK_PC, "do": "run:unlock:" + name}] if tangs else [])
+             + [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:" + name},
                       {"label": "Make install media…", "line": "An encrypted install that enrols it, about 1.3 GB", "do": "desk-media:" + name},
                       {"label": "Install settings", "line": "What its install media install", "do": "/desktops/%s?tab=settings#install" % name}]
              + ([{"label": "Show LUKS password…", "line": "For its screen; each time in the audit log", "do": "machine:luks:" + name}]
@@ -4605,7 +4694,10 @@ def desktop_place(v, tab="overview", now=None):
                        "ask": ["Remove %s?" % name, "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}],
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/desktops/%s?tab=%s" % (name, k)} for k, t, i in DESK_TABS]}
     # (the page's own line on top of each tab: what was just done, an enrolment code made)
-    place["parts"] = [{"kind": "slot", "name": "said", "where": "page"}] + (
+    waits = [] if locked or not (rep or {}).get("waits") else [{
+        "kind": "banner", "title": machtable.DESKTOP_WORDS["unlock"] + (", away from home" if rep.get("waits_away") else ""), "level": "warn",
+        "button": button("Unlock disk", "run:unlock:" + name, "suggested")}]
+    place["parts"] = waits + [{"kind": "slot", "name": "said", "where": "page"}] + (
         desktop_settings(v) if tab == "settings" else desktop_jobs(v) if tab == "history" else desktop_overview(v, said, now))
     return place
 
@@ -4647,13 +4739,15 @@ def desktop_overview(v, said, now):
                            info=DESK_LUKS_INFO, where="page", secret="/api/hosts/%s/luks-password" % name))
     rows = [row("State", (machtable.DESKTOP_WORDS.get(row_.get("state"), row_.get("state") or "–")) + (
                 " · last report %s ago" % short(now - rep["seen"]) if rep and rep.get("seen") else ""), property=True, lines=0),
-            row("Site", row_.get("site") or "–", property=True, lines=0),
+            row("Site", "Away from home" if (rep or {}).get("waits_away") else row_.get("site") or "–", property=True, lines=0),
             row("Operating system", f.get("os") or "–", property=True, lines=0),
             row("VM host", (rep or {}).get("box_of") or ("bare metal" if f.get("box") else "–"), property=True, lines=0),
             row("VPN", ", ".join("%s %s" % (x.get("link"), x.get("address") or "") for x in f.get("vpn") or []).strip()
                 or ("none" if rep else "–"), property=True, lines=0)]
     if (rep or {}).get("disk_wait"):
         rows.append(row("Disk password", rep["disk_wait"], property=True, lines=0))
+    if (rep or {}).get("tang_wait"):
+        rows.append(row("Tang key", rep["tang_wait"], property=True, lines=0))
     if v.get("exit"):
         rows.append(row("Exit", "through %s" % v["exit"], property=True, lines=0, info=DESK_EXIT_INFO))
     if enrol:
@@ -4674,7 +4768,8 @@ def desktop_overview(v, said, now):
     if f.get("trust") == "none":
         rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
                         info="The network's services open with a warning there. Import the CA certificate by hand: Devices on the control page."))
-    rows += [row("Disk", said["disk"] or "–", property=True, lines=0), row("OS updates", said["updates"] or "–", property=True, lines=0),
+    rows += [row("Disk", said["disk"] or "–", property=True, lines=0)] + (
+        [away_row(dict(rep, name=name))] if (rep or {}).get("away") and not v.get("locked") else []) + [row("OS updates", said["updates"] or "–", property=True, lines=0),
              row("Machine agent", said["agent"] or "–", property=True, lines=0), row("Profile", f.get("profile") or "–", property=True, lines=0)]
     parts.append(group("Status", rows, desc="From its last report to the control node" if rep else (row_.get("line") or "No report of it yet")))
     return parts

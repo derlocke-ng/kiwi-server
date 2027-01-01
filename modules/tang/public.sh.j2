@@ -1,0 +1,90 @@
+#!/bin/sh
+# The public part of a Tang server (tang.public): whoever asks here comes from anywhere on the Internet, through a master's port.
+#
+# - Its folder has a signing key and the keys of the laptops chosen for it, which kiwi-server makes there (its tangkeys.py). No
+#   general exchange key: who names none of those keys gets nothing.
+# - `tangd -l` keeps a process for every open connection, as long as the other side likes, so a stranger could fill it with idle
+#   ones and keep a laptop out. Here each connection has a tangd of its own, for 5 s at most: it reads the
+#   question from a shell that ends by itself then. Not by `timeout`: on Debian 13, AppArmor lets no process of such a container
+#   send another one a signal, and idle connections stayed as long as the other side liked (tests/tang-public.sh, 31 Dec 2026).
+# - Its log has the questions for one of those keys and nothing else: that is how the control node sees which laptop waits. What
+#   strangers send would push them out of it, and other logs out of the machine's journal.
+# - A key that a person opened (Unlock disk) goes 20 s after it was first asked for. Clevis asks twice, through two masters, within
+#   seconds; whoever has a copy of the disk's header gets no more time than that. Its minutes stay the longest.
+set -eu
+umask 077
+ONCE=20
+once() {        # NAME: asked for now
+    n=${1%.old} f=/dev/shm/kiwi/$1
+    [ -e "$f.jwk" ] && [ -e "$f.min" ] && ! grep -qsxF "$n" /dev/shm/kiwi/may || return 0
+    end=$(cat "$f.min" 2>/dev/null || true)
+    [ "$end" != "$(cat "/dev/shm/kiwi/$n.asked" 2>/dev/null || true)" ] || return 0     # (counted already)
+    echo "$end" > "/dev/shm/kiwi/$n.asked"
+    (   sleep $ONCE; exec 9> /dev/shm/kiwi/.lock; timeout 60 flock 9 || exit 0         # (as kiwi-server's script for the keys takes it)
+        # another Unlock disk since then has another end, and Automatic its list
+        [ "$(cat "$f.min" 2>/dev/null || true)" = "$end" ] && ! grep -qsxF "$n" /dev/shm/kiwi/may || exit 0
+        for x in "$n" "$n.old"; do rm -f "/dev/shm/kiwi/$x.jwk" "/dev/shm/kiwi/$x.min"; done; rm -f "/dev/shm/kiwi/$n.asked" ) &
+}
+said() {
+    while read -r line; do
+        case $line in
+            nc:*) echo "$line"; continue ;;       # (its own trouble)
+            *"POST /rec/"*) ;;
+            *) continue ;;
+        esac
+        rest=$line known=
+        while :; do case $rest in *"POST /rec/"*) ;; *) break ;; esac      # (two requests at once can share a line)
+            rest=${rest#*POST /rec/}
+            # shellcheck disable=SC3057 # the image's shell is BusyBox's; a thumbprint has 43 characters
+            key=${rest:0:43}
+            case $key in ""|*[!A-Za-z0-9_-]*) continue ;; esac
+            to=$(readlink "/db/.$key.jwk") || continue
+            known=1; to=${to##*/}; once "${to%.jwk}"
+        done
+        [ -z "$known" ] || echo "$line"
+    done
+}
+# One connection: its first request, by lines and then as many bytes as it names, goes on to tangd. Then, or when its 5 s are over,
+# tangd's input ends, and tangd with it. (nc's child is the shell itself, then the one that reads, then tangd: three processes)
+# shellcheck disable=SC2016 # for that shell, not this one
+ONE='
+LC_ALL=C cr=$(printf "\r"); read -r up _ < /proc/uptime; end=$((${up%%.*} + 5))
+left() { read -r up _ < /proc/uptime; t=$((end - ${up%%.*})); [ $t -gt 0 ]; }
+one() {
+    n=0 i=0
+    while :; do
+        i=$((i + 1)); [ $i -le 40 ] && left && IFS= read -r -t $t -n 2000 line && [ ${% raw %}{#line}{% endraw %} -lt 2000 ] || return
+        printf "%s\n" "$line"; line=${line%"$cr"}
+        case $line in
+            "") break ;;
+            [Cc]ontent-[Ll]ength:*) n=${line#*:}; n=${n# }; case $n in ""|*[!0-9]*|?????*) return ;; esac ;;
+        esac
+    done
+    while [ $n -gt 0 ]; do
+        left && IFS= read -r -t $t -n $n line || return
+        if [ ${% raw %}{#line}{% endraw %} -lt $n ]; then printf "%s\n" "$line"; else printf %s "$line"; fi
+        n=$((n - ${% raw %}{#line}{% endraw %} - 1))
+    done
+}
+one 2>/dev/null | /usr/libexec/tangd /db'
+# Room for 180 connections. With all of them taken the next one cannot start its processes and ends at once, and nothing else does.
+# (The container's own limit is above that: nc and these shells would end at it, and the keys in the container's memory with them)
+serve() {
+    while :; do
+        # (one that ends with an error ended this loop, by set -e, then the container, and the keys in its memory with it)
+        setpriv --reuid=tang --regid=tang --clear-groups nc -lk -p 7500 -e /bin/sh -c "ulimit -u 540; $ONE" || true
+        sleep 1
+    done 2>&1 | said
+}
+chown tang:tang /db; chmod 0700 /db
+signs() { for k in /db/*.jwk; do [ ! -s "$k" ] || return 0; done; return 1; }
+if ! signs; then        # made beside, on the disk, then put in place: a power cut leaves no key or a whole one
+    rm -rf /db/.new; mkdir /db/.new
+    jose jwk gen -i '{"alg":"ES512"}' -o /db/.new/key
+    mv /db/.new/key "/db/.new/$(jose jwk thp -i /db/.new/key).jwk"
+    chown -R tang:tang /db/.new; sync
+    mv /db/.new/*.jwk /db/; rmdir /db/.new; sync
+fi
+# as PID 1 a shell without a trap would ignore the signal that stops the container
+trap 'trap - TERM INT; kill 0; exit 0' TERM INT
+serve & wait $!

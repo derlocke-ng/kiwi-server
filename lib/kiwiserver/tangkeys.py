@@ -11,6 +11,9 @@ request, so whether it answers for one machine is whether that machine's key is 
     /dev/shm/kiwi/NAME.now.last         when its emergency key was seen closed after it answered last, "open" until then; `began`: since
                                         when the memory knows that
 
+A publicly available Tang server (away.py) has a second container with a folder of its own, for laptops away from home. The same script
+keeps its keys. It goes by the control node's word only: never by its own list or another Tang host's.
+
 Nothing answers from the disk: after a start the memory is empty, and `fill` puts the keys of `may` there once the control node
 has said what holds now, or when it does not answer (HOST_SCRIPT's timer). A group's time is counted there by the machine's uptime, from
 the control node's word, and is in the memory only (docs/design/unlock.md, "A VPN group for some hours"). Everything here takes a set of machines: Pause, At
@@ -33,6 +36,7 @@ ADVS = "secrets/tang_adv.json"          # {"SERVER/TANG SERVER": {NAME: advertis
 ALONE = 90                              # seconds without a word of the control node after a start: then it goes by its list
 FRESH = 24 * 60                         # minutes: ...if the control node confirmed that so lately
 TICK = 65                               # seconds: a group's time ends with the look of every minute (and its delay) before its end, never after
+AWAY_MINUTES = 5                        # the longest that Unlock disk opens a key in a public part (it goes 20 s after its first answer: public.sh)
 DAY = 24 * 3600 + 120                   # seconds: the longest time a group is given, on the full minute
 PATH = "/usr/local/sbin/kiwi-tang-keys"
 CONF = "/etc/kiwi-server/tang-keys.conf"   # its runtime and its Tang servers' containers (INSTALL)
@@ -41,6 +45,7 @@ PEER_FILE = "/var/lib/kiwi-tang-lists/lists"   # ...those lists, as the control 
 SANE = 10 ** 15                                # a list's number is milliseconds since 1970 at most: a Tang server saying more is not believed
 LISTS = "secrets/tang_lists.json"              # {"MACHINE/TANG SERVER": [number, [names]]}: the lists as the control node numbered them
 GONE = "secrets/tang_gone.json"                # {"MACHINE/TANG SERVER": [names]}: keys of removed machines it still has (it was away)
+RENEWED = "secrets/tang_renewed.json"          # {PC: [home, away]}: the checksums of its new bindings. {PC: true}: not every Tang server has its new key yet
 APPLIED = "secrets/tang_bound.json"            # {MACHINE: {"rings": [...], "threshold": N, "on": {TANG SERVER: its machine}}}: what its disk
 #                                                was bound to last, and where. "" for the machine: it gave that Tang server up since, or
 #                                                has lost its keys ("lost": when that was seen)
@@ -195,11 +200,12 @@ may|heard)  # NUMBER AT NAME[@UNTIL]...: the control node's list of whom it may 
     timed "$cmd" "$at" "$@"; fill ;;
 fill)   # every minute: after a start the memory is empty. By its own list only when nobody gave it the newest one (HOST_SCRIPT
         # takes the control node's answer and asks the other Tang hosts) for ALONE_S seconds, and only if that list was
-        # confirmed within a day (a VPN group's times are not in it then: only the control node's word begins one)
+        # confirmed within a day (a VPN group's times are not in it then: only the control node's word begins one). `fill hold`,
+        # a public part: never by its own list
     [ ! -e /dev/shm/kiwi/may ] || listed
     over; sweep
     for f in /dev/shm/kiwi/*.now.last; do [ ! -e "$f" ] || { f=${f##*/}; seen "${f%.last}"; }; done
-    if [ -e /dev/shm/kiwi/may ] || [ ! -e machines/may ]; then exit 0; fi
+    if [ -e /dev/shm/kiwi/may ] || [ ! -e machines/may ] || [ "${1:-}" = hold ]; then exit 0; fi
     up=$(cut -d. -f1 /proc/uptime); [ -e /dev/shm/kiwi/since ] || echo "$up" > /dev/shm/kiwi/since
     [ $((up - $(cat /dev/shm/kiwi/since))) -ge ALONE_S ] || { echo "silent: it waits for the newest list"; exit 0; }
     # (its age by the clock: a clock that went back, a board without a battery, makes it younger than it is: never then)
@@ -354,6 +360,7 @@ take_kind() {   # KIND FILE
             at=$s s=$more; case $at in ""|*[!0-9]*) continue ;; esac; [ -n "$s" ] || continue
         elif [ -n "$more" ]; then continue; fi
         case " $containers " in *" $c "*) ;; *) continue ;; esac
+        [ "$word" = may ] || case " ${public:-} " in *" $c "*) continue ;; esac     # (a public part: the control node's own word only)
         case $n in ""|*[!0-9]*) continue ;; esac
         case $names in ""|*[!a-z0-9.,@-]*) continue ;; esac
         case "$at,$names" in ,*@*) continue ;; esac
@@ -386,6 +393,7 @@ case ${1:-} in
 timer)
     . CONF_FILE; asked=
     for c in $containers; do
+        case " ${public:-} " in *" $c "*) keys "$run" "$c" fill hold >/dev/null 2>&1 || true; continue ;; esac
         said=$(keys "$run" "$c" fill 2>&1) || true
         case $said in
             "silent: it waits for the newest list"*)
@@ -415,11 +423,12 @@ keys "$run" "$name" "$cmd" "$min" "$@"
 '''.replace("KIWI_HMAC_HERE", unitsh.HMAC.strip("\n")).replace("KIWI_SCRIPT_HERE", SCRIPT.rstrip("\n")).replace("SELF_PATH", PATH).replace("CONF_FILE", CONF) \
     .replace("PEER_FILE", PEER_FILE).replace("PEER_PORT", str(PEER_PORT))
 
-# stdin: HOST_SCRIPT. $1: the other Tang hosts of its site (their addresses), $2: the runtime, then its Tang servers' containers
+# stdin: HOST_SCRIPT. $1: the other Tang hosts of its site (their addresses), $2: the runtime, $3: the containers of its public parts,
+# then its Tang servers' containers, those too
 INSTALL = "set -eu\n" + unitsh.PRELUDE + r'''
 install -d /usr/local/sbin /etc/kiwi-server; kiwi_put SELF_PATH 0755; wrote=$kiwi_wrote
-peers=$1 run=$2; shift 2
-printf 'run=%s\ncontainers="%s"\npeers="%s"\n' "$run" "$*" "$peers" | kiwi_put CONF_FILE 0644
+peers=$1 run=$2 public=$3; shift 3
+printf 'run=%s\ncontainers="%s"\npeers="%s"\npublic="%s"\n' "$run" "$*" "$peers" "$public" | kiwi_put CONF_FILE 0644
 # the lists it holds for the other Tang hosts of its site, for them alone and read only
 if [ -n "$peers" ]; then
     allow=$(for p in $peers; do printf 'IPAddressAllow=%s\n' "$p"; done)
@@ -449,10 +458,11 @@ def _runtime(server):
 def install(server, tgt, run=remote.run, servers=None):
     """The script and its timer on a machine that runs Tang servers (with its apply); with the other Tang hosts of its site
     (`servers`: unlock.ring_servers()), the way they ask it for their lists."""
-    from . import rings
+    from . import away, rings
     names = [rings.container(server, r) for r in ((server.module_settings.get("tang") or {}).get("rings") or {})]
     if names:
-        args = [" ".join(a for a, _n in peers(server, servers)), _runtime(server)] + names
+        public = [rings.container(server, away.part(r)) for r in away.of(server)]
+        args = [" ".join(a for a, _n in peers(server, servers)), _runtime(server), " ".join(public)] + names + public
         run(tgt, "set -- %s\n%s" % (" ".join(shlex.quote(a) for a in args), INSTALL), HOST_SCRIPT.encode())
 
 
@@ -606,6 +616,23 @@ def forget_heard(server=None):
             del _HEARD[k]
 
 
+def renewed(fleet):
+    """The PCs with a new key whose disk is still bound to the one before (rotate.pc_tang), by name."""
+    return sorted(unlock_json(fleet, RENEWED))
+
+
+def note_renewed(fleet, name, expected=True):
+    with _LOCK:
+        known = unlock_json(fleet, RENEWED)
+        if expected:
+            known[name] = expected
+        elif name in known:
+            del known[name]
+        else:
+            return
+        util.write_text(fleet.resolve_path(RENEWED), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
+
+
 def _gone(fleet):
     return unlock_json(fleet, GONE)
 
@@ -626,21 +653,30 @@ def forget_machine(fleet, servers, name):
     machine stolen and removed never opens again, and a new one of its name gets keys of its own. A Tang server that is away
     is noted (GONE) and loses them before it makes a key for that name again (advs), or with the next `settle`.
     {(Tang server, its machine): why it was not reached}."""
+    from . import away
     applied_now(fleet, name, None)
+    note_renewed(fleet, name, False)
+    every = servers_of(servers) + [(r, s) for r, (s, _p) in away.parts(servers).items()]
     with _LOCK:
         known = _gone(fleet)
-        for r, s in servers_of(servers):
+        for r, s in every + sorted(away.resting(fleet, servers).items(), key=lambda x: x[0]):       # (a public part that is off is told when it is on again)
             if s.name != name:
                 where = "%s/%s" % (s.name, r)
                 known[where] = sorted(set(known.get(where) or []) | {name})
         util.write_text(fleet.resolve_path(GONE), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
-        for k in [k for k in _HEARD if k[1].split(".")[0] == name]:
+    forget_advs(fleet, [name])
+    return _each([(r, s) for r, s in every if s.name != name], lambda r, s: _gone_on(fleet, s, r))
+
+
+def forget_advs(fleet, names, at=""):
+    """Their advertisements as heard: never handed to a new one of the name. `at`: from the Tang servers whose names end so only."""
+    with _LOCK:
+        for k in [k for k in _HEARD if k[1].split(".")[0] in names and k[0].endswith(at)]:
             del _HEARD[k]
-        heard = _known(fleet)           # (and its advertisements as heard: never handed to a new one of its name)
-        if any(n.split(".")[0] == name for v in heard.values() for n in v):
-            heard = {w: {n: a for n, a in v.items() if n.split(".")[0] != name} for w, v in heard.items()}
-            util.write_text(fleet.resolve_path(ADVS), json.dumps(heard, indent=1, sort_keys=True) + "\n", 0o600)
-    return _each([(r, s) for r, s in servers_of(servers) if s.name != name], lambda r, s: _gone_on(fleet, s, r))
+        heard = _known(fleet)
+        left = {w: {n: a for n, a in v.items() if n.split(".")[0] not in names or not w.endswith(at)} for w, v in heard.items()}
+        if left != heard:
+            util.write_text(fleet.resolve_path(ADVS), json.dumps(left, indent=1, sort_keys=True) + "\n", 0o600)
 
 
 def _gone_on(fleet, server, ring):
@@ -695,12 +731,17 @@ def group_mode(fleet, groups):
 
 
 def group_times(fleet, now=None):
-    """{VPN group: {until, hours, by}} of those that are Automatic for a time now. One with more left than it was given is none: the
-    clock went back."""
+    """{VPN group: {until, hours, by}} of those that are Automatic for a time now."""
+    return times_of(fleet, TIMES, now)
+
+
+def times_of(fleet, kind, now=None):
+    """{NAME: {until, hours, by}} of those whose time runs now, by their note in the network's state (`kind`: TIMES, or away.TIMES). One with
+    more left than it was given is none: the clock went back."""
     from . import fleetstate
     now, out = time.time() if now is None else now, {}
     folder = getattr(fleet, "dir", None)
-    got = fleetstate.read(folder).get(TIMES) if folder else None
+    got = fleetstate.read(folder).get(kind) if folder else None
     for g, e in (got.items() if isinstance(got, dict) else ()):
         if not isinstance(e, dict) or any(isinstance(e.get(k), bool) or not isinstance(e.get(k), int) for k in ("until", "hours")):
             continue
@@ -717,6 +758,10 @@ def ends_last(times, groups):
 
 def set_group_time(fleet, group, hours, by, now=None):
     """This VPN group Automatic for so many hours from now (0: until switched off), on the full minute. Its entry."""
+    return set_time(fleet, TIMES, group, hours, by, now)
+
+
+def set_time(fleet, kind, name, hours, by, now=None):
     from . import fleetstate
     now = time.time() if now is None else now
     if isinstance(hours, bool) or not isinstance(hours, int) or not 0 <= hours <= 24:
@@ -724,24 +769,28 @@ def set_group_time(fleet, group, hours, by, now=None):
     entry = {"until": -(-(int(now) + hours * 3600) // 60) * 60 if hours else 0, "hours": hours, "by": str(by or "")}
 
     def do(state):
-        old = state.get(TIMES)
-        state[TIMES] = {g: e for g, e in (old.items() if isinstance(old, dict) else ()) if isinstance(e, dict) and
-                        (e.get("until") == 0 or isinstance(e.get("until"), int) and e["until"] > now)}      # (those that are over go)
-        state[TIMES][group] = entry
+        old = state.get(kind)
+        state[kind] = {g: e for g, e in (old.items() if isinstance(old, dict) else ()) if isinstance(e, dict) and
+                       (e.get("until") == 0 or isinstance(e.get("until"), int) and e["until"] > now)}       # (those that are over go)
+        state[kind][name] = entry
     fleetstate.change(fleet.dir, do)
     return entry
 
 
 def stop_group_time(fleet, group):
     """...and no longer. False: it had none."""
+    return stop_time(fleet, TIMES, group)
+
+
+def stop_time(fleet, kind, name):
     from . import fleetstate
     was = []
 
     def do(state):
-        if isinstance(state.get(TIMES), dict) and group in state[TIMES]:
-            was.append(state[TIMES].pop(group))
-            if not state[TIMES]:
-                state.pop(TIMES)
+        if isinstance(state.get(kind), dict) and name in state[kind]:
+            was.append(state[kind].pop(name))
+            if not state[kind]:
+                state.pop(kind)
     fleetstate.change(fleet.dir, do)
     return bool(was)
 
@@ -988,12 +1037,14 @@ def lines(key_text, host, container, number, names, at):
 def settle(fleet, servers, only=None, had=None):
     """Every Tang server answers always for whom it may now, and for nobody else, by a numbered list. `had`: {(Tang server, its
     machine): the number it said}. {(Tang server, its machine): why it was not reached}: such a one keeps the old list, and
-    takes the new one from the answer to its next report."""
-    from . import rings
+    takes the new one from the answer to its next report. A Tang server's public part is told with it."""
+    from . import away, rings
+    parts = away.parts(servers)
+    away.tidy(fleet, servers)
 
     def call(r, s):
         _gone_on(fleet, s, r)           # (keys of machines removed while it was away)
-        names = allowed(fleet, r, r in rings.stopped(s))
+        names = away.allowed(fleet, servers, r) if r in parts else allowed(fleet, r, r in rings.stopped(s))
         try:
             ask(s, r, "may", names, number=numbered(fleet, s, r, names, (had or {}).get((r, s.name), 0)))
         except KiwiError as e:
@@ -1008,7 +1059,7 @@ def settle(fleet, servers, only=None, had=None):
                 util.warn("%s: its VPN address cannot be read, so its VPN groups are not known" % n)
         except KiwiError:
             pass                        # (said for every Tang server, which keeps its list)
-    return _each(servers_of(servers, only), call)
+    return _each(servers_of(servers, only) + [(r, s) for r, (s, _p) in sorted(parts.items()) if only is None or r[:-len(away.PART)] in only], call)
 
 
 def _theirs(fleet, servers, names):
@@ -1018,7 +1069,9 @@ def _theirs(fleet, servers, names):
 def let(fleet, servers, names, minutes, person=True, until=None):
     """These machines are answered for some minutes, by every Tang server of theirs that can be reached now:
     {name: [the machines whose Tang servers answer for it]}. For a planned restart (`until`), count the Tang servers themselves:
-    two can run on one machine. `person`: Unlock disk or "Unlock it too", which opens the emergency key as well."""
+    two can run on one machine. `person`: Unlock disk or "Unlock it too", which opens the emergency key as well, and for a laptop that may
+    unlock away from home its key in the public part: only a person opens that."""
+    from . import away
     done = {n: set() for n in names}
 
     def call(r, s, who):
@@ -1028,13 +1081,24 @@ def let(fleet, servers, names, minutes, person=True, until=None):
                 done[n].add(s.name)
             elif str(r) in [str(x) for x in fleet.hosts[n].cfg["unlock"]["rings"]]:     # a server from an older binding may still answer too
                 done[n].add(r)
+
+    def outside(r, s, who):
+        ask(s, r, "open", who, max(1, min(int(minutes), AWAY_MINUTES)))
+        for n in who:
+            done[n].add(s.name)
     _each(_theirs(fleet, servers, names), call)
+    if person and until is None:
+        _each([(r, s, who) for r, (s, _p) in sorted(away.parts(servers).items())
+               for who in [sorted(set(names) & set(away.chosen(fleet, servers, r)))] if who], outside)
     return {n: sorted(v) for n, v in done.items()}
 
 
 def shut(fleet, servers, names, until=None):
     """...and no longer, before the minutes are over. {(Tang server, its machine): why it was not reached}."""
-    return _each(_theirs(fleet, servers, names), lambda r, s, who: ask(s, r, "close" if until is None else "close:%s" % until, who))
+    from . import away
+    parts = [(r, s, who) for r, (s, _p) in sorted(away.parts(servers).items()) if until is None
+             for who in [sorted(set(names) & set(away.chosen(fleet, servers, r)))] if who]
+    return _each(_theirs(fleet, servers, names) + parts, lambda r, s, who: ask(s, r, "close" if until is None else "close:%s" % until, who))
 
 
 def lend(fleet, servers, names, minutes, start=None):

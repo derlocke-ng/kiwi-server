@@ -751,8 +751,8 @@ class TestFromTheController(StoreBase):
     def test_every_machine_that_got_it_gets_it_on_its_boot_partition_encrypted_whole(self):
         rc, out, err, stored, booted = self.backup_to("a", "b", "c", reach={"a", "c"})
         self.assertEqual(rc, 1, out + err)                                     # (b was not reached: that one fails as before)
-        self.assertEqual(stored, ["a", "c"])
-        self.assertEqual([t for t, _n, _d in booted], ["a", "c"])              # never one that did not get the network backup
+        self.assertEqual(sorted(stored), ["a", "c"])                           # (up to eight at once: in no order)
+        self.assertEqual(sorted(t for t, _n, _d in booted), ["a", "c"])        # never one that did not get the network backup
         self.assertEqual(len({d for _t, _n, d in booted}), 1)                  # (encrypted once, the same file for each)
         tgt, name, wrapped = booted[0]
         self.assertTrue(backup.OFFSITE_NAME.fullmatch(name))
@@ -768,7 +768,7 @@ class TestFromTheController(StoreBase):
         first = self.backup_to("a", "b", "c")[4][0][1]
         rc, out, err, stored, booted = self.backup_to("a", "b", "c", boot={"a": ("full", ""), "b": ("none", ""), "c": ("failed", "")})
         self.assertEqual(rc, 0, out + err)
-        self.assertEqual(stored, ["a", "b", "c"])
+        self.assertEqual(sorted(stored), ["a", "b", "c"])
         self.assertIn("a: the network backup is not on its boot partition: its boot partition has too little room left", err)
         self.assertIn("c: the network backup is not on its boot partition: it could not be written there", err)
         self.assertNotIn("b: the network backup on its boot", out + err)

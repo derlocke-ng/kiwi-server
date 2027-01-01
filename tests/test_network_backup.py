@@ -38,7 +38,7 @@ class TestBackupMachines(Base):
         copylogin.note(self.f.resolve_path("secrets"), recovery="test login key")
         self.install = self.enterContext(mock.patch.object(copylogin, "install"))
 
-    def test_ten_transfers_take_less_than_half_the_serial_time(self):
+    def test_ten_transfers_go_up_to_eight_at_once(self):
         active = peak = 0
         lock = threading.Lock()
 
@@ -54,11 +54,9 @@ class TestBackupMachines(Base):
             return [name]
 
         with mock.patch.object(backup, "store_remote", send):
-            start = time.monotonic()
             rc, out, err = self.run_cli("backup", self.f.path)
-            elapsed = time.monotonic() - start
         self.assertEqual(rc, 0, out + err)
-        self.assertLess(elapsed, 1.5)
+        self.assertGreater(peak, 2)         # (counted, no time: a busy computer starts them one by one)
         self.assertLessEqual(peak, 8)
         self.assertCountEqual(cli.fleet_state(self.f)["copy"]["hosts"], self.f.hosts)
 
@@ -115,6 +113,20 @@ class TestBackupMachines(Base):
         state = cli.fleet_state(self.f)
         for places in (state["copy"]["hosts"], state["copy"]["boot"], state[copylogin.STATE]):
             self.assertCountEqual(places, reached)
+
+    def test_no_room_for_another_program_is_that_machines_failure_alone(self):
+        """An OSError (too many open files) ended the whole command, and the offsite copy was left out (outside review, 1 Jan 2027)."""
+        def send(data, tgt, name, keep):
+            if tgt == "fig":
+                raise OSError(24, "Too many open files")
+            return [name]
+        with mock.patch.object(backup, "store_remote", send), mock.patch.object(cli, "offsite_copies", return_value=[]) as offsite:
+            rc, out, err = self.run_cli("backup", self.f.path)
+            self.assertEqual(rc, 1, out + err)
+            offsite.assert_called_once()
+            self.assertEqual(self.run_cli("backup", self.f.path, "fig")[0], 1)
+        self.assertEqual(err.splitlines()[-1], "error: the network backup did not reach fig")
+        self.assertCountEqual(cli.fleet_state(self.f)["copy"]["hosts"], set(self.f.hosts) - {"fig"})
 
     def test_one_machine_keeps_its_error_and_ssh_override(self):
         target = "core@192.0.2.5"

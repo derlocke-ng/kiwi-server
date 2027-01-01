@@ -4971,7 +4971,7 @@ class Control:
         do not answer end nobody's login (KiwiError); how long a role counts then: account_role.
         While restored roles still depend on the backup's key lists, retry every minute."""
         idle = self.clock() - SESSION_IDLE_MINUTES * 60
-        live = [u for u, t in self._live.items() if t > idle]
+        live = [u for u, t in list(self._live.items()) if t > idle]
         if self.locked():
             return
         self.role_groups()

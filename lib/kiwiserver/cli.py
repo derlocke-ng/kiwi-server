@@ -12397,7 +12397,7 @@ def offsite_copies(fleet, data, when, ssh=None):
             kept = backupmod.store_offsite(wrapped, backupmod.ssh_target(h, (ssh or {}).get(h.name)), name)
             with book:
                 util.say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
-        except KiwiError as e:
+        except (KiwiError, OSError) as e:
             return h, e
 
     return [failure for failure in _send_copies(servers, one) if failure]
@@ -12519,15 +12519,16 @@ def cmd_backup(args):
 
     def one(h):
         try:
-            kept = backupmod.store_remote(data, backupmod.ssh_target(h, args.ssh), name, int(cfg.get("keep") or 10))
-        except KiwiError as e:
+            tgt = backupmod.ssh_target(h, args.ssh)
+            kept = backupmod.store_remote(data, tgt, name, int(cfg.get("keep") or 10))
+        except (KiwiError, OSError) as e:       # (no room for another program here is this machine's failure, and no other's)
             with book:
-                return not_stored(h, e)
+                return not_stored(h, e if isinstance(e, KiwiError) else KiwiError(str(e)))
         with book:       # Keep each machine's output and changes to the fleet together.
             try:
                 util.say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
                 recoverymod.record_copy(fleet, [h.name], data=data)
-                copy_login(fleet, h, backupmod.ssh_target(h, args.ssh))
+                copy_login(fleet, h, tgt)
             except KiwiError as e:
                 return not_stored(h, e)
             if boot:

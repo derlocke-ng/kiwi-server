@@ -452,14 +452,14 @@ class Offboarding:
             raise util.NamedError("no-such-account", "there is no account called %s" % name)
         return person
 
-    def _entry(self, name, fresh=False):
-        """The account with its id, or None if it was deleted meanwhile."""
+    def _entry(self, name, fresh=False, pid=""):
+        """The account with its id, or None if it was deleted meanwhile. With `pid` by that alone: it may have another name by now."""
         if fresh:
             self.c.accounts_anew("list")
         got = self.c.accounts_read("list")
         if got is None:
             raise KiwiError("The accounts did not answer.")
-        return next((p for p in got if (p.get("name") or [""])[0] == name), None)
+        return next((p for p in got if ((p.get("uuid") or [""])[0] == pid if pid else (p.get("name") or [""])[0] == name)), None)
 
     def _disks(self):
         """(the machines, the desktops) whose LUKS password the network keeps."""
@@ -576,6 +576,9 @@ class Offboarding:
         record's write on their controllers and their account are refused here (Control.barred) and their logins are
         over; the keys leave the store and the accounts disable them with the next tick (soon)."""
         self._in_charge()
+        ids = {}        # (read before the look below, which may be the last answer of the accounts)
+        with contextlib.suppress(KiwiError):
+            ids = {(p.get("name") or [""])[0]: (p.get("uuid") or [""])[0] for p in self.c.accounts_read("list") or []}
         v = self.view(name)
         name = v["name"]
         if v["record"]:
@@ -591,9 +594,9 @@ class Offboarding:
         chosen += also
         steps = []
         if v["account"]:
-            pid = ""
+            pid = ids.get(name, "")
             with contextlib.suppress(KiwiError):       # (the list view() just read: accounts that are away now hold nobody's leaving up)
-                pid = ((self._entry(name) or {}).get("uuid") or [""])[0]
+                pid = ((self._entry(name) or {}).get("uuid") or [""])[0] or pid
             steps.append({"key": "account", "title": "Account", "state": "waiting", "pid": pid})
         steps += [{"key": "controller:%s" % c["name"], "title": c["name"], "state": "waiting"} for c in v["controllers"]]
         steps += [{"key": "device:%s" % d, "title": d, "state": "waiting"} for d in v["devices"]]
@@ -750,16 +753,18 @@ class Offboarding:
         name = rec["name"]
         self.c.sessions_end(name, "offboarded")
         step = next((s for s in rec.get("steps", ()) if s["key"] == "account"), {})
-        entry = self._entry(name, fresh=True)
+        # By its id: an account with another name by now is theirs all the same, and somebody else's with this name is not
+        entry = self._entry(name, fresh=True, pid=step.get("pid") or "")
         if entry is None:
-            return _pid(step["pid"]) if step.get("pid") else ""     # (gone before its id was known: its name is all there is)
-        pid = (entry.get("uuid") or [""])[0]
-        if step.get("pid") and pid != step["pid"]:       # (their account is gone, and somebody else has the name by now)
-            return _pid(step["pid"])
+            return _pid(step.get("pid"))
+        pid, now = (entry.get("uuid") or [""])[0], (entry.get("name") or [""])[0]
+        if now != name:
+            self.c.sessions_end(now, "offboarded")
+            name = now
         try:
             answer = self.c.accounts("disable", name, user=rec["by"])
         except KiwiError:
-            if self._entry(name, fresh=True) is None:
+            if self._entry(name, fresh=True, pid=pid) is None:
                 return _pid(pid)
             raise
         if not isinstance(answer, dict) or answer.get("name", name) != name or type(answer.get("active")) is not bool:
@@ -769,7 +774,7 @@ class Offboarding:
         pid = _pid(answer.get("id", pid))
         if step and pid != step.get("pid"):
             # Removing a role can fail, and the account may disappear before the retry.
-            self._step(name, "account", only="waiting", pid=pid)
+            self._step(rec["name"], "account", only="waiting", pid=pid)
         for group in self._role_groups(name):
             self.c.accounts("member", group, name, "off", user=rec["by"])
         return pid

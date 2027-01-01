@@ -5831,6 +5831,7 @@ class AddMachineDialog(Adw.Dialog):
                 from kiwiserver import adopt
                 keys = adopt.fingerprints(names)
                 if "host-key-new" in names and keys and win.doc.path == path:
+                    win.open_path(path, sync=False)         # (the first attempt put the machine into the file)
                     return self.confirm_key(kind, filled, keys, adopt.asked_why(names), bool(fingerprint))
             win.open_path(path, sync=False)
             if picked:          # the install knows where and which, and keeps the login, as the page's add does

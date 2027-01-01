@@ -2043,6 +2043,7 @@ def _cmd_add(args):
                 row = _adopt_row(fleet.hosts[candidate])
                 if machtable.as_it_runs(row) and row["address"].split("/")[0] == take_over.split("@")[1]:
                     name = candidate
+                    util.say("%s was added already. It is adopted with the settings it has." % name)
                     break
         if not name:
             name = setupmod.add_home_machine(args.fleet, args.preset or "minimal",
@@ -2882,7 +2883,9 @@ STARTS_IN = 300         # seconds a machine that was given its disk's key has to
 def _running_keys(h):
     """Only keys recorded for the machine itself. A lease, including the one given with --at, can belong to anyone."""
     names = {n for a in remote.addresses(h) for n in (a, "[%s]:22" % a, "[%s]:%d" % (a, remote.ssh_port(h)))}
-    image = adoptmod.image_key(h)
+    image = ""
+    with contextlib.suppress(OSError):
+        image = adoptmod.image_key(h)
     keys = [image] if image else []
     path = h.fleet.resolve_path("secrets/known_hosts")
     with contextlib.suppress(OSError):

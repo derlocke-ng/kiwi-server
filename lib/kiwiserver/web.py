@@ -1438,7 +1438,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
 <p id="say" class="banner {{ 'warn' if cut or job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) or job.state == 'stopped' and job.rc == 75 else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
-{% if adoption %}<form method="post" action="/machines/adopt">{{ tok }}
+{% if adoption %}<form method="post" action="/machines/adopt" onsubmit="this.querySelector('button.primary').disabled = true">{{ tok }}
 <input type="hidden" name="name" value="{{ job.hosts[0] }}"><input type="hidden" name="login" value="{{ adoption[0] }}"><input type="hidden" name="address" value="{{ adoption[1] }}">
 {% if job.fingerprints %}<fieldset id="ssh-keys" style="border:0;padding:0;margin:0 0 12px"><legend style="padding:0;font-weight:600">{{ ssh_label }}{{ info(ssh_info) }}</legend>
 {% for fp in job.fingerprints %}<label class="check" style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="radio" name="fingerprint" value="{{ fp.split()[0] }}" required{% if loop.first %} checked{% endif %}>

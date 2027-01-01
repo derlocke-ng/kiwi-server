@@ -128,6 +128,21 @@ class HostKey(server.Base):
         self.take()
         self.assertIn(self.ed[0], self.pin)
 
+    def test_a_new_image_counts_before_the_key_on_record(self):
+        """A board written anew at its old address: the key its image brought is the only one, whatever is on record and whoever confirms another."""
+        line = "%s %s\n" % (self.address, self.other[0])
+        util.write_text(self.known, line)
+        with mock.patch.object(adopt, "image_key", return_value=self.ed[0]):
+            with self.assertRaisesRegex(util.KiwiError, "differs from the one on record"):
+                self.take(fingerprint=self.other[1])
+            self.copy.assert_not_called()
+            self.assertEqual(util.read_text(self.known), line)
+            self.take()
+        self.assertIn(self.ed[0], self.pin)
+        self.assertNotIn(self.other[0], self.pin)
+        self.assertIn(self.ed[0], util.read_text(self.known))
+        self.assertNotIn(self.other[0], util.read_text(self.known))
+
     def test_a_compared_key_replaces_the_one_of_an_earlier_machine(self):
         util.write_text(self.known, "%s %s\n" % (self.address, self.ed[0]))
         self.take(fingerprint=self.ed[1])

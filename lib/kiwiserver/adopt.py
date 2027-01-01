@@ -185,16 +185,16 @@ def _host_key(host, login, tmp, runner, new, fingerprint, terminal, proven=False
     a machine that had it before: a person who compares the fingerprint replaces it."""
     address, port = remote.address_of(login), remote.port_of(login)
     trust = remote.setup_opts(login)
+    image = "" if trust else image_key(host)
     if trust:
         known = remote._keys_at("kiwi-setup", remote._SETUP_KEYS[address])
+    elif image:         # (before the key on record for the address: a board written anew has the one that its new image brought)
+        known, trust = [image], _pin(tmp, image)
     else:
         name = remote.recorded_as(address, port) if not new else ""
         known = remote._keys_at(name) if name else []
         if known:
             trust = remote._only_known(remote.KNOWN_HOSTS, name)
-    image = "" if trust else image_key(host)
-    if image:
-        known, trust = [image], _pin(tmp, image)
     fixed = bool(image or proven or remote.setup_opts(login))
     if trust:
         # A retry may carry a fingerprint after the previous login already put its key on record.
@@ -232,6 +232,7 @@ def _remember(login, key, new):
                 return
             if not new:
                 raise KiwiError("The SSH host key on record changed during login.")
+            util.say("Another SSH host key was on record for %s. It is replaced." % address)
             if recorded == name:
                 for old in known:
                     remote.replace_key([name], old, key)
@@ -311,7 +312,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
                     raise KiwiError("Check the user name and its SSH key.")
         if r.returncode != 0:
             raise KiwiError("%s: could not copy the adopt files to %s" % (host.name, login))
-        _remember(login, key, new_host_key or bool(fingerprint))
+        _remember(login, key, new_host_key or bool(fingerprint) or key == image_key(host))
         why = atrest.refusal(host, atrest.said(r.stdout or b""))
         if why:
             runner(["ssh"] + opts + [login, "rm -rf %s" % dest], env=env)

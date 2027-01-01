@@ -1353,7 +1353,8 @@ class Renderer:
                 whole["kiwi/disks/%s.key" % unlock.data_name(at)] = (unlock.data_key(host, at).encode(), 0o600)
         whole.update(extra or {})
         made = piecesmod.make(host, role, b, VERSION, self.ms, whole)
-        made["oauth_left"] = oauth.fingerprints(self.fleet, host.name, oauth.left(self.fleet, self.ms, host.name, host.modules))
+        made["oauth_left"] = oauth.left(self.fleet, self.ms, host.name, host.modules)
+        made["oauth_running"] = oauth.rendered(host)
         made["parts"] = dict(b.service_modules)     # container -> the part it is of: what the page names
         made["print"], made["system"], made["data"] = _fingerprint(full), _system_print(full), _data_note(full)
         return made
@@ -7279,12 +7280,13 @@ def cmd_apply(args):
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         r.scan()            # rings at another site: unlock.via through the master's relay, before binding
     public, unknown_rings = public_tang(fleet, hosts, known_role(roles, ms))
-    scripts, views = {}, {}
+    scripts, views, sign_ins = {}, {}, {}
     for h in hosts:
         try:
             if not args.no_run and not moving:
                 oauth.reconnect(fleet, ms, h)
             scripts[h.name], b = r.script(h)
+            sign_ins[h.name] = oauth.left(fleet, ms, h.name, h.modules), oauth.rendered(h)
             views[h.name] = getattr(b, "names_view", "") if b is not None else ""
         except KiwiError as e:
             failed.append(h.name)
@@ -7372,10 +7374,11 @@ def cmd_apply(args):
         return True
 
     def oauth_applied(h):
-        if not moving:
-            ended = oauth.left(fleet, ms, h.name, h.modules)
-            if ended or oauth.watches(fleet_state(fleet), h.name):
-                change_state(fleet, lambda state: oauth.applied(state, h.name, ended))
+        ended, clients = sign_ins[h.name]
+        if moving:    # Only the completed move can retire the source file.
+            ended = {}
+        if ended or oauth.watches(fleet_state(fleet), h.name, clients):
+            change_state(fleet, lambda state: oauth.applied(state, h.name, ended, clients))
 
     detached = set()
 
@@ -7571,7 +7574,8 @@ def cmd_apply(args):
                 own_role = applyask.shell(given.pop(h.name, applyask.none())) + run_role()
                 job = ownapply.job()
                 # Wait for the role's answer when an app leaves. Starting the unit alone says nothing about its result.
-                follow = update or job or (not moving and (oauth.watches(remembered, h.name) or oauth.left(fleet, ms, h.name, h.modules)))
+                departures, clients = sign_ins[h.name]
+                follow = update or job or (not moving and departures) or oauth.watches(remembered, h.name, clients)
                 if follow:
                     # An earlier apply may have no update at all. Follow only the unit we start, by its own log and exit.
                     out = remote.run(tgt, "if systemctl is-active -q kiwi-self-apply.service; then echo 'kiwi-self-apply: running'; else systemctl reset-failed kiwi-self-apply 2>/dev/null || true; fi").decode()
@@ -9919,9 +9923,10 @@ def cmd_accounts(args):
         off = rest[1:2] if what == "member" and rest[:1] == ["admins"] and rest[2:3] == ["off"] else \
             rest[2:] if what == "group" and rest[:2] == ["admins", "remove"] else \
             rest[:1] if got.get("was_admin") and rest[1:2] != ["admin"] else []         # (an app's own admin who was none here stays one)
-        if off or what in ("enable", "disable", "delete"):
-            change_state(fleet, lambda s: peoplemod.ask(s.setdefault(peoplemod.KINDS[public][0], {}), noadmin=off,
-                                                       on=rest[:1] if what == "enable" else (), off=rest[:1] if what in ("disable", "delete") else ()))
+        if what in ("enable", "disable", "delete"):
+            change_state(fleet, lambda s: peoplemod.request(s.setdefault(peoplemod.KINDS[public][0], {}), what, rest[0], out))
+        elif off:
+            change_state(fleet, lambda s: peoplemod.ask(s.setdefault(peoplemod.KINDS[public][0], {}), noadmin=off))
         ends = rest[:1] if what in ("disable", "delete") or what == "role" and rest[1:2] != ["admin"] else off
         if what == "role" and args.later and rest[1:2] != ["none"]:     # (the control page set it: that login goes on with the new role)
             ends = []
@@ -15348,7 +15353,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
     if failed:
         raise util.Worded("%s runs on %s, but an apply after it failed: kiwi-server apply %s --changed" % (part, dst_name, typed_path(fleet.path)),
                           "%s runs on %s, but an apply after it failed: Apply on Overview brings the rest" % (part, dst_name))
-    partmove.left_sign_in(fleet, ms, part, src_name)
+    partmove.left_sign_in(fleet, ms, part, src_name, gone)
     if gone:
         util.say("%s runs on %s now%s, with the data of %s's newest backup. Should %s be reachable again, apply it "
                  "(kiwi-server apply %s %s): until then it runs its old one" % (
@@ -15992,7 +15997,7 @@ def _switch(args, held):
             raise KiwiError("%s: %s did not stop there (%s): it was not started on %s. Try the switchover again"
                             % (src_name, part, str(e).splitlines()[-1][:80], dst_name))
     _run_there(args, fleet, p, src_name, dst_name, d_tgt, ready, began, gone, out_dir)
-    partmove.left_sign_in(fleet, ms, part, src_name)
+    partmove.left_sign_in(fleet, ms, part, src_name, gone)
     if os.environ.get(partmove.JOB_ENV) != "1":         # (the control node's job: when the fleet file is on its disk)
         change_state(fleet, lambda now: partstandby.mark(now, src_name, part, "done"))
     if gone:

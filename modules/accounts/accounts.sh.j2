@@ -271,6 +271,7 @@ note_name() {       # NAME [DAY ID]: a line for that id, or none of the name. Wh
         sync "$used.new" && mv -T "$used.new" "$used" && sync "${used%/*}" )
 }
 is_person() { k person get "$1" > "$work/person" 2>/dev/null && grep -Eq "^ *name: $1 *\$" "$work/person"; }
+person_id() { sed -n 's/^ *uuid: *\([0-9a-f-]\{36\}\) *$/\1/p' "$work/person" | head -1; }
 case "${1:-}" in
     create)     # NAME [DISPLAY] [MAIL] [--no-link [--disabled]]: as it was asked, or no account
         name_ok "$2"; not_own "$2"
@@ -298,12 +299,12 @@ case "${1:-}" in
     delete)
         name_ok "$2"
         is_person "$2" || { echo "accounts: no account $2" >&2; exit 3; }
-        id=$(sed -n 's/^ *uuid: *\([0-9a-f-]\{36\}\) *$/\1/p' "$work/person" | head -1)
+        id=$(person_id)
         [ -n "$id" ] || { echo "accounts: Kanidm did not say the id of $2: nothing is deleted" >&2; exit 4; }
         # noted first: cut off between the two, the name would be free without a note
         note_name "$2" "$(date -u +%F)" "$id" || { echo "accounts: could not note the name $2 ($used): nothing is deleted" >&2; exit 4; }
         k person delete "$2" 2>&1 | grep -q "deleted" || { echo "accounts: Kanidm did not delete $2" >&2; exit 4; }
-        printf '{"name": "%s", "deleted": true}\n' "$2" ;;
+        printf '{"name": "%s", "id": "%s", "deleted": true}\n' "$2" "$id" ;;
     earlier)
         name_ok "$2"
         [ ! -e "$used" ] || [ -r "$used" ] || { echo "accounts: could not read $used" >&2; exit 4; }
@@ -356,10 +357,12 @@ case "${1:-}" in
         # no login anywhere while its expiry is in the past (Kanidm's own way to lock an account); enable takes the expiry away
         name_ok "$2"
         is_person "$2" || { echo "accounts: no account $2" >&2; exit 3; }
+        id=$(person_id)
+        [ -n "$id" ] || { echo "Kiwi could not check the account ID. The account did not change." >&2; exit 4; }
         if [ "$1" = disable ]; then at=1970-01-01T00:00:00+00:00; else at=clear; fi
         k person validity expire-at "$2" "$at" >/dev/null 2>&1 || { echo "accounts: Kanidm did not take $2's expiry" >&2; exit 4; }
         k person get "$2" 2>/dev/null | grep -q '^ *account_expire:' && on=false || on=true
-        printf '{"name": "%s", "active": %s}\n' "$2" "$on" ;;
+        printf '{"name": "%s", "id": "%s", "active": %s}\n' "$2" "$id" "$on" ;;
 {% if internal %}
     factors)    # [sums] the policy in force, and who has a second factor. `credential status` knows only the password with its codes or
                 # security keys (Kanidm 1.12): a passkey stands in the person's entry in `people`, which the control node reads

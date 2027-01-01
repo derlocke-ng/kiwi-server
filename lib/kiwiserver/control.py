@@ -15816,12 +15816,12 @@ class Control:
             return
 
         # the control node's own machine: the page answers at its present address from now on (cli.control_url_moves)
-        url, ended = "", []
+        url, ended = "", {}
         try:
             fleet = config.Fleet.load(self.fleet_path)
             if ready and sums.get("oauth_left"):
                 current = oauth.fingerprints(fleet, name, sums["oauth_left"])
-                ended = [k for k, digest in current.items() if digest == sums["oauth_left"][k]]
+                ended = {k: digest for k, digest in current.items() if digest == sums["oauth_left"][k]}
             own = machineagent.control_host(fleet)
             if own is not None and own.name == name:
                 url = machineagent.url(fleet, self._modules()) or ""
@@ -15835,7 +15835,7 @@ class Control:
             if boot and isinstance(erasing, dict) and erasing.get("boot") == boot:
                 return "erasing"
             if ready:
-                oauth.applied(state, name, ended)
+                oauth.applied(state, name, ended, sums.get("oauth_running"))
             if url:             # with the name before among the former ones, or the next pieces leave it out and its desktops stay behind
                 names.applied(state, fleet, names.host_in(url))
             if (state.get("rendered") or {}).get(name) == sums["print"] and name in (state.get("applied") or {}) \

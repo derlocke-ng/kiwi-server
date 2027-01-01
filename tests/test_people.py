@@ -290,6 +290,81 @@ class TestPeople(unittest.TestCase):
         kiwi("access", "--later")
         self.assertEqual(n.users("mango", "git")[ANNA], "off")
 
+    def test_a_reused_name_does_not_cancel_another_ids_enable(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True))
+        n.settle()
+        n.off.add("fig")
+        n.accounts = answer(person(ANNA, "anna"))
+        people.ask(n.kept, on=["anna"])
+        n.settle()
+        n.off.clear()
+        people.ask(n.kept, off=["anna"])
+        n.accounts = answer(person(ANNA, "anna-k"), person(BEN, "anna", off=True))
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["on"] * 3)
+        self.assertEqual(self.everywhere(BEN), ["off"] * 3)
+
+    def test_a_partial_list_cannot_cancel_by_the_old_name(self):
+        kept = {"back": {ANNA: {"name": "anna", "day": "2026-12-01"}}}
+        people.ask(kept, off=["anna"])
+        people.look(kept, answer(person(BEN, "anna", off=True)))
+        self.assertIn(ANNA, kept["back"])
+        people.look(kept, answer(person(ANNA, "anna-k"), person(BEN, "anna", off=True)))
+        self.assertEqual(kept["back"][ANNA]["name"], "anna-k")
+        people.ask(kept, off=["anna-k"])
+        people.look(kept, answer(person(ANNA, "anna-k")))
+        self.assertIn(ANNA, kept["gone"])
+        self.assertNotIn(ANNA, kept["back"])
+
+    def test_an_enable_waiting_for_its_id_cannot_follow_a_reused_name(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben", off=True))
+        n.settle()
+        people.ask(n.kept, on=["anna"])
+        n.accounts = answer(person(CARLA, "carla"))
+        n.settle()
+        n.accounts = answer(person(ANNA, "anna-k"), person(BEN, "anna"))
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["on"] * 3)
+        self.assertEqual(self.everywhere(BEN), ["off"] * 3)
+
+    def test_a_queued_disable_by_id_survives_a_partial_list(self):
+        kept = {"back": {ANNA: {"name": "anna", "day": "2026-12-01"}}}
+        people.ask(kept, off=[ANNA])
+        people.look(kept, answer(person(BEN, "anna")))
+        people.look(kept, answer(person(ANNA, "anna-k"), person(BEN, "anna")))
+        self.assertNotIn(ANNA, kept["back"])
+        self.assertEqual(set(kept["gone"]), {ANNA})
+
+    def test_delete_ends_only_the_deleted_id(self):
+        n = self.net
+        people.ask(n.kept, off=["anna"])
+        n.accounts = answer(person(BEN, "anna"), earlier=[("anna", ANNA)])
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["off"] * 3)
+        self.assertEqual(self.everywhere(BEN), ["on"] * 3)
+
+    def test_a_deletion_stands_when_the_list_is_older(self):
+        kept = {}
+        people.request(kept, "delete", "anna", json.dumps(dict(id=ANNA, name="anna", deleted=True)))
+        people.look(kept, answer(person(BEN, "ben")))
+        people.ask(kept, on=["anna"])
+        people.look(kept, answer(person(ANNA, "anna")))
+        self.assertNotIn(ANNA, kept["back"])
+        self.assertEqual(kept["gone"][ANNA]["why"], "deleted")
+
+    def test_an_older_disable_cancels_the_matching_pending_id(self):
+        kept = {}
+        people.look(kept, answer(person(ANNA, "anna", off=True)))
+        people.ask(kept, on=["anna"])
+        people.look(kept, answer(person(BEN, "ben")))
+        people.ask(kept, off=["anna"])
+        people.look(kept, answer(person(BEN, "ben")))
+        people.look(kept, answer(person(ANNA, "anna")))
+        self.assertIn(ANNA, kept["gone"])
+        self.assertFalse(kept["back"])
+
     def test_a_missing_script_that_ended_access_cannot_acknowledge_enable(self):
         n = self.net
         n.accounts = answer(person(ANNA, "anna", off=True))
@@ -308,6 +383,69 @@ class TestPeople(unittest.TestCase):
         os.rename(folder + ".away", folder)
         self.assertFalse(n.settle(now=later + 600)["waiting"])
         self.assertEqual(n.users("fig", "cloud")[ANNA], "on")
+
+    def test_a_partial_answer_after_a_move_preserves_the_other_enable(self):
+        n = self.net
+        n.hosts = [host("mango"), host("fig", "cloud")]
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben", off=True))
+        n.settle()
+        n.off.add("fig")
+        people.ask(n.kept, on=["anna", "ben"])
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"))
+        n.settle()
+        n.off.clear()
+        os.unlink(os.path.join(n.dir("fig"), "cloud.ended"))
+        n.accounts = answer(person(ANNA, "anna"), person(CARLA, "carla", off=True))
+        self.assertTrue(n.settle()["waiting"])
+        self.assertEqual(n.users("fig", "cloud"), {ANNA: "on", BEN: "off"})
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"))
+        self.assertFalse(n.settle()["waiting"])
+        self.assertEqual(n.users("fig", "cloud"), {ANNA: "on", BEN: "on"})
+
+    def test_no_script_or_record_cannot_acknowledge_enable(self):
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True))
+        n.settle()
+        path = os.path.join(n.dir("fig"), "cloud")
+        os.unlink(path + ".ended")
+        os.rename(path + ".sh", path + ".away")
+        n.accounts = answer(person(ANNA, "anna"))
+        people.ask(n.kept, on=["anna"])
+        n.settle()
+        later = NOW + (people.BACK + 1) * 86400
+        self.assertTrue(n.settle(now=later)["waiting"])
+        os.rename(path + ".away", path + ".sh")
+        self.assertFalse(n.settle(now=later + 300)["waiting"])
+        self.assertEqual(n.users("fig", "cloud")[ANNA], "on")
+
+    def test_a_failed_write_cannot_acknowledge_enable(self):
+        from unittest import mock
+        n = self.net
+        n.hosts = [host("mango"), host("fig", "cloud")]
+        n.accounts = answer(person(ANNA, "anna", off=True))
+        n.settle()
+        n.accounts = answer(person(ANNA, "anna"))
+        people.ask(n.kept, on=["anna"])
+        broken = 'sed() { case "$*" in *begin*) return 1 ;; *) command sed "$@" ;; esac; }\n'
+        with mock.patch.object(people, "SCRIPT", broken + people.SCRIPT):
+            self.assertTrue(n.settle()["waiting"])
+        self.assertFalse(n.settle()["waiting"])
+        self.assertEqual(n.users("fig", "cloud")[ANNA], "on")
+
+    def test_a_new_app_waits_for_missing_ids(self):
+        n = self.net
+        pc, node, trade, look = self.two()
+        n.hosts = [host("mango"), host("fig", "cloud")]
+        n.accounts = answer(person(ANNA, "anna", off=True))
+        look(pc)
+        n.off.add("fig")
+        n.accounts = answer(person(ANNA, "anna"))
+        look(pc, on=["anna"])
+        n.hosts = [host("mango", "git")]
+        n.accounts = answer(person(BEN, "ben"))
+        self.assertEqual([w["app"] for w in look(pc)["waiting"]], ["git"])
+        trade()
+        self.assertEqual([w["app"] for w in people.status(fleet_people(node))["waiting"]], ["git"])
 
     def test_disable_while_the_first_app_answers_stops_the_next_begin(self):
         from unittest import mock
@@ -334,6 +472,75 @@ class TestPeople(unittest.TestCase):
         self.assertNotIn("begin " + ANNA, n.log("fig", "vault"))
         self.assertEqual(n.users("fig", "cloud")[ANNA], "off")
         self.assertNotIn(ANNA, n.kept["back"])
+
+    def test_disable_later_during_enable_ends_the_first_app_now(self):
+        from unittest import mock
+        n, (kiwi, _, _) = self.net, self.command()
+        n.accounts = answer(person(ANNA, "anna", off=True))
+        kiwi("access", "--later")
+        n.accounts = answer(person(ANNA, "anna"))
+        run = n.run
+
+        def disable(tgt, script, data=None, timeout=None):
+            if data and b"begin " in data:
+                n.accounts = answer(person(ANNA, "anna", off=True))
+                kiwi("disable", "anna", "--later")
+            return run(tgt, script, data, timeout)
+
+        with mock.patch.object(n, "run", disable):
+            kiwi("enable", "anna")
+        self.assertEqual(n.users("mango", "git")[ANNA], "off")
+        self.assertIn(ANNA, fleet_people(n.tmp)["gone"])
+
+    def test_disable_during_a_retry_with_accounts_now_away(self):
+        self.disable_during_retry("anna")
+
+    def test_disable_by_id_during_a_retry_with_accounts_now_away(self):
+        self.disable_during_retry(ANNA)
+
+    def disable_during_retry(self, account):
+        from unittest import mock
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True))
+        n.settle()
+        n.off.add("fig")
+        n.accounts = answer(person(ANNA, "anna"))
+        people.ask(n.kept, on=["anna"])
+        n.settle()
+        self.assertEqual(self.everywhere(ANNA), ["on", "off", "off"])
+        n.off.clear()
+        run = n.run
+
+        def disable(tgt, script, data=None, timeout=None):
+            if data and b"begin " in data:
+                people.ask(n.kept, off=[account])
+                n.accounts = KiwiError("Accounts did not answer.")
+            return run(tgt, script, data, timeout)
+
+        with mock.patch.object(n, "run", disable):
+            n.settle(now=NOW + 300)
+        self.assertNotIn("begin " + ANNA, n.log("fig", "vault"))
+        self.assertEqual(self.everywhere(ANNA), ["off"] * 3)
+
+    def test_the_name_changes_hands_during_enable(self):
+        from unittest import mock
+        n = self.net
+        n.hosts = [host("fig", "cloud")]
+        n.accounts = answer(person(ANNA, "anna", off=True))
+        n.settle()
+        n.accounts = answer(person(ANNA, "anna"))
+        people.ask(n.kept, on=["anna"])
+        run = n.run
+
+        def disable(tgt, script, data=None, timeout=None):
+            if data and b"begin " in data:
+                n.accounts = answer(person(ANNA, "anna-k"), person(BEN, "anna", off=True))
+                people.ask(n.kept, off=["anna"])
+            return run(tgt, script, data, timeout)
+
+        with mock.patch.object(n, "run", disable):
+            n.settle()
+        self.assertEqual(n.users("fig", "cloud"), {ANNA: "on", BEN: "off"})
 
     def test_an_incomplete_list_does_not_consume_enable(self):
         n = self.net
@@ -533,7 +740,7 @@ class TestPeople(unittest.TestCase):
         os.rename(script + ".away", script)
         self.assertEqual(n.settle(now=NOW + 120)["waiting"], [])
         self.assertEqual((n.users("fig", "vault"), n.kept["lost"]), ({ANNA: "on"}, {}))
-        # an Enable is not kept for it: nobody was ended there
+        # A missing script cannot confirm an Enable.
         os.unlink(script)
         n.accounts = answer(person(ANNA, "anna", off=True), person(DORA, "dora", admin=True))
         n.settle(now=NOW + 180)
@@ -542,6 +749,9 @@ class TestPeople(unittest.TestCase):
         n.settle(now=NOW + 240)
         self.assertIn(ANNA, n.kept["back"])
         n.settle(now=NOW + (people.BACK + 1) * 86400)
+        self.assertIn(ANNA, n.kept["back"])
+        n.hook("fig", "vault")
+        n.settle(now=NOW + (people.BACK + 2) * 86400)
         self.assertEqual(n.kept["back"], {})
 
     def test_who_left_the_admins_and_is_disabled_later_is_logged_out_again(self):
@@ -596,7 +806,7 @@ class TestPeople(unittest.TestCase):
         n.settle(erased="anna")
         self.assertNotIn(ANNA, json.dumps({k: v for k, v in n.kept.items() if k != "ended"}))
 
-    def command(self, public=False):
+    def command(self, public=False, pid=None):
         """`kiwi-server accounts` of a network with Forgejo: (run it, what the accounts' script was told, the public accounts' answer)."""
         import contextlib
         import io
@@ -626,6 +836,8 @@ class TestPeople(unittest.TestCase):
                 return outside[1].encode()
             if data is None:
                 said.append(("public " if "/accounts-public.sh" in script else "") + script.rsplit('"$S" ', 1)[-1])
+                if pid:
+                    return json.dumps(dict(id=pid, name="anna")).encode()
                 return b"done\n"
             return n.run(tgt, script, data, timeout)
 
@@ -636,6 +848,20 @@ class TestPeople(unittest.TestCase):
                 self.assertEqual(cli.main(["accounts", path] + list(args)), 0, err.getvalue())
             return out.getvalue(), err.getvalue()
         return kiwi, said, outside
+
+    def test_enable_and_disable_follow_the_id_from_the_command(self):
+        n, (kiwi, _, _) = self.net, self.command(pid=ANNA)
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben", off=True))
+        kiwi("access", "--later")
+        kiwi("enable", "anna", "--later")
+        n.accounts = answer(person(ANNA, "anna-k"), person(BEN, "anna"))
+        kiwi("access", "--later")
+        self.assertEqual(n.users("mango", "git"), {ANNA: "on", BEN: "off"})
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben", off=True))
+        kiwi("disable", "anna", "--later")
+        n.accounts = ""
+        kiwi("access", "--later")
+        self.assertEqual(n.users("mango", "git"), {ANNA: "off", BEN: "off"})
 
     def test_the_command_says_when_no_admin_is_left(self):
         """A word on the terminal, never refused: the page asks before it, and a directory may not."""

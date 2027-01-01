@@ -9652,6 +9652,7 @@ def make_app(control: Control):
                 "mode": control.network_mode(), "emergency_only": control.password_emergency(), **control.recovery_warnings(people)}
 
     def accounts_page(request, **kw):
+        from . import oauth
         shown = kw.get("shown") or {}
         if shown.get("job") and wants_json(request):
             return JSONResponse(uimod.once_of({"job": shown["job"]}, shown), headers={"Cache-Control": "no-store"})
@@ -9659,17 +9660,17 @@ def make_app(control: Control):
         wrong = kw.pop("error", None)               # (why the last action was not done: at the page's top)
         info = control.fleet_info() or {}
         id_host = uimod.accounts_host(info)
+        sign_ins = oauth.sign_ins(control.fleet_path)
         now = time.time()
         # each named by its module's title, as Kiwi Server names them; the control node's is its game page
         connectable = [{"host": h["name"], "module": m, "label": {"control": "Game page (play)", "control-page": "Control page"}.get(
                             m) or titlesmod.title(m),
-                        "connected": os.path.isfile(os.path.join(control.fleet_dir, "secrets", "accounts", "%s-%s.json" % (h["name"], m)))}
+                        "connected": (h["name"], m, False) in sign_ins}
                        for h in info.get("hosts") or [] for m in uimod.SSO_MODULES
                        if uimod.SSO_MODULE.get(m, m) in (h.get("modules") or [])]
         if v["public"]:
             v["public"].update(id_host=uimod.accounts_host(info, "accounts-public"), connectable=[
-                {"host": h["name"], "module": m, "label": titlesmod.title(m), "connected": os.path.isfile(os.path.join(
-                    control.fleet_dir, "secrets", "accounts", "%s-%s-public.json" % (h["name"], m)))}
+                {"host": h["name"], "module": m, "label": titlesmod.title(m), "connected": (h["name"], m, True) in sign_ins}
                 for h in info.get("hosts") or [] for m in uimod.PUBLIC_SSO if m in (h.get("modules") or [])])
         if not classic(request) or v["mode"] == "accounts":        # Accounts from kiwiserver.ui, as Kiwi Server draws it
             place = uimod.accounts(dict(v, id_host=id_host, play=bool(PLAY_HOST), connectable=connectable, export=True,

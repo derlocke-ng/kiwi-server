@@ -2158,7 +2158,7 @@ h = yaml.safe_load(open(fleet.path))['hosts'][P + '-n']
 print(h.get('auto_data_disk'), h.get('mounts'), h['node'].get('docker_dir'))"); [[ $s == True* ]] || break; sleep 10; done
     say "     after $(($(date +%s) - t0)) s its settings say: $s"
     [[ $s == "None ['/dev/disk/by-id/virtio-KIWIEMPTY /mnt/data xfs'] /mnt/data/docker" ]]; check $? "the control node took the empty disk at its first report, asked by nobody"
-    lone_whole() { [ "$(on $M "findmnt -no FSTYPE /mnt/data; docker inspect -f '{{.State.Status}}' kn-paste; test -e /mnt/data/docker/kn-paste/conf.php && echo there; find /home/user/docker -type f 2>/dev/null | wc -l" | tr '\n' ' ')" = "xfs running there 0 " ]; }
+    lone_whole() { [ "$(on $M "findmnt -no FSTYPE /mnt/data; { podman inspect -f '{{.State.Status}}' kn-paste || docker inspect -f '{{.State.Status}}' kn-paste; } 2>/dev/null; test -e /mnt/data/docker/kn-paste/conf.php && echo there; find /home/user/docker -type f 2>/dev/null | wc -l" | tr '\n' ' ')" = "xfs running there 0 " ]; }
     s=$(within 1500 lone_whole); check $? "one filesystem on it, the app runs with its folder there, nothing in /home/user/docker ($s)"
     page jobs 8
     on $M "lsblk -no NAME,FSTYPE,MOUNTPOINT $E; cat /etc/kiwi-server/disks/details; df -h / /mnt/data | tail -n 2; findmnt -no SOURCE /"

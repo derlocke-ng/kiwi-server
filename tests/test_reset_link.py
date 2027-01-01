@@ -49,7 +49,9 @@ class ResetLinkTest(WebBase):
                 self.assertLessEqual(len(shown[key]), 50)
                 self.assertTrue(shown[key].endswith("."))
             self.assertIn(name, shown["text"])
-            self.assertIn(warning, shown["note"])
+            self.assertEqual((shown.get("warning", ""), shown["note"]), (warning, ui.LINK_NOTE))
+            once = ui.once_of({}, shown)["shown_once"][0]       # (Kiwi marks it, and the day stays said beside it)
+            self.assertEqual((once.get("warning", ""), once["note"]), (warning, ui.LINK_NOTE))
 
     def test_api_choice(self):
         self.c.accounts = mock.Mock(return_value=self.answer)

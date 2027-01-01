@@ -2137,7 +2137,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 {% if shown %}<div class="banner ok">{{ shown.title }}</div><div class="card"><p>{{ shown.text }}</p>
 {% if shown.value %}<p><code style="font-size:1rem;word-break:break-all">{{ shown.value }}</code>
 <button type="button" onclick="navigator.clipboard.writeText('{{ shown.value }}');this.textContent='Copied'">Copy</button></p>{% endif %}
-<p class="muted small">{{ shown.note }}</p>{% if shown.job %}<a class="btn" href="/jobs/{{ shown.job }}">Open job</a>{% endif %}</div>{% endif %}
+{% if shown.warning %}<p class="warn">{{ shown.warning }}</p>{% endif %}<p class="muted small">{{ shown.note }}</p>{% if shown.job %}<a class="btn" href="/jobs/{{ shown.job }}">Open job</a>{% endif %}</div>{% endif %}
 {% if not available %}<div class="card"><p>No machine runs the accounts app yet. Add <code>accounts</code> to a machine's apps
 (its Settings), then Apply it.</p></div>{% else %}
 <div class="stats"><div class="stat"><span class="lbl">Accounts</span><b>{{ people|length }}</b></div>
@@ -10050,7 +10050,7 @@ def make_app(control: Control):
         if what == "link":
             warning = answer.get("warning")
             return {"title": "Reset link", "value": answer["link"],
-                    "text": uimod.link_for(answer["name"]), "note": warning or uimod.LINK_NOTE,
+                    "text": uimod.link_for(answer["name"]), "note": uimod.LINK_NOTE,
                     **({"warning": warning} if warning else {})}
         return {"title": ("The public account %s" if public else "The account %s") % answer["name"],
                 "value": answer["link"], "text": "Give this reset link to the person so they can set a password or passkey.",

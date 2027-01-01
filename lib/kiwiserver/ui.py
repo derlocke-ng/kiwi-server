@@ -6281,7 +6281,7 @@ def once_of(place, shown):
     its own dialog and keeps it nowhere (the page draws the part marked `once`)."""
     if shown and shown.get("value"):
         place["shown_once"] = [{"title": shown["title"], "text": shown.get("text") or "", "code": shown["value"],
-                                "note": shown.get("note") or ""}]
+                                "note": shown.get("note") or "", **({"warning": shown["warning"]} if shown.get("warning") else {})}]
     return place
 
 

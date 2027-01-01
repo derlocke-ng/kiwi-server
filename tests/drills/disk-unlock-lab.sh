@@ -1982,15 +1982,21 @@ no_home() { [ "$(pc "curl -s -m 3 -o /dev/null -w '%{http_code}' http://$N.20:75
 pc_waits_away() {       # it is somewhere else, waits, and only Unlock disk opens it
     local o w p; pc_cut; w=$(boot_only 60); p=$(within 120 page_waits); kiwi unlock "$L/fleet.yaml" $P-pc >/dev/null 2>&1
     o=$(opens 120); local r=$?; echo "it ${w}; the page says \"$(cat "$L/waits.txt")\" ($p); Unlock disk: $o, $(pc_by)"; [[ $r = 0 && $w == waits ]] && no_home; }        # (by which loop: Clevis's own or ours, both ask on)
+pc_renew() {    # its agent has this checkout's version by now, maybe not its text: it fetches it as an older one
+    pc "sed -i 's/^VERSION=[0-9]*$/VERSION=75/' /usr/local/sbin/kiwi-client-agent; sed -n 's/^echo \"agent \([0-9]*\)\"$/\1/p' /etc/kiwi-client/facts.sh > /var/lib/kiwi-client/agent.want"; local s; s=$(within 300 pc_new_text); check $? "its agent is this checkout's ($s)"; }
+pc_asked() { on $N.20 "podman logs --since ${1}s kn-tang-home-public 2>&1 | grep -c '/rec/'"; }        # SECONDS: how often a computer asked the public part for its key
+pc_order() { pc 'LC_ALL=C cryptsetup luksDump $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | sed -n "/^Tokens:/,/^Digests:/s/^.*Keyslot: *//p" | tr "\n" " "'; }       # its slots as Debian's boot system asks them
 step_public() {
     say "== Publicly available: a laptop away from home, the whole way"
     local ON_CTL=1 M=$PC PORT o s k
     home_port open; PORT=$(pub_port); M=$PC opens 60 >/dev/null || pc_type
     if [ "$(stranger adv)" = 200 ]; then kiwi unlock "$L/fleet.yaml" $P-pc --away off >/dev/null 2>&1; within 300 pc_one_slot >/dev/null; kiwi ring "$L/fleet.yaml" home private >/dev/null 2>&1; fi      # (from an earlier run)
+    pc_renew
     s=$(stranger adv); [ "$s" = 000 ]; check $? "before: nothing at the master's port $PORT ($s)"
     kiwi ring "$L/fleet.yaml" home public 2>&1 | tail -n 4 | command cut -c1-200; on $N.20 "podman ps --format '{{.Names}}'" | grep -qx kn-tang-home-public; check $? "Publicly available is on: its second container runs"
     s=$(stranger adv); [ "$s" = 200 ]; check $? "a stranger gets the public part's signing keys ($s)"
     s=$(stranger adv 7500); [ "$s" = 000 ]; check $? "...and nothing at the port of the machines ($s)"
+    apply_page ma; s=$(stranger adv); [ "$s" = 200 ]; check $? "an Apply of the master alone leaves the port open ($s)"
     kiwi unlock "$L/fleet.yaml" $P-pc --away on-demand 2>&1 | tail -n 1 | command cut -c1-160
     s=$(within 400 pc_two); check $? "its agent binds the second slot and puts its part into the boot system ($s): $(pc_slots)"
     pc_cut; o=$(opens 120); check $? "at home: it opens by itself ($o; $(pc_by))"
@@ -1999,7 +2005,9 @@ step_public() {
     pc_cut; o=$(opens 120); s=$(pc_by); no_home; check $? "away, Automatic: it opens by itself ($o; ${s:-by the loop of Clevis})"
     home_port open; o=$(pc_slots) k=$(pc_key home); kiwi rotate "$L/fleet.yaml" tang $P-pc 2>&1 | tail -n 2 | command cut -c1-200; s=$(within 500 pc_rotated "$o"); check $? "a new Tang key for it: both slots are bound anew ($s): $(pc_slots)"
     s=$(within 200 pc_finished "$k"); check $? "...and the key before is gone at the Tang server ($s)"
-    home_port shut; pc_cut; o=$(opens 120); check $? "away after that: $o, $(pc_by)"
+    s=$(pc_order); [ "${s%% *}" = "$(pc 'cat /var/lib/kiwi-client/unlock.slot')" ]; check $? "its boot system asks for home's binding first (slots $s)"
+    sleep 30; pc_cut; o=$(opens 120); s=$(pc_asked 29); [ "$s" = 0 ]; check $? "at home after that: $o, the public part was asked $s times"
+    home_port shut; pc_cut; o=$(opens 120); check $? "away after that: $o, $(pc_by), the public part was asked $(pc_asked 60) times"
     home_port open; k=$(pc_key home); kiwi rotate "$L/fleet.yaml" tang $P-pc >/dev/null 2>&1       # (and Away from home is Off before its agent reports again)
     kiwi unlock "$L/fleet.yaml" $P-pc --away off 2>&1 | tail -n 1 | command cut -c1-160; s=$(within 300 pc_one_slot); check $? "Off: the second slot goes ($s): $(pc_slots)"
     s=$(within 900 pc_finished "$k"); check $? "the new key of just before is not left half done: the one before is gone ($s)"
@@ -2017,8 +2025,7 @@ step_public_cut() {
     say "== A power cut while the binding for away from home is replaced"
     local ON_CTL=1 M=$PC PORT at o s k old
     home_port open; PORT=$(pub_port); M=$PC opens 60 >/dev/null || pc_type
-    # (its agent has this checkout's version by now, maybe not its text: it fetches it as an older one)
-    pc "sed -i 's/^VERSION=[0-9]*$/VERSION=75/' /usr/local/sbin/kiwi-client-agent; sed -n 's/^echo \"agent \([0-9]*\)\"$/\1/p' /etc/kiwi-client/facts.sh > /var/lib/kiwi-client/agent.want"; s=$(within 300 pc_new_text); check $? "its agent is this checkout's ($s)"
+    pc_renew
     [ "$(stranger adv)" = 200 ] || kiwi ring "$L/fleet.yaml" home public 2>&1 | tail -n 1 | command cut -c1-200
     kiwi unlock "$L/fleet.yaml" $P-pc --away automatic 2>&1 | tail -n 1 | command cut -c1-160; s=$(within 500 pc_two); check $? "Away from home is Automatic ($s): $(pc_slots)"
     for at in before after; do

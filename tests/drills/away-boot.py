@@ -322,7 +322,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
         self.world("back now")
         adv = {n: self.world("t %s keys quince" % n).strip().splitlines()[-1].split(" ", 3)[3] for n in ("home", "public")}
         policy = {"home": '{"t":1,"pins":{"tang":[{"url":"http://192.168.50.30:7500","adv":%s}]}}' % adv["home"],
-                  "away": '{"t":1,"pins":{"tang":[{"url":"http://vpn.example.org:%d","adv":%s}]}}' % (PORT, adv["public"])}
+                  "away": '{"t":1,"pins":{"tang":[{"url":"http://away@vpn.example.org:%d","adv":%s}]}}' % (PORT, adv["public"])}
         for what in parts:
             if what != "base":
                 self.sh("cd %s; qemu-img create -q -f qcow2 -b %s-base.qcow2 -F qcow2 %s-%s.qcow2" % (D, system, system, what))

@@ -74,6 +74,7 @@ PW = "kiwitest23"                   # its LUKS password on record: a test value
 DISKS = [("vdb", "virtio", "KIWIDATA1", ""), ("vdc", "virtio", "KIWIDATA2", ""), ("vdd", "virtio", "KIWIDATA3", ""),
          ("vde", "virtio", "", ""), ("sda", "scsi", "KIWISCSI1", "5000c500a1b2c3d4"), ("vdf", "virtio", "KIWISYSTEM", ""),
          ("vdg", "virtio", "KIWIDATA4", "")]
+SIZES = {"KIWISYSTEM": "200M"}          # (the others: 2G)
 IMAGES = {"debian13": ("debian-13.qcow2", "https://cloud.debian.org/images/cloud/trixie/latest", "debian-13-genericcloud-amd64.qcow2"),
           "debian12": ("debian-12.qcow2", "https://cloud.debian.org/images/cloud/bookworm/latest", "debian-12-genericcloud-amd64.qcow2"),
           "ubuntu2604": ("ubuntu-26.04.img", "https://cloud-images.ubuntu.com/releases/26.04/release", "ubuntu-26.04-server-cloudimg-amd64.img")}
@@ -256,7 +257,7 @@ def up(system):
         raise SystemExit("the image: " + out[-600:])
     disks = ""
     for target, bus, serial, wwn in DISKS:
-        size = "200M" if serial == "KIWISYSTEM" else "2G"
+        size = SIZES.get(serial, "2G")
         on("qemu-img create -q -f qcow2 %s/%s.qcow2 %s" % (D, target, size))
         disks += " --disk path=%s/%s.qcow2,bus=%s,target.dev=%s%s%s" % (D, target, bus, target, ",serial=" + serial if serial else "",
                                                                          ",wwn=" + wwn if wwn else "")

@@ -22,7 +22,6 @@ The VM and everything else as tests/drills/data-disk-vm.py has it, whose functio
 import argparse
 import importlib.util
 import os
-import shlex
 import subprocess
 import sys
 import time

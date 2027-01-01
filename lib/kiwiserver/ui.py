@@ -6053,7 +6053,12 @@ def _offboard_state(name, rec):
                 sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
             elif rest and waits:
                 sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
-        if s["state"] == "begun" and s.get("disk_waits") and (kindof == "luks" or not waits):
+        if kindof == "account" and s["state"] in ("begun", "failed") and "disabled" in s:
+            sub, rest = beside(error or s["why"])
+            if not sub:
+                sub = "Kiwi will retry the sign-outs below."
+                rest = ""
+        elif s["state"] == "begun" and s.get("disk_waits") and (kindof == "luks" or not waits):
             sub = "Waiting for the old disk password to be removed."
         elif s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
             sub = "Waits for a report of: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 23)
@@ -6093,7 +6098,16 @@ def _offboard_state(name, rec):
         if step not in ends and step not in gives:
             rotations.append(line(step))
             rotations.extend(row(desk, why, lines=0) for desk, why in (step.get("disk_waits") or {}).items())
-    parts = [group("Access", [line(s) for s in ends]), group("Rotate", rotations, info=OFFBOARD_INFO)]
+    access = []
+    for s in ends:
+        access.append(line(s))
+        if s["key"] == "account" and len(s.get("error") or s.get("why") or "") > TEXT_LIMITS["sub"]:
+            from . import people
+            for key in s.get("waits") or []:
+                host, _, app = key.partition("/")
+                sub, info = beside("Kiwi will retry on %s." % host)
+                access.append(row(people.TITLES.get(app, app), sub, info=info))
+    parts = [group("Access", access), group("Rotate", rotations, info=OFFBOARD_INFO)]
     for title, which, more in (("Users in the apps", "users", {"desc": USERS_DESC, "info": USERS_INFO}), ("Who takes over?", "take", {"info": GIVES_INFO}), ("By hand", None, {})):
         rows = [line(s) for s in gives if which == "take"] + [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h), info=info_of(h.get("info")))
                 for h in rec["hand"] if h.get("group") == which]

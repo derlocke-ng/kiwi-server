@@ -33,7 +33,7 @@ from .util import KiwiError
 
 GIVES = ("cloud", "git", "paperless")           # Kiwi hands over here
 PARTS = GIVES + ("immich",)                     # ...and looks here whether they have something
-BY_HAND = {"immich": "no transfer in Immich", "vault": "Give their organisations a new owner"}
+BY_HAND = {"immich": "no transfer in Immich", "vault": "Give their organisations a new owner."}
 APPS = {"cloud": "Nextcloud", "git": "Forgejo", "paperless": "Paperless", "immich": "Immich", "vault": "Vaultwarden"}
 USER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}")          # an app's user name, as far as one is taken from an app's answer
 PAIR = re.compile(r"(%s)=(%s|-)" % (USER.pattern, USER.pattern))      # USER=ACCOUNT: whose the app's own user is from now on
@@ -277,22 +277,44 @@ elif op == "judge":
     print("end")
 elif op == "give":
     old, new = User.objects.get(username=a), User.objects.get(username=b)
-    ids = list(docs.filter(owner=old).values_list("id", flat=True))
-    kinds = [*links, Tag, Correspondent, DocumentType, StoragePath]
     with transaction.atomic():
-        docs.filter(id__in=ids).update(owner=new)
-        for kind in kinds:
-            # (a tag of that name may be the new owner's already: that one stays the old owner's, the documents keep it)
-            names = set(kind.objects.filter(owner=new).values_list("name", flat=True)) if hasattr(kind, "name") else set()
+        ids = list(docs.filter(owner=old).select_for_update().values_list("id", flat=True))
+        moved = docs.filter(id__in=ids)
+        for kind, field in ((Tag, "tags"), (Correspondent, "correspondent"), (DocumentType, "document_type"), (StoragePath, "storage_path")):
+            mine = list(kind.objects.filter(owner=old).select_for_update())
+            theirs = {x.name: x for x in kind.objects.filter(owner=new).select_for_update()}
+            taken = set(theirs) | {x.name for x in mine}
+            for x in mine:
+                name = x.name
+                if name in theirs:
+                    target = theirs[name]
+                    if kind is Tag:
+                        # Change only the join rows of these documents. Some already have both tags.
+                        tags = Document.tags.through.objects.filter(document_id__in=ids)
+                        both = tags.filter(tag_id=target.pk).values_list("document_id", flat=True)
+                        tags.filter(tag_id=x.pk, document_id__in=both).delete()
+                        tags.filter(tag_id=x.pk).update(tag_id=target.pk)
+                    else:
+                        moved.filter(**{field: x}).update(**{field: target})
+                    # Other documents or rules can still refer to the original. Keep it private under a free name.
+                    limit = kind._meta.get_field("name").max_length
+                    n = 2
+                    while name in taken:
+                        suffix = " (%d)" % n
+                        name = x.name[:limit - len(suffix)] + suffix
+                        n += 1
+                    taken.add(name)
+                kind.objects.filter(pk=x.pk).update(owner=new, name=name)
+        moved.update(owner=new)
+        for kind in links:
             for x in kind.objects.filter(owner=old):
-                if not names or x.name not in names:
-                    kind.objects.filter(pk=x.pk).update(owner=new)
-                    # (closed with its owner's access, paperless-people.sh: the same dates and states back)
-                    if getattr(x, "expiration", None) and x.expiration.year < 1900 and kind is ShareLink:
-                        at = x.expiration.astimezone(timezone.utc)
-                        kind.objects.filter(pk=x.pk).update(expiration=None if at.year == 1500 else at.replace(year=at.year + 400))
-                    if getattr(x, "status", "") == "failed" and isinstance(x.last_error, dict) and "kiwi" in x.last_error:
-                        kind.objects.filter(pk=x.pk).update(status=x.last_error["kiwi"], last_error=x.last_error["was"])
+                kind.objects.filter(pk=x.pk).update(owner=new)
+                # (closed with its owner's access, paperless-people.sh: the same dates and states back)
+                if getattr(x, "expiration", None) and x.expiration.year < 1900 and kind is ShareLink:
+                    at = x.expiration.astimezone(timezone.utc)
+                    kind.objects.filter(pk=x.pk).update(expiration=None if at.year == 1500 else at.replace(year=at.year + 400))
+                if getattr(x, "status", "") == "failed" and isinstance(x.last_error, dict) and "kiwi" in x.last_error:
+                    kind.objects.filter(pk=x.pk).update(status=x.last_error["kiwi"], last_error=x.last_error["was"])
         if ids:                 # who may see a document is in the search index too: a queue that takes no order leaves all of it as it was
             from documents.tasks import bulk_update_documents
             bulk_update_documents.apply_async(kwargs={"document_ids": ids}, countdown=10)
@@ -606,7 +628,7 @@ def look(machines, name, ids=(), names=None, run=None, reach=None):
         if mine is None and own is None:
             return None
         people = [(names[u["id"]], names[u["id"]]) for u in got["users"] if u["id"] in names and u["on"]] if names is not None else [
-            (u["user"], u["user"]) for u in got["users"] if u["on"] and USER.fullmatch(u["user"])]
+            (u["user"], u["user"]) for u in got["users"] if u["on"] and u["user"] != got.get("admin") and USER.fullmatch(u["user"])]
         people = sorted(p for p in people if p[0] not in (name, (mine or {}).get("user"))) if app in GIVES else []
         return dict(out, user=(mine or {}).get("user", ""), has=words(app, got["has"].get(mine["user"]) or {}) if mine else "", own=(own or {}).get("user", ""),
                     people=people[:MOST], more=max(0, len(people) - MOST))
@@ -683,6 +705,8 @@ def join(m, app, old, account, pid, run=None, reach=None, say=util.say, wait=0, 
         return False
     if new is None and app == "git":
         raise KiwiError("%s has no user in Forgejo yet: Forgejo asks to link %s at the first login" % (account, old))
+    if app == "git" and not new["on"]:
+        raise KiwiError("The recipient cannot log in to Forgejo.")
     if new is None and app == "paperless":
         if a.json(_paperless("tie", old, pid), app)["user"] != old:
             raise KiwiError("Paperless did not take the account")

@@ -4947,8 +4947,10 @@ class Control:
             return
         self._persons_gone()
         s = self.people_access() or {}
-        wait = 300 if s.get("waiting") or s.get("unread") else 3600
-        if self.clock() - self._people_looked >= wait:
+        # A cut before the first receipt leaves no "waiting" answer in App access.
+        elapsed = self.clock() - self._people_looked
+        if elapsed >= 3600 or elapsed >= 300 and (s.get("waiting") or s.get("unread") or any(
+                step["key"] == "account" and step.get("waits") for r in self.offboarding().under_way() for step in r["steps"])):
             self._people_looked = self.clock()
             self.people_soon()
 

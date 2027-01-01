@@ -492,6 +492,29 @@ class TestPeople(unittest.TestCase):
         self.assertIn("1 public link still open in Nextcloud on fig", said)
         self.assertIn("master password still logs in", said)
 
+    def test_signout_needs_the_right_id_and_the_latest_reply(self):
+        n = self.net
+        found = people.apps(n.hosts)
+        all_apps = ["fig/cloud", "fig/vault", "mango/git"]
+        def left():
+            return people.pending_ends(n.kept, found, "anna", ANNA)
+        n.accounts = answer(person(BEN, "anna", off=True))
+        n.settle()
+        self.assertEqual(left(), all_apps)
+        n.accounts = answer(person(ANNA, "anna", off=True))
+        people.look(n.kept, n.accounts)
+        self.assertEqual(left(), all_apps)
+        with open(n.file("fig", "vault") + ".open", "w") as f:
+            f.write("open %s byhand\n" % ANNA)
+        os.rename(os.path.join(n.dir("mango"), "git.sh"), os.path.join(n.dir("mango"), "git.away"))
+        n.settle()
+        self.assertEqual(left(), ["fig/vault", "mango/git"])
+        os.unlink(n.file("fig", "vault") + ".open")
+        n.settle(now=NOW + people.AGAIN_WAITING)
+        self.assertEqual(left(), ["mango/git"])
+        people.ask(n.kept, off=["anna"])
+        self.assertEqual(left(), all_apps)
+
     def test_an_app_without_its_script_has_not_been_told(self):
         """Who left `admins` is named to the apps until each has said it: one whose script was not there counted as told, and its
         admin stayed one."""

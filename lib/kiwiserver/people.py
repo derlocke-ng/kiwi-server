@@ -253,9 +253,39 @@ def due(kept, found, now):
     want, out = _sum(kept), []
     for h, app in found:
         a = (kept.get("apps") or {}).get("%s/%s" % (h.name, app)) or {}
-        if a.get("state") != "ok" or _told(a) != want or now - a["told"][want] > AGAIN:
+        if a.get("state") != "ok" or _told(a) != want or now - a["told"][want] > AGAIN or a.get("open"):
             out.append((h, app))
     return out if any(orders(kept).values()) else []
+
+
+def enabled_again(kept, name, pid):
+    """An Enable here, or an account the directory now reports as active. Older records have only the name."""
+    asked = kept.get("asked") or {}
+    if name in (asked.get("off") or []):
+        return False
+    if name in (asked.get("on") or []):
+        return True
+    active = set(kept.get("back") or {}) | set(kept.get("again") or [])
+    if pid:
+        return pid in active
+    return any(who["name"] == name and i in active for k in ("gone", "back") for i, who in (kept.get(k) or {}).items())
+
+
+def pending_ends(kept, found, name, pid, waiting=()):
+    """Apps still missing confirmation for this account. Older offboardings kept only the name.
+    A missing script is not a sign-out. The control pages are already excluded by apps()."""
+    # Switching a module off removes it from the next pass, even if it still holds sessions.
+    keys = sorted(set(waiting) | {"%s/%s" % (h.name, app) for h, app in found})
+    ids = {i for i, who in (kept.get("gone") or {}).items() if who["name"] == name and (not pid or i == pid)}
+    asked = kept.get("asked") or {}
+    if not ids or ids.intersection(kept.get("again") or ()) or any(name in (asked.get(k) or []) for k in ("off", "on")):
+        return keys
+    want, left = _sum(kept), []
+    for key in keys:
+        a = (kept.get("apps") or {}).get(key) or {}
+        if a.get("state") != "ok" or _told(a) != want or ids.intersection(a.get("open") or {}):
+            left.append(key)
+    return left
 
 
 # On the machine, as root. On its input: "OP ID" lines. APP.ended keeps the ids that Kiwi ended in the app, so that `begin` opens

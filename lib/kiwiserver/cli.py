@@ -10291,7 +10291,8 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
                 u["account"] = ""
         print(json.dumps(dict(got, key=key, title=titles.title(app), accounts=sorted(names.values()))))
         return
-    names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh)[1]
+    off = set()
+    names = erasemod.ids(there, "nobody", remote.run, remote.reach, args.ssh, off=off)[1]
     if len(rest) == 1:                      # (the account counts, whatever it is called by now)
         want = [(u, names.get(i) or a, i) for k, u, a, i in peoplemod.joins(kept) if k == key]
         if not want:
@@ -10315,6 +10316,8 @@ def accounts_join(args, fleet, roles, ms, acc, what, rest):
         try:
             if to and pid not in names:
                 raise KiwiError("there is no account called %s any more" % to)
+            if app == "git" and pid in off:
+                raise KiwiError("The recipient's account is disabled.")
             done = bool(to) and handover.join(m, app, user, to, pid, wait=JOIN_WAIT if len(rest) == 1 else 0)
         except KiwiError as e:              # (one that does not work holds up no other)
             util.error(str(e), "%s: " % user)

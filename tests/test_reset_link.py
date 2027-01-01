@@ -35,7 +35,7 @@ class ResetLinkTest(WebBase):
         name = "a" * 32
         self.c.accounts("link", "bert", user="account:" + name)
         line, = self.c.odd("pixel")
-        self.assertEqual(line["text"], "%s made a reset link at %s." % (name, util.at(line["at"], "%H:%M on %d %b")))
+        self.assertEqual(line["text"], "%s made a reset link for your account, %s." % (name, util.at(line["at"], "%H:%M, %d %b")))
         row, = ui.new_devices({"odd": [line]}, overview=True)[0]["rows"]
         self.assertLessEqual(len(row["title"].split()), 3)
         self.assertLessEqual(len(row["sub"]), 50)

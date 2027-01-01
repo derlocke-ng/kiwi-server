@@ -88,7 +88,7 @@ class AppPlaces(unittest.TestCase):
         w.table_machines.return_value, w.picture.return_value = [], None
         w.numbers.return_value = dict(answers=False, attention=[], backup=None, running=0, expected=0)
         w.ui_draw.side_effect = lambda parts: parts
-        text = "anna made a reset link at 12:00 on 01 Jan."
+        text = "anna made a reset link for your account, 12:00, 01 Jan."
         w.joining = {"odd": [{"key": "one", "text": text, "at": ui.time.time()}]}
         w.render_fleet_classic()
         self.assertIn(text, str(w.fleet_column.show.call_args))

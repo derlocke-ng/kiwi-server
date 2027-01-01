@@ -16487,7 +16487,7 @@ class Control:
         maker = user[8:] if user.startswith("account:") else person or user
         at = int(self.clock())
         line = {"key": "reset-link:" + pysecrets.token_hex(12), "at": at,
-                "text": "%s made a reset link at %s." % (maker, util.at(at, "%H:%M on %d %b"))}
+                "text": "%s made a reset link for your account, %s." % (maker, util.at(at, "%H:%M, %d %b"))}
         self._keep_link_notices((ident, line))
         return True
 

@@ -12371,11 +12371,38 @@ def auto_backup(fleet):
 
 
 def _send_copies(hosts, one):
-    """Send to at most eight machines at once and return the results in the order given."""
-    if len(hosts) <= 1:
-        return [one(h) for h in hosts]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, at_once(len(hosts)))) as pool:
-        return list(pool.map(one, hosts))
+    """Send to at most eight machines at once and return the results in the order given. Every machine gets its turn, also where this
+    computer can start fewer threads: what one of them raises is raised at the end."""
+    left, got, raised = list(enumerate(hosts))[::-1], {}, {}
+
+    def work():
+        while True:
+            try:
+                i, h = left.pop()
+            except IndexError:
+                return
+            try:
+                got[i] = one(h)
+            except Exception as e:
+                raised[i] = e
+
+    others = []
+    try:
+        for _ in range(min(8, at_once(len(hosts))) - 1):
+            t = threading.Thread(target=work)
+            try:
+                t.start()
+            except RuntimeError:
+                break
+            others.append(t)
+        work()
+    finally:
+        left.clear()        # (Ctrl-C: nobody starts another one)
+        for t in others:
+            t.join()
+    for i in sorted(raised):
+        raise raised[i]
+    return [got[i] for i in range(len(hosts))]
 
 
 def offsite_copies(fleet, data, when, ssh=None):
@@ -12401,10 +12428,10 @@ def offsite_copies(fleet, data, when, ssh=None):
     def one(h):
         try:
             kept = backupmod.store_offsite(wrapped, backupmod.ssh_target(h, (ssh or {}).get(h.name)), name)
-            with book:
-                util.say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
-        except KiwiError as e:
+        except (KiwiError, OSError) as e:
             return h, e
+        with book:
+            util.say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
 
     return [failure for failure in _send_copies(servers, one) if failure]
 
@@ -12525,16 +12552,17 @@ def cmd_backup(args):
 
     def one(h):
         try:
-            kept = backupmod.store_remote(data, backupmod.ssh_target(h, args.ssh), name, int(cfg.get("keep") or 10))
-        except KiwiError as e:
+            tgt = backupmod.ssh_target(h, args.ssh)
+            kept = backupmod.store_remote(data, tgt, name, int(cfg.get("keep") or 10))
+        except (KiwiError, OSError) as e:       # (no room for another program here is this machine's failure, and no other's)
             with book:
-                return not_stored(h, e)
+                return not_stored(h, e if isinstance(e, KiwiError) else KiwiError(str(e)))
         with book:       # Keep each machine's output and changes to the fleet together.
             try:
                 util.say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
                 recoverymod.record_copy(fleet, [h.name], data=data)
-                copy_login(fleet, h, backupmod.ssh_target(h, args.ssh))
-            except KiwiError as e:
+                copy_login(fleet, h, tgt)
+            except (KiwiError, OSError) as e:
                 return not_stored(h, e)
             if boot:
                 boot.put(h, args.ssh)

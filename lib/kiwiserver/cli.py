@@ -9850,14 +9850,16 @@ def connect_account(fleet, ms, h, target, module, public, ssh=None):
 def audit_local_links(fleet, action, people):
     """Links made by a direct command. The control node records its own requests with their actual maker."""
     from . import auditchain
+    made = [p for p in people if isinstance(p, dict) and p.get("link")]
+    if not made:
+        return
     directory = os.path.join(fleet.dir, "control")
     try:
         util.make_folder(directory)     # (the log has a lock of its own: a sync with the control node holds the folder's for minutes)
-        for p in people:
-            if isinstance(p, dict) and p.get("link"):
-                auditchain.append(os.path.join(directory, "audit.jsonl"), {
-                    "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": getpass.getuser(),
-                    "what": "accounts: " + action, "name": p["name"], "told": False}, auditchain.key_from_seed(fleet.dir))
+        for p in made:
+            auditchain.append(os.path.join(directory, "audit.jsonl"), {
+                "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": getpass.getuser(),
+                "what": "accounts: " + action, "name": p["name"], "told": False}, auditchain.key_from_seed(fleet.dir))
     except (OSError, KiwiError):
         util.warn("The audit log could not be updated.")
 

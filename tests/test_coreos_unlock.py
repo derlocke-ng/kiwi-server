@@ -2,6 +2,7 @@
 and what the sender makes of a session that ends with the boot system."""
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -35,9 +36,12 @@ class TestWhatTheBootSystemRuns(unittest.TestCase):
         with open(os.path.join(self.net, "ask", "ask.1"), "w") as fh:
             fh.write("[Ask]\nPID=1\nId=%s\nSocket=%s/ask/sck.1\n" % (what, self.net))
 
-    def go(self, password):
+    def go(self, password, pc=False):
         env = dict(os.environ, PATH=self.net + ":" + os.environ["PATH"], NET=self.net, KIWI_ASK=self.net + "/ask", KIWI_REPLY=self.net + "/reply",
                    KIWI_ROOT=self.net + "/root")
+        if pc:
+            for k in ("KIWI_ASK", "KIWI_REPLY", "KIWI_ROOT"):
+                del env[k]
         r = subprocess.run([self.net + "/unlock"], input=password, env=env, capture_output=True, text=True, timeout=30)
         try:
             with open(self.net + "/given") as fh:
@@ -45,6 +49,42 @@ class TestWhatTheBootSystemRuns(unittest.TestCase):
         except OSError:
             given = []
         return r.returncode, r.stdout, r.stderr, given
+
+    def pc(self, *devices):
+        from kiwiserver.targets import _bootssh
+        for n, device in enumerate(devices):
+            s = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
+            path = "%s/sck.%d" % (self.net, n)
+            s.bind(path)
+            with open("%s/ask/ask.%d" % (self.net, n), "w") as f:
+                f.write("Id=cryptsetup:%s\nSocket=%s\n" % (device, path))
+        script = _bootssh.boot_unlock("/dev/vda4", self.net + "/luks-abcd", ask=self.net + "/ask", program=self.net + "/reply")
+        with open(self.net + "/unlock", "w") as f:
+            f.write(script)
+        with open(self.net + "/reply", "w") as f:
+            f.write(REPLY.replace("$NET/root", "$NET/luks-abcd").replace("/ask/sck.2", "/sck.1")
+                    .replace("pw=$(cat)", 'echo "$2" > "$NET/socket"; pw=$(cat)'))
+
+    def test_only_the_pc_root_question_gets_the_password(self):
+        self.pc("/dev/vda40", "/dev/vda4")
+        rc, out, err, given = self.go("right", pc=True)
+        self.assertEqual((rc, err, given), (0, "", ["right"]))
+        self.assertEqual(out.splitlines(), [unlock.GIVEN, "The disk is open."])
+        with open(self.net + "/socket") as f:
+            self.assertEqual(f.read().strip(), self.net + "/sck.1")
+
+    def test_another_disk_gets_nothing(self):
+        self.pc("/dev/vda40")
+        self.assertEqual(self.go("right", pc=True)[::3], (3, []))
+
+    def test_ambiguous_questions_get_nothing(self):
+        self.pc("/dev/vda4", "/dev/vda4")
+        self.assertEqual(self.go("right", pc=True)[::3], (1, []))
+
+    def test_a_second_question_gets_no_second_reply(self):
+        self.pc("/dev/vda4", "/dev/vda40")
+        rc, out, _, given = self.go("wrong", pc=True)
+        self.assertEqual((rc, out.splitlines(), given), (2, [unlock.GIVEN], ["wrong"]))
 
     def test_the_right_one_opens(self):
         self.ask()

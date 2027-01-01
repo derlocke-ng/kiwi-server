@@ -19,6 +19,8 @@ does; a typed LUKS password is taken all the while and waits for nothing here.
   does not answer: this one tries the home's slot meanwhile."""
 import hashlib
 
+from .targets._bootssh import DISK_QUESTIONS
+
 DIR = "/etc/kiwi-away"
 DRIVERS = ("rndis_host", "cdc_ether", "cdc_ncm")
 MARK = "http://away@"               # how the address of a public part begins in a disk's binding (away.policy)
@@ -49,24 +51,7 @@ if [ "$how" = stop ]; then
 fi
 . clevis-luks-common-functions
 set +e
-askers() { ps -o pid,args 2>/dev/null | awk '/cryptsetup\/askpass|plymouth ask-for-password/ && !/awk/ {print $1}'; }
-asked() {       # the disks whose password is asked for now
-    local q
-    if [ -d /run/systemd/ask-password ]; then sed -n 's/^Id=cryptsetup://p' /run/systemd/ask-password/ask.* 2>/dev/null
-    else for q in $(askers); do tr '\0' '\n' < "/proc/$q/environ" 2>/dev/null | sed -n 's/^CRYPTTAB_SOURCE=//p'; done; fi | sort -u
-}
-answer() {      # DISK: the key on stdin, to whoever asks for that disk's
-    local q id s pass; pass=$(cat)
-    if [ -d /run/systemd/ask-password ]; then
-        for q in /run/systemd/ask-password/ask.*; do
-            id=$(sed -n 's/^Id=cryptsetup://p' "$q" 2>/dev/null); s=$(sed -n 's/^Socket=//p' "$q" 2>/dev/null)
-            [ -n "$id" ] && [ "$id" = "$1" ] && [ -S "$s" ] && printf %s "$pass" | /usr/lib/systemd/systemd-reply-password 1 "$s" && return 0
-        done
-    elif [ -p /lib/cryptsetup/passfifo ] && asked | grep -qxF "$1"; then      # (nobody reads it any more: the key waits for no other question)
-        printf %s "$pass" | timeout 2 sh -c 'cat > /lib/cryptsetup/passfifo' && return 0
-    fi
-    return 1
-}
+@DISK_QUESTIONS@
 try() {         # DISK SLOT: once
     local key
     key=$(timeout 15 bash -c '. clevis-luks-common-functions; clevis_luks_unlock_device_by_slot "$1" "$2" skip-check' - "$1" "$2" 2>/dev/null)
@@ -158,7 +143,7 @@ while sleep "$pause"; do
         done
     done
 done
-'''.replace("@MARK@", MARK).replace("@DIR@", DIR).replace("@DRIVERS@", "|".join(DRIVERS))
+'''.replace("@DISK_QUESTIONS@", DISK_QUESTIONS.rstrip()).replace("@MARK@", MARK).replace("@DIR@", DIR).replace("@DRIVERS@", "|".join(DRIVERS))
 
 DHCP = r'''#!/bin/sh
 # udhcpc's script (loop): the address of a card, its way out and its DNS servers

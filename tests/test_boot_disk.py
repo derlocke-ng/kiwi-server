@@ -2,10 +2,14 @@
 import os
 import re
 import subprocess
+import tempfile
+import unittest
+from pathlib import Path
 from unittest import mock
 
 import test_kiwiserver as server
 from kiwiserver import cli, luks, remote, unlock, util
+from kiwiserver.targets import _bootimages as images
 
 
 class BootDisk(server.Base):
@@ -111,3 +115,91 @@ class BootDisk(server.Base):
         with mock.patch.object(unlock, "_send_password", return_value=result), self.assertRaises(util.KiwiError) as caught:
             cli.unlock_disks(self.h.fleet, {}, ["fig"], address=self.ways[0][0])
         self.assertEqual(str(caught.exception), self.card)
+
+
+class ImageHelpers(unittest.TestCase):
+    def setUp(self):
+        self.boot = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def shell(self, script, *args, ok=True):
+        result = subprocess.run(["sh", "-c", script, "test", *args], cwd=self.boot, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode == 0, ok, result.stderr)
+        return result.stdout
+
+    def test_timeout_stops_both_builders(self):
+        lock = str(self.boot / "lock")
+        for code in (images.boot_lock(lock) + "boot_lock || exit 1\n", images.lock_conf(lock)):
+            self.assertEqual(self.shell("flock() { return 1; }\n" + code + "echo ran", ok=False), "")
+            self.assertEqual(self.shell(code + 'echo "$KIWI_BOOT_LOCKED"'), "1\n")
+
+    def test_inventory_ignores_backups_and_orders_each_kernel_once(self):
+        for name in ("vmlinuz-6.1", "vmlinuz-6.2", "initramfs-6.1.img", "initramfs-6.10.img", "initramfs-6.4.img.bak", "initramfs-6.5.img.new"):
+            (self.boot / name).touch()
+        script = images.kernels(str(self.boot), "initramfs-", ".img")
+        self.assertEqual(self.shell(script + "t=. boots=6.1; kernels; cat order"), "6.2\n6.10\n6.1\n")
+
+    def test_marks_follow_inputs_and_the_public_key(self):
+        hook = images.sum_hook("settings", "host_key", marks="/etc/marks", public="head -n 1 \"$k\"")
+        (self.boot / "settings").write_text("one")
+        key = self.boot / "host_key"
+        key.write_text("ssh-first\nprivate")
+        mark = self.shell(hook, "sum").strip()
+        key.write_text("ssh-first\nother")
+        self.shell("DESTDIR=.\n" + hook)
+        self.assertTrue((self.boot / "etc/marks" / mark).is_file())
+        key.write_text("ssh-second\nother")
+        changed = self.shell(hook, "sum").strip()
+        self.assertNotEqual(mark, changed)
+        (self.boot / "settings").write_text("two")
+        self.assertNotEqual(changed, self.shell(hook, "sum").strip())
+
+    def test_dracut_lists_the_mark_after_the_file_details(self):
+        script = images.inspect_image("lsinitrd") + r'''
+lsinitrd() {
+    echo "-rw------- 1 root root 0 Jan 1 01:00 etc/kiwi-boot/$1"
+    return 0
+}
+t=. i=right now=right
+has
+'''
+        self.shell(script)
+        self.shell(script.replace("i=right", "i=wrong"), ok=False)
+        self.shell(script.replace("return 0", "return 1"), ok=False)
+
+    def test_only_a_complete_private_image_can_replace_the_selected_one(self):
+        old = self.boot / "initrd-1"
+        current = self.boot / "initrd-2"
+        old.write_text("old")
+        current.write_text("current")
+        script = images.private_build(str(self.boot), 'builder "$v" "$i"', "reader") + r'''
+builder() {
+    touch built
+    [ "$1" = 2 ] && [ "$(cat initrd-2)" = current ] || return 1
+    [ "${2%/*/*}" = "$PWD" ] && [ "$(stat -c %a "${2%/*}")" = 700 ] || return 1
+    echo "etc/kiwi-boot/$mark" > "$2"
+    [ "$failure" != build ]
+}
+reader() {
+    cat "$1"
+    [ "$failure" != read ]
+}
+failure=$1 mark=right
+case $failure in
+    space) stat() { case "$*" in *%d*) echo 100 ;; *) echo '1 512' ;; esac; } ;;
+    unknown) stat() { case "$*" in *%d*) echo 100 ;; *) return 1 ;; esac; } ;;
+    inodes) stat() { case "$*" in *%d*) echo 0 ;; *) echo '100 4096' ;; esac; } ;;
+    mark) mark=wrong ;;
+    sync) sync() { return 1; } ;;
+esac
+build_image 2 initrd-2 10 right
+'''
+        for failure in ("space", "unknown", "inodes", "build", "mark", "read", "sync"):
+            with self.subTest(failure=failure):
+                self.shell(script, failure, ok=False)
+                self.assertEqual(current.read_text(), "current")
+                self.assertEqual((self.boot / "built").exists(), failure not in ("space", "unknown", "inodes"))
+                self.assertFalse(list(self.boot.glob(".kiwi-boot.*")))
+        self.shell(script, "")
+        self.assertEqual(current.read_text(), "etc/kiwi-boot/right\n")
+        self.assertEqual(current.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(old.read_text(), "old")

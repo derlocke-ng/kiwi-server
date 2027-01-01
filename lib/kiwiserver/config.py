@@ -1014,8 +1014,8 @@ class Fleet:
         self.warnings += self._groups_on_one()
         if data.get("clients"):         # (desktops: what the network has more of than their kill switch takes in its file)
             from . import clientagent
-            from . import away
-            self.errors += clientagent.tunnel_problems(data["clients"]) + away.problems(data["clients"])
+            from . import away, pcboot
+            self.errors += clientagent.tunnel_problems(data["clients"]) + away.problems(data["clients"]) + pcboot.problems(data["clients"])
             self.warnings += clientagent.killswitch_problems(self)
         b = self.defaults.get("backup") or {}
         if not isinstance(b.get("hosts") or [], list):

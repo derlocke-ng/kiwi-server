@@ -1,0 +1,166 @@
+"""Boot SSH for PCs and laptops. Only the setting is read by the fleet."""
+import base64
+import re
+
+from . import awayboot
+from .targets import _bootimages as images, _bootssh as ssh
+
+
+def setting(block):
+    """Only this PC's own unlock settings can turn Boot SSH on."""
+    unlock = block.get("unlock") if isinstance(block, dict) else None
+    return isinstance(unlock, dict) and unlock.get("ssh") is True
+
+
+def problems(clients):
+    out = []
+    for name, block in (clients.items() if isinstance(clients, dict) else ()):
+        unlock = block.get("unlock") if isinstance(block, dict) else None
+        if isinstance(unlock, dict) and "ssh" in unlock and not isinstance(unlock["ssh"], bool):
+            out.append("Use true or false for clients.%s.unlock.ssh." % name)
+    return out
+
+
+# Like awayboot, render (path, chmod mode, contents) for the builder. The PC supplies
+# its own private host_key in SOURCE. Nothing here installs the files or starts SSH.
+SOURCE = "/etc/kiwi-client/boot"
+BOOT = images.MARKS
+PORT = 2222
+LOCK = "/var/lib/kiwi-client/boot-images.lock"
+NAME = "kiwi-pc-ssh"
+
+
+def _authorized(keys, controller_line):
+    """The control node and every controller get the same forced command."""
+    lines = []
+    for key in keys:
+        fields = key.split() if isinstance(key, str) and key.splitlines() == [key] else []
+        if len(fields) < 2 or fields[0] != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/]{68}", fields[1]):
+            raise ValueError("Supply one Ed25519 public key per line.")
+        if not base64.b64decode(fields[1]).startswith(b"\0\0\0\x0bssh-ed25519\0\0\0 "):
+            raise ValueError("Supply a complete Ed25519 public key.")
+        line = controller_line(key)
+        if line in lines:
+            raise ValueError("List each unlock key only once.")
+        lines.append(line)
+    if not lines:
+        raise ValueError("Supply at least one unlock key.")
+    return "\n".join(lines) + "\n"
+
+
+HOOK = r'''#!/bin/sh
+case ${1:-} in prereqs) echo; exit 0 ;; esac
+set -e
+. /usr/share/initramfs-tools/hook-functions
+d=$DESTDIR
+[ ! -e "$d/usr/sbin/dropbear" ] && [ ! -e "$d/usr/sbin/sshd" ] && [ ! -e "$d/root/.ssh/authorized_keys" ] || exit 1
+# Check the installed build for hybrid key exchange before packaging it.
+LC_ALL=C grep -aqE 'sntrup761x25519-sha512|mlkem768x25519-sha256' /usr/sbin/dropbear
+copy_exec /usr/sbin/dropbear
+copy_exec /usr/bin/dbclient
+[ -x "$d/lib/cryptsetup/askpass" ] && [ -x "$d/bin/busybox" ] || exit 1
+[ -x "$d/bin/cryptroot-unlock" ] || copy_file script /usr/share/cryptsetup/initramfs/bin/cryptroot-unlock /bin/cryptroot-unlock
+install -d -m 0700 "$d@BOOT@" "$d/root/.ssh"
+install -m 0600 @SOURCE@/host_key "$d@BOOT@/host_key"
+install -m 0600 @SOURCE@/authorized_keys "$d/root/.ssh/authorized_keys"
+grep -qs '^root:' "$d/etc/passwd" || echo 'root:*:0:0::/root:/bin/sh' >> "$d/etc/passwd"
+grep -qs '^root:[^:]*:0:0:[^:]*:/root:/bin/sh$' "$d/etc/passwd"
+grep -qs '^root:' "$d/etc/group" || echo 'root:!:0:' >> "$d/etc/group"
+'''.replace("@SOURCE@", SOURCE).replace("@BOOT@", BOOT)
+
+PREMOUNT = r'''#!/bin/sh
+case ${1:-} in prereqs) echo; exit 0 ;; esac
+/usr/sbin/dropbear -F -P /run/kiwi-pc-ssh.pid @OPTIONS@ </dev/null >/dev/null 2>&1 &
+'''.replace("@OPTIONS@", ssh.dropbear_options(PORT, BOOT + "/host_key"))
+
+BOTTOM = r'''#!/bin/sh
+case ${1:-} in prereqs) echo; exit 0 ;; esac
+# Stop the listener and its sessions. The real root may already cover /root.
+for p in /proc/[0-9]*; do
+    [ "$(readlink "$p/exe")" = /usr/sbin/dropbear ] || continue
+    kill "${p##*/}" 2>/dev/null
+done
+exit 0
+'''
+
+
+def _debian(keys):
+    tools = awayboot.TOOLS
+    mark = images.sum_hook(f"{SOURCE}/authorized_keys {tools}/hooks/{NAME} {tools}/scripts/*/{NAME}", SOURCE + "/host_key")
+    return ((SOURCE + "/authorized_keys", 600, _authorized(keys, ssh.dropbear_controller)),
+            (tools + "/hooks/" + NAME, 755, HOOK),
+            (tools + "/scripts/init-premount/" + NAME, 755, PREMOUNT),
+            (tools + "/scripts/local-bottom/" + NAME, 755, BOTTOM),
+            (tools + "/hooks/kiwi-boot-sum", 755, mark),
+            (tools + "/conf.d/" + NAME, 644, images.DEBIAN_CONF + images.lock_conf(LOCK)))
+
+
+# A host-only image may already have a locked root entry. Give just this
+# service the same root entry that the server uses, leaving the console alone.
+SERVICE = """[Unit]
+Description=The PC waits for its disk password.
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+After=systemd-journald.socket
+Before=initrd-switch-root.target
+Conflicts=initrd-switch-root.target shutdown.target
+
+[Service]
+BindReadOnlyPaths=/etc/kiwi-shadow:/etc/shadow
+ExecStart=/usr/sbin/sshd -D -e -f %s/sshd_config
+""" % BOOT
+
+MODULE = r'''#!/bin/bash
+check() {
+    command -v nmcli >/dev/null && require_binaries sshd ssh @REPLY@
+}
+depends() { echo systemd; }
+install() {
+    local d=$initdir s=@SOURCE@
+    # dracut can ignore a return from install. Never finish an incomplete image.
+    dracut_module_included network-manager || exit 1
+    if dracut_module_included sshd; then exit 1; fi
+    [ ! -e "$d/usr/sbin/sshd" ] && [ ! -e "$d/usr/sbin/dropbear" ] || exit 1
+    inst_multiple /usr/sbin/sshd /usr/libexec/openssh/sshd-session /usr/libexec/openssh/sshd-auth \
+        /usr/bin/ssh @REPLY@ /bin/sh grep sed sleep cat || exit 1
+    mkdir -p "$d/var/empty/sshd" "$d/root" "$d/etc/systemd/system/sysinit.target.wants" || exit 1
+    grep -qs '^root:' "$d/etc/passwd" || echo 'root:x:0:0::/root:/bin/sh' >> "$d/etc/passwd" || exit 1
+    grep -qs '^root:' "$d/etc/group" || echo 'root:x:0:' >> "$d/etc/group" || exit 1
+    grep -qs '^sshd:' "$d/etc/passwd" || grep '^sshd:' /etc/passwd >> "$d/etc/passwd" || exit 1
+    grep -qs '^sshd:' "$d/etc/group" || grep '^sshd:' /etc/group >> "$d/etc/group" || exit 1
+    inst_simple "$s/kiwi-shadow" /etc/kiwi-shadow || exit 1
+    inst_simple "$s/kiwi-boot-unlock" @UNLOCK@ || exit 1
+    inst_simple "$s/kiwi-pc-ssh.service" /etc/systemd/system/kiwi-pc-ssh.service || exit 1
+    ln -sfn ../kiwi-pc-ssh.service "$d/etc/systemd/system/sysinit.target.wants/kiwi-pc-ssh.service" || exit 1
+    command install -d -m 0700 "$d@BOOT@" || exit 1
+    command install -m 0600 "$s/host_key" "$s/authorized_keys" "$s/sshd_config" "$d@BOOT@/" || exit 1
+    DESTDIR=$d sh "$s/mark" || exit 1
+}
+'''.replace("@SOURCE@", SOURCE).replace("@BOOT@", BOOT).replace("@REPLY@", ssh.REPLY).replace("@UNLOCK@", ssh.UNLOCK_PATH)
+
+
+def _fedora(keys, source, mapper):
+    name = r"[A-Za-z0-9_+-][A-Za-z0-9._+-]*"
+    if not re.fullmatch(rf"/dev/(?:{name}/)*{name}", source or "") or not re.fullmatch(rf"/dev/mapper/{name}", mapper or ""):
+        raise ValueError("Supply the encrypted root device and its mapper path.")
+    config = ssh.sshd_config(BOOT + "/authorized_keys", host_key=BOOT + "/host_key", port=PORT)
+    config += "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com\n"
+    files = (("authorized_keys", 600, _authorized(keys, ssh.openssh_controller)),
+             ("sshd_config", 600, config), ("kiwi-shadow", 600, ssh.SHADOW + "\n"),
+             ("kiwi-boot-unlock", 755, ssh.boot_unlock(source, mapper) + "\n"), (NAME + ".service", 644, SERVICE))
+    module = "/usr/lib/dracut/modules.d/91kiwi-pc/module-setup.sh"
+    inputs = module + " " + " ".join(SOURCE + "/" + name for name, _, _ in files)
+    mark = images.sum_hook(inputs, SOURCE + "/host_key", public='ssh-keygen -y -P "" -f "$k"')
+    return tuple((SOURCE + "/" + name, mode, text) for name, mode, text in files) + (
+        (SOURCE + "/mark", 755, mark),
+        (module, 755, MODULE),
+        ("/etc/dracut.conf.d/kiwi-pc.conf", 644, 'add_dracutmodules+=" kiwi-pc "\n'))
+
+
+def render(system, keys, *, source=None, mapper=None, network_manager=False):
+    """Render a PC's boot files from its complete set of public unlock keys."""
+    if system not in {"debian", "fedora"} or (system == "fedora" and network_manager is not True):
+        raise ValueError("This PC cannot use Boot SSH with its boot system.")
+    if system == "fedora":
+        return _fedora(keys, source, mapper)
+    return _debian(keys)

@@ -22,6 +22,8 @@ import hashlib
 DIR = "/etc/kiwi-away"
 DRIVERS = ("rndis_host", "cdc_ether", "cdc_ncm")
 PORTS = "7[67][0-9][0-9]"           # the public parts' ports on the masters (unlock.relay_port)
+# An address of a LAN or of the VPN: no master's, whatever its port
+LAN_ADDRESS = r"(10|127|192\.168|169\.254|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.|\[f[cde]"
 
 LOOP = r'''#!/bin/bash
 # Kiwi Agent: in the boot system. While this disk's password is asked for: the network for its Tang servers, and the one away from home is asked too
@@ -73,22 +75,29 @@ try() {         # DISK SLOT: once
     [ -n "$key" ] && printf %s "$key" | answer "$1" && say "$1 unlocked by slot $2"
 }
 declare -A again home homes aways busy
-known() {       # DISK: its Clevis slots, read once: `aways` with the masters' public port, `homes` the others, with their addresses
-    local line
+lan='^http://(@LAN@)'
+known() {       # DISK: its Clevis slots, read until they come: `aways` with nothing but the masters' public port, `homes` the others, with their addresses
+    local list line url urls far all=
     [ -n "${aways[$1]+there}" ] && return 0
+    list=$(clevis luks list -d "$1" 2>/dev/null) && [[ $list == *'"url":'* ]] || return 0
     homes[$1]=; aways[$1]=
     while IFS= read -r line; do
-        if [[ $line =~ \"http://[^\"]*:@PORTS@\" ]]; then aways[$1]+=" ${line%%:*}"
-        elif [[ $line == *'"url":'* ]]; then homes[$1]+=" ${line%%:*}"; home[urls]+=" $(grep -oE '"url":"[^"]*"' <<< "$line" | cut -d'"' -f4 | tr '\n' ' ')"; fi
-    done < <(clevis luks list -d "$1" 2>/dev/null)
+        [[ $line == *'"url":'* ]] || continue
+        urls=$(grep -oE '"url":"[^"]*"' <<< "$line" | cut -d'"' -f4 | tr '\n' ' ') far=yes
+        for url in $urls; do [[ $url =~ ^http://[^/]*:@PORTS@/*$ ]] && ! [[ $url =~ $lan ]] || far=; done
+        if [ -n "$far" ]; then aways[$1]+=" ${line%%:*}"; all+=" $urls"; else homes[$1]+=" ${line%%:*}"; home[urls]+=" $urls"; fi
+    done <<< "$list"
+    # (a Tang server at home may have such a port, and a name: where there is no other slot, it is for home too)
+    [ -n "${homes[$1]}" ] || { homes[$1]=${aways[$1]}; home[urls]+=$all; }
 }
-at_home() {     # does a Tang server for home answer from here? Asked again after 30 s
+at_home() {     # does a Tang server for home answer from here? Asked again after 30 s, in the first minute after 5 s while none does
     local u p; local -a pids=()
+    [ -n "${home[urls]:-}" ] || return 1        # (its slots could not be read yet: no answer to keep)
     [ "$(up)" -lt "${home[next]:-0}" ] && return "${home[no]}"
     home[no]=1
     for u in ${home[urls]}; do curl -sg -o /dev/null --connect-timeout 2 --max-time 3 "$u/adv" 2>/dev/null & pids+=($!); done
     for p in "${pids[@]}"; do wait "$p" && home[no]=0; done
-    home[next]=$(($(up) + 30)); return "${home[no]}"
+    home[next]=$(($(up) + (home[no] && $(up) - first < 60 ? 5 : 30))); return "${home[no]}"
 }
 address() {     # CARD: one by DHCP, with its way out and DNS (@DIR@/dhcp)
     udhcpc -i "$1" -n -q -t 3 -T 1 -s @DIR@/dhcp >/dev/null 2>&1 && say "$1 has an address"
@@ -153,7 +162,7 @@ while sleep "$pause"; do
         done
     done
 done
-'''.replace("@PORTS@", PORTS).replace("@DIR@", DIR).replace("@DRIVERS@", "|".join(DRIVERS))
+'''.replace("@PORTS@", PORTS).replace("@LAN@", LAN_ADDRESS).replace("@DIR@", DIR).replace("@DRIVERS@", "|".join(DRIVERS))
 
 DHCP = r'''#!/bin/sh
 # udhcpc's script (loop): the address of a card, its way out and its DNS servers

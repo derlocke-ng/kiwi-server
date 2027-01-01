@@ -30,11 +30,11 @@ class TestTheLoop(unittest.TestCase):
         self.t = self.enterContext(tempfile.TemporaryDirectory())
         for d in ("bin", "sys", "ask", "run", "lib", "net"):
             os.makedirs(os.path.join(self.t, d))
-        self.w("bin/clevis", "#!/bin/sh\necho x >> %s/listed\ncat %s/slots\n" % (self.t, self.t))
+        self.w("bin/clevis", '#!/bin/sh\necho x >> %s/listed\n[ ! -e %s/fails ] || [ "$(wc -l < %s/listed)" -gt 3 ] || exit "$(cat %s/fails)"\ncat %s/slots\n' % ((self.t,) * 5))
         self.w("slots", SLOTS)
         self.w("bin/clevis-luks-common-functions", 'clevis_luks_unlock_device_by_slot() {\n    echo "$2" >> %s/asked\n    [ ! -e "%s/hangs.$2" ] || sleep 20\n'
                '    [ -e "%s/opens.$2" ] && echo the-key\n}\n' % (self.t, self.t, self.t))
-        self.w("bin/curl", '#!/bin/bash\necho "${@: -1}" >> %s/probed\n[ -e %s/home ]\n' % (self.t, self.t))
+        self.w("bin/curl", '#!/bin/bash\necho "${@: -1}" >> %s/probed\n[ -e %s/home ] || { [ ! -e %s/home.next ] || mv %s/home.next %s/home; exit 1; }\n' % ((self.t,) * 5))
         self.w("bin/ip", '#!/bin/bash\necho "$*" >> %s/ip\ncase "$*" in "-4 route show default") cat %s/route 2>/dev/null ;; *"addr show dev"*) cat %s/address."$6" 2>/dev/null ;; *"addr show"*) cat %s/address.* 2>/dev/null ;; esac\nexit 0\n' % ((self.t,) * 4))
         self.w("bin/udhcpc", '#!/bin/bash\necho "$*" >> %s/dhcp\n[ -e %s/lease ] && echo default > %s/route\n' % (self.t, self.t, self.t))
         for name in ("mount", "nmcli", "systemctl", "pidof"):
@@ -159,6 +159,51 @@ class TestTheLoop(unittest.TestCase):
             self.w(f, "")
         self.run_loop("phone", until="replied")
         self.assertEqual(set(self.read("asked").split()), {"1"})
+
+    def test_a_tang_server_at_home_with_a_port_like_the_masters(self):
+        """Its port alone made its slot one for away from home, which nobody asks at home: such a PC waited for its password (outside review)."""
+        line = '%d: sss \'{"t":1,"pins":{"tang":[%s]}}\'\n'
+        home, name, usual, far = ('{"url":"%s"}' % u for u in ("http://192.168.2.30:7675", "http://ring.example.net:7675", "http://192.168.2.31:7500", "http://a.example.org:7675"))
+        self.ask()
+        self.card("enx0", 1, 7)
+        os.symlink("/drivers/cdc_ncm", self.t + "/net/enx0/device/driver")
+        self.w("bin/udhcpc", '#!/bin/sh\necho "2: enx0 inet 192.168.2.77/24" > %s/address.enx0\n' % self.t)
+        self.w("home", "")
+        for slots, want in ((line % (1, home), "1"), (line % (1, name), "1"), (line % (1, usual + "," + name), "1"), (line % (1, home) + line % (31, far), "1"),
+                            (line % (1, '{"url":"http://[fd00::30]:7675"}') + line % (31, far), "1")):
+            self.w("slots", slots)
+            self.run_loop("phone", until="asked")
+            self.assertEqual(set(self.read("asked").split()), {want}, slots)
+            os.remove(self.t + "/asked")
+        os.remove(self.t + "/home")                                                                 # (and away from home the public one alone)
+        self.w("slots", line % (1, home) + line % (31, far))
+        self.w("route", "default via 10.0.0.1\n")
+        self.run_loop("nm", until="asked")
+        self.assertEqual(set(self.read("asked").split()), {"31"})
+
+    def test_a_list_that_fails_or_is_empty_is_asked_for_again(self):
+        for rc in ("1", "0"):
+            self.ask()
+            for f in ("home", "opens.1"):
+                self.w(f, "")
+            self.w("fails", rc)
+            self.w("route", "default via 192.168.2.1\n")
+            self.run_loop("nm", until="replied")
+            self.assertEqual(set(self.read("asked").split()), {"1"}, rc)
+            for f in ("asked", "replied", "listed", "sck"):
+                os.remove(os.path.join(self.t, f))
+
+    def test_a_tang_server_that_comes_later_is_found_within_seconds(self):
+        """A home router or a Tang server that starts beside the PC: the first no counted for half a minute."""
+        self.ask()
+        for f in ("home.next", "opens.1"):
+            self.w(f, "")
+        self.w("route", "default via 192.168.2.1\n")
+        began = time.monotonic()
+        self.run_loop("nm", until="replied")
+        self.assertLess(time.monotonic() - began, 15)
+        self.assertEqual(self.read("probed").split(), ["http://192.168.2.30:7500/adv"] * 2)
+        self.assertIn("1", self.read("asked").split())
 
     def test_a_usb_lan_lease_without_a_gateway_opens_only_at_home(self):
         self.ask()

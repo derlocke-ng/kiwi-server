@@ -23,6 +23,7 @@ Agent = type("Agent", (unittest.TestCase,), {k: v for k, v in vars(test_clients.
 HOME = {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.30:7500", "adv": {"payload": "home"}}]}}
 HOME_2 = {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.30:7500", "adv": {"payload": "home-new"}}]}}
 AWAY = {"t": 1, "pins": {"tang": [{"url": "http://vpn.example.org:%s" % PORT, "adv": {"payload": "away"}}]}}
+OWN = {"t": 1, "pins": {"tang": [{"url": "http://10.1.2.3:80", "adv": {"payload": "own"}}]}}        # (a binding that a person made)
 AWAY_2 = {"t": 1, "pins": {"tang": [{"url": "http://vpn.example.org:%s" % PORT, "adv": {"payload": "away-new"}}]}}
 
 DISK = r'''#!%(python)s
@@ -38,9 +39,12 @@ def keep(): json.dump(disk, open(at + "/slots", "w"))
 def cut(what):       # (a power cut right after it)
     if there("cut." + what): os.remove(at + "/cut." + what); os.kill(os.getppid(), 9)
 if a[0] == "encrypt":
+    if there("breaks"): open(at + "/broken.dump", "w")       # (the room is measured with this: the dump after it breaks off)
+    print("j" * (int(open(at + "/size.new").read()) if there("size.new") else size))
+elif a[:2] == ["token", "export"]:
     print("j" * size)
 elif a[0] == "luks" and a[1] == "list":
-    if there("no.list"): sys.exit(1)
+    if there("no.list") or there("no.list.both") and {"30", "31"} <= set(disk): sys.exit(1)
     for n in sorted(disk, key=int):
         if disk[n][1]: print("%%s: sss '%%s'" %% (n, json.dumps(fake_token.shown(disk[n][1]))))
 elif a[0] == "luks" and a[1] == "pass":
@@ -65,6 +69,7 @@ elif a[0] == "luksDump":
         body = json.dumps({"keyslots": {}, "tokens": {}})
         print(body + "x" * (600 + sum(size + 448 for k, c in disk.values() if c) - len(body)))
     else:
+        if there("broken.dump"): os.remove(at + "/broken.dump"); print("Version: 2"); sys.exit(1)
         print("Version: 2\nMetadata area: 16384 [bytes]\nKeyslots:\n" + "".join("  %%s: luks2\n\tKey: 512 bits\n" %% n for n in sorted(disk, key=int)) + "Tokens:\n" +
               "".join("  %%s: clevis\n\tKeyslot:    %%s\n" %% (n, n) for n in sorted(disk, key=int) if disk[n][1]) + "Digests:")
 elif a[0] == "luksUUID":
@@ -220,15 +225,60 @@ class TestTheDisk(Agent):
     def test_a_power_cut_while_it_is_bound(self):
         self.w("cut.bind", "")
         self.profiled(away=AWAY, rc=-9)
-        self.assertEqual((self.disk()["31"], self.read("state/away.slot"), self.read("state/away.rollback")), ("away", "", "31\n"))
+        self.assertEqual((self.disk()["31"], self.read("state/away.slot"), self.read("state/away.rollback").split("\n")[0]), ("away", "", "31"))
         self.later()
         self.run_agent()
         self.run_agent()
         self.assertEqual((self.disk(), self.read("state/away.slot"), self.read("state/away.rollback")),
                          ({"0": "password", "1": "home", "31": "away"}, "31\n", ""))
 
+    def test_a_cut_after_the_one_before_went_and_nothing_answers_at_home(self):
+        """The new one is the only one for away from home then: it was removed with the next start, and could not be made again there."""
+        self.profiled(away=AWAY)
+        self.w("cut.unbind", "")
+        self.profiled(away=AWAY_2, rc=-9)
+        self.w("silent", "")
+        want = ({"0": "password", "1": "home", "30": "away-new"}, "30\n", "", hashlib.sha256(self.text(AWAY_2).encode()).hexdigest()[:12])
+        for _ in range(3):
+            self.later()
+            self.run_agent()
+            self.assertEqual((self.disk(), self.read("state/away.slot"), self.read("state/away.rollback"), self.facts()["away_to"]), want)
+        self.assertEqual(self.read("bound").split(), ["31", "30"])
+
+    def test_taking_it_over_is_cut_off_too(self):
+        """Both notes name the same slot then: it is no leftover of itself."""
+        self.profiled(away=AWAY)
+        self.w("state/away.rollback", "31\n%s\nhttp://vpn.example.org:%s\n" % (self.read("state/away.sum").strip(), PORT))
+        self.w("silent", "")
+        self.run_agent()
+        self.assertEqual((self.disk(), self.read("state/away.slot"), self.read("state/away.rollback")), ({"0": "password", "1": "home", "31": "away"}, "31\n", ""))
+
+    def test_a_binding_of_somebody_else_is_never_removed(self):
+        """A dump that broke off after its first line showed every slot as free, and the one that was in there went with the rollback."""
+        self.disk({"0": ["my-own", None], "1": ["key-home", HOME], "31": ["key-own", OWN]})
+        self.w("breaks", "")
+        self.profiled(away=AWAY)
+        for _ in range(2):
+            self.later()
+            self.run_agent()
+            self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "own"})
+        os.remove(self.t + "/breaks")
+        self.later()
+        self.run_agent()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "30": "away", "31": "own"})
+        self.profiled()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "own"})
+
+    def test_a_number_that_somebody_else_has_by_now(self):
+        """Shut off before the binding was made, and a person bound the disk themselves since: the note names their slot."""
+        self.w("state/away.json", self.text(AWAY))
+        self.w("state/away.rollback", "31\n%s\nhttp://vpn.example.org:%s\n" % ("0" * 64, PORT))
+        self.disk({"0": ["my-own", None], "1": ["key-home", HOME], "31": ["key-own", OWN]})
+        self.run_agent()
+        self.assertEqual((self.disk()["31"], self.read("state/away.rollback")), ("own", ""))
+
     def test_a_power_cut_after_the_one_before_went(self):
-        """Its old number is free then, so the next one gets it: that is no old one to be removed."""
+        """The new one stays, and is the one for away from home from then on."""
         self.profiled(away=AWAY)
         self.w("cut.unbind", "")
         self.profiled(away=AWAY_2, rc=-9)
@@ -237,7 +287,7 @@ class TestTheDisk(Agent):
         self.run_agent()
         self.run_agent()
         self.assertEqual((self.disk(), self.read("state/away.slot"), self.facts()["away_to"]),
-                         ({"0": "password", "1": "home", "31": "away-new"}, "31\n", hashlib.sha256(self.text(AWAY_2).encode()).hexdigest()[:12]))
+                         ({"0": "password", "1": "home", "30": "away-new"}, "30\n", hashlib.sha256(self.text(AWAY_2).encode()).hexdigest()[:12]))
 
     def test_an_os_image_without_the_part_gets_no_slot(self):
         """Clevis there asks for both slots in turn, the first time before there is a network: at home the public port opened the disk (lab)."""
@@ -306,6 +356,47 @@ class TestTheDisk(Agent):
         self.assertIn("away", self.disk().values())
         self.assertIsNone(self.facts().get("away_full"))
 
+    def test_a_policy_that_never_fits_costs_nothing(self):
+        """The one for away from home made room for it, and only then the header was found to be too small all the same."""
+        self.w("size", "3000")
+        self.profiled(away=AWAY)
+        self.w("size.new", "9000")
+        for home, away_ in ((HOME, AWAY_2), (HOME_2, AWAY)):
+            self.profiled(home=home, away=away_)
+            self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
+            self.assertEqual(self.read("bound").split(), ["31"])
+
+    def test_the_word_about_a_full_header_goes(self):
+        """With the next policy that fits, and before that only for the policy that did not."""
+        self.w("size.new", "12000")
+        self.profiled(away=AWAY)
+        self.assertTrue(self.facts().get("away_full"))
+        self.w("state/away.json", self.text(AWAY_2))
+        self.assertIsNone(self.facts().get("away_full"))
+        os.remove(self.t + "/size.new")
+        self.profiled(away=AWAY_2)
+        self.assertEqual((self.disk()["31"], self.facts().get("away_full"), self.read("state/away.full")), ("away-new", None, ""))
+
+    def test_by_hand_a_wrong_password_costs_nothing(self):
+        """`bind` again, with a header that has room for one more only when the one for away from home goes."""
+        self.w("bin/id", '#!/bin/bash\n[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n', 0o755)
+        self.w("bin/apt-get", "#!/bin/sh\nexit 0\n", 0o755)
+        self.w("size", "4000")
+        self.profiled(away=AWAY)
+        self.w("state/unlock.json", self.text(HOME_2))
+        for more, pipe in ((("--stdin",), "wrong"), ((), "wrong\n")):
+            r = self.by_hand(*more, said=pipe)
+            self.assertEqual((r.returncode, self.disk()), (1, {"0": "password", "1": "home", "31": "away"}), r.stderr)
+            self.assertIn("That password does not open the disk.", r.stderr)
+        r = self.by_hand(said="my-own\n")
+        self.assertEqual((r.returncode, sorted(self.disk().values())), (0, ["home", "home-new", "password"]), r.stderr)
+
+    def by_hand(self, *more, said=""):
+        with open(self.t + "/by-hand", "w") as f:
+            f.write(self.script)
+        return subprocess.run(["bash", self.t + "/by-hand", "bind", *more], input=said, capture_output=True, text=True, timeout=60,
+                              env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]))
+
     def test_a_change_that_fails_leaves_the_one_that_opens(self):
         self.profiled(away=AWAY)
         self.w("refuses", "")
@@ -318,7 +409,7 @@ class TestTheDisk(Agent):
         both = {"0": "password", "1": "home", "30": "away-new", "31": "away"}
         self.assertEqual(self.disk(), both)
         self.assertEqual(self.read("state/away.slot"), "31\n")
-        self.assertEqual(self.read("state/away.rollback"), "30\n")
+        self.assertEqual(self.read("state/away.rollback").split("\n")[0], "30")
         self.assertIn("The disk still has both bindings", self.read("logged"))
         for _ in range(2):
             self.later()
@@ -336,12 +427,16 @@ class TestTheDisk(Agent):
         self.profiled(away=AWAY)
         self.w("no.list", "")
         self.profiled(away=AWAY_2)
+        self.assertEqual((self.disk(), self.read("state/away.rollback")), ({"0": "password", "1": "home", "31": "away"}, ""))      # (none is free for sure)
+        os.rename(self.t + "/no.list", self.t + "/no.list.both")
+        self.later()
+        self.run_agent()
         self.assertEqual(self.disk(), {"0": "password", "1": "home", "30": "away-new", "31": "away"})
-        self.assertEqual(self.read("state/away.rollback"), "30\n")
+        self.assertEqual(self.read("state/away.rollback").split("\n")[0], "30")
         self.later()
         self.run_agent()
         self.assertEqual(self.read("bound").split(), ["31", "30"])
-        os.remove(self.t + "/no.list")
+        os.remove(self.t + "/no.list.both")
         self.later()
         self.run_agent()
         self.assertEqual(self.disk(), {"0": "password", "1": "home", "30": "away-new"})
@@ -384,6 +479,16 @@ class TestTheDisk(Agent):
         self.assertFalse(os.path.exists(self.t + "/sys/initramfs-tools/hooks/kiwi-away"))
         self.assertEqual(self.read("made"), "-u -k all\n" * 2)
 
+    def test_leaving_stops_when_the_bindings_cannot_be_read(self):
+        self.ready_to_leave()
+        self.w("state/unlock.before", "0 1 31 \n%s\n1\n" % ("0" * 64))
+        self.w("no.list", "")
+        self.run_agent("leave", rc=1)
+        self.assertEqual((self.disk(), bool(self.read("state/boot.sum"))), ({"0": "password", "1": "home", "31": "away"}, True))
+        os.remove(self.t + "/no.list")
+        self.run_agent("leave")
+        self.assertEqual(self.disk(), {"0": "password"})
+
     def test_leaving_keeps_the_only_way_in(self):
         self.ready_to_leave()
         slots = json.loads(self.read("slots"))
@@ -419,7 +524,7 @@ class TestTheDisk(Agent):
         self.w("state/disk.said", "")
         self.run_agent("leave", rc=1)
         self.assertIn("The disk still has both bindings", self.read("logged"))
-        self.assertEqual(self.read("state/away.rollback"), "30\n")
+        self.assertEqual(self.read("state/away.rollback").split("\n")[0], "30")
         os.remove(self.t + "/keeps")
         self.run_agent("leave")
         self.assertEqual(self.disk(), {"0": "password"})

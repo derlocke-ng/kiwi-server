@@ -526,7 +526,7 @@ print(json.dumps(clientagent.unlock_tree(P + '-pc', fleet.raw['clients'][P + '-p
     unlocked; kiwi unlock "$L/fleet.yaml" $P-m --bind --quiet 2>&1 | sed 's/^/    /'
 }
 
-NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_off_away tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind public_up public"        # (a network with its control node: net_up first)
+NET_STEPS="net_up agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_off_away tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind public_up public public_cut"        # (a network with its control node: net_up first)
 STEPS="bound boot_ssh boot_ssh_gone boot_ssh_way boot_ssh_switch automatic on_demand data_locked unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two two_proof two_rotate rotate rotate_one removed data_disk groups"
 
 # ---- a data disk of the machine (docs/design/disks.md): a third disk, in LUKS with its LUKS password, in its role's table as the
@@ -1977,7 +1977,7 @@ pc_two() { pc_now; pc 's=/var/lib/kiwi-client; [ -s $s/away.slot ] && [ "$(clevi
 pc_one_slot() { pc_now; pc 's=/var/lib/kiwi-client; [ ! -s $s/away.slot ] && [ "$(clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1) | wc -l)" = 1 ]'; }
 page_waits() { LINES_SAID=0 page say /desktops/$P-pc >/dev/null; grep -o "[A-Z][a-z ]*unlock, away from home" "$L/page.txt" | head -n 1 > "$L/waits.txt"; [ -s "$L/waits.txt" ]; }
 pc_key() { on $N.20 "podman exec kn-tang-$1 sh -c 'cat /db/machines/$P-pc.thp; echo; ls /db/machines | grep -c \"^$P-pc.old\"'" 2>/dev/null | tr '\n' ' '; }      # RING: its key there, and how many files of the one before
-pc_finished() { [[ $(pc_key home) == *" 0 " && $(pc_key home) != "$1" ]]; }
+pc_finished() { pc_finished_at home "$1"; }
 no_home() { [ "$(pc "curl -s -m 3 -o /dev/null -w '%{http_code}' http://$N.20:7500/adv")" = 000 ]; }
 pc_waits_away() {       # it is somewhere else, waits, and only Unlock disk opens it
     local o w p; pc_cut; w=$(boot_only 60); p=$(within 120 page_waits); kiwi unlock "$L/fleet.yaml" $P-pc >/dev/null 2>&1
@@ -2008,6 +2008,36 @@ step_public() {
     ! on $N.20 "podman ps -a --format '{{.Names}}'" | grep -qx kn-tang-home-public; check $? "its container is gone"
     pc_cut; o=$(opens 120); check $? "at home: it opens by itself ($o)"
 }
+# the PC's own clevis, which stops at the binding that goes (/run/cut-here: before|after, its slot). The next start knows nothing of it
+pc_hook() {     # before|after SLOT
+    pc "printf '%s\n' '#!/bin/bash' 'read -r at old 2>/dev/null < /run/cut-here || exec /usr/bin/clevis \"\$@\"' \
+        'if [[ \"\$* \" == \"luks unbind \"*\" -s \$old \"* ]]; then [ \$at = before ] || /usr/bin/clevis \"\$@\" </dev/null; : > /run/at-cut; sleep 3000; fi' \
+        'exec /usr/bin/clevis \"\$@\"' > /usr/local/bin/clevis; chmod 0755 /usr/local/bin/clevis; echo '$1 $2' > /run/cut-here"; }
+step_public_cut() {
+    say "== A power cut while the binding for away from home is replaced"
+    local ON_CTL=1 M=$PC PORT at o s k old
+    home_port open; PORT=$(pub_port); M=$PC opens 60 >/dev/null || pc_type
+    # (its agent has this checkout's version by now, maybe not its text: it fetches it as an older one)
+    pc "sed -i 's/^VERSION=[0-9]*$/VERSION=75/' /usr/local/sbin/kiwi-client-agent"; s=$(within 300 pc_new_text); check $? "its agent is this checkout's ($s)"
+    [ "$(stranger adv)" = 200 ] || kiwi ring "$L/fleet.yaml" home public 2>&1 | tail -n 1 | command cut -c1-200
+    kiwi unlock "$L/fleet.yaml" $P-pc --away automatic 2>&1 | tail -n 1 | command cut -c1-160; s=$(within 500 pc_two); check $? "Away from home is Automatic ($s): $(pc_slots)"
+    for at in before after; do
+        old=$(pc 'cat /var/lib/kiwi-client/away.slot'); o=$(pc_slots) k=$(pc_key home-public); pc_hook $at "$old"
+        kiwi rotate "$L/fleet.yaml" tang $P-pc 2>&1 | tail -n 1 | command cut -c1-200
+        s=$(within 500 pc "test -e /run/at-cut"); check $? "a new Tang key for it: its agent is at the old binding, slot $old ($s, $at it goes)"
+        echo "     $(pc_slots); noted: $(pc "head -n 1 /var/lib/kiwi-client/away.rollback")"
+        pc_cut; s=$(opens 200); check $? "power off and on, at home: it opens by itself ($s)"
+        s=$(within 500 pc_rotated "$o"); check $? "its agent comes to an end: one for home, one for away ($s): $(pc_slots)"
+        pc '! test -e /var/lib/kiwi-client/away.rollback'; check $? "...and nothing is left to settle"
+        s=$(within 900 pc_finished_at home-public "$k"); check $? "the key before is gone at the public part ($s)"
+        home_port shut; pc_cut; s=$(opens 200); check $? "away from home it opens by itself ($s, $(pc_by))"; home_port open
+    done
+    pc "rm -f /usr/local/bin/clevis"
+    kiwi unlock "$L/fleet.yaml" $P-pc --away off 2>&1 | tail -n 1 | command cut -c1-160; s=$(within 300 pc_one_slot); check $? "Off: one binding is left ($s): $(pc_slots)"
+    kiwi ring "$L/fleet.yaml" home private >/dev/null 2>&1; pc_cut; s=$(opens 120); check $? "at home it opens by itself ($s)"
+}
+pc_new_text() { pc_now; [ "$(pc "sha256sum < /usr/local/sbin/kiwi-client-agent")" = "$(python3 -B -c "import sys; sys.path.insert(0, '$top/lib'); from kiwiserver import clientagent as c; print(c.SCRIPT % {'dir': c.DIR, 'version': c.VERSION, 'cil': c.CIL}, end='')" | sha256sum)" ]; }
+pc_finished_at() { [[ $(pc_key "$1") == *" 0 " && $(pc_key "$1") != "$2" ]]; }
 pc_rotated() { pc_two || return 1; local n; n=$(pc 's=/var/lib/kiwi-client; cat $s/unlock.slot $s/away.slot | tr "\n" " "'); [[ $1 != "home ${n%% *}, "* && $1 != *", away $(echo $n | command cut -d' ' -f2), "* ]]; }
 pc_free() { pc_now; [ -z "$(pc 'clevis luks list -d $(blkid -t TYPE=crypto_LUKS -o device | head -n 1)')" ]; }
 

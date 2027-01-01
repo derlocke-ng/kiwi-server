@@ -802,7 +802,7 @@ class Offboarding:
                 entry = self._entry(rec["name"], fresh=True)
                 if entry is None and s["state"] == "ok" and "disabled" in s:
                     return
-                pid = _pid((entry.get("uuid") or [""])[0]) if entry else ""
+                pid = _pid(((entry or {}).get("uuid") or [""])[0])       # (gone, and nobody knows its id: no app's reply is surely about it)
             kept = fleetstate.read(self.c.fleet_dir, strict=True).get("people") or {}
             if peoplemod.enabled_again(kept, rec["name"], pid):
                 self._step(rec["name"], "account", only=s["state"], state="failed", disabled=None, waits=[], at=now,

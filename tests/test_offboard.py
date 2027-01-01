@@ -458,7 +458,7 @@ class OffboardTest(WebBase):
         if argv[0] == "disable":
             return {"active": False}
         if argv[0] == "member":             # (off: out of the admins)
-            self.people = [person(argv[2]) if p["name"] == [argv[2]] else p for p in self.people]
+            self.people = [dict(person(argv[2]), **{k: p[k] for k in ("uuid",) if k in p}) if p["name"] == [argv[2]] else p for p in self.people]
 
     def start(self, action, hosts=(), user="admin", module="", **kw):
         jid = "j%d" % (len(self.jobs) + 1)

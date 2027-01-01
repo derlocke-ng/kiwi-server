@@ -44,10 +44,6 @@ class NotKnown(KiwiError):
     """The accounts did not say who there is: nothing may follow from that."""
 
 
-class Changed(NotKnown):
-    """Somebody was enabled, disabled or deleted while the accounts were asked: their answer may be from before it."""
-
-
 def _day(now):
     return time.strftime("%Y-%m-%d", time.gmtime(now))
 
@@ -419,30 +415,24 @@ def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=N
     run_, reach_, at, now = run or remote.run, reach or remote.reach, now, now or time.time()
     key, script, _client = KINDS[public]
     found = apps(hosts, public)
+    before = state().get(key) or {}
     active = set()
 
     def update(s):
         kept = s.setdefault(key, {})
         # An accounts command can finish while the list is on its way. Its request belongs to the next read.
         if any(kept.get(k) != before.get(k) for k in ("asked", "back", "gone")):
-            raise Changed("The accounts changed during the check. Kiwi will check again.")
+            raise NotKnown("The accounts changed during the check. Kiwi will check again.")
         active.update(look(kept, answer, at, "" if public else play_group(hosts)))
         if erased:
             forget(kept, erased, answer)
 
     cmd = 'S=$(ls /home/*/docker/kiwi/%s.sh /var/home/*/docker/kiwi/%s.sh 2>/dev/null | head -1); sudo sh "$S" people' % (script, script)
     try:
-        for left in (2, 1, 0):
-            before = state().get(key) or {}
-            answer = run_(reach_(accounts, ssh), cmd, timeout=300).decode(errors="replace").strip().splitlines()
-            answer, unknown = answer[-1] if answer else "", ""
-            # (as late as the answer: a login made while they were asked ends too)
-            try:
-                change(update)
-                break
-            except Changed:
-                if not left:
-                    raise
+        answer = run_(reach_(accounts, ssh), cmd, timeout=300).decode(errors="replace").strip().splitlines()
+        answer, unknown = answer[-1] if answer else "", ""
+        # (as late as the answer: a login made while they were asked ends too)
+        change(update)
     except KiwiError as e:
         unknown = str(e).splitlines()[0][:200] if str(e) else "The accounts app does not answer"
         change(lambda s: s.setdefault(key, {}).update(unread={"why": unknown, "since": (

@@ -9740,8 +9740,10 @@ def make_app(control: Control):
             return login_page()
         if not scimmod.NAME.fullmatch(name):
             return went(request, "/accounts", error="Choose an account.")
-        unreachable = public or name in control.unreachable(control.persons().accounts() or [])
-        return shared_place(request, "/accounts", uimod.account_link_place(name, bool(public), unreachable))
+        is_public = public == "1"
+        people = [] if is_public else [p for p in control.persons().accounts() or [] if p["name"] == name]
+        unreachable = not people or name in control.unreachable(people)
+        return shared_place(request, "/accounts", uimod.account_link_place(name, is_public, unreachable))
 
     @app.get("/accounts/display/{name}")
     def account_display_page(request: Request, name: str):

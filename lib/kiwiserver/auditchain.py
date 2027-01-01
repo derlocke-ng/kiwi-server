@@ -70,7 +70,7 @@ def last_hash(path):
                 if back == size or any(x.strip() for x in lines[1:]):
                     break
                 back = min(size, back * 2)
-    except OSError:
+    except FileNotFoundError:
         return ""
     return next((line_hash(x) for x in reversed(lines) if x.strip()), "")
 
@@ -88,9 +88,12 @@ def append(path, fields, key):
     this returns: a power cut of the control node took the newest entries with it (lab, 29 Dec 2026)."""
     torn = _torn(path)
     text = entry(dict(fields, torn=torn) if torn else fields, last_hash(path), key)
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as fh:
-        fh.write(("\n" if torn else "") + text + "\n")
-        fh.flush()
+    data = (("\n" if torn else "") + text + "\n").encode()
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab", buffering=0) as fh:
+        start = fh.tell()
+        if fh.write(data) != len(data):
+            fh.truncate(start)
+            raise OSError("The audit log could not be updated.")
         os.fsync(fh.fileno())
 
 
@@ -107,7 +110,7 @@ def _torn(path):
                     return size - (begin + found + 1)
                 at = begin
             return size
-    except OSError:
+    except FileNotFoundError:
         return 0
 
 

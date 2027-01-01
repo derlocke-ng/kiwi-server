@@ -6383,7 +6383,7 @@ class Control:
         """audit for a line that others hear of (odd): when the disk takes none now, the loop writes it as soon as it does (_say_owed)."""
         try:
             self.audit(user, what, **more)
-        except OSError as e:
+        except (OSError, util.LockBusy) as e:
             util.warn("control: Activity takes the line later (%s): %s" % (e, what))
             self._owed.append((user, what, more))
 
@@ -6933,7 +6933,8 @@ class Control:
             del more["person"]
         line = dict({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": user, "what": what}, **more)
         path = os.path.join(self.dir, "audit.jsonl")
-        with self._audit_lock:
+        # Direct commands use the same directory lock. Keep it through the replacement of an old log.
+        with util.dir_lock(self.dir), self._audit_lock:
             auditchain.append(path, line, None if self.locked() else auditchain.key_from_seed(self.fleet_dir))
             try:
                 self._audit_drop_old(path)
@@ -9702,12 +9703,14 @@ class Control:
             self._roles_looked = 0      # (the next tick looks: what a read under way just then kept is set right)
         if words[:1] == ["link"] and said.get("link"):
             name, public, person = words[1], "--public" in argv, self.person_of(user)
-            own = user == "account:" + name or person == name
+            # Keep a shared computer's claim for the audit log only.
+            personal = person if person and self.controller_persons().get(user) == person else ""
+            own = not public and (user == "account:" + name or personal == name)
             sent = False
             if not (own or user == "control" or "--no-tell" in argv):
                 from . import ui
                 try:
-                    sent = not public and self._tell_link(name, user, person, said, before)
+                    sent = not public and self._tell_link(name, user, personal, said, before)
                 except (OSError, KiwiError, ValueError, TypeError, KeyError, AttributeError):
                     # The link is already valid. Keep its one copy even when the notice could not be saved.
                     pass
@@ -16438,19 +16441,30 @@ class Control:
     ODD_HOURS = 24
     WRONG_IN_A_ROW = 5
 
-    def unreachable(self, people):
-        """People without a page role or a personal controller that can read their own list."""
+    def _link_owners(self):
+        """People whose personal controller can read their own list, even without a role."""
         out, barred = self.barred()
-        owners = {p for n, (p, entry) in self._persons_kept().items()
-                  if n not in out and entry.get("id") and entry["id"] == self._ids.get(p, entry["id"])}
-        return [p["name"] for p in people if p["name"] in barred or
-                (p["name"] not in owners and (p.get("off") or not p.get("role")))]
+        return {p for n, (p, entry) in self._persons_kept().items()
+                if n not in out and p not in barred and entry.get("id") and entry["id"] == self._ids.get(p, entry["id"])}
+
+    def _link_logins(self, people=None):
+        """A role only gives access if the account can sign in to this page now."""
+        if not self.account_login():
+            return set()
+        if people is None:
+            people = self.persons().accounts() or []  # May have expired since the last role refresh.
+        barred = self.barred()[1]
+        return {p["name"] for p in people if p.get("role") and not p.get("off") and p["name"] not in barred}
+
+    def unreachable(self, people):
+        readers = self._link_owners() | self._link_logins(people)
+        return [p["name"] for p in people if p["name"] not in readers]
 
     def _read_link_notices(self):
         try:
             rows = json.loads(util.read_text(self._link_path))
             return [(ident, line) for ident, line in rows if isinstance(ident, str) and ident and isinstance(line, dict)
-                    and isinstance(line.get("at"), int) and isinstance(line.get("key"), str) and isinstance(line.get("text"), str)]
+                    and type(line.get("at")) is int and isinstance(line.get("key"), str) and isinstance(line.get("text"), str)]
         except FileNotFoundError:
             return []
         except (OSError, ValueError, TypeError):
@@ -16471,8 +16485,9 @@ class Control:
     def link_account_id(self, name, answer, before):
         """The id at login or link creation. With an older script the id must agree before and after the command."""
         if "account_id" in answer:
-            return answer["account_id"]
-        if before:
+            ident = answer["account_id"]
+            return ident if isinstance(ident, str) and ident else None
+        if isinstance(before, str) and before:
             self.accounts_anew("list")
             if any(p.get("name") == [name] and p.get("uuid") == [before] for p in self.accounts_read("list") or []):
                 return before
@@ -16482,7 +16497,9 @@ class Control:
         ident = self.link_account_id(name, answer, before)
         if ident and name not in self._ids:
             self.roles_read()           # the first link can precede the first scheduled read
-        if not ident or ident != self._ids.get(name) or self.unreachable([{"name": name, "role": self.account_role(name)}]):
+        if not ident or ident != self._ids.get(name):
+            return False
+        if name not in self._link_owners() and name not in self._link_logins():
             return False
         maker = user[8:] if user.startswith("account:") else person or user
         at = int(self.clock())
@@ -16513,8 +16530,7 @@ class Control:
         return [line for owner, line in self._link_notices if owner == ident and now - self.ODD_HOURS * 3600 < line["at"] <= now + 300]
 
     def odd(self, who="", now=None):
-        """[{key, text, at}], newest first: the last day's, 20 at most. Not what `who` did (the phone that asks knows). Before
-        them a credential reset, for as long as it is under way: no line of the log, which others could fill up."""
+        """Private reset notices first, then up to 20 other events from the last day, newest first."""
         from . import timeline
         now = now if now is not None else self.clock()
         # A machine can report a start hours after another that started with it. Sort by start, keeping
@@ -16522,7 +16538,7 @@ class Control:
         seen = [(e["at"] if e.get("what") in ("restarted unasked", "Reboot on Tang loss") and isinstance(e.get("at"), int)
                  else timeline._ts(e.get("when") or e.get("time")), e) for e in reversed(self.audit_tail(1000, ssh=False))]
         seen = sorted(((t, e) for t, e in seen if t and now - self.ODD_HOURS * 3600 <= e.get("found", t) <= now + 300), key=lambda x: x[0])
-        out, wrong, restarts = self.link_notices(who, now), [], []
+        out, wrong, restarts = [], [], []
         for t, e in seen:
             what, host = e.get("what"), (e.get("hosts") or ["A machine"])[0]
             if what == "restarted unasked":
@@ -16561,7 +16577,7 @@ class Control:
             if r["after"]:
                 text = text.rstrip(".") + ". It happened some time since %s." % r["after"]
             out.append({"key": "restart:%d" % r["found"], "at": r["at"], "text": text})
-        return self.cred_reset().odd(who) + sorted(out, key=lambda x: -x["at"])[:20]
+        return self.cred_reset().odd(who) + self.link_notices(who, now) + sorted(out, key=lambda x: -x["at"])[:20]
 
     def emergencies(self):
         """The emergencies told and not taken yet (health.update): [{key, text, since, by}]: a machine

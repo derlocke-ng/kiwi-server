@@ -300,7 +300,9 @@ def _filled(text, words):
 
 def link_outcome(e):
     if e.get("what") in ("accounts: link", "accounts: public link", "accounts: create", "accounts: public create") and "told" in e:
-        return "%s was told." % e["name"] if e["told"] else "%s was not told." % e["name"]
+        name = e.get("name")
+        if isinstance(name, str) and 0 < len(name) <= 40:
+            return "%s was told." % name if e["told"] else "%s was not told." % name
     return ""
 
 

@@ -9861,11 +9861,11 @@ def cmd_accounts(args):
         raise KiwiError("Choose one account.")
     if direct and what == "link" and not (args.to or args.ssh) and to_control_node(fleet.dir):
         from . import controlsync
-        body = {"op": "public-link" if public else "link", "name": rest[0], "tell": not args.no_tell}
+        body = {"op": "public-link" if public else "link", "name": rest[0].strip().lower(), "tell": not args.no_tell}
         shown = controlsync.accounts_connect_api(fleet.dir, body)["shown"]
         if shown.get("warning"):
             util.warn(shown["warning"], "link-unsent")
-        print(json.dumps({"name": rest[0], "link": shown["value"]}))
+        print(json.dumps({"name": body["name"], "link": shown["value"]}))
         return
     if what in ("where", "erase") and not args.jabber:
         return accounts_erase(args, fleet, roles, h, what, rest)
@@ -9964,14 +9964,19 @@ def cmd_accounts(args):
         out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     if direct and what in ("link", "create"):
         from . import ui
-        # The accounts script also gives the control node an id. Keep the command's original answer.
-        with contextlib.suppress(ValueError, TypeError, KeyError, IndexError):
-            answer = json.loads(out.splitlines()[-1])
+        if what == "link" and not args.no_tell:
+            util.warn(ui.LINK_UNSENT, "link-unsent")
+        # Ignore extra SSH output. Only the control node needs the account id.
+        for line in reversed(out.splitlines()):
+            try:
+                answer = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(answer, dict) or not answer.get("name") or "link" not in answer:
+                continue
             audit_local_links(fleet, ("public " if public else "") + what, [answer])
-            if what == "link":
-                out = json.dumps({"name": answer["name"], "link": answer["link"]})
-                if not args.no_tell:
-                    util.warn(ui.LINK_UNSENT, "link-unsent")
+            out = json.dumps({"name": answer["name"], "link": answer["link"]} if what == "link" else answer)
+            break
     if what == "list" and not os.environ.get(util.PARENT_SAVES):
         oauth.report(fleet, ms, h, public, args.ssh)
     if what in ACCOUNT_ACCESS:

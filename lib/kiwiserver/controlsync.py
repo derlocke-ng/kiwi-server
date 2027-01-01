@@ -1070,8 +1070,10 @@ def desktop_remove_api(fleet_dir, name, key=None):
 def accounts_connect_api(fleet_dir, body, key=None):
     api, _key = api_for(fleet_dir, key, timeout=180)
     status, out = api.call("POST", "/api/accounts", body)
-    if status != 200 or out.get("done") != body["op"]:
-        why = "The reset link could not be made." if body["op"] in ("link", "public-link") else "The control node could not connect the app."
+    link = body["op"] in ("link", "public-link")
+    shown = out.get("shown")
+    if status != 200 or out.get("done") != body["op"] or (link and (not isinstance(shown, dict) or not shown.get("value"))):
+        why = "The reset link could not be made." if link else "The control node could not connect the app."
         raise KiwiError(out.get("error") or why)
     return out
 

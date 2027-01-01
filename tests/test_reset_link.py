@@ -8,7 +8,7 @@ from unittest import mock
 import test_controller_person as controllers
 import test_device_person as devices
 from test_kiwiserver import WebBase, _have_web, have
-from kiwiserver import cli, control, controlsync, remote, store, ui, util
+from kiwiserver import auditchain, auditwords, cli, control, controlsync, remote, store, ui, util
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age and the web modules required")
@@ -52,6 +52,8 @@ class ResetLinkTest(WebBase):
             self.assertEqual((shown.get("warning", ""), shown["note"]), (warning, ui.LINK_NOTE))
             once = ui.once_of({}, shown)["shown_once"][0]       # (Kiwi marks it, and the day stays said beside it)
             self.assertEqual((once.get("warning", ""), once["note"]), (warning, ui.LINK_NOTE))
+            for item in ui.accounts({"shown": shown})["parts"][0]["rows"]:
+                self.assertLessEqual(len(item["title"].split()), 3)
 
     def test_api_choice(self):
         self.c.accounts = mock.Mock(return_value=self.answer)
@@ -68,6 +70,7 @@ class ResetLinkTest(WebBase):
 
     def test_page_choice(self):
         self.c.accounts = mock.Mock(return_value=self.answer)
+        self.assertEqual(self.ask("/accounts/link/--public?format=json")[0], 400)
         for look in ("", "?look=classic"):
             self.assertIn('href="/accounts/link/bert"', self.ask("/accounts" + look)[1])
         page = self.ask("/accounts/link/bert")[1]
@@ -82,6 +85,34 @@ class ResetLinkTest(WebBase):
             self.assertIn("token=once", self.ask("/accounts/link", dict(name="bert", csrf=self.csrf, **fields))[1])
             self.c.accounts.assert_called_with("link", "bert", *extra, user="admin")
 
+    def test_warning_on_accounts_page(self):
+        self.c.accounts = mock.Mock(return_value=dict(self.answer, warning=ui.LINK_UNSENT))
+        for mode, look in (("password", "classic"), ("password", "shared"), ("accounts", "classic")):
+            with self.subTest(mode=mode, look=look), mock.patch.object(self.c, "network_mode", return_value=mode):
+                status, page = self.ask("/accounts/link?look=" + look, dict(name="bert", csrf=self.csrf))
+                self.assertEqual(status, 200)
+                self.assertIn(self.answer["link"], page)
+                self.assertEqual(page.count(ui.LINK_NOTE), 1)
+                self.assertEqual(page.count(ui.LINK_UNSENT), 1)
+
+    def test_warning_in_kiwi_server(self):
+        from test_app_changes import gui_part
+        self.c.accounts = mock.Mock(return_value=dict(self.answer, warning=ui.LINK_UNSENT))
+        status, body = self.ask("/accounts/link?format=json", dict(name="bert", csrf=self.csrf))
+        self.assertEqual(status, 200)
+        place = json.loads(body)
+        self.assertNotIn(self.answer["link"], str(place["place"]))
+        once, = place["shown_once"]
+        self.assertEqual((once["warning"], once["note"]), (ui.LINK_UNSENT, ui.LINK_NOTE))
+        gtk, caption = mock.Mock(), mock.Mock()
+        ns = gui_part("NodeView", ns=dict(Gtk=gtk, Adw=mock.Mock(), Pango=mock.Mock(),
+                                         svg_picture=mock.Mock(return_value=None), caption=caption))
+        ns["NodeView"].once(mock.Mock(), place["shown_once"])
+        caption.assert_called_once_with(ui.LINK_NOTE)
+        labels = [call.kwargs["label"] for call in gtk.Label.call_args_list]
+        self.assertIn(self.answer["link"], labels)
+        self.assertIn(ui.LINK_UNSENT, labels)
+
     def accounts_fleet(self):
         self.fleet({"defaults": self.base_defaults(), "hosts": {"mango": {"role": "node",
                     "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"},
@@ -93,6 +124,11 @@ class ResetLinkTest(WebBase):
         api.call.return_value = (200, {"done": "link", "shown": {"value": self.answer["link"]}})
         with mock.patch.object(cli, "to_control_node", return_value=True), mock.patch.object(controlsync, "api_for", return_value=(api, "key")), \
                 mock.patch.object(remote, "run") as run:
+            for names in ([], ["anna", "bert"]):
+                rc, out, err = self.run_cli("accounts", self.f.path, "link", *names)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("Choose one account.", err)
+            api.call.assert_not_called()
             for args in (["--no-tell"], []):
                 rc, out, err = self.run_cli("accounts", self.f.path, "link", "bert", *args)
                 self.assertEqual(rc, 0, err)
@@ -102,11 +138,31 @@ class ResetLinkTest(WebBase):
             rc, out, err = self.run_cli("accounts", self.f.path, "link", "bert")
             self.assertEqual((rc, json.loads(out)), (0, self.answer))
             self.assertIn("We could not tell the person.", err)
-            api.call.return_value = (403, {})
-            rc, out, err = self.run_cli("accounts", self.f.path, "link", "bert")
-            self.assertNotEqual(rc, 0)
-            self.assertIn("The reset link could not be made.", err)
+            for reply in ((403, {}), (200, {"done": "link", "shown": None})):
+                api.call.return_value = reply
+                rc, out, err = self.run_cli("accounts", self.f.path, "link", "bert")
+                self.assertNotEqual(rc, 0)
+                self.assertIn("The reset link could not be made.", err)
             run.assert_not_called()
+
+    def test_joined_command_name(self):
+        self.accounts_fleet()
+        api = mock.Mock()
+        api.call.return_value = (200, {"done": "link", "shown": {"value": self.answer["link"]}})
+        with mock.patch.object(cli, "to_control_node", return_value=True), mock.patch.object(controlsync, "api_for", return_value=(api, "key")):
+            rc, out, err = self.run_cli("accounts", self.f.path, "link", " Bert ")
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(json.loads(out), self.answer)
+
+    def test_trailing_ssh_output(self):
+        self.accounts_fleet()
+        reply = json.dumps(dict(self.answer, account_id="private")) + "\nConnection closed.\n"
+        with mock.patch.object(remote, "reach", return_value="mango"), mock.patch.object(remote, "run", return_value=reply.encode()):
+            rc, out, err = self.run_cli("accounts", self.f.path, "link", "bert", "--to", "mango")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(ui.LINK_UNSENT, err)
+        self.assertEqual(json.loads(out), self.answer)
+        self.assertEqual(self.c.audit_tail(1)[0]["name"], "bert")
 
     def test_explicit_target(self):
         self.accounts_fleet()
@@ -121,6 +177,7 @@ class ResetLinkTest(WebBase):
         api.assert_not_called()
 
     def test_before_making_a_link(self):
+        self.c.account_login = lambda: True
         hint = "We cannot reach this person."
         def form(name):
             return self.ask("/accounts/link/" + name)[1]
@@ -143,6 +200,36 @@ class ResetLinkTest(WebBase):
         self.c.set_person("pixel", "*")
         self.assertIn(hint, form("carla"))
         self.assertNotIn("accounts: link", str(self.c.audit_tail()))
+
+    def test_role_needs_account_login(self):
+        c = self.c
+        c.set_person("pixel", "*")
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), mock.patch.object(c, "account_login", return_value=enabled):
+                self.assertEqual("bert" in c.admins()["unreachable"], not enabled)
+                self.assertEqual("We cannot reach this person." in self.ask("/accounts/link/bert")[1], not enabled)
+        with mock.patch.object(c, "account_login", return_value=False):
+            result = c.accounts("link", "bert", user="laptop")
+            self.assertEqual(result.get("warning"), ui.LINK_UNSENT)
+            self.assertFalse(c.audit_tail(1)[0]["told"])
+            self.assertFalse(c.odd("account:bert"))
+            c.set_person("pixel", "bert")
+            self.assertNotIn("warning", c.accounts("link", "bert", user="laptop"))
+            self.assertEqual(len(c.odd("pixel")), 1)
+
+    def test_expired_after_role_read(self):
+        self.c.set_person("pixel", "*")
+        self.c.account_login = lambda: True
+        self.people[1] = dict(self.people[1], account_expire=["2020-01-01T00:00:00Z"])
+        self.assertIn("We cannot reach this person.", self.ask("/accounts/link/bert")[1])
+        result = self.c.accounts("link", "bert", user="laptop")
+        self.assertEqual(result.get("warning"), ui.LINK_UNSENT)
+        self.assertFalse(self.c.audit_tail(1)[0]["told"])
+
+    def test_accounts_not_answering(self):
+        with mock.patch.object(self.c, "accounts_read", side_effect=util.KiwiError("No answer.")):
+            self.assertIn("We cannot reach this person.", self.ask("/accounts/link/bert")[1])
+        self.assertIn("We cannot reach this person.", self.ask("/accounts/link/absent")[1])
 
     def watch(self, who, token=None):
         import urllib.request
@@ -201,6 +288,53 @@ class ResetLinkTest(WebBase):
         self.assertLessEqual(len(rows[0]["sub"]), 50)
         self.assertFalse(rows[0].get("buttons"))
 
+    def test_control_joins_sentence(self):
+        import datetime
+        at = datetime.datetime(2027, 1, 1, 12, 40, tzinfo=datetime.timezone.utc).timestamp()
+        with mock.patch.object(self.c, "clock", return_value=at), mock.patch.object(util, "zone", return_value=datetime.timezone.utc):
+            self.c.accounts("link", "bert", user="laptop")
+            notices = self.c.link_notices("pixel")
+        with mock.patch.object(controlsync, "joins_api", return_value=dict(waiting=[], joined=[], stopped=[], odd=notices)):
+            rc, out, err = self.run_cli("control", "joins", self.f.path)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.strip(), "anna made a reset link for your account, 12:40, 01 Jan.")
+
+    def test_watch_keeps_link_after_other_events(self):
+        c = self.c
+        now = int(c.clock())
+        with mock.patch.object(c, "clock", return_value=now - 60):
+            c.accounts("link", "bert", user="laptop")
+        line, = c.link_notices("pixel")
+        for i in range(25):
+            c.audit("admin", "changed the control password", when=now - i)
+        odd = self.watch("pixel")["odd"]
+        self.assertEqual(odd[0], line)
+        self.assertEqual(len(odd), 21)
+        self.assertNotIn(line, self.watch("laptop")["odd"])
+
+    def test_notice_file_errors(self):
+        util.write_text(self.c._link_path, "{")
+        with self.subTest(operation="read"), mock.patch.object(util, "warn") as warn:
+            self.assertEqual(self.c._read_link_notices(), [])
+            warn.assert_called_once_with("The reset link notices could not be read.")
+        node, stop = mock.Mock(), mock.Mock()
+        node._keep_link_notices.side_effect = OSError("disk full")
+        node.try_auto.return_value = False
+        stop.is_set.side_effect = [False, True]
+        with self.subTest(operation="prune"), mock.patch.object(util, "warn") as warn:
+            control.Control.loop(node, stop)
+            warn.assert_any_call("The old reset link notices could not be removed.")
+
+    def test_notice_times(self):
+        now = int(self.c.clock())
+        line = {"at": now, "key": "reset-link:one", "text": "A reset link was made."}
+        util.write_text(self.c._link_path, json.dumps([["0b", dict(line, at=True)], ["0b", line]]))
+        with self.subTest(source="disk"):
+            self.assertEqual(self.c._read_link_notices(), [("0b", line)])
+        with self.subTest(source="app"), mock.patch.object(ui.time, "time", return_value=now):
+            for delta in (-86400, -86399, 300, 301):
+                self.assertEqual(bool(ui.link_notices({"odd": [dict(line, at=now + delta)]})), -86400 < delta <= 300)
+
     def test_no_role_only_private_line(self):
         token = self.call("pixel", "POST", "/api/watch", {})[1]["token"]
         self.people[1] = dict(self.people[1], memberof=[])
@@ -246,11 +380,88 @@ class ResetLinkTest(WebBase):
         self.assertEqual((e["user"], e["name"], e["told"]), ("anna", "bert", False))
         self.assertNotIn("token", str(e))
 
+    def test_simultaneous_audit(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        path = os.path.join(self.c.dir, "audit.jsonl")
+        before = auditchain.verify(path)["lines"]
+        hashed, written = threading.Event(), threading.Event()
+        last_hash = auditchain.last_hash
+
+        def pause_command(path):
+            prev = last_hash(path)
+            if not hashed.is_set():
+                hashed.set()
+                written.wait(1)
+            return prev
+
+        with mock.patch.object(auditchain, "last_hash", pause_command), ThreadPoolExecutor(1) as pool:
+            command = pool.submit(cli.audit_local_links, self.f, "link", [self.answer])
+            self.assertTrue(hashed.wait(5))
+            self.c.audit("admin", "changed the control password")
+            written.set()
+            command.result()
+        result = auditchain.verify(path, auditchain.keys(self.f.dir))
+        self.assertEqual((result["lines"], result["broken"], result["torn"]), (before + 2, [], []))
+
+    def test_audit_lock_busy(self):
+        c = self.c
+        with mock.patch.object(c, "audit", side_effect=util.LockBusy()):
+            answer = c.accounts("link", "bert", user="laptop")
+        self.assertEqual(answer["link"], self.answer["link"])
+        c._say_owed()
+        self.assertTrue(c.audit_tail(1)[0]["told"])
+
+    def test_audit_read_error(self):
+        self.accounts_fleet()
+        path = os.path.join(self.c.dir, "audit.jsonl")
+        before = util.read_bytes(path)
+
+        def append_only(file, *args, **kw):
+            nonlocal reads
+            if file == path and (reads := reads + 1) == fail_at:
+                raise PermissionError()
+            return open(file, *args, **kw)
+
+        for fail_at in (1, 2):       # checking the last newline, then reading the previous hash
+            reads = 0
+            with self.subTest(fail_at=fail_at), mock.patch.object(auditchain, "open", append_only, create=True), \
+                    mock.patch.object(remote, "reach", return_value="mango"), mock.patch.object(remote, "run", return_value=json.dumps(self.answer).encode()):
+                rc, out, err = self.run_cli("accounts", self.f.path, "link", "bert", "--to", "mango")
+                self.assertEqual((rc, json.loads(out)), (0, self.answer))
+                self.assertIn("The audit log could not be updated.", err)
+                self.assertIn(ui.LINK_UNSENT, err)
+                self.assertEqual(util.read_bytes(path), before)
+
+    def test_short_audit_write(self):
+        import subprocess
+        path = os.path.join(self.c.dir, "audit.jsonl")
+        before = util.read_bytes(path)
+        # A real short write, with the file size limit confined to the command.
+        code = """
+import resource, signal, sys, types
+from kiwiserver import cli
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (int(sys.argv[2]), resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
+cli.audit_local_links(types.SimpleNamespace(dir=sys.argv[1]), "link", [dict(name="bert", link="once")])
+"""
+        result = subprocess.run([sys.executable, "-c", code, self.f.dir, str(len(before) + 10)], text=True,
+                                cwd=os.path.dirname(os.path.dirname(cli.__file__)), capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("The audit log could not be updated.", result.stderr)
+        self.assertEqual(util.read_bytes(path), before)
+
+    def test_incomplete_activity(self):
+        for fields in ({}, {"name": None}, {"name": 17}, {"name": ""}, {"name": "a" * 41}):
+            with self.subTest(fields=fields):
+                entry = dict(what="accounts: link", told=False, **fields)
+                self.assertEqual(auditwords.link_outcome(entry), "")
+
     def test_command_creation_and_import(self):
         self.accounts_fleet()
         with mock.patch.object(remote, "reach", return_value="mango"), mock.patch.object(remote, "run") as run, \
                 mock.patch("getpass.getuser", return_value="anna"):
-            run.return_value = json.dumps(self.answer).encode()
+            run.return_value = (json.dumps(self.answer) + "\nConnection closed.").encode()
             self.assertEqual(self.run_cli("accounts", self.f.path, "create", "bert")[0], 0)
             csv = os.path.join(self.c.dir, "names.csv")
             util.write_text(csv, "name\ndora\n")
@@ -259,6 +470,33 @@ class ResetLinkTest(WebBase):
         created = [e for e in self.c.audit_tail() if e["what"] == "accounts: create"]
         self.assertEqual([(e["user"], e["name"], e["told"]) for e in created], [("anna", "dora", False), ("anna", "bert", False)])
         self.assertNotIn("token=once", str(created))
+
+    def test_shared_computer_cannot_claim_own_link(self):
+        self.c.set_person("laptop", "*")
+        self.c.set_roles(False)
+        status, result = self.call("laptop", "POST", "/api/accounts", {"op": "link", "name": "bert"}, logged_in="bert")
+        self.assertEqual(status, 200, result)
+        self.assertNotIn("warning", result["shown"])
+        self.assertTrue(self.c.audit_tail(1)[0]["told"])
+        line, = self.c.odd("pixel")
+        self.assertTrue(line["text"].startswith("laptop made a reset link"))
+        self.assertEqual(self.c.odd("laptop"), [])
+
+    def test_same_public_name(self):
+        for user in ("account:bert", "pixel"):
+            with self.subTest(user=user):
+                self.assertNotIn("warning", self.c.accounts("link", "bert", user=user))
+                answer = self.c.accounts("link", "bert", "--public", user=user)
+                self.assertEqual(answer.get("warning"), ui.LINK_UNSENT)
+                self.assertFalse(self.c.audit_tail(1)[0]["told"])
+                self.assertEqual(self.c.odd("pixel"), [])
+
+    def test_public_choice(self):
+        for flag, what in (("0", "link"), ("1", "public-link")):
+            with self.subTest(flag=flag):
+                page = self.ask("/accounts/link/bert?public=" + flag)[1]
+                self.assertIn('action="/accounts/%s"' % what, page)
+                self.assertEqual("We cannot reach this person." in page, flag == "1")
 
     def test_self_and_first_admin(self):
         for who in ("account:bert", "pixel", "control"):
@@ -302,6 +540,7 @@ class ResetLinkTest(WebBase):
 
     def test_account_id_is_decisive(self):
         c = self.c
+        c.account_login = lambda: True
         self.cookie = "kiwi_session=" + c.login_person("bert", groups=["operators"])
         c.accounts("link", "bert", user="laptop")
         line, = c.odd("pixel")
@@ -320,6 +559,27 @@ class ResetLinkTest(WebBase):
         self.assertNotIn(line["text"], self.ask("/")[1])
         c.persons_over(["bert"])
         self.assertEqual(c.odd("account:bert"), [])
+
+    def test_retry_after_login_error(self):
+        c = self.c
+        c.accounts("link", "bert", user="laptop")
+        for ident in ("new", c._ids["bert"]):
+            with self.subTest(ident=ident), mock.patch.object(c, "accounts", side_effect=[
+                    util.KiwiError("No answer."), dict(required=False, second_factor=True, account_id=ident)]):
+                token = c.login_person("bert", groups=["operators"])
+                self.assertEqual(c.link_notices("account:bert", token=token), [])
+                factor = c._login_factors[c.page_login(token)[1]]
+                factor.again -= factor.AGAIN
+                c.needs_factor(token)
+                self.assertEqual(factor.account_id or "", ident if ident == c._ids["bert"] else "")
+                self.assertEqual(bool(c.link_notices("account:bert", token=token)), ident == c._ids["bert"])
+
+    def test_link_id_type(self):
+        for ident in (True, 1, [], {}, ""):
+            with self.subTest(ident=ident):
+                self.assertIsNone(self.c.link_account_id("bert", {"account_id": ident}, "0b"))
+        self.people[1] = dict(self.people[1], uuid=[1])
+        self.assertIsNone(self.c.link_account_id("bert", {}, 1))
 
     def test_login_without_a_confirmed_id(self):
         self.c.accounts("link", "bert", user="laptop")
@@ -353,6 +613,7 @@ class ResetLinkTest(WebBase):
 
     def test_old_session_and_reused_name_with_the_same_role(self):
         c = self.c
+        c.account_login = lambda: True
         self.cookie = "kiwi_session=" + c.login_person("bert", groups=["operators"])
         self.people[1] = dict(self.people[1], uuid=["new"])
         c.roles_read()

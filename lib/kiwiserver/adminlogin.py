@@ -29,6 +29,7 @@ class LoginFactor:
         self.lock = threading.Lock()
         self.setting = self.pending = None
         self.account_id = ""
+        self._unconfirmed_id = None
         self.limited = self.announced = False
         self.again = 0
 
@@ -40,7 +41,7 @@ class LoginFactor:
                 return self.limited
             if signing_in:
                 self.account_id = ""
-                known = control._ids.get(name)
+                self._unconfirmed_id = control._ids.get(name)
             try:
                 answer = control.accounts("login", name) if control.has_accounts() else dict(required=False, second_factor=False)
                 if not isinstance(answer, dict) or answer.get("name", name) != name or not all(
@@ -53,10 +54,13 @@ class LoginFactor:
                 if done and self.limited:
                     raise util.KiwiError("Accounts did not answer. Try again.")
                 return self.limited
-            if signing_in:
-                # A session outlives a rename or a replacement with the same role. Only show notices for the original id.
+            if signing_in or self._unconfirmed_id:
+                # On a retry only confirm the id known at sign-in. The name may belong to somebody else by now.
+                known, self._unconfirmed_id = self._unconfirmed_id, None
                 with contextlib.suppress(util.KiwiError, OSError, ValueError, TypeError, KeyError, AttributeError):
-                    self.account_id = control.link_account_id(name, answer, known)
+                    ident = control.link_account_id(name, answer, known)
+                    if signing_in or ident == known:
+                        self.account_id = ident
             before, self.limited, self.again = self.limited, answer["required"] and not answer["second_factor"], 0
             if answer["required"]:
                 control.admin_login.note_factor(name, self.limited)

@@ -8782,6 +8782,8 @@ class NodeView:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=18, margin_start=18, margin_end=18)
         for c in codes:
             box.append(Gtk.Label(label=c.get("text") or "", wrap=True, xalign=0))
+            if c.get("warning"):
+                box.append(Gtk.Label(label=c["warning"], wrap=True, xalign=0, css_classes=["warning"]))
             pic = svg_picture(c.get("qr") or "", 260)
             if pic:
                 box.append(pic)

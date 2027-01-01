@@ -1166,7 +1166,8 @@ def waiting_devices(j, overview=False):
 
 def link_notices(j):
     """The personal lines of Overview and Controllers, including when a computer has been offline for a day."""
-    notices = [row("Reset link", value=line["text"]) for line in (j or {}).get("odd") or [] if time.time() - line["at"] < 86400]
+    now = time.time()
+    notices = [row("Reset link", value=line["text"]) for line in (j or {}).get("odd") or [] if now - 86400 < line["at"] <= now + 300]
     return [group("", notices)] if notices else []
 
 
@@ -6380,6 +6381,8 @@ def accounts(v, now=None):
     shown = v.get("shown")
     if shown:
         rows = [row(shown["title"], shown.get("text") or "", icon=ok, lines=0)]
+        if shown.get("warning"):
+            rows.append(row("Warning", shown["warning"], icon=["dialog-warning-symbolic", "warn", ""], lines=0))
         if shown.get("value"):
             rows.append(row(shown["value"], shown.get("note") or "", copy=True, lines=0,
                             buttons=[button("Copy", "copy:" + shown["value"], icon="edit-copy-symbolic")]))

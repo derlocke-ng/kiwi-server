@@ -12347,6 +12347,14 @@ def auto_backup(fleet):
             util.warn("network backup for the offsite copy of %s failed: %s" % (h.name, e))
 
 
+def _send_copies(hosts, one):
+    """Send to at most eight machines at once and return the results in the order given."""
+    if len(hosts) <= 1:
+        return [one(h) for h in hosts]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, at_once(len(hosts)))) as pool:
+        return list(pool.map(one, hosts))
+
+
 def offsite_copies(fleet, data, when, ssh=None):
     """The network backup for each backup server that keeps an offsite copy and is set up, whatever backup.hosts says: its
     backup-offsite.sh takes it to the offsite host, which then brings the network back with the recovery key alone (backlog 473).
@@ -12364,14 +12372,18 @@ def offsite_copies(fleet, data, when, ssh=None):
     servers = backupmod.offsite_hosts(fleet, applied)
     if not servers:
         return []
-    wrapped, name, failed = backupmod.for_offsite(fleet, data), backupmod.offsite_name(when), []
-    for h in servers:
+    wrapped, name = backupmod.for_offsite(fleet, data), backupmod.offsite_name(when)
+    book = threading.Lock()
+
+    def one(h):
         try:
             kept = backupmod.store_offsite(wrapped, backupmod.ssh_target(h, (ssh or {}).get(h.name)), name)
-            util.say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
+            with book:
+                util.say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
         except KiwiError as e:
-            failed.append((h, e))
-    return failed
+            return h, e
+
+    return [failure for failure in _send_copies(servers, one) if failure]
 
 
 class BootCopies:
@@ -12479,22 +12491,33 @@ def cmd_backup(args):
     if args.local:
         util.say("%s (%d files, %d KB)" % (backupmod.store_local(data, args.local, name), n, len(data) >> 10))
         recoverymod.record_copy(fleet, local=args.local, data=data)
-    failed = []
     boot = BootCopies(fleet, data, when) if backupmod.has_store(fleet) else None
-    for h in hosts:                         # a machine that is off does not keep the others from their copy
+    book = threading.Lock()
+
+    def not_stored(h, error):
+        if len(hosts) == 1:
+            raise error
+        util.warn("%s: not stored: %s" % (h.name, error))
+        return h.name
+
+    def one(h):
         try:
             kept = backupmod.store_remote(data, backupmod.ssh_target(h, args.ssh), name, int(cfg.get("keep") or 10))
-            util.say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
-            recoverymod.record_copy(fleet, [h.name], data=data)
-            copy_login(fleet, h, backupmod.ssh_target(h, args.ssh))
         except KiwiError as e:
-            if len(hosts) == 1:
-                raise
-            failed.append(h.name)
-            util.warn("%s: not stored: %s" % (h.name, e))
-            continue
-        if boot:
-            boot.put(h, args.ssh)
+            with book:
+                return not_stored(h, e)
+        with book:       # Keep each machine's output and changes to the fleet together.
+            try:
+                util.say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
+                recoverymod.record_copy(fleet, [h.name], data=data)
+                copy_login(fleet, h, backupmod.ssh_target(h, args.ssh))
+            except KiwiError as e:
+                return not_stored(h, e)
+            if boot:
+                boot.put(h, args.ssh)
+
+    missed = set(_send_copies(hosts, one))
+    failed = [n for n in fleet.hosts if n in missed]
     if hosts and backupmod.has_store(fleet):
         for h, e in offsite_copies(fleet, data, when, {hosts[0].name: args.ssh} if args.ssh else None):
             failed.append("the offsite copy of %s" % h.name)

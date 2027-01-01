@@ -688,6 +688,20 @@ class TestUnlockToo(t.Base):
             self.assertNotIn(waits, said)
             self.assertIn(waits, self.power("pear", "restart", "--yes", "--no-unlock"))
 
+    def test_the_pages_question_says_who_sends_the_password(self):
+        """It said "Unlock disk on its page sends it", and the control node sent it by itself (the app session, 1 Jan 2027)."""
+        from kiwiserver import power
+        sent, waits = ("Its disk waits for its LUKS password: %s" % x for x in ("the control node sends it.", "Unlock disk on its page sends it."))
+        self.assertEqual(power.words("restart", opens="by a person", ssh=True, sends=True)[-1], sent)
+        self.assertEqual(power.words("restart", opens="by a person", ssh=True)[-1], waits)
+        self.assertNotIn(sent, power.words("off", opens="by a person", ssh=True, sends=True))
+        self.assertNotIn(sent, power.words("restart", control=True, opens="by a person", ssh=True, sends=True))
+        for key in ("key", ""):
+            with self.subTest(key=key), mock.patch.dict(os.environ, KIWI_CONTROL_HOST="lime"), \
+                    mock.patch.object(unlock, "_boot_key_of", return_value=key):
+                self.assertEqual(cli._sends_password(self.f.hosts["pear"]), bool(key))
+                self.assertFalse(cli._sends_password(self.f.hosts["lime"]))
+
     def several(self, send, run=None):
         careful = cli.carefulmod
         with mock.patch.dict(os.environ, KIWI_CONTROL_JOB="1", KIWI_CONTROL_HOST="lime"), \

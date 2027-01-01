@@ -15292,7 +15292,9 @@ class Control:
 
     def _reported_boot(self, name, sent, now, boot, body, reason=""):
         """A goodbye belongs to the current boot. A job covers only starts inside its interval."""
-        from . import facts
+        from . import facts, unlock
+        if reason in ("poweroff", "halt") or boot and self._boots.get(name) not in (None, boot):
+            fleetstate.change(self.fleet_dir, lambda st: unlock.end_restart(st, name))
         disks = re.search(rb"^datadisks=(.*)$", facts.directives(body), re.M) if boot and not reason and b"datadisks=" in body else None
         locked = disks and any(d["state"] == "locked" and d["way"] != "plain" for d in facts.data_disks_of(disks[1].decode(errors="replace")))
         with self._down_lock:
@@ -16015,13 +16017,16 @@ class Control:
                 return False                # (the store is closed: asked again)
         return self._down_person[(name, at)]
 
-    def coming_back(self):
-        """Machines that said they restart (their agent's last report) and have not reported since, for as long as a
-        planned restart may take. Asked every tick: one whose disk waits for its key is opened within the minute. It
-        waited until it counted as silent (3 minutes), or for the next look (10) when no report of it was there yet:
-        the VPN was away that long after every restart of a master (the first-use walk, 15 Dec 2026)."""
-        from . import watchdog
-        out, now = [], time.time()
+    def coming_back(self, state=None, asked_only=False):
+        """Check each tick for a person's start, even without a reboot report (Wake).
+        Also check machines that said they restart and have not reported since."""
+        from . import unlock, watchdog
+        if state is None:
+            state = fleetstate.read(self.fleet_dir)
+        out = {n for n in state.get("unlock_restarts") or {} if unlock.restart_until(state, n)}
+        if asked_only:
+            return sorted(out)
+        now = time.time()
         try:
             for f in sorted(os.listdir(self.reports_dir)):
                 if not f.endswith(".last") or not HOST.match(f[:-5]):
@@ -16031,10 +16036,10 @@ class Control:
                 since = path[:-5] + ".txt"
                 if now - said < watchdog.PLANNED_WAIT and json.loads(util.read_text(path)).get("reason") == "reboot" \
                         and not (os.path.exists(since) and os.path.getmtime(since) > said):
-                    out.append(f[:-5])
+                    out.add(f[:-5])
         except (OSError, ValueError):
             pass
-        return out
+        return sorted(out)
 
     def reported(self):
         """{machine: seconds since its last report} for the machines that have one."""
@@ -16215,7 +16220,10 @@ class Control:
         """After a look: what the fleet's `recovery:` allows done about a machine that is gone
         (`kiwi-server gone`): told on the page, or restarted at its provider."""
         seen = os.path.join(self.run, "status.json")
-        if self.locked() or not os.path.isfile(seen):
+        if self.locked():
+            return self.gone()
+        if not os.path.isfile(seen):
+            self._open_beside_jobs(asked_only=True)
             return self.gone()
         if not self.lock.acquire(blocking=False):
             # a job holds machines: this waited for it, and kept the watch waiting with it. An update that restarted a
@@ -16224,6 +16232,7 @@ class Control:
             self._open_beside_jobs()
             return self.gone()
         try:
+            self._open_beside_jobs(asked_only=True)
             r = subprocess.run(list(self.kiwi) + ["gone", self.fleet_path, "--porcelain", "--status", seen,
                                                    "--reports", self.reports_dir],
                                capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
@@ -16244,12 +16253,12 @@ class Control:
                 self._unlock_told[e["host"]] = (self.clock(), "control")
         return events
 
-    def _open_beside_jobs(self):
-        """Unlock disk for each machine that said it restarts (coming_back) and whose disk this node opens unasked (its
-        LUKS password over SSH, or the Tang server forwarded to it: unlock.opened_unasked, as careful.kept_from_restart
-        lets an update restart it): once per restart. The job waits up to five minutes for its boot system."""
-        from . import config, unlock
-        coming = self.coming_back()
+    def _open_beside_jobs(self, asked_only=False):
+        """A person's restart can need a tunnel. Wait for its boot key before starting the job.
+        Beside a busy job also handle the machines this node normally opens without being asked."""
+        from . import unlock
+        state = fleetstate.read(self.fleet_dir)
+        coming = self.coming_back(state, asked_only)
         if not coming:
             return []
         try:
@@ -16260,15 +16269,21 @@ class Control:
         for name in coming:
             h = fleet.hosts.get(name)
             try:
-                opens = h is not None and unlock.opened_unasked(h) and (
-                    unlock.ssh_only(h) or (unlock.wanted(h) and bool(unlock.forwarded(h))))
-                said = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
+                said = unlock.restart_until(state, name, fleet)
+                if said:
+                    opens = h is not None and unlock.ssh_only(h) and unlock.waiting_place(h)
+                elif asked_only:
+                    continue
+                else:
+                    opens = h is not None and unlock.opened_unasked(h) and (
+                        unlock.ssh_only(h) or (unlock.wanted(h) and bool(unlock.forwarded(h))))
+                    said = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
             except (KiwiError, OSError, KeyError, TypeError, AttributeError):
                 continue
             if not opens or self._opened_beside.get(name) == said:
                 continue
             self._opened_beside[name] = said
-            # (no person's tap: without the emergency key, and no LUKS password where Tang servers open it)
+            # This job never opens an emergency key or sends a password to a machine with Tang.
             started.append(self.start("unlock", [name], user="control", at="no-emergency"))
         return started
 

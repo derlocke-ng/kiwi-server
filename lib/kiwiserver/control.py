@@ -15352,9 +15352,6 @@ class Control:
             return self._take_report(name, sent, int(now), boot, body)
 
     def _take_report(self, name, sent, now, boot, body):
-        media = name in self._media_open
-        if media:
-            self._media_settled(name)
         if body.startswith(b"kiwi-last "):
             # its last report: it goes down, and says why (a reboot, switched off, an update). Kept
             # beside its reports; the look at machines that are gone reads it (watchdog.step)
@@ -15371,6 +15368,9 @@ class Control:
                                                                  "halt": "it stops"}.get(reason, "it stops"),
                                                           " (%s)" % said[:120] if said else ""), host=name)
             return None
+        media = name in self._media_open
+        if media:
+            self._media_settled(name)
         last = self._reported_at.get(name, 0)
         from . import pieces
         engine = pieces.said(body)
@@ -15390,7 +15390,7 @@ class Control:
             media = False
             with contextlib.suppress(KiwiError, OSError, ValueError):
                 h = config.Fleet.load(self.fleet_path).hosts.get(name)
-                if h and h.overrides.get("auto_data_disk") is True and not h.standby_of and self.restored() is None:
+                if h and h.data_disk_pending and self.restored() is None:
                     state = fleetstate.read(self.fleet_dir, strict=True)
                     media = not any(name in (state.get(k) or {}) for k in ("applied", "rendered"))
         self._note_runs(name, engine, boot)

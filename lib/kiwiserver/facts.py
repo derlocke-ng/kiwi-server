@@ -620,7 +620,7 @@ def by_id(pairs):
     return out
 
 
-def disks_of(text, bypath=None, signs=None, byid=None, internal=False):
+def disks_of(text, bypath=None, signs=None, byid=None, internal=False, links=None):
     """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model,
     serial, wwn, tran, usb, is, mounts, parts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
     filesystem of it is mounted elsewhere: a data disk), empty (no partition, no filesystem, no partition table:
@@ -645,11 +645,13 @@ def disks_of(text, bypath=None, signs=None, byid=None, internal=False):
             continue
         path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
         if internal:
-            name, link = str(d.get("name") or ""), (byid or {}).get(path, "")
-            model = " ".join(str(d.get(k) or "") for k in ("vendor", "model", "media"))
-            if (d.get("pttype") or d.get("holders") or d.get("mountpoint") or d.get("ro") or d.get("rm") is None
+            name = str(d.get("name") or "")
+            aliases = (links or {}).get(path) or [(byid or {}).get(path, ""), (bypath or {}).get(path, "")]
+            model = " ".join(str(d.get(k) or "") for k in ("vendor", "model"))
+            words = re.sub(r"[_/-]", " ", model + " " + " ".join(aliases))
+            if (d.get("pttype") or d.get("ro") or d.get("rm") is None
                     or d.get("tran") in ("mmc", "sd", "usb") or name.startswith("mmcblk") or card.NOT_DRIVES.fullmatch(name)
-                    or link.startswith("usb-") or card.CARD_WORDS.search(re.sub(r"[_/-]", " ", model + " " + link))):
+                    or re.search(r"\busb(?:v?\d+)?\b", words, re.I) or card.CARD_WORDS.search(words)):
                 continue
         all_ = list(walk(d))
         mounts = [m for x in all_ for m in (x.get("mountpoints") or []) if m]

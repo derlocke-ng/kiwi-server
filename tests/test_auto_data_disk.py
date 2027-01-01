@@ -48,6 +48,8 @@ class FirstApply(test_kiwiserver.Base):
             self.fail(result)
 
     def test_largest_disk_before_render(self):
+        del self.node["downloader"]["download_dir"]
+        self.f = self.fleet(self.net)
         with mock.patch.object(cli, "proven_first", side_effect=lambda *a: self.assertFalse(self.asked)) as proven:
             got = self.apply()
             proven.assert_called_once()
@@ -59,6 +61,30 @@ class FirstApply(test_kiwiserver.Base):
         self.assertEqual(config.mounts_of(self.rendered.cfg)[0][:3], ("/dev/disk/by-id/" + WD, "/mnt/data", "xfs"))
         self.assertEqual([t for t, _, _ in self.asked], ["core@pear"] * 2)
         self.assertIn(WD, self.asked[1][1])
+
+    def test_keep_download_dir(self):
+        for where in (self.node, self.net["defaults"].setdefault("node", {})):
+            with self.subTest(inherited=where is not self.node):
+                self.node["downloader"].pop("download_dir", None)
+                where.setdefault("downloader", {})["download_dir"] = "/mnt/mine"
+                self.f = self.fleet(self.net)
+                got = self.apply()
+                self.assertIn("mounts", got)
+                self.assertEqual(got["node"]["downloader"], self.node["downloader"])
+                self.assertEqual(self.rendered.module_settings["downloader"]["download_dir"], "/mnt/mine")
+
+    def test_own_docker_dir_skips_the_look(self):
+        for where in (self.node, self.net["defaults"].setdefault("node", {})):
+            with self.subTest(inherited=where is not self.node), mock.patch.object(util, "say") as say:
+                self.node.pop("docker_dir", None)
+                where["docker_dir"] = "/srv/apps"
+                self.f = self.fleet(self.net)
+                got = self.apply()
+                self.assertNotIn("mounts", got)
+                self.assertNotIn("auto_data_disk", got)
+                self.assertEqual(got["node"], self.node)
+                self.assertFalse(self.asked)
+                say.assert_any_call("Kiwi left the disks on pear alone because you set docker_dir.")
 
     def test_no_downloader_and_larger_disk_not_empty(self):
         self.node["modules"].remove("downloader")
@@ -72,6 +98,56 @@ class FirstApply(test_kiwiserver.Base):
         got = self.apply()
         self.assertEqual(got["mounts"], ["/dev/disk/by-path/virtio-pci-0000:04:00.0 /mnt/data xfs"])
         self.assertNotIn("downloader", got["node"])
+
+    def test_comments_survive_new_settings(self):
+        del self.node["downloader"]
+        for layout in ("missing", "inline", "inherited", "existing"):
+            with self.subTest(layout=layout):
+                if layout == "inherited":
+                    self.net["defaults"]["node"] = self.host.pop("node")
+                elif layout == "existing":
+                    self.host["node"] = self.net["defaults"].pop("node")
+                    self.node["downloader"] = {"transmission_user": "pat"}
+                self.f = self.fleet(self.net)
+                text = util.read_text(self.f.path).replace("role: node", "role: node  # This is our gateway.")
+                if layout == "inline":
+                    text = text.replace("    node:\n", "    node:\n      downloader: {}  # Keep this block.\n")
+                util.write_text(self.f.path, "# Our network.\n" + text)
+                got = self.apply()
+                saved = util.read_text(self.f.path)
+                self.assertEqual(got["node"]["downloader"]["download_dir"], "/mnt/data/downloads")
+                self.assertTrue(saved.startswith("# Our network.\n"))
+                self.assertIn("role: node  # This is our gateway.", saved)
+                if layout == "inline":
+                    self.assertIn("# Keep this block.", saved)
+
+    def test_switch_comment_survives(self):
+        text = util.read_text(self.f.path).replace("auto_data_disk: true", "auto_data_disk: true  # Check the spare disk.")
+        util.write_text(self.f.path, text)
+        self.assertNotIn("auto_data_disk", self.apply())
+        self.assertIn("# Check the spare disk.", util.read_text(self.f.path))
+
+    def test_downloader_without_network_defaults(self):
+        del self.node["downloader"]
+        self.host.update(self.base_defaults(role="node", disk="auto"))
+        self.f = self.fleet({"hosts": {"pear": self.host}})
+        util.write_text(self.f.path, "# Our network.\n" + util.read_text(self.f.path))
+        got = self.apply()
+        self.assertEqual(got["node"]["downloader"]["download_dir"], "/mnt/data/downloads")
+        self.assertTrue(util.read_text(self.f.path).startswith("# Our network.\n"))
+
+    def test_inline_machine_keeps_comments(self):
+        self.net["defaults"]["node"] = self.host.pop("node")
+        self.net["defaults"]["role"] = "node"
+        self.f = self.fleet(self.net)
+        text = util.read_text(self.f.path).split("hosts:\n")[0]
+        for machine in ("pear: {role: node, auto_data_disk: true}  # Our gateway.",
+                        "pear: {auto_data_disk: true,  # Our gateway.\n    role: node}",
+                        "'pear':  # Our gateway.\n    auto_data_disk: true"):
+            with self.subTest(machine=machine):
+                util.write_text(self.f.path, text + "hosts:\n  " + machine + "\n")
+                self.assertIn("mounts", self.apply())
+                self.assertIn("# Our gateway.", util.read_text(self.f.path))
 
     def test_bad_read_or_timeout_leaves_the_disk_alone(self):
         for result in (b"unreadable\n", util.KiwiError("time limit")):
@@ -106,10 +182,51 @@ class FirstApply(test_kiwiserver.Base):
             self.f = self.fleet(self.net)
             self.assertIn("virtio-pci", self.apply()["mounts"][0])
 
+    def test_only_the_system_disk_is_normal(self):
+        import json
+        from test_datadisk import LSBLK
+        system = LSBLK["blockdevices"][0]
+        for disk, row in ((system["path"], system), ("auto", dict(system, pttype="gpt"))):
+            with self.subTest(disk=disk), mock.patch.object(util, "warn") as warn:
+                self.net["defaults"]["disk"] = disk
+                self.f = self.fleet(self.net)
+                inventory = json.dumps({"blockdevices": [row]})
+                self.reply = mock.Mock(return_value=(cli.DRIVES_MARK + "\n" + inventory).encode())
+                self.assertNotIn("mounts", self.apply())
+                self.assertEqual(self.reply.call_count, 1)
+                warn.assert_not_called()
+
     def test_next_uses_the_new_host_key_for_the_probe(self):
         with mock.patch.object(cli.adoptmod, "forget_host_key", side_effect=lambda *a: self.assertFalse(self.asked)) as forget:
             self.assertIn("mounts", self.apply("--new-host-key"))
             forget.assert_called_once_with("core@pear")
+
+    def test_local_apply_sends_the_edit_to_the_control_node(self):
+        from kiwiserver import controlsync
+        test_kiwiserver.write(os.path.join(self.f.dir, controlsync.REMOTE), '{"url":"https://control.x"}')
+        sent = []
+
+        def push(folder, name):
+            sent.append(yaml.safe_load(util.read_text(os.path.join(folder, name)))["hosts"]["pear"])
+
+        with mock.patch.object(controlsync, "push_api", push), mock.patch.object(cli.adoptmod, "forget_host_key"), \
+                mock.patch.dict(os.environ, KIWI_CONTROL_HOST="", KIWI_NO_FORWARD=""):
+            for probe in (b"0 -\nuniform\n", b"2 -\n"):
+                with self.subTest(probe=probe):
+                    self.probe = probe
+                    self.f = self.fleet(self.net)
+                    sent.clear()
+                    got = self.apply("--new-host-key")
+                    self.assertNotIn("auto_data_disk", got)
+                    self.assertEqual(sent, [got])
+                    self.apply()
+                    self.assertEqual(sent, [got])
+            for flag in ("KIWI_CONTROL_HOST", "KIWI_NO_FORWARD"):
+                with mock.patch.dict(os.environ, {flag: "1"}):
+                    self.f = self.fleet(self.net)
+                    sent.clear()
+                    self.apply()
+                    self.assertFalse(sent)
 
     def test_before_the_first_ssh_connection_the_choice_stays_pending(self):
         with mock.patch.object(remote, "reach", return_value="core@pear"), \
@@ -149,7 +266,7 @@ class FirstApply(test_kiwiserver.Base):
     def test_only_internal_unused_disks(self):
         import json
         bad = [dict(tran="usb"), dict(rm=True), dict(tran="mmc"), dict(name="mmcblk0"), dict(pttype="gpt"),
-               dict(model="SD Card Reader"), dict(media="SD"), dict(mountpoint="/srv"), dict(holders=["dm-3"]),
+               dict(model="SD Card Reader"), dict(vendor="CardReader"), dict(mountpoints=["/srv"]),
                dict(ptuuid="abc"), dict(fstype="xfs"), dict(ro=True), dict(mountpoints=["/"]),
                dict(children=[{"type": "lvm"}]), dict(children=[{"type": "part", "mountpoints": ["/boot"]}])]
         rows = [dict(dict(name="sd%d" % i, type="disk", size=10**10, rm=False), **x) for i, x in enumerate(bad)]
@@ -157,6 +274,35 @@ class FirstApply(test_kiwiserver.Base):
         self.reply = mock.Mock(return_value=(cli.DRIVES_MARK + "\n" + whole).encode())
         self.assertNotIn("mounts", self.apply())
         self.assertEqual(self.reply.call_count, 1)
+
+    def test_inventory_reads_only_requested_columns(self):
+        from kiwiserver import facts
+        columns = facts.DRIVES_LSBLK.split("-o ")[1].lower().split(",")
+        used = set()
+
+        class Row(dict):
+            def get(self, key, default=None):
+                used.add(key)
+                return super().get(key, default)
+
+        row = Row(name="sda", type="disk", size=10**10, rm=False)
+        with mock.patch.object(facts.json, "loads", return_value={"blockdevices": [row]}):
+            self.assertEqual(facts.disks_of("", internal=True)[0]["is"], "empty")
+        self.assertEqual(used.difference(columns, {"children"}), set())
+
+    def test_all_disk_links_count(self):
+        reply = self.reply
+        for alias in ("byid usb-Generic_External", "byid scsi-Multi_Card_Reader", "bypath pci-42-usb-0:1:1.0-scsi-0:0:0:0",
+                      "bypath pci-42-usbv2-0:1:1.0-scsi-0:0:0:0", "bypath pci-42-SD_Reader"):
+            with self.subTest(alias=alias):
+                def answer(tgt, script, **kwargs):
+                    out = reply(tgt, script, **kwargs)
+                    if cli.DRIVES_MARK in script:
+                        out += ("byid wwn-1 /dev/sda\nbypath pci-42 /dev/sda\n%s /dev/sda\n" % alias).encode()
+                    return out
+                self.reply = answer
+                self.f = self.fleet(self.net)
+                self.assertIn("virtio-pci", self.apply()["mounts"][0])
 
     def test_once_even_when_no_disk_and_in_the_same_write(self):
         for result in (b"0 -\nuniform\n", b"2 -\n"):
@@ -181,6 +327,25 @@ class FirstApply(test_kiwiserver.Base):
             self.assertEqual(self.apply(), self.host)
         self.assertFalse(self.asked)
 
+    def test_ram_master_ignores_an_old_switch(self):
+        self.net["hosts"]["pear"] = dict(role="master", target="coreos-ram", master=self.master(), auto_data_disk=True)
+        self.f = self.fleet(self.net)
+        self.assertNotIn("mounts", self.apply())
+        self.assertFalse(self.asked)
+
+    def test_ram_master_report_starts_no_check(self):
+        import time
+        from kiwiserver import control
+        self.net["hosts"]["pear"] = dict(role="master", target="coreos-ram", master=self.master(), auto_data_disk=True)
+        self.f = self.fleet(self.net)
+        c = control.Control(self.f.path, kiwi_cmd=["kiwi-server"], run_dir=os.path.join(self.tmp, "run"))
+        now = int(time.time())
+        c._media_keep({"media": dict(host="pear", made=now)}, {})
+        with mock.patch.object(c, "status", return_value={}), mock.patch.object(c, "_back") as back, \
+                mock.patch("threading.Thread.start", lambda thread: thread.run()):
+            c._take_report("pear", now, now, "boot", b"applied=2026-12-25\n")
+        back.assert_called_once_with("pear", False)
+
     def test_bad_history_cannot_turn_an_existing_machine_into_a_new_one(self):
         util.write_text(cli._state_path(self.f), "{")
         with mock.patch.object(remote, "run") as run:
@@ -189,6 +354,19 @@ class FirstApply(test_kiwiserver.Base):
             self.assertNotEqual(rc, 0)
             self.assertIn("state", err)
             self.assertIn("auto_data_disk", util.read_text(self.f.path))
+
+    def test_downloader_settings_must_be_a_mapping(self):
+        for value in ("bad", ["downloads"], True, False, [], None):
+            with self.subTest(value=value), mock.patch.object(remote, "run") as run:
+                self.node["downloader"] = value
+                self.f = self.fleet(self.net)
+                before = util.read_text(self.f.path)
+                rc, _, err = self.run_cli("apply", self.f.path, "pear", "--ssh", "core@pear")
+                self.assertNotEqual(rc, 0)
+                self.assertIn("pear: node.downloader must be a mapping", err)
+                self.assertNotIn("Traceback", err)
+                run.assert_not_called()
+                self.assertEqual(util.read_text(self.f.path), before)
 
     def test_protected_machines_never_get_a_disk(self):
         cases = [{"applied": {"pear": 1}}, {"adopted": {"pear": 1}}, {"lost": {"pear": 1}},
@@ -238,13 +416,8 @@ class FirstApply(test_kiwiserver.Base):
         for folder in (stack, downloads):
             with self.subTest(folder=folder), open(os.path.join(folder, ".data"), "w"):
                 self.f = self.fleet(self.net)
-                def answer(tgt, script, **kwargs):
-                    self.assertIn(stack, script)
-                    self.assertIn(downloads, script)
-                    guard = script.split("lsblk -P")[0]
-                    return subprocess.check_output(["sh", "-c", guard + "exit 5"])
-                self.reply = answer
-                self.assertNotIn("mounts", self.apply())
+                guard = datadisk.app_check(self.f.hosts["pear"])
+                self.assertEqual(subprocess.check_output(["sh", "-c", guard + "exit 5"]), b"kiwi-occupied\n")
             os.unlink(os.path.join(folder, ".data"))
 
     def test_first_media_report_uses_the_same_apply_once(self):
@@ -257,6 +430,12 @@ class FirstApply(test_kiwiserver.Base):
         with mock.patch.object(c, "locked", return_value=False), mock.patch.object(c, "refresh_status"), \
                 mock.patch.object(c, "start") as start, mock.patch.object(c, "status", return_value={}), \
                 mock.patch("threading.Thread.start", lambda thread: thread.run()):
+            old_boot = "01234567-0102-0304-0506-0123456789aa"
+            body, when = b"kiwi-last reboot\n", str(now - 1)
+            sig = machineagent.signature(key, "pear", when, old_boot, body)
+            self.assertIsNone(c.report("pear", when, old_boot, sig, body))
+            self.assertIn("pear", c._media_open)
+            start.assert_not_called()
             for i in range(3):
                 if i == 2:
                     cli.change_state(self.f, lambda state: state.update(rendered={"pear": "earlier role"}))
@@ -264,6 +443,7 @@ class FirstApply(test_kiwiserver.Base):
                 body, when = b"applied=2026-12-25\n", str(now + i)
                 sig = machineagent.signature(key, "pear", when, boot, body)
                 self.assertIsNone(c.report("pear", when, boot, sig, body))
+                self.assertNotIn("pear", c._media_open)
         start.assert_called_once()
         (action, hosts), options = start.call_args
         self.assertEqual((action, hosts, options["user"]), ("apply", ["pear"], "control"))
@@ -364,6 +544,21 @@ class Samples(unittest.TestCase):
 class Adding(test_kiwiserver.Base):
     run_cli = test_kiwiserver.TestManage.run_cli
 
+    def test_switch_requires_a_boolean(self):
+        for value in (True, False, "yes", "no", "false", 1, 0, None, [], {}):
+            with self.subTest(value=value):
+                f = self.fleet({"defaults": self.base_defaults(), "hosts": {"lime": {"auto_data_disk": value}}})
+                errors = f.hosts["lime"].validate(self.roles)
+                self.assertEqual(errors, [] if isinstance(value, bool) else ["lime: auto_data_disk must be true or false."])
+
+    def test_ram_master_gets_no_switch(self):
+        from kiwiserver import setup
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"lime": {"role": "node"}}})
+        for name, target in (("gate", "coreos"), ("live", "coreos-ram")):
+            setup.add_host(f.path, name, "master", target=target, auto_data_disk=True)
+            host = config.Fleet.load(f.path).hosts[name]
+            self.assertEqual("auto_data_disk" in host.overrides, name == "gate")
+
     def test_command_adds_the_switch_only_to_fresh_machines(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})
         for name, args in (("lime", []), ("pear", ["--home"]), ("fig", ["--home", "--no-auto-data-disk"]),
@@ -389,8 +584,8 @@ class Adding(test_kiwiserver.Base):
             row = fields_of(ui.add_machine_place(kind, w, fields=fields))["auto_data_disk"]
             self.assertEqual((row["title"], row["field"]["kind"], row["field"]["value"]), ("Use empty disk", "switch", True))
             self.assertIn("largest empty internal disk", row["field"]["help"])
-            for value in ("yes", None, False):
+            for value in ("yes", None, False, "no", "false"):
                 args, _ = addflow.command(form, dict(FILLED, auto_data_disk=value), kind)
-                self.assertIs(cli.build_parser().parse_args(args).auto_data_disk, bool(value))
+                self.assertIs(cli.build_parser().parse_args(args).auto_data_disk, value == "yes")
         for form in ("stick", "debian", "bare", "standby"):
             self.assertNotIn("auto_data_disk", {f["name"] for f in addflow.fields(form)})

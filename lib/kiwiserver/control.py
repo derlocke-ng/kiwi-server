@@ -237,7 +237,7 @@ HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,62})$")
 def typed_code(code):
     """A setup code as the screen shows it, however it was typed: groups of four with a hyphen, in small letters."""
     code = (code or "").strip().lower()
-    bare = re.sub(r"[\s.-]", "", code)
+    bare = re.sub(r"[\s.\u2010-\u2015\u2212-]", "", code)
     return "-".join(re.findall("....", bare)) if len(bare) in (8, 12) else code
 
 
@@ -684,7 +684,7 @@ class Control:
         self._several = {}                    # the last restarts of several machines, by their job's id: its meta (_told_down)
         self._unlock_told = {}                # machine -> (when, who): the last unlock run or told of here
         self._reported_at = {}                # machine -> when its last report was taken
-        self._pc_fallback = set()             # (PC, checksum) served from disk while its current home policy is unknown
+        self._pc_fallback = set()             # Each cached policy has a PC, a checksum and an away flag.
         self._asks_from = clock()             # since when this node takes reports (asking)
         self._reported_to = {}                # machine -> (the name of this page it reported to, since when) (reported_to)
         self._login_book, self._login_write = threading.Lock(), threading.Lock()
@@ -1037,7 +1037,8 @@ class Control:
                                          gateway, dry=True, modules=modules)
         address, name = starter_handshake(os.path.realpath(self.fleet_path), self.fleet_dir, address, code, preset, name,
                                           str(info.get("domain") or ""), ask=ask)
-        made = self.add_machine(preset, address, name, target=systems.for_add("starter").NAME, user=user, gateway=gateway, modules=modules, at_boot=at_boot)
+        made = self.add_machine(preset, address, name, target=systems.for_add("starter").NAME, user=user, gateway=gateway, modules=modules,
+                                at_boot=at_boot, auto_data_disk=False)
         self.audit(user, "a waiting starter stick adopted", hosts=[made], address=address)
         return self.start("adopt", [made], user=user, at=address)
 
@@ -7564,6 +7565,8 @@ class Control:
         argv = list(self.kiwi) + [cmd, self.fleet_path]
         if takes_hosts:
             argv += list(hosts)
+        if action == "apply" and why == "auto_data_disk":
+            argv.append("--if-empty-disk")
         if action == "apply" and module:    # what a person answered to the apply before (applyask.py)
             argv += applyask.options(self._answers_of(hosts, module))
         if action == "watch":
@@ -11313,7 +11316,7 @@ class Control:
         return {"file": thin.name_of(m[0]), "total": total}, out
 
     def add_machine(self, preset, address="", name="", target="", user="admin", gateway="", modules=None, as_is=False, arch="",
-                    board="", accept_plain=False, at_boot="", builder="", dns=""):
+                    board="", accept_plain=False, at_boot="", builder="", dns="", auto_data_disk=True):
         """A machine on site, added to the fleet file as the first run's questions add one. `gateway`: the
         router's address, when the person was asked for it (no machine of the network names one yet). `at_boot`: its At boot
         when the form gave one (docs/design/unlock.md: settable wherever a machine is added), written with it as `add
@@ -11330,7 +11333,7 @@ class Control:
         with self.lock:
             name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target, gateway,
                                              modules=modules, as_is=as_is, arch=arch, board=board, accept_plain=accept_plain,
-                                             builder=builder, dns=dns)
+                                             builder=builder, dns=dns, auto_data_disk=auto_data_disk)
             if at_boot:
                 cli.set_at_boot(config.Fleet.load(os.path.realpath(self.fleet_path)), {}, [name], at_boot)
             self.save_fleet()
@@ -11347,7 +11350,7 @@ class Control:
             cli.set_at_boot(config.Fleet.load(os.path.realpath(self.fleet_path)), {}, [name], at_boot)
             self.save_fleet()
 
-    def add_master(self, address, name="", user="admin", hoster="", server="", way=""):
+    def add_master(self, address, name="", user="admin", hoster="", server="", way="", auto_data_disk=True):
         """A network without a master gets one (docs/design/no-master.md): its block in the fleet
         file, and every machine on site back onto the VPN. Returns (its name, the machines moved, what became
         of their VPN providers: setup.onto_the_vpn's sentences).
@@ -11372,7 +11375,7 @@ class Control:
                 raise KiwiError("this network has a master already")
             name = (name or "").strip().lower() or setupmod.free_name("master", set(data.get("hosts") or {}))
             setupmod.add_host(path, name, "master", address=str(address).strip(), provider=picked[0] if picked else "",
-                             more=["    disk: auto"])       # (its one disk, as the first run writes it: without, no install media)
+                             auto_data_disk=auto_data_disk, more=["    disk: auto"])       # (its one disk, as the first run writes it: without, no install media)
             if picked:              # the install knows where and which, and has the login
                 provider, row, login = picked
                 value = {"provider": provider, "server": row["id"]}
@@ -13589,7 +13592,8 @@ class Control:
                 seen, argv = self.__dict__.setdefault("_pc_bound_asked", {}), None
                 if now - seen.get(name, -1e12) >= self.PC_BIND_AGAIN:
                     seen[name], argv = now, ["rotate", self.fleet_path, "tang", name]
-            elif have == want and (name, want) in self._pc_fallback:
+            elif have == want and ((name, want, False) in self._pc_fallback or (name, more, True) in self._pc_fallback
+                                   and facts.get("away_full") != more and not awaymod.on_image(facts)):
                 continue       # A cached policy proves neither a new binding nor the end of a loan.
             elif have == want and (away == more or not more or facts.get("away_full") == more or awaymod.on_image(facts)):
                 lent, seen = tried.pop(name, None), self.__dict__.setdefault("_pc_bound_asked", {})
@@ -14185,12 +14189,10 @@ class Control:
             else:
                 os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
                 util.write_text(keep, json.dumps(got) + "\n", 0o600)
-            if not away:
-                self._pc_fallback.discard((name, hashlib.sha256(clientagent.policy_bytes(got)).hexdigest()[:12]))
+            self._pc_fallback.discard((name, hashlib.sha256(clientagent.policy_bytes(got)).hexdigest()[:12], away))
             return got
         if isinstance(kept, dict) and kept:
-            if not away:
-                self._pc_fallback.add((name, hashlib.sha256(clientagent.policy_bytes(kept)).hexdigest()[:12]))
+            self._pc_fallback.add((name, hashlib.sha256(clientagent.policy_bytes(kept)).hexdigest()[:12], away))
             return kept
         util.warn("The disk policy for %s%s is unavailable. Its current binding stays. %s" % (name, " away from home" if away else "", why))
         return None
@@ -15427,8 +15429,6 @@ class Control:
             return self._take_report(name, sent, int(now), boot, body)
 
     def _take_report(self, name, sent, now, boot, body):
-        if name in self._media_open:
-            self._media_settled(name)
         if body.startswith(b"kiwi-last "):
             # its last report: it goes down, and says why (a reboot, switched off, an update). Kept
             # beside its reports; the look at machines that are gone reads it (watchdog.step)
@@ -15445,6 +15445,9 @@ class Control:
                                                                  "halt": "it stops"}.get(reason, "it stops"),
                                                           " (%s)" % said[:120] if said else ""), host=name)
             return None
+        media = name in self._media_open
+        if media:
+            self._media_settled(name)
         last = self._reported_at.get(name, 0)
         from . import pieces
         engine = pieces.said(body)
@@ -15458,6 +15461,15 @@ class Control:
             self._skip_reported[name] = engine["updates_skip"]
         else:
             self._skip_reported.pop(name, None)
+        # Status and _note_runs may record the role from the media as applied before the job begins.
+        if media:
+            from . import config, fleetstate
+            media = False
+            with contextlib.suppress(KiwiError, OSError, ValueError):
+                h = config.Fleet.load(self.fleet_path).hosts.get(name)
+                if h and h.data_disk_pending and self.restored() is None:
+                    state = fleetstate.read(self.fleet_dir, strict=True)
+                    media = not any(name in (state.get(k) or {}) for k in ("applied", "rendered"))
         self._note_runs(name, engine, boot)
         self._note_role_failed(name, body)
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
@@ -15488,9 +15500,9 @@ class Control:
             self._came_up(name, boot)
         row = next((h for h in (self.status() or {}).get("hosts") or [] if h.get("host") == name), None)
         away = row is None or row.get("state") not in ("ok", "warn", "bad")
-        if away or name in self.waiting() or (before is not None and before != boot):
+        if media or away or name in self.waiting() or (before is not None and before != boot):
             # it is back (or started anew): look at it now, from its report, and give it what waited
-            threading.Thread(target=self._back, args=(name,), daemon=True).start()
+            threading.Thread(target=self._back, args=(name, media), daemon=True).start()
         return None
 
     # ---- what linked networks say over the link (linkinfo.py, docs/design/federation.md) -------
@@ -15907,7 +15919,12 @@ class Control:
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: %s runs its bundle, and that could not be noted: %s" % (name, e))
 
-    def _back(self, name):
+    def _back(self, name, media=False):
+        if media:
+            try:
+                self.start("apply", [name], user="control", why="auto_data_disk")
+            except (KiwiError, OSError):
+                util.warn("Kiwi could not start the disk check for %s." % name)
         with self._book:
             if name in self._coming:
                 return

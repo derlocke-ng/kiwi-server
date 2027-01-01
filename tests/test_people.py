@@ -123,6 +123,21 @@ class TestPeople(unittest.TestCase):
     def everywhere(self, pid):
         return [self.net.users(*x)[pid] for x in (("mango", "git"), ("fig", "cloud"), ("fig", "vault"))]
 
+    def test_three_changes_during_the_read_leave_the_requests_pending(self):
+        n = self.net
+        run, reads = n.run, []
+
+        def during(*args, **kw):
+            if kw.get("data") is None:
+                reads.append("user%d" % len(reads))
+                people.ask(n.kept, off=reads)
+            return run(*args, **kw)
+
+        n.run = during
+        self.assertIn("changed during", n.settle()["unknown"])
+        self.assertEqual(len(reads), 3)
+        self.assertEqual(n.kept["asked"]["off"], reads)
+
     def test_a_disabled_account_ends_everywhere_and_enabled_begins_again(self):
         n = self.net
         n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
@@ -464,6 +479,23 @@ class TestPeople(unittest.TestCase):
         self.assertFalse(n.settle()["waiting"])
         self.assertEqual(n.users("fig", "cloud")[ANNA], "on")
 
+    def test_the_record_disappears_while_a_new_app_waits(self):
+        n = self.net
+        n.accounts = answer(person(BEN, "ben"))
+        state = {"people": {"back": {ANNA: {"name": "anna", "day": "2026-12-01"}}}}
+
+        def change(f):
+            if "read" in state["people"]:
+                state.clear()
+            f(state)
+
+        def read():
+            return {} if "apps" in state["people"] else copy.deepcopy(state)
+
+        people.settle(change, read, n.hosts, n.hosts[0], run=n.run, reach=lambda h, _: h.name)
+        self.assertIn("fig/cloud", state["people"]["apps"])
+        self.assertEqual(n.log("fig", "cloud"), [])
+
     def test_a_new_app_waits_for_missing_ids(self):
         n = self.net
         pc, node, trade, look = self.two()
@@ -523,6 +555,21 @@ class TestPeople(unittest.TestCase):
             kiwi("enable", "anna")
         self.assertEqual(n.users("mango", "git")[ANNA], "off")
         self.assertIn(ANNA, fleet_people(n.tmp)["gone"])
+
+    def test_a_missing_read_after_refresh_cannot_cancel_disable(self):
+        n = self.net
+        state = {"people": {"back": {ANNA: {"name": "anna", "day": "2026-12-01"}}}}
+
+        def read():
+            return {} if state["people"].get("gone") else copy.deepcopy(state)
+
+        def run(tgt, script, data=None, timeout=None):
+            if data and b"begin " in data:
+                people.ask(state["people"], off=[ANNA])
+            return n.run(tgt, script, data, timeout)
+
+        people.settle(lambda f: f(state), read, n.hosts[:1], n.hosts[0], run=run, reach=lambda h, _: h.name)
+        self.assertEqual(n.users("mango", "git")[ANNA], "off")
 
     def test_disable_during_a_retry_with_accounts_now_away(self):
         self.disable_during_retry("anna")

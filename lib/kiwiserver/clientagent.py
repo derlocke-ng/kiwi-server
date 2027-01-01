@@ -1296,15 +1296,17 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     # this agent's own part (a checked LAN, the master that answers). So the file stays byte for byte as it was written
     # while the network's part of it is the same: the network's changed settings end it, not a look
     if [ -s "$st/ks.aside" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha256sum < "$st/ks.json" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$st/ks.aside")" ] \
-        && [ "$(printf '%%s' "$(cat "$f")" | sha256sum | cut -d' ' -f1)" = "$was" ]; then return 0; fi
+        && [ "$(printf '%%s' "$(cat "$f")" | sha256sum | cut -d' ' -f1)" = "$was" ]; then
+        [ "$(stat -c '%%a' "$f")" = 600 ] || chmod 0600 "$f"       # (a new mode is a change for `same`, also one that is none)
+        return
+    fi
     # (ks_afresh's: the same text with one more line end; or an agent's before 77, which everybody here could read. Nothing to tell)
     [ -f "$f" ] && [ ! -L "$f" ] && case "$(stat -c '%%u %%a' "$f" 2>/dev/null)" in "$(id -u) 600"|"$(id -u) 644") ;; *) false ;; esac \
         && [ "$(printf '%%s' "$(cat "$f")" | sha256sum | cut -d' ' -f1)" = "$was" ] && own=yes
     mkdir -p -m 0755 /etc/kiwi-killswitch
     # (never written through a link, nor into a folder of that name)
     if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then rm -rf "$f"; fi
-    rm -f "$f.new"
-    printf '%%s\n' "$want" > "$f.new" && chmod 0600 "$f.new" && mv -fT "$f.new" "$f"
+    rm -f "$f.new" && ( umask 077; printf '%%s\n' "$want" > "$f.new" ) && chmod 0600 "$f.new" && mv -fT "$f.new" "$f" || return 1
     echo "$sum" > "$st/killswitch.sum"
     if [ "$sum" = "$was" ] && [ -z "$own" ]; then say "the kill switch's network file was not as this agent wrote it: written again"
     elif [ -z "${2:-}" ]; then say "the kill switch's network policy is in place$([ -x /usr/local/sbin/kiwi-killswitchd ] || echo ' (kiwi-killswitch is not installed: kiwi install kiwi-killswitch)')"; fi
@@ -1313,7 +1315,8 @@ ks_afresh() {   # the network's file again, one line end longer: the kill switch
     # ends (never `kiwi-killswitch mode`: that keeps the network's default as its person's pick, and a default the network
     # changes later would not count here). ks_put leaves the longer file while it is set aside, and writes its own after that
     ( flock -w 10 6; ks_put "$(ks_text)" quiet; f=/etc/kiwi-killswitch/network.json
-      rm -f "$f.new"; { cat "$f" && echo; } > "$f.new" && chmod 0600 "$f.new" && mv -fT "$f.new" "$f" ) 6>/run/kiwi-client-ks.lock
+      umask 077
+      rm -f "$f.new" && { cat "$f" && echo; } > "$f.new" && chmod 0600 "$f.new" && mv -fT "$f.new" "$f" ) 6>/run/kiwi-client-ks.lock
 }
 # ---- Its VPN and the kill switch (backlog 196, 18 Dec 2026; with one master as with two since agent 39). The masters'
 # connections are this agent's: up when the kill switch is set to full or network, the Internet through the first master that
@@ -1461,6 +1464,7 @@ ks_look() {     # the peers changed: the kill switch looks every 15 s only, and 
     # that a set-aside stays
     ks_again
     ( flock -w 10 6; f=/etc/kiwi-killswitch/network.json
+      umask 077
       [ -s "$f" ] && [ ! -L "$f" ] && rm -f "$f.new" && cat "$f" > "$f.new" && chmod 0600 "$f.new" && mv -fT "$f.new" "$f" ) 6>/run/kiwi-client-ks.lock
 }
 forget() {      # the masters are the other end of its VPN again: when its watch starts and when it stops (no peer of a node outlives it)

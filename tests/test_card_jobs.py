@@ -49,6 +49,19 @@ sys.exit(cli.main(sys.argv[1:]))
         self.c.locked = lambda: False
         self.c.status = lambda: {"hosts": [{"host": "fig", "facts": {"drives": [{"is": "data", "serial": "C542CARD"}]}}]}
 
+    def test_the_command_with_a_real_network(self):
+        """Nothing simulated but the reader: until 2.459.0 the command broke off at the network's own disks, and the fake network of
+        these tests had what the real one lacks."""
+        util.write_text(self.path, json.dumps({"defaults": {"domain": "example.internal"}, "hosts": {
+            "loquat": {"role": "node", "target": "armbian", "armbian": {"board": "orangepi4-lts"}, "mounts": [{"device": "LABEL=data", "at": "/mnt/data"}]}}}))
+        written = []
+        with mock.patch.object(card, "here", lambda: self.look), mock.patch.object(
+                card, "write", lambda *a, **k: written.append((a, k)) or {"drive": card.drives(*self.look)[0], "sum": self.sha, "raw": "", "total": MB}):
+            self.assertIn(cli.main(["card", self.path, "loquat", CARD, "--file", self.image, "--sha256", self.sha, "--erase", "--seen", self.mark]), (0, None))
+        (a, k), = written
+        self.assertEqual((a[1], k["seen_as"], k["sha256"]), (CARD, self.mark, self.sha))
+        self.assertIn("data", " ".join(k["known"]))
+
     def test_each_ordered_job_makes_a_command(self):
         for action in control.ORDERED:
             with self.subTest(action=action):

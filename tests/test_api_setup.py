@@ -347,7 +347,7 @@ class TestFirstRunApi(StoreBase):
     def test_the_setup_code_has_twelve_characters_however_it_is_typed_and_a_stick_from_before_shows_its_eight(self):
         code = self.c.setup_code()
         self.assertRegex(code, r"^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$")
-        for typed in (code, " %s " % code.upper(), code.replace("-", ""), code.replace("-", " "), code.replace("-", ".")):
+        for typed in (code, " %s " % code.upper(), *(code.replace("-", sep) for sep in ("", " ", ".", *"‐‑‒–—―−"))):
             self.assertTrue(self.c.setup_code_ok(typed), typed)
             self.assertEqual(controlmod.join_mac(typed, "x"), controlmod.join_mac(code, "x"))
         for wrong in (code[:-1], code[:9], "", None, "-", code + "a"):

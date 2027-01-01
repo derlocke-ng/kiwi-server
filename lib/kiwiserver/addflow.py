@@ -107,6 +107,7 @@ builders = _BOARD.builders
 # the operating systems a form offers (the others come with a way: coreos with the starter stick, armbian
 # with a board)
 OS_CHOICES = tuple((s.NAME, s.ADD_LABEL) for s in systems.choices())
+EMPTY_DISK = "Kiwi puts the apps' folders on the largest empty internal disk. What an app keeps in container volumes stays on the system disk."
 FRUIT = "Empty: named after a fruit."
 PLAIN_DISK = ("On: accepted. Whoever takes the disk can read its passwords and keys. Off: a machine with an unencrypted "
               "disk is not adopted.")
@@ -188,6 +189,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
                    choices=[{"value": k, "label": t, "apps": ms} for k, t, ms in presets]),
                 _f("modules", "Apps", "apps", "The apps it runs, by their module names. Left out: the preset's.")]
     name = _f("name", "Name", help=FRUIT)
+    disk = _f("auto_data_disk", "Use empty disk", "check", default=True, info=EMPTY_DISK)
     asked_gateway = [] if router else [_f("gateway", "Default gateway", placeholder="192.168.1.1", help=(
         "Your router's address: no machine reports it yet, and this one keeps its IP address." if form == "stick" else
         "Your router's address, needed with a static IP address: no machine reports it yet."))]
@@ -198,7 +200,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
     if form == "debian":
         return systems.for_add("takeover").add_fields(picker(), name, router)
     if form == "media":
-        return picker() + [_f("address", "Static IP address", help=STATIC)] + asked_gateway + [name, at_boot_field(), dict(os_pick, advanced=True)]
+        return picker() + [_f("address", "Static IP address", help=STATIC)] + asked_gateway + [name, at_boot_field(), disk, dict(os_pick, advanced=True)]
     if form == "master":
         picked = []
         if provider:
@@ -212,12 +214,12 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
             _f("address", "Public IP address", required=not provider,
                help="As your hosting provider shows it, like 203.0.113.7. A master on site: its dynamic DNS name." + (
                    " Picked above: filled in." if provider else "")),
-            _f("name", "Name", help="Empty: named after a fruit dish.", advanced=True), at_boot_field()]
+            _f("name", "Name", help="Empty: named after a fruit dish.", advanced=True), at_boot_field(), disk]
     if form == "standby":
         return [_f("address", "Public IP address", required=True, placeholder="203.0.113.8", help="As your hosting provider shows it."),
                 _f("name", "Name", help="Empty: the master's name with -b.")]
     if form == "board":
-        return _BOARD.add_fields(picker(), name, router, board)
+        return _BOARD.add_fields(picker() + [disk], name, router, board)
     if form == "router":
         from . import addone
         return [_f("name", "Name", required=True, default="router"),
@@ -236,6 +238,10 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
     return []
 
 
+def disk_switch(value):
+    return False if isinstance(value, str) and value.strip().lower() in ("no", "false") else value
+
+
 def command(form, v, kind=""):
     """(kiwi-server's arguments, what it says meanwhile) for a filled-in form, as Kiwi Server runs it: "{fleet}" stands for
     the network's file, a password is not in them (it goes to stdin, for --password-stdin). `v`: {field: value}, the name
@@ -247,6 +253,7 @@ def command(form, v, kind=""):
     gateway = ["--gateway", t("gateway")] if t("gateway") else []
     board = ([] if v.get("plain") else ["--builder", t("builder")] if t("builder") else []) + (["--dns", t("dns")] if t("dns") else [])
     plain = ["--accept-plain-disk"] if v.get("plain") else []
+    disk = [] if disk_switch(v.get("auto_data_disk", True)) else ["--no-auto-data-disk"]
     adding = "Adding %s…" % name
     if form == "stick":
         return ["take-in", "{fleet}", address, "--code", t("code"), "--name", name] + apps + gateway + at_boot, "Adopting the machine at %s…" % address
@@ -256,11 +263,11 @@ def command(form, v, kind=""):
     if form in ("media", "board"):
         return (["add", "{fleet}", "node", name, "--home"] + apps
                 + (["--target", _BOARD.NAME, "--board", t("board").lower()] + board if form == "board" else ["--target", t("target") or systems.DEFAULT])
-                + plain + (["--address", address] if address else []) + gateway + at_boot), adding
+                + plain + (["--address", address] if address else []) + gateway + at_boot + disk), adding
     if form == "bare":
         return ["add", "{fleet}", "bare", name, "--target", t("target") or systems.DEFAULT] + at_boot, adding
     if form in ("master", "standby"):
-        return ["add", "{fleet}", form, name, "--address", address] + at_boot, adding
+        return ["add", "{fleet}", form, name, "--address", address] + at_boot + (disk if form == "master" else []), adding
     return (["openwrt", "{fleet}", "--router", name, "--apply", "root@%s" % address, "--password-stdin"]
             + (["--full"] if t("full") == "yes" else [])), "Putting the router %s on the VPN…" % name
 

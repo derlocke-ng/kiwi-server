@@ -133,7 +133,7 @@ def applied(state, name, keys, clients=None):
         for k in keys:
             (state.get(RUNNING) or {}).get(name, {}).pop(k.split("/", 1)[1], None)
     for k, record in (state.get(LEFT) or {}).items():
-        if clients is None and keys and name + "/" + k.partition("/")[2] not in keys:
+        if clients is None and name + "/" + k.partition("/")[2] not in keys:
             continue
         users = _status(record)
         if isinstance(users, list) and name in users:
@@ -295,7 +295,7 @@ def _remove(fleet, hosts, ms, name, app, public, sync=None):
         users = used(fleet, hosts, ms, public, skip=path).get(client)
         if users:
             return sorted(users)
-        _preserve(fleet, name, app, public, saved)
+        _preserve(fleet, name, app, public, saved, sync)
         provider = _provider(hosts, public, issuer)
         if provider is not None:
             if issuer and not confirmed(saved, provider, public, client):
@@ -383,7 +383,7 @@ def carry(fleet, src, dst, app, public):
         return True
 
 
-def _preserve(fleet, name, app, public, old):
+def _preserve(fleet, name, app, public, old, sync=None):
     """Pass the origin to identical legacy copies before their proof disappears."""
     from . import cli
     if "origin" in old or not assigned(old, app, name) or os.path.islink(cli.accounts_file(fleet, name, app, public)):
@@ -395,9 +395,15 @@ def _preserve(fleet, name, app, public, old):
         k = key(other, app, public)
         record = (fleetstate.read(fleet.dir).get(LEFT) or {}).get(k)
         status = _status(record, copy)
+        original = util.read_bytes(copy)
         util.write_text(copy, json.dumps(dict(old, origin=name)) + "\n", 0o600)
         if isinstance(record, dict) and status is not None:
             # Only a matching removal follows the copy to its new checksum.
+            try:
+                (sync or store.Store.for_fleet(fleet.path).sync)()
+            except (util.KiwiError, OSError, ValueError):
+                util.write_bytes(copy, original, 0o600)
+                raise
             _mark(fleet, k, "new" if status == "kept" else status, record, util.sha256_file(copy))
 
 

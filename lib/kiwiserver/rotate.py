@@ -1064,8 +1064,10 @@ def pc_tang_done(fleet, name, unlock, servers, say=util.say):
         # (no second slot: Away from home is new or Off, its LUKS header has no room, or it runs an OS image. One for the key before stays in the way)
         if row.get("state") != "on" or not home or facts.get("bound_to") != home or facts.get("away_to", "") not in ("", other):
             raise KiwiError("The laptop has yet to confirm its new disk binding.")
+        u = config.disk_unlock(unlock)
+        bound = tangkeys.named_on(fleet, dict(u, threshold=u.get("threshold") or len(u["rings"])))
         _retire(targets)
-        tangkeys.note_renewed(fleet, name, False)
+        tangkeys.note_renewed(fleet, name, False, bound=bound)
         tangkeys.unlend(fleet, servers, [name])
     say("%s: its disk is bound to its new Tang key; the key before is gone" % name)
 

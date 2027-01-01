@@ -90,7 +90,7 @@ def entry(fields, prev, key=None):
 def alone(path):
     """One writer at a time, across processes: a command beside the control node writes the same log, and two that read the same last
     line break the chain. The log itself is locked, and looked at again when somebody replaced it meanwhile (the old lines dropped).
-    Nobody holds it longer than one line takes: after five seconds the line is written all the same."""
+    Nobody holds it longer than one line takes: after five seconds the line is written all the same. Gives whether nobody else writes."""
     end = time.monotonic() + 5
     while True:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -100,7 +100,7 @@ def alone(path):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 mine = os.fstat(fd).st_ino == os.stat(path).st_ino
             if mine or time.monotonic() > end:
-                yield
+                yield mine
                 return
         finally:
             os.close(fd)
@@ -110,14 +110,15 @@ def alone(path):
 def append(path, fields, key):
     """One line under the writer's lock, also for Kiwi Server on a network without a control node. It is on the disk before
     this returns: a power cut of the control node took the newest entries with it (lab, 29 Dec 2026)."""
-    with alone(path):
+    with alone(path) as mine:
         torn = _torn(path)
         text = entry(dict(fields, torn=torn) if torn else fields, last_hash(path), key)
         data = (("\n" if torn else "") + text + "\n").encode()
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab", buffering=0) as fh:
             start = fh.tell()
             if fh.write(data) != len(data):
-                fh.truncate(start)
+                if mine:            # (else another one's line may stand behind it: the next entry says what is unfinished)
+                    fh.truncate(start)
                 raise OSError("The audit log could not be updated.")
             os.fsync(fh.fileno())
 

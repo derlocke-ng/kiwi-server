@@ -2014,7 +2014,7 @@ class TestAdopt(Base):
             self.assertEqual(r.returncode, rc, r.stderr)
             did = util.read_text(os.path.join(work, "did")).splitlines()
             self.assertEqual(did[-2:], ["role", "systemctl start --no-block kiwi-agent.service"])
-        self.assertIn("bash /var/lib/kiwi-server/role.sh --force", cli.self_apply())
+        self.assertIn("bash /var/lib/kiwi-server/role.sh --force", cli.self_apply(follow=True))
         # its fixed address at home, last, when its card has another (it came in a lost machine's place, 16 Dec 2026)
         write(os.path.join(work, "bin", "ip"), "#!/bin/bash\necho '2: enp1s0    inet 10.79.0.121/24 brd 10.79.0.255'\n")
         write(os.path.join(work, "bin", "kiwi-stack"), '#!/bin/bash\necho "kiwi-stack $*" >> %s/did\nexit 4\n' % work)
@@ -2023,8 +2023,10 @@ class TestAdopt(Base):
 
         def moved(address, role="true"):
             os.unlink(os.path.join(work, "did"))
-            cmd = cli.self_apply(role=role, address=(address, "10.79.0.1", ["10.79.0.1", "1.1.1.1"]))
-            r = subprocess.run(["bash", "-c", cmd.replace("/usr/local/bin/kiwi-stack", "kiwi-stack")], env=env, capture_output=True, text=True)
+            text = remote.unit_text
+            with mock.patch.object(remote, "unit_text", lambda s: text(s.replace("/usr/local/bin/kiwi-stack", "kiwi-stack"))):
+                cmd = cli.self_apply(role=role, address=(address, "10.79.0.1", ["10.79.0.1", "1.1.1.1"]))
+            r = subprocess.run(["bash", "-c", cmd], env=env, capture_output=True, text=True)
             return r.returncode, [x for x in util.read_text(os.path.join(work, "did")).splitlines() if x.startswith("kiwi-stack")]
         self.assertEqual(moved("10.79.0.119/24"), (0, ["kiwi-stack address 10.79.0.119/24 10.79.0.1 10.79.0.1 1.1.1.1"]))
         self.assertEqual(moved("10.79.0.121/24"), (0, []))          # it has it
@@ -2226,14 +2228,14 @@ class TestAdopt(Base):
         self.assertNotIn("was left behind", did)
         self.assertEqual((named(), os.path.exists(note)), ("2.1.0", False))
         # in what the control node's machine runs: noted before the role, looked at after it however it ended, and after the update
-        cmd = cli.self_apply(True, role="the-role")
+        cmd = cli.self_apply(True, role="the-role", follow=True)
         look = cli.OWN_LOOK
         self.assertIn("kiwi-own-guard now", look)
         self.assertLess(cmd.index("own_note\n"), cmd.index("the-role"))
         self.assertLess(cmd.index("the-role"), cmd.index(look))
         self.assertLess(cmd.index(look), cmd.index("kiwi-stack update"))
         self.assertLess(cmd.index("kiwi-stack update"), cmd.rindex(look))
-        self.assertNotIn("kiwi-own-guard", cli.self_apply(False, role="the-role"))
+        self.assertNotIn("kiwi-own-guard", cli.self_apply(False, role="the-role", follow=True))
 
     def test_ssh_config_leads_a_masters_name_to_its_public_address(self):
         """A master's name is its VPN server's address on the mesh, where no sshd answers (`ssh sorbet`

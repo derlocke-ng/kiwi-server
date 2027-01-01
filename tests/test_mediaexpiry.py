@@ -1001,6 +1001,48 @@ class Media(unittest.TestCase):
         self.sweep()
         self.assertFalse(self.iso.exists())
 
+    def test_a_large_image_expires_after_a_new_label(self):
+        """restorecon and chmod change no byte: the image went on for good."""
+        for touch, gone in ((lambda: os.chmod(self.iso, 0o640), True), (lambda: os.utime(self.iso, (NOW + DAY, NOW + DAY)), False)):
+            with self.subTest(gone=gone):
+                self.iso.write_bytes(b"k" * 200000)
+                expiry.record(str(self.root), "plum", str(self.iso), made=NOW)
+                before = os.stat(self.iso).st_ctime_ns
+                while os.stat(self.iso).st_ctime_ns == before:
+                    touch()
+                self.sweep()
+                self.assertEqual(self.iso.exists(), not gone)
+
+    def test_a_date_cut_off_by_a_power_cut(self):
+        note = Path(str(self.iso) + ".kiwi-media.json")
+        for left in (b"", b'{"kiwi": 1, "ho', b"\xff\xfe"):
+            with self.subTest(left=left):
+                self.make()
+                note.write_bytes(left)
+                self.assertTrue(expiry.record(str(self.root), "plum", str(self.iso), made=NOW))     # made again: dated again
+                self.assertEqual(expiry.created(str(self.iso)), NOW)
+                note.write_bytes(left)
+                expiry.sweep(str(self.root), 7, now=NOW + DAY, removed=self.removed.append)         # found so: gone, and dated by
+                self.assertFalse(note.exists())                                                     # a later look if it is ours
+                self.assertTrue(self.iso.exists())
+        note.write_text('{"somebody": "else"}')
+        expiry.sweep(str(self.root), 7, now=NOW + 30 * DAY, removed=self.removed.append)
+        self.assertTrue(note.exists() and self.iso.exists())
+
+    def test_the_output_folder_under_two_names(self):
+        """Bluefin: /home is a link to /var/home, and --output can name either."""
+        other = self.base.parent / (self.base.name + "-link")
+        other.symlink_to(self.base)
+        self.addCleanup(other.unlink)
+        self.iso.write_text("keys")
+        path = other / "output" / "plum" / "plum.iso"
+        self.assertTrue(expiry.record(str(self.root), "plum", str(path), made=NOW))
+        self.assertEqual(expiry.created(str(path), str(self.root)), NOW)
+        self.assertEqual(expiry.inside(str(self.root), "plum", str(path)), "plum")
+        self.assertIsNone(expiry.inside(str(self.root), "pear", str(path)))
+        self.sweep()
+        self.assertFalse(self.iso.exists())
+
     def test_link_in_place_of_debian_directory(self):
         folder = self.host / "plum.kiwi-server"
         folder.mkdir()

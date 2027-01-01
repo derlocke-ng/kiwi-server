@@ -1,7 +1,9 @@
 """One reset link for an existing account, from Accounts or a joined computer."""
+import contextlib
 import json
 import os
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -432,6 +434,43 @@ class ResetLinkTest(WebBase):
                 self.assertIn("The audit log could not be updated.", err)
                 self.assertIn(ui.LINK_UNSENT, err)
                 self.assertEqual(util.read_bytes(path), before)
+
+    def test_a_short_write_without_the_lock_cuts_no_other_line(self):
+        path, real = os.path.join(self.tmp, "log.jsonl"), open
+        auditchain.append(path, {"what": "first"}, None)
+
+        def short(file, *args, **kw):
+            fh = real(file, *args, **kw)
+            if args[:1] != ("ab",):
+                return fh
+            half = mock.MagicMock(wraps=fh)
+            half.__enter__.return_value, half.__exit__.side_effect = half, lambda *a: fh.close()
+
+            def write(data):
+                fh.write(data[:7])
+                with open(path, "ab") as other:         # another one's line, meanwhile
+                    other.write(b"\nANOTHER LINE\n")
+                return 7
+            half.write.side_effect = write
+            return half
+
+        @contextlib.contextmanager
+        def nobody_waits(_path):
+            yield False
+        with mock.patch.object(auditchain, "open", short, create=True), mock.patch.object(auditchain, "alone", nobody_waits), \
+                self.assertRaises(OSError):
+            auditchain.append(path, {"what": "second"}, None)
+        self.assertIn(b"ANOTHER LINE\n", util.read_bytes(path))
+
+    def test_a_links_line_does_not_wait_for_a_sync(self):
+        self.accounts_fleet()
+        folder, done = os.path.join(os.path.dirname(self.f.path), "control"), []
+        with util.dir_lock(folder):
+            t = threading.Thread(target=lambda: done.append(cli.audit_local_links(self.f, "link", [{"name": "bert", "link": "x"}])))
+            t.start()
+            t.join(5)
+            self.assertEqual(done, [None])
+        t.join(70)
 
     def test_short_audit_write(self):
         import subprocess

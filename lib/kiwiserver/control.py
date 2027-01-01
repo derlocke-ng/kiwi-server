@@ -10735,9 +10735,9 @@ class Control:
         busy = {name for j in self.jobs(40) if j.get("state") in ("running", "waiting") for name in j.get("hosts") or []}
 
         def removed(name):
-            self.audit("control", "install media removed", hosts=[name])
             # Recalculate the setup step on the next unlocked look.
             self._media_changed = True
+            self.audit_later("control", "install media removed", hosts=[name])
 
         mediaexpiry.sweep(self.media_dir(), mediaexpiry.setting(self.fleet_path), now, removed, busy)
 

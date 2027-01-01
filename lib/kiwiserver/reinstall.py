@@ -304,9 +304,10 @@ def wait_proven(address, user, nums, login, work, seconds, name, sleep=time.slee
 def pin(path, addresses, keys, port=22):
     """These host keys and no others for those addresses, from now on."""
     names = [n for a in dict.fromkeys(addresses) for n in [a] + (["[%s]:%d" % (a, port)] if port != 22 else [])]
-    old = util.read_text(path).splitlines() if os.path.isfile(path) else []
-    lines = [ln for ln in old if not set(names) & set((ln.split(None, 1) or [""])[0].split(","))]
-    util.write_text(path, "\n".join(lines + ["%s %s" % (n, k) for n in names for k in keys]) + "\n", 0o600)
+    with remote.writing(path):
+        old = util.read_text(path).splitlines() if os.path.isfile(path) else []
+        lines = [ln for ln in old if not set(names) & set((ln.split(None, 1) or [""])[0].split(","))]
+        util.write_text(path, "\n".join(lines + ["%s %s" % (n, k) for n in names for k in keys]) + "\n", 0o600)
 
 
 # ---- the temporary system ----

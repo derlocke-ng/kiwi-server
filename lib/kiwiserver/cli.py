@@ -944,13 +944,17 @@ class Renderer:
         # the part answers and every browser refuses it (found by the move drill, 20 Nov 2026).
         self.scan()
         under = "." + host.hostname
-        own = "." + host.domain if getattr(host, "domain", "") else None
+        # (a part named by service lies in the network's domain, also on a machine whose own name has another one)
+        own = tuple("." + d for d in {getattr(host, "domain", ""), str(host.cfg.get("domain") or "")} if d)
         more = [n for n in self._names.get(host.hostname, []) + self.ready_names(host)
                 if own and n.endswith(own) and n != host.hostname and not (n.endswith(under) and "." not in n[:-len(under)])]
         more = list(dict.fromkeys(more))
         al = (((host.module_settings or {}).get("reverse-proxy") or {}).get("federation") or {}).get("alias") or {}
-        if al.get("as") and own:        # what linked networks call those (cloud.berg-k7mq.home), as host_aliases for its own name
-            more += [n[:-len(own)] + "." + str(al["as"]) for n in more if not n.endswith("." + str(al["as"]))]
+        ours = "." + str(al.get("domain") or "")
+        if al.get("as") and len(ours) > 1:      # what linked networks call those (cloud.berg-k7mq.home), as host_aliases for its own
+            # name: only what lies in the domain they know, which need not be this machine's own
+            said = [n[:-len(ours)] + "." + str(al["as"]) for n in more if n.endswith(ours) and not n.endswith("." + str(al["as"]))]
+            more += [n for n in said if len(n) <= certs.NAME_MAX]       # (one too long would cost the machine its whole certificate)
         key, full = self.certificate(host, more)
         mf["reverse-proxy/tls_fullchain"] = util.read_bytes(full)
         mf["reverse-proxy/tls_privkey"] = util.read_bytes(key)
@@ -3187,10 +3191,11 @@ def cmd_next(args):
                     remote.installed_anew(h, tgt)
             if started and remote.KNOWN_HOSTS:
                 # A login with the proven key is a first contact too. What is on record already stays (a lease another machine had).
-                for name in dict.fromkeys([addr] if h.standby_of else [h.hostname, addr]):
-                    if not remote._on_record(name):
-                        with open(remote.KNOWN_HOSTS, "a", encoding="utf-8") as known_hosts:
-                            known_hosts.write("%s %s\n" % (name, keys[0]))
+                with remote.writing():
+                    for name in dict.fromkeys([addr] if h.standby_of else [h.hostname, addr]):
+                        if not remote._on_record(name):
+                            with open(remote.KNOWN_HOSTS, "a", encoding="utf-8") as known_hosts:
+                                known_hosts.write("%s %s\n" % (name, keys[0]))
             util.say("%s is set up. Run this again for the next machine" % h.name)
         return
     if not where and installer.RECORDED and thin.find(o.iso) and not installmod.manual(h, o.iso):
@@ -4950,6 +4955,9 @@ def vps_install(args, fleet, client, server):
     elif not args.confirmed:
         util.say(question)
 
+    if not os.path.isfile(media):       # (a person can take days to answer, and the media have a date)
+        raise KiwiError("%s: its install media are gone. %s" % (h.name, util.do("Make them again, then install.",
+                        "Build it again, then install: kiwi-server build %s %s" % (typed_path(fleet.path), h.name))))
     # Nobody owns the server while a person is thinking. Take another look under both locks before any write.
     with one_install(fleet, server, h.name, client.id), (renewmod.alone(fleet, h.name) if ram else contextlib.nullcontext(True)) as free, \
             thin.shared_file(media) as source:
@@ -7054,8 +7062,7 @@ def self_apply(update=False, role=None, address=None, follow=False, job=""):
     if job:
         body = unitshmod.PRELUDE + ownapply.begins(job) + body + "\n" + ownapply.ends(update)
     body += "\nexit $end"
-    # (as in remote.run_apart: systemd fills in ${NAME} of a unit's command, with nothing where it knows none. $$ is its word for a $)
-    return body if follow else SELF_APPLY % shlex.quote(body.replace("$", "$$"))
+    return body if follow else SELF_APPLY % shlex.quote(remote.unit_text(body))
 
 
 def own_keys_again(args, fleet, hosts, roles, ms):
@@ -9814,12 +9821,12 @@ def audit_local_links(fleet, action, people):
     from . import auditchain
     directory = os.path.join(fleet.dir, "control")
     try:
-        with util.dir_lock(directory):
-            for p in people:
-                if isinstance(p, dict) and p.get("link"):
-                    auditchain.append(os.path.join(directory, "audit.jsonl"), {
-                        "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": getpass.getuser(),
-                        "what": "accounts: " + action, "name": p["name"], "told": False}, auditchain.key_from_seed(fleet.dir))
+        util.make_folder(directory)     # (the log has a lock of its own: a sync with the control node holds the folder's for minutes)
+        for p in people:
+            if isinstance(p, dict) and p.get("link"):
+                auditchain.append(os.path.join(directory, "audit.jsonl"), {
+                    "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": getpass.getuser(),
+                    "what": "accounts: " + action, "name": p["name"], "told": False}, auditchain.key_from_seed(fleet.dir))
     except (OSError, KiwiError):
         util.warn("The audit log could not be updated.")
 
@@ -9971,8 +9978,6 @@ def cmd_accounts(args):
         out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
     if direct and what in ("link", "create"):
         from . import ui
-        if what == "link" and not args.no_tell:
-            util.warn(ui.LINK_UNSENT, "link-unsent")
         # Ignore extra SSH output. Only the control node needs the account id.
         for line in reversed(out.splitlines()):
             try:
@@ -9981,6 +9986,8 @@ def cmd_accounts(args):
                 continue
             if not isinstance(answer, dict) or not answer.get("name") or "link" not in answer:
                 continue
+            if what == "link" and not args.no_tell:
+                util.warn(ui.LINK_UNSENT, "link-unsent")
             audit_local_links(fleet, ("public " if public else "") + what, [answer])
             out = json.dumps({"name": answer["name"], "link": answer["link"]} if what == "link" else answer)
             break
@@ -12062,7 +12069,7 @@ def cmd_client(args):
             base = os.path.abspath(args.base) if args.base else clientiso.fedora_base_iso(tc, cache_dir_for(args))
             os.makedirs(util.parent(os.path.abspath(out)), exist_ok=True)
             root = media_dir_for(args, fleet)
-            here = os.path.dirname(os.path.abspath(out)) in (root, os.path.join(root, name))
+            here = mediaexpiry.inside(root, name, out) is not None
             with util.dir_lock(root, ".build-" + name) if here else contextlib.nullcontext():
                 clientiso.build(tc, base, os.path.abspath(out), ks, work)
                 os.chmod(os.path.abspath(out), 0o600)       # it carries the join code
@@ -12386,8 +12393,9 @@ def _render_or_build(args, build):
                 joinmod.make(fleet, master, (master.role_settings or {}).get("mesh_subnet") or "10.8.0.0/16", h)
             if build:
                 util.say("building %s (%s, %s) -> %s" % (h.name, h.target, h.role, out_dir))
-                _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
-                o = r.build(h, cache_dir_for(args))
+                with r._building(h):        # (not while a change of its OS image makes them)
+                    _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
+                    o = r.build(h, cache_dir_for(args))
                 util.say("%s: %s (%d MB)" % (h.name, o.iso, thin.size(thin.find(o.iso) or o.iso) >> 20))
                 mediaexpiry.announce(fleet, thin.find(o.iso) or o.iso)
                 if luks.uses_one_time_key(h) and not luks.opens_itself_once(h) and not systems.get(h.target).disk.password_announced():   # (a board's: its build said it)

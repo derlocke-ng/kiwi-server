@@ -27,7 +27,7 @@ class TestUnlockToo(t.Base):
         def fast(*args, **kw):
             return type_key(*args, clock=lambda: self.now, sleep=self.sleep, **kw)
         self.enterContext(mock.patch.object(unlock, "type_key", fast))
-        self.sent = []
+        self.sent, self.failed = [], []
         self.enterContext(mock.patch.dict(os.environ, KIWI_CONTROL_JOB="1"))        # (the control node's own jobs, all but one)
         self.ways_in = unlock.ways_in
         self.enterContext(mock.patch.object(unlock, "ways_in", lambda h, address=None, port=None, tunnels=True:
@@ -55,10 +55,19 @@ class TestUnlockToo(t.Base):
         def start(action, hosts, user, at):
             self.assertEqual((action, user, at), ("unlock", "control", "restart-window"))
             with mock.patch.dict(os.environ, KIWI_CONTROL_JOB="1"):
-                cli.cmd_unlock(self.parser.parse_args(c.argv(action, hosts, at=at)[1:]))
+                try:
+                    cli.cmd_unlock(self.parser.parse_args(c.argv(action, hosts, at=at)[1:]))
+                except util.KiwiError as e:         # (a job's own error ends the job, never the loop that started it)
+                    self.failed.append(e)
             return "job"
         c.start = start
         return c
+
+    @contextlib.contextmanager
+    def job_fails(self, kind, words=""):
+        before = len(self.failed)
+        yield
+        self.assertEqual([(isinstance(e, kind), words in str(e)) for e in self.failed[before:]], [(True, True)], self.failed[before:])
 
     def send(self, host, runner, argv, key):
         self.assertIn("StrictHostKeyChecking=yes", argv)
@@ -110,8 +119,9 @@ class TestUnlockToo(t.Base):
         with mock.patch.object(unlock.remote, "_answers", side_effect=AssertionError), \
                 mock.patch.object(self.c, "start", side_effect=[util.KiwiError("Busy."), "one", "two", "three"]) as start, \
                 mock.patch.object(self.c, "job", return_value={"state": "running"}) as job:
-            with self.assertRaises(util.KiwiError):
-                self.c._open_beside_jobs()
+            with mock.patch.object(util, "warn") as warn:
+                self.assertEqual(self.c._open_beside_jobs(), [])        # (it could not start: with the next look)
+            self.assertEqual([c.args[0] for c in warn.call_args_list], ["Kiwi could not start to unlock pear: Busy."])
             self.assertEqual(self.c._open_beside_jobs(), ["one"])
             self.assertEqual(self.c._open_beside_jobs(), [])
             job.return_value = {"state": "failed"}
@@ -119,6 +129,12 @@ class TestUnlockToo(t.Base):
             self.assertEqual(self.c._open_beside_jobs(), ["three"])
             self.assertEqual(self.c._open_beside_jobs(), [])            # (what failed three times fails every minute)
             self.assertEqual(start.call_count, 4)
+
+    def test_a_job_that_cannot_start_holds_up_no_other_machine(self):
+        self.reboot("fig", "pear")
+        with mock.patch.object(self.c, "start", side_effect=[util.KiwiError("Busy."), "job"]) as start, mock.patch.object(util, "warn"):
+            self.assertEqual(self.c._open_beside_jobs(), ["job"])
+        self.assertEqual(sorted(c.args[1][0] for c in start.call_args_list), ["fig", "pear"])
 
     def test_job_waits_beyond_five_minutes(self):
         for via in ("master", None):
@@ -148,7 +164,7 @@ class TestUnlockToo(t.Base):
     def test_a_late_job_waits_only_for_the_remaining_seconds(self):
         self.reboot("pear")
         until = cli.fleet_state(self.f)["unlock_windows"]["pear"]
-        with mock.patch.object(time, "time", return_value=until - 9), self.assertRaises(util.KiwiError):
+        with mock.patch.object(time, "time", return_value=until - 9), self.job_fails(util.KiwiError):
             self.c._open_beside_jobs()
         self.assertEqual(self.now, 9)
         self.assertFalse(self.sent)
@@ -197,7 +213,7 @@ class TestUnlockToo(t.Base):
         def no_answer(*args):
             cli._cancel_restarts(self.f)
             return False
-        with mock.patch.object(unlock.remote, "_answers", no_answer), self.assertRaisesRegex(util.KiwiError, "unlock request"):
+        with mock.patch.object(unlock.remote, "_answers", no_answer), self.job_fails(util.KiwiError, "unlock request"):
             self.c._open_beside_jobs()
         self.assertLess(self.now, 10)
 
@@ -241,7 +257,7 @@ class TestUnlockToo(t.Base):
         self.waiting.add("pear")
         lost = subprocess.CompletedProcess([], 255, unlock.GIVEN.encode(), b"")
         with mock.patch.object(unlock, "_send_password", return_value=lost) as send, \
-                mock.patch.object(unlock, "_over", return_value="No answer."), self.assertRaises(unlock.NotKnown):
+                mock.patch.object(unlock, "_over", return_value="No answer."), self.job_fails(unlock.NotKnown):
             self.c._open_beside_jobs()
         send.assert_called_once()
         self.assertFalse(cli.fleet_state(self.f)["unlock_restarts"])
@@ -252,7 +268,7 @@ class TestUnlockToo(t.Base):
         self.waiting.add("pear")
         refused = subprocess.CompletedProcess([], 1, b"", b"Wrong password.")
         with mock.patch.object(unlock.luks, "pending_key", return_value="another"), \
-                mock.patch.object(unlock, "_send_password", return_value=refused) as send, self.assertRaises(util.KiwiError):
+                mock.patch.object(unlock, "_send_password", return_value=refused) as send, self.job_fails(util.KiwiError):
             self.c._open_beside_jobs()
         send.assert_called_once()
         self.assert_still_locked()
@@ -350,7 +366,7 @@ class TestUnlockToo(t.Base):
         self.assertFalse(cli.fleet_state(self.f)["unlock_windows"])
         self.reboot("pear")
         self.proof.return_value = False
-        with self.assertRaises(util.KiwiError):
+        with self.job_fails(util.KiwiError):
             self.c._open_beside_jobs()
         self.assertFalse(self.sent)
         self.proof.return_value = True
@@ -403,7 +419,7 @@ class TestUnlockToo(t.Base):
                 mock.patch.object(unlock, "_send_password", return_value=refused), \
                 mock.patch.object(unlock.luks, "one_time_key", return_value="once"), \
                 mock.patch.object(unlock, "_as_new_installation", side_effect=AssertionError), \
-                mock.patch.object(util, "warn"), self.assertRaises(util.KiwiError):
+                mock.patch.object(util, "warn"), self.job_fails(util.KiwiError):
             self.c._open_beside_jobs()
         self.assertIn("pear", cli.fleet_state(self.f)["unlock_restarts"])
 
@@ -431,7 +447,7 @@ class TestUnlockToo(t.Base):
                 return ""
 
             with self.subTest(change=change), mock.patch.object(time, "time", return_value=time.time()) as now, \
-                    mock.patch.object(bootrelay, "tunnel_doubt", change_it), self.assertRaisesRegex(util.KiwiError, "unlock request"):
+                    mock.patch.object(bootrelay, "tunnel_doubt", change_it), self.job_fails(util.KiwiError, "unlock request"):
                 self.c._open_beside_jobs()
             if change == "replacement":
                 self.assertEqual(cli.fleet_state(self.f)["unlock_restarts"]["pear"]["until"], until + 360)
@@ -509,9 +525,9 @@ class TestUnlockToo(t.Base):
         def close(*args):
             cli.change_state(self.f, lambda st: st["unlock_windows"].pop("pear", None))
             return ""
-        with mock.patch.object(bootrelay, "tunnel_doubt", close), self.assertRaisesRegex(util.KiwiError, "unlock request"):
+        with mock.patch.object(bootrelay, "tunnel_doubt", close), self.job_fails(util.KiwiError, "unlock request"):
             self.c._open_beside_jobs()
-        with self.assertRaisesRegex(util.KiwiError, "unlock request"):
+        with self.job_fails(util.KiwiError, "unlock request"):
             self.c.start("unlock", ["pear"], user="control", at="restart-window")
         self.assertFalse(self.sent)
 
@@ -643,7 +659,7 @@ class TestUnlockToo(t.Base):
         self.reboot("pear")
         cli._cancel_restarts(self.f)
         self.waiting.add("pear")
-        with mock.patch.object(unlock, "opened_unasked", return_value=True), self.assertRaises(util.KiwiError):
+        with mock.patch.object(unlock, "opened_unasked", return_value=True), self.job_fails(util.KiwiError):
             self.c.start("unlock", ["pear"], user="control", at="restart-window")
         self.assertFalse(self.sent)
 

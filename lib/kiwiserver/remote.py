@@ -5,6 +5,7 @@ backup, `apply`, `status` — so one place knows how a host is addressed and how
 import base64
 import contextlib
 import contextvars
+import functools
 import gzip
 import hashlib
 import hmac
@@ -302,6 +303,27 @@ def _is_one_of(entry, names):
     return any(hmac.new(salt, n.encode(), "sha1").digest() == digest for n in names)
 
 
+@contextlib.contextmanager
+def writing(path=""):
+    """One command at a time reads and writes that file of host keys: two at once lost each other's line. A lock that does not come
+    within its minute stops nobody."""
+    with contextlib.ExitStack() as stack:
+        with contextlib.suppress(KiwiError, OSError):
+            stack.enter_context(util.dir_lock(os.path.dirname(os.path.abspath(path or KNOWN_HOSTS))))
+        yield
+
+
+def _one_writer(f):
+    @functools.wraps(f)
+    def alone(*args, **kw):
+        if not KNOWN_HOSTS or not os.path.isdir(os.path.dirname(os.path.abspath(KNOWN_HOSTS))):
+            return f(*args, **kw)
+        with writing():
+            return f(*args, **kw)
+    return alone
+
+
+@_one_writer
 def replace_key(names, old, new):
     """Where `old` is on record for one of these names, `new` is from now on. Other names in the same line keep it, every other line stays."""
     lines = util.read_text(KNOWN_HOSTS).splitlines()
@@ -323,6 +345,7 @@ def replace_key(names, old, new):
         util.write_text(KNOWN_HOSTS, "\n".join(out) + "\n", 0o600)
 
 
+@_one_writer
 def forget(names):
     """These addresses' host keys off the record: a machine that is gone, whose address another one gets."""
     if not KNOWN_HOSTS or not os.path.isfile(KNOWN_HOSTS):
@@ -333,6 +356,7 @@ def forget(names):
         os.remove(KNOWN_HOSTS + ".old")
 
 
+@_one_writer
 def same_key(host, met_at):
     """The host key on record for `met_at` counts for the machine's other addresses too: it is the same machine. The next
     login there still checks it, so an address that another machine has is refused. At its VPN address a key of another machine
@@ -356,6 +380,7 @@ def same_key(host, met_at):
             f.write("".join("%s %s\n" % (a, k) for a in new for k in keys))
 
 
+@_one_writer
 def installed_anew(host, login):
     """A person just set this machine up at `login`: its host key counts for its name and its own addresses, and another key there is
     the one of the install before. Set up forgot that at the address it logged in at only, so no job reached the machine by its name
@@ -809,6 +834,13 @@ def packed(script):
             'eval "unset kiwi_script;${kiwi_script%%.}"' % text)
 
 
+def unit_text(script):
+    """`script` for the `bash -c` of a unit, without a $ or a %: systemd fills those in itself. $$ is its word for a $, and a command
+    written so broke when systemd read its units again before this one started: bash got the $$ and stopped at it, and an apply ended
+    with "the machine restarted" (the lab, 1 January 2027: the machine's own agent applied in that second)."""
+    return 'eval "`echo %s | base64 -d | gzip -dc`"' % base64.b64encode(gzip.compress(script.encode("utf-8", "surrogateescape"), mtime=0)).decode()
+
+
 def as_root(script):
     """The command that runs `script` as root on a machine: one argument for ssh, so a long one goes packed. What counts is what is sent,
     with each quote as the shell needs it."""
@@ -1035,15 +1067,11 @@ def run_apart(tgt, script, prefix="", again=None, pause=5, clock=time.time, slee
     # A script ending with exit gets a shell of its own. kiwi-self-apply still speaks to its journal,
     # but only this run can write the answer we follow, even if another starts before we read it.
     path = "%s/%s" % (UNITS, uid)
-    if not fits(script.replace("$", "$$")):         # (systemd-run and the unit's bash get it as one argument too)
-        script = packed(script)
     output = "2>&1 | tee %s.log; rc=${PIPESTATUS[0]}" if unit else "> %s.log 2>&1; rc=$?"
     body = "( %s\n) < /dev/null %s; echo $rc > %s.rc.new; mv %s.rc.new %s.rc" % (script, output % path, path, path, path)
     if unit:
         body += "; exit $rc"
-    # (systemd fills in ${NAME} of a unit's command itself, with nothing where it knows no such name: the exit status went
-    # missing that way, and with it the end of every Update network, 29 December 2026. $$ is its word for a $)
-    run(tgt, START_UNIT % dict(names, body=shlex.quote(body.replace("$", "$$"))))
+    run(tgt, START_UNIT % dict(names, body=shlex.quote(unit_text(body))))
     seen, away, began = 0, None, time.time()
     while True:
         # (looked for again: a connection of its own, not the kept one, which may hang on the way that went away)

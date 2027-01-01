@@ -294,6 +294,26 @@ class OutsideName(server.Base):
         # and its own certificate has it for a linked network of another domain, which trusts this network's own CA
         self.assertIn("cloud." + alias, certs.cert_names(b.resolve_path("secrets/ca/hosts/web.home/cert.pem")))
 
+    def test_a_machine_whose_own_name_has_another_domain(self):
+        """web.lan.test serves cloud.home: its certificate has that name, and what a linked network calls it. Its own name has none there."""
+        a, b = self.twins()
+        web = b.as_file["hosts"]["web"]
+        web["names"], web["hostname"], web["node"]["modules"] = "service", "web.lan.test", ["vpn-client", "reverse-proxy", "cloud"]
+        b.as_file["defaults"]["tls"]["name_constraints"] = ["home", "lan.test"]
+        server.write(b.path, yaml.safe_dump(b.as_file))
+        self.link(a, b.path)
+        self.render(b, "web")
+        alias = federation.network_name(b.dir) + ".home"
+        names = certs.cert_names(b.resolve_path("secrets/ca/hosts/web.lan.test/cert.pem"))
+        self.assertEqual(sorted(names), sorted(["web.lan.test", "*.web.lan.test", "cloud.home", "cloud." + alias]))
+
+    def test_a_name_longer_than_a_name_can_be_is_left_out(self):
+        alias = "berg-k7mq.home"
+        fits, long = ("a" * 60 + ".") * 3 + "b" * 55, ("a" * 60 + ".") * 3 + "b" * 56
+        self.assertEqual(len(fits) + 1 + len(alias), certs.NAME_MAX)
+        self.assertEqual(linkinfo.signed_names("web", alias, [fits, long, "cloud"]),
+                         ["web." + alias, "*.web." + alias, fits + "." + alias, "cloud." + alias])
+
     def test_rendered_names(self):
         a, b = self.twins()
         self.link(a, b.path)

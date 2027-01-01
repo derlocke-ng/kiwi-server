@@ -77,8 +77,9 @@ def _matches(fd, name, saved):
     # The device number can change on remount. Keep it for checks between open files.
     if not current or current[1:3] != saved[1:3]:
         return False
-    # Ignore a touch only when we can check every byte.
-    if current[3:] != saved[3:5] and current[2] > 2 * _SAMPLE:
+    # Ignore a touch only when we can check every byte. Writing changes the modification time too; the other one alone changes with
+    # the owner, the mode or an SELinux label (restorecon), and the image would stay for good.
+    if current[3] != saved[3] and current[2] > 2 * _SAMPLE:
         return False
     actual = _fingerprint(fd, name)
     return actual and actual[-1] == saved[-1] and _identity(fd, name) == current
@@ -100,6 +101,8 @@ def _save(fd, note, data):
         with os.fdopen(f, "w") as out:
             json.dump(data, out)
             out.write("\n")
+            out.flush()
+            os.fsync(out.fileno())      # (an empty note after a power cut: nobody would know the image's date any more)
         os.replace(tmp, note, src_dir_fd=fd, dst_dir_fd=fd)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
@@ -162,6 +165,17 @@ def _load(fd, image, folder, *, replacing=False):
     return data
 
 
+def _cut_off(fd, image):
+    """Whether the image's note is no JSON: a power cut while it was written. One that says something else is left alone."""
+    try:
+        json.loads(_read(fd, image + END))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return True
+    except (ValueError, OSError, RecursionError):
+        pass
+    return False
+
+
 @contextlib.contextmanager
 def _parent(fd, name):
     if "/" not in name:
@@ -175,13 +189,27 @@ def _parent(fd, name):
         os.close(child)
 
 
+def _same(a, b):
+    """One folder under two names: /home is a link to /var/home on an image system. A link in the folder's own place counts as another one."""
+    try:
+        return a == b or not (os.path.islink(a) or os.path.islink(b)) and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def inside(root, host, path):
+    """Whether this file lies in the output folder or in this machine's folder there: "" or the machine's name, None for elsewhere."""
+    folder = os.path.dirname(os.path.abspath(path))
+    return next((name for name in ("", host) if _same(folder, os.path.join(root, name) if name else root)), None)
+
+
 def check_export(root, path, inputs):
     """Keep the installer archive separate from the files used to make it."""
     folder, image = os.path.split(os.path.abspath(path))
     target = os.path.realpath(path)
     if os.path.islink(path) or image.endswith(END) or target in map(os.path.realpath, inputs):
         raise util.KiwiError("Choose a separate file for the installer with --out.")
-    if folder == root or os.path.dirname(folder) == root:
+    if _same(folder, root) or _same(os.path.dirname(folder), root):
         if os.path.islink(root) or os.path.islink(folder):
             raise util.KiwiError("Choose a folder without a symbolic link for --out.")
     if os.path.lexists(path + END):
@@ -198,24 +226,26 @@ def record(root, host, path, files=(), made=None, keep=DEFAULT, *, export=False)
     """Call under the build lock. Only include the paths actually produced by this invocation."""
     folder, image = os.path.split(os.path.abspath(path))
     root = os.path.abspath(root)
-    if folder not in (root, os.path.join(root, host)) or not _allowed(host, image, folder == root, image, export):
+    at = inside(root, host, path)
+    if at is None or not _allowed(host, image, not at, image, export):
         return
     try:
-        with _directory(root, "" if folder == root else host) as fd:
+        with _directory(root, at) as fd:
             note = image + END
             try:
                 os.stat(note, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
                 pass
             else:
-                _load(fd, image, "" if folder == root else host, replacing=True)
+                with contextlib.suppress(json.JSONDecodeError, UnicodeDecodeError):     # (cut off by a power cut: written anew)
+                    _load(fd, image, at, replacing=True)
             stamp = _fingerprint(fd, image)
             if not stamp:
                 return
             owned = {image: stamp}
             for p in files:
                 name = os.path.relpath(p, folder)
-                if _allowed(host, image, folder == root, name, export):
+                if _allowed(host, image, not at, name, export):
                     with _parent(fd, name) as (parent, file):
                         other = _fingerprint(parent, file)
                         if other:
@@ -234,9 +264,9 @@ def created(path, root=None):
     parent, host = os.path.split(folder)
     if root is not None:
         root = os.path.abspath(root)
-        if folder == root:
+        if _same(folder, root):
             parent, host = root, ""
-        elif parent != root:
+        elif not _same(parent, root):
             return
     try:
         # Without an explicit root, check both folders even for a custom export name.
@@ -437,6 +467,11 @@ def sweep(root, days=DEFAULT, now=None, removed=lambda name: None, busy=(), unti
                                 _legacy(fd, host, note, now, days or 0)  # locked and no setting yet: start the clock and keep it
                         continue
                     image = note[:-len(END)]
+                    if host and host not in busy and _cut_off(fd, image):
+                        with _idle(top, host):
+                            if _cut_off(fd, image):
+                                os.unlink(note, dir_fd=fd)      # the next look dates the image anew, when it is surely one of ours
+                        continue
                     owner = host or _load(fd, image, host)["host"]
                     if owner in busy:
                         continue

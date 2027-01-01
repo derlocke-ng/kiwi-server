@@ -933,6 +933,21 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(rc, 1, said)
         first.upload_iso.assert_not_called()
 
+    def test_the_media_go_while_the_question_is_open(self):
+        client = provider()
+
+        def answer(question):
+            for at, _dirs, files in os.walk(os.path.join(os.path.dirname(self.path), "output")):
+                for name in files:
+                    if name.endswith((".iso", ".iso.thin")):
+                        os.unlink(os.path.join(at, name))
+            return "server-7"
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", answer):
+            rc, said = run(client, "vps", "install", self.path, "gate")
+        self.assertEqual(rc, 1, said)
+        self.assertIn("its install media are gone", said)
+        client.upload_iso.assert_not_called()
+
     def test_disk_changes_while_the_question_is_open(self):
         client = provider()
         def answer(question):

@@ -26,6 +26,17 @@ class Render(test_kiwiserver.Base):
         self.assertIn("['/mnt/photos']='backup-server,cloud kn-backup-server,nextcloud-aio-nextcloud'", line)
         self.assertNotIn("['/mnt/dat']=", line)
 
+    def test_every_app_waits_for_the_disk_the_stack_is_on(self):
+        node = {"vpn": False, "modules": ["reverse-proxy", "paste", "backup-server"], "docker_dir": "/var/mnt/data/docker",
+                "backup-server": {"clients": ["other.kiwi"], "data_dir": "/mnt/data2/store"}}
+        host = {"role": "node", "node": node, "mounts": ["LABEL=one /mnt/data", "LABEL=two /mnt/data2", "LABEL=three /mnt/data3"],
+                "network": {"dhcp": False, "address": "192.168.1.30/24", "gateway": "192.168.1.1"}}
+        script, _ = self.full_script(self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": host}}), "fig")
+        line = next(s for s in script.splitlines() if s.strip().startswith("declare -A KS_DISK_APPS="))
+        self.assertIn("['/mnt/data']='backup-server,paste,reverse-proxy kn-backup-server,kn-nginx,kn-paste'", line)
+        self.assertIn("['/mnt/data2']='backup-server kn-backup-server'", line)
+        self.assertNotIn("/mnt/data3'", line)
+
 
 def probe(machine):
     text = facts.PROBE

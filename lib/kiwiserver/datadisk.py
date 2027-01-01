@@ -221,11 +221,18 @@ def keep_line(row):
     return "%s /mnt/%s" % (dev, (row.get("LABEL") or "data").lower() if dev.startswith("LABEL=") else "data")
 
 
-def waiters(mounts, bundle):
-    """Only the checks that modules.ask_for_disks put on the rendered containers count."""
+def waiters(mounts, bundle, stack=""):
+    """Only the checks that modules.ask_for_disks put on the rendered containers count. A disk that `stack`, the stack's own
+    folder, lies on holds up every container (kiwi-stack starts nothing then)."""
     waiting = {}
+    below = lambda folder, at: (config.same_place(os.path.normpath(folder)) + "/").startswith(config.same_place(at) + "/")
+    under = [at for _, at, _, _ in mounts if stack and below(stack, at)]
     for app, names in bundle.module_services.items():
         for name in names:
+            for at in under:
+                apps, services = waiting.setdefault(at, (set(), set()))
+                apps.add(app)
+                services.add(name)
             check = (bundle.compose["services"][name] or {}).get("x-kiwi-check") or ""
             match = re.search(r"(?:^| && )/usr/local/bin/kiwi-stack mounted (.*)", check)
             if not match:
@@ -242,9 +249,8 @@ def waiters(mounts, bundle):
             except ValueError:
                 continue
             for path in paths:
-                folder = config.same_place(os.path.normpath(path)) + "/"
                 for _, at, _, _ in mounts:
-                    if folder.startswith(config.same_place(at) + "/"):
+                    if below(path, at):
                         apps, services = waiting.setdefault(at, (set(), set()))
                         apps.add(app)
                         services.add(name)

@@ -4819,7 +4819,8 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
             raise renewmod.NotNow("its OS image stays as it is: %s" % (str(e).splitlines() or ["?"])[-1])
         finally:
             r.media_dir = its
-            with util.dir_lock(media_dir, ".build-" + h.name):
+            # (a build that holds them a minute must not hide what begin did: the server may be on its way already)
+            with contextlib.suppress(KiwiError, OSError), util.dir_lock(media_dir, ".build-" + h.name):
                 _drop_made(media_dir, h.name)
             if not controller:
                 image.tidy(cache, media_dir)

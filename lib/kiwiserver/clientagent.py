@@ -502,6 +502,10 @@ fits() {        # DEV POLICY [PROOF], once a key of the disk is proven: room for
     tang_fits "$1" "$2"
 }
 ''' + awayboot.SH.strip("\n").replace("%", "%%") + r'''
+image_now() {   # Whether the OS image that runs brings Kiwi Agent's part of the boot system and is the one of the next start: with an update staged, or
+    # an older image chosen, the kernel arguments are the other one's, which may need them
+    [ -e /run/ostree-booted ] && [ -d /run/kiwi-away ] && [ ! -e /run/ostree/staged-deployment ] && [[ $(ostree admin status 2>/dev/null) = "* "* ]]
+}
 if [ "${1:-}" = prove-disk ]; then
     [ "$(id -u)" = 0 ] || { echo "Run sudo kiwi-client-agent prove-disk on this computer." >&2; exit 2; }
 fi
@@ -519,7 +523,8 @@ if [ "${1:-}" = bind ]; then
         # an image with clevis in its boot system (phoenix-desktop): nothing to layer, no local boot system
         echo "clevis is in the OS image and its initramfs already"
         # (its boot system starts the network itself where it has Kiwi Agent's part: image_kargs)
-        [ -d /run/kiwi-away ] || grep -qw rd.neednet=1 /proc/cmdline || { rpm-ostree kargs --append-if-missing=rd.neednet=1 --append-if-missing=ip=dhcp >/dev/null || exit 1
+        image_now || grep -qw rd.neednet=1 /proc/cmdline || { rpm-ostree kargs --append-if-missing=rd.neednet=1 --append-if-missing=ip=dhcp >/dev/null || exit 1
+            rm -f "$st/kargs.off"
             echo "the network at boot counts from the next start"; }
     elif command -v rpm-ostree >/dev/null 2>&1; then
         echo "clevis into the OS image and its initramfs, and the network at boot (rpm-ostree)"
@@ -929,28 +934,24 @@ unlocked() {    # POLICY or an explicit request to unbind
     key=
 }
 away_stays="The disk keeps its previous binding for away from home: the new one does not open it."
-image_next() {  # Whether the OS image of the next start brings Kiwi Agent's part of the boot system: the one an update has staged, or this one
-    local at
-    if [ -e /run/ostree/staged-deployment ]; then
-        at=$(ostree admin status 2>/dev/null | awk '$NF=="(staged)" {print $1 "/deploy/" $2; exit}')
-        [ -n "$at" ] && [ -e "/ostree/deploy/$at/usr/etc/kiwi-away/loop" ]
-    else [ -d /run/kiwi-away ]; fi
-}
-image_kargs() { # That part starts the network itself: the two kernel arguments of the image before it, of its install media or of `bind` go. With them
-    # every start waits for a network after the typed LUKS password too, over four minutes with a cable that gives no address (`bootc upgrade` takes
-    # them off, `rpm-ostree upgrade` leaves them). They can be there twice, and one call takes one of each
-    local args done=
-    : > "$st/kargs.tried"
-    for _ in 1 2 3 4 5; do
-        args=$(rpm-ostree kargs 2>"$err") || break
-        if [[ ! " $args " =~ " "(rd\.neednet=1|ip=dhcp)" " ]]; then      # (gone already, from the next start on)
+image_kargs() { # That part starts the network itself: the two kernel arguments of the install media or of `bind` go, once (a person who sets them again
+    # keeps them). With them every start waits for a network after the typed LUKS password too, 94 s with a cable that gives no address. They can be
+    # there twice, and one call takes one of each
+    local args last= done=
+    : > "$st/kargs.tried" || return 1
+    while args=$(rpm-ostree kargs 2>"$err"); do
+        if [[ ! " $args " =~ " "(rd\.neednet=1|ip=dhcp)" " ]]; then
+            : > "$st/kargs.off"
             [ -z "$done" ] || say "its boot no longer waits for a network after the LUKS password, from its next start on"
             return 0
         fi
+        [ "$args" != "$last" ] || { echo "rpm-ostree kept them" > "$err"; break; }
+        last=$args
         rpm-ostree kargs --delete-if-present=rd.neednet=1 --delete-if-present=ip=dhcp >/dev/null 2>"$err" || break
         done=1
     done
     say "its boot still waits for a network without one: $(tail -n 1 "$err" | cut -c1-120)"
+    return 1
 }
 away_image() { [ -e "$st/boot.none" ] || { command -v rpm-ostree >/dev/null 2>&1 && [ ! -d /run/kiwi-away ]; }; }
 away() {        # POLICY or nothing: its disk bound to its key behind the masters' public port, or unbound. Nothing answers for that key now (On
@@ -3462,8 +3463,9 @@ if [ "$out" = 200 ]; then
         else
             mv -f "$st/kiwi-clevis.cfg" /etc/default/grub.d/kiwi-clevis.cfg; say "its boot still waits for a network without one: $(tail -n 1 "$err" | cut -c1-120)"
         fi
-    elif [ -s "$st/unlock.slot" ] && command -v rpm-ostree >/dev/null 2>&1 && grep -Eq '(^| )(rd\.neednet=1|ip=dhcp)( |$)' /proc/cmdline \
-            && [ -z "$(find "$st/kargs.tried" -mmin -1440 2>/dev/null)" ] && image_next && disk_idle; then     # (only where the agent or its media set them)
+    elif [ -s "$st/unlock.slot" ] && [ ! -e "$st/kargs.off" ] && command -v rpm-ostree >/dev/null 2>&1 && grep -Eq '(^| )rd\.neednet=1( |$)' /proc/cmdline \
+            && [ "$(tr ' ' '\n' < /proc/cmdline | grep '^ip=' | sort -u)" = ip=dhcp ] \
+            && [ -z "$(find "$st/kargs.tried" -mmin -1440 2>/dev/null)" ] && image_now && disk_idle; then     # (the two that the agent and its media set)
         image_kargs
     elif [ -s "$st/agent.want" ] && [ "$(tr -cd '0-9' < "$st/agent.want")" -gt "$VERSION" ] 2>/dev/null; then
         renew "$(tr -cd '0-9' < "$st/agent.want")"

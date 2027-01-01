@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## 2.458.0 — Laptops away from home, and eight smaller things
 
+- **Laptops away from home** can unlock by a Tang server at home: **Publicly available** at the Tang server, then **Away from home** for each laptop: On demand, Automatic, or Automatic for some hours. A master forwards the port and holds no key. Off by default, and not on OS images (Bluefin, Silverblue) yet.
+- **Fedora PCs** whose disk is bound to a Tang server unlock by themselves at home. Before, their boot system had no network. It starts with the first reboot after the new Kiwi Agent.
 - **PCs and laptops** that wait for their disk unlock say so like machines, with **Unlock disk**. `rotate tang` gives one of them a new Tang key.
-- **Fedora PCs** whose disk is bound to a Tang server unlock by themselves at home: their boot system had no network. With the next reboot after the new Kiwi Agent.
-- **Laptops away from home** can unlock by a Tang server at home: **Publicly available** at the Tang server, then **Away from home** for each laptop, On demand, Automatic, or Automatic for some hours. Not on OS images (Bluefin, Silverblue) yet. Off by default. A master forwards the port and holds no key.
+- Linked networks with the same domain: an app named by service (`cloud.home`) has a certificate under your outside name too.
+- *Use accounts* asks the accounts again before it says "Check the admins in Accounts", so an admin made on the command line counts at once.
+- An app on a nearly full disk no longer starts on a damaged old image after a power cut during its update (kiwi-stack 0.16.2).
+- **Boards: the network trusts only the board's own SSH host key**, no longer the one that its image brought for the first login. The first Apply after the setup does it.
+- A login with a new second factor says "The second factor is new." The waiting day can begin a day later than the factor.
+- **The network backup** goes to up to eight machines at the same time. Before, it took one after the other, and a new device or a changed setting waited until it was through.
 
 ## 2.457.0 — Devices join with a passkey without Require 2FA, an app can open a backup
 
@@ -6393,6 +6399,21 @@ With kiwi-modules 0.65.1.
 - Drills: `sso-browser.py --paperless`; `join-tor.py` waits as long as Tor needs and shows where it
   stopped.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## 2.135.0 — signing up over Tor
 
 - The accounts as a hidden service (`kiwi-server onion <fleet> id.<machine> --anyway`): someone who
@@ -8974,6 +8995,7 @@ fixed. Nothing changes in the fleet file format; new settings have defaults.
   timers the v1 cron jobs did, systemd-resolved's stub listener turned off
   where Pi-hole needs port 53, `docker compose config` validation at render.
 - **License**: GPL-3.0-or-later, like the rest of the Kiwi Network apps.
+
 
 ## 2.0.0 — the kiwi-updater rewrite
 

@@ -176,7 +176,7 @@ class TestTheKeyOfTheRightDisk(Machine):
         self.put(a={})
         self.assertEqual(self.role("a").returncode, 0)
         self.assertEqual(self.run_slots([(self.at, "tang", "-")])[self.at][-1], "bound")
-        self.assertEqual(os.listdir(os.path.join(self.t, "keys")), ["table"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.t, "keys"))), ["details", "table"])
 
 
 class TestAnotherDiskAtThePlace(Machine):
@@ -390,6 +390,8 @@ class TestTheLook(unittest.TestCase):
         self.stub("udevadm", "exit 0")
         self.stub("blockdev", '[ "$1" != --getsize64 ] || stat -L -c %s "$2"')
         self.stub("dd", 'n=$#; for x in "$@"; do case $x in iflag=direct) x=iflag=fullblock ;; conv=fsync) x=conv=notrunc ;; esac; set -- "$@" "$x"; done; shift $n; exec /usr/bin/dd "$@"')
+        if shutil.which("gnudd"):           # (Ubuntu 26.04 has GNU's dd by that name)
+            self.stub("gnudd", 'exec dd "$@"')
 
     def stub(self, name, body):
         write(os.path.join(self.t, "bin", name), "#!/bin/sh\n" + body + "\n")

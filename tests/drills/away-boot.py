@@ -216,7 +216,7 @@ def wrong(case, res):
             out.append("the public port was asked without a slot or a network")
     elif not cable.startswith("home") and not asked["knocks"] and typed != 0.5:
         out.append("the public port was never asked: the case shows nothing")
-    if who[:5] in ("open:", "home:") and at["up"] < at.get("allowed", 999):
+    if who[:5] in ("open:", "home:") and opened < at.get("allowed", 999):
         out.append("it opened before Unlock disk")
     if who.startswith("home:"):         # (Clevis's own loop tries every slot while nobody opens the home's: the public port is asked too)
         return out if asked["home"] else out + ["the Tang server at home was not asked"]
@@ -385,7 +385,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
 <serial type='unix'><source mode='bind' path='/run/lk461-lap.sock'/></serial><rng model='virtio'><backend model='random'>/dev/urandom</backend></rng></devices></domain>""" % (
             D, system, D, system, boot, more, D, "down" if cable in ("off", "home-usb") else "up", usb)
         before, knocks = {n: int(self.world("asked " + n) or 0) for n in ("home", "public")}, int(self.world("knocks"))
-        self.sh("cd %s; virsh -q -c qemu:///system destroy lk461-lap >/dev/null 2>&1; rm -f run.qcow2; qemu-img create -q -f qcow2 -b %s-%s.qcow2 -F qcow2 run.qcow2; cat > run.xml"
+        self.sh("cd %s; virsh -q -c qemu:///system destroy lk461-lap >/dev/null 2>&1; rm -f run.qcow2 run-vars.fd; qemu-img create -q -f qcow2 -b %s-%s.qcow2 -F qcow2 run.qcow2; cat > run.xml"
                 % (D, system, disk), (phoenix(xml) if os_disk else xml).encode())
         began = time.time()
         con = subprocess.Popen(["ssh", self.host, "virsh -q -c qemu:///system create %s/run.xml >/dev/null && echo LK461-GO && exec socat - UNIX-CONNECT:/run/lk461-lap.sock" % D],
@@ -416,7 +416,7 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
             if b"LK461-UP" in text:
                 at["up"] = now
         con.kill()
-        self.sh("virsh -q -c qemu:///system destroy lk461-lap 2>/dev/null; rm -f %s/run.qcow2" % D, check=False)
+        self.sh("virsh -q -c qemu:///system destroy lk461-lap 2>/dev/null; rm -f %s/run.qcow2 %s/run-vars.fd" % (D, D), check=False)
         log = re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]|\r", b"", text).decode(errors="replace")
         with open("%s/%s-%s-%d.log" % (LOGS, system, case, number), "w") as f:
             f.write(log)

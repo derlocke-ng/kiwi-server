@@ -483,6 +483,11 @@ ring_bind() {   # DEV FILE SUM [system: the disk it starts from]
         else ring_why="$unknown_room The old binding stays. The agent will try again."; fi
         rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
     }
+    if ! tang_answers "$tree"; then
+        ring_why="Its new Tang binding waits: the required Tang servers do not answer. The old binding stays."
+        [ "$why" = "$ring_why" ] || logger -t kiwi-agent "$dev: $ring_why"
+        rm -rf "$tmp"; echo "$want_s $delay $ring_why" > "$tried"; return 1
+    fi
     # (before it changes: this start was not opened by the binding that is there from then on, unlock.OPENED_BY_TANG)
     [ -z "${4:-}" ] || [ -e "$KIWI_BOUND_ANEW" ] || first=1
     [ -z "${4:-}" ] || { mkdir -p "${KIWI_BOUND_ANEW%/*}" && : > "$KIWI_BOUND_ANEW"; } || { rm -rf "$tmp"; return 1; }

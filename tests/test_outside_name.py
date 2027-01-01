@@ -276,6 +276,24 @@ class OutsideName(server.Base):
             self.assertIn("web", applied(now - 60)[0][1])           # (not applied since)
             self.assertEqual(applied(now + 60), [], by_files)
 
+    def test_an_app_named_for_itself_has_a_certificate_under_the_outside_name_too(self):
+        """`names: service`: cloud.home here, cloud.OUTSIDE.home for a linked network of the same domain. That network's CA signs it."""
+        a, b = self.twins()
+        web = b.as_file["hosts"]["web"]
+        web["names"], web["node"]["modules"] = "service", ["vpn-client", "reverse-proxy", "cloud"]
+        server.write(b.path, yaml.safe_dump(b.as_file))
+        self.render(b, "web")
+        self.link(a, b.path)
+        by, alias = federation.network_name(a.dir), federation.network_name(b.dir) + ".home"
+        pem = linkinfo.alias_path(config.Fleet.load(b.path), by, "web")
+        self.assertEqual(sorted(certs.cert_names(pem)), ["*.web." + alias, "cloud." + alias, "web." + alias])
+        self.verify(a.resolve_path("secrets/ca/kiwiCA.pem"), "cloud." + alias, pem)
+        conf = self.render(b, "web")["kn-nginx/nginx.conf"][0]
+        conf = conf.decode() if isinstance(conf, bytes) else conf
+        self.assertRegex(conf, r"server_name cloud\.%s;\n(?:.*\n){0,6}? +ssl_certificate +/etc/nginx/alias-fullchain\.pem;" % re.escape(alias))
+        # and its own certificate has it for a linked network of another domain, which trusts this network's own CA
+        self.assertIn("cloud." + alias, certs.cert_names(b.resolve_path("secrets/ca/hosts/web.home/cert.pem")))
+
     def test_rendered_names(self):
         a, b = self.twins()
         self.link(a, b.path)

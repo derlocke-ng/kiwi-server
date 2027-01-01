@@ -727,7 +727,7 @@ setup_code() {      # from this start of the container only: a code of an earlie
     id=$(systemctl show -p InvocationID --value "$UNIT" 2>/dev/null)
     [ -n "$id" ] || return 0
     journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$id" 2>/dev/null |
-        sed -n 's/.*Its setup code: \([0-9a-f]\{4\}-[0-9a-f]\{4\}\).*/\1/p' | tail -n1
+        sed -n 's/.*Its setup code: \([0-9a-z]\{4\}\(-[0-9a-z]\{4\}\)\{1,2\}\).*/\1/p' | tail -n1
 }
 
 fingerprint() {     # the page's certificate of this start: its SHA-256, all 32 pairs, as the control image said it
@@ -932,6 +932,7 @@ def control_quadlet(image=CONTROL_IMAGE):
         "Tmpfs=/run/kiwi:size=2g,mode=0700",
         "Environment=XDG_RUNTIME_DIR=/run/kiwi",
         "Environment=KIWI_STARTER=1",       # the fleet's first node is the machine this runs on
+        "Environment=KIWI_LONG_CODE=1",     # this stick's screen shows a setup code of 12 characters (Control.setup_code)
         # HTTPS with a certificate of its own (made at each start, in RAM): the setup code, the password
         # and the hoster's sign-in never cross the local network unencrypted; 8740 only sends the browser on
         "Exec=serve /fleet/fleet.yaml --listen 0.0.0.0:8740 --https 0.0.0.0:8743 --wait",

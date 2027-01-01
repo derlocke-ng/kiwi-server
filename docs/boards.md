@@ -40,6 +40,9 @@ On the control page or in Kiwi Server:
    start waits for its LUKS password: **Set up** on its page gives it the
    one-time LUKS password over Boot SSH, adopts it and applies its role.
 
+The image carries an SSH host key for the first login. After the setup, each
+Apply makes the board's own key the only one that the network trusts.
+
 The first apply replaces the one-time LUKS password and grows the encrypted
 volume to the card's size. If the board has Tang servers, it also binds the
 disk to them with Clevis. The board keeps Boot SSH through setup. Where Tang on

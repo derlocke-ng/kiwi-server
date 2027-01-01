@@ -43,13 +43,15 @@ ids = json.load(open(at + "/ids")) if there("ids") else {}         # (the number
 ids = {n: int(ids.get(n, n)) for n in disk if disk[n][1]}
 def cut(what):       # (a power cut right after it)
     if there("cut." + what): os.remove(at + "/cut." + what); os.kill(os.getppid(), 9)
-if a[0] == "encrypt":
+if a[0] == "encrypt" and sys.stdin.read() == "x":
+    print(fake_token.token(json.loads(a[2])))
+elif a[0] == "encrypt":
     if there("breaks"): open(at + "/broken.dump", "w")       # (the room is measured with this: the dump after it breaks off)
     jwe = fake_token.token(json.loads(a[2]))
     print(jwe.ljust(int(open(at + "/size.new").read()) if there("size.new") else size, "j"))
 elif a[0] == "decrypt":     # (the one for away from home answers nobody until a person opened it, or it is Automatic there)
     url = lambda pin: not there("public") if "vpn.example.org" in pin["url"] else there("silent")
-    sys.exit(0 if fake_token.opens(sys.stdin.read().split(".")[0] + ".", lambda pin: not url(pin)) else 1)
+    sys.exit(0 if fake_token.opens(sys.stdin.read().split(".")[0] + ".", lambda pin: not url(pin) and not there("silent.new")) else 1)
 elif a[:2] == ["token", "export"]:
     print("j" * size)
 elif a[0] == "luks" and a[1] == "list":
@@ -143,7 +145,7 @@ class TestTheDisk(Agent):
     def facts(self):
         """What its report says of its disk."""
         at = clientagent.FACTS.replace("/var/lib/kiwi-client", self.t + "/state").replace("/run/kiwi-away", self.t + "/run/kiwi-away")
-        lines = [x for x in at.splitlines() if "bound_to" in x or "away_" in x]
+        lines = [x for x in at.splitlines() if "bound_to" in x or "away_" in x or "echo \"unlock " in x]
         said = subprocess.run(["bash", "-c", "\n".join(lines).replace("%%", "%")], capture_output=True, text=True, env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"])).stdout
         return clientagent.parse(said)
 
@@ -243,6 +245,11 @@ class TestTheDisk(Agent):
                 have = self.disk()
                 self.assertEqual((have["0"], have["31"], self.read("state/away.slot")), ("password", "away", "31\n"))
                 self.assertEqual((sorted(set(have) - {"0", "31"}), self.read("state/unlock.slot")), (left, home + "\n"))
+
+    def test_the_agent_reports_a_removed_home_slot(self):
+        self.profiled(home=None)
+        self.assertEqual(self.disk(), {"0": "password"})
+        self.assertEqual(self.facts().get("unlock"), "unbound")
 
     def test_the_slot_for_away_is_no_other_way_in(self):
         """Its key answers nobody On demand, and it goes with its switch: a disk with nothing else keeps its binding for home."""
@@ -358,21 +365,31 @@ class TestTheDisk(Agent):
         self.assertEqual((self.disk(), self.read("state/away.slot"), self.facts()["away_to"]),
                          ({"0": "password", "1": "home", "30": "away-new"}, "30\n", hashlib.sha256(self.text(AWAY_2).encode()).hexdigest()[:12]))
 
-    def test_an_os_image_that_starts_the_network_itself_needs_no_kernel_arguments(self):
-        """With them every start waited for a network after the typed password too, and `bind` or the image before had set them."""
-        args = "root=UUID=0 rd.neednet=1 ip=dhcp quiet rd.neednet=1 ip=dhcp\n"           # (by the image and by its install media: a call takes one of each)
+    def image(self, args="root=UUID=0 rd.neednet=1 ip=dhcp quiet rd.neednet=1 ip=dhcp\n"):      # (by the image and by its install media: a call takes one of each)
         for name in ("cmdline", "kargs"):
             self.w(name, args)
         self.w("bin/rpm-ostree", """#!/bin/sh
-[ "$*" != kargs ] || { cat %s/kargs; exit 0; }
+[ "$*" != kargs ] || { [ ! -e %s/silent ] || { echo away >&2; exit 1; }; cat %s/kargs; exit 0; }
 echo "$*" >> %s/did; [ ! -e %s/refuses ] || { echo busy >&2; exit 1; }
 sed -i 's/ rd.neednet=1//; s/ ip=dhcp//' %s/kargs
-""" % ((self.t,) * 4), 0o755)
-        self.script = self.script.replace("/proc/cmdline", self.t + "/cmdline")
+""" % ((self.t,) * 5), 0o755)
+        self.w("bin/ostree", "#!/bin/sh\n[ \"$*\" = 'admin status' ] && cat %s/status\n" % self.t, 0o755)
+        self.script = self.script.replace("/proc/cmdline", self.t + "/cmdline").replace("/ostree/deploy/", self.t + "/ostree/deploy/").replace(
+            "/run/ostree/staged-deployment", self.t + "/staged")
+
+    def test_an_os_image_that_starts_the_network_itself_needs_no_kernel_arguments(self):
+        """With them every start waited for a network after the typed password too, and `bind` or the image before had set them."""
+        self.image()
         self.run_agent()
         self.assertEqual(self.read("did"), "")                      # (no part in its boot system: it needs them)
         os.makedirs(self.t + "/run/kiwi-away")
+        self.w("silent", "")
+        self.run_agent()
+        self.assertEqual(self.read("did"), "")
+        self.assertIn("its boot still waits for a network without one: away", self.read("logged"))
+        os.remove(self.t + "/silent")
         self.w("refuses", "")
+        self.later("kargs.tried", 90000)
         self.run_agent()
         self.run_agent()
         self.assertEqual(self.read("did"), "kargs --delete-if-present=rd.neednet=1 --delete-if-present=ip=dhcp\n")
@@ -383,6 +400,33 @@ sed -i 's/ rd.neednet=1//; s/ ip=dhcp//' %s/kargs
             self.run_agent()
         self.assertEqual((self.read("did").count("\n"), self.read("logged").count("its boot no longer waits for a network")), (3, 1))
         self.assertEqual(self.read("kargs"), "root=UUID=0 quiet\n")
+
+    def test_an_update_that_is_staged_loses_them_before_its_first_start(self):
+        self.image()
+        self.w("staged", "")
+        self.w("status", "* default aaa.0\n    origin refspec: old\n  default bbb.0 (staged)\n    origin: new\n  default ccc.0 (rollback)\n")
+        os.makedirs(self.t + "/ostree/deploy/default/deploy/ccc.0/usr/etc/kiwi-away")
+        self.w("ostree/deploy/default/deploy/ccc.0/usr/etc/kiwi-away/loop", "")
+        self.run_agent()
+        self.assertEqual(self.read("did"), "")                      # (the one that starts next has no part: the other one does not count)
+        os.makedirs(self.t + "/run/kiwi-away")
+        self.run_agent()
+        self.assertEqual(self.read("did"), "")                      # (nor this one, when the staged one goes back behind it)
+        os.makedirs(self.t + "/ostree/deploy/default/deploy/bbb.0/usr/etc/kiwi-away")
+        self.w("ostree/deploy/default/deploy/bbb.0/usr/etc/kiwi-away/loop", "")
+        os.rmdir(self.t + "/run/kiwi-away")
+        self.run_agent()
+        self.assertEqual(self.read("kargs"), "root=UUID=0 quiet\n")
+
+    def test_kernel_arguments_that_are_not_the_agents_stay(self):
+        """A computer whose disk is not bound has them from somebody else; and a longer name with the same end is another argument."""
+        os.makedirs(self.t + "/run/kiwi-away")
+        self.image("root=UUID=0 my.rd.neednet=1 xip=dhcp quiet\n")
+        self.run_agent()
+        self.image()
+        os.remove(self.t + "/state/unlock.slot")
+        self.run_agent()
+        self.assertEqual(self.read("did"), "")
 
     def test_an_os_image_without_the_part_gets_no_slot(self):
         """Clevis there asks for both slots in turn, the first time before there is a network: at home the public port opened the disk (lab)."""
@@ -432,7 +476,9 @@ sed -i 's/ rd.neednet=1//; s/ ip=dhcp//' %s/kargs
         self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
         for f in ("adv", "signed"):                                                          # (the masters' port answers)
             self.w(f, "x\n")
+        self.w("bin/timeout", '#!/bin/sh\n[ "$3" != decrypt ] || echo "$1" >> %s/waits\nexec /usr/bin/timeout "$@"\n' % self.t, 0o755)
         self.profiled(home=HOME_2, away=AWAY)
+        self.assertEqual(len(self.read("waits").split()), 1)
         self.assertEqual(self.disk()["2"], "home-new")
         self.assertEqual(self.read("state/unlock.slot"), "2\n")
         self.assertEqual(sorted(self.disk().values()), ["away", "home-new", "password"])     # (bound again once home's old one was gone)
@@ -453,6 +499,14 @@ sed -i 's/ rd.neednet=1//; s/ ip=dhcp//' %s/kargs
         self.profiled(home=HOME_2, away=AWAY)                                               # another binding for home: there may be room now
         self.assertIn("away", self.disk().values())
         self.assertIsNone(self.facts().get("away_full"))
+
+    def test_an_unanswered_policy_never_makes_room_by_removing_away(self):
+        self.w("size", "4000")
+        self.profiled(away=AWAY)
+        self.w("silent.new", "")
+        self.profiled(home=HOME_2, away=AWAY)
+        self.assertEqual(self.read("bound").split(), ["31"])
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
 
     def test_a_policy_that_never_fits_costs_nothing(self):
         """The one for away from home made room for it, and only then the header was found to be too small all the same."""

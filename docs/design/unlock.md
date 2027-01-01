@@ -249,9 +249,11 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
 - **A PC or laptop whose disk was copied** (`rotate tang NAME`, 30 December 2026): a new key on each of its Tang servers (`new`), which
   its next profile names. Kiwi Agent binds the disk to it by the binding it has and says which policy the disk is bound to
   (`bound_to`, agent 76). Only then does the control node take the key before out (`done`). A rotation that was cut off
-  before every Tang server had its new key goes on with the next report of that PC. When *Away from home* was changed meanwhile,
-  or the disk gets no second slot, the control node compares the disk with the keys that the Tang servers have now, every ten
-  minutes. Until then both answer as one, so a PC that is away keeps opening. Its page says what it waits for.
+  before every Tang server had its new key goes on with the next report of that PC. The key before goes with the first report of the
+  new binding, usually within two minutes, also when *Away from home* went off meanwhile or the disk gets no second slot. A Tang server
+  that is off then keeps it on itself alone and is asked again every ten minutes. When its policy is another one by now, the control node
+  compares the disk with the keys that the Tang servers have now, every ten minutes. Until then both answer as one, so a PC that is away
+  keeps opening. Its page says what it waits for.
 - A power cut in the middle of a new binding leaves two of them on the disk. The next apply keeps one that opens the disk and removes
   the others before it makes a new one: a header of 16 KB has no room for a third. Where the bindings cannot be
   listed after that, no other one is made.

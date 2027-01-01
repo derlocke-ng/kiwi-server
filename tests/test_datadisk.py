@@ -60,6 +60,37 @@ SSD = "ata-Samsung_SSD_870_EVO_1TB_S5Y1NX0R"
 
 
 class TestWhatTheMachineSaid(unittest.TestCase):
+    def test_waiters_follow_the_stack_in_both_mount_directions(self):
+        from types import SimpleNamespace
+        mounts = [("LABEL=data", "/mnt/data", "", False), ("LABEL=extra", "/mnt/data/extra", "", False)]
+        check = "/usr/local/bin/kiwi-stack mounted /var/mnt/data"
+        services = {
+            "web": {"network_mode": "service:proxy"},
+            "proxy": {"depends_on": {"api": {"condition": "service_started"}}},
+            "api": {"depends_on": ["db", "web"]},
+            "db": {"x-kiwi-check": check, "depends_on": ["other"]},
+            "other": {"x-kiwi-check": check + "2"},
+            "spare": {"profiles": ["ready"], "depends_on": ["db"], "x-kiwi-check": check},
+        }
+        bundle = SimpleNamespace(compose={"services": services}, module_services={
+            "cloud": ["web", "proxy"], "git": ["api", "db"], "unused": ["other", "spare"]})
+        for at in ("/mnt/data", "/mnt/data/extra"):
+            with self.subTest(at=at):
+                self.assertEqual(datadisk.waiters(mounts, bundle).get(at), "cloud,git api,db,proxy,web")
+
+    def test_only_the_mount_check_is_read_as_paths(self):
+        from types import SimpleNamespace
+        mounts = [("LABEL=data", "/mnt/data", "", False)]
+        check = "/usr/local/bin/kiwi-stack mounted "
+        body = {}
+        bundle = SimpleNamespace(compose={"services": {"files": body}}, module_services={"cloud": ["files"]})
+        for command, expected in ((check + "'/var/mnt/data/my files' && test -d /srv # can't start", {"/mnt/data": "cloud files"}),
+                                  (check + "'/mnt/data/a && b' && test -d /srv # can't start", {"/mnt/data": "cloud files"}),
+                                  (check + "'/mnt/data", {})):
+            with self.subTest(command=command):
+                body["x-kiwi-check"] = command
+                self.assertEqual(datadisk.waiters(mounts, bundle), expected)
+
     def test_each_disk_with_what_is_on_it_and_its_mark(self):
         self.assertEqual({n: d["is"] for n, d in DRIVES.items()},
                          {"nvme0n1": "system", "sda": "empty", "sdb": "has-data", "sdc": "has-data", "sdd": "usb",
@@ -337,6 +368,8 @@ class TestOnTheMachine(unittest.TestCase):
             "dd": 'rc=$(cat %(t)s/dd-rc 2>/dev/null); [ -z "$rc" ] || exit $rc\nn=$#; for x in "$@"; do case $x in if=/dev/disk/*) x=if=%(t)s/image ;; of=/dev/disk/*) x=of=%(t)s/image ;; '
                   'iflag=direct) x=iflag=fullblock ;; conv=fsync) x=conv=notrunc ;; esac; set -- "$@" "$x"; done; shift $n; exec /usr/bin/dd "$@"\n',
         }
+        if shutil.which("gnudd"):           # (Ubuntu 26.04 has GNU's dd by that name)
+            stubs["gnudd"] = 'exec dd "$@"\n'
         for n, body in stubs.items():
             with open(os.path.join(self.t, "bin", n), "w") as f:
                 f.write("#!/bin/sh\n" + body % {"t": self.t})
@@ -387,6 +420,8 @@ class TestOnTheMachine(unittest.TestCase):
         self.assertEqual(len(seen), 4)                                          # other content, another mark
         self.state("signatures", "DEVICE OFFSET\nsdh 0x438\n")
         self.assertRegex(self.look(), r"^2 [0-9a-f]{16}$")
+        self.state("dd-rc", "0")                                                # a read that gives nothing and calls that no error
+        self.assertEqual(self.look(), "unreadable")
         self.state("dd-rc", "1")                                                # a read error
         self.assertEqual(self.look(), "unreadable")
 

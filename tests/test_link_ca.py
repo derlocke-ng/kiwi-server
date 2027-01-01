@@ -391,17 +391,22 @@ class TestLinkedCa(unittest.TestCase):
     def test_what_a_thousand_machines_say_fits_into_a_report(self):
         """RSA-4096 on both sides, every machine missing its certificate: the marks of all, and as many certificates as there is room for."""
         one = self.one
-        names = ["machine-%03d" % i for i in range(linkinfo.MACHINES)]
+        names = ["a-machine-with-a-long-name-of-forty-%04d" % i for i in range(linkinfo.MACHINES)]
+        more = {n: ["app-%02d" % i for i in range(20)] for n in names}
         pem = "-----BEGIN CERTIFICATE-----\n" + "A" * 2400 + "\n-----END CERTIFICATE-----\n"
         texts = dict.fromkeys(names, pem)
         with mock.patch.object(linkinfo, "_machines", lambda fleet: dict.fromkeys(names)), \
                 mock.patch.object(linkinfo, "_missing", lambda *a: texts), mock.patch.object(linkinfo, "held", lambda *a: texts), \
                 mock.patch.object(linkinfo, "signed", lambda *a: texts), \
+                mock.patch.object(linkinfo, "services", lambda *a: more), \
                 mock.patch.object(linkinfo, "_serves", lambda *a: {n: "0" * 16 for n in names}):
             said = linkinfo.tell(one.fleet, "two", federation.partners(one.dir)["two"])
         self.assertLessEqual(len(base64.b64encode(json.dumps(said).encode())), 300000)
         self.assertEqual((len(said["machines"]), len(said["has"]), len(said["serves"])), (1000, 1000, 1000))
-        self.assertTrue(said["requests"] and said["signed"])
+        self.assertTrue(said["requests"])
+        self.assertEqual(said["services"], {n: more[n] for n in said["requests"]})      # each request with its names
+        alone = len(json.dumps(said["requests"])) + len(json.dumps(said["services"]))
+        self.assertLessEqual(alone, linkinfo.ROOM + 100)
 
     # ---- what is not taken ----
     def test_only_a_ca_the_known_one_vouches_for_is_taken(self):
@@ -476,6 +481,90 @@ class TestLinkedCa(unittest.TestCase):
         write(os.path.join(one.dir, "federation.yaml"), yaml.safe_dump(data))
         self.assertEqual(linkinfo.forget(one.fleet), ["two"])
         self.assertFalse(os.path.isdir(os.path.join(one.ca, "linked", "two")))
+
+    def test_the_names_of_apps_named_for_themselves_are_signed_too(self):
+        """cloud.home is cloud.one.home for a linked network of this domain, once it may reach something on that machine."""
+        one, two = self.one, self.two
+        crt = os.path.join(one.ca, "hosts", "web.home", "cert.pem")
+        certs.ensure_host_cert(one.ca, "web.home", aliases=["web.one.home"], names=["cloud.home", "vault.old.home", "cloud.one.home"])
+        self.assertIn("cloud.home", certs.cert_names(crt))
+        self.settle((one, two), (two, one))
+        base = ["*.web.one.home", "web.one.home"]
+        self.assertEqual(sorted(certs.cert_names(one.shows(two))), base)
+        self.assertEqual(one.tells()["two"]["services"], {})            # nothing shared there: not even the app's name
+        federation.set_share(one.dir, "two", ["cloud.web"])
+        self.assertEqual(one.tells()["two"]["services"], {"web": ["cloud", "vault.old"]})
+        self.assertEqual(list(one.tells()["two"]["requests"]), ["web"])
+        self.settle((one, two), (two, one))
+        self.assertEqual(sorted(certs.cert_names(one.shows(two))), sorted(base + ["cloud.one.home", "vault.old.one.home"]))
+        self.assertTrue(verify(two.text("kiwiCA.pem"), one.shows(two)))
+        self.assertEqual(one.tells()["two"]["requests"], {})
+        # an app more
+        certs.ensure_host_cert(one.ca, "web.home", names=["cloud.home", "vault.old.home", "paste.home"])
+        self.settle((one, two), (two, one))
+        self.assertIn("paste.one.home", certs.cert_names(one.shows(two)))
+        # a name of two labels below the machine: the wildcard has one label only
+        certs.ensure_host_cert(one.ca, "web.home", names=["docs.team.web.home", "docs.web.home"])
+        self.assertEqual(linkinfo.services(one.fleet), {"web": ["docs.team.web"]})
+        # one machine's own certificate is damaged: the others' names and every request go on
+        one.machines("db")
+        certs.ensure_host_cert(one.ca, "db.home", names=["wiki.home"])
+        write(crt, "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n")
+        self.assertEqual(linkinfo.services(one.fleet), {"db": ["wiki"]})
+        self.assertEqual(list(one.tells()["two"]["requests"]), ["db"])
+
+    def test_a_linked_network_on_an_earlier_release(self):
+        """It signs a machine's two names and says no `services`: its certificate counts, and it is not asked for the names again and again."""
+        one, two = self.one, self.two
+        for n in (one, two):
+            n.reports(gate=None)
+        certs.ensure_host_cert(one.ca, "web.home", names=["cloud.home"])
+        federation.set_share(one.dir, "two", ["cloud.web"])
+        early = lambda net, other: {k: v for k, v in net.tells()[other.name].items() if k != "services"}        # noqa: E731
+        def hears(a, b, old):
+            linkinfo.keep(a.heard, b.name, early(b, a) if old else b.tells()[a.name], 1)
+            return linkinfo.heard(a.heard, b.name)
+        hears(one, two, True)
+        self.assertEqual(list(one.tells()["two"]["requests"]), ["web"])             # it has none yet
+        linkinfo.take(two.fleet, "one", dict(hears(two, one, False), services={}))
+        linkinfo.take(one.fleet, "two", hears(one, two, True))
+        self.assertEqual(sorted(certs.cert_names(one.shows(two))), ["*.web.one.home", "web.one.home"])
+        self.assertEqual((one.tells()["two"]["requests"], one.tells()["two"]["services"]), ({}, {}))
+        hears(one, two, False)                                                      # now it is on this release
+        self.assertEqual((list(one.tells()["two"]["requests"]), one.tells()["two"]["services"]), (["web"], {"web": ["cloud"]}))
+
+    def test_a_certificate_that_runs_out_goes_before_names_that_lack(self):
+        one, two = self.one, self.two
+        one.machines("db", "mail", "zz")
+        for n in (one, two):
+            n.reports(gate=None)
+        self.settle((one, two), (two, one))
+        for m in ("db", "mail", "web"):
+            certs.ensure_host_cert(one.ca, m + ".home", names=["app-%s.home" % m])
+        federation.set_share(one.dir, "two", ["x.db", "x.mail", "x.web", "x.zz"])
+        kept, late = certs.kept, linkinfo.alias_path(one.fleet, "two", "zz")
+        with mock.patch.object(certs, "kept", lambda p, *a, **kw: p != late and kept(p, *a, **kw)):
+            self.assertEqual(list(one.tells()["two"]["requests"]), ["zz", "db", "mail", "web"])
+            with mock.patch.object(linkinfo, "ROOM", 2000):
+                said = one.tells()["two"]
+                self.assertEqual(list(said["requests"]), ["zz"])
+                self.assertEqual(said["services"], {})
+        with mock.patch.object(linkinfo, "ROOM", 2000):         # the rest one after the other, each with its names
+            self.settle((one, two), (two, one))
+        for m in ("db", "mail", "web"):
+            self.assertIn("app-%s.one.home" % m, certs.cert_names(one.text("hosts", m + ".home", "alias-two.pem")))
+
+    def test_a_linked_network_gets_names_under_its_own_outside_name_only(self):
+        one, two = self.one, self.two
+        got = one.hears(two)
+        evil = ["cloud", "x,DNS:web.home", "a\nsubjectAltName=DNS:web.home", "*.web", "web.home.", "", "A.b", "a.b.c.d", 7, ["x"], "-a", "x" * 64]
+        clean = linkinfo._clean(dict(got, services={"web": evil, "no.label": ["a"], "gate": "abc", 5: ["a"]}))["services"]
+        self.assertEqual(clean, {"web": ["cloud"]})
+        self.assertEqual(linkinfo._clean(dict(got, services=["web"]))["services"], {})
+        self.assertEqual(len(linkinfo._clean({"services": {"web": ["n%d" % i for i in range(500)]}})["services"]["web"]), linkinfo.SERVICES)
+        linkinfo.take(one.fleet, "two", dict(got, services=clean))
+        names = certs.cert_names(os.path.join(one.ca, "linked", "two", "web.pem"))
+        self.assertEqual(sorted(names), ["*.web.two.home", "cloud.two.home", "web.two.home"])
 
     # ---- a cut between any two steps ----
     def fine(self, a, b):

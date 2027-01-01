@@ -69,6 +69,10 @@ at the machine and then **Restore…** at the time you want.
 If the restore stops partway through, press **Restore again**. **Start anyway**
 can cause devices that sync with the app to delete files.
 
+The app then also has the settings of that day. Those that Kiwi makes inside an app,
+for example how long Nextcloud keeps deleted files, are made again when the machine
+starts. If you changed one of them since that day, restart the machine after the restore.
+
 In a terminal:
 
 ```bash

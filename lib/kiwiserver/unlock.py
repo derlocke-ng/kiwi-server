@@ -3226,6 +3226,11 @@ def picture(fleet, roles, ms, new=()):
         if x.name not in resolved:
             raise KiwiError("not resolved")
     servers = ring_servers(fleet, known)
+    # The renderer adds the master's automatic forwards to unlock.via only at apply time.
+    try:
+        forwards = relays(fleet, servers, lambda s: s.role_settings.get("vpn_ip")) if fleet.masters() else {}
+    except KiwiError:
+        forwards = None       # A relay conflict says nothing about a missing address.
     control = next((h for h in hosts.values() if "control" in (h.modules or [])), None)
     up, stuck = recmod.start_alone(fleet, hosts, servers, off=new)
     first = recmod.passwords(fleet, hosts, servers, stuck, off=new) if stuck else []
@@ -3261,6 +3266,11 @@ def picture(fleet, roles, ms, new=()):
                 path = "the master's Tang port forward"
             rings.append({"ring": r, "server": getattr(server, "name", None) if not isinstance(server, OperatorRing)
                           else "operator", "path": path, "on": not ringsmod.is_stopped(servers, r)})
+            if server and not isinstance(server, OperatorRing) and forwards is not None and h not in forwards.get(r, {}).get("clients", ()):
+                try:
+                    url(h, r, *servers[r])     # unlock.via or a master's public address can still reach it
+                except KiwiError:
+                    rings[-1]["no_address"] = True
         way, at_boot = _way(h), tangkeys.mode(cfg)
         acts = tangkeys.acts(fleet, cfg)
         off = bool(rings) and ringsmod.switched_off(fleet, h, servers)

@@ -79,6 +79,79 @@ class Controls(t.Base):
 
 
 class TestTang(Controls):
+    def test_only_the_disk_and_tang_rows_explain_bad_settings(self):
+        from kiwiserver import machtable
+
+        def shown(settings, fixed=True):
+            fleet = network(self, lychee=dict(settings, ssh=True))
+            if not fixed:
+                fleet.raw["hosts"]["papaya"]["network"] = {"dhcp": True}
+                fleet = self.fleet(fleet.raw)
+            machines = unlock.picture(fleet, self.roles, self.ms)
+            m = next(x for x in machines if x["name"] == "lychee")
+            machine = ui.ways_to_unlock(machines, m)
+            v = {"name": "desk", "block": {"unlock": settings}, "rings": machtable.rings_of(fleet.raw),
+                 "ring_gaps": machtable.ring_gaps(fleet.raw), "report": {"facts": {"crypt": 1, "clevis": 1}}}
+            desktop = ui.desktop_place(v, now=1000)
+            disk = next(r for p in desktop["parts"] for r in p.get("rows", []) if r["title"] == "Disk")
+            tang = next(r for r in machine if r["title"] == "Tang")
+            return (disk.pop("sub"), tang.pop("sub")), (desktop, machine)
+
+        normal, pages = shown({"rings": ["infra"]})
+        self.assertEqual(normal, ("encrypted, bound to the network's Tang servers", "papaya, 1 needed"))
+        for settings, fixed, why in (({"rings": ["absent"]}, True, "No machine runs the Tang server absent."),
+                                     ({"rings": ["infra"], "threshold": 2}, True, "Tang needs 2 replies from only 1 server."),
+                                     ({"rings": ["infra"]}, False, "Tang needs a fixed IP address or unlock.via.")):
+            with self.subTest(settings=settings):
+                words, other = shown(settings, fixed)
+                self.assertEqual(words, (why, why))
+                self.assertEqual(other[0], pages[0])
+                if not fixed:
+                    self.assertEqual(other, shown(dict(settings, via={"infra": "http://192.168.2.3:7500"}), False)[1])
+        self.assertEqual(shown({"rings": ["infra"], "via": {"infra": "http://192.168.2.3:7500"}}, False)[0], normal)
+        for words in shown({"rings": ["missing" * 8]})[0]:
+            self.assertLessEqual(len(words), 50)
+            self.assertTrue(words.endswith("."))
+
+    def test_boot_addresses_use_the_master_or_an_explicit_route_between_sites(self):
+        def ring(raw):
+            rows = unlock.picture(self.fleet(raw), self.roles, self.ms)
+            return next(m for m in rows if m["name"] == "lychee")["rings"][0]
+
+        raw = network(self).raw
+        raw["hosts"]["papaya"]["network"] = {"dhcp": True}
+        raw["hosts"]["sorbet"] = {"role": "master", "network": {"dhcp": True}, "disk": "/dev/sda",
+                                    "master": {"vpn-server": {"wg_host": "vpn.example.org"}}}
+        with self.subTest("relay"):
+            self.assertFalse(ring(raw).get("no_address"))
+        with self.subTest("unknown"), mock.patch.object(unlock, "relays", side_effect=KiwiError("port conflict")):
+            self.assertFalse(ring(raw).get("no_address"))
+        del raw["hosts"]["sorbet"]
+        for net in ({"address": "192.168.2.30/16", "site": "office"}, {"address": "10.1.2.3/24"}):
+            with self.subTest(network=net):
+                raw["hosts"]["papaya"]["network"] = net
+                settings = raw["hosts"]["lychee"]["unlock"]
+                settings.pop("via", None)
+                self.assertTrue(ring(raw).get("no_address"))
+                settings["via"] = {"infra": "http://192.168.2.1:7600"}
+                self.assertFalse(ring(raw).get("no_address"))
+
+    def test_unknown_or_malformed_tang_settings_keep_the_reported_disk_status(self):
+        for settings, known in (({"rings": "infra"}, ["infra"]), ({"rings": 3}, ["infra"]),
+                                ({"rings": ["infra"], "via": "bad"}, ["infra"]),
+                                ({"rings": ["infra"], "via": {"infra": []}}, ["infra"]),
+                                ({"rings": ["infra"], "threshold": "bad"}, ["infra"]),
+                                ({"rings": ["infra"], "threshold": [2]}, ["infra"]),
+                                ({"rings": ["infra"], "threshold": []}, ["infra"]),
+                                ({"rings": ["infra"], "threshold": 2.5}, ["infra"]),
+                                ({"rings": ["infra"]}, None)):
+            with self.subTest(settings=settings, known=known):
+                v = {"name": "desk", "block": {"unlock": settings}, "rings": known,
+                     "ring_gaps": {"infra": "unknown"}, "report": {"facts": {"crypt": 1, "clevis": 1}}}
+                desktop = ui.desktop_place(v, now=1000)
+                disk = next(r for p in desktop["parts"] for r in p.get("rows", []) if r["title"] == "Disk")
+                self.assertEqual(disk["sub"], "encrypted, bound to the network's Tang servers")
+
     def test_existing_repeated_names_count_once_without_changing_the_file(self):
         for rings, need, count in ((["infra", "infra", "home"], 2, 2), (["infra", "infra", "home"], 3, 2), (["home", "home"], 2, 1)):
             with self.subTest(rings=rings, need=need):

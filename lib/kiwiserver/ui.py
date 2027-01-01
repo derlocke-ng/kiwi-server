@@ -3588,7 +3588,7 @@ def inspect_place(name, show, said, now=None):
 
 
 AWAY_INFO = ("Its Tang server at home unlocks it through a master's public port. On demand: only after Unlock disk.")
-TANG_PUBLIC_INFO = "A master passes a public port on to it. Only the laptops you choose have a key there, never a machine. A PC: on its own page."
+TANG_PUBLIC_INFO = "A master passes a public port on to it. Only the laptops you choose have a key there, never a machine. Choose a PC on its page."
 
 
 def away_row(p, title="Away from home"):

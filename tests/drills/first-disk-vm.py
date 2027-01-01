@@ -39,6 +39,7 @@ D, V, VM, HOST, FLEET, check, say, on, vm, wait = dd.D, dd.V, dd.VM, dd.HOST, dd
 sys.path.insert(0, os.path.join(dd.ROOT, "lib"))
 APPS = ("kn-nginx", "kn-paste", "kn-backup-server")
 LINE = "/dev/disk/by-id/virtio-KIWIEMPTY1 /mnt/data xfs"
+NOTE = "behind the printer"
 STEPS = {}
 
 
@@ -113,6 +114,10 @@ def decide(what, file=None, state=None, before="true", after="true"):
         file(d["hosts"][HOST], d)
         with open(fleet, "w") as f:
             f.write(yaml.safe_dump(d, sort_keys=False))
+    with open(fleet) as f:
+        text = f.read()
+    with open(fleet, "w") as f:
+        f.write(text.replace("  %s:\n" % HOST, "  # bought in autumn\n  %s:     # %s\n" % (HOST, NOTE)))
     if state:
         from kiwiserver import fleetstate
         fleetstate.change(work, state)
@@ -128,7 +133,10 @@ def decide(what, file=None, state=None, before="true", after="true"):
     vm(after)
     import yaml
     with open(fleet) as f:
-        block = yaml.safe_load(f)["hosts"][HOST]
+        text = f.read()
+    block = yaml.safe_load(text)["hosts"][HOST]
+    if NOTE not in text or "# bought in autumn" not in text:
+        check(False, what + ": the comments in the network's file stay", text[-800:])
     said = (r.stdout + r.stderr).strip()
     if "decided" not in said:
         check(False, what + ": the apply got as far as its choice", said[-500:])
@@ -159,7 +167,7 @@ def never():
     b, said, _ = decide("the switch off", file=lambda h, d: h.pop("auto_data_disk"))
     check(none(b), "the switch off: none", (b, said[-400:]))
     for word, state in (("adopted", lambda s: s.setdefault("adopted", {}).__setitem__(HOST, 1)), ("restored, its machine lost", lambda s: s.setdefault("lost", {}).__setitem__(HOST, 1)),
-                        ("with a backup", lambda s: s.setdefault("backed_up", {}).__setitem__(HOST, 1)), ("applied before", lambda s: s.setdefault("applied", {}).__setitem__(HOST, {"at": 1})),
+                        ("with a backup", lambda s: s.setdefault("backed_up", {}).__setitem__(HOST, 1)), ("applied before", lambda s: s.setdefault("applied", {}).__setitem__(HOST, 1)),
                         ("with an app moved to it", lambda s: s.setdefault("moved", {}).setdefault("paste", {}).__setitem__("x", {"from": "feijoa", "to": HOST}))):
         b, said, _ = decide(word, state=state)
         check(none(b), "a machine %s: none, and the switch is gone" % word, (b, said[-400:]))
@@ -169,21 +177,23 @@ def never():
     b, said, _ = decide("mounts for all", file=lambda h, d: d["defaults"].__setitem__("mounts", own))
     check(none(b), "Data disks set for every machine: none", (b, said[-400:]))
     b, said, _ = decide("its own app folder", file=lambda h, d: h["node"].__setitem__("docker_dir", "/srv/apps"))
-    check(b["node"].get("docker_dir") == "/srv/apps" and not b.get("mounts"), "a machine with an app folder of a person's own: it stays, no disk", (b, said[-400:]))
+    check(b["node"].get("docker_dir") == "/srv/apps" and not b.get("mounts") and "because you set docker_dir" in said, "a machine with an app folder of a person's own: it stays, no disk, and it says why", (b, said[-400:]))
+    b, said, _ = decide("a downloads folder", file=lambda h, d: (h["node"]["modules"].append("downloader"), h["node"].__setitem__("downloader", {"download_dir": "/srv/films", "transmission_password": "x"})))
+    check(b.get("mounts") == [LINE] and b["node"]["downloader"].get("download_dir") == "/srv/films", "a downloads folder of a person's own stays, the disk is taken", (b, said[-400:]))
     b, said, _ = decide("files there", before="mkdir -p /home/user/docker/old && echo mine > /home/user/docker/old/file", after="rm -rf /home/user/docker/old")
     check(none(b), "files in the app folder: none", (b, said[-400:]))
     now = sums(*WITH, *EMPTY)
-    check(now == was, "after %d looks every disk holds what it held" % 11, [k for k in was if was[k] != now.get(k)])
+    check(now == was, "after all these looks every disk holds what it held", [k for k in was if was[k] != now.get(k)])
 
 
 def running():
-    return sorted(n for n in vm("docker ps --format '{{.Names}}'")[1].split() if n in APPS)
+    return sorted(n for n in vm("podman ps --format '{{.Names}}'")[1].split() if n in APPS)
 
 
 def whole(words):
-    check(wait(lambda: running() == sorted(APPS), 300) is not None, "%s: its apps run" % words, vm("docker ps -a")[1])
+    check(wait(lambda: running() == sorted(APPS), 300) is not None, "%s: its apps run" % words, vm("podman ps -a")[1])
     rc, out = vm("findmnt -rno TARGET,SOURCE,FSTYPE /mnt/data; ls /mnt/data/docker | tr '\\n' ' '; echo; ls -A /home/user/docker 2>/dev/null | wc -l; lsblk -rno NAME,FSTYPE /dev/disk/by-id/virtio-KIWIEMPTY1; "
-                 "docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' %s" % " ".join(APPS))
+                 "podman inspect -f '{{range .Mounts}}{{.Source}} {{end}}' %s" % " ".join(APPS))
     check(rc == 0 and out.startswith("/mnt/data ") and " xfs" in out.splitlines()[0] and out.splitlines()[2] == "0" and "/mnt/data/docker/kn-backup-server/data" in out,
           "%s: one filesystem on the largest empty disk, the apps' folders there, none in /home/user/docker" % words, out)
     say("      " + out.replace("\n", "\n             "))

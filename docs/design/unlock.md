@@ -446,7 +446,8 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
   with a LUKS header of 16 KB two required servers with the emergency key leave no room for a new binding, so the old one stays
   (seen together in the lab, 31 December 2026: the PC then asks for its LUKS password). Installs since 30 December have a larger header.
 - To bind the disk anew Kiwi Agent needs the binding it has, also On demand: while a reporting PC is bound to an older policy than its
-  profile has, the control node lets its Tang servers answer for it for ten minutes, three times at most for one policy in one network, and no longer than until it is bound (`Control.pc_bind_tick`). Only a report of the PC itself begins that, signed with its key
+  profile has, the control node lets its Tang servers answer for it for ten minutes, three times at most for one policy in one network, and no longer than until it is bound (`Control.pc_bind_tick`).
+  One that a person bound by hand counts as bound once its Tang servers opened the disk (`unlock.unproved` until then): the key before goes on that report. Only a report of the PC itself begins that, signed with its key
   and not older than a minute: it runs and is unlocked. A rotation alone opens nothing for a laptop that is off.
 - A PC waits when its key was asked for in vain and it has not reported since (`clientagent.waits_for_unlock`). It says so where a
   machine does: Overview, its row, its page and Disk unlock, each with **Unlock disk**. *Unlock all* never opens a PC or laptop, since
@@ -499,7 +500,12 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   system gets no such part (neither initramfs-tools nor dracut with NetworkManager) gets no slot: *Not with its boot system*.
 - **Its token has the number of its slot** (LUKS2). Debian's boot system asks in the order of the tokens, and after a new key for home the one for
   away from home was asked first (lab, Debian 13, 1 January 2027).
-- **The binding goes only when somebody switched it off.** When the settings of a machine cannot be read, the control node does not know whether
+- **Automatic: a new binding opens the disk before the one before it goes**, when the master's address answers from where the laptop is. When it does
+  not answer, and On demand, the first start away from home proves it.
+- **In a LUKS header without room** the one before goes first, but only after the new Tang server answered: with the key itself when it is Automatic, On
+  demand with the signature of the policy's keys. Else both stay as they are, and it is tried again.
+- **The agent removes the binding it made, not a slot number**: it keeps the sum of its token (`away.token`). A binding that a person put into that slot stays.
+- **The binding goes only when somebody switched it off.** An empty policy file is no such word. When the settings of a machine cannot be read, the control node does not know whether
   a Tang server is publicly available, and the disk stays as it is.
 - **In its boot system** (`awayboot.py`) a loop runs beside Clevis's own while the password is asked for. It tries only the slot for away, and nothing while a
   Tang server at home answers. A typed LUKS password never waits for it. Debian: by the cable, and by a phone's USB tethering in a network
@@ -518,8 +524,8 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   opened by itself at home. It goes with the binding.
 - **Which computers are offered** under the switch: those whose SMBIOS chassis type is portable. Any other has *Away from home* on its own
   page, and is in the list once it is chosen.
-- **A Tang server at home may have a port like the masters' (7600 to 7799).** The boot system takes a slot for the one for away only when all its
-  Tang servers have such a port and none has a LAN or VPN address. The only slot of a disk is always tried at home.
+- **The boot system knows the slot for away by its address**, `http://away@MASTER:PORT` in the disk's binding. Tang takes no notice of the `away@`. So a
+  Tang server at home may have any name and port.
 - **Two Tang servers can have the same public port**, as it comes from the name. The switch refuses the second one and names both.
 - **The switch goes off** while a laptop is away for weeks: the masters close the port at once and the public part answers nobody. Its folder keeps the keys, so
   after the switch is on again the laptop's slot counts as before; if the laptop reported meanwhile, its slot is gone and is made anew. A

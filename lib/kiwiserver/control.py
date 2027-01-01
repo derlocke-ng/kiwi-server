@@ -13231,8 +13231,8 @@ class Control:
         out = self._tang_lines_of(name)
         for peer in self._tang_peers().get(name) or []:
             # (a public part goes by this node's own word alone: no other Tang host keeps its list)
-            public = {away.part(container) for _ring, container, _names in tangs.get(peer) or []}
-            out += [x for x in self._tang_lines_of(peer) if x.split()[2] not in public]
+            own = {container for _ring, container, _names, *public in tangs.get(peer) or [] if not public}
+            out += [x for x in self._tang_lines_of(peer) if x.split()[2] not in {away.part(c) for c in own} - own]
         return out
 
     def _tang_lines_of(self, name):
@@ -13245,6 +13245,7 @@ class Control:
         got = agent.fresh_report_at(self.reports_dir, name, self.clock())
         said = (facts.parse(got[0]).get("tang_said") or {}) if got else {}
         here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
+        mine = [x[:3] for x in mine]
         has = {ring for ring, _c, _n in mine}       # (a public part that was switched off and still runs, until the apply takes it away: nobody)
         mine += [(away.part(ring), away.part(container), []) for ring, container, _names in list(mine)
                  if away.part(ring) in said and away.part(ring) not in has]
@@ -13253,8 +13254,8 @@ class Control:
                                                                                  int((said.get(ring) or {}).get("n") or 0)), names, self.clock())]
 
     def _tangs(self):
-        """{machine: [(Tang server, its container, [whom it may always answer for])]}, a public part as one more; kept while the fleet's files
-        stay."""
+        """{machine: [(Tang server, its container, [whom it may always answer for])]}, a public part as one more, with True after those; kept
+        while the fleet's files stay."""
         import types
         from . import away
         def read():
@@ -13267,7 +13268,7 @@ class Control:
                 out.setdefault(s.name, []).append((ring, ringsmod.container(s, ring), tangkeys.allowed(fleet, ring, ring in ringsmod.stopped(s),
                                                                                                              self.clock())))
             for part, (s, _port) in sorted(away.parts(servers).items()):
-                out.setdefault(s.name, []).append((part, ringsmod.container(s, part), away.allowed(fleet, servers, part, self.clock())))
+                out.setdefault(s.name, []).append((part, ringsmod.container(s, part), away.allowed(fleet, servers, part, self.clock()), True))
             return out
         times = away.times(types.SimpleNamespace(dir=self.fleet_dir), self.clock())
         return self._read_once("tangs", read, also=(json.dumps([self.group_times(), times], sort_keys=True),))
@@ -13504,7 +13505,7 @@ class Control:
         nobody is let in who has a laptop that is off. Bound: they stop at once. One that is bound to a new key of its own (`rotate
         tang`): the key before goes. The names something was done for."""
         import types
-        from . import away as awaymod, tangkeys
+        from . import away as awaymod, clientagent, tangkeys
         if self.locked() or self.restored() is not None:
             return []
         now, did = self.clock() if now is None else now, []
@@ -13513,7 +13514,7 @@ class Control:
         new = tangkeys.unlock_json(here, tangkeys.RENEWED)
         for row in self.clients():
             name, facts = row["name"], row.get("facts") or {}
-            have = facts.get("bound_to")
+            have = facts.get("bound_to") or (clientagent.unproved(facts) and "unproved")       # (bound by hand: On demand nobody answers it yet)
             if row["state"] != "on" or not have or not 0 <= now - (row.get("seen") or 0) <= self.PC_BIND_FRESH:
                 continue
             want, more = self._pc_policy(name), self._pc_policy(name, "unlock_away")

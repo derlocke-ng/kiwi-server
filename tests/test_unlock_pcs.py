@@ -368,6 +368,13 @@ class TestOnTheControlNode(FormsBase):
             del ran[:]
             row["facts"], row["seen"] = {"unlock": "bound"}, 20000      # an agent from before says nothing: left alone
             self.assertEqual((self.c.pc_bind_tick(now=20010), ran), ([], []))
+            row["facts"] = {"unlock": "bound", "agent": "76"}           # bound by hand, and nobody answered yet: it is lent, and no key goes for it
+            self.assertEqual(clientagent.tang_waits(f, [row]), {})
+            tangkeys.note_renewed(f, "dev-1", [new, ""])
+            self.assertEqual(clientagent.tang_waits(f, [row]), {"dev-1": "Its disk takes the new key within minutes."})
+            self.c.pc_bind_tick(now=20010)
+            self.assertEqual(ran, [["unlock", self.c.fleet_path, "dev-1", "--lend"]])
+            tangkeys.note_renewed(f, "dev-1", False)
 
     def test_a_new_key_is_not_left_half_done_when_away_from_home_changed(self):
         """Its two policies were noted with the new key. Away from home was set to Off before its next report: they never came together again, and

@@ -25,9 +25,9 @@ from test_unlock_away import PORT, Base as Network
 Agent = type("Agent", (unittest.TestCase,), {k: v for k, v in vars(test_clients.TestClientProfileAndOrders).items() if not k.startswith("test_")})
 HOME = {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.30:7500", "adv": {"payload": "home"}}]}}
 HOME_2 = {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.30:7500", "adv": {"payload": "home-new"}}]}}
-AWAY = {"t": 1, "pins": {"tang": [{"url": "http://vpn.example.org:%s" % PORT, "adv": {"payload": "away"}}]}}
+AWAY = {"t": 1, "pins": {"tang": [{"url": "http://away@vpn.example.org:%s" % PORT, "adv": {"payload": "away"}}]}}
 OWN = {"t": 1, "pins": {"tang": [{"url": "http://10.1.2.3:80", "adv": {"payload": "own"}}]}}        # (a binding that a person made)
-AWAY_2 = {"t": 1, "pins": {"tang": [{"url": "http://vpn.example.org:%s" % PORT, "adv": {"payload": "away-new"}}]}}
+AWAY_2 = {"t": 1, "pins": {"tang": [{"url": "http://away@vpn.example.org:%s" % PORT, "adv": {"payload": "away-new"}}]}}
 
 DISK = r'''#!%(python)s
 import json, os, sys
@@ -45,7 +45,11 @@ def cut(what):       # (a power cut right after it)
     if there("cut." + what): os.remove(at + "/cut." + what); os.kill(os.getppid(), 9)
 if a[0] == "encrypt":
     if there("breaks"): open(at + "/broken.dump", "w")       # (the room is measured with this: the dump after it breaks off)
-    print("j" * (int(open(at + "/size.new").read()) if there("size.new") else size))
+    jwe = fake_token.token(json.loads(a[2]))
+    print(jwe.ljust(int(open(at + "/size.new").read()) if there("size.new") else size, "j"))
+elif a[0] == "decrypt":     # (the one for away from home answers nobody until a person opened it, or it is Automatic there)
+    url = lambda pin: not there("public") if "vpn.example.org" in pin["url"] else there("silent")
+    sys.exit(0 if fake_token.opens(sys.stdin.read().split(".")[0] + ".", lambda pin: not url(pin)) else 1)
 elif a[:2] == ["token", "export"]:
     print("j" * size)
 elif a[0] == "luks" and a[1] == "list":
@@ -93,6 +97,10 @@ else:
 class TestTheDisk(Agent):
     def setUp(self):
         super().setUp()
+        # The masters' port answers with its signing key where there is `adv`, and that key signed the policy where there is `signed`
+        self.w("bin/curl", self.read("bin/curl").replace("#!/bin/bash\n", '#!/bin/bash\ncase "$*" in *:%s/adv) echo "$*" >> %s/knocks; cat %s/adv 2>/dev/null; exit ;; esac\n'
+                                                         % (PORT, self.t, self.t), 1), 0o755)
+        self.w("bin/jose", '#!/bin/sh\n[ "$1" != jws ] || [ -e %s/signed ]\n' % self.t, 0o755)
         for name in ("clevis", "cryptsetup"):
             self.w("bin/" + name, DISK % {"t": self.t, "python": sys.executable, "tests": os.path.dirname(os.path.abspath(__file__))}, 0o755)
         fake_token.reader(self.t + "/bin", 'clevis read-slot "$1" "$2"')
@@ -114,7 +122,7 @@ class TestTheDisk(Agent):
             self.w("slots", json.dumps(slots))
         return {n: (json.loads(json.dumps(c))["pins"]["tang"][0]["adv"]["payload"] if c else "password") for n, (_k, c) in json.loads(self.read("slots")).items()}
 
-    def profiled(self, home=HOME, away=None, key="", rc=0, known=True):
+    def profiled(self, home=HOME, away=None, key="", rc=0, known=True, automatic=False):
         """`known`: False, where the control node could not work out a policy that is None."""
         body = self.profile.decode()
         for word, p, none in (("unlock", home, "unbind"), ("unlock_away", away, "unbind_away")):
@@ -122,7 +130,7 @@ class TestTheDisk(Agent):
                 body += "%s %s\n" % (word, base64.b64encode(self.text(p).encode()).decode())
             elif known:
                 body += "%s yes\n" % none
-        body = (body + ("disk_password %s\n" % key if key else "")).encode()
+        body = (body + "away_automatic yes\n" * automatic + ("disk_password %s\n" % key if key else "")).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
         self.answer("profile " + hashlib.sha256(body).hexdigest())
@@ -284,7 +292,7 @@ class TestTheDisk(Agent):
     def test_taking_it_over_is_cut_off_too(self):
         """Both notes name the same slot then: it is no leftover of itself."""
         self.profiled(away=AWAY)
-        self.w("state/away.rollback", "31\n%s\nhttp://vpn.example.org:%s\n" % (self.read("state/away.sum").strip(), PORT))
+        self.w("state/away.rollback", "31\n%s\nhttp://away@vpn.example.org:%s\n" % (self.read("state/away.sum").strip(), PORT))
         self.w("silent", "")
         self.run_agent()
         self.assertEqual((self.disk(), self.read("state/away.slot"), self.read("state/away.rollback")), ({"0": "password", "1": "home", "31": "away"}, "31\n", ""))
@@ -305,10 +313,35 @@ class TestTheDisk(Agent):
         self.profiled()
         self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "own"})
 
+    def test_an_empty_policy_file_is_no_word_to_take_it_off(self):
+        """A power cut while the file was written left it empty: the binding went before the next profile was there (outside review)."""
+        self.profiled(away=AWAY)
+        self.w("state/away.json", "")
+        self.run_agent()
+        self.assertEqual((self.disk()["31"], self.read("state/away.slot")), ("away", "31\n"))
+        self.w("keeps", "")
+        self.profiled()                                                                     # (Off could not be done: it is tried again)
+        os.remove(self.t + "/keeps")
+        self.run_agent()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home"})
+
+    def test_a_slot_that_a_person_gave_to_another_binding_stays(self):
+        """Slot 31 was noted, and its number was enough to take away whatever is in it (outside review)."""
+        self.ready_to_leave()
+        slots = json.loads(self.read("slots"))
+        self.assertEqual(self.disk()["31"], "away")
+        slots["31"] = ["my-key", OWN]
+        self.disk(slots)
+        self.profiled()
+        self.assertEqual((self.disk(), self.read("state/away.slot")), ({"0": "password", "1": "home", "31": "own"}, ""))
+        self.assertIn("Slot 31 of the disk has another binding than the agent's. It stays.", self.read("logged"))
+        self.run_agent("leave")
+        self.assertEqual(self.disk(), {"0": "password", "31": "own"})
+
     def test_a_number_that_somebody_else_has_by_now(self):
         """Shut off before the binding was made, and a person bound the disk themselves since: the note names their slot."""
         self.w("state/away.json", self.text(AWAY))
-        self.w("state/away.rollback", "31\n%s\nhttp://vpn.example.org:%s\n" % ("0" * 64, PORT))
+        self.w("state/away.rollback", "31\n%s\nhttp://away@vpn.example.org:%s\n" % ("0" * 64, PORT))
         self.disk({"0": ["my-own", None], "1": ["key-home", HOME], "31": ["key-own", OWN]})
         self.run_agent()
         self.assertEqual((self.disk()["31"], self.read("state/away.rollback")), ("own", ""))
@@ -371,6 +404,8 @@ class TestTheDisk(Agent):
         self.w("size", "4000")
         self.profiled(away=AWAY)
         self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
+        for f in ("adv", "signed"):                                                          # (the masters' port answers)
+            self.w(f, "x\n")
         self.profiled(home=HOME_2, away=AWAY)
         self.assertEqual(self.disk()["2"], "home-new")
         self.assertEqual(self.read("state/unlock.slot"), "2\n")
@@ -428,11 +463,87 @@ class TestTheDisk(Agent):
         r = self.by_hand(said="my-own\n")
         self.assertEqual((r.returncode, sorted(self.disk().values())), (0, ["home", "home-new", "password"]), r.stderr)
 
+    def test_by_hand_it_is_reported_once_its_tang_servers_open_the_disk(self):
+        """The control node takes the key before away on that word: it came with the binding, whether anything opened it or not (outside review)."""
+        self.w("bin/id", '#!/bin/bash\n[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n', 0o755)
+        self.w("bin/apt-get", "#!/bin/sh\nexit 0\n", 0o755)
+        self.disk({"0": ["my-own", None]})
+        for f in ("unlock.slot", "unlock.sum"):
+            os.remove(os.path.join(self.t, "state", f))
+        self.w("silent", "")
+        r = self.by_hand("--stdin", said="my-own")
+        self.assertEqual((r.returncode, self.disk()), (0, {"0": "password", "1": "home"}), r.stderr)
+        self.assertEqual((self.read("state/unlock.slot"), self.facts().get("bound_to")), ("1\n", None))
+        os.remove(self.t + "/state/unlock.uuid")                                            # (no such disk here)
+        self.w("state/unlock.tried", "")
+        for _ in range(2):
+            self.later("unlock.tried")
+            self.run_agent()
+            self.assertIsNone(self.facts().get("bound_to"))
+        os.remove(self.t + "/silent")
+        self.later("unlock.tried")
+        self.run_agent()
+        self.assertEqual(self.facts()["bound_to"], hashlib.sha256(self.text(HOME).encode()).hexdigest()[:12])
+        self.assertEqual((self.disk(), self.read("bound").split(), self.read("state/unlock.unproved")), ({"0": "password", "1": "home"}, ["1"], ""))      # (the same one)
+
     def by_hand(self, *more, said=""):
         with open(self.t + "/by-hand", "w") as f:
             f.write(self.script)
         return subprocess.run(["bash", self.t + "/by-hand", "bind", *more], input=said, capture_output=True, text=True, timeout=60,
                               env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]))
+
+    def test_automatic_the_new_one_opens_the_disk_first(self):
+        """A new key that did not open took the place of the one that did (outside review)."""
+        for f in ("public", "adv"):
+            self.w(f, "x\n")
+        self.profiled(away=AWAY, automatic=True)
+        self.assertEqual(self.disk()["31"], "away")
+        os.remove(self.t + "/public")                                                       # its port answers, and not for the new key
+        self.profiled(away=AWAY_2, automatic=True)
+        self.later()
+        self.run_agent()
+        self.assertEqual((self.disk(), self.read("bound").split()), ({"0": "password", "1": "home", "31": "away"}, ["31"]))         # (nor written for nothing)
+        self.assertEqual(self.read("logged").count("The disk keeps its previous binding for away from home"), 1)
+        self.w("public", "")
+        self.w("bin/clevis", self.read("bin/clevis").replace('"vpn.example.org" in json.dumps(cfg) and not there("public")', '"vpn.example.org" in json.dumps(cfg)'), 0o755)
+        self.later()
+        self.run_agent()                                                                    # (the binding itself does not open)
+        self.assertEqual((self.disk(), self.read("state/away.rollback")), ({"0": "password", "1": "home", "31": "away"}, ""))
+        os.remove(self.t + "/adv")                                                          # nothing answers from here: the next start away proves it
+        self.later()
+        self.run_agent()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "30": "away-new"})
+        self.profiled(away=AWAY, automatic=False)                                           # On demand nobody is asked
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
+
+    def test_a_full_header_keeps_the_one_before_until_the_new_servers_answer(self):
+        """It went to make room, whether or not anybody answered for the new one."""
+        for automatic, said in ((False, "signed"), (True, "public")):
+            self.disk({"0": ["my-own", None], "1": ["key-home", HOME]})
+            self.w("size", "4000")
+            self.w("public", "")
+            self.profiled(away=AWAY, automatic=automatic)
+            os.remove(self.t + "/public")
+            before = {"0": "password", "1": "home", "31": "away"}
+            self.profiled(away=AWAY_2, automatic=automatic)
+            self.assertEqual(self.disk(), before)                                           # nobody answers
+            self.w("adv", "x\n")
+            self.later()
+            self.run_agent()
+            self.assertEqual((self.disk(), self.facts().get("away_full")), (before, None))  # somebody else does
+            self.w(said, "")
+            self.w("refuses", "")
+            self.later()
+            self.run_agent()                                                                # and the new binding fails: home's stays, and it is made later
+            self.assertEqual(self.disk(), {"0": "password", "1": "home"})
+            self.assertEqual(self.read("state/away.rollback"), "")
+            os.remove(self.t + "/refuses")
+            self.later()
+            self.run_agent()
+            self.assertEqual(self.disk()["31"], "away-new")
+            self.profiled()
+            for f in ("adv", said):
+                os.remove(self.t + "/" + f)
 
     def test_a_change_that_fails_leaves_the_one_that_opens(self):
         self.profiled(away=AWAY)
@@ -568,6 +679,15 @@ class TestTheDisk(Agent):
         self.run_agent("leave")
         self.assertEqual(self.disk(), {"0": "password"})
 
+    def test_leaving_after_a_power_cut_in_a_replacement(self):
+        """Its word about the new slot was written by a function that did not stand there yet: leaving failed every time (outside review)."""
+        self.ready_to_leave()
+        self.w("cut.unbind", "")
+        self.profiled(away=AWAY_2, rc=-9)
+        self.assertEqual((self.disk(), self.read("state/away.slot")), ({"0": "password", "1": "home", "30": "away-new"}, "31\n"))
+        self.run_agent("leave")
+        self.assertEqual(self.disk(), {"0": "password"})
+
     def test_leaving_waits_for_a_successful_rebuild(self):
         self.ready_to_leave()
         self.w("broken", "")
@@ -610,7 +730,7 @@ class TestThePolicy(Network):
 
     def test_its_own_key_through_the_master(self):
         got, asked = self.policy(self.public(), "dev-1")
-        self.assertEqual(got, {"t": 1, "pins": {"tang": [{"url": "http://vpn.example.org:%s" % PORT, "adv": {"payload": "dev-1@infra-public"}}]}})
+        self.assertEqual(got, {"t": 1, "pins": {"tang": [{"url": "http://away@vpn.example.org:%s" % PORT, "adv": {"payload": "dev-1@infra-public"}}]}})
         self.assertEqual(asked, [("papaya", "infra-public", "dev-1")])
 
     def test_none(self):
@@ -650,12 +770,14 @@ class TestThePolicy(Network):
         f = self.public()
         with mock.patch.object(away, "ways", lambda fleet, server: [(None, "a.example.org"), (None, "2001:db8::7")]):
             got, _asked = self.policy(f, "dev-1")
-        self.assertEqual((got["t"], [p["url"] for p in got["pins"]["tang"]]), (1, ["http://a.example.org:%s" % PORT, "http://[2001:db8::7]:%s" % PORT]))
+        self.assertEqual((got["t"], [p["url"] for p in got["pins"]["tang"]]), (1, ["http://away@a.example.org:%s" % PORT, "http://away@[2001:db8::7]:%s" % PORT]))
 
     def test_in_its_profile(self):
         f = self.public()
         lines = clientagent.profile(f, "dev-1", unlock=HOME, away=AWAY).decode().splitlines()
         self.assertEqual([json.loads(base64.b64decode(x.split(" ")[1])) for x in lines if x.startswith("unlock")], [HOME, AWAY])
+        said = lambda n: "away_automatic yes" in clientagent.profile(f, n, unlock=HOME, away=AWAY).decode().splitlines()      # noqa: E731
+        self.assertEqual((said("dev-1"), said("dev-2")), (False, True))                     # (On demand, Automatic)
         none = clientagent.UNBIND       # (none: said. Not known: no line, and nothing changes on the disk)
         for home, off, want in ((None, AWAY, []), (none, AWAY, ["unbind yes"]), (HOME, none, ["unbind_away yes"]), (none, none, ["unbind yes", "unbind_away yes"]), (HOME, None, [])):
             self.assertEqual([x for x in clientagent.profile(f, "dev-1", unlock=home, away=off).decode().splitlines() if x.startswith(("unbind", "unlock_away"))], want)

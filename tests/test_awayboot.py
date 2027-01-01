@@ -17,11 +17,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_agent_away
-from kiwiserver import awayboot, unlock
+from kiwiserver import awayboot
 
 DISK = "/dev/disk/by-uuid/abcd-1234"
 SLOTS = """1: sss '{"t":1,"pins":{"tang":[{"url":"http://192.168.2.30:7500"}]}}'
-31: sss '{"t":1,"pins":{"tang":[{"url":"http://a.example.org:7675"},{"url":"http://b.example.org:7675"}]}}'
+31: sss '{"t":1,"pins":{"tang":[{"url":"http://away@a.example.org:7675"},{"url":"http://away@b.example.org:7675"}]}}'
 """
 
 
@@ -77,11 +77,12 @@ class TestTheLoop(unittest.TestCase):
         self.w("net/%s/carrier" % name, "%d\n" % carrier)
         self.w("net/%s/ifindex" % name, "%d\n" % index)
 
-    def run_loop(self, how, until=None, seconds=4.0, fast=1):
-        """The loop for so long, or until this file is there. fast: its clock runs so many times faster."""
+    def run_loop(self, how, until=None, seconds=None, fast=1):
+        """The loop for so long (4 s), or until this file is there (25 s at most). fast: its clock runs so many times faster."""
+        seconds = seconds or (25 if until else 4)
         p = subprocess.Popen(["bash", self.t + "/loop", how], env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], FAST=str(fast)), stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, start_new_session=True)
-        end = time.monotonic() + (seconds if until is None else 25)
+        end = time.monotonic() + seconds
         while time.monotonic() < end and not (until and self.read(until).endswith("\n")):
             time.sleep(.05)
         os.killpg(p.pid, signal.SIGKILL)
@@ -121,7 +122,7 @@ class TestTheLoop(unittest.TestCase):
 
     def test_one_that_leads_nowhere_holds_up_no_other(self):
         self.ask()
-        self.w("slots", SLOTS + '30: sss \'{"t":1,"pins":{"tang":[{"url":"http://c.example.org:7600"}]}}\'\n')
+        self.w("slots", SLOTS + '30: sss \'{"t":1,"pins":{"tang":[{"url":"http://away@c.example.org:7600"}]}}\'\n')
         self.w("route", "default via 10.0.0.1\n")
         self.w("hangs.31", "")
         self.run_loop("lan", seconds=5)
@@ -172,7 +173,7 @@ class TestTheLoop(unittest.TestCase):
     def test_a_tang_server_at_home_with_a_port_like_the_masters(self):
         """Its port alone made its slot one for away from home, which nobody asks at home: such a PC waited for its password (outside review)."""
         line = '%d: sss \'{"t":1,"pins":{"tang":[%s]}}\'\n'
-        home, name, usual, far = ('{"url":"%s"}' % u for u in ("http://192.168.2.30:7675", "http://ring.example.net:7675", "http://192.168.2.31:7500", "http://a.example.org:7675"))
+        home, name, usual, far = ('{"url":"%s"}' % u for u in ("http://192.168.2.30:7675", "http://ring.example.net:7675", "http://192.168.2.31:7500", "http://away@a.example.org:7675"))
         self.ask()
         self.card("enx0", 1, 7)
         os.symlink("/drivers/cdc_ncm", self.t + "/net/enx0/device/driver")
@@ -283,7 +284,7 @@ class TestTheLoop(unittest.TestCase):
         self.card("wlp2s0", 0)
         os.makedirs(self.t + "/net/wlp2s0/phy80211")
         self.w("route", "default via 10.77.5.143\n")
-        self.run_loop("nm", until="asked", seconds=3)
+        self.run_loop("nm", until="asked", seconds=8)        # (a cable would be waited for 15 s)
         self.assertEqual(set(self.read("asked").split()), {"31"})
 
     def test_at_home_a_master_that_does_not_answer_holds_nothing_up(self):
@@ -329,12 +330,18 @@ class TestTheLoop(unittest.TestCase):
         self.run_loop("stop", seconds=1)
         self.assertEqual(os.listdir(at), [])
 
-    def test_the_masters_ports_are_the_ones_it_knows(self):
-        self.assertEqual((unlock.RELAY_BASE, unlock.RELAY_SPAN), (7600, 200))
-        for n in range(7600, 7800):
-            self.assertRegex(str(n), "^%s$" % awayboot.PORTS)
-        for n in (0, 80, 7500, 7599, 7800, 7900, 17600, 65535):
-            self.assertNotRegex(str(n), "^%s$" % awayboot.PORTS)
+    def test_home_with_such_a_port_beside_one_that_is_gone(self):
+        """A USB LAN adapter, a Tang server at home on 7675 under a name, and another one that does not answer: its port alone made the one that
+        does one for away from home, and the loop asked nobody (outside review)."""
+        self.ask()
+        self.card("enx0", 1, 7)
+        os.symlink("/drivers/cdc_ncm", self.t + "/net/enx0/device/driver")
+        self.w("bin/udhcpc", '#!/bin/sh\necho "2: enx0 inet 192.168.2.77/24" > %s/address.enx0\n' % self.t)
+        self.w("bin/curl", '#!/bin/bash\n[[ $* == *home.example:7675/adv ]]\n')
+        self.w("opens.1", "")
+        self.w("slots", """1: sss '{"t":1,"pins":{"tang":[{"url":"http://home.example:7675"}]}}'\n2: sss '{"t":1,"pins":{"tang":[{"url":"http://192.168.10.2:7500"}]}}'\n""")
+        self.run_loop("phone", until="replied")
+        self.assertIn("1", self.read("asked").split())
 
 
 class TestTheScripts(unittest.TestCase):
@@ -351,7 +358,7 @@ class TestTheScripts(unittest.TestCase):
                 self.assertIn(command, text, name)
             r = subprocess.run([shell, "-n"], input=text, text=True, capture_output=True)
             self.assertEqual((r.returncode, r.stderr), (0, ""), name)
-            self.assertNotIn("@", re.sub(r"\$[@{]|\"\$@\"|\[@\]", "", text), name)
+            self.assertNotIn("@", re.sub(r"\$[@{]|\"\$@\"|\[@\]", "", text.replace(awayboot.MARK, "")), name)
             if shutil.which("shellcheck"):
                 r = subprocess.run(["shellcheck", "-S", "warning", "-e", "SC2154", "-s", shell, "-"], input=text, text=True, capture_output=True)
                 self.assertEqual(r.returncode, 0, name + ": " + r.stdout)

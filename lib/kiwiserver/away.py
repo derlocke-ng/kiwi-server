@@ -14,7 +14,7 @@ import os
 import re
 import shlex
 
-from . import remote, tangkeys, util
+from . import awayboot, remote, tangkeys, util
 from .util import KiwiError
 
 PART = "-public"
@@ -217,7 +217,8 @@ def policy(fleet, servers, name, block, adv):
     if not there:
         return None
     key = json.loads(adv(parts(servers)[p][0], p, name))
-    return {"t": 1, "pins": {"tang": [{"url": "http://%s:%d" % (util.bracketed(address), port_of(p)), "adv": key} for _m, address in there]}}
+    # (`away@`: how the boot system knows it from one for home, whatever its port is. Tang takes no notice of it)
+    return {"t": 1, "pins": {"tang": [{"url": "%s%s:%d" % (awayboot.MARK, util.bracketed(address), port_of(p)), "adv": key} for _m, address in there]}}
 
 
 def switch_cannot(fleet, servers, ring):

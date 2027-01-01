@@ -219,7 +219,7 @@ class TestTheSwitch(Base):
         self.assertEqual(both(), [("sorbet", "vpn.example.org"), ("tart", "vpn2.example.org")])
         self.assertEqual(away.ports(f, self.servers(f)), {"sorbet": [PORT], "tart": [PORT]})
         got = away.policy(f, self.servers(f), "dev-1", f.raw["clients"]["dev-1"], lambda *_a: "{}")
-        self.assertEqual([p["url"] for p in got["pins"]["tang"]], ["http://vpn.example.org:%s" % PORT, "http://vpn2.example.org:%s" % PORT])
+        self.assertEqual([p["url"] for p in got["pins"]["tang"]], ["http://away@vpn.example.org:%s" % PORT, "http://away@vpn2.example.org:%s" % PORT])
         away.tell_ports(f, self.servers(f))
         del self.ran[:]
         need, _failed = away.switch(f, self.servers(f), "infra", False)
@@ -565,6 +565,18 @@ class TestTheMaster(Base):
             resolve(h)
         self.assertEqual(cli.public_tang(f, [f.hosts["sorbet"]], broken)[1], ["papaya: its secrets are closed"])
 
+    def test_an_apply_of_a_master_does_not_stop_at_another_machines_role(self):
+        """Its role is not here: the look for what is publicly available ended the apply of every master (outside review)."""
+        raw = self.public().raw
+        raw["hosts"]["nectarine"] = {"role": "gatway", "network": {"dhcp": True}, "disk": "/dev/sda"}
+        f, sent = self.fleet(raw), []
+        self.assertEqual(cli.public_tang(f, [f.hosts["sorbet"]], cli.known_role(self.roles, self.ms))[1], ["nectarine: no role gatway"])
+        out = io.StringIO()
+        with mock.patch.object(cli.remote, "put", lambda tgt, body, path, *a, **k: sent.append((tgt, path))), mock.patch.object(cli.remote, "run", lambda *a, **k: b""), \
+                mock.patch.object(cli.remote, "reach", lambda h, *a, **k: "core@192.0.2.1"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = cli.main(["apply", f.path, "sorbet", "--no-run", "--ssh", "core@192.0.2.1"])
+        self.assertEqual((rc, sent), (0, [("core@192.0.2.1", "/var/lib/kiwi-server/role.sh")]), out.getvalue())
+
     def test_it_passes_one_port_on_and_only_while_the_switch_is_on(self):
         got = self.settings(self.public())
         self.assertEqual((got["unlock_public"], got["unlock_public_closed"], got.get("unlock_relay") or {}), ({PORT: "10.8.0.9:7590"}, [], {}))
@@ -781,6 +793,11 @@ class TestOnTheControlNode(FormsBase):
             lines = {x.split()[2]: x.split()[4] for x in self.c.tang_lines("papaya")}
             self.assertEqual(lines, {"kn-tang-infra": "desk-1,dev-2,dev-book,fig,lychee", "kn-tang-infra-public": "dev-2", "kn-tang-home": "desk-1"})
             self.assertEqual({x.split()[2] for x in self.c.tang_lines("lime")}, {"kn-tang-home", "kn-tang-infra"})        # (never the public part's)
+            raw = self.public(on=False).raw         # (a Tang server for home may have such a name of its own)
+            raw["hosts"]["papaya"]["node"]["tang"]["rings"]["infra-public"] = "7502"
+            self.fleet(raw)
+            self.assertEqual({x.split()[2] for x in self.c.tang_lines("lime")}, {"kn-tang-home", "kn-tang-infra", "kn-tang-infra-public"})
+            f = self.public()
             end = tangkeys.set_time(f, away.TIMES, "dev-1", 8, "mira")["until"]
             self.assertIn("tang-until papaya kn-tang-infra-public dev-1@%d,dev-2" % end,
                           [" ".join(x.split()[:3] + [x.split()[4]]) for x in self.c.tang_lines("papaya")])

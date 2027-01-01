@@ -393,7 +393,7 @@ def becomes(want, limit=600, what=""):
 
 
 IMAGES = r"""for i in /boot/initrd.img-* /boot/initramfs-*.img; do [ -e "$i" ] || continue; case $i in *rescue*) continue ;; esac
-l=$({ command -v lsinitramfs >/dev/null && lsinitramfs "$i" || lsinitrd "$i"; } 2>/dev/null); n=$(wc -l <<< "$l"); ssh=$(grep -cE 'etc/kiwi-boot/|kiwi-pc-ssh|sbin/(dropbear|sshd)$|authorized_keys' <<< "$l")
+l=$({ command -v lsinitramfs >/dev/null && lsinitramfs "$i" || lsinitrd "$i"; } 2>/dev/null); n=$(wc -l <<< "$l"); ssh=$(grep -cE 'etc/kiwi-boot/|(scripts|systemd)/.*kiwi-pc-ssh|sbin/(dropbear|sshd)$|authorized_keys' <<< "$l")
 echo "${i##*/} files=$n ssh=$ssh away=$(grep -c 'etc/kiwi-away/loop' <<< "$l") ask=$(grep -cE 'cryptsetup/askpass|systemd-cryptsetup$' <<< "$l") mode=$(stat -c %a "$i")"; done; ls -A /boot | grep kiwi-boot"""
 
 

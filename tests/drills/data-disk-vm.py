@@ -290,6 +290,7 @@ def up(system):
         on("%s dumpxml --inactive %s > /dev/shm/%s.xml && python3 -c 'import re,sys; p=sys.argv[1]; s=open(p).read(); "
            "open(p,\"w\").write(re.sub(r\"\\s*<sysinfo type=.fwcfg.>.*?</sysinfo>\", \"\", s, flags=re.S))' /dev/shm/%s.xml "
            "&& %s define /dev/shm/%s.xml >/dev/null; rm -f /dev/shm/%s.xml %s/vm.ign" % (V, VM, VM, VM, V, VM, VM, D))
+        vm("systemctl mask --now zincati.service")      # (Kiwi's own media set its updates; here it fetched one and restarted in the middle of a step)
     else:
         vm("cloud-init status --wait >/dev/null 2>&1; true", 300)
         on("%s detach-disk %s vdz --live --config >/dev/null 2>&1; %s detach-disk %s vdz --config >/dev/null 2>&1" % (V, VM, V, VM))      # the seed: read, and out

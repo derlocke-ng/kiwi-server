@@ -25,11 +25,13 @@ import os
 import subprocess
 import sys
 import time
+import zlib
 
 spec = importlib.util.spec_from_file_location("datadiskvm", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data-disk-vm.py"))
 dd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dd)
-dd.VM, dd.MAC, dd.MEMORY, dd.SYSTEM = "hdisk-apps", "52:54:00:d1:5c:02", 4096, "20G"
+dd.VM = os.environ.get("KIWI_DATADISK_VM", "hdisk-apps")           # (another name: a second one beside it)
+dd.MAC, dd.MEMORY, dd.SYSTEM = "52:54:00:d1:5d:%02x" % (zlib.crc32(dd.VM.encode()) % 256), 4096, "20G"
 D, V, VM, HOST, check, say, on, vm, wait = dd.D, dd.V, dd.VM, dd.HOST, dd.check, dd.say, dd.on, dd.vm, dd.wait
 sys.path.insert(0, os.path.join(dd.ROOT, "lib"))
 
@@ -38,6 +40,7 @@ APPS = ("kn-nginx", "kn-paste", "kn-backup-server")
 SDA = "--targetbus scsi --serial KIWISCSI1 --wwn 5000c500a1b2c3d4"
 VDB = "--targetbus virtio --serial KIWIDATA1"
 REPO_PW = "a-test-value"
+RT = os.environ.get("RUNTIME", "podman")        # (or docker, which starts what ran before kiwi-stack is asked)
 STEPS = {}
 
 
@@ -55,14 +58,14 @@ def network(data_dir, *more):
 
     def change(h, d):
         h.update(role="node", network={"dhcp": False, "address": dd.T["address"] + "/24", "gateway": "192.168.122.1"},
-                 node={"vpn": False, "modules": ["reverse-proxy", "paste", "backup-server"], "docker_dir": STACK,
+                 node={"vpn": False, "runtime": RT, "modules": ["reverse-proxy", "paste", "backup-server"], "docker_dir": STACK,
                        "backup-server": {"clients": [HOST + ".home"], "data_dir": data_dir}})
         h["mounts"] = ["/dev/disk/by-id/%s /mnt/data xfs" % first] + ([] if more else ["/dev/disk/by-id/%s /mnt/data2 xfs" % store]) + list(more)
     dd.fleet_edit(change)
 
 
 def running():
-    return sorted(n for n in vm("docker ps --format '{{.Names}}'")[1].split() if n in APPS)
+    return sorted(n for n in vm(RT + " ps --format '{{.Names}}'")[1].split() if n in APPS)
 
 
 def power_off():
@@ -77,12 +80,12 @@ def power_on():
     return wait(lambda: vm("true", 15)[0] == 0, 300, 3)
 
 
-def take_out(target):
+def take_out(target, link):
     """The disk gone at a start: the machine off, the disk out, the machine on."""
     power_off()
     rc, out = on("%s detach-disk %s %s --config" % (V, VM, target))
     took = power_on()
-    check(rc == 0 and took is not None and not vm("ls /dev/%s 2>/dev/null" % target)[1], "the disk %s is out, the machine started without it" % target, out)
+    check(rc == 0 and took is not None and not vm("ls /dev/disk/by-id/%s 2>/dev/null" % link)[1], "the disk %s is out, the machine started without it" % target, out)
 
 
 def put_in(target, how, file=None):
@@ -96,7 +99,14 @@ def put_in(target, how, file=None):
 def problems():
     """What the machine reports now: (the data disks, its problems), as the control node makes them of the report."""
     from kiwiserver import facts
-    f = dd.facts_of()
+    for _ in range(4):
+        rc, out = vm(facts.PROBE, 120)
+        f = facts.parse(out)
+        if f.get("uptime"):
+            break
+        say("      no report (%s): %s" % (rc, out[-300:]))
+        time.sleep(5)
+    f["uptime"] = max(f.get("uptime") or 0, 3600)       # (in its first minutes nothing is said of an app that is down)
     return f.get("data_disks") or [], facts.assess(f)[1]
 
 
@@ -126,13 +136,13 @@ def reach():
 
 
 def image():
-    return vm("docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -m 1 '/restic:\\|^restic/restic:' || { docker pull -q restic/restic:latest >/dev/null; echo restic/restic:latest; }", 300)[1].splitlines()[-1]
+    return vm("%s image ls --format '{{.Repository}}:{{.Tag}}' | grep -m 1 'restic/restic:' || { %s pull -q docker.io/restic/restic:latest >/dev/null; echo docker.io/restic/restic:latest; }" % (RT, RT), 300)[1].splitlines()[-1]
 
 
 def make_repo(store):
     """A machine's repository in the store, with five backups of five days."""
-    run = "docker run --rm -i --network none -e RESTIC_PASSWORD=%s -v %s/drill:/repo -v /etc/hostname:/x:ro %s -r /repo --no-cache" % (REPO_PW, store, image())
-    rc, out = vm("set -e; mkdir -p %s/drill; %s init -q; for i in 1 2 3 4 5; do %s backup -q --host drill --time \"2026-12-0$i 10:00:00\" /x; done" % (store, run, run), 300)
+    run = "%s run --rm -i --network none --security-opt label=disable -e RESTIC_PASSWORD=%s -v %s/drill:/repo -v /etc/hostname:/x:ro %s -r /repo --no-cache" % (RT, REPO_PW, store, image())
+    rc, out = vm("set -e; rm -rf %s/drill; mkdir -p %s/drill; %s init -q; for i in 1 2 3 4 5; do %s backup -q --host drill --time \"2026-12-0$i 10:00:00\" /x; done" % (store, store, run, run), 300)
     check(rc == 0, "a repository with five backups in the store", out[-400:])
 
 
@@ -141,7 +151,7 @@ def clean_up(store, dry=False):
     from kiwiserver import backup, util
     reach()
     try:
-        return backup.prune_repository(dd.ssh_target(), "docker", store + "/drill", image(), REPO_PW, keep={"last": 2}, dry_run=dry), ""
+        return backup.prune_repository(dd.ssh_target(), RT, store + "/drill", image(), REPO_PW, keep={"last": 2}, dry_run=dry), ""
     except util.KiwiError as e:
         return None, str(e)
 
@@ -150,7 +160,7 @@ def no_clean_up(at, store):
     """With the disk away the clean-up refuses before it runs anything there."""
     began = vm("date +%s")[1]
     got = [clean_up(store, dry) for dry in (False, True)]
-    ran = vm("docker events --since %s --until $(date +%%s) --filter event=create --format '{{.Actor.Attributes.image}}' | grep -i restic" % began)[1]
+    ran = vm("%s events --since %s --until $(date +%%s) --filter event=create | grep -i restic" % (RT, began))[1]
     check(all(r is None and "not mounted" in why for r, why in got) and not ran, "the clean-up of the backups does nothing there: " + got[0][1][-90:], (got, ran))
     untouched(at, "after the clean-up")
 
@@ -158,7 +168,7 @@ def no_clean_up(at, store):
 def comes_back(began, want, proof):
     took = wait(lambda: running() == sorted(want), 300, 3)
     check(took is not None, "the disk is back: everything runs again, started by nobody (%d s after it was plugged in)" % (time.time() - began),
-          vm("docker ps -a --format '{{.Names}} {{.Status}}'; journalctl -b -u kiwi-stack-disks -u kiwi-data-disks -u kiwi-stack --no-pager | tail -n 15")[1])
+          vm(RT + " ps -a --format '{{.Names}} {{.Status}}'; journalctl -b -u kiwi-stack-disks -u kiwi-data-disks -u kiwi-stack --no-pager | tail -n 15")[1])
     check(vm("cat " + proof)[1] == "kept", "with the data that was on it", vm("ls -la $(dirname %s)" % proof)[1])
     check(not [p["text"] for p in problems()[1] if p["key"] in ("data-disk", "service")], "and no problem is left of it", problems()[1])
 
@@ -170,9 +180,9 @@ def apps():
     began = time.time()
     rc, out = dd.apply()
     check(rc == 0, "the first apply goes through (%d s)" % (time.time() - began), out[-1500:])
-    check(wait(lambda: running() == sorted(APPS), 240) is not None, "its apps run: " + " ".join(running()), vm("docker ps -a")[1])
+    check(wait(lambda: running() == sorted(APPS), 240) is not None, "its apps run: " + " ".join(running()), vm(RT + " ps -a")[1])
     rc, out = vm("findmnt -rno TARGET --target %s; findmnt -rno TARGET --target %s; cat /etc/kiwi-server/disks/details; df -h / | tail -n 1" % (STACK, STORE))
-    check(rc == 0 and out.split()[:2] == ["/mnt/data", "/mnt/data2"], "the stack is on the first data disk, the store on the second", out)
+    check(rc == 0 and [x.removeprefix("/var") for x in out.split()[:2]] == ["/mnt/data", "/mnt/data2"], "the stack is on the first data disk, the store on the second", out)
     say("     " + out.replace("\n", "\n            "))
     vm("echo kept > %s/proof; echo kept > %s/proof; sync" % (STACK, STORE))
     make_repo(STORE)
@@ -182,15 +192,16 @@ def away(target, how, at, store, state, size, model, names, waits, runs, proof, 
     """What holds while a disk is away, whatever the reason; then the disk is plugged in."""
     time.sleep(75)          # (the units that wait have asked several times by then)
     says(at, state, size, model, names, waits)
-    check(running() == sorted(runs), "the apps without data on it run, the others do not: %s" % (" ".join(running()) or "none"), vm("docker ps -a")[1])
+    check(running() == sorted(runs), "the apps without data on it run, the others do not: %s" % (" ".join(running()) or "none"), vm(RT + " ps -a")[1])
     untouched(at, "a minute after the start")
-    vm("systemctl restart kiwi-stack.service; kiwi-stack start; docker restart %s" % " ".join(waits), 300)
+    vm("kiwi-stack start; kiwi-stack up; %s" % ("docker restart " + " ".join(waits) if RT == "docker" else "systemctl start " + " ".join(waits)), 300)
     check(not set(running()) & set(waits), "a start by hand starts none of them", running())
     untouched(at, "after a start by hand")
     if store:
         no_clean_up(at, store)
     rc, out = dd.apply()
-    check(rc != 0, "an apply stops: " + (out.splitlines() or [""])[-1][-200:], out[-600:])
+    said = [ln for ln in out.splitlines() if "data disk" in ln]
+    check(rc != 0 and said, "an apply stops: " + (said or [""])[-1][-200:], out[-600:])
     untouched(at, "after the apply")
     began = put_in(target, how, file)
     comes_back(began, APPS, proof)
@@ -199,8 +210,8 @@ def away(target, how, at, store, state, size, model, names, waits, runs, proof, 
 @step
 def store():
     """The store's disk is taken out."""
-    take_out("sda")
-    away("sda", SDA, "/mnt/data2", STORE, "missing", "2.1 GB", "QEMU HARDDISK", ["Backup"], ["kn-backup-server"], ["kn-nginx", "kn-paste"], STORE + "/proof")
+    take_out("sda", "scsi-35000c500a1b2c3d4")
+    away("sda", SDA, "/mnt/data2", STORE, "missing", "2 GB", "QEMU HARDDISK", ["restic"], ["kn-backup-server"], ["kn-nginx", "kn-paste"], STORE + "/proof")
     got, why = clean_up(STORE)
     check(got and got["kept"] == 2 and got["removed"] == 3, "with the disk there the clean-up keeps two backups and removes three", (got, why))
 
@@ -208,8 +219,8 @@ def store():
 @step
 def stack():
     """The disk of the stack itself is taken out."""
-    take_out("vdb")
-    away("vdb", VDB, "/mnt/data", "", "missing", "2.1 GB", "", ["Backup", "Pastebin"], list(APPS), [], STACK + "/proof")
+    take_out("vdb", "virtio-KIWIDATA1")
+    away("vdb", VDB, "/mnt/data", "", "missing", "2 GB", "", ["restic", "PrivateBin"], list(APPS), [], STACK + "/proof")
 
 
 @step
@@ -224,13 +235,13 @@ def empty():
     time.sleep(75)
     disks, found = problems()
     mine = [p for p in found if p["key"] == "data-disk"]
-    check(len(mine) == 1 and "/mnt/data2" in mine[0]["text"] and "Backup" in mine[0]["text"] + mine[0]["hint"], "the problem: " + " ".join(p["text"] for p in mine), (disks, found))
+    check(len(mine) == 1 and "/mnt/data2" in mine[0]["text"] and "restic" in mine[0]["text"] + mine[0]["hint"], "the problem: " + " ".join(p["text"] for p in mine), (disks, found))
     check(running() == ["kn-nginx", "kn-paste"], "the backup server waits, the others run", running())
     untouched("/mnt/data2", "a minute after the start")
     no_clean_up("/mnt/data2", STORE)
     rc, out = dd.apply()
     zero = vm("dd if=/dev/sda bs=4M 2>/dev/null | tr -d '\\0' | wc -c")[1]
-    check(rc != 0 and "did not format this disk" in out and zero == "0", "an apply does not format it: " + (out.splitlines() or [""])[-1][-220:], out[-600:])
+    check(rc != 0 and "did not format this disk" in out and zero == "0", "an apply does not format it: " + next((ln for ln in out.splitlines() if "did not format" in ln), "")[-220:], out[-600:])
     on("%s detach-disk %s sda --live --config" % (V, VM))
     time.sleep(5)
     comes_back(put_in("sda", SDA), APPS, STORE + "/proof")
@@ -251,9 +262,9 @@ def hand():
     rc, out = dd.apply()
     check(rc == 0 and line in vm("cat /etc/fstab")[1] and running() == sorted(APPS), "the backup server's store is on it; the apply keeps the line", out[-600:])
     make_repo("/srv/archive/store")
-    take_out("vdc")
+    take_out("vdc", "virtio-KIWIDATA2")
     time.sleep(75)
-    check(running() == ["kn-nginx", "kn-paste"], "the disk away: the backup server waits, the others run", vm("docker ps -a")[1])
+    check(running() == ["kn-nginx", "kn-paste"], "the disk away: the backup server waits, the others run", vm(RT + " ps -a")[1])
     check(not vm("find /srv/archive -mindepth 1")[1], "nothing is written into its empty folder", vm("find /srv/archive -mindepth 1")[1])
     got = [clean_up("/srv/archive/store", dry) for dry in (False, True)]
     check(all(r is None and "not mounted" in why for r, why in got) and not vm("find /srv/archive -mindepth 1")[1], "the clean-up does nothing there: " + got[0][1][-90:], got)
@@ -285,12 +296,12 @@ def locked():
                                  h["node"]["backup-server"].__setitem__("data_dir", "/mnt/data3/store")))
     rc, out = dd.apply()
     rc2, said = vm("cat /etc/kiwi-server/disks/table; lsblk -rno FSTYPE /dev/disk/by-id/%s | head -n 1" % name)
-    check(rc == 0 and "crypto_LUKS" in said and "/mnt/data3 file" in said and running() == sorted(APPS), "the store on an encrypted disk, its key in a file on the system disk", out[-800:] + said)
+    check(rc == 0 and "crypto_LUKS" in said and "mnt/data3 file" in said and running() == sorted(APPS), "the store on an encrypted disk, its key in a file on the system disk", out[-800:] + said)
     vm("echo kept > /mnt/data3/store/proof; sync; mv /etc/kiwi-server/disks/kiwi-data-mnt-data3.key /root/away.key")
     power_off()
     check(power_on() is not None, "started without that key")
     time.sleep(75)
-    says("/mnt/data3", "locked", "2.1 GB", "", ["Backup"], ["kn-backup-server"])
+    says("/mnt/data3", "locked", "2 GB", "", ["restic"], ["kn-backup-server"])
     check(running() == ["kn-nginx", "kn-paste"], "the backup server waits, the others run", running())
     untouched("/mnt/data3", "a minute after the start")
     no_clean_up("/mnt/data3", "/mnt/data3/store")

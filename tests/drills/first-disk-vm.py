@@ -24,11 +24,13 @@ import shutil
 import subprocess
 import sys
 import time
+import zlib
 
 spec = importlib.util.spec_from_file_location("datadiskvm", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data-disk-vm.py"))
 dd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dd)
-dd.VM, dd.MAC, dd.MEMORY, dd.SYSTEM = "hdisk-new", "52:54:00:d1:5c:03", 4096, "20G"
+dd.VM = os.environ.get("KIWI_DATADISK_VM", "hdisk-new")           # (another name: a second one beside it)
+dd.MAC, dd.MEMORY, dd.SYSTEM = "52:54:00:d1:5d:%02x" % (zlib.crc32(dd.VM.encode()) % 256), 4096, "20G"
 WITH = {"KIWIFS": "a filesystem", "KIWILUKS": "LUKS", "KIWITABLE": "a partition table alone", "KIWILVM": "LVM", "KIWIBYTES": "16 bytes in the middle"}
 EMPTY = ("KIWIEMPTY1", "KIWIEMPTY2")
 dd.DISKS = [("vd" + "bcdefgh"[i], "virtio", serial, "") for i, serial in enumerate([*WITH, *EMPTY])]

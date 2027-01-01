@@ -3796,6 +3796,20 @@ def boot_ssh_controls(m, tang, n):
     return out
 
 
+def _tang_problem(rings, need):
+    """Each entry is (Tang server name, whether someone runs it, whether it lacks a boot address)."""
+    for name, served, _gap in rings:
+        if not served:
+            text = "No machine runs the Tang server %s." % name
+            return text if len(text) <= 50 else "A selected Tang server has no host."
+    if rings and need > len(rings):
+        text = "Tang needs %d replies from only %d %s." % (need, len(rings), "server" if len(rings) == 1 else "servers")
+        return text if len(text) <= 50 else "Tang needs more servers than are listed."
+    if any(gap for _name, _served, gap in rings):
+        return "Tang needs a fixed IP address or unlock.via."
+    return ""
+
+
 def ways_to_unlock(machines, m, waiting=(), pending=False):
     """Inside a machine's row of Disk unlock: At boot, then the ways in the order they are tried, at most four (the owner, 25
     Dec 2026): Tang, Boot SSH, Self-unlock, its LUKS password. Each states how it is set and is where it is set (unlockset.py);
@@ -3810,14 +3824,15 @@ def ways_to_unlock(machines, m, waiting=(), pending=False):
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in m.get("rings") or [] if x["server"]))
     n = int(m.get("threshold") or 1)
     tang = tang_controls(machines, m)
+    problem = _tang_problem([(x.get("ring"), x["server"], x.get("no_address")) for x in m.get("rings") or []], n)
     if who:
         off = [x["server"] for x in m["rings"] if x.get("on") is False]
         text = "%s, %s needed" % (unlock._either(who, "and" if n > 1 else "or"), "both" if n > 1 and len(who) == 2 else
                                   "all" if n >= len(who) > 1 else n)
-        out.append(row(unlock.TANG, text if not off else "%s: off" % unlock._either(off, "and"), lines=0,
+        out.append(row(unlock.TANG, problem or (text if not off else "%s: off" % unlock._either(off, "and")), lines=0,
                        info=info_of(m.get("more")), **({"expand": tang} if tang else {})))
-    elif tang:
-        out.append(row(unlock.TANG, "None: pick a Tang server", lines=0, expand=tang))
+    elif tang or problem:
+        out.append(row(unlock.TANG, problem or "None: pick a Tang server", lines=0, **({"expand": tang} if tang else {})))
     on = m.get("ssh", m.get("over_ssh", True))
     if on or boot_ssh_can(m):
         if not on and m.get("ssh_reason") == "" and m.get("rings"):
@@ -4704,6 +4719,25 @@ def desktop_place(v, tab="overview", now=None):
     return place
 
 
+def _desktop_tang_problem(v):
+    from . import config
+    u, known = (v.get("block") or {}).get("unlock"), v.get("rings")
+    if known is None or not isinstance(u, dict) or not isinstance(u.get("rings"), list):
+        return ""
+    via = u.get("via", {})
+    if not isinstance(via, dict) or not all(isinstance(r, str) and r and isinstance(via.get(r, ""), str) for r in u["rings"]):
+        return ""
+    if type(u.get("threshold", 1)) not in (int, str):
+        return ""
+    u = config.disk_unlock(u)
+    rings, gaps = u["rings"], v.get("ring_gaps") or {}
+    try:
+        need = int(u.get("threshold", len(rings)))
+    except ValueError:
+        return ""
+    return _tang_problem([(r, r in known, r in gaps and not via.get(r)) for r in rings], need)
+
+
 def desktop_overview(v, said, now):
     name, rep, row_ = v["name"], v.get("report"), v.get("row") or {}
     f = (rep or {}).get("facts") or {}
@@ -4770,7 +4804,8 @@ def desktop_overview(v, said, now):
     if f.get("trust") == "none":
         rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
                         info="The network's services open with a warning there. Import the CA certificate by hand: Devices on the control page."))
-    rows += [row("Disk", said["disk"] or "–", property=True, lines=0)] + (
+    problem = _desktop_tang_problem(v)
+    rows += [row("Disk", problem or said["disk"] or "–", property=True, lines=0)] + (
         [away_row(dict(rep, name=name))] if (rep or {}).get("away") and not v.get("locked") else []) + [row("OS updates", said["updates"] or "–", property=True, lines=0),
              row("Machine agent", said["agent"] or "–", property=True, lines=0), row("Profile", f.get("profile") or "–", property=True, lines=0)]
     parts.append(group("Status", rows, desc="From its last report to the control node" if rep else (row_.get("line") or "No report of it yet")))
@@ -6035,6 +6070,9 @@ def offboard_place(v):
 
 
 def _offboard_state(name, rec):
+    def checking_account(s):
+        return s["key"] == "account" and s["state"] in ("begun", "failed")
+
     def line(s):
         said, kind = OFFBOARD_STATES[s["state"]]
         kindof, tag, rest, buttons, menu = s["key"].partition(":")[0], "%s:%s" % (name, s["key"]), "", [], []
@@ -6049,17 +6087,14 @@ def _offboard_state(name, rec):
         elif kindof == "controller" and s["state"] == "waiting":
             sub = "Refused. Removed after the job that runs"
         waits, error = s.get("waits") or [], str(s.get("error") or "")
-        if s["state"] == "failed":
+        if checking_account(s):
+            sub, rest = beside(error or s.get("why"), 50)
+        elif s["state"] == "failed":
             sub, rest = beside(error)       # (whole in the line, or behind the ⓘ; where it is about names, the line has some of them)
             if rest and s.get("pins") and error.startswith("Still"):
                 sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
             elif rest and waits:
                 sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
-        if kindof == "account" and s["state"] in ("begun", "failed") and "disabled" in s:
-            sub, rest = beside(error or s["why"])
-            if not sub:
-                sub = "Kiwi will retry the sign-outs below."
-                rest = ""
         elif s["state"] == "begun" and s.get("disk_waits") and (kindof == "luks" or not waits):
             sub = "Waiting for the old disk password to be removed."
         elif s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
@@ -6102,13 +6137,25 @@ def _offboard_state(name, rec):
             rotations.extend(row(desk, why, lines=0) for desk, why in (step.get("disk_waits") or {}).items())
     access = []
     for s in ends:
-        access.append(line(s))
-        if s["key"] == "account" and len(s.get("error") or s.get("why") or "") > TEXT_LIMITS["sub"]:
-            from . import people
-            for key in s.get("waits") or []:
+        main = line(s)
+        access.append(main)
+        if not checking_account(s):
+            continue
+        actions = s.get("actions") or {}
+        if s.get("disabled") is not None and s.get("waits") and (actions or not main["sub"]):
+            from . import offboard, people
+            if (s.get("error") or s.get("why")) == offboard.signout_words(s["waits"]):
+                main.update(sub="", info="")  # Only the retry list itself is replaced by the rows.
+            if not main["sub"]:
+                main["sub"] = "Kiwi will retry the sign-outs below."
+            for key in s["waits"]:
                 host, _, app = key.partition("/")
-                sub, info = beside("Kiwi will retry on %s." % host)
+                retry = "Kiwi will retry on %s." % host
+                sub, info = (actions[key], retry) if key in actions else beside(retry, 50)
                 access.append(row(people.TITLES.get(app, app), sub, info=info))
+        # A long reply from the accounts can lose whole sentences in an info bubble.
+        if main["info"] and len(s.get("error") or "") > TEXT_LIMITS["info"]:
+            main.update(value=s["error"], info="")
     parts = [group("Access", access), group("Rotate", rotations, info=OFFBOARD_INFO)]
     for title, which, more in (("Users in the apps", "users", {"desc": USERS_DESC, "info": USERS_INFO}), ("Who takes over?", "take", {"info": GIVES_INFO}), ("By hand", None, {})):
         rows = [line(s) for s in gives if which == "take"] + [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h), info=info_of(h.get("info")))
@@ -7147,7 +7194,7 @@ def main_menu(side):
     for x in (
         ("Open fleet file…", "open", app), ("Start a new network…", "new", app), ("Join as controller…", "join", app),
         ("Restore network…", "restore", app), None, ("Sync now", "sync", app), None,
-        ("Status page", "/status", not app), None,
+        ("Status page", "/status", True), None,
         ("Preferences", "preferences", True), ("Help", "/help", True), ("About Kiwi Server" if app else "About", "about", True)):
         if x is None:
             if out and out[-1] is not None:     # (a line between two groups, never two in a row or at the top)

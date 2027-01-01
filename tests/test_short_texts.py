@@ -110,6 +110,18 @@ def tone(x, where, out, seen, is_data):
 
 
 class ShortTextsTest(unittest.TestCase):
+    def test_offboarding_signouts_fit_even_with_long_machine_names(self):
+        for host in ("fig", "m" * 34, "m" * 63):
+            with self.subTest(host=host):
+                step = dict(key="account", title="Account", state="begun", disabled=1, waits=[host + "/vault"],
+                            why="Kiwi will retry the sign-out in Vaultwarden on %s." % host)
+                parts = ui._offboard_state("carla", {"steps": [step], "hand": []})
+                out = []
+                tone(parts, "offboard", out, set(), lambda v: False)
+                too_long(parts, "offboard", out, set())
+                self.assertEqual(out, [])
+                self.assertIn(host, str(parts))
+
     def test_sublines_and_info_are_facts_in_standard_terms(self):
         out, seen = [], set()
         for place, _sides in test_ui.places():

@@ -756,7 +756,7 @@ class TestTheAgent(Harness):
         self.apply()
         v2 = json.loads(base64.b64decode(lines_of(self.body, "killswitch")[0]))
         self.assertEqual(self.policy(), v2)
-        self.assertEqual(oct(os.stat(os.path.join(self.t, "sys/kiwi-killswitch/network.json")).st_mode & 0o777), "0o644")
+        self.assertEqual(oct(os.stat(os.path.join(self.t, "sys/kiwi-killswitch/network.json")).st_mode & 0o777), "0o600")
         for conn, mesh in (("kiwi-home", "10.10.0.0/16"), ("kiwi-home-b", "10.11.0.0/16")):
             conf = self.read("imported." + conn)
             self.assertRegex(conf, r"AllowedIPs = %s, 0\.0\.0\.0/0" % mesh)           # its range, and the Internet if it is the exit
@@ -957,6 +957,29 @@ class TestTheAgent(Harness):
             self.look(now, quick=True)
         self.assertEqual(self.read("state/exit"), "b\n")
 
+    def test_only_the_owner_can_read_the_temporary_policy_before_chmod(self):
+        body = self.script[self.script.index("ks_put() {"):self.script.index("forget() {")]
+        body += r'''
+umask 022
+st=$PWD/state
+touch "$st/vpn.ready"
+ks_text() { echo '{}'; }
+chmod() {
+    case "$2" in */network.json.new) stat -c %a "$2" ;; esac
+    command chmod "$@"
+}
+ks_put '{}' quiet
+ks_afresh
+ks_look
+echo old > sys/kiwi-killswitch/network.json.new
+rm() { return 1; }
+! ks_put '{"locked":true}' quiet
+'''
+        r = subprocess.run(["bash"], input=body, cwd=self.t, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read("sys/kiwi-killswitch/network.json.new"), "old\n")
+        self.assertEqual(r.stdout.splitlines(), ["600"] * 3, r.stderr)
+
     def test_the_kill_switchs_file_is_mended_when_it_is_not_as_the_agent_wrote_it(self):
         """The agent compared what it wanted with what it remembered having written, and only looked whether the file was
         empty: another valid file put in its place (default off, not locked), and a symbolic link, were still there after
@@ -970,6 +993,10 @@ class TestTheAgent(Harness):
         self.look(1000)
         after = os.stat(path)
         self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+        os.chmod(path, 0o644)                                                   # an agent's before 77: for root alone now, and no word of it
+        self.apply()
+        self.assertEqual((oct(os.stat(path).st_mode & 0o777), self.read("sys/kiwi-killswitch/network.json")), ("0o600", want))
+        self.assertNotIn("was not as this agent wrote it", self.read("logged"))
         other = json.dumps(dict(json.loads(want), default="off", locked=False, modes=["off"])) + "\n"
         self.w("sys/kiwi-killswitch/network.json", other)                       # another valid one in its place
         self.apply()                                                            # the minute's report
@@ -993,7 +1020,7 @@ class TestTheAgent(Harness):
         # writable for others: put right
         os.chmod(path, 0o666)
         self.apply()
-        self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o644")
+        self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
         # emptied and deleted, as before
         self.w("sys/kiwi-killswitch/network.json", "")
         self.apply()
@@ -2018,8 +2045,10 @@ class TestTheAgent(Harness):
         self.look(1015)
         self.assertIn("the kill switch is set aside on this computer (kiwi-killswitch panic)", self.read("logged"))
         self.assertEqual(self.read("active"), "")                               # off: its connections down
+        os.chmod(path, 0o644)
         self.w("state/near", "mango bWFuZ28= cHNr 10.10.0.30 192.168.1.30:51830 192.168.1.1\n")      # what would put a node into the file
         self.run_agent("forget")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
         self.apply()
         self.look(1030)
         self.assertEqual(self.read("sys/kiwi-killswitch/network.json"), before)     # byte for byte as it was
@@ -2298,7 +2327,7 @@ class TestTheQuietWatch(Harness):
             self.w("sys/kiwi-killswitch/network.json", "{}\n")
         policy = os.path.join(self.t, "sys/kiwi-killswitch/network.json")
         self.looks_again("the kill switch's file", mine, lambda: '"version": 2' in self.read("sys/kiwi-killswitch/network.json"))
-        self.looks_again("its mode", lambda: os.chmod(policy, 0o666), lambda: os.stat(policy).st_mode & 0o777 == 0o644)
+        self.looks_again("its mode", lambda: os.chmod(policy, 0o666), lambda: os.stat(policy).st_mode & 0o777 == 0o600)
 
         def endpoint():
             self.w("nmfiles/kiwi-home", self.read("nmfiles/kiwi-home").replace("endpoint=203.0.113.10", "endpoint=198.51.100.9"))

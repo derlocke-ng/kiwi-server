@@ -175,7 +175,7 @@ class OwnDeviceTest(WebBase):
         with mock.patch.object(self.c, "down", lambda: down), mock.patch.object(self.c, "odd", lambda who: reset + odd), \
                 mock.patch.object(type(self.c.cred_reset()), "odd", lambda _s, who: reset), mock.patch.object(self.c, "note_phone") as noted, \
                 mock.patch.object(self.c, "device_info", lambda n: {"name": n, "vpn_next": nxt[n]} if n in nxt else None):
-            nothing = {"waiting": [], "down": [], "emergencies": [], "odd": reset, "joining": [], "restarted": []}
+            nothing = {"waiting": [], "waiting_pcs": [], "down": [], "emergencies": [], "odd": reset, "joining": [], "restarted": []}
             for path, said in (("", nothing), ("?device=lime", nothing), ("?device=nobody", nothing), ("?device=" + name, dict(nothing, vpn_next=nxt[name]))):
                 self.assertEqual(self.call("GET", "/api/watch" + path, None, token=got["token"])[1], said, path)
             noted.assert_called_once_with(name, nxt[name])

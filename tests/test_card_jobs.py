@@ -34,7 +34,7 @@ class Jobs(unittest.TestCase):
 import sys, types
 sys.path.insert(0, %r)
 from kiwiserver import cli, card
-fleet = types.SimpleNamespace(data={}, hosts={"fig": None}, dir=%r, select=lambda names: [types.SimpleNamespace(target='armbian', name=names[0])])
+fleet = types.SimpleNamespace(raw={}, hosts={"fig": None}, dir=%r, select=lambda names: [types.SimpleNamespace(target='armbian', name=names[0])])
 cli.load = lambda *a, **k: (fleet, None, None)
 cli.save_store = lambda args, busy=None: True
 cli.remote.reach = lambda host: host.name
@@ -48,6 +48,19 @@ sys.exit(cli.main(sys.argv[1:]))
         self.c = control.Control(self.path, kiwi_cmd=[sys.executable, "-c", code], run_dir=os.path.join(self.folder, "run"))
         self.c.locked = lambda: False
         self.c.status = lambda: {"hosts": [{"host": "fig", "facts": {"drives": [{"is": "data", "serial": "C542CARD"}]}}]}
+
+    def test_the_command_with_a_real_network(self):
+        """Nothing simulated but the reader: until 2.459.0 the command broke off at the network's own disks, and the fake network of
+        these tests had what the real one lacks."""
+        util.write_text(self.path, json.dumps({"defaults": {"domain": "example.internal"}, "hosts": {
+            "loquat": {"role": "node", "target": "armbian", "armbian": {"board": "orangepi4-lts"}, "mounts": [{"device": "LABEL=data", "at": "/mnt/data"}]}}}))
+        written = []
+        with mock.patch.object(card, "here", lambda: self.look), mock.patch.object(
+                card, "write", lambda *a, **k: written.append((a, k)) or {"drive": card.drives(*self.look)[0], "sum": self.sha, "raw": "", "total": MB}):
+            self.assertIn(cli.main(["card", self.path, "loquat", CARD, "--file", self.image, "--sha256", self.sha, "--erase", "--seen", self.mark]), (0, None))
+        (a, k), = written
+        self.assertEqual((a[1], k["seen_as"], k["sha256"]), (CARD, self.mark, self.sha))
+        self.assertIn("data", " ".join(k["known"]))
 
     def test_each_ordered_job_makes_a_command(self):
         for action in control.ORDERED:
@@ -87,7 +100,7 @@ sys.exit(cli.main(sys.argv[1:]))
             self.c.argv("card", ["loquat", "lime"], CARD, "seen-" + self.mark)
 
     def test_cli_build_sum_cannot_be_overridden(self):
-        fleet = mock.Mock(dir=self.folder, path=self.path, data={})
+        fleet = mock.Mock(dir=self.folder, path=self.path, raw={})
         board = mock.Mock(target="armbian", cfg={"armbian": {}})
         board.name = "loquat"
         fleet.select.return_value = [board]
@@ -102,7 +115,7 @@ sys.exit(cli.main(sys.argv[1:]))
     def test_command_refuses_a_reader_without_python_before_sending_the_image(self):
         import contextlib
         import io
-        fleet = mock.Mock(dir=self.folder, data={})
+        fleet = mock.Mock(dir=self.folder, raw={})
         board = mock.Mock(target="armbian", cfg={"armbian": {}})
         board.name = "loquat"
         reader = mock.Mock()

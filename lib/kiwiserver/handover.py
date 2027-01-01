@@ -277,6 +277,7 @@ elif op == "judge":
     print("end")
 elif op == "give":
     old, new = User.objects.get(username=a), User.objects.get(username=b)
+    # Whom they were shared with keeps them: only the owner changes (the shares are the new owner's to take back).
     with transaction.atomic():
         ids = list(docs.filter(owner=old).select_for_update().values_list("id", flat=True))
         moved = docs.filter(id__in=ids)
@@ -291,7 +292,7 @@ elif op == "give":
                     if kind is Tag:
                         # Change only the join rows of these documents. Some already have both tags.
                         tags = Document.tags.through.objects.filter(document_id__in=ids)
-                        both = tags.filter(tag_id=target.pk).values_list("document_id", flat=True)
+                        both = list(tags.filter(tag_id=target.pk).values_list("document_id", flat=True))
                         tags.filter(tag_id=x.pk, document_id__in=both).delete()
                         tags.filter(tag_id=x.pk).update(tag_id=target.pk)
                     else:
@@ -306,15 +307,23 @@ elif op == "give":
                     taken.add(name)
                 kind.objects.filter(pk=x.pk).update(owner=new, name=name)
         moved.update(owner=new)
+        transferred = set(ids)
         for kind in links:
-            for x in kind.objects.filter(owner=old):
-                kind.objects.filter(pk=x.pk).update(owner=new)
+            given = []
+            for x in kind.objects.filter(owner=old).select_for_update():
+                # A bundle can include somebody else's document, even one now in the trash.
+                linked = {x.document_id} if kind is ShareLink else set(kind.documents.through.objects.filter(
+                    sharelinkbundle_id=x.pk).values_list("document_id", flat=True))
+                if not linked or not linked <= transferred:
+                    continue
+                given.append(x.pk)
                 # (closed with its owner's access, paperless-people.sh: the same dates and states back)
                 if getattr(x, "expiration", None) and x.expiration.year < 1900 and kind is ShareLink:
                     at = x.expiration.astimezone(timezone.utc)
                     kind.objects.filter(pk=x.pk).update(expiration=None if at.year == 1500 else at.replace(year=at.year + 400))
                 if getattr(x, "status", "") == "failed" and isinstance(x.last_error, dict) and "kiwi" in x.last_error:
                     kind.objects.filter(pk=x.pk).update(status=x.last_error["kiwi"], last_error=x.last_error["was"])
+            kind.objects.filter(pk__in=given).update(owner=new)
         if ids:                 # who may see a document is in the search index too: a queue that takes no order leaves all of it as it was
             from documents.tasks import bulk_update_documents
             bulk_update_documents.apply_async(kwargs={"document_ids": ids}, countdown=10)
@@ -697,6 +706,9 @@ def join(m, app, old, account, pid, run=None, reach=None, say=util.say, wait=0, 
         sleep(10)
     had = next((u for u in got["users"] if u["user"] == old and not u["id"]), None)
     new = next((u for u in got["users"] if u["id"] == pid), None)
+    recipient = had if app == "paperless" and new is None else new
+    if recipient is not None and not recipient["on"]:
+        raise KiwiError("The recipient cannot log in to %s." % APPS[app])
     if new and new["user"] == old:          # (an earlier try tied them, and was cut off before it said so)
         return True
     if had is None or old == got.get("admin"):
@@ -705,8 +717,6 @@ def join(m, app, old, account, pid, run=None, reach=None, say=util.say, wait=0, 
         return False
     if new is None and app == "git":
         raise KiwiError("%s has no user in Forgejo yet: Forgejo asks to link %s at the first login" % (account, old))
-    if app == "git" and not new["on"]:
-        raise KiwiError("The recipient cannot log in to Forgejo.")
     if new is None and app == "paperless":
         if a.json(_paperless("tie", old, pid), app)["user"] != old:
             raise KiwiError("Paperless did not take the account")

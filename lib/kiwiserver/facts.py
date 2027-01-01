@@ -10,7 +10,7 @@ import ipaddress
 import json
 import re
 import time
-from . import applyask, atrest, bootopen, card, datadisk, diskhealth, firmware, luks, osimage, selfunlock, util, volumeleft
+from . import applyask, atrest, bootopen, card, config, datadisk, diskhealth, firmware, luks, osimage, selfunlock, util, volumeleft
 
 MARK = "--- kiwi-facts ---"
 MARK_LINE = "^" + MARK + r"(?:\r?\n|\Z)"
@@ -239,6 +239,9 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     . /etc/kiwi-server/stack.env
     rt=${STACK_RUNTIME:-podman}
     kv runtime "$rt"
+    # which of its data disks the stack itself is on, and the units beside its containers: none of it starts without that disk
+    [ ! -s /etc/kiwi-server/disks/table ] || kv stack_dir "${STACK_DIR:-}"
+    [ ! -s /etc/kiwi-server/disks/table ] || kv stack_units "${STACK_UNITS:-}"
     # the Tang servers it runs: the thumbprints of their signing keys (public), which the bundles of the machines they
     # open name, so that those bind their disks by themselves (docs/design/engine.md, "Tang servers")
     for c in $("$rt" ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-tang-[a-z0-9-]+$'); do
@@ -620,7 +623,7 @@ def by_id(pairs):
     return out
 
 
-def disks_of(text, bypath=None, signs=None, byid=None):
+def disks_of(text, bypath=None, signs=None, byid=None, internal=False, links=None):
     """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model,
     serial, wwn, tran, usb, is, mounts, parts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
     filesystem of it is mounted elsewhere: a data disk), empty (no partition, no filesystem, no partition table:
@@ -643,11 +646,20 @@ def disks_of(text, bypath=None, signs=None, byid=None):
     for d in devs:
         if d.get("type") != "disk" or str(d.get("name") or "").startswith(("zram", "loop", "sr", "ram")):
             continue
+        path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
+        if internal:
+            name = str(d.get("name") or "")
+            aliases = (links or {}).get(path) or [(byid or {}).get(path, ""), (bypath or {}).get(path, "")]
+            model = " ".join(str(d.get(k) or "") for k in ("vendor", "model"))
+            words = re.sub(r"[_/-]", " ", model + " " + " ".join(aliases))
+            if (d.get("pttype") or d.get("ro") or d.get("rm") is None
+                    or d.get("tran") in ("mmc", "sd", "usb") or name.startswith("mmcblk") or card.NOT_DRIVES.fullmatch(name)
+                    or re.search(r"\busb(?:v?\d+)?\b", words, re.I) or card.CARD_WORDS.search(words)):
+                continue
         all_ = list(walk(d))
         mounts = [m for x in all_ for m in (x.get("mountpoints") or []) if m]
         fs = [x.get("fstype") for x in all_ if x.get("fstype")]
         ids = [v for x in all_ for v in (x.get("uuid"), x.get("ptuuid")) if v]
-        path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
         usb = d.get("tran") == "usb" or bool(d.get("rm"))
         look = datadisk.look_of((signs or {}).get(path))
         if any(m in SYSTEM_MOUNTS or m.startswith("/sysroot") for m in mounts):
@@ -1182,6 +1194,11 @@ def parse(data, local_now=None):
         out["tang_urls"] = raw["luks_tang"].split()[:20]
     if raw.get("datadisks"):            # its data disks as it has them now: [{at, state, way}]
         out["data_disks"] = data_disks_of(raw["datadisks"], raw.get("datadetails"))
+        place = lambda at: config.same_place(at).rstrip("/") + "/"
+        under = [d for d in out["data_disks"] if place(raw.get("stack_dir") or "-").startswith(place(d["at"]))]
+        if under:                       # (a disk mounted on another: the lower one)
+            out["stack_units"] = raw.get("stack_units", "").split()[:200]
+            max(under, key=lambda d: len(place(d["at"])))["stack"] = "backup" if "kn-backup.service" in out["stack_units"] else "yes"
     if raw.get("blockdevs"):            # (not "disks": that is its filesystems and how full they are)
         out["drives"] = disks_of(raw["blockdevs"], bypath, None, by_id(byid_pairs))
         # its SD cards and USB drives, and what card.py makes of each (Write card…, backlog 542); the network's own disks
@@ -1413,7 +1430,7 @@ def actions(key):
 REBOOT_WAITS = 14 * 86400      # an update that has waited this long for a reboot is a warning, not a note
 
 QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk is not encrypted",
-             "data-disk": "A data disk is locked or missing",
+             "data-disk": "A data disk is locked, missing or not mounted",
              "swap-plain": "Swap in the clear",
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
@@ -1600,27 +1617,49 @@ def asked_of(asks):
     return out
 
 
+NO_BACKUPS = {"missing": "No backups until it is back.", "locked": "No backups until it is unlocked.",
+              "unmounted": "No backups until it is mounted."}
+
+
 def data_disk_problem(disk):
     from . import titles
 
     state = disk["state"]
     title = "Disk not mounted" if state == "unmounted" else "Data disk " + state
-    name = disk.get("model") or "data disk at " + disk["at"]
-    if disk.get("size"):
-        name = datadisk._size(disk["size"]) + " " + name
-    end = " is " + ("not mounted" if state == "unmounted" else state)
-    apps = disk.get("apps", [])
+    at = disk["at"]
+    size = datadisk._size(disk["size"]) + " " if disk.get("size") else ""
+    status = "not mounted" if state == "unmounted" else state
+
+    def description(limit):
+        # Keep the model whole and leave room for the end of the mount path.
+        for name in (size + (disk.get("model") or "data disk"), size + "data disk", "disk"):
+            room = limit - len("The %s at  is %s." % (name, status))
+            if room >= min(10, len(at)):
+                place = at if len(at) <= room else "…" + at[1 - room:]
+                return "The %s at %s is %s." % (name, place, status)
+
+    line, text, hint = description(50), description(80), ""
+    apps = disk.get("apps") or []
     if apps:
         names = [titles.title(a) for a in apps[:2]]
-        names = [n if len(n) <= 24 else n[:23] + "…" for n in names]
-        if len(apps) > 2:
-            names.append(util.count(len(apps) - 2, "more app"))
-        end += ", so %s %s waiting" % (applyask.names(names), "is" if len(apps) == 1 else "are")
-    room = 140 - len("The .") - len(end)
-    if len(name) > room:
-        name = name[:room - 16] + "…" + name[-15:]
-    text = "The %s%s." % (name, end)
-    return problem("warn", text, "data-disk", text, title=title)
+        names = [n.partition(" (")[2].removesuffix(")") or n for n in names]
+        verb = "is" if len(apps) == 1 else "are"
+        while names:
+            more = [util.count(len(apps) - len(names), "more app")] if len(apps) > len(names) else []
+            hint = "%s %s waiting." % (applyask.names(names + more), verb)
+            if len(hint) <= 50:
+                break
+            names.pop()
+        else:
+            hint = "%s %s waiting." % (util.count(len(apps), "app"), verb)
+        if len(text) + 4 + len(hint) <= 80:
+            text = text[:-1] + ", so " + hint
+    if disk.get("stack") == "backup":      # the nightly run's script lies on it: systemd skips it, and nothing else would say so
+        hint = (hint + " " + NO_BACKUPS[state]).strip()
+    p = problem("warn", text, "data-disk", line, title=title, disk=at, hint=hint)
+    if state == "unmounted":
+        p["actions"] = []
+    return p
 
 
 def assess(f, quiet=(), now=None):
@@ -1641,7 +1680,8 @@ def assess(f, quiet=(), now=None):
         notes.append(Note(volume_left_words(f["volume_left"]), "Old app data", shown=False))
     waiting = {c for g in f.get("gate") or [] if g["waits"] for c in g["containers"]}
     unavailable = [d for d in f.get("data_disks") or [] if d["state"] in ("missing", "locked", "unmounted")]
-    waiting.update(s for d in unavailable for s in d.get("services", []))
+    if "data-disk" not in quiet:
+        waiting.update(s for d in unavailable for s in d.get("services", []))
     for g in f.get("gate") or []:       # (the word comes within the first minute, normally)
         if g.get("runs_on"):
             notes.append(Note("%s runs on %s now: this machine becomes its warm standby with its next apply" % (g["part"], g["runs_on"]),
@@ -1706,8 +1746,12 @@ def assess(f, quiet=(), now=None):
         problems.append(warn("no link to the master %s since %s: UDP %d has to be open at one of the two masters" % (
                                  x["name"], util.at(x["at"], "%d %b %H:%M"), x["port"]),
                              "master-link", "UDP %d has to be open here or at %s" % (x["port"], x["name"])))
-    if f.get("failed_units"):
-        problems.append(warn("failed units: %s" % ", ".join(f["failed_units"]), "failed-units", listed(f["failed_units"])))
+    failed = f.get("failed_units") or []
+    if "data-disk" not in quiet and any(d.get("stack") for d in unavailable):      # what needs that disk is down with it: said once
+        needs = {"kiwi-stack.service", "kiwi-stack-update.service", *f.get("stack_units", []), *(s["name"] + ".service" for s in f.get("services", []) if s["stack"])}
+        failed = [u for u in failed if u not in needs]
+    if failed:
+        problems.append(warn("failed units: %s" % ", ".join(failed), "failed-units", listed(failed)))
     # an update of its apps that did not finish (the research of 13 Dec 2026: a postponed one was told to nobody)
     if f.get("update_missed"):
         problems.append(warn("apps not updated: %s (the pull failed, tried again in 6 h)"

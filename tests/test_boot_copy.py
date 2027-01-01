@@ -751,8 +751,8 @@ class TestFromTheController(StoreBase):
     def test_every_machine_that_got_it_gets_it_on_its_boot_partition_encrypted_whole(self):
         rc, out, err, stored, booted = self.backup_to("a", "b", "c", reach={"a", "c"})
         self.assertEqual(rc, 1, out + err)                                     # (b was not reached: that one fails as before)
-        self.assertEqual(stored, ["a", "c"])
-        self.assertEqual([t for t, _n, _d in booted], ["a", "c"])              # never one that did not get the network backup
+        self.assertEqual(sorted(stored), ["a", "c"])                           # (up to eight at once: in no order)
+        self.assertEqual(sorted(t for t, _n, _d in booted), ["a", "c"])        # never one that did not get the network backup
         self.assertEqual(len({d for _t, _n, d in booted}), 1)                  # (encrypted once, the same file for each)
         tgt, name, wrapped = booted[0]
         self.assertTrue(backup.OFFSITE_NAME.fullmatch(name))
@@ -768,7 +768,7 @@ class TestFromTheController(StoreBase):
         first = self.backup_to("a", "b", "c")[4][0][1]
         rc, out, err, stored, booted = self.backup_to("a", "b", "c", boot={"a": ("full", ""), "b": ("none", ""), "c": ("failed", "")})
         self.assertEqual(rc, 0, out + err)
-        self.assertEqual(stored, ["a", "b", "c"])
+        self.assertEqual(sorted(stored), ["a", "b", "c"])
         self.assertIn("a: the network backup is not on its boot partition: its boot partition has too little room left", err)
         self.assertIn("c: the network backup is not on its boot partition: it could not be written there", err)
         self.assertNotIn("b: the network backup on its boot", out + err)
@@ -786,7 +786,8 @@ class TestFromTheController(StoreBase):
         """Review of #1275: a boot partition not mounted for a moment ("none") took the copy off the network's record, and a copy
         written whose read-only flag could not be put back ("failed") was not noted."""
         first = self.backup_to("a", "b")[4][0][1]
-        rc, out, err, _stored, booted = self.backup_to("a", "b", boot={"a": ("unseen", ""), "b": ("writable", "20261227T030000Z.age")})
+        with mock.patch.object(backup, "offsite_name", return_value="20261227T030000Z.age"):
+            rc, out, err, _stored, booted = self.backup_to("a", "b", boot={"a": ("unseen", ""), "b": ("writable", "20261227T030000Z.age")})
         self.assertEqual(rc, 0, out + err)
         state = cli.fleet_state(self.fleet)
         self.assertEqual([cli.boot_copy_of(state, n) for n in "ab"], [first, "20261227T030000Z.age"])
@@ -819,22 +820,21 @@ class TestFromTheController(StoreBase):
 
 
     def test_a_machine_not_reached_for_it_keeps_nobody_else_from_theirs(self):
-        asked = []
+        logins = set()
 
         def ssh_target(h, over=None):
-            asked.append(h.name)
-            if h.name == "a" and asked.count("a") == 3:     # (its network backup and its copy login went through)
+            if h.name == "a" and h.name in logins:
                 raise backup.KiwiError("a: its name does not resolve")
             return h.name
         offsite, booted = [], []
         with mock.patch.object(backup, "store_remote", lambda *_a, **_k: ["x"]), mock.patch.object(backup, "ssh_target", ssh_target), \
                 mock.patch.object(backup, "store_boot", lambda data, tgt, name: booted.append(tgt) or ("kept", name)), \
-                mock.patch.object(cli, "copy_login", lambda fleet, h, tgt: None), \
+                mock.patch.object(cli, "copy_login", lambda fleet, h, tgt: logins.add(h.name)), \
                 mock.patch.object(cli, "offsite_copies", lambda *_a: offsite.append(1) or []):
             rc, out, err = self.run_cli("backup", self.f.path, "a", "b")
             self.assertEqual((rc, booted, offsite), (0, ["b"], [1]), out + err)
             self.assertIn("a: the network backup is not on its boot partition: it could not be written there: a: its name does not resolve", err)
-            asked.clear()
+            logins.clear()
             del booted[:], offsite[:]
             raw = yaml.safe_load(open(self.f.path))
             raw["defaults"]["backup"] = {"hosts": ["a", "b"]}

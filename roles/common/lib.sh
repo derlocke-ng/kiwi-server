@@ -4857,7 +4857,11 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
         fi
         # (room for it: the stack's own old images, which go while a container is not well on a disk this full)
         /usr/local/bin/kiwi-stack old-images quiet >/dev/null 2>&1 </dev/null || true
-        if [[ -n $old ]] && podman pull -q "$old" >/dev/null 2>&1 </dev/null && podman tag "$old" "$want" >/dev/null 2>&1; then
+        # (written down like every other pull: after a power cut here no app starts on half an image)
+        ks_pull_mark "$old"
+        rc=0; podman pull -q "$old" >/dev/null 2>&1 </dev/null || rc=1
+        ks_pulled "$rc" "$old" || rc=1
+        if (( ! rc )) && podman tag "$old" "$want" >/dev/null 2>&1; then
             ks_warn "cannot pull $want: $name runs on its earlier image again"
         fi
     done < <(if [[ $KS_STACK_RUNTIME == docker ]]; then
@@ -6049,27 +6053,48 @@ ks_apply_bundle() { # DIR
 }
 
 # ---- base -----------------------------------------------------------------------------
+# the system's store of CA certificates: what update-ca-trust makes, and where that is not there the bundle of update-ca-certificates
+KS_CA_TRUST=${KS_CA_TRUST:-/etc/pki/ca-trust}
+KS_CA_BUNDLE=${KS_CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}
+ks_ca_whole() { # what programs read of the store is there and not empty (objsign-ca-bundle.pem may be)
+    if [[ ! -d $KS_CA_TRUST/source/anchors ]]; then
+        if [[ -s $KS_CA_BUNDLE ]]; then return 0; else return 1; fi
+    fi
+    [[ -s $KS_CA_TRUST/extracted/pem/tls-ca-bundle.pem ]] || return 1
+    local empty
+    empty=$(find "$KS_CA_TRUST/extracted" \( -name ca-bundle.trust.crt -o -path '*/directory-hash/*' \) -type f -size 0 -print -quit 2>/dev/null) || true
+    [[ -z $empty ]]
+}
 ks_trust_ca() { # install the fleet CA (KS_FILES[ca_cert]) into the system trust store
     ks_has_file ca_cert || return 0
     # The trust store is made anew for a certificate it does not have yet: $mark holds the one it has. Until 0.9.86 every
     # apply made it anew (every bundle of certificates of the system written again). A run cut off before the store had it
-    # leaves no mark, and the next one makes it
-    local mark=$KS_STATE_DIR/ca.trusted sum wrote=0
+    # leaves no mark, and the next one makes it. The store is on the disk before the mark is, and one that is empty all the
+    # same is made anew: after a power cut CoreOS had the mark and every certificate with 0 bytes, and no image could be
+    # pulled at any later apply (1 January 2027)
+    local mark=$KS_STATE_DIR/ca.trusted sum wrote=0 held=0 store make
     sum=$(ks_fetch ca_cert /dev/stdout | sha256sum)
-    if [[ -d /etc/pki/ca-trust/source/anchors ]]; then
-        ks_file ca_cert /etc/pki/ca-trust/source/anchors/kiwiCA.pem 0644; wrote=$KS_WROTE
-        if (( ! wrote )) && [[ $(cat "$mark" 2>/dev/null || true) == "$sum" ]]; then return 0; fi
-        update-ca-trust 2>/dev/null || return 0
+    if [[ -d $KS_CA_TRUST/source/anchors ]]; then
+        ks_file ca_cert "$KS_CA_TRUST/source/anchors/kiwiCA.pem" 0644; wrote=$KS_WROTE
+        make=update-ca-trust store=$KS_CA_TRUST/extracted
     elif [[ -d /usr/local/share/ca-certificates ]] || ks_is_debian; then
         ks_apt ca-certificates
         ks_file ca_cert /usr/local/share/ca-certificates/kiwiCA.crt 0644; wrote=$KS_WROTE
-        if (( ! wrote )) && [[ $(cat "$mark" 2>/dev/null || true) == "$sum" ]]; then return 0; fi
-        update-ca-certificates >/dev/null 2>&1 || return 0
+        make=update-ca-certificates store=${KS_CA_BUNDLE%/*}
     else
         return 0
     fi
+    if (( ! wrote )) && [[ $(cat "$mark" 2>/dev/null || true) == "$sum" ]]; then held=1; fi
+    if (( held )) && ks_ca_whole; then return 0; fi
+    # (no mark while it is made: one that breaks off, or comes out empty, is made by the next apply)
+    rm -f "$mark"
+    if ! "$make" >/dev/null 2>&1 || ! ks_ca_whole || ! ks_sync "$store" -f; then
+        ks_warn "the system's CA certificates could not be made: tried again at the next apply"
+        return 0
+    fi
     printf '%s\n' "$sum" > "$mark.new" && ks_replace "$mark.new" "$mark"
-    ks_say "fleet CA trusted (kiwiCA)"
+    if (( held )); then ks_say "the system's CA certificates were missing or empty: made again"
+    else ks_say "fleet CA trusted (kiwiCA)"; fi
 }
 
 ks_base() {
@@ -6078,6 +6103,8 @@ ks_base() {
     fi
     timedatectl set-timezone "$KS_TIMEZONE" 2>/dev/null || true
     ks_apt_proxy quiet
+    # (made before: looked at first, for apt reaches no https source with an emptied store)
+    if [[ -e $KS_STATE_DIR/ca.trusted ]]; then ks_trust_ca; fi
     ks_apt_fresh
     ks_trust_ca
 }

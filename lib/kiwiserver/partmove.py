@@ -367,7 +367,8 @@ def kept_of(fleet, part, src, mod):
     out = [s.key for s in getattr(mod, "settings", None) or []
            if getattr(s, "type", "") == "secret" and not getattr(s, "generate", False)
            and pins.get("%s/%s/%s" % (src.hostname, part, s.key)) not in (None, "")]
-    if any(os.path.isfile(fleet.resolve_path(ACCOUNTS % (src.name, part + x))) for x in ("", "-public")):
+    from . import oauth
+    if any(oauth.account(fleet, src.name, part, public) is not None for public in (False, True)):      # (not a copy left for cleanup)
         out.append(SIGN_IN)
     return out
 
@@ -388,20 +389,21 @@ def carry_kept(fleet, part, src, dst, kept):
     n = len(found)
     if n:
         fleet.change_pins(lambda pins: pins.update(found))
-    for part_ in (part, part + "-public"):      # (the network's accounts, and the public ones: cli.accounts_file)
-        was = fleet.resolve_path(ACCOUNTS % (src.name, part_))
-        if SIGN_IN in kept and os.path.isfile(was):
-            util.write_text(fleet.resolve_path(ACCOUNTS % (dst.name, part_)), util.read_text(was), 0o600)
-            n += 1
+    if SIGN_IN in kept:
+        from . import oauth
+        n += sum(oauth.carry(fleet, src.name, dst.name, part, public) for public in (False, True))
     return n
 
 
-def left_sign_in(fleet, ms, part, name):
+def left_sign_in(fleet, ms, part, name, gone=False):
     """The new machine runs it now. The old one may be gone, so its Apply may never come."""
     from . import fleetstate, oauth
     ended = oauth.left(fleet, ms, name, part=part)
     if ended:
-        fleetstate.change(fleet.dir, lambda state: oauth.applied(state, name, ended))
+        if gone:
+            fleetstate.change(fleet.dir, lambda state: oauth.departed(state, ended, name))
+        else:
+            fleetstate.change(fleet.dir, lambda state: oauth.applied(state, name, ended))
         if not os.environ.get(util.PARENT_SAVES):
             oauth.settle(fleet)
 

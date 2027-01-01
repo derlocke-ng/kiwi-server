@@ -203,7 +203,21 @@ def _read(fleet, listed):
     their place (util.whole)."""
     def read(_dir):
         files, without = listed(fleet)
-        return [(name, *_content(path)) for path, name in files], without
+        saved = []
+        for path, name in files:
+            data, mode, when = _content(path)
+            if name == os.path.basename(fleet.path) and b"auto_data_disk" in data:
+                # A restore never repeats the first apply's choice, even from a backup taken before it.
+                from . import fleettext, form
+                text = data.decode()
+                doc = form.Doc.parse(text)
+                for host in doc.hosts():
+                    if "auto_data_disk" in doc.block(host):
+                        doc.set(host, ("auto_data_disk",), None)
+                        text = fleettext.drop(text, ["hosts", host, "auto_data_disk"]) or doc.dump()
+                data = text.encode()
+            saved.append((name, data, mode, when))
+        return saved, without
     return util.whole(fleet.dir, read)
 
 
@@ -845,6 +859,16 @@ _ONE_AT_A_TIME = ("if command -v flock >/dev/null 2>&1; then exec 9>\"$d/.lock\"
                   "echo 'another network backup was being stored there for 5 minutes: nothing was replaced' >&2; exit 1; }; fi; ")
 
 
+UNCONFIRMED = "The machine did not confirm the copy."
+
+
+def _confirmed(reply, name):
+    kept = reply.decode(errors="replace").splitlines()
+    if name not in kept:
+        raise KiwiError(UNCONFIRMED)
+    return kept
+
+
 def store_remote(data, target, name, keep=10, runner=subprocess.run):
     """Into REMOTE_DIR on the node (root, 0700); the newest `keep` stay.
     Returns what the node keeps afterwards. It takes its name only when all of it came, as long and with the sum it had here, and is
@@ -860,7 +884,7 @@ def store_remote(data, target, name, keep=10, runner=subprocess.run):
               "{ %s || true; } | grep -vxF -- \"$d\"/%s | tail -n +%d | while IFS= read -r f; do rm -f -- \"$f\"; done; "
               "ls -1t \"$d\"" % (d, len(data), hashlib.sha256(data).hexdigest(), _ONE_AT_A_TIME, n, _LIST % ('"$d"', '"$d"'), n,
                                  max(int(keep), 1)))
-    return _ssh(target, script, data, runner).decode(errors="replace").splitlines()
+    return _confirmed(_ssh(target, script, data, runner), name)
 
 
 def list_remote(target, runner=subprocess.run):
@@ -924,7 +948,7 @@ def store_offsite(data, target, name, keep=OFFSITE_KEEP, runner=subprocess.run):
               "chmod 0600 \"$t\"; sync \"$t\"; %s mv -f \"$t\" \"$d\"/%s; sync -f \"$d\"; "
               "ls -1 \"$d\" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | grep -vxF %s | sort -r | tail -n +%d | sed \"s|^|$d/|\" | xargs -r rm -f; "
               "ls -1 \"$d\"" % (d, REMOTE_DIR, len(data), hashlib.sha256(data).hexdigest(), _ONE_AT_A_TIME, name, name, int(keep)))
-    return _ssh(target, script, data, runner).decode(errors="replace").split()
+    return _confirmed(_ssh(target, script, data, runner), name)
 
 
 def from_offsite(data, identity):
@@ -1276,8 +1300,10 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
     keep = keep or KEEP
     restic = _restic(runtime, repo, image)
     # Even unlock must not use a directory left under a missing mount. Keep stdin for restic.
-    mounted = ("if [ -s /etc/kiwi-server/disks/table ]; then\n"
+    mounted = ("if [ -x /usr/local/bin/kiwi-stack ]; then\n"
                "    /usr/local/bin/kiwi-stack mounted %s </dev/null || { echo 'The disk for this backup store is not mounted.' >&2; exit 1; }\n"
+               "elif [ -s /etc/kiwi-server/disks/table ]; then\n"
+               "    echo 'Kiwi could not check the backup disk because kiwi-stack is unavailable.' >&2; exit 1\n"
                "fi\n" % shlex.quote(repo))
     held = ("exec 8>>%s && flock -w 600 8 || { echo '%s: the offsite copy of this store runs' >&2; exit 75; }\n" % (shlex.quote(lock), BUSY)
             if lock and not dry_run else "")

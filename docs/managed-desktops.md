@@ -65,5 +65,7 @@ touched either way.
 - At its first start the computer has to reach the control node. At a site of yours it does. For a person's home, switch on
   **Install over VPN** in its settings before you make its install media.
 - When the connection is lost while the login screen is up, the first try may be refused. The second one works.
+- A Wi-Fi with a login page, as in hotels and trains: in full tunnel the kill switch blocks that page. Log in to the Wi-Fi with a phone and
+  share its connection over USB (*USB tethering*). Many Android phones share their Wi-Fi that way, an iPhone only its mobile data.
 - Firefox gets the network's certificates. Other browsers from Flathub have lists of their own and may warn.
 - Firefox sends no telemetry and runs no studies, and takes no extensions but the admins' (Firefox policies; one a person added is removed).

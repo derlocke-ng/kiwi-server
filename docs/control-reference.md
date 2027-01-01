@@ -367,7 +367,7 @@ before the machine is told anything. Kiwi Server does the same (*Add machine*), 
 terminal:
 
 ```bash
-kiwi-server adopt ~/kiwi/fleet.yaml 192.168.1.40 --code abcd-1234 --preset cloud
+kiwi-server adopt ~/kiwi/fleet.yaml 192.168.1.40 --code abcd-efgh-2345 --preset cloud
 ```
 
 `--default-gateway 192.168.1.1` gives the default gateway there. From a controller in the same

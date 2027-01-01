@@ -200,7 +200,7 @@ def wrong(case, res):
     at, asked, by, out = res["at"], res["asked"], res["by"], []
     if "prompt" not in at or "up" not in at:
         return ["it did not start"]
-    os_disk = res["system"].startswith("phoenix")      # (from its own disk: firmware and GRUB come first, and "root" is when the system's own services start)
+    os_disk = res.get("system", "").startswith("phoenix")      # (from its own disk: firmware and GRUB come first, and "root" is when the system's own services start)
     opened = at.get("root", at["up"]) if os_disk else at["up"]
     if at["prompt"] > (30 if os_disk else 5):
         out.append("the prompt came after %s s" % at["prompt"])

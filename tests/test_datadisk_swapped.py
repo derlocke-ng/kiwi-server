@@ -176,7 +176,7 @@ class TestTheKeyOfTheRightDisk(Machine):
         self.put(a={})
         self.assertEqual(self.role("a").returncode, 0)
         self.assertEqual(self.run_slots([(self.at, "tang", "-")])[self.at][-1], "bound")
-        self.assertEqual(os.listdir(os.path.join(self.t, "keys")), ["table"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.t, "keys"))), ["details", "table"])
 
 
 class TestAnotherDiskAtThePlace(Machine):

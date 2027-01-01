@@ -1275,6 +1275,10 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
     run failed (backlog 472)."""
     keep = keep or KEEP
     restic = _restic(runtime, repo, image)
+    # Even unlock must not use a directory left under a missing mount. Keep stdin for restic.
+    mounted = ("if [ -s /etc/kiwi-server/disks/table ]; then\n"
+               "    /usr/local/bin/kiwi-stack mounted %s </dev/null || { echo 'The disk for this backup store is not mounted.' >&2; exit 1; }\n"
+               "fi\n" % shlex.quote(repo))
     held = ("exec 8>>%s && flock -w 600 8 || { echo '%s: the offsite copy of this store runs' >&2; exit 75; }\n" % (shlex.quote(lock), BUSY)
             if lock and not dry_run else "")
 
@@ -1289,7 +1293,7 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
 
     def run(script):
         try:
-            return remote.run(tgt, held + script, data, runner=report)
+            return remote.run(tgt, mounted + held + script, data, runner=report)
         except KiwiError as e:
             if BUSY in str(e):
                 raise util.NamedError("offsite-busy", "the offsite copy of this store runs: pruned at the next try") from None
@@ -1309,7 +1313,7 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
     if not dry_run:
         # A restic killed half way, a power cut say, leaves its lock and this would wait on it
         # for nothing. Only those go: a lock in use is refreshed and is never old enough.
-        remote.run(tgt, "[ -d %s ] || exit 0\n%s unlock" % (shlex.quote(repo), restic), data, runner=runner)
+        remote.run(tgt, mounted + "[ -d %s ] || exit 0\n%s unlock" % (shlex.quote(repo), restic), data, runner=runner)
     said = run(script).decode(errors="replace").splitlines()
     groups = _answer([ln for ln in said if ln != unsaid], tgt, repo)
     old = outlived(groups, moved, keep) if moved else []

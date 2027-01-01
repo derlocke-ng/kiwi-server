@@ -32,6 +32,15 @@ SAID = 6        # so many of a disk's filesystems are named in a sentence, then 
 _STABLE = re.compile(r"^/dev/disk/by-(id|path)/[A-Za-z0-9._:-]+$")       # (what a mounts line takes as a disk)
 
 
+# The opener and the report check the same boot entry when a plain disk did not mount.
+PLAIN_THERE = r"""plain_there() {
+    dev=$(awk -v p="$1" '$2==p {print $1; exit}' "${KIWI_FSTAB:-/etc/fstab}" 2>/dev/null)
+    case "$dev" in *=*) dev=$(findfs "$dev" 2>/dev/null) ;; esac
+    [ -b "$dev" ]
+}
+"""
+
+
 # What is on a disk beside what lsblk knows of it, read from the disk itself: "unreadable", or "N SUM": so many lines of
 # signatures (wipefs), and a sum of what lies in the megabytes it looks at, - when they hold nothing. Nothing: each of them
 # all zeros, or all ones (a flash disk after a discard). An encrypted volume without a header (VeraCrypt, plain dm-crypt) and
@@ -116,6 +125,27 @@ def keep_line(row):
         return ""
     dev = ("LABEL=" + row["LABEL"]) if re.fullmatch(r"[A-Za-z0-9._:-]+", row.get("LABEL") or "") else "UUID=" + row["UUID"]
     return "%s /mnt/%s" % (dev, (row.get("LABEL") or "data").lower() if dev.startswith("LABEL=") else "data")
+
+
+def waiters(mounts, bundle):
+    """Only the checks that modules.ask_for_disks put on the rendered containers count."""
+    waiting = {}
+    for app, names in bundle.module_services.items():
+        for name in names:
+            check = (bundle.compose["services"][name] or {}).get("x-kiwi-check") or ""
+            match = re.search(r"(?:^| && )/usr/local/bin/kiwi-stack mounted (.*)", check)
+            if not match:
+                continue
+            for path in shlex.split(match[1]):
+                if path == "&&":
+                    break
+                folder = config.same_place(os.path.normpath(path)) + "/"
+                for _, at, _, _ in mounts:
+                    if folder.startswith(config.same_place(at) + "/"):
+                        apps, services = waiting.setdefault(at, (set(), set()))
+                        apps.add(app)
+                        services.add(name)
+    return {at: ",".join(sorted(apps)) + " " + ",".join(sorted(services)) for at, (apps, services) in waiting.items()}
 
 
 def place(mounts):

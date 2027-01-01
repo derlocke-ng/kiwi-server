@@ -206,9 +206,9 @@ class OnTheMachine(unittest.TestCase):
     def table(self, *rows):
         write(os.path.join(self.t, "keys", "table"), "".join("%s %s %s %s\n" % (unlock.data_name(at), uuid, at, way) for at, uuid, way in rows))
 
-    def role_script(self, rows, ways):
+    def role_script(self, rows, ways, bundle=None):
         """The role's part for these data disks (none: what it does without any), on this machine's stand-ins."""
-        lines = "\n".join(rolesmod.mount_lines(rows, ways))
+        lines = "\n".join(rolesmod.mount_lines(rows, ways, bundle))
         # (-E and the trap: as in the role, where a command that fails inside <(…) says that the role stopped)
         return ("set -Eeuo pipefail\ntrap 'echo \"the role stopped: $BASH_COMMAND\" >> %s' ERR\n" % os.path.join(self.t, "stopped") + "ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { echo \":: $*\"; }\n"
                   + lines.replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")).replace("/dev/mapper/", os.path.join(self.t, "mapper") + "/")
@@ -1184,7 +1184,7 @@ class TestTheRole(OnTheMachine):
         r = self.run_role([(self.dev("a"), at, "xfs", False)], {})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.disk("a")["luks"], self.disk("a")["fs"]), (False, "xfs"))
-        self.assertEqual(os.listdir(os.path.join(self.t, "keys")), ["table"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.t, "keys"))), ["details", "table"])
         self.assertIn(" - %s plain\n" % at, util.read_text(os.path.join(self.t, "keys", "table")))
         r = self.run_role([(self.dev("b"), at + "2", "xfs", False)], {})
         self.assertNotEqual(r.returncode, 0)
@@ -1255,10 +1255,12 @@ class TestTheWayBack(OnTheMachine):
                 r = self.run_role(rows + [(self.dev("a"), at, "xfs", True)], ways)      # an apply over SSH: it is a data disk
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 was = self.files()
+                details = util.read_text(os.path.join(self.t, "keys", "details"))
                 self.assertTrue(all(unlock.data_name(at) in x for x in was), was)
                 self.locked("a", at)
                 self.engine(self.role_script(rows, ways), self.role_script(rows + [(self.dev("a"), at, "xfs", True)], ways))
                 self.assertEqual(self.files(), was)
+                self.assertEqual(util.read_text(os.path.join(self.t, "keys", "details")), details)
                 self.assertTrue(os.path.exists(os.path.join(self.t, "units", "kiwi-data-disks.service")))
                 r = self.run_role(rows, ways)       # taken out of the settings: an apply of its own takes its lines out
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

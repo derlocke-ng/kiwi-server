@@ -117,7 +117,7 @@ def says(at, state, size, model, apps, waits):
     words = " | ".join("%s: %s %s" % (p["title"], p["text"], p["hint"]) for p in mine)
     check(len(mine) == 1 and all(w in mine[0]["text"] for w in (size, model, at)) and state in mine[0]["text"] and all(a in mine[0]["text"] + mine[0]["hint"] for a in apps),
           "the problem names the disk's model, size and place, and the apps that wait: " + words, (disks, mine))
-    extra = [p["text"] for p in found if p.get("target") in waits or any(w in p["text"] for w in waits)]
+    extra = [p["text"] for p in found if p.get("target") in waits or any(w in p["text"] for w in waits) or p["key"] == "failed-units"]
     check(not extra, "no second problem for what waits for it", extra)
 
 

@@ -135,7 +135,7 @@ def night_():
     got = stored()
     check(len(got) >= 1, "Paperless is on the backup server: " + "; ".join("%s %s" % g[:2] for g in got[-3:]), out[-600:])
     dd.keep(before=had, stored=got)
-    say("      %d documents, %d rows with a sum, %d files" % (len(had["documents"]), len(had["rows"].splitlines()), len(had["files"].splitlines())))
+    say("      %d documents, %d tables with a sum, %d files" % (len(had["documents"]), len(had["rows"].splitlines()), len(had["files"].splitlines())))
 
 
 @step
@@ -187,6 +187,8 @@ def away():
     found, f = problems()
     say("      its problems: " + " | ".join("%s: %s" % p for p in found)[:900])
     check(any(k == "data-disk" and "/mnt/data" in t and "Paperless" in t for k, t in found) or any(k == "data-disk" and "more app" in t for k, t in found), "the problem names the disk and says that its apps wait", found)
+    check(any(k == "data-disk" and t.endswith("No backups until it is back.") for k, t in found) and not any(k == "failed-units" for k, _t in found),
+          "it says that no backups run until then, and no failed unit stands beside it", found)
     check(not vm("find /mnt/data -mindepth 1 | head")[1], "nothing is in the empty folder", "")
     rc, out = on("%s attach-disk %s %s/%s.qcow2 %s --targetbus virtio --serial KIWIEMPTY1 --driver qemu --subdriver qcow2 --live --config" % (V, VM, dd.D, target, target))
     took = wait(up_now, 600, 5)

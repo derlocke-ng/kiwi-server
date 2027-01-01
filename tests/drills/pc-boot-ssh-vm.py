@@ -695,7 +695,9 @@ def tang():
     if power_on("with Boot SSH, Tang On demand"):
         check(waits()[0], "On demand it waits, and answers on port 2222")
         got = unlock()
-        check(got["rc"] == 0 and not got["ssh"] and "is unlocked" in got["said"], "Unlock disk: the Tang server opens it, no SSH connection is made", got)
+        # (a PC that starts for more than 20 s is asked at port 2222 meanwhile, which its boot system has closed)
+        check(got["rc"] == 0 and "is unlocked" in got["said"] and (not got["ssh"] or "refused" in got["ended"] or "No route" in got["ended"]),
+              "Unlock disk: the Tang server opens it, no SSH session (a connection after %s s)" % got["ssh"], got)
         opens("its system runs")
     tang_sets(["home"])
     for what, shut, back in (("the Tang server is stopped", "podman stop -t 1 kn-tang-home", "podman start kn-tang-home"),

@@ -76,6 +76,14 @@ class TestDocsCommands(unittest.TestCase):
             wrong += ["%s: kiwi-server %s %s (no such flag)" % (doc, cmd, f) for f in flags if f not in known]
         self.assertEqual(wrong, [])
 
+    def test_leave_reference(self):
+        with open(os.path.join(ROOT, "docs", "machines-reference.md")) as f:
+            page = f.read()
+        section = page.split("**Unenrol a desktop", 1)[1].split("**Kiwi Agent on the desktop", 1)[0]
+        for words in ("--logins keep", "--logins remove", "sudo kiwi-client-agent leave", "home folders",
+                      "local administrator", "admin rights", "session", "--ssh"):
+            self.assertIn(words, section)
+
 
 if __name__ == "__main__":
     unittest.main()

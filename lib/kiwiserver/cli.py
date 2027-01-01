@@ -11966,6 +11966,9 @@ def cmd_client(args):
     agent that reports to the control node."""
     import yaml
     from . import clientagent, controlsync, machtable
+    logins = getattr(args, "logins", None)
+    if logins and (args.action != "remove" or not args.ssh):
+        raise KiwiError("Use --logins with desktop remove --ssh.")
     if getattr(args, "values", None) and args.action != "set":
         raise KiwiError("KEY=VALUE goes with set: kiwi-server desktop set %s NAME KEY=VALUE…" % typed_path(args.fleet))
     tunnel, choice = getattr(args, "tunnel", None), getattr(args, "tunnel_choice", None)
@@ -12186,8 +12189,42 @@ def cmd_client(args):
             ca = ""
             with contextlib.suppress(OSError, ValueError):
                 ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
-            said = remote.run(args.ssh, clientagent.leave_there(name, agentmod.url(fleet, ms) or "", ca)).decode(errors="replace").strip()
-            if said != "leaves":
+
+            def there(choice):
+                script = clientagent.leave_there(name, agentmod.url(fleet, ms) or "", ca, logins=choice)
+                return remote.run(args.ssh, script).decode(errors="replace").strip()
+
+            # Both calls check the computer and its network. Only the second starts the detached job.
+            said = there("check")
+            how, _, words = said.partition("\n")
+            if how == "ask" and not logins:
+                if not sys.stdin.isatty():
+                    raise KiwiError("Nothing changed. Run sudo kiwi-client-agent leave on the desktop or use --logins remove or --logins keep.")
+                print(words, file=sys.stderr)
+                try:
+                    while True:
+                        answer = input("Answer yes or no. ").strip().lower()
+                        if answer in ("yes", "y", "no", "n", ""):
+                            break
+                except EOFError:
+                    raise KiwiError("Nothing changed because the agent received no answer.") from None
+                logins = "remove" if answer in ("yes", "y") else "keep"
+            if how == "keep":
+                if logins == "remove":
+                    raise KiwiError(words or "Network logins and admin rights must stay on this computer.")
+                if words:
+                    util.say(words)
+            if how == "legacy":
+                if logins == "remove":
+                    raise KiwiError("This agent is too old to remove network logins. Nothing was removed.")
+                said = there("")
+                if said == "leaves":
+                    util.say("Network logins and admin rights stay on this computer.")
+            elif how == "none":         # (said again with the answer: a report may have put its logins there since)
+                said = there(logins or "keep")
+            elif how in ("ask", "keep", "done"):
+                said = there(logins if how == "ask" else how)
+            if how not in ("legacy", "none", "ask", "keep", "done") or said != "leaves":
                 why = ("%s has no /etc/kiwi-client/conf: it is not known to be %s" % (args.ssh, name) if not said else
                        "kiwi-client-agent on %s is missing or too old to leave the network" % args.ssh if said == "old" else
                        "%s is a desktop %s that knows neither this network's control page nor its CA (it reports to %s)" % (
@@ -19329,6 +19366,7 @@ def build_parser():
     s.add_argument("--admin-key", metavar="FILE", help="iso: an SSH public key: a local admin user `kiwi` who logs in by it only "
                                                        "(the admin's SSH key), and sshd on")
     s.add_argument("--ssh", metavar="USER@ADDR", help="install, remove: on another desktop, over SSH")
+    s.add_argument("--logins", choices=("remove", "keep"), help="Choose whether desktop remove --ssh removes network logins and admin rights.")
     s = sub("qr", cmd_qr); s.add_argument("file", help="a device's WireGuard config")
     s.add_argument("--png", action="store_true", help="a PNG image on standard output")
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")

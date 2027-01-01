@@ -7390,10 +7390,7 @@ class DeviceDialog(Area):
         threading.Thread(target=work, daemon=True).start()
 
     def ask_remove_computer(self, name):
-        dlg = Adw.AlertDialog(heading="Remove %s?" % name,
-                              body="The network refuses its reports from now on, and it is taken off the VPN. On the "
-                                   "desktop itself, Unenrol in Kiwi Agent takes away what its machine agent put "
-                                   "there (the VPN connection, the CA, the disk's Clevis binding).")
+        dlg = Adw.AlertDialog(heading="Remove %s?" % name, body=uimod.DESKTOP_REMOVE)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Remove")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)

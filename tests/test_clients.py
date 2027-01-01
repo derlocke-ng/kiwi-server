@@ -103,7 +103,15 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/systemd/system", self.t + "/units")
                        .replace("/etc/kanidm", self.t + "/sys/kanidm")
                        .replace("/etc/authselect", self.t + "/sys/authselect")
-                       .replace("/etc/sudoers.d", self.t + "/sys/sudoers.d")
+                       .replace("/etc/passwd", self.t + "/sys/passwd")
+                       .replace("/etc/shadow", self.t + "/sys/shadow")
+                       .replace("/etc/group", self.t + "/sys/group")
+                       .replace("/etc/shells", self.t + "/sys/shells")
+                       .replace("/etc/securetty", self.t + "/sys/securetty")
+                       .replace("/etc/pam.d", self.t + "/sys/pam.d")
+                       .replace("/etc/nsswitch.conf", self.t + "/sys/nsswitch.conf")
+                       .replace("/etc/nologin", self.t + "/sys/nologin")
+                       .replace("/etc/sudoers", self.t + "/sys/sudoers")
                        .replace("/etc/polkit-1", self.t + "/sys/polkit-1")
                        .replace("/etc/fapolicyd", self.t + "/sys/fapolicyd")
                        .replace("/etc/dconf", self.t + "/sys/dconf")
@@ -1184,10 +1192,10 @@ esac
             '  select) echo custom/kanidm > %(t)s/auth-current ;;\n'
             '  apply-changes) : ;; esac\n') % {"t": self.t}, 0o755)
 
-    def run_managed(self, apps="org.mozilla.firefox,org.libreoffice.LibreOffice"):
+    def run_managed(self, apps="org.mozilla.firefox,org.libreoffice.LibreOffice", login="computers,staff", admins="admins"):
         import hashlib
         body = self.profile.decode().replace("network home", "network home\nkind managed\naccounts https://id.quince.home\n"
-                                             "login_groups computers,staff\nadmin_groups admins\nlock_software yes\n"
+                                             f"login_groups {login}\nadmin_groups {admins}\nlock_software yes\n"
                                              "apps " + apps, 1).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", desktop_keys.answer("profile", "desk", body))

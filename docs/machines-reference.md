@@ -1099,9 +1099,9 @@ prints its enrolment code once (as JSON with `--porcelain`). `desktop install --
 agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on another one.
 `desktop invite fleet.yaml NAME` prints the one-time enrolment command. With `--code`, it prints the
 enrolment code for Kiwi Agent. `desktop list` shows the desktops with their last report.
-`desktop remove` takes a desktop out
-of the fleet file and off the VPN. With `--ssh USER@ADDRESS`, it first runs `kiwi-client-agent leave` there (see below); when another
-computer answers there, nothing is removed.
+`desktop remove` takes a desktop out of the fleet file and off the VPN.
+With `--ssh USER@ADDRESS`, it first asks the desktop about its logins and starts `kiwi-client-agent leave` there.
+If another computer answers, nothing changes.
 
 `desktop set` changes what the desktop's *Settings* tab changes, with the same checks:
 
@@ -1132,15 +1132,47 @@ off; the Clevis binding keeps its own key. Until its report says so, the desktop
 password that still opens it. An older machine agent keeps the password it has until it renews
 itself.
 
-**Unenrol a desktop:** `sudo kiwi-client-agent leave` on it takes away what the machine agent
-put there: its VPN connections, the network's policy for kiwi-killswitch
-(`/etc/kiwi-killswitch/network.json`), the network's CA certificate, its disk's Clevis binding to
-the Tang servers, the mask on Tailscale's service, and the machine agent itself. On a managed desktop
-the locks go too: the limits on installing software, the roles, the locked GNOME settings. The logins
-with the network's accounts and its admins' `sudo` stay: without a local password they are the only way
-into the desktop. The kill switch and kiwi-updater stay installed. A kill switch that the network had switched on is turned off.
-With a connection of your own in it, or a mode picked at the desktop, it stays on and blocks everything until
-your connection is up or you turn it off.
+**Unenrol a desktop**
+
+Run `sudo kiwi-client-agent leave` on the desktop.
+On a managed desktop, first try signing in as a local administrator and using `sudo`.
+The agent can check the settings, but only you can confirm that you know the password.
+
+Before anything changes, the agent asks whether to remove network logins and admin rights.
+It names the network accounts whose home folders it finds.
+All home folders and files stay.
+If you choose **Yes**, a network account can no longer sign in here.
+Your current session stays open.
+Choose **No** to keep network logins and admin rights.
+
+The agent needs a local administrator with a working password, a login shell and permission to use `sudo`.
+The root account can also qualify with a password and a working console login.
+If the agent cannot verify one of these accounts, it leaves the logins and admin rights in place without asking.
+Give a local administrator a password, then run `sudo kiwi-client-agent leave` again.
+The command still works after the reporting service and its keys are gone.
+
+The agent restores the previous authselect profile and checks local access after each change.
+If a check fails, it tries to restore the network settings and tells you what happened.
+Stay signed in until you have tested local access.
+If someone changed the settings or an older agent did not record the previous profile, the agent leaves the login setup alone.
+
+The control page and Kiwi Server remove the registration and VPN access only.
+Use Kiwi Agent on the desktop or run the command there to choose what happens to logins.
+For scripts, use `--logins keep` or `--logins remove`.
+If the agent needs an answer and cannot ask, it stops without making changes.
+Even with `--logins remove`, the agent checks local access.
+
+```bash
+sudo kiwi-client-agent leave --logins keep
+kiwi-server desktop remove fleet.yaml desk --ssh sam@desk --logins remove
+```
+
+Leaving removes the agent, its VPN connections, its network CA and its policy for kiwi-killswitch.
+It removes the disk binding to the Tang servers when the disk has another way to open.
+It lifts the mask on Tailscale and the limits on software, roles and GNOME settings.
+The kill switch and kiwi-updater stay installed.
+The agent turns off a kill switch that the network switched on.
+If you set a mode or connection yourself, the switch stays on until your connection is up or you turn it off.
 
 **Kiwi Agent on the desktop:** Kiwi Agent ([kiwi-agent](https://github.com/derlocke-ng/kiwi-agent),
 installed with kiwi-updater: `kiwi add https://github.com/derlocke-ng/kiwi-agent.git`, then

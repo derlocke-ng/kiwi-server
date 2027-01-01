@@ -11,7 +11,7 @@ import os
 import re
 import subprocess
 
-from . import card, util
+from . import card, thin, util
 from .util import KiwiError
 
 UDISKS = "org.freedesktop.UDisks2"
@@ -269,7 +269,7 @@ def mounted_on(objects, block_path):
 
 
 def _source(image, sha256=None):
-    src = open(image, "rb")
+    src = thin.shared_file(image)
     try:
         verify(src, sha256)
         return src

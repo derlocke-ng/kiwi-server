@@ -315,7 +315,7 @@ def unknown_keys(block, roles, where):
         return []
     known = set(DEFAULTS) | set(roles or ())
     if where == "defaults":
-        known.update(("network_label", "outside_name"))
+        known.update(("network_label", "outside_name", "install_media_days"))
     errs = []
     for k in block:
         if k in known:
@@ -1031,6 +1031,11 @@ class Fleet:
         except (TypeError, ValueError):
             self.errors.append("backup.keep must be a positive integer")
         from . import pagelock, privacy as privacymod
+        from . import mediaexpiry
+        try:
+            self.defaults["install_media_days"] = mediaexpiry.days(self.defaults_raw)
+        except ValueError as e:
+            self.errors.append(str(e))
         self.errors += privacymod.problems(self.defaults_raw) + pagelock.problems(self.defaults_raw)
         from . import watchdog
         recovery = self.defaults.get("recovery") or {}

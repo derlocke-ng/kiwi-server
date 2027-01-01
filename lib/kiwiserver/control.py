@@ -38,7 +38,7 @@ import urllib.parse
 import yaml
 
 from . import targets as systems
-from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, oauth, pagelock, partmove, persons as personsmod, selfupdate, spare, store as storemod, storeopen, thin, util
+from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, mediaexpiry, oauth, pagelock, partmove, persons as personsmod, selfupdate, spare, store as storemod, storeopen, thin, util
 from . import applyask, config, fleetstate, handover, ownapply, shape as shapemod, updateskip
 from .util import KiwiError
 
@@ -10724,6 +10724,20 @@ class Control:
             self._play_last[(machine, container)] = now
         return self.start("service", [machine], user="play:" + person, at=action, module=container)
 
+    def media_tick(self, now):
+        last = getattr(self, "_media_checked", None)
+        if last is not None and 0 <= now - last < 3600:
+            return
+        self._media_checked = now
+        busy = {name for j in self.jobs(40) if j.get("state") in ("running", "waiting") for name in j.get("hosts") or []}
+
+        def removed(name):
+            self.audit("control", "install media removed", hosts=[name])
+            # Recalculate the setup step on the next unlocked look.
+            self._media_changed = True
+
+        mediaexpiry.sweep(self.media_dir(), mediaexpiry.setting(self.fleet_path), now, removed, busy)
+
     def media(self, name):
         """The install media of a machine, when they are made: (path, size); an ISO, or a board's image. The path may be
         a thin one (thin.py): read it through thin.open_media, name it thin.name_of."""
@@ -10770,7 +10784,7 @@ class Control:
         if have and have[:2] == (st.st_size, st.st_mtime_ns):
             return have[2]
         h = hashlib.sha256()
-        with open(path, "rb") as fh:
+        with thin.open_media(path) as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 h.update(chunk)
         self._sums = {k: v for k, v in self._sums.items() if os.path.exists(k)}     # media dropped meanwhile: forgotten
@@ -10791,13 +10805,15 @@ class Control:
         if m is None or busy:
             return {"state": "building" if busy else "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
         path, size = m
+        made = mediaexpiry.created(path)
+        dates = {"made": made, "deletion": mediaexpiry.line(made, mediaexpiry.setting(self.fleet_path))} if made else {}
         file = thin.name_of(path)
         kind = next(k for end, k in self.MEDIA_KINDS if file.endswith(end))
         if kind == "iso" and not desktop:
             rec = self.media_record(name, sha)
             if not rec:
                 return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": True}
-            state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": rec["sha256"], "install": rec,
+            state = {**dates, "state": "ready", "size": size, "kind": kind, "file": file, "sha256": rec["sha256"], "install": rec,
                      "outdated": self.media_outdated(name)}
             if sha:
                 state["media_id"] = rec["id"]
@@ -10813,7 +10829,7 @@ class Control:
                 digest = None
         except OSError:                 # dropped this moment
             return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
-        state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest,
+        state = {**dates, "state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest,
                  "outdated": self.media_outdated(name)}
         if sha and file.endswith((".img", ".img.xz")):
             from . import card
@@ -16595,7 +16611,8 @@ class Control:
         path = os.path.join(self.run, "fleet.json")
         if self.locked():
             return None
-        if fresh or not os.path.isfile(path):
+        if fresh or getattr(self, "_media_changed", False) or not os.path.isfile(path):
+            self._media_changed = False
             r = subprocess.run(list(self.kiwi) + ["list", self.fleet_path, "--porcelain"], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
             try:
@@ -17481,6 +17498,10 @@ class Control:
         last_status = 0
         while not stop.is_set():
             now = self.clock()
+            try:
+                self.media_tick(now)
+            except Exception as e:
+                util.warn("Kiwi could not check the install media (%s)." % e)
             try:
                 self._site_dns()            # status and the masters' watch also run outside jobs
                 self.netboot_sweep()        # an installer past its time goes, also while the store is closed

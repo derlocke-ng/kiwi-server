@@ -3542,6 +3542,8 @@ def media_place(name, media, *, provider="", disk="", target="", job="", builder
     system = systems.get(target)
     parts = system.actions.parts(name, media, system=system, provider=provider, disk=disk, job=job, builder=builder,
                                  kernel_build=kernel_build, words=words)
+    if media.get("deletion"):
+        parts.append({"kind": "note", "text": media["deletion"]})
     return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
             "parts": parts + [{"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
 
@@ -4755,7 +4757,8 @@ def desktop_overview(v, said, now):
                     "For a USB stick to start %s from" % name, lines=0, icon=["dialog-warning-symbolic", "warn", "Make it again"] if old else None,
                     info="It installs its OS on an encrypted disk and is enrolled at its first start, within 14 days.",
                     buttons=[first, button("Delete", "desk-media-drop:" + name, ask=["Delete its install media here?", "Make install media… makes "
-                                                                                     "them again.", "Delete"])])], where=where))
+                                                                                     "them again.", "Delete"])])], where=where,
+                desc=v.get("media_deletion" if where == "page" else "media_here_deletion") or ""))
     if said["takes"]:
         acts = [row("Update OS", "Its OS update, now: rpm-ostree or apt", go="desk-order:update:" + name, act=True),
                 row("Apply profile", "Reapply CA and VPN", go="desk-order:profile:" + name, act=True)]

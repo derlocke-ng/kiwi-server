@@ -1952,8 +1952,11 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual([f for f in os.listdir(folder) if ".iso" in f], [])
         tk.write(media, "left")             # a run that was ended while it made them, and then a person makes some
         tk.write(media + ".renewal", "left")
-        self.assertEqual(self.run_cli("build", self.f.path, "gate")[0], 0)
-        self.assertEqual(sorted(f for f in os.listdir(folder) if ".iso" in f), ["gate.iso", "gate.iso.bare", "gate.iso.id", "gate.iso.install"])
+        rc, out, err = self.run_cli("build", self.f.path, "gate")
+        self.assertEqual(rc, 0, out + err)
+        self.assertRegex(out + err, r"It will be deleted on [0-9]+ [A-Za-z]+\.")
+        self.assertEqual(sorted(f for f in os.listdir(folder) if ".iso" in f),
+                         ["gate.iso", "gate.iso.bare", "gate.iso.id", "gate.iso.install", "gate.iso.kiwi-media.json"])
         tk.write(media, "a person made these")
         self.w["gate"].store, self.w["gate"].attached, self.w["gate"].runs, self.newest = {"o-gate.iso": OLD}, "o-gate.iso", OLD, NEW
         self.assertEqual(self.update("gate")[0], 0)

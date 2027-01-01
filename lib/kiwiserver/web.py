@@ -565,6 +565,7 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 
 STEP = """{% macro step(m, tok) %}{% set actions = system(m.target).actions %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
+{% if m.media and m.media_deletion %}<p>{{ m.media_deletion }}</p>{% endif %}
 {% if m.phase == "build" and m.media_wrong %}<p>{{ without_media(m) }}</p>{% endif %}
 {% if m.moving %}{% set mv = moving_words(m) %}<p{% if mv[2] %} class="bad"{% endif %}><strong>{{ mv[0] }}</strong></p><p>{{ mv[1] }}</p>
 {% if mv[2] %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}">
@@ -1104,6 +1105,7 @@ without your VPN. <a href="/access#tor">Onion services and client authorization<
 {% elif media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
 Rufus, GNOME Disks) and start {{ d.name }} from it. It installs its operating system on an encrypted disk (its LUKS password is asked at the install)
 and is enrolled at its first start, once, within 14 days.</p>
+{% if media_deletion %}<p>{{ media_deletion }}</p>{% endif %}
 <div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch install media</a>
 <form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove install media</button></form></div></div>{% endif %}
 {% if takes %}<div class="actions"><form class="inline" method="post" action="/desktops/{{ d.name }}/update">{{ tok }}<button title="OS update, now: rpm-ostree or apt">Update OS</button></form>
@@ -4127,7 +4129,7 @@ def make_app(control: Control):
                         "stops": h.get("stops") or "", "stops_line": h.get("stops_line") or "", "parts_table": h.get("parts_table") or [],
                         "runbook": h.get("runbook") or [],
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("answered") or 0,       # its last answer
-                        "media": 0 if media["outdated"] else media["size"],
+                        "media": 0 if media["outdated"] else media["size"], "media_deletion": media.get("deletion", ""),
                         "media_old": media["outdated"], "media_wrong": media["outdated"] and media["state"] == "none",
                         "on_done": (h.get("on_done") or "poweroff") if systems.get(h.get("target")).media.RECORDED else "",     # (a board: none)
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
@@ -6276,8 +6278,7 @@ def make_app(control: Control):
         if not m:
             return RedirectResponse("/desktops/" + urllib.parse.quote(name), status_code=303)
         control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
-        return FileResponse(m[0], media_type="application/x-iso9660-image", filename=os.path.basename(m[0]),
-                            headers={"Cache-Control": "no-store"})
+        return media_send(request, m[0], control.media_sum(m[0]), MEDIA_TYPES["iso"])[0]
 
     # ---- Add machine, install media and hosting providers for Kiwi (the Android app) -----------------------
     # The page's flow as JSON, on the page's own functions: the same steps (addflow), the same fields, the same
@@ -6852,7 +6853,9 @@ def make_app(control: Control):
         conf = os.path.join(control.fleet_dir, "secrets", "devices", name + ".conf")
         agent = str(f.get("agent") or "0")
         from . import clientiso
-        kw.setdefault("media", (control.media(name) or (None, 0))[1])
+        state = control.media_state(name, desktop=True)
+        kw.setdefault("media", state["size"])
+        kw["media_deletion"] = state.get("deletion", "")
         kw.setdefault("media_old", control.media_outdated(name))
         inst = control.desk_install_now(name)
         sysname = dict(clientiso.LABELS).get(inst["system"], inst["system"])
@@ -6866,7 +6869,7 @@ def make_app(control: Control):
                  "links": links, "added": machtable.added_mode(conf), "install": inst,
                  "exit": machtable.desk_exit(f, machtable.masters_in_use(_info)), "locked": control.locked(),
                  "masters": len(machtable.masters_in_use(_info)),
-                 "orders": orders if tab == "history" else [], "media": kw.get("media") or 0, "media_old": kw["media_old"]}
+                 "orders": orders if tab == "history" else [], "media": kw.get("media") or 0, "media_old": kw["media_old"], "media_deletion": kw["media_deletion"]}
             luks = control.desk_luks(name) if allowed(request, "secrets") else None
             v.update(luks=desk_shown(request, name, luks[0]) if luks and tab == "overview" else None, luks_waits=bool(luks) and not luks[1],
                      luks_kept=bool(luks and luks[0]))
@@ -9419,6 +9422,8 @@ def make_app(control: Control):
                 acts += install
         else:
             return None                             # set up, or a machine the fleet file no longer names
+        if m["media"] and m.get("media_deletion"):
+            text = m["media_deletion"] + "\n" + text
         if ph == "build" and m.get("media_wrong"):
             text = installmod.MAKE_AGAIN + " " + text
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,

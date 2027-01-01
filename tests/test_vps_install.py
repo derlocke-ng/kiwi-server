@@ -827,6 +827,24 @@ class TestInstall(unittest.TestCase):
                 with self.assertRaisesRegex(util.KiwiError, "gate.iso no longer matches"):
                     installmod.check_attached(h.fleet, client, 7, restart=True)
 
+    def test_cleanup_waits_until_the_provider_is_done(self):
+        from kiwiserver import mediaexpiry
+        client = provider()
+        root = self.f.resolve_path("output")
+        path = self.f.resolve_path("output/gate/gate.iso")
+        mediaexpiry.record(root, "gate", path)
+        later = mediaexpiry.created(path) + 8 * 86400
+
+        def check(*args, **kw):
+            mediaexpiry.sweep(root, now=later)
+            self.assertTrue(os.path.isfile(path))
+        client.upload_iso.side_effect = check
+        client.power.side_effect = check
+        rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+        self.assertEqual(rc, 0, said)
+        mediaexpiry.sweep(root, now=later)
+        self.assertFalse(os.path.exists(path))
+
     def test_a_change_during_upload_stops_before_power_off(self):
         client = provider()
         client.upload_iso.side_effect = lambda *a, **kw: util.write_text(self.path, util.read_text(self.path).replace("server: 7", "server: 8"))

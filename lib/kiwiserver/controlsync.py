@@ -30,7 +30,7 @@ import tarfile
 import threading
 import urllib.parse
 
-from . import fleetstate, remote, store as storemod, storeopen, util
+from . import fleetstate, mediaexpiry, remote, store as storemod, storeopen, util
 from .util import KiwiError
 
 PLAIN = ("fleet.yaml", "federation.yaml")                    # encrypted on the way: <name>.age on the node
@@ -2669,6 +2669,7 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
         if size and got * 10 // size > said[0]:
             said[0] = got * 10 // size
             util.say("%s: fetched %d of %d MB" % (host, got >> 20, size >> 20))
+    keep = mediaexpiry.setting(os.path.join(fleet_dir, fleet_name))
     image = dest.endswith((".img", ".img.xz"))
     sha = info.get("build_sha256")
     if image and (not sha or info.get("sha256") != sha):
@@ -2696,16 +2697,18 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
                     install.keep(dest, rec)
                     if rec.get("bare") is True:
                         util.write_text(dest + ".bare", "this ISO carries no role and none of its secrets\n")
+                mediaexpiry.record(folder, host, dest, [dest + end for end in (".id", ".install", ".bare")], info.get("made"), keep)
                 return dest, size
             finally:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(tmp)
-    size = api.fetch(path, dest, progress)
-    if image:
+    with util.dir_lock(folder, ".build-" + host):
+        size = api.fetch(path, dest, progress)
         if util.sha256_file(dest) != sha:
             os.unlink(dest)
             raise KiwiError("The image does not match the SHA-256 the control node gave")
         util.write_text(dest + ".sha256", sha + "\n", 0o600)
+        mediaexpiry.record(folder, host, dest, [dest + ".sha256"], info.get("made"), keep)
     return dest, size
 
 

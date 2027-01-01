@@ -536,6 +536,7 @@ def _checked_image(path, sha256):
     if not path.endswith((".img", ".img.xz")):
         raise KiwiError("%s is no disk image (.img or .img.xz)" % os.path.basename(path))
     with open(path, "rb") as fh:
+        fcntl.flock(fh, fcntl.LOCK_SH)
         total = _size(fh, path)
         if total < HEAD or total % 512:
             raise KiwiError("%s is no disk image: %d bytes" % (os.path.basename(path), total))

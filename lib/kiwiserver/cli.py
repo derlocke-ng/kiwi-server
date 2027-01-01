@@ -23,7 +23,7 @@ import sys
 import time
 import urllib.parse
 
-from . import targets as systems
+from . import mediaexpiry, targets as systems
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgconf, wgplain
 from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, machtable, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
@@ -47,11 +47,12 @@ def cache_dir_for(args):
             or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "kiwi-server"))
 
 
-def media_dir_for(args, fleet):
+def media_dir_for(args, fleet=None):
     """Where ISOs go: on disk, since they have to reach a stick or a provider anyway."""
     # KIWI_MEDIA_DIR: a control node keeps them in memory, since nothing of the fleet rests on its disk in the clear
+    folder = fleet.dir if fleet is not None else os.path.dirname(os.path.abspath(args.fleet))
     return os.path.abspath(getattr(args, "output_dir", None) or os.environ.get("KIWI_MEDIA_DIR")
-                           or os.path.join(fleet.dir, "output"))
+                           or os.path.join(folder, "output"))
 
 
 def out_dir_for(args, fleet):
@@ -239,6 +240,7 @@ class Outputs:
         self.bare_mark = self.iso + ".bare"        # the ISO carries no role and no secrets of it
         self.readme = os.path.join(self.dir, "README.txt")
         self.work = os.path.join(self.media, ".work")
+        self.installer_files = []
         self.host = host
 
     def status(self):
@@ -1436,6 +1438,7 @@ class Renderer:
                     shutil.rmtree(path)
                 for rel, (text, file_mode) in content.items():
                     util.write_text(os.path.join(path, rel), text, file_mode)
+                    o.installer_files.append(os.path.join(path, rel))
                 os.chmod(path, mode)
             else:
                 util.write_text(path, content, mode)
@@ -1454,20 +1457,30 @@ class Renderer:
         return o, produced
 
     def build(self, host, cache_dir):
-        if not systems.get(host.target).media.RECORDED:
-            return Renderer._build(self, host, cache_dir)
         # A render into the same files between Ignition and the ISO would give the image another build's disks.
         with self._building(host):
             o = self._build(host, cache_dir)
-            installmod.made(host, o.iso)
+            files = list(getattr(o, "installer_files", ()))
+            if systems.get(host.target).media.RECORDED:
+                installmod.made(host, o.iso)
+                files.extend([o.iso + ".id", o.iso + ".install"])
+            else:
+                files.append(o.iso + ".sha256")
+            if not os.path.isfile(o.iso + ".renewal"):  # temporary update media go at the end of the update
+                mediaexpiry.record(self.media_dir, host.name, thin.find(o.iso) or o.iso, files,
+                                   keep=self.fleet.defaults.get("install_media_days"))
             return o
 
     def _build(self, host, cache_dir):
         o, produced = self.render(host)
         mark = systems.get(host.target).media.build(self.tc, host, o, cache_dir, produced)
+        o.installer_files.extend(produced)
+        if o.files in produced:
+            o.installer_files.append(os.path.join(o.files, "media-id"))
         # Keep what the ISO carries beside it: the rendered role may be gone with the tmpfs.
         if mark or "KS_STACK=0" in util.read_text(o.script):
             util.write_text(o.bare_mark, mark or "this ISO carries no role and none of its secrets\n", 0o644)
+            o.installer_files.append(o.bare_mark)
         elif os.path.isfile(o.bare_mark):
             os.remove(o.bare_mark)
         return o
@@ -2703,6 +2716,7 @@ def cmd_list(args):
                      "offsite": None if errs else offsite_listed(h),         # its Backups tab's Offsite copy row
                      "ai": None if errs else ai_listed(h),          # its page's Model row (backlog 41)
                      "status": o.status(), "dir": o.dir, "iso": o.iso,
+                     "media_deletion": mediaexpiry.line(mediaexpiry.created(thin.find(o.iso) or o.iso), fleet.defaults.get("install_media_days")),
                      # its maintenance window as it keeps it (after its Tang servers' machines', its apps' warm standbys'
                      # and the control node's, windows.py), and why when it is not as set: the ⓘ beside it. Where it stays
                      # in a window another one needs: that warning's title and line, for its Updates row
@@ -4775,7 +4789,7 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
         media_dir, cache = media_dir_for(args, fleet), cache_dir_for(args)
     except KiwiError as e:
         raise renewmod.NotNow("its OS image stays as it is: %s" % str(e).splitlines()[-1])
-    with renewmod.alone(fleet, h.name) as free:
+    with renewmod.alone(fleet, h.name) as free, util.dir_lock(media_dir, ".build-" + h.name):
         if not free:
             raise renewmod.NotNow("its OS image is being changed already")
         base = os.path.join(media_dir, h.name, h.name + ".iso")
@@ -4933,7 +4947,8 @@ def vps_install(args, fleet, client, server):
         util.say(question)
 
     # Nobody owns the server while a person is thinking. Take another look under both locks before any write.
-    with one_install(fleet, server, h.name, client.id), (renewmod.alone(fleet, h.name) if ram else contextlib.nullcontext(True)) as free:
+    with one_install(fleet, server, h.name, client.id), (renewmod.alone(fleet, h.name) if ram else contextlib.nullcontext(True)) as free, \
+            util.dir_lock(folder, ".build-" + h.name, read=True):
         if not free:
             raise KiwiError("%s gets a new OS image already: try again when that is done" % h.name)
         old = p["before"]["server"]
@@ -12034,8 +12049,13 @@ def cmd_client(args):
             # Fedora's installer: the file named, or fetched here once (about 1.3 GB, into the cache)
             base = os.path.abspath(args.base) if args.base else clientiso.fedora_base_iso(tc, cache_dir_for(args))
             os.makedirs(util.parent(os.path.abspath(out)), exist_ok=True)
-            clientiso.build(tc, base, os.path.abspath(out), ks, work)
-            os.chmod(os.path.abspath(out), 0o600)       # it carries the join code
+            root = media_dir_for(args, fleet)
+            here = os.path.dirname(os.path.abspath(out)) in (root, os.path.join(root, name))
+            with util.dir_lock(root, ".build-" + name) if here else contextlib.nullcontext():
+                clientiso.build(tc, base, os.path.abspath(out), ks, work)
+                os.chmod(os.path.abspath(out), 0o600)       # it carries the join code
+                if mediaexpiry.record(root, name, out, keep=fleet.defaults.get("install_media_days"), export=True):
+                    mediaexpiry.announce(fleet, out)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         util.say("%s: install media for %s (%s); a USB stick from it with any image writer. It installs from the "
@@ -12357,6 +12377,7 @@ def _render_or_build(args, build):
                 _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
                 o = r.build(h, cache_dir_for(args))
                 util.say("%s: %s (%d MB)" % (h.name, o.iso, thin.size(thin.find(o.iso) or o.iso) >> 20))
+                mediaexpiry.announce(fleet, thin.find(o.iso) or o.iso)
                 if luks.uses_one_time_key(h) and not luks.opens_itself_once(h) and not systems.get(h.target).disk.password_announced():   # (a board's: its build said it)
                     util.say("%s: at its first boot the disk asks for the one-time LUKS password in %s" % (h.name, luks.once_file(h)))
             else:
@@ -16406,18 +16427,24 @@ def cmd_netboot(args):
     r = Renderer(fleet, roles, out_dir_for(args, fleet), tc, ms, media_dir_for(args, fleet))
     cache = cache_dir_for(args)
     isomod.LAN_CACHE = lan_cache(fleet, roles, ms, cache)
-    o, produced = r.render(host)
-    ca = r.ca_cert(host)
-    if not ca:
-        raise KiwiError("%s: the network has no CA (tls.auto is off): the installer could not check the netboot node's "
-                        "certificate, and its own file goes over HTTPS only" % host.name)
-    piece = netbootmod.piece(tc, host, o, produced, cache, mac, https, ca)
-    data = netbootmod.tar(host, piece, args.hours, mac=mac, via=via.name)
-    if args.out:
-        util.write_bytes(args.out, data, 0o600)
-        util.say("%s (%s): its installer for %s in %s (it holds its secrets: hand it on, then delete it)"
-                 % (host.name, mac, via.name, args.out))
-        return
+    with r._building(host):
+        o, produced = r.render(host)
+        ca = r.ca_cert(host)
+        if not ca:
+            raise KiwiError("%s: the network has no CA (tls.auto is off): the installer could not check the netboot node's "
+                            "certificate, and its own file goes over HTTPS only" % host.name)
+        piece = netbootmod.piece(tc, host, o, produced, cache, mac, https, ca)
+        data = netbootmod.tar(host, piece, args.hours, mac=mac, via=via.name)
+        inputs = [p for p in produced if p in (o.bu, o.preseed)]
+        if inputs:
+            mediaexpiry.record(r.media_dir, host.name, inputs[0], produced + o.installer_files, keep=fleet.defaults.get("install_media_days"))
+        if args.out:
+            util.write_bytes(args.out, data, 0o600)
+            if mediaexpiry.record(r.media_dir, host.name, args.out, keep=fleet.defaults.get("install_media_days"), export=True):
+                mediaexpiry.announce(fleet, args.out)
+            util.say("%s (%s): its installer for %s in %s (it holds its secrets: hand it on, then delete it)"
+                     % (host.name, mac, via.name, args.out))
+            return
     if queue:
         pid = netbootmod.enqueue(queue, mac, data, book)
         util.say("%s (%s): its installer waits on the control node; %s fetches it with its next report (within a minute)"
@@ -17903,6 +17930,7 @@ def build_on_node(args):
     for h in hosts:
         path, size = controlsync.media_api(fleet.dir, os.path.basename(fleet.path), h.name, folder)
         util.say("%s: %s (%d MB)" % (h.name, path, size >> 20))
+        mediaexpiry.announce(fleet, path)
     util.say(systems.build_done())
     return True
 
@@ -18792,7 +18820,7 @@ options, where a command reads them (kiwi-server <command> --help says which):
 # 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
 # runs. tests/test_cli_common.py holds each row to what the command's handler reads.
 COMMON = {
-    "output_dir": "access adopt apply build bundle card check connect device enroll link list move mtu nbde netboot next old-data onion openwrt power preview "
+    "output_dir": "access adopt apply build bundle card check connect desktop device enroll link list move mtu nbde netboot next old-data onion openwrt power preview "
                   "ram-watch remove render renumber rotate script status switchover take-in unlock update vps",
     "cache": "adopt apply build desktop netboot ram-watch render take-in update",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
@@ -19654,6 +19682,33 @@ INNER = {"agent", "helper", "notify", "pieces", "bundle", "serve-public", "recov
 INNER |= {"gone", "federate", "standby", "switch", "service", "plan", "watch", "client", "enroll", "qr", "take-in"}
 
 
+def _check_media(args, words, sub):
+    """Only commands that write can do housekeeping. The control service has its own timer."""
+    if (getattr(args, "dry_run", False) or getattr(args, "starter", False) or os.environ.get("KIWI_CONTROL_JOB")
+            or os.environ.get("KIWI_COMPLETING") or args.fleet == "-"):
+        return
+    cmd = sub.prog.split()[-1]
+    pos, dests = frontmod.scan(words, sub)
+    slot, _ = frontmod.network_slot(sub)
+    given = [words[i] for j, i in enumerate(pos) if j != slot]
+    if cmd not in frontmod.ASKS | frontmod.READS.keys() or frontmod.reads(cmd, given, dests):
+        return
+    # Some forms ask about the network even when they only display information.
+    if cmd in ("serve", "ssh", "openwrt") or cmd == "desktop" and args.action in ("policy", "joined"):
+        return
+    if cmd == "netboot" and (not args.host or args.porcelain):
+        return
+    if cmd == "control" and args.action not in ("push", "pull", "run", "settings", "order", "add", "accept", "deny"):
+        return
+    if cmd == "vps" and args.action == "offers" or cmd == "accounts" and given and given[0] in ACCOUNT_READS:
+        return
+    if cmd == "device" and args.action == "qr" or cmd == "unlock" and args.boot_key:
+        return
+    if cmd == "secrets" and (args.make or args.action in ("autolock", "screen-watch")):
+        return
+    mediaexpiry.local(args.fleet, media_dir_for(args))
+
+
 def main(argv=None):
     p = build_parser()
     words = sys.argv[1:] if argv is None else list(argv)
@@ -19691,6 +19746,7 @@ def main(argv=None):
     util.QUIET = bool(getattr(args, "quiet", False))
     if getattr(args, "fleet", None):
         util.network_zone(os.path.abspath(args.fleet))
+        _check_media(args, words, known[args.cmd])
     rc, saved, busy = 0, True, None
     try:
         result = args.fn(args)

@@ -163,12 +163,13 @@ sys.exit(cli.main(sys.argv[1:]))
         board.name = "loquat"
         out = cli.Outputs(self.folder, board, os.path.join(self.folder, "output"))
         util.write_text(out.script, "KS_STACK=0\n")
-        renderer = mock.Mock()
-        renderer.render.return_value = (out, None)
+        renderer = cli.Renderer(mock.Mock(defaults={}), {}, self.folder, None, mock.Mock(), os.path.dirname(out.media))
+        renderer.render = mock.Mock(return_value=(out, [out.script]))
         def made(*args):
             util.write_bytes(out.iso, b"z" * MB, 0o600)
         with mock.patch.object(cli.isomod, "room_for"), mock.patch.object(cli.armbian_t, "base_image"), mock.patch.object(cli.armbian_t, "image", made):
-            cli.Renderer.build(renderer, board, self.folder)
+            renderer.build(board, self.folder)
+        self.assertIsNotNone(cli.mediaexpiry.created(out.iso))
         digest = hashlib.sha256(b"z" * MB).hexdigest()
         self.assertEqual(card.build_sum(out.iso), digest)
         api = mock.Mock()

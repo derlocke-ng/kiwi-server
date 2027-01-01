@@ -171,7 +171,7 @@ ACTIONS = {
         "login": ("<name>", "did its login take the second factor the rule asks for, and which password it has, as JSON", "--to --ssh"),
         "list": ("", "List the accounts as JSON and report unused sign-in clients.", "--public --to --ssh"),
         "create": ("<name> [display name] [mail]", "a new account; prints the link that sets its password", "--public --dry-run --to --ssh"),
-        "link": ("<name>", "a new link for an account (a lost password)", "--public --dry-run --to --ssh"),
+        "link": ("<name>", "a new link for an account (a lost password)", "--no-tell --public --dry-run --to --ssh"),
         "update": ("<name> <display name> [mail]", "its display name and email address", "--dry-run --to --ssh"),
         "disable": ("<name>", "it may no longer log in", "--public --dry-run --to --ssh"),
         "enable": ("<name>", "it may log in again", "--public --dry-run --to --ssh"),

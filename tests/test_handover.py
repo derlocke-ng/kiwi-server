@@ -1483,15 +1483,27 @@ class StepsTest(Base):
 
     def test_removing_roles_cannot_lose_the_disabled_id(self):
         o = self.c.offboarding()
-        o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
-        self.c.accounts = mock.Mock(side_effect=[dict(active=False, id=BEN), KiwiError("The accounts did not answer.")])
+        rec = o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        rec["steps"][0].pop("pid")          # (begun before the steps kept it)
+        o._write(rec)
+        self.c.accounts = mock.Mock(side_effect=[dict(active=False, id=CARLA), KiwiError("The accounts did not answer.")])
         o.tick()
         self.assertEqual(self.states()["account"], "failed")
         self.people.pop()
         self.confirmed()
         o.mark("carla", "account", "retry", "annas-pixel")
         o.tick()
-        self.assertEqual(o.under_way("carla")["steps"][0]["pid"], BEN)
+        self.assertEqual(o.under_way("carla")["steps"][0]["pid"], CARLA)
+        self.assertEqual(self.jobs["j1"]["module"], "cloud")
+
+    def test_the_answer_about_another_account_ends_nothing(self):
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        self.c.accounts = mock.Mock(return_value=dict(active=False, id=BEN))
+        self.confirmed()
+        o.tick()
+        step = o.under_way("carla")["steps"][0]
+        self.assertEqual((step["state"], step["pid"], step["error"]), ("failed", CARLA, "Kiwi could not check the account ID."))
         self.assertEqual(self.jobs, {})
 
     def test_old_record_cannot_use_another_deleted_accounts_receipts(self):

@@ -126,6 +126,16 @@ class AppPlaces(unittest.TestCase):
         self.assertEqual(args[args.index("--fingerprint") + 1], "SHA256:two")
         self.assertEqual(w.spawn.call_args.kwargs["secret"], "used once")
         self.assertNotIn("used once", args)
+        # Without a name the command finds the machine of the first try, and the window opens the one at that address.
+        filled.values.side_effect = lambda: dict(name="", address="192.168.1.50", password="used once", login="root")
+        dialog.go("home", "debian", filled)
+        args = w.spawn.call_args.args[0]
+        self.assertEqual(args[:4], ["add", w.doc.path, "node", "--take-over"])
+        blocks = {"lime": {"network": {"address": "192.168.1.5/24"}}, "fig": {"network": {"address": "192.168.1.50/24"}}}
+        w.doc.hosts.return_value, w.doc.block = list(blocks), blocks.get
+        w.select_scope.reset_mock()
+        w._after_spawn()
+        w.select_scope.assert_called_once_with("fig")
 
     def test_reset_link_in_classic_overview(self):
         w = self.w

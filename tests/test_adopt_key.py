@@ -267,6 +267,21 @@ class HostKey(server.Base):
             boot.assert_called_once()
             self.assertEqual(boot.call_args.args[2:], ([made], "planned"))
 
+    def test_a_second_try_without_name_or_fingerprint_adds_no_second_machine(self):
+        """Cancel, or a wrong password, and then the same form again: each try added another machine at the same address."""
+        args = ["add", self.f.path, "node", "--take-over", self.login, "--gateway", "192.168.1.1", "--accept-plain-disk", "--password-stdin"]
+        with mock.patch.object(cli, "check"), mock.patch.object(cli, "cmd_apply"), \
+                mock.patch.object(adopt, "run", functools.partial(adopt.run, runner=self.ssh)):
+            for _ in range(2):
+                with self.assertRaises(SystemExit), mock.patch.object(sys, "stdin", io.StringIO("wrong\n")):
+                    cli.main(args)
+            made, = set(cli.config.Fleet.load(self.f.path).hosts) - {"fig"}
+            self.assertIn("%s was added already." % made, sys.stdout.getvalue() + sys.stderr.getvalue())
+            other = [a.replace(self.address, "192.168.1.34") for a in args]
+            with self.assertRaises(SystemExit), mock.patch.object(sys, "stdin", io.StringIO("wrong\n")):
+                cli.main(other)
+            self.assertEqual(len(set(cli.config.Fleet.load(self.f.path).hosts) - {"fig"}), 2)
+
     def test_add_on_the_control_node(self):
         from kiwiserver import controlsync
         args = ["add", self.f.path, "node", "lime", "--take-over", self.login, "--password-stdin", "--fingerprint", self.ed[1]]

@@ -5815,8 +5815,8 @@ class AddMachineDialog(Adw.Dialog):
         lacks = filled.lacks() or ("" if form != "master" or v["address"].strip() else "Public IP address")
         if lacks:
             return win.toast("%s is needed" % lacks)
-        v["name"] = name = v["name"].strip().lower() or self.free_name(form)
-        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", name):
+        v["name"] = name = v["name"].strip().lower() or ("" if form == "debian" else self.free_name(form))
+        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", name or "a"):       # (none: the command names it, or has it already)
             return win.toast("A name: lowercase letters, digits and hyphens")
         if doc.dirty and not win.save():
             return
@@ -5850,8 +5850,10 @@ class AddMachineDialog(Adw.Dialog):
                     win.doc.set(name, ("target",), setupmod.master_target(at.id))
                     win.doc.set(name, (systems.for_add("master").BLOCK,), None)
                 win.mark_dirty()
-            if form != "router":
-                win.select_scope(name)
+            made = name or next((h for h in win.doc.hosts() if str((win.doc.block(h).get("network") or {}).get("address") or "")
+                                 .split("/")[0] == v["address"].strip()), "")
+            if form != "router" and made:
+                win.select_scope(made)
         after.asks = "host-key-new" if form == "debian" else ""
         if win.spawn([path if a == "{fleet}" else a for a in args], msg, secret=v.get("password") or None,
                      on_name=names.append if form == "debian" else None):

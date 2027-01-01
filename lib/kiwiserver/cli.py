@@ -2033,9 +2033,10 @@ def _cmd_add(args):
             if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", take_over):
                 raise KiwiError("--take-over takes its login, like root@192.168.1.40")
             password = sys.stdin.readline().rstrip("\n") if args.password_stdin else ""
-        # Continue in Add uses the machine just added, including the choices already written for it.
+        # Continue in Add, and Adopt again after a wrong password or Cancel, use the machine just added with the choices already
+        # written for it. Without a name too: each try added another machine at the same address.
         name = ""
-        if take_over and (args.name in taken or not args.name and args.fingerprint):
+        if take_over and (not args.name or args.name in taken):
             fleet = config.Fleet.load(args.fleet)
             for candidate in not_installed(fleet):
                 if args.name and candidate != args.name:

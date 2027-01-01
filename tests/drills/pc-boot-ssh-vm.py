@@ -941,6 +941,8 @@ def install():
 
 
 def join():
+    if system == "fedora":        # (a minimal Fedora has no openssl command: the agent names it and stops, and its person installs it)
+        must(pc("command -v openssl >/dev/null || dnf -y -q install openssl", timeout=900), "openssl")
     must(pc("bash -s", must(home("invite"), "the enrolment code")), "the join command")
     got = wait(lambda: agent() or (lambda f: f if f.get("agent") and f.get("disk") else None)(facts()), 240, 5)
     check(got and got.get("password"), "Kiwi Agent is on it, enrolled, and its disk takes the network's password for it", got or pc("journalctl -t kiwi-client-agent -o cat --no-pager -n 20")[1])

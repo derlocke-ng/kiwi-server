@@ -570,12 +570,12 @@ class TestTheMaster(Base):
         raw = self.public().raw
         raw["hosts"]["nectarine"] = {"role": "gatway", "network": {"dhcp": True}, "disk": "/dev/sda"}
         f, sent = self.fleet(raw), []
-        self.assertEqual(cli.public_tang(f, [f.hosts["sorbet"]], cli.known_role(self.roles, self.ms))[1], ["nectarine: no role gatway"])
         out = io.StringIO()
         with mock.patch.object(cli.remote, "put", lambda tgt, body, path, *a, **k: sent.append((tgt, path))), mock.patch.object(cli.remote, "run", lambda *a, **k: b""), \
                 mock.patch.object(cli.remote, "reach", lambda h, *a, **k: "core@192.0.2.1"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             rc = cli.main(["apply", f.path, "sorbet", "--no-run", "--ssh", "core@192.0.2.1"])
         self.assertEqual((rc, sent), (0, [("core@192.0.2.1", "/var/lib/kiwi-server/role.sh")]), out.getvalue())
+        self.assertEqual(cli.public_tang(f, [f.hosts["sorbet"]], cli.known_role(self.roles, self.ms))[1], ["nectarine: no role gatway"])
 
     def test_it_passes_one_port_on_and_only_while_the_switch_is_on(self):
         got = self.settings(self.public())

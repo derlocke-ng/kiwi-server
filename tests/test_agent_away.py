@@ -376,7 +376,8 @@ sed -i 's/ rd.neednet=1//; s/ ip=dhcp//' %s/kargs
         self.w("bin/systemctl", "#!/bin/sh\n[ \"$1\" != is-system-running ] || echo running\n", 0o755)
         self.w("bin/ostree", "#!/bin/sh\n[ \"$*\" = 'admin status' ] && cat %s/status\n" % self.t, 0o755)
         self.script = self.script.replace("/proc/cmdline", self.t + "/cmdline").replace("/ostree/deploy/", self.t + "/ostree/deploy/").replace(
-            "/run/ostree/staged-deployment", self.t + "/staged")
+            "/run/ostree/staged-deployment", self.t + "/staged").replace("/usr%s/sys/kiwi-away/loop" % self.t, "/usr/etc/kiwi-away/loop")
+        self.assertIn("$at/usr/etc/kiwi-away/loop", self.script)
 
     def test_an_os_image_that_starts_the_network_itself_needs_no_kernel_arguments(self):
         """With them every start waited for a network after the typed password too, and `bind` or the image before had set them."""

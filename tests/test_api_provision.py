@@ -222,6 +222,18 @@ class TestProvisionApi(StoreBase):
             status, out, _ = self.call("POST", "/api/machines/add", dict(name=name, kind="home", way="media", **switch))
             self.assertEqual(status, 200, out)
             self.assertIs(self.hosts()[name].get("auto_data_disk", False), not switch)
+        for name, value in (("fig", "no"), ("date", "false")):
+            with self.subTest(value=value):
+                body = dict(name=name, kind="home", way="media", auto_data_disk=value)
+                status, out, _ = self.call("POST", "/api/machines/add", body)
+                self.assertEqual(status, 200, out)
+                self.assertNotIn("auto_data_disk", self.hosts()[name])
+        for value in (None, "yes", 1):
+            with self.subTest(value=value):
+                body = dict(name="melon", kind="home", way="media", auto_data_disk=value)
+                status, out, _ = self.call("POST", "/api/machines/add", body)
+                self.assertEqual(status, 400, out)
+                self.assertEqual(out["wrong"], {"auto_data_disk": "auto_data_disk must be true or false."})
 
     def test_a_node_with_install_media(self):
         self.network()

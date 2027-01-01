@@ -7238,7 +7238,7 @@ def cmd_apply(args):
             fleet, roles, ms = load(args)
             hosts = fleet.select(args.hosts)
     media = getattr(args, "if_empty_disk", False)
-    pending = {h.name for h in hosts if not args.no_run and h.overrides.get("auto_data_disk") is True and not h.standby_of}
+    pending = {h.name for h in hosts if not args.no_run and h.data_disk_pending}
     if media and (not os.environ.get("KIWI_CONTROL_JOB") or len(hosts) != 1 or not pending):
         return
     remembered = fleet_state(fleet, strict=True) if pending else fleet_state(fleet)
@@ -14514,10 +14514,12 @@ def disk_rows(tgt, new=None):
     if new:
         own = installmod.disks(new)
         reserved = {own["disk"], own["scratch"], *own["mirror"], *own["erase"]}
-    bypath, signs, byid = {}, {}, []
+    bypath, signs, byid, links = {}, {}, [], {}
     for ln in whole.splitlines():
         if ln.startswith(("bypath ", "byid ")) and len(ln.split()) == 3:
             kind, link, dev = ln.split()
+            if new:
+                links.setdefault(dev, []).append(link)
             if kind == "byid":
                 byid.append((link, dev))
             elif "-part" not in link:
@@ -14526,8 +14528,10 @@ def disk_rows(tgt, new=None):
                 reserved.add(dev)
         elif ln.startswith("signs ") and len(ln.split()) > 2:
             signs[ln.split()[1]] = " ".join(ln.split()[2:])     # (what the role's own test of an empty disk looks at)
-    drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs ", "byid "))),
-                            bypath, None if new else signs, facts.by_id(byid), internal=bool(new))
+    inventory = "".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs ", "byid ")))
+    drives = facts.disks_of(inventory, bypath, None if new else signs, facts.by_id(byid), internal=bool(new), links=links)
+    if new and not drives and not facts.disks_of(inventory):
+        util.warn("Kiwi could not find any internal disks on %s." % new.name)
     return rows, [d for d in drives if d["path"] not in reserved]
 
 
@@ -14539,8 +14543,6 @@ def first_data_disk(h, tgt):
         if drives is None:
             util.say("Kiwi left the disks on %s alone because its app folders may hold data." % h.name)
             return ""
-        if not drives:
-            util.warn("Kiwi could not find any internal disks on %s." % h.name)
         for drive in sorted(drives, key=lambda d: -d["size"]):
             if "use" not in datadisk.ways(drive, [])[0]:
                 continue
@@ -14577,7 +14579,13 @@ def auto_data_disk(h, apply_target, state, fresh, media):
     known = any(h.name in (state.get(key) or {}) for key in history)
     moved = any(h.name in (row.get("from"), row.get("to")) for moves in (state.get("moved") or {}).values() for row in moves.values())
     manual = "mounts" in h.overrides or "mounts" in h.fleet.defaults_raw
-    line = first_data_disk(h, apply_target(h)) if fresh and not (known or moved or manual or machtable.as_it_runs(_adopt_row(h))) else ""
+    raw = h.role_settings_raw
+    downloader = datadisk.downloader_settings(h)
+    line = ""
+    if "docker_dir" in raw:
+        util.say("Kiwi left the disks on %s alone because you set docker_dir." % h.name)
+    elif fresh and not (known or moved or manual or machtable.as_it_runs(_adopt_row(h))):
+        line = first_data_disk(h, apply_target(h))
     path = os.path.realpath(h.fleet.path)
     with config.vpn_lock(path):
         before = util.read_text(path)
@@ -14591,18 +14599,16 @@ def auto_data_disk(h, apply_target, state, fresh, media):
         if line:
             changes["mounts"] = [line]
             changes[h.role + ".docker_dir"] = datadisk.PLACE + "/docker"
-            if "downloader" in config.configured_modules(h):
+            if "downloader" in config.configured_modules(h) and "download_dir" not in downloader:
                 changes[h.role + ".downloader.download_dir"] = datadisk.PLACE + "/downloads"
         text = before
         for key, value in changes.items():
-            where = ["hosts", h.name] + key.split(".")
-            text = fleettext.drop(text, where) if value is None else fleettext.put(text, where, value)
+            text = fleettext.change(text, ["hosts", h.name] + key.split("."), value)
             if text is None:
-                doc.apply(h.name, changes)
-                text = doc.dump()
-                break
+                raise KiwiError("Kiwi could not edit the settings for %s without losing comments." % h.name)
         util.write_text(path, text, 0o600)
-        return bool(line)
+    send_done(h.fleet.path)
+    return bool(line)
 
 
 def cmd_disks(args):

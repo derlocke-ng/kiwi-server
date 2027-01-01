@@ -508,13 +508,15 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
     if not dry and name in (fleetstate.read(os.path.dirname(os.path.abspath(path))).get("erase") or {}):      # (of the one that had the name before)
         fleetstate.change(os.path.dirname(os.path.abspath(path)), lambda state: (state.get("erase") or {}).pop(name, None) and None)
     lines = ["  %s:" % name, "    role: %s" % role]
+    if role == "master":
+        system = systems.get(target) if target else systems.for_add("master")
+        auto_data_disk = auto_data_disk and not system.IN_RAM
     if auto_data_disk and role in ("node", "master"):
         lines.append("    auto_data_disk: true")
     if target:
         lines.append("    target: %s" % target)
     if role == "master":
         address = str(address or "").strip()     # one YAML string, even a name like yes or 123
-        system = systems.get(target) if target else systems.for_add("master")
         if hasattr(system, "ENCRYPT_LINE") or master_target(provider) and not system.IN_RAM:   # encrypted, its key given over SSH in its initramfs (docs/design/encryption.md)
             opens = master_unlock(list(rings_at_home(data)), data.get("defaults"))      # the Tang servers at home open it, as every machine
             says = ["ssh: true"] if opens.get("ssh") else []

@@ -77,7 +77,7 @@ def put(text, path, value):
         return None
 
 
-def drop(text, path):
+def drop(text, path, *, keep_comment=False):
     """`text` without the key at `path` and its lines, or None when this cannot be done in the text
     (the last client gone: no `clients: {}` left behind)."""
     try:
@@ -97,8 +97,53 @@ def drop(text, path):
     start, end, indent = at
     while end < len(lines) and lines[end].startswith(" " * indent + "- "):
         end += 1
-    out = "\n".join(lines[:start] + lines[end:])
+    kept = []
+    if keep_comment and "#" in lines[start]:
+        kept.append(" " * indent + lines[start][lines[start].index("#"):])
+    out = "\n".join(lines[:start] + kept + lines[end:])
     try:
         return out if yaml.safe_load(out) == want else None
+    except yaml.YAMLError:
+        return None
+
+
+def change(text, path, value):
+    """Keep comments when adding a setting or dropping a switch."""
+    out = drop(text, path, keep_comment=True) if value is None else put(text, path, value)
+    if out is not None:
+        return out
+    # Missing blocks, quoted names and inline mappings can defeat the indentation lookup.
+    # Locate the single entry in the original text so even comments inside braces stay.
+    node = yaml.compose(text, Loader=yaml.SafeLoader)
+    block = want = yaml.safe_load(text)
+    for i, key in enumerate(path):
+        if not isinstance(node, yaml.MappingNode):
+            return None
+        pair = next(((k, v) for k, v in node.value if k.value == key), None)
+        if pair is None:
+            if value is None:
+                return None
+            for child in reversed(path[i + 1:]):
+                value = {child: value}
+            block[key] = value
+            at = node.start_mark
+            if node.flow_style:
+                pos = at.index + 1
+                entry = _flow({key: value})[1:-1] + (", " if node.value else "")
+            else:
+                pos = at.index - at.column
+                entry = "\n".join(_lines(key, value, " " * at.column)) + "\n"
+            out = text[:pos] + entry + text[pos:]
+            break
+        if i == len(path) - 1 and value is None:
+            del block[key]
+            start, end = pair[0].start_mark.index, pair[1].end_mark.index
+            if node.flow_style and text[end:end + 1] == ",":
+                end += 1
+            out = text[:start] + ("{}" if not block and not node.flow_style else "") + text[end:]
+            break
+        node, block = pair[1], block[key]
+    try:
+        return out if out is not None and yaml.safe_load(out) == want else None
     except yaml.YAMLError:
         return None

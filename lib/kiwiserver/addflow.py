@@ -238,6 +238,10 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
     return []
 
 
+def disk_switch(value):
+    return False if isinstance(value, str) and value.strip().lower() in ("no", "false") else value
+
+
 def command(form, v, kind=""):
     """(kiwi-server's arguments, what it says meanwhile) for a filled-in form, as Kiwi Server runs it: "{fleet}" stands for
     the network's file, a password is not in them (it goes to stdin, for --password-stdin). `v`: {field: value}, the name
@@ -249,7 +253,7 @@ def command(form, v, kind=""):
     gateway = ["--gateway", t("gateway")] if t("gateway") else []
     board = ([] if v.get("plain") else ["--builder", t("builder")] if t("builder") else []) + (["--dns", t("dns")] if t("dns") else [])
     plain = ["--accept-plain-disk"] if v.get("plain") else []
-    disk = [] if v.get("auto_data_disk", True) else ["--no-auto-data-disk"]
+    disk = [] if disk_switch(v.get("auto_data_disk", True)) else ["--no-auto-data-disk"]
     adding = "Adding %s…" % name
     if form == "stick":
         return ["take-in", "{fleet}", address, "--code", t("code"), "--name", name] + apps + gateway + at_boot, "Adopting the machine at %s…" % address

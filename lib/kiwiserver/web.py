@@ -6322,12 +6322,14 @@ def make_app(control: Control):
             if f is None:
                 wrong[k] = "There is no such field here."
                 continue
-            if v is None:
+            if k == "auto_data_disk":
+                v = addflow.disk_switch(v)
+            elif v is None:
                 continue
             values_of = [c["value"] for c in f.get("choices") or []]
             if f["type"] == "check":
                 if not isinstance(v, bool):
-                    wrong[k] = "true or false."
+                    wrong[k] = "auto_data_disk must be true or false." if k == "auto_data_disk" else "true or false."
                     continue
             elif f["type"] == "apps":
                 if not isinstance(v, list) or not all(isinstance(x, str) for x in v):

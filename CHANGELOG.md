@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.459.0 — Empty data disks, safer Offboard and setup codes
+
+- **A data disk that is missing** is named in the warning, with its model and size and the apps that wait for it. Those apps are no second problem, `prune` leaves a store on a missing disk alone, and an apply no longer formats an empty disk that turns up under a data disk's name.
+- **Tang servers:** a disk is bound to other Tang servers only once they answer. Before, a server that was off could leave a disk with a binding nobody could open. A PC's old Tang server keeps answering until the PC reports its new binding.
+- After a new Tang key the key before is gone within about two minutes of the new binding. Before, it could stay up to 12 minutes, and a Tang server that was off kept it on all the others.
+- A Tang server whose settings are wrong says what is wrong on its page.
+- **Offboard…** names the app and the machine where a sign-out is still due, tries it again and goes on with the other steps meanwhile. An account that was enabled again stops it.
+- Handed-over documents in Paperless use the recipient's own tags and types, and stay shared with the same people. A recipient who cannot log in to the app is refused.
+- Offboard: Vaultwarden has no switch Kiwi can use without its admin token, so its sign-out is a step to do by hand, with **Done**.
+- **A new machine's setup code** has 12 characters now, in three groups, and can be typed without the hyphens. Starter sticks made before keep their shorter code.
+- **The network backup** counts as stored only where the machine named the copy. A machine that does not answer no longer keeps the offsite copy of others back.
+- **Enable opens an account's apps with one click.** A look at the accounts that was under way could take the click away. Accounts names an app that has not answered yet, and Kiwi tries it again by itself.
+- **An app that is installed again after it moved to another machine gets a sign-in of its own.** Before, both used the same one, and removing one could end the other's.
+- **An empty second disk** of a new machine is used for the apps' files at its first Apply: **Use empty disk** in Add, on for new machines. Kiwi leaves a disk with anything on it alone. Databases stay on the system disk.
+- Ubuntu Server 26.04: an empty disk can be used as a data disk. Before, Kiwi said that it could not read it.
+- On a managed or joined computer the file with the network's addresses for Kiwi Kill Switch is readable for root only.
+- **Kiwi Server's menu has the status page**, as the control page's has. It opens in your browser.
+- **Write card…** works again: since 2.444.0 it stopped with an error before it looked at the card.
+- A power cut during an apply no longer leaves a machine without trusted certificates, so that nothing could be downloaded (kiwi-stack 0.16.3). A machine that has this already is repaired by its next Apply.
+- **Offboard…** goes on when the account was deleted meanwhile, and never touches another person's account that got the same name.
+- An open page follows an offboarding's steps. Before, it stayed at "waiting" until it was opened again. Accounts no longer says "No accounts yet" when the accounts did not answer.
+
 ## 2.458.0 — Laptops away from home, and eight smaller things
 
 - **Laptops away from home** can unlock by a Tang server at home: **Publicly available** at the Tang server, then **Away from home** for each laptop: On demand, Automatic, or Automatic for some hours. A master forwards the port and holds no key. Off by default, and not on OS images (Bluefin, Silverblue) yet.

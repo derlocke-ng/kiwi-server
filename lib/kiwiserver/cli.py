@@ -12179,12 +12179,14 @@ def cmd_client(args):
                     raise KiwiError(words or "Network logins and admin rights must stay on this computer.")
                 if words:
                     util.say(words)
-            if how in ("legacy", "none"):
-                if how == "legacy" and logins == "remove":
+            if how == "legacy":
+                if logins == "remove":
                     raise KiwiError("This agent is too old to remove network logins. Nothing was removed.")
                 said = there("")
-                if how == "legacy" and said == "leaves":
+                if said == "leaves":
                     util.say("Network logins and admin rights stay on this computer.")
+            elif how == "none":         # (said again with the answer: a report may have put its logins there since)
+                said = there(logins or "keep")
             elif how in ("ask", "keep", "done"):
                 said = there(logins if how == "ask" else how)
             if how not in ("legacy", "none", "ask", "keep", "done") or said != "leaves":

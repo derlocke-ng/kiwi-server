@@ -557,7 +557,7 @@ local_admin() {
 }
 local_access() {
     [ "$(authselect current --raw)" = "$1" ] && login_stack && local_admin &&
-        ! grep -Eqs 'pam_kanidm|^(passwd|group):.*\bkanidm\b' /etc/pam.d/{system-auth,password-auth} /etc/nsswitch.conf
+        { grep -Eqs 'pam_kanidm|^(passwd|group):.*\bkanidm\b' /etc/pam.d/{system-auth,password-auth} /etc/nsswitch.conf; [ "$?" = 1 ]; }     # (2: a file is gone)
 }
 login_question() {
     local user home sessions
@@ -699,6 +699,7 @@ login_decide() {
     elif [ -z "$choice" ]; then
         # A report may run while the person decides. login_remove verifies again under the lock.
         exec 9>&-
+        held=
         local advice="Give a local administrator a password if needed, then run sudo kiwi-client-agent leave in a terminal."
         if [ -t 0 ] && [ -z "${PKEXEC_UID:-}" ]; then
             login_question
@@ -744,17 +745,26 @@ login_finish() {
         [ -n "$explained" ] || echo "Network logins and admin rights stay on this computer."
     fi
 }
+login_lock() {
+    # $1: leaving is decided. Only then a report that hangs is ended.
+    exec 9>/run/kiwi-client-agent.lock
+    ! flock -w 60 9 || { held=yes; return 0; }
+    [ -n "$1" ] || return 1
+    systemctl stop -q kiwi-client-agent.service 2>/dev/null
+    flock -w 10 9 && held=yes
+}
 login_start() {
     [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }
-    only_logins=
+    only_logins= held=
     if [ -z "$retry" ] && [ "$#" = 4 ] && [ "$2" = --logins ] && [ "$3" = remove ] && [ "$4" = --only-logins ]; then
         only_logins=yes
         set -- leave --logins remove
     fi
-    # Read a complete record, even when a report is replacing it. The initial check may never stop the agent.
-    if [ -t 0 ] || [ -d "$lg" ] || [ -n "$only_logins" ] || [ "${2:-}" = --check-logins ]; then
-        exec 9>/run/kiwi-client-agent.lock
-        flock -w 60 9 || { echo "The agent is busy. Run leave again in a minute." >&2; exit 1; }
+    # Read a complete record, even when a report is replacing it. What may still end without leaving never stops the agent.
+    if [ -n "$only_logins" ] || [ "${2:-}" = --check-logins ] || { [ "$#" = 1 ] && [ -d "$lg" ]; }; then
+        login_lock "" || { echo "The agent is busy. Run leave again in a minute." >&2; exit 1; }
+    elif [ -d "$lg" ]; then
+        login_lock yes || { echo "The agent is busy. Run leave again in a minute." >&2; exit 1; }
     fi
     login_decide "${@:2}" || { rc=$?; [ "$rc" != 2 ] || echo "Choose --logins remove or --logins keep." >&2; exit "$rc"; }
     if [ -n "$preview" ]; then
@@ -764,14 +774,14 @@ login_start() {
         exit 0
     fi
     if [ -n "$only_logins" ]; then
-        case "$choice" in remove|done) return 0 ;; *) exit 1 ;; esac
+        case "$choice" in
+        remove|done) return 0 ;;
+        none) [ ! -f "$login_rule" ] && [ ! -d "$login_profile" ] || exit 1; only_logins=none; return 0 ;;       # (nothing to take away)
+        *) exit 1 ;;
+        esac
     fi
     # Only after the answer may we stop a report that would put the settings back.
-    exec 9>/run/kiwi-client-agent.lock
-    flock -w 60 9 || {
-        systemctl stop -q kiwi-client-agent.service 2>/dev/null
-        flock -w 10 9 || [ "$choice" = none ] || { echo "The agent is busy. Run leave again in a minute."; exit 1; }
-    }
+    [ -n "$held" ] || login_lock yes || [ "$choice" = none ] || { echo "The agent is busy. Run leave again in a minute."; exit 1; }
     # A removal could have completed while the question was on screen.
     [ ! -f "$lg/removed" ] || choice=done
     if [ -n "$retry" ]; then
@@ -1121,7 +1131,7 @@ if [ "${1:-}" = leave ]; then
     fi
     login_finish || exit 1
     if [ -n "$only_logins" ]; then
-        [ -f "$lg/removed" ] || exit 1
+        [ "$only_logins" = none ] || [ -f "$lg/removed" ] || exit 1
         echo done
         exit 0
     fi
@@ -3936,7 +3946,7 @@ if [ -n "$key" ]; then
     rm -f %(dir)s/sign.next         # (a pair made for an earlier code: every code makes a new one)
     printf '%%s' "${key%%%% *}" | kiwi_put %(dir)s/first 0600
     lg=/var/lib/kiwi-client-logins
-    if [ -f "$lg/removed" ] || [ -f "$lg/moving" ]; then
+    if [ ! -L "$lg" ] && { [ -f "$lg/removed" ] || [ -f "$lg/moving" ]; }; then
         # Reapply even an unchanged profile. An interrupted removal leaves a snapshot
         # without its hashes so login_before cannot claim the replacement files.
         rm -f /var/lib/kiwi-client/profile.sum
@@ -4003,7 +4013,7 @@ def leave_there(name, url="", ca="", logins=""):
                       "[ \"$reply\" = done ] || { echo 'The agent could not confirm removal of network logins.' >&2; exit 1; }\n"
                       % (SCRIPT_PATH, command))
         action += "systemd-run --quiet --collect --unit=%s %s leave%s || exit\necho leaves\n" % (
-            LEAVE_UNIT, SCRIPT_PATH, " --logins keep" if logins == "keep" else "")
+            LEAVE_UNIT, SCRIPT_PATH, " --logins keep" if logins == "keep" else " --logins remove" if logins else "")
     return ("is=$(sed -n 's/^NAME=//p' %(dir)s/conf 2>/dev/null | head -n 1); [ -n \"$is\" ] || exit 0\n"
             "[ \"$is\" = %(name)s ] || { echo \"is $is\"; exit 0; }\n"
             "at=$(sed -n 's/^URL=//p' %(dir)s/conf | head -n 1)\n%(same)s"

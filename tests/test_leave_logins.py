@@ -730,6 +730,30 @@ class Leave(unittest.TestCase):
             self.assertEqual(self.leave("--check-logins").stdout, "none\n")
         self.assertTrue((self.root / "agent/conf").exists())
 
+    def test_nothing_to_remove_is_done(self):
+        self.desktop(setup=False)
+        self.w("bin/kiwi-client-agent", self.script, 0o755)
+        for kind in ("personal", "managed"):
+            self.w("state/kind", kind + "\n")
+            r = self.leave("--logins", "remove", "--only-logins")
+            self.assertEqual((r.returncode, r.stdout), (0, "done\n"), r)
+        self.assertTrue((self.root / "agent/conf").exists())
+
+    def test_an_answer_ends_a_report_that_hangs(self):
+        """Decided (--logins): the VPN may be gone already. Nobody asked yet: the report goes on (test_ssh_busy_does_not_stop_the_agent)."""
+        for answer in ("keep", "remove"):
+            with self.subTest(answer=answer):
+                self.tearDown()
+                self.setUp()
+                self.desktop()
+                self.w("bin/flock", f'#!/bin/sh\necho "$*" >> {self.t}/locks\n[ "$2" = 10 ]\n', 0o755)
+                self.w("bin/systemctl", self.read("bin/systemctl").replace("#!/bin/bash\n", f'#!/bin/bash\necho "$*" >> {self.t}/systemctl\n', 1), 0o755)
+                r = self.leave("--logins", answer)
+                self.assertEqual(r.returncode, 0, r)
+                self.assertIn("stop -q kiwi-client-agent.service", self.read("systemctl"))
+                self.assertEqual(self.read("locks"), "-w 60 9\n-w 10 9\n")         # (held from there on)
+                self.assertFalse((self.root / "agent/conf").exists())
+
     def test_hand_edit_after_a_cut(self):
         self.desktop()
         self.assertEqual(self.leave("--logins", "remove", CUT="sudo").returncode, -9)
@@ -1277,8 +1301,13 @@ class Remote(test_kiwiserver.Base):
         with mock.patch.object(cli.remote, "run", side_effect=[b"none\n", b"leaves\n"]) as run:
             rc, out, err = self.run_cli("desktop", "remove", f.path, "desk", "--ssh", "me@192.0.2.1", "--logins", "remove")
         self.assertEqual(rc, 0, err)
-        self.assertIn(" leave || exit", run.call_args.args[1])
+        self.assertIn(" leave --logins remove || exit", run.call_args.args[1])      # (a report may have put its logins there since)
         self.assertNotIn("desk", Path(f.path).read_text())
+        self.assertEqual(self.run_cli("desktop", "add", f.path, "desk")[0], 0)
+        with mock.patch.object(cli.remote, "run", side_effect=[b"none\n", b"leaves\n"]) as run:
+            rc, out, err = self.run_cli("desktop", "remove", f.path, "desk", "--ssh", "me@192.0.2.1")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(" leave --logins keep || exit", run.call_args.args[1])
 
     def test_ssh_retries_after_a_lost_reply(self):
         f = self.manage_fleet()

@@ -43,9 +43,23 @@ lan_comes() {   # SECONDS since the start: may a LAN card still get its address?
 mkdir -p "$W"
 up() { local t; read -r t _ < /proc/uptime; echo "${t%%.*}"; }
 say() { echo "kiwi-away $how, $(up) s: $*"; }
+root_by_network() {
+    grep -qsE ' /sysroot[^ ]* (nfs|cifs|smb3|ceph|glusterfs|fuse.glusterfs)' /proc/mounts || [ -n "$(ls /sys/class/iscsi_session 2>/dev/null)" ] ||
+        grep -qsxE 'tcp|rdma|fc' /sys/class/nvme/*/transport || [ -n "$(ls /sys/block/nbd*/pid 2>/dev/null)" ]
+}
 if [ "$how" = stop ]; then
-    [ ! -e "$W/nm" ] || nmcli connection delete kiwi-away-lan kiwi-away-phone >/dev/null 2>&1
-    rm -f /run/NetworkManager/system-connections/kiwi-away-*.nmconnection "$W/nm"; exit 0
+    [ -e "$W/nm" ] || exit 0
+    rm -f "$W/nm"; ! root_by_network || exit 0
+    timeout 5 nmcli connection delete kiwi-away-lan kiwi-away-phone >/dev/null 2>&1
+    rm -f /run/NetworkManager/system-connections/kiwi-away-*.nmconnection
+    # systemd ends this NetworkManager at the same time and mostly first, and it leaves its cards as they are. The system's own NetworkManager
+    # took such a card for somebody else's: no DNS servers, and its person's own profile unused (lab, 2 Jan 2027). Its notes name the cards
+    for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ "$(systemctl show -P ActiveState nm-initrd.service 2>/dev/null)" = deactivating ] || break; sleep .1; done
+    for n in $(grep -lsxE 'connection-uuid=5d0b8f3e-0c7e-4f0e-9a52-4b1f0a46146[01]' /run/NetworkManager/devices/*); do
+        for c in $(cards); do
+            [ "$(cat "/sys/class/net/$c/ifindex" 2>/dev/null)" = "${n##*/}" ] && ip addr flush dev "$c" && rm -f "$n"     # (with its link: a new one takes seconds)
+        done
+    done; exit 0
 fi
 . clevis-luks-common-functions
 set +e

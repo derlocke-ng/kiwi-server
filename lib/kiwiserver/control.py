@@ -237,7 +237,7 @@ HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,62})$")
 def typed_code(code):
     """A setup code as the screen shows it, however it was typed: groups of four with a hyphen, in small letters."""
     code = (code or "").strip().lower()
-    bare = re.sub(r"[\s.-]", "", code)
+    bare = re.sub(r"[\s.\u2010-\u2015\u2212-]", "", code)
     return "-".join(re.findall("....", bare)) if len(bare) in (8, 12) else code
 
 
@@ -684,7 +684,7 @@ class Control:
         self._several = {}                    # the last restarts of several machines, by their job's id: its meta (_told_down)
         self._unlock_told = {}                # machine -> (when, who): the last unlock run or told of here
         self._reported_at = {}                # machine -> when its last report was taken
-        self._pc_fallback = set()             # (PC, checksum) served from disk while its current home policy is unknown
+        self._pc_fallback = set()             # Each cached policy has a PC, a checksum and an away flag.
         self._asks_from = clock()             # since when this node takes reports (asking)
         self._reported_to = {}                # machine -> (the name of this page it reported to, since when) (reported_to)
         self._login_book, self._login_write = threading.Lock(), threading.Lock()
@@ -13548,7 +13548,7 @@ class Control:
                 seen, argv = self.__dict__.setdefault("_pc_bound_asked", {}), None
                 if now - seen.get(name, -1e12) >= self.PC_BIND_AGAIN:
                     seen[name], argv = now, ["rotate", self.fleet_path, "tang", name]
-            elif have == want and (name, want) in self._pc_fallback:
+            elif have == want and ((name, want, False) in self._pc_fallback or (name, more, True) in self._pc_fallback):
                 continue       # A cached policy proves neither a new binding nor the end of a loan.
             elif have == want and (away == more or not more or facts.get("away_full") == more or awaymod.on_image(facts)):
                 lent, seen = tried.pop(name, None), self.__dict__.setdefault("_pc_bound_asked", {})
@@ -14144,12 +14144,10 @@ class Control:
             else:
                 os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
                 util.write_text(keep, json.dumps(got) + "\n", 0o600)
-            if not away:
-                self._pc_fallback.discard((name, hashlib.sha256(clientagent.policy_bytes(got)).hexdigest()[:12]))
+            self._pc_fallback.discard((name, hashlib.sha256(clientagent.policy_bytes(got)).hexdigest()[:12], away))
             return got
         if isinstance(kept, dict) and kept:
-            if not away:
-                self._pc_fallback.add((name, hashlib.sha256(clientagent.policy_bytes(kept)).hexdigest()[:12]))
+            self._pc_fallback.add((name, hashlib.sha256(clientagent.policy_bytes(kept)).hexdigest()[:12], away))
             return kept
         util.warn("The disk policy for %s%s is unavailable. Its current binding stays. %s" % (name, " away from home" if away else "", why))
         return None

@@ -127,34 +127,58 @@ def keep_line(row):
     return "%s /mnt/%s" % (dev, (row.get("LABEL") or "data").lower() if dev.startswith("LABEL=") else "data")
 
 
-def waiters(mounts, bundle):
-    """Only the checks that modules.ask_for_disks put on the rendered containers count."""
-    waiting = {}
-    for app, names in bundle.module_services.items():
-        for name in names:
-            check = (bundle.compose["services"][name] or {}).get("x-kiwi-check") or ""
-            match = re.search(r"(?:^| && )/usr/local/bin/kiwi-stack mounted (.*)", check)
-            if not match:
-                continue
-            # Stop before a module's own shell expression, even with quoted paths.
-            words = shlex.shlex(match[1], posix=True)
-            words.whitespace_split, words.commenters = True, ""
-            paths = []
-            try:
-                for path in words:
-                    if path == "&&":
-                        break
-                    paths.append(path)
-            except ValueError:
-                continue
-            for path in paths:
-                folder = config.same_place(os.path.normpath(path)) + "/"
-                for _, at, _, _ in mounts:
-                    if folder.startswith(config.same_place(at) + "/"):
-                        apps, services = waiting.setdefault(at, (set(), set()))
-                        apps.add(app)
-                        services.add(name)
-    return {at: ",".join(sorted(apps)) + " " + ",".join(sorted(services)) for at, (apps, services) in waiting.items()}
+def _checked_paths(check):
+    match = re.search(r"(?:^| && )/usr/local/bin/kiwi-stack mounted (.*)", check)
+    if not match:
+        return []
+    # Stop before a module's own shell expression, even with quoted paths.
+    words = shlex.shlex(match[1], posix=True)
+    words.whitespace_split, words.commenters = True, ""
+    paths = []
+    try:
+        for path in words:
+            if path == "&&":
+                break
+            paths.append(path)
+    except ValueError:
+        return []
+    return paths
+
+
+def waiters(mounts, bundle, docker_dir=None):
+    """Count the services that kiwi-stack holds back for each disk and the apps that own them."""
+    waiting, dependents = {}, {}
+    owners = {name: app for app, names in bundle.module_services.items() for name in names}
+    inside = (docker_dir or "/home/user/docker").rstrip("/") + "/"
+    for name in owners:
+        body = bundle.compose["services"][name] or {}
+        if "profiles" in body:
+            continue
+        needs = set(body.get("depends_on") or ())
+        mode = body.get("network_mode") or ""
+        if mode.startswith("service:"):
+            needs.add(mode.split(":", 1)[1])
+        for need in needs:
+            dependents.setdefault(need, set()).add(name)
+        paths = _checked_paths(body.get("x-kiwi-check") or "")
+        paths.extend(v.split(":")[0] for v in body.get("volumes") or [] if isinstance(v, str) and v.startswith(inside))
+        for path in paths:
+            folder = config.same_place(os.path.normpath(path)).rstrip("/") + "/"
+            for _, at, _, _ in mounts:
+                mount = config.same_place(at) + "/"
+                if folder.startswith(mount) or mount.startswith(folder):
+                    waiting.setdefault(at, set()).add(name)
+    out = {}
+    for at, services in waiting.items():
+        todo = list(services)
+        while todo:
+            for name in dependents.get(todo.pop(), ()):
+                if name not in services:
+                    services.add(name)
+                    todo.append(name)
+        apps = {owners[name] for name in services}
+        out[at] = ",".join(sorted(apps)) + " " + ",".join(sorted(services))
+    return out
 
 
 def place(mounts):

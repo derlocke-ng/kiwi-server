@@ -60,6 +60,24 @@ SSD = "ata-Samsung_SSD_870_EVO_1TB_S5Y1NX0R"
 
 
 class TestWhatTheMachineSaid(unittest.TestCase):
+    def test_waiters_follow_the_stack_in_both_mount_directions(self):
+        from types import SimpleNamespace
+        mounts = [("LABEL=data", "/mnt/data", "", False), ("LABEL=extra", "/mnt/data/extra", "", False)]
+        check = "/usr/local/bin/kiwi-stack mounted /var/mnt/data"
+        services = {
+            "web": {"network_mode": "service:proxy"},
+            "proxy": {"depends_on": {"api": {"condition": "service_started"}}},
+            "api": {"depends_on": ["db", "web"]},
+            "db": {"x-kiwi-check": check, "depends_on": ["other"]},
+            "other": {"x-kiwi-check": check + "2"},
+            "spare": {"profiles": ["ready"], "depends_on": ["db"], "x-kiwi-check": check},
+        }
+        bundle = SimpleNamespace(compose={"services": services}, module_services={
+            "cloud": ["web", "proxy"], "git": ["api", "db"], "unused": ["other", "spare"]})
+        for at in ("/mnt/data", "/mnt/data/extra"):
+            with self.subTest(at=at):
+                self.assertEqual(datadisk.waiters(mounts, bundle).get(at), "cloud,git api,db,proxy,web")
+
     def test_only_the_mount_check_is_read_as_paths(self):
         from types import SimpleNamespace
         mounts = [("LABEL=data", "/mnt/data", "", False)]

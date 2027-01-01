@@ -213,6 +213,12 @@ def signout_words(waits):
                     for host, _, app in (key.partition("/") for key in waits or [])) or "Kiwi will check the apps again."
 
 
+def _pid(value):
+    if not isinstance(value, str) or not peoplemod.ID.fullmatch(value):
+        raise KiwiError("Kiwi could not check the account ID.")
+    return value
+
+
 def leaving(recs):
     """Those of `recs` without an account, for Controllers: Accounts lists the others."""
     return [x for x in recs or [] if not any(s["key"] == "account" for s in x["steps"])]
@@ -583,7 +589,11 @@ class Offboarding:
         # record says so: `also`)
         also = [s["key"] for s in v["steps"] if s.get("with") in chosen and s["key"] not in chosen]
         chosen += also
-        steps = [{"key": "account", "title": "Account", "state": "waiting"}] if v["account"] else []
+        steps = []
+        if v["account"]:
+            entry = self._entry(name, fresh=True)
+            pid = ((entry or {}).get("uuid") or [""])[0]
+            steps.append({"key": "account", "title": "Account", "state": "waiting", "pid": pid})
         steps += [{"key": "controller:%s" % c["name"], "title": c["name"], "state": "waiting"} for c in v["controllers"]]
         steps += [{"key": "device:%s" % d, "title": d, "state": "waiting"} for d in v["devices"]]
         gives, left = self._gives(v, over)
@@ -738,18 +748,25 @@ class Offboarding:
         """Disable the account, remove its roles and return its id for the apps' replies."""
         name = rec["name"]
         self.c.sessions_end(name, "offboarded")
-        entry = self._entry(name)
+        step = next((s for s in rec.get("steps", ()) if s["key"] == "account"), {})
+        entry = self._entry(name, fresh=True)
         if entry is None:
-            return ""
+            return _pid(step.get("pid"))
         pid = (entry.get("uuid") or [""])[0]
         try:
             answer = self.c.accounts("disable", name, user=rec["by"])
         except KiwiError:
             if self._entry(name, fresh=True) is None:
-                return pid
+                return _pid(pid)
             raise
-        if answer and answer.get("active"):
+        if not isinstance(answer, dict) or answer.get("name", name) != name or type(answer.get("active")) is not bool:
+            raise KiwiError("Kiwi could not confirm that the account is disabled.")
+        if answer["active"]:
             raise KiwiError("The account is still active.")
+        pid = _pid(answer.get("id", pid))
+        if step and pid != step.get("pid"):
+            # Removing a role can fail, and the account may disappear before the retry.
+            self._step(name, "account", only="waiting", pid=pid)
         for group in self._role_groups(name):
             self.c.accounts("member", group, name, "off", user=rec["by"])
         return pid
@@ -758,7 +775,8 @@ class Offboarding:
         """Read the background worker's receipts without waiting for any machine or holding the record lock."""
         now = int(self.c.clock())
         since = s.get("disabled", s.get("at", now))
-        confirmed = s["state"] == "ok" and "disabled" in s
+        pid = s.get("pid", "")
+        confirmed = s["state"] == "ok" and "disabled" in s and bool(pid)
         opened, hand, actions = {}, [], {}
         # A machine can disappear between the choice of a recipient and the first check.
         waiting = set(s.get("waits") or [])
@@ -767,8 +785,11 @@ class Offboarding:
                 app, _, host = step["key"][5:].partition("@")
                 waiting.add("%s/%s" % (host, app))
         try:
+            if not pid:
+                entry = self._entry(rec["name"], fresh=True)
+                pid = _pid(((entry or {}).get("uuid") or [""])[0])
             kept = fleetstate.read(self.c.fleet_dir, strict=True).get("people") or {}
-            if peoplemod.enabled_again(kept, rec["name"], s.get("pid")):
+            if peoplemod.enabled_again(kept, rec["name"], pid):
                 self._step(rec["name"], "account", only=s["state"], state="failed", disabled=None, waits=[], at=now,
                            why="", error="The account was enabled again.")
                 return
@@ -777,7 +798,7 @@ class Offboarding:
             fleet, _, unknown = self.c.with_apps()
             hosts = [h for h in fleet.hosts.values() if h.name not in unknown]
             peoplemod.connected(fleet, hosts)
-            left = peoplemod.pending_ends(kept, peoplemod.apps(hosts), rec["name"], s.get("pid"), waiting, opened)
+            left = peoplemod.pending_ends(kept, peoplemod.apps(hosts), rec["name"], pid, waiting, opened)
             for key, reason in opened.items():
                 host, _, app = key.partition("/")
                 if app == "vault" and reason == "byhand":
@@ -796,7 +817,7 @@ class Offboarding:
             if confirmed:
                 return
             left = sorted(waiting) or None
-        change = dict(disabled=since, pid=s.get("pid", ""), waits=left, why="", error="")
+        change = dict(disabled=since, pid=pid, waits=left, why="", error="")
         if actions or s.get("actions"):
             change["actions"] = actions
         if left == []:

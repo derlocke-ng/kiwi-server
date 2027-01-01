@@ -221,9 +221,29 @@ class TestClients(Clients, tk.Base):
         self.assertNotEqual(json.loads(self.saved().read_bytes())["client"], "git-lime")
         self.assertEqual(json.loads(self.saved(host="pear").read_bytes())["client"], "git-lime")
 
+    def test_sign_ins_lists_both_kinds_and_needs_a_readable_fleet(self):
+        self.seed()
+        self.seed(public=True)
+        self.assertEqual(oauth.sign_ins(self.f.path), {("lime", "git", False), ("lime", "git", True)})
+        self.assertEqual(oauth.sign_ins(self.f.path + ".missing"), set())
+
+    def test_legacy_pieces_cannot_release_a_moved_client(self):
+        from kiwiserver import control, pieces
+        self.moved()
+        self.network(second=["git"])
+        self.seed(host="pear")
+        c = control.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"))
+        with mock.patch.object(pieces, "read_sums", return_value={"plain": "a", "secret": "b", "print": "c"}):
+            c._note_runs("pear", dict(agent=pieces.WHOLE_AGENT, runs=["a", "b"]))
+        state = cli.fleet_state(self.f)
+        self.assertEqual(state["rendered"]["pear"], "c")
+        oauth.settle(self.f)
+        self.assertTrue((self.idp[False].path / "git-lime").exists())
+        self.assertEqual(state[oauth.LEFT]["lime/git"]["status"], ["pear"])
+
     def test_restart_between_apply_and_cleanup(self):
         self.moved()
-        cli.change_state(self.f, lambda state: oauth.applied(state, "pear", []))
+        cli.change_state(self.f, lambda state: oauth.applied(state, "pear", [], {}))
         secret = self.apply_secret()
         self.assertTrue(secret)
         self.assertNotEqual(secret, "private-oauth")
@@ -231,7 +251,7 @@ class TestClients(Clients, tk.Base):
 
     def test_partial_settings_cannot_release_a_cleanup_copy(self):
         self.moved()
-        cli.change_state(self.f, lambda state: oauth.applied(state, "pear", []))
+        cli.change_state(self.f, lambda state: oauth.applied(state, "pear", [], {}))
         fleet = config.Fleet.load(self.f.path)
         hosts = recovery._resolved(fleet, self.roles, self.ms)
         del hosts["pear"]
@@ -252,7 +272,7 @@ class TestClients(Clients, tk.Base):
 
     def test_partial_settings_cannot_return_a_secret_on_connect(self):
         self.moved()
-        cli.change_state(self.f, lambda state: oauth.applied(state, "pear", []))
+        cli.change_state(self.f, lambda state: oauth.applied(state, "pear", [], {}))
         self.saved(host="pear").unlink()
         hosts = recovery._resolved(config.Fleet.load(self.f.path), self.roles, self.ms)
         del hosts["pear"]
@@ -514,6 +534,18 @@ class TestClients(Clients, tk.Base):
         saved = json.loads(self.saved().read_bytes())
         self.assertNotEqual(saved["secret"], "private-oauth")
         self.assertEqual((self.idp[False].path / saved["client"]).read_text().strip(), saved["secret"])
+
+    def test_unsaved_origin_keeps_the_cleanup_copy_hidden(self):
+        self.seed()
+        copy = self.saved(host="pear")
+        original = self.saved().read_bytes() + b"\r\n"
+        copy.write_bytes(original)
+        ended = oauth.left(self.f, self.ms, "pear")
+        cli.change_state(self.f, lambda state: oauth.departed(state, ended))
+        with mock.patch.object(store.Store, "sync", side_effect=OSError), self.assertRaises(OSError):
+            oauth.connected(self.f, "lime", "git", False, dict(client="git-lime_2"))
+        self.assertIsNone(oauth.account(self.f, "pear", "git"))
+        self.assertEqual(copy.read_bytes(), original)
 
     def test_adding_origin_does_not_confirm_a_missing_machine(self):
         self.network(["git"])
@@ -1133,6 +1165,26 @@ class TestEncrypted(Clients, tk.StoreBase):
     def reopen(self):
         for op in ("lock", "unlock"):
             self.assertEqual(self.run_cli("secrets", op, self.f.path)[0], 0, op)
+
+    def test_failed_delete_keeps_the_cleanup_copy_after_restart(self):
+        self.enterContext(mock.patch.object(store, "screen_watcher", return_value=False))
+        self.enterContext(mock.patch.dict(os.environ, XDG_CONFIG_HOME=os.path.join(self.tmp, "config"), HOME=self.tmp))
+        self.seed()
+        self.saved(host="pear").write_bytes(self.saved().read_bytes())
+        self.init()
+        for name in ("lime", "pear"):
+            ended = oauth.left(self.f, self.ms, name)
+            cli.change_state(self.f, lambda state: oauth.departed(state, ended))
+        (self.idp[False].path / "down").touch()
+        vault = store.Store.for_fleet(self.f.path)
+        sync = mock.Mock(wraps=vault.sync)
+        oauth.settle(self.f, sync=sync)
+        self.assertIn("oauth-delete", self.calls[0])
+        vault._discard(vault.runtime())
+        self.reopen()
+        self.assertIsNone(oauth.account(self.f, "pear", "git"))
+        self.assertEqual(json.loads(self.saved(host="pear").read_bytes())["origin"], "lime")
+        sync.assert_called_once()
 
     def test_a_second_client_survives_reopening_the_store(self):
         self.enterContext(mock.patch.object(store, "screen_watcher", return_value=False))

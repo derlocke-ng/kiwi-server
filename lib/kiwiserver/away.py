@@ -368,16 +368,11 @@ def switch(fleet, servers, ring, on, roles=None, ms=None, note=lambda: None):
         fresh.preview_secrets()
         names.assign(fresh, ms)
         roles = roles or rolesmod.discover()
-
-        def resolve(h):
-            if h.role not in roles:
-                raise KiwiError("%s: unknown role %s" % (h.name, h.role))
-            rolesmod.resolve_settings(roles[h.role], h, ms)
         errors = cli.check(fresh, roles, ms, fresh.hosts.values(), strict=False)
     if errors:
         raise KiwiError(errors[0])
     if on:
-        check_ports(fresh, unlock.ring_servers(fresh, resolve))
+        check_ports(fresh, unlock.ring_servers(fresh, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms)))
     note()
     util.write_text(fleet.path, text, 0o600)
     server.module_settings.setdefault("tang", {})["public"] = now

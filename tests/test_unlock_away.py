@@ -225,6 +225,13 @@ class TestTheSwitch(Base):
         need, _failed = away.switch(f, self.servers(f), "infra", False)
         self.assertEqual((need, sorted(self.ran)), (["papaya", "sorbet", "tart"], [("sorbet", []), ("tart", [])]))
 
+    def test_a_machine_with_an_unknown_role_is_named(self):
+        f = self.public(on=False)
+        servers, raw = self.servers(f), f.raw
+        raw["hosts"]["nectarine"] = {"role": "gatway", "network": {"dhcp": True}, "disk": "/dev/sda"}
+        with self.assertRaisesRegex(KiwiError, "nectarine.*unknown role"):
+            away.switch(self.fleet(raw), servers, "infra", True)
+
     def test_a_master_that_cannot_be_told_is_told_later(self):
         f = self.public()
         away.tell_ports(f, self.servers(f))

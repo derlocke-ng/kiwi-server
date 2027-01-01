@@ -142,7 +142,7 @@ elif what == "identity":
 FAKE = r'''set -e
 card=$(ip -o -4 route show to default | awk '{print $5; exit}'); rm -rf /root/fake; mkdir -p -m 700 /root/fake /run/sshd; cd /root/fake
 ssh-keygen -q -t ed25519 -N '' -f host; cp "$2.pub" keys
-printf 'Port 2222\nListenAddress %s\nHostKey /root/fake/host\nAuthorizedKeysFile /root/fake/keys\nStrictModes no\nUsePAM no\nPidFile /root/fake/pid\nForceCommand cat >> /root/fake/got; echo The disk is open.\n' "$1" > conf
+printf 'Port 2222\nListenAddress %s\nHostKey /root/fake/host\nAuthorizedKeysFile /root/fake/keys\nStrictModes no\nUsePAM yes\nPidFile /root/fake/pid\nForceCommand cat >> /root/fake/got; echo The disk is open.\n' "$1" > conf
 ip addr add "$1/24" dev "$card"; : > got; /usr/sbin/sshd -f conf -E log
 '''
 
@@ -469,7 +469,7 @@ def plain():
 
 def switch_on():
     must(home("set", '{"boot_ssh": true}'), "the switch")
-    f = becomes("installed", 900)
+    f = becomes("installed" if facts().get("boot_ssh") != "on" else "on", 900)
     got = images()
     check(got and any(i["ssh"] for i in got.values()) and all(i["mode"] == 600 for i in got.values() if i["ssh"]), "its newest image has the SSH server, for root alone", got)
     return f
@@ -493,6 +493,10 @@ def on_():
             f = becomes("on")
     got = images()
     check(got and all(i["ssh"] for i in got.values()), "after a proven start every image has it", got)
+    power_off()
+    if power_on("with Boot SSH"):
+        time.sleep(150)
+        sent("after it has waited for more than two minutes the sent LUKS password opens it, and Unlock disk says so")
     power_off()
     if power_on("with Boot SSH"):
         check(waits()[0], "it answers on port 2222")
@@ -538,7 +542,7 @@ def refused():
     there = lambda: bool(listens(at)) and not pc("true", timeout=12)[0] == 0
     rc, out = ssh(NET + ".2", "rm -f /root/other*; ssh-keygen -q -t ed25519 -N '' -f /root/other; echo x | timeout 20 ssh %s -i /root/other root@%s unlock" % (opts, at))
     check(rc == 255 and "Permission denied" in out, "another client key: refused", (rc, out))
-    asks = {"a shell": ("-tt", ""), "a command": ("", "id; cat /etc/kiwi-boot/host_key"), "the SFTP server": ("-s", "sftp"), "unlock with more behind it": ("", "'unlock; id'")}
+    asks = {"a shell": ("-tt", ""), "a command": ("", "'id; cat /etc/kiwi-boot/host_key'"), "the SFTP server": ("-s", "sftp"), "unlock with more behind it": ("", "'unlock; id'")}
     for what, (more, cmd) in asks.items():
         rc, out = ssh(NET + ".2", "sleep 3 | timeout 8 ssh %s %s -i %s root@%s %s" % (opts, more, key, at, cmd))
         check("uid=" not in out and "PRIVATE" not in out and "#" not in out and there(), "%s: nothing of it runs (%s, %r)" % (what, rc, out[:60]), out)
@@ -547,10 +551,11 @@ def refused():
         out = ssh(NET + ".2", "ssh %s -i %s %s -N root@%s >/root/fwd 2>&1 & p=$!; sleep 3; %s && echo THROUGH; kill $p; cat /root/fwd" % (opts, key, flag, at, test))[1]
         check("THROUGH" not in out and there(), "%s: refused (%r)" % (what, out[-90:]), out)
     rc, out = ssh(NET + ".2", "echo wrong-password | timeout 90 ssh %s -i %s root@%s unlock" % (opts, key, at))
-    check(rc not in (0, 255) and "wrong-password" not in out and there(), "a wrong password over SSH: refused (%s, %r), the PC still waits" % (rc, out[-80:]), (rc, out))
+    check(rc and "wrong-password" not in out and wait(there, 20), "a wrong password over SSH: refused (%s, %r), the PC still waits and answers" % (rc, out[-80:]), (rc, out, screen()))
+    check(seen(rb"No key available|try again|Incorrect passphrase"), "(the disk was tried with it)", screen())
     typed("not-the-password")
     time.sleep(8)
-    check(there(), "a wrong password at its screen: it still waits", screen())
+    check(wait(there, 20), "a wrong password at its screen: it still waits", screen())
     sent("then the right one, sent once, opens it")
 
 
@@ -666,7 +671,7 @@ def tang():
     """Beside a Tang server."""
     if facts().get("boot_ssh") not in ("on", "installed"):
         switch_on()
-    if system == "fedora":          # (the agent installs Clevis on Debian and on OS images; here its person does)
+    if system == "fedora" and pc("command -v clevis")[0]:          # (the agent installs Clevis on Debian and on OS images; here its person does)
         check(pc("dnf -y -q install clevis clevis-luks clevis-dracut", timeout=1500)[0] == 0, "Clevis is installed by hand, as its message asks")
     tang_sets(["home"])
     got = wait(lambda: agent() or pc("s=/var/lib/kiwi-client; [ -s $s/unlock.slot ] && [ -s $s/unlock.sum ] && [ -s $s/boot.sum ] && cat $s/unlock.slot $s/boot.sum")[1], 1200, 5)

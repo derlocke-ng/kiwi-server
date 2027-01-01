@@ -45,15 +45,13 @@ def cut(what):       # (a power cut right after it)
     if there("cut." + what): os.remove(at + "/cut." + what); os.kill(os.getppid(), 9)
 if a[0] == "encrypt" and sys.stdin.read() == "x":
     print(fake_token.token(json.loads(a[2])))
-elif a[0] == "decrypt":
-    sys.exit(0 if fake_token.opens(sys.stdin.read(), lambda p: not there("silent.new")) else 1)
 elif a[0] == "encrypt":
     if there("breaks"): open(at + "/broken.dump", "w")       # (the room is measured with this: the dump after it breaks off)
     jwe = fake_token.token(json.loads(a[2]))
     print(jwe.ljust(int(open(at + "/size.new").read()) if there("size.new") else size, "j"))
 elif a[0] == "decrypt":     # (the one for away from home answers nobody until a person opened it, or it is Automatic there)
     url = lambda pin: not there("public") if "vpn.example.org" in pin["url"] else there("silent")
-    sys.exit(0 if fake_token.opens(sys.stdin.read().split(".")[0] + ".", lambda pin: not url(pin)) else 1)
+    sys.exit(0 if fake_token.opens(sys.stdin.read().split(".")[0] + ".", lambda pin: not url(pin) and not there("silent.new")) else 1)
 elif a[:2] == ["token", "export"]:
     print("j" * size)
 elif a[0] == "luks" and a[1] == "list":

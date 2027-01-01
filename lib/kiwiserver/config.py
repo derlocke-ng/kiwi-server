@@ -1069,7 +1069,7 @@ class Fleet:
             self.warnings += [] if errs else accessmod.lan_problems(lan, mesh, ranges=self.ranges_in_use())
 
     # what a standby does not take from its master: it is a machine of its own there
-    STANDBY_OWN = ("standby", "vps", "disk", "mac", "network", "install", "unlock")
+    STANDBY_OWN = ("standby", "vps", "disk", "mac", "network", "install", "unlock", "auto_data_disk")
 
     def _add_standby(self, primary, name, over):
         """A machine that renders as `primary` (same name on the mesh, stack, secrets and WireGuard

@@ -13,7 +13,16 @@ from kiwiserver import backup, facts, health, ui, util
 
 
 class Render(test_kiwiserver.Base):
-    def test_only_the_containers_with_the_check_wait(self):
+    def test_a_disk_inside_the_stack_directory(self):
+        node = self.node_cloud(runtime="docker", modules=["vpn-client", "reverse-proxy", "cloud"])
+        node["docker_dir"] = "/srv/stack"
+        host = {"role": "node", "node": node, "mounts": ["LABEL=old /srv/stack/knnc-data/photos"]}
+        fleet = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": host}})
+        script, _ = self.full_script(fleet, "fig")
+        line = next(s for s in script.splitlines() if s.strip().startswith("declare -A KS_DISK_APPS="))
+        self.assertIn("['/srv/stack/knnc-data/photos']='cloud nextcloud-aio-apache,nextcloud-aio-nextcloud,nextcloud-aio-notify-push'", line)
+
+    def test_the_containers_with_the_check_and_their_dependents_wait(self):
         node = self.node_cloud(runtime="docker", cloud={"admin_password": "a", "nextcloud_datadir": "/mnt/data/files",
                                                        "shared_folders": {"Photos": "/var/mnt/photos"}})
         node["modules"] = ["vpn-client", "reverse-proxy", "cloud", "backup-server"]
@@ -22,8 +31,9 @@ class Render(test_kiwiserver.Base):
         fleet = self.fleet({"defaults": self.base_defaults(), "hosts": {"fig": host}})
         script, _ = self.full_script(fleet, "fig")
         line = next(s for s in script.splitlines() if s.strip().startswith("declare -A KS_DISK_APPS="))
-        self.assertIn("['/mnt/data']='cloud nextcloud-aio-nextcloud'", line)
-        self.assertIn("['/mnt/photos']='backup-server,cloud kn-backup-server,nextcloud-aio-nextcloud'", line)
+        waiting = "nextcloud-aio-apache,nextcloud-aio-nextcloud,nextcloud-aio-notify-push"
+        self.assertIn("['/mnt/data']='cloud %s'" % waiting, line)
+        self.assertIn("['/mnt/photos']='backup-server,cloud kn-backup-server,%s'" % waiting, line)
         self.assertNotIn("['/mnt/dat']=", line)
 
     def test_every_app_waits_for_the_disk_the_stack_is_on(self):

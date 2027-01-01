@@ -237,7 +237,7 @@ HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,62})$")
 def typed_code(code):
     """A setup code as the screen shows it, however it was typed: groups of four with a hyphen, in small letters."""
     code = (code or "").strip().lower()
-    bare = re.sub(r"[\s.-]", "", code)
+    bare = re.sub(r"[\s.\u2010-\u2015\u2212-]", "", code)
     return "-".join(re.findall("....", bare)) if len(bare) in (8, 12) else code
 
 
@@ -684,7 +684,7 @@ class Control:
         self._several = {}                    # the last restarts of several machines, by their job's id: its meta (_told_down)
         self._unlock_told = {}                # machine -> (when, who): the last unlock run or told of here
         self._reported_at = {}                # machine -> when its last report was taken
-        self._pc_fallback = set()             # (PC, checksum) served from disk while its current home policy is unknown
+        self._pc_fallback = set()             # Each cached policy has a PC, a checksum and an away flag.
         self._asks_from = clock()             # since when this node takes reports (asking)
         self._reported_to = {}                # machine -> (the name of this page it reported to, since when) (reported_to)
         self._login_book, self._login_write = threading.Lock(), threading.Lock()
@@ -713,6 +713,7 @@ class Control:
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
         self._pieces_stamp = None             # the network as it was when they were made last
         self._pieces_missing = set()          # the machines whose bundles could not be made at the last run
+        self._disks_first = {}                # a new machine whose disks are looked at before it gets its role: [until when (time.monotonic), the job]
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self.skips = updateskip.Skips(self.dir)
         self._skip_reported = {}
@@ -12473,12 +12474,12 @@ class Control:
 
     def changes(self):
         """A mark that moves whenever something a page shows has changed: the last look, the
-        fleet as the pages know it, a job, the audit log, the applies that wait for their machine, who has not reported yet.
+        fleet as the pages know it, a job, the audit log, the applies that wait for their machine, who has not reported yet, an offboarding's steps.
         File times only, so it is cheap: the pages' event stream asks for it every second."""
         mark = []
         for path in (os.path.join(self.run, "status.json"), os.path.join(self.run, "fleet.json"),
                      os.path.join(self.dir, "audit.jsonl"), self._waiting_path(), os.path.join(self.dir, "queue.json"),
-                     os.path.join(self.fleet_dir, ".kiwi-state.json")):
+                     os.path.join(self.dir, "offboard.json"), os.path.join(self.fleet_dir, ".kiwi-state.json")):
             try:
                 st = os.stat(path)
                 mark.append("%d.%d" % (st.st_mtime_ns, st.st_size))
@@ -12908,7 +12909,7 @@ class Control:
             return None
         if self._master_key(name, "keeps_its_key"):        # (a change of its WireGuard key that did not end: its pieces have the other one)
             return None
-        if self._older_than_its_task(name):
+        if self._older_than_its_task(name) or self._disk_check_open(name):
             return None
         sums = pieces.read_sums(self.pieces_dir, name)
         key = self._agent_keys().get(name)
@@ -12919,6 +12920,18 @@ class Control:
         window = sums.get("window") if re.fullmatch(r"[A-Za-z,]+@\d\d:\d\d\+\d+", str(sums.get("window") or "")) else "-"
         return "want %s %s %d %s %s %s" % (sums["plain"], sums["secret"], at, how, window,
                                            pieces.want_signature(key, name, sums["plain"], sums["secret"], at, how, window))
+
+    DISKS_FIRST = 900       # seconds a new machine's role waits for the look at its disks at most
+
+    def _disk_check_open(self, name):
+        """Does the look at a new machine's disks wait or run (_back)? Its role named now would start its apps on the system disk, and the
+        apply that follows would move them to the empty one without their files (the lab, 1 Jan 2027: the agent took the role within the same
+        minute). One that cannot be reached over SSH gets its role once that job has failed, at the latest after DISKS_FIRST."""
+        until, job = self._disks_first.get(name) or (0, None)
+        if time.monotonic() < until and (not job or (self.job(job) or {}).get("state") in ("waiting", "running")):
+            return True
+        self._disks_first.pop(name, None)
+        return False
 
     def _older_than_its_task(self, name):
         """Has the network changed since this machine's pieces were made, and a task of it begun since? An apply gives it the network
@@ -13551,7 +13564,8 @@ class Control:
                 seen, argv = self.__dict__.setdefault("_pc_bound_asked", {}), None
                 if now - seen.get(name, -1e12) >= self.PC_BIND_AGAIN:
                     seen[name], argv = now, ["rotate", self.fleet_path, "tang", name]
-            elif have == want and (name, want) in self._pc_fallback:
+            elif have == want and ((name, want, False) in self._pc_fallback or (name, more, True) in self._pc_fallback
+                                   and facts.get("away_full") != more and not awaymod.on_image(facts)):
                 continue       # A cached policy proves neither a new binding nor the end of a loan.
             elif have == want and (away == more or not more or facts.get("away_full") == more or awaymod.on_image(facts)):
                 lent, seen = tried.pop(name, None), self.__dict__.setdefault("_pc_bound_asked", {})
@@ -14147,12 +14161,10 @@ class Control:
             else:
                 os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
                 util.write_text(keep, json.dumps(got) + "\n", 0o600)
-            if not away:
-                self._pc_fallback.discard((name, hashlib.sha256(clientagent.policy_bytes(got)).hexdigest()[:12]))
+            self._pc_fallback.discard((name, hashlib.sha256(clientagent.policy_bytes(got)).hexdigest()[:12], away))
             return got
         if isinstance(kept, dict) and kept:
-            if not away:
-                self._pc_fallback.add((name, hashlib.sha256(clientagent.policy_bytes(kept)).hexdigest()[:12]))
+            self._pc_fallback.add((name, hashlib.sha256(clientagent.policy_bytes(kept)).hexdigest()[:12], away))
             return kept
         util.warn("The disk policy for %s%s is unavailable. Its current binding stays. %s" % (name, " away from home" if away else "", why))
         return None
@@ -15423,6 +15435,8 @@ class Control:
                 if h and h.data_disk_pending and self.restored() is None:
                     state = fleetstate.read(self.fleet_dir, strict=True)
                     media = not any(name in (state.get(k) or {}) for k in ("applied", "rendered"))
+            if media:               # (before this report is answered: the answer would name the role made without the disk)
+                self._disks_first[name] = [time.monotonic() + self.DISKS_FIRST, None]
         self._note_runs(name, engine, boot)
         self._note_role_failed(name, body)
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
@@ -15875,8 +15889,11 @@ class Control:
     def _back(self, name, media=False):
         if media:
             try:
-                self.start("apply", [name], user="control", why="auto_data_disk")
+                job = self.start("apply", [name], user="control", why="auto_data_disk")
+                if name in self._disks_first:
+                    self._disks_first[name][1] = job
             except (KiwiError, OSError):
+                self._disks_first.pop(name, None)
                 util.warn("Kiwi could not start the disk check for %s." % name)
         with self._book:
             if name in self._coming:

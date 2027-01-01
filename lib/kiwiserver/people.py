@@ -555,7 +555,8 @@ def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=N
         # A later Disable may still be a name. Resolve it again in case the name changed hands.
         if send["back"] and (kept.get("asked") or {}).get("off"):
             unknown = refresh()
-            kept = state()[key]
+            # A missing read must not lose the disable that triggered this check.
+            kept = state().get(key) or kept
         # While the directory is away undo the grant to the ID we just sent. Leave the request pending.
         off = (kept.get("asked") or {}).get("off") or ()
         stop = {pid: who for pid, who in send["back"].items() if pid in off or who["name"] in off}
@@ -564,8 +565,8 @@ def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=N
             kept = deliver(found, dict(kept, back={}, gone=gone | stop))
     elif ask_now and kept.get("back"):
         # A new app has no receipt yet, even if the directory could confirm none of the IDs.
-        change(lambda s: [s[key].setdefault("apps", {}).setdefault(n, {"since": int(now)}) for n in names])
-        kept = state()[key]
+        change(lambda s: [s.setdefault(key, {}).setdefault("apps", {}).setdefault(n, {"since": int(now)}) for n in names])
+        kept = state().get(key) or {}
     return dict(status(kept, found), unknown=unknown)
 
 

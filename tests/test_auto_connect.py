@@ -949,6 +949,29 @@ class TestTheAgent(Harness):
             self.look(now, quick=True)
         self.assertEqual(self.read("state/exit"), "b\n")
 
+    def test_only_the_owner_can_read_the_temporary_policy_before_chmod(self):
+        body = self.script[self.script.index("ks_put() {"):self.script.index("forget() {")]
+        body += r'''
+umask 022
+st=$PWD/state
+touch "$st/vpn.ready"
+ks_text() { echo '{}'; }
+chmod() {
+    case "$2" in */network.json.new) stat -c %a "$2" ;; esac
+    command chmod "$@"
+}
+ks_put '{}' quiet
+ks_afresh
+ks_look
+echo old > sys/kiwi-killswitch/network.json.new
+rm() { return 1; }
+! ks_put '{"locked":true}' quiet
+'''
+        r = subprocess.run(["bash"], input=body, cwd=self.t, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read("sys/kiwi-killswitch/network.json.new"), "old\n")
+        self.assertEqual(r.stdout.splitlines(), ["600"] * 3, r.stderr)
+
     def test_the_kill_switchs_file_is_mended_when_it_is_not_as_the_agent_wrote_it(self):
         """The agent compared what it wanted with what it remembered having written, and only looked whether the file was
         empty: another valid file put in its place (default off, not locked), and a symbolic link, were still there after
@@ -2014,8 +2037,10 @@ class TestTheAgent(Harness):
         self.look(1015)
         self.assertIn("the kill switch is set aside on this computer (kiwi-killswitch panic)", self.read("logged"))
         self.assertEqual(self.read("active"), "")                               # off: its connections down
+        os.chmod(path, 0o644)
         self.w("state/near", "mango bWFuZ28= cHNr 10.10.0.30 192.168.1.30:51830 192.168.1.1\n")      # what would put a node into the file
         self.run_agent("forget")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
         self.apply()
         self.look(1030)
         self.assertEqual(self.read("sys/kiwi-killswitch/network.json"), before)     # byte for byte as it was

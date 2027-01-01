@@ -468,6 +468,25 @@ class TestRemovedOrStolen(Base):
 
 
 class TestACopiedHeader(Base):
+    def test_servers_change_as_rotation_finishes(self):
+        name, u = "dev-1", {"rings": ["home", "infra"]}
+        f = self.public(pcs={name: ("10.8.20.2", u)})
+        servers = self.servers(f)
+        rotate.pc_tang(f, name, u, servers, say=lambda *_a: None)
+        home, _ = tangkeys.unlock_json(f, tangkeys.RENEWED)[name]
+        clientagent.keep(self.tmp, name, ("bound_to " + home).encode())
+
+        def change(*args):
+            tangkeys.keep_applied(f)
+            f.raw["clients"][name]["unlock"] = {"rings": ["home"]}
+            self.assertIn(name, tangkeys.bound(f, "infra"))
+
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.tmp), mock.patch.object(tangkeys, "unlend", change):
+            rotate.pc_tang_done(f, name, u, servers, say=lambda *_a: None)
+        self.assertEqual(tangkeys.bound_to(f)[name], tangkeys.named_on(f, dict(u, threshold=2)))
+        tangkeys.applied_now(f, name, {"rings": ["home"]})
+        self.assertNotIn(name, tangkeys.bound(f, "infra"))
+
     def test_the_public_key_must_be_fresh_too(self):
         f = self.public()
         s = self.servers(f)

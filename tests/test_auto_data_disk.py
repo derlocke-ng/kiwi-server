@@ -149,6 +149,31 @@ class FirstApply(test_kiwiserver.Base):
                 self.assertIn("mounts", self.apply())
                 self.assertIn("# Our gateway.", util.read_text(self.f.path))
 
+    def test_an_empty_block_and_a_loose_comma_are_followed(self):
+        from kiwiserver import fleettext
+        empty = "hosts:\n  pear:   # mine\n    role: node\n    node:\n  fig:\n    role: node\n"
+        got = fleettext.change(empty, ["hosts", "pear", "node", "docker_dir"], "/mnt/data/docker")
+        self.assertEqual(yaml.safe_load(got)["hosts"], {"pear": {"role": "node", "node": {"docker_dir": "/mnt/data/docker"}}, "fig": {"role": "node"}})
+        self.assertIn("# mine", got)
+        deep = fleettext.change(empty, ["hosts", "pear", "node", "downloader", "download_dir"], "/mnt/data/downloads")
+        self.assertEqual(yaml.safe_load(deep)["hosts"]["pear"]["node"], {"downloader": {"download_dir": "/mnt/data/downloads"}})
+        loose = "hosts:\n  pear: {auto_data_disk: true , role: node}   # mine\n"
+        got = fleettext.change(loose, ["hosts", "pear", "auto_data_disk"], None)
+        self.assertEqual(yaml.safe_load(got), {"hosts": {"pear": {"role": "node"}}})
+        self.assertIn("# mine", got)
+
+    def test_a_network_with_an_error_is_told_before_any_look(self):
+        self.host["hostname"] = "not a name"
+        self.f = self.fleet(self.net)
+        before = util.read_text(self.f.path)
+        with mock.patch.object(remote, "reach", lambda h, override: override), mock.patch.object(remote, "run", self.reply):
+            self.run_cli("apply", self.f.path, "pear", "--ssh", "core@pear")
+        self.assertEqual(self.asked, [])
+        self.assertEqual(util.read_text(self.f.path), before)
+
+    def test_a_standby_takes_no_switch_from_its_master(self):
+        self.assertIn("auto_data_disk", config.Fleet.STANDBY_OWN)
+
     def test_bad_read_or_timeout_leaves_the_disk_alone(self):
         for result in (b"unreadable\n", util.KiwiError("time limit")):
             with self.subTest(result=result), mock.patch.object(util, "warn") as warn:
@@ -356,7 +381,7 @@ class FirstApply(test_kiwiserver.Base):
             self.assertIn("auto_data_disk", util.read_text(self.f.path))
 
     def test_downloader_settings_must_be_a_mapping(self):
-        for value in ("bad", ["downloads"], True, False, [], None):
+        for value in ("bad", ["downloads"], True, False, []):
             with self.subTest(value=value), mock.patch.object(remote, "run") as run:
                 self.node["downloader"] = value
                 self.f = self.fleet(self.net)
@@ -367,6 +392,11 @@ class FirstApply(test_kiwiserver.Base):
                 self.assertNotIn("Traceback", err)
                 run.assert_not_called()
                 self.assertEqual(util.read_text(self.f.path), before)
+
+    def test_an_empty_downloader_block_gets_its_folder(self):
+        self.node["downloader"] = None
+        self.f = self.fleet(self.net)
+        self.assertEqual(self.apply()["node"]["downloader"], {"download_dir": "/mnt/data/downloads"})
 
     def test_protected_machines_never_get_a_disk(self):
         cases = [{"applied": {"pear": 1}}, {"adopted": {"pear": 1}}, {"lost": {"pear": 1}},
@@ -465,6 +495,48 @@ class FirstApply(test_kiwiserver.Base):
             self.assertIn("app folders", out)
             self.assertNotIn("auto_data_disk", util.read_text(self.f.path))
             self.assertNotIn("mounts", util.read_text(self.f.path))
+
+    def test_a_new_machine_gets_its_role_after_the_look_at_its_disks(self):
+        """Its agent fetched the role made without the disk in the minute of its first report: the apps started on the system disk."""
+        import time
+        from kiwiserver import control, machineagent, pieces
+        c = control.Control(self.f.path, kiwi_cmd=["kiwi-server"], run_dir=os.path.join(self.tmp, "run"))
+        boot, now, jobs, tries = "01234567-0102-0304-0506-0123456789ab", int(time.time()), {}, iter(range(99))
+        key = machineagent.key(self.f, self.f.hosts["pear"])
+        sums = {"plain": "a" * 64, "secret": "b" * 64}
+
+        def first():
+            n = next(tries)
+            c._media_keep({"media%d" % n: dict(host="pear", made=now + n)}, {})
+            body, when = b"applied=2026-12-25\n", str(now + n)
+            self.assertIsNone(c.report("pear", when, boot, machineagent.signature(key, "pear", when, boot, body), body))
+            return c.want("pear")
+        begun = []
+        with mock.patch.object(c, "locked", return_value=False), mock.patch.object(c, "publish"), mock.patch.object(c, "status", return_value={}), \
+                mock.patch.object(pieces, "read_sums", return_value=sums), mock.patch.object(c, "_older_than_its_task", return_value=False), \
+                mock.patch.object(c, "job", jobs.get), mock.patch.object(c, "refresh_status"), mock.patch.object(c, "start") as start, \
+                mock.patch("threading.Thread.start", lambda thread: begun.append(thread)):
+            start.return_value = "one"
+            self.assertIsNone(first())          # (the answer to the report itself: its job has not begun yet)
+            for state in ("waiting", "running"):
+                jobs["one"] = {"state": state}
+                for thread in begun:
+                    thread.run()
+                begun.clear()
+                self.assertIsNone(c.want("pear"))
+            for state in ("ok", "failed"):      # (failed: no login over SSH, its agent still brings the role)
+                jobs["one"] = {"state": state}
+                c._disks_first["pear"] = [time.monotonic() + 900, "one"]
+                self.assertTrue(c.want("pear").startswith("want " + sums["plain"]))
+                self.assertFalse(c._disks_first)
+            start.side_effect = util.KiwiError("full")
+            self.assertIsNone(first())
+            begun.pop().run()
+            self.assertTrue(c.want("pear"))     # (no job: nothing to wait for)
+            c._disks_first["pear"] = [time.monotonic() - 1, None]
+            self.assertTrue(c.want("pear"))
+            cli.change_state(self.f, lambda state: state.update(applied={"pear": now}))
+            self.assertTrue(first())            # (not new: its role is never held back)
 
     def test_only_the_files_from_the_media_are_ignored(self):
         import subprocess

@@ -867,7 +867,7 @@ esac
         self.w("token", fake_token.token(policy))
         real = self.read("bin/clevis")
         # The emergency key opens the whole token, but the required part fails.
-        self.w("bin/clevis", '[ "$1" != decrypt ] || { cmp - %s/token; exit; }\n' % self.t + real, 0o755)
+        self.w("bin/clevis", '[ "$1" != decrypt ] || { [ "$(cat)" = "$(cat %s/token)" ]; exit; }\n' % self.t + real, 0o755)
         fails = self.read("bin/clevis")
         self.w("bin/timeout", '#!/bin/sh\n[ "$3" != decrypt ] || echo "$1" >> %s/waits\nexec /usr/bin/timeout "$@"\n' % self.t, 0o755)
         self.with_unlock(json.dumps(policy))

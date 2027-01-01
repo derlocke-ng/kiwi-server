@@ -621,16 +621,20 @@ def renewed(fleet):
     return sorted(unlock_json(fleet, RENEWED))
 
 
-def note_renewed(fleet, name, expected=True):
+def note_renewed(fleet, name, expected=True, bound=None):
     with _LOCK:
         known = unlock_json(fleet, RENEWED)
         if expected:
             known[name] = expected
         elif name in known:
             del known[name]
-        else:
+        elif not bound:
             return
-        applied_now(fleet, name, None)       # Discard any old record again before lifting the rotation marker.
+        # Save the confirmed binding before lifting the rotation marker.
+        if bound:
+            applied_now(fleet, name, bound, rotated=True)
+        else:
+            applied_now(fleet, name, None)
         util.write_text(fleet.resolve_path(RENEWED), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
 
 
@@ -916,13 +920,13 @@ def gave_up(fleet, name):
             util.write_text(fleet.resolve_path(APPLIED), json.dumps(dict(known, **new), indent=1, sort_keys=True) + "\n", 0o600)
 
 
-def applied_now(fleet, name, got):
+def applied_now(fleet, name, got, *, rotated=False):
     """Its disk is bound to `got` ({rings, threshold}, and "on" where it is known: named_on) now: a bind that worked. None: to no Tang
     server, or it left."""
     with _LOCK:
         known = unlock_json(fleet, APPLIED)
         if got and got.get("rings"):
-            if name in renewed(fleet):       # A PC rotation may have begun since the policy check.
+            if not rotated and name in renewed(fleet):       # A PC rotation may have begun since the policy check.
                 return
             new = _bound_to(got)
             if known.get(name) == new:

@@ -104,7 +104,9 @@ done
 
 def downloader_settings(host):
     # The first disk check runs before the module resolver can check this block.
-    block = host.role_settings_raw.get("downloader", {})
+    block = host.role_settings_raw.get("downloader")
+    if block is None:               # (`downloader:` with nothing in it yet)
+        return {}
     if not isinstance(block, dict):
         raise KiwiError("%s: %s.downloader must be a mapping." % (host.name, host.role))
     return block
@@ -116,6 +118,8 @@ def app_check(host):
     downloads = downloader_settings(host).get("download_dir")
     if downloads:
         paths.append(downloads)
+    if not all(isinstance(p, str) for p in paths):
+        raise KiwiError("%s: docker_dir and download_dir must be paths." % host.name)
     return "timeout 10 bash -c %s bash %s || { echo kiwi-occupied; exit 0; }\n" % (shlex.quote(NO_APP_DATA), shlex.join(paths))
 
 
@@ -230,40 +234,56 @@ def keep_line(row):
     return "%s /mnt/%s" % (dev, (row.get("LABEL") or "data").lower() if dev.startswith("LABEL=") else "data")
 
 
+def _checked_paths(check):
+    match = re.search(r"(?:^| && )/usr/local/bin/kiwi-stack mounted (.*)", check)
+    if not match:
+        return []
+    # Stop before a module's own shell expression, even with quoted paths.
+    words = shlex.shlex(match[1], posix=True)
+    words.whitespace_split, words.commenters = True, ""
+    paths = []
+    try:
+        for path in words:
+            if path == "&&":
+                break
+            paths.append(path)
+    except ValueError:
+        return []
+    return paths
+
+
 def waiters(mounts, bundle, stack=""):
-    """Only the checks that modules.ask_for_disks put on the rendered containers count. A disk that `stack`, the stack's own
-    folder, lies on holds up every container (kiwi-stack starts nothing then)."""
-    waiting = {}
-    below = lambda folder, at: (config.same_place(os.path.normpath(folder)) + "/").startswith(config.same_place(at) + "/")
-    under = [at for _, at, _, _ in mounts if stack and below(stack, at)]
-    for app, names in bundle.module_services.items():
-        for name in names:
-            for at in under:
-                apps, services = waiting.setdefault(at, (set(), set()))
-                apps.add(app)
-                services.add(name)
-            check = (bundle.compose["services"][name] or {}).get("x-kiwi-check") or ""
-            match = re.search(r"(?:^| && )/usr/local/bin/kiwi-stack mounted (.*)", check)
-            if not match:
-                continue
-            # Stop before a module's own shell expression, even with quoted paths.
-            words = shlex.shlex(match[1], posix=True)
-            words.whitespace_split, words.commenters = True, ""
-            paths = []
-            try:
-                for path in words:
-                    if path == "&&":
-                        break
-                    paths.append(path)
-            except ValueError:
-                continue
-            for path in paths:
-                for _, at, _, _ in mounts:
-                    if below(path, at):
-                        apps, services = waiting.setdefault(at, (set(), set()))
-                        apps.add(app)
-                        services.add(name)
-    return {at: ",".join(sorted(apps)) + " " + ",".join(sorted(services)) for at, (apps, services) in waiting.items()}
+    """{disk: "APPS SERVICES"}: the services that kiwi-stack holds back while that disk is away, and the apps that own them. They ask
+    for it (modules.ask_for_disks), have a folder of the stack's own on it, or need one that does (kiwi-stack's checked_no and
+    with_what_needs). A disk that `stack`, the stack's own folder, lies on holds up every container: nothing starts then."""
+    slashed = lambda folder: config.same_place(os.path.normpath(folder)).rstrip("/") + "/"
+    waiting, dependents = {}, {}
+    owners = {name: app for app, names in bundle.module_services.items() for name in names}
+    for name in owners:
+        body = bundle.compose["services"][name] or {}
+        if "profiles" in body:
+            continue
+        needs, mode = set(body.get("depends_on") or ()), body.get("network_mode") or ""
+        if mode.startswith("service:"):
+            needs.add(mode.split(":", 1)[1])
+        for need in needs:
+            dependents.setdefault(need, set()).add(name)
+        paths = _checked_paths(body.get("x-kiwi-check") or "")
+        if stack:
+            own = stack.rstrip("/") + "/"
+            paths += [v.split(":")[0] for v in body.get("volumes") or [] if isinstance(v, str) and v.startswith(own)]
+        for _, at, _, _ in mounts:
+            if (stack and slashed(stack).startswith(slashed(at))) or any(slashed(p).startswith(slashed(at)) or slashed(at).startswith(slashed(p)) for p in paths):
+                waiting.setdefault(at, set()).add(name)
+    out = {}
+    for at, services in waiting.items():
+        todo = list(services)
+        while todo:
+            more = dependents.get(todo.pop(), set()) - services
+            services |= more
+            todo += more
+        out[at] = ",".join(sorted({owners[name] for name in services})) + " " + ",".join(sorted(services))
+    return out
 
 
 def place(mounts):

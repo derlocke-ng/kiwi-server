@@ -457,7 +457,7 @@ class TestOnTheControlNode(FormsBase):
         f, name = self.network(), "dev-2"
         home = hashlib.sha256(b'{"t":1}').hexdigest()[:12]
         row = {"name": name, "state": "on", "facts": {"bound_to": home}}
-        self.c._pc_fallback.add((name, home))
+        self.c._pc_fallback.add((name, home, False))
         self.c._pc_bind_tried = {name: [home, {}]}
         with self.subTest("loan"):
             self.assertEqual(self.asked_for(f, row, reports=[(1000, "home")]), [])
@@ -467,6 +467,29 @@ class TestOnTheControlNode(FormsBase):
             self.assertEqual(self.asked_for(f, row, reports=[(1001, "home")]), [])
         self.c._pc_fallback.clear()
         self.assertEqual(self.asked_for(f, row, reports=[(1002, "home")]), [["tang", name, "--bound"]])
+
+    def test_cached_away_policy_cannot_end_a_loan_or_rotation(self):
+        self.log_in()
+        f, name = self.network(), "dev-2"
+        f.raw["clients"][name]["unlock"]["away"] = "on-demand"
+        policy = {"t": 1}
+        have = hashlib.sha256(clientagent.policy_bytes(policy)).hexdigest()[:12]
+        row = dict(name=name, state="on", seen=990, facts=dict(bound_to=have, away_to=have))
+        util.write_text(os.path.join(self.c.run, "client-unlock", name + ".away.json"), json.dumps(policy))
+        self.c._pc_bind_tried = {name: [have + have, {}]}
+        with mock.patch.object(self.c, "clients", return_value=[row]), mock.patch.object(self.c, "_sync_store"), \
+                mock.patch.object(self.c, "_pc_policy", return_value=have), mock.patch("kiwiserver.control.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=1, stderr="offline")
+            self.assertEqual(self.c._client_unlock(f, name, away=True), policy)
+            run.return_value = mock.Mock(returncode=0, stdout=json.dumps(policy), stderr="")
+            self.c._client_unlock(f, name)
+            self.assertEqual(self.c.pc_bind_tick(now=1000), [])
+            self.assertIn(name, self.c._pc_bind_tried)
+            tangkeys.note_renewed(f, name, [have, have])
+            self.assertEqual(self.c.pc_bind_tick(now=1001), [])
+            self.c._client_unlock(f, name, away=True)
+            self.assertEqual(self.c.pc_bind_tick(now=1002), [name])
+            self.assertEqual(run.call_args.args[0][-1], "--bound")
 
     def test_a_save_during_the_policy_check_does_not_confirm_other_servers(self):
         self.log_in()
@@ -675,7 +698,7 @@ class TestOnTheControlNode(FormsBase):
         f, ran = self.network(), []
         home = hashlib.sha256(b'{"t":1}').hexdigest()[:12]
         tangkeys.note_renewed(f, "dev-1")
-        self.c._pc_fallback.add(("dev-1", home))
+        self.c._pc_fallback.add(("dev-1", home, False))
 
         def run(argv, **k):
             ran.append(argv[len(self.c.kiwi) + 2:])

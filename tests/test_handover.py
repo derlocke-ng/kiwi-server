@@ -1283,6 +1283,12 @@ class StepsTest(Base):
         self.assertEqual(self.jobs, {})
         self.assertIn("shared login", str(rows))
         self.assertIn("public links", str(rows))
+        with open(n.file("fig", "paperless") + ".open", "w") as f:
+            f.write("open %s links 1\n" % CARLA)
+        n.settle()
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        self.assertEqual(o.under_way("carla")["steps"][0]["actions"]["fig/paperless"], "Close the public link.")
         os.unlink(n.file("fig", "paperless") + ".open")
         n.settle()
         fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
@@ -1290,6 +1296,17 @@ class StepsTest(Base):
         rows = ui._offboard_state("carla", o.under_way("carla"))[0]["rows"]
         self.assertIn("shared login", str(rows))
         self.assertNotIn("public links", str(rows))
+
+    def test_an_unknown_machine_keeps_the_last_signout_open(self):
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "-", "git@fig": "-"})
+        self.confirmed()
+        fleet, _, _ = self.c.with_apps()
+        self.c.with_apps = lambda: (fleet, {}, ["mango"])
+        o.tick()
+        step = o.under_way("carla")["steps"][0]
+        self.assertEqual(step["state"], "begun")
+        self.assertIsNone(step["waits"])
 
     def test_an_unknown_machine_cannot_hand_over_while_another_app_waits(self):
         import test_people as tp
@@ -1464,6 +1481,42 @@ class StepsTest(Base):
         o.tick()
         self.assertEqual((self.jobs, self.states()["account"]), ({}, "failed"))
 
+    def test_removing_roles_cannot_lose_the_disabled_id(self):
+        o = self.c.offboarding()
+        rec = o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        rec["steps"][0].pop("pid")          # (begun before the steps kept it)
+        o._write(rec)
+        self.c.accounts = mock.Mock(side_effect=[dict(active=False, id=CARLA), KiwiError("The accounts did not answer.")])
+        o.tick()
+        self.assertEqual(self.states()["account"], "failed")
+        self.people.pop()
+        self.confirmed()
+        o.mark("carla", "account", "retry", "annas-pixel")
+        o.tick()
+        self.assertEqual(o.under_way("carla")["steps"][0]["pid"], CARLA)
+        self.assertEqual(self.jobs["j1"]["module"], "cloud")
+
+    def test_the_answer_about_another_account_ends_nothing(self):
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        self.c.accounts = mock.Mock(return_value=dict(active=False, id=BEN))
+        self.confirmed()
+        o.tick()
+        step = o.under_way("carla")["steps"][0]
+        self.assertEqual((step["state"], step["pid"], step["error"]), ("failed", CARLA, "Kiwi could not check the account ID."))
+        self.assertEqual(self.jobs, {})
+
+    def test_old_record_cannot_use_another_deleted_accounts_receipts(self):
+        o = self.c.offboarding()
+        rec = o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        rec["steps"][0] = dict(key="account", title="Account", state="ok", at=rec["begun"])
+        o._write(rec)
+        self.confirmed()
+        self.people.pop()
+        o.tick()
+        self.assertEqual(self.jobs, {})
+        self.assertNotEqual(self.states()["account"], "ok")
+
     def test_old_record_checks_the_apps_without_restarting(self):
         o = self.c.offboarding()
         rec = o.begin("carla", [], "annas-pixel", {"cloud@fig": "-", "git@fig": "-"})
@@ -1476,6 +1529,11 @@ class StepsTest(Base):
         o.tick()
         step = o.under_way("carla")["steps"][0]
         self.assertEqual((step["state"], step["waits"], self.asked), ("begun", ["fig/git"], []))
+        rec = o.under_way("carla")
+        rec["steps"][0].pop("pid")
+        o._write(rec)
+        o.tick()
+        self.assertEqual(o.under_way("carla")["steps"][0].get("pid"), CARLA)
         self.c.people_soon = mock.Mock()
         self.c._people_looked = self.c.clock() - people.AGAIN_WAITING
         self.c.people_tick()

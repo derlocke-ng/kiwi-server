@@ -6435,8 +6435,8 @@ def accounts(v, now=None):
                                "ask": ["Delete the account %s?" % p["name"], " ".join(filter(None, (
                                    last, "Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay.", LOSES))) + warning, "Delete"]}]))
     if v.get("available") and not v.get("waits"):
-        parts.append(group("Accounts", rows or [row("No accounts yet", "New account…, or an invite code for a person to sign up",
-                                                    lines=0)],
+        none = [] if v.get("error") else [row("No accounts yet", "New account…, or an invite code for a person to sign up", lines=0)]
+        parts.append(group("Accounts", rows or none,        # (no answer: nobody knows that there are none)
                            # (one blue button: Accept where someone waits, else New account)
                            buttons=[button("Invite code…", "accounts:invite", "flat"),
                                     button("New account…", "accounts:new", "flat" if waiting or jwaiting or pwaiting else "suggested")]))

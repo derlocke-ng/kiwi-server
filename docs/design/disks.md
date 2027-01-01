@@ -37,9 +37,11 @@ takes the largest internal one that is not the system disk, not USB, not in a ca
 **empty** (no partition table, no filesystem, nothing in samples of the whole disk). It writes the
 ordinary settings: the disk's line in `mounts`, and `docker_dir` at `/mnt/data/docker`. The disk
 becomes a data disk: encrypted like the system disk and opened at boot the same way, mounted at
-`/mnt/data`, and the apps' folders are there from the start. A machine set up from its install media
-runs its role before the control node sees it; the control node does the same at its first report, as
-long as the apps' folders hold no files. The switch is used up by that one look, whatever it found.
+`/mnt/data`, and the apps' folders are there from the start. For a machine set up from its install media the
+control node does the same at its first report. The machine gets its role only after that look: fetched
+before, it would start the apps on the system disk. When the control node cannot log in, the role comes
+once that job has failed, at the latest after 15 minutes. Where the media bring the role themselves, the
+look counts only as long as the apps' folders hold no files. The switch is used up by that one look, whatever it found.
 A disk that holds data is never touched by itself, and nothing is taken on a machine whose apps may
 hold data: adopted, restored, applied before, with an app moved to it, with Data disks or a
 `docker_dir` of a person's own.

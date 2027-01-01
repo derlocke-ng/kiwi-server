@@ -112,6 +112,16 @@ def change(text, path, value):
     out = drop(text, path, keep_comment=True) if value is None else put(text, path, value)
     if out is not None:
         return out
+    # A block without anything in it yet (`node:`) is written with its first setting.
+    at = yaml.safe_load(text)
+    for i, key in enumerate(path[:-1], 1):
+        if not isinstance(at, dict) or key not in at:
+            break
+        at = at[key]
+        if at is None and value is not None:
+            for child in reversed(path[i:]):
+                value = {child: value}
+            return put(text, path[:i], value)
     # Missing blocks, quoted names and inline mappings can defeat the indentation lookup.
     # Locate the single entry in the original text so even comments inside braces stay.
     node = yaml.compose(text, Loader=yaml.SafeLoader)
@@ -138,8 +148,9 @@ def change(text, path, value):
         if i == len(path) - 1 and value is None:
             del block[key]
             start, end = pair[0].start_mark.index, pair[1].end_mark.index
-            if node.flow_style and text[end:end + 1] == ",":
-                end += 1
+            rest = text[end:].lstrip()
+            if node.flow_style and rest.startswith(","):
+                end = len(text) - len(rest) + 1
             out = text[:start] + ("{}" if not block and not node.flow_style else "") + text[end:]
             break
         node, block = pair[1], block[key]

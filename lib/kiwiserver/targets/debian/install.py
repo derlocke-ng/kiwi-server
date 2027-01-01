@@ -262,16 +262,22 @@ NO_GUARD = "its install files cannot be read"
 
 
 def install_disk_command(disk, data):
-    """The shell of the installer's early command that settles which disk is erased, after the guard. `data`: the machine has data
-    disks. data-disks.sh says which those are, and stops when it cannot tell; it is asked for its yes here too, so one that is
+    """The shell of the installer's early command that settles which disk is erased, after the guard: a named one, or `disk: auto`.
+    `data`: the machine has data disks. data-disks.sh says which those are, and stops when it cannot tell; it is asked for its yes here too, so one that is
     missing or fails stops the installer as well.
 
     disk: auto is the one disk that holds no mounted file system (the install media does), is not on USB (a backup disk left
     plugged in) and is none of the data disks. With none the installer stops: it would take the one disk it sees, the USB disk or
     the data disk (its system disk failed, say). With several it asks at its console, and stops where one can be a data disk."""
     if disk != "auto":
-        return "" if not data else "sh %s/data-disks.sh %s > /dev/null || %s" % (
-            CDROM_DIR, shlex.quote(str(disk or "/dev/sda")), _STOP % "its data disks could not be told from the disk to install on")
+        disk = str(disk or "/dev/sda")
+        told = "sh %s/data-disks.sh %s > /dev/null || %s" % (
+            CDROM_DIR, shlex.quote(disk), _STOP % "its data disks could not be told from the disk to install on") if data else ""
+        # Debian's partitioner knows the disks as /dev/sda. With a name that stays (/dev/disk/by-id/…) it found none of them and
+        # waited at its console with "No root file system is defined"
+        real = ("D=$(readlink -f %s); [ -b \"$D\" ] && debconf-set partman-auto/disk \"$D\" && debconf-set grub-installer/bootdev \"$D\" || %s"
+                % (shlex.quote(disk), _STOP % "its system disk is not there")) if disk.startswith("/dev/disk/") else ""
+        return "; ".join(x for x in (told, real) if x)
     return ((("X=$(sh %s/data-disks.sh auto) && [ -n \"$X\" ] || %s; " % (CDROM_DIR, _STOP % "its data disks could not be told from the other disks"))
              if data else "")
             + "D=$(for d in $(list-devices disk); do " + ("case \"$X\" in *\" $d \"*) continue ;; esac; " if data else "")

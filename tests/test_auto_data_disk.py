@@ -512,6 +512,7 @@ class FirstApply(test_kiwiserver.Base):
             self.assertIsNone(c.report("pear", when, boot, machineagent.signature(key, "pear", when, boot, body), body))
             return c.want("pear")
         begun = []
+        cli.record_applied(self.f, "pear", only_new=True)       # (a status check found it on SSH two seconds before its first report)
         with mock.patch.object(c, "locked", return_value=False), mock.patch.object(c, "publish"), mock.patch.object(c, "status", return_value={}), \
                 mock.patch.object(pieces, "read_sums", return_value=sums), mock.patch.object(c, "_older_than_its_task", return_value=False), \
                 mock.patch.object(c, "job", jobs.get), mock.patch.object(c, "refresh_status"), mock.patch.object(c, "start") as start, \
@@ -535,7 +536,7 @@ class FirstApply(test_kiwiserver.Base):
             self.assertTrue(c.want("pear"))     # (no job: nothing to wait for)
             c._disks_first["pear"] = [time.monotonic() - 1, None]
             self.assertTrue(c.want("pear"))
-            cli.change_state(self.f, lambda state: state.update(applied={"pear": now}))
+            cli.change_state(self.f, lambda state: state.update(applied={"pear": now}, rendered={"pear": "its role"}))
             self.assertTrue(first())            # (not new: its role is never held back)
 
     def test_only_the_files_from_the_media_are_ignored(self):

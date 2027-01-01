@@ -59,7 +59,8 @@ kiwi_look() {     # DISK [FROM]
     kl_got=$(for kl_b in $(kiwi_blocks "$kl_size" "${2:-0}"); do
         { dd if="$1" bs=1M skip="$kl_b" count=1 iflag=direct 2>/dev/null || echo unreadable >&3; } | sha256sum
     done 3>&1)
-    case $kl_got in *unreadable*) echo unreadable; return 0 ;; esac
+    # (the sum of no bytes at all: each of these megabytes is on the disk, so a read that gave nothing read nothing)
+    case $kl_got in *unreadable*|*e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855*) echo unreadable; return 0 ;; esac
     kl_none=$(for kl_b in 1048576 $((kl_size % 1048576)); do
         head -c "$kl_b" /dev/zero | sha256sum; head -c "$kl_b" /dev/zero | tr '\000' '\377' | sha256sum
     done)

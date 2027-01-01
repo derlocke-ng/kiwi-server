@@ -190,11 +190,17 @@ def away():
     check(any(k == "data-disk" and t.endswith("No backups until it is back.") for k, t in found) and not any(k == "failed-units" for k, _t in found),
           "it says that no backups run until then, and no failed unit stands beside it", found)
     check(not vm("find /mnt/data -mindepth 1 | head")[1], "nothing is in the empty folder", "")
+    began = float(vm("date +%s.%N")[1])
     rc, out = on("%s attach-disk %s %s/%s.qcow2 %s --targetbus virtio --serial KIWIEMPTY1 --driver qemu --subdriver qcow2 --live --config" % (V, VM, dd.D, target, target))
     took = wait(up_now, 600, 5)
     check(rc == 0 and took is not None, "the disk is back: Paperless runs again by itself (%s s)" % took, out)
+    lines = vm("journalctl -b -o short-unix --no-pager --since @%d" % began)[1].splitlines()
+    when = lambda *words: next(("%.0f s" % (float(ln.split()[0]) - began) for ln in lines if all(w in ln for w in words)), "-")
+    say("      after the disk came: mounted %s, seen by kiwi-stack %s, PostgreSQL started %s, Paperless started %s, its web server answers %s, healthy %s" % (
+        when("ounted", "mnt-data"), when("a disk is mounted now"), when("Started kn-paperless-db"), when("Started kn-paperless.service"),
+        when("Listening at") if when("Listening at") != "-" else when("granian") if when("granian") != "-" else "-", when("health_status", "name=kn-paperless,", "health_status=healthy")))
     now = stored()
-    check(now == was, "the backups on the server are the ones of before, none was made without the disk", (was, now))
+    check(sorted(now) == sorted(was), "the backups on the server are the ones of before, none was made without the disk", (was, now))
     same(had, "with the disk back")
     out = night()
     now = stored()

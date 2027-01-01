@@ -350,6 +350,8 @@ class TestOnTheMachine(unittest.TestCase):
             "dd": 'rc=$(cat %(t)s/dd-rc 2>/dev/null); [ -z "$rc" ] || exit $rc\nn=$#; for x in "$@"; do case $x in if=/dev/disk/*) x=if=%(t)s/image ;; of=/dev/disk/*) x=of=%(t)s/image ;; '
                   'iflag=direct) x=iflag=fullblock ;; conv=fsync) x=conv=notrunc ;; esac; set -- "$@" "$x"; done; shift $n; exec /usr/bin/dd "$@"\n',
         }
+        if shutil.which("gnudd"):           # (Ubuntu 26.04 has GNU's dd by that name)
+            stubs["gnudd"] = 'exec dd "$@"\n'
         for n, body in stubs.items():
             with open(os.path.join(self.t, "bin", n), "w") as f:
                 f.write("#!/bin/sh\n" + body % {"t": self.t})
@@ -400,6 +402,8 @@ class TestOnTheMachine(unittest.TestCase):
         self.assertEqual(len(seen), 4)                                          # other content, another mark
         self.state("signatures", "DEVICE OFFSET\nsdh 0x438\n")
         self.assertRegex(self.look(), r"^2 [0-9a-f]{16}$")
+        self.state("dd-rc", "0")                                                # a read that gives nothing and calls that no error
+        self.assertEqual(self.look(), "unreadable")
         self.state("dd-rc", "1")                                                # a read error
         self.assertEqual(self.look(), "unreadable")
 

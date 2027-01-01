@@ -16,6 +16,7 @@ import types
 import unittest
 import urllib.error
 import urllib.request
+import uuid
 from unittest import mock
 
 import yaml
@@ -31,7 +32,8 @@ ROT = {"rings": [{"name": "home"}], "ca": {"kind": "rsa4096"}, "wireguard": [{"n
 
 
 def person(name, *groups):
-    return {"name": [name], "displayname": [name.title()], "memberof": ["%s@id.papaya.example" % g for g in groups]}
+    return {"name": [name], "uuid": [str(uuid.uuid5(uuid.NAMESPACE_DNS, name))],
+            "displayname": [name.title()], "memberof": ["%s@id.papaya.example" % g for g in groups]}
 
 
 def flat(place):
@@ -39,11 +41,103 @@ def flat(place):
     return [p for q in place["parts"] for p in (q["parts"] if q["kind"] == "sheet" else [q])]
 
 
+class AccountTest(unittest.TestCase):
+    def setUp(self):
+        self.c = mock.Mock()
+        self.o = offboard.Offboarding(self.c)
+        self.o._step = mock.Mock()
+        self.o._role_groups = mock.Mock(return_value=[])
+        self.rec = dict(name="carla", by="anna", steps=[dict(key="account")])
+        self.c.accounts_read.return_value = [person("carla")]
+
+    def test_no_answer_does_not_mean_the_account_is_gone(self):
+        self.c.accounts_read.return_value = None
+        with self.assertRaisesRegex(KiwiError, "The accounts did not answer"):
+            self.o._entry("carla", fresh=True)
+
+    def test_disable_identifies_the_replacement(self):
+        pid = str(uuid.uuid4())
+        self.c.accounts.return_value = dict(active=False, id=pid)
+        self.assertEqual(self.o._account(self.rec), pid)
+
+    def test_old_disable_uses_a_fresh_list(self):
+        new = dict(person("carla"), uuid=[str(uuid.uuid4())])
+        self.c.accounts_anew.side_effect = lambda key: setattr(self.c.accounts_read, "return_value", [new])
+        self.c.accounts.return_value = dict(active=False)
+        self.assertEqual(self.o._account(self.rec), new["uuid"][0])
+
+    def test_disable_needs_confirmation(self):
+        for answer in (None, {}, [], "off", dict(active=0), dict(active=False, id=["bad"]), dict(active=False, name="anna")):
+            with self.subTest(answer=answer), self.assertRaises(KiwiError):
+                self.c.accounts.return_value = answer
+                self.o._account(self.rec)
+        self.o._role_groups.assert_not_called()
+
+    def test_no_id_for_a_deleted_account(self):
+        # gone before its id was known: this step cannot be skipped, so it goes on with the name
+        self.c.accounts_read.return_value = []
+        self.assertEqual(self.o._account(self.rec), "")
+        self.c.accounts.assert_not_called()
+
+    def test_somebody_else_with_the_name_keeps_their_account(self):
+        pid = str(uuid.uuid4())
+        self.rec["steps"][0]["pid"] = pid
+        self.assertEqual(self.o._account(self.rec), pid)
+        self.c.accounts.assert_not_called()
+        self.o._role_groups.assert_not_called()
+
+    def test_an_older_record_without_an_id_stays_done(self):
+        self.c.accounts_read.return_value = []
+        self.c.clock.return_value = 1000
+        self.o._signouts(self.rec, dict(key="account", state="ok", disabled=10, at=10))
+        self.o._step.assert_not_called()
+
+
 class WordsTest(unittest.TestCase):
     LOG = [{"time": "2026-12-20T09:00:00+0100", "user": "account:carla", "what": "LUKS password shown", "hosts": ["fig"]},      # newest first
            {"time": "2026-12-19T09:00:00+0100", "user": "pixel", "person": "anna", "what": "LUKS password shown", "hosts": ["olive"]},
            {"time": "2026-12-18T09:00:00+0100", "user": "carlas-pc", "what": "logins shown", "hosts": ["fig"]},
            {"time": "2026-12-01T09:00:00+0100", "user": "account:carla", "what": "LUKS password shown", "hosts": ["fig"]}]
+
+    def test_only_pending_signouts_point_to_rows_below(self):
+        error = "Kiwi could not finish signing this person out because the account was enabled again."
+        def rows(**values):
+            step = dict({"key": "account", "title": "Account", "state": "failed", "error": error, "disabled": 10}, **values)
+            return ui._offboard_state("carla", {"steps": [step], "hand": []})[0]["rows"]
+
+        for waits in (None, [], ["fig/cloud"]):
+            with self.subTest(waits=waits):
+                one, = rows(disabled=None, waits=waits)
+                self.assertNotIn("below", one["sub"])
+                self.assertEqual(one["info"], error)
+        pending = ["fig/cloud", "lime/git"]
+        with self.subTest("finished"):
+            self.assertEqual(len(rows(state="ok", waits=pending)), 1)
+        for state in ("begun", "failed"):
+            one, cloud, git = rows(state=state, waits=pending)
+            self.assertIn("below", one["sub"])
+            self.assertEqual(one["info"], error)
+            self.assertEqual([cloud["sub"], git["sub"]], ["Kiwi will retry on fig.", "Kiwi will retry on lime."])
+        self.assertNotIn("below", rows(error="", waits=None)[0]["sub"])
+
+    def test_account_errors_keep_the_last_sentence(self):
+        error = ("Kiwi could not disable this account because the accounts machine did not answer. "
+                 "Check that the machine is running and connected to the network.")
+        step = dict(key="account", title="Account", state="failed", disabled=None, waits=[], error=error)
+        rows = ui._offboard_state("carla", {"steps": [step], "hand": []})[0]["rows"]
+        self.assertIn(error, str(rows))
+        self.assertNotIn("below", str(rows))
+
+    def test_a_long_list_of_signouts_is_shown_once(self):
+        hosts = ["fig", "mango", "lime"]
+        retry = " ".join("Kiwi will retry the sign-out in Nextcloud on %s." % h for h in hosts)
+        for state in ("begun", "failed"):
+            with self.subTest(state=state):
+                step = dict(key="account", title="Account", state=state, disabled=10, waits=[h + "/cloud" for h in hosts])
+                step["why" if state == "begun" else "error"] = retry
+                rows = ui._offboard_state("carla", {"steps": [step], "hand": []})[0]["rows"]
+                self.assertEqual(len(rows), 4)
+                self.assertEqual([str(rows).count(h) for h in hosts], [1, 1, 1])
 
     def test_what_the_log_says_they_saw(self):
         seen = offboard.knew("carla", ["carlas-pc"], self.LOG)
@@ -328,6 +422,8 @@ class OffboardTest(WebBase):
         if argv[0] in self.dead:
             raise KiwiError("the accounts machine did not answer")
         self.asked.append(argv)
+        if argv[0] == "disable":
+            return {"active": False}
         if argv[0] == "member":             # (off: out of the admins)
             self.people = [person(argv[2]) if p["name"] == [argv[2]] else p for p in self.people]
 
@@ -542,6 +638,16 @@ class OffboardTest(WebBase):
         self.assertIsNone(o.under_way("carla"))
         self.assertNotIn("carla", self.c.barred()[1])
         self.assertNotIn("carlas-pc", self.c.barred()[0])
+
+    def test_the_accounts_going_away_hold_up_nobody_s_leaving(self):
+        """The person's row was just read; the accounts are away the moment after. Their access ends all the same, and the account
+        itself is tried again."""
+        o = self.c.offboarding()
+        with mock.patch.object(o, "_entry", side_effect=KiwiError("The accounts did not answer.")):
+            o.begin("carla", ["ssh"], "annas-pixel")
+        account = next(s for s in o.under_way("carla")["steps"] if s["key"] == "account")
+        self.assertEqual((account["state"], account["pid"]), ("waiting", ""))
+        self.assertIn("carla", self.c.barred()[1])
 
     def test_a_second_begin_after_the_same_preview_cannot_replace_the_first(self):
         o = offboard.Offboarding(self.c)
@@ -1232,6 +1338,7 @@ class OffboardTest(WebBase):
         self.dead = {"disable"}
         self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)
         self.assertEqual(self.states()["account"], "failed")
+        self.assertEqual(self.c.offboarding().under_way("carla")["steps"][0]["pid"], self.people[1]["uuid"][0])
         self.people = [person("anna", "admins")]            # Delete… in Accounts
 
         def accounts(*argv, user="admin"):

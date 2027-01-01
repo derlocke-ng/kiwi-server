@@ -830,6 +830,7 @@ class TestStarter(Base):
         # the fleet where a node's control part keeps it: the node this machine becomes finds it there
         self.assertEqual(dirs, {"/var/lib/kiwi-starter": 0o700, "/var/home/user/docker/kn-control": 0o700})
         self.assertIn("Environment=KIWI_STARTER=1\n", q)
+        self.assertIn("Environment=KIWI_LONG_CODE=1\n", q)
         done = files[starter.DONE]
         self.assertIn("grep -q '^# kiwi-server stack' \"$q\"", done)       # nothing goes before the stack has the control part
         self.assertIn("nft delete table inet kiwi_starter", done)
@@ -6416,13 +6417,14 @@ class TestSetup(Base):
                 mock.patch.object(sys, "stdin", io.StringIO("geheim\n")):
             cli.main(["add", f.path, "node", "fig", "--home", "--preset", "cloud", "--modules", "cloud,vault", "--address", "192.168.1.40",
                       "--gateway", "192.168.1.1"])
-            cli.main(["add", f.path, "node", "kiwi", "--home", "--os", "armbian", "--board", "odroidm1", "--accept-plain-disk"])
+            cli.main(["add", f.path, "node", "kiwi", "--home", "--os", "armbian", "--board", "odroidm1", "--accept-plain-disk",
+                      "--no-auto-data-disk"])
             cli.main(["add", f.path, "node", "deb", "--take-over", "root@192.168.1.41", "--password-stdin"])
             cli.main(["add", f.path, "standby", "--address", "203.0.113.8"])
         self.assertEqual(sent, [
             {"kind": "home", "way": "media", "address": "192.168.1.40", "gateway": "192.168.1.1", "name": "fig", "preset": "cloud",
              "modules": ["cloud", "vault"]},
-            {"kind": "board", "way": "image", "name": "kiwi", "board": "odroidm1", "preset": "minimal", "plain": True},
+            {"kind": "board", "way": "image", "name": "kiwi", "board": "odroidm1", "preset": "minimal", "plain": True, "auto_data_disk": False},
             {"kind": "home", "way": "debian", "address": "192.168.1.41", "name": "deb", "login": "root", "password": "geheim",
              "preset": "minimal", "plain": False},
             {"kind": "rented", "way": "standby", "address": "203.0.113.8"}])
@@ -11851,6 +11853,8 @@ class TestBackup(Base):
             calls.append((argv, input))
             if "cat /var/lib" in argv[-1]:
                 return R(b"DATA")
+            if input is not None:
+                return R(b"fleet-x.tar.enc\nfleet-b.tar.enc\n")
             return R(b"/var/lib/kiwi-server/backups/fleet-a.tar.enc\n/var/lib/kiwi-server/backups/fleet-b.tar.enc\n")
         kept = backup.store_remote(b"DATA", "core@m1.home", "fleet-x.tar.enc", keep=3, runner=runner)
         argv, data = calls[-1]
@@ -29951,7 +29955,7 @@ class TestFirstRunPage(StoreBase):
                     break
                 said += more
             self.assertIsNone(p.poll())                                 # it serves; nothing was flushed by an exit
-            self.assertRegex(said.decode(), r"setup code: [0-9a-f]{4}-[0-9a-f]{4}\n")
+            self.assertRegex(said.decode(), r"setup code: [0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}\n")
         finally:
             p.terminate()
             p.wait(10)
@@ -33553,7 +33557,7 @@ class TestRecovery(Base):
                 mock.patch.object(backup, "ssh_target", lambda h, o=None: "core@" + h.name):
             rc, _out, err = self.run_cli("backup", f.path, "lychee", "papaya", "--local", stick, "--passphrase-file", pw)
         self.assertEqual(rc, 0, err)
-        self.assertEqual(stored, ["core@lychee", "core@papaya"])
+        self.assertEqual(sorted(stored), ["core@lychee", "core@papaya"])
         rec = cli.fleet_state(f)["copy"]
         self.assertEqual(sorted(rec["hosts"]), ["lychee", "papaya"])
         self.assertEqual(rec["local"]["dir"], stick)

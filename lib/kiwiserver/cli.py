@@ -1353,7 +1353,8 @@ class Renderer:
                 whole["kiwi/disks/%s.key" % unlock.data_name(at)] = (unlock.data_key(host, at).encode(), 0o600)
         whole.update(extra or {})
         made = piecesmod.make(host, role, b, VERSION, self.ms, whole)
-        made["oauth_left"] = oauth.fingerprints(self.fleet, host.name, oauth.left(self.fleet, self.ms, host.name, host.modules))
+        made["oauth_left"] = oauth.left(self.fleet, self.ms, host.name, host.modules)
+        made["oauth_running"] = oauth.rendered(host)
         made["parts"] = dict(b.service_modules)     # container -> the part it is of: what the page names
         made["print"], made["system"], made["data"] = _fingerprint(full), _system_print(full), _data_note(full)
         return made
@@ -1652,7 +1653,7 @@ def warn_unknown_peers(h):
 NOT_KNOWN_HERE = ("unknown setting", "unknown key", "unknown module")
 
 
-def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
+def check(fleet, roles, ms, hosts, porcelain=False, strict=True, warnings=True):
     errs = list(fleet.errors) + config.unknown_keys(getattr(fleet, "defaults_raw", {}), roles, "defaults")
     errs += partstandby.errors(fleet, roles)
     from . import policy as policymod, runbook as runbookmod
@@ -1665,6 +1666,8 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
         errs += h.validate(roles)
         errs += settings_errors(roles, ms, h)
         errs += netbootmod.errors(h)        # the netboot app holds others' secrets: never on a plain disk
+        if not warnings:
+            continue
         warn_literal_secrets(h, ms)
         warn_data_on_master(h, roles, ms)
         warn_control_on_one(h)
@@ -1917,6 +1920,8 @@ def add_on_node(args):
             body["gateway"] = args.gateway
     else:
         body = dict(common, kind="home", way="media", preset=args.preset or "minimal", target=args.target or "", **apps)
+    if body["way"] in ("media", "image", "elsewhere") and not args.auto_data_disk:
+        body["auto_data_disk"] = False
     body = {k: v for k, v in body.items() if v != ""}
     return add_machine_there(args, body, take_over)
 
@@ -2005,7 +2010,7 @@ def _cmd_add(args):
                                          take_over.split("@", 1)[1] if take_over else args.address or "", args.name or "",
                                          systems.for_add("takeover").NAME if take_over else args.target or "", args.gateway or "",
                                          modules=[m for m in args.modules.split(",") if m] if args.modules is not None else None,
-                                         as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
+                                         auto_data_disk=args.auto_data_disk, as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
                                          accept_plain=bool(getattr(args, "accept_plain_disk", False)),
                                          builder=getattr(args, "builder", None) or "", dns=getattr(args, "dns", None) or "")
         util.say("added %s as a node to %s" % (name, args.fleet))
@@ -2022,7 +2027,8 @@ def _cmd_add(args):
     name = args.name or setupmod.free_name(args.role, taken)
     # (its one disk, as the first run writes it: without, `build`, which is the next step, makes no install media)
     disk = [] if systems.get(args.target).MEDIA in ("board", "live") else ["    disk: auto"]
-    setupmod.add_host(args.fleet, name, args.role, args.preset or "", args.target or "", args.address or "", more=disk)
+    setupmod.add_host(args.fleet, name, args.role, args.preset or "", args.target or "", args.address or "", more=disk,
+                      auto_data_disk=args.auto_data_disk)
     util.say("added %s as a %s to %s" % (name, args.role, args.fleet))
     fname = os.path.basename(args.fleet)
     if args.role == "master" and off:   # a network without a master gets one: its machines go onto the VPN
@@ -3315,10 +3321,10 @@ def state_lock(fleet):
     return statemod.lock(_state_dir(fleet))
 
 
-def fleet_state(fleet):
+def fleet_state(fleet, strict=False):
     """What the network remembers about its machines, nothing secret (fleetstate.py): when each
     was last applied. Its keeper is the control node where there is one."""
-    return statemod.read(_state_dir(fleet))
+    return statemod.read(_state_dir(fleet), strict=strict)
 
 
 def change_state(fleet, mutate):
@@ -7233,30 +7239,56 @@ def cmd_apply(args):
             args.hosts = [h.name for h in hosts]
             fleet, roles, ms = load(args)
             hosts = fleet.select(args.hosts)
-    remembered = fleet_state(fleet)
+    media = getattr(args, "if_empty_disk", False)
+    pending = {h.name for h in hosts if not args.no_run and h.data_disk_pending}
+    if media and (not os.environ.get("KIWI_CONTROL_JOB") or len(hosts) != 1 or not pending):
+        return
+    remembered = fleet_state(fleet, strict=True) if pending else fleet_state(fleet)
     for a, part, m in partstandby.older(fleet, remembered):
         if {a, m} & {h.name for h in hosts}:        # (it would stop the part where it runs, and start it with old data)
             raise KiwiError("%s was started on %s instead of %s, and this copy of the network does not know it yet: %s"
                             % (part, m, a, "it goes on in a few minutes" if os.environ.get("KIWI_CONTROL_HOST") else
                                "kiwi-server control pull %s" % typed_path(fleet.path) if to_control_node(fleet.dir) else
                                "kiwi-server switchover %s %s --gone --yes goes on with it" % (typed_path(fleet.path), part)))
-    check(fleet, roles, ms, hosts)
-    # what a person answered to a question of the apply before: each for its one machine, for this apply (applyask.py)
-    given = applyask.of_options(getattr(args, "without_backup", None), getattr(args, "data_from", None))
-    # (those that were named: a standby master comes along with its master and has the same apps)
-    given = applyask.shared_out(given, {h.name: h.modules for h in hosts if h.name in (args.hosts or [])} or {h.name: h.modules for h in hosts})
-    if given and args.no_run:
-        raise KiwiError("--without-backup and --data-from are for an apply that runs now: leave out --no-run")
+    # The first SSH call can be the disk check. Keep the key it saw for the role.
+    new_key = getattr(args, "new_host_key", False) and args.ssh
+
+    def apply_target(h):
+        nonlocal new_key
+        if new_key and not reinstallmod.record(h):  # after an install that proved its key, that one stays
+            adoptmod.forget_host_key(args.ssh)
+            new_key = False
+        return remote.reach(h, args.ssh)
+
+    # (before a look at a new machine's disks too: what it finds goes into the network's file. Only the folder for downloads may be open
+    # until then, the look sets it; the warnings come with the check after it)
+    still_open = ["%s: %s.downloader.download_dir is required" % (h.name, h.role) for h in hosts if h.name in pending]
+    if not pending or any(e not in still_open for e in check(fleet, roles, ms, hosts, strict=False, warnings=False)):
+        check(fleet, roles, ms, hosts, warnings=not pending)
     failed = []
     for h in list(hosts):
         try:
             proven_first(args, h)
+            if h.name in pending:
+                fresh = not moving and not getattr(args, "as", None) and h.role in roles and roles[h.role].stack
+                if not auto_data_disk(h, apply_target, remembered, fresh, media) and media:
+                    return
         except (KiwiError, OSError) as e:
             if len(hosts) == 1:
                 raise
             failed.append(h.name)
             util.error(e, h.name + ": ")
             hosts = [x for x in hosts if x is not h]
+    if pending:
+        fleet, roles, ms = load(args)
+        hosts = fleet.select([h.name for h in hosts]) if hosts else []
+        check(fleet, roles, ms, hosts)
+    # what a person answered to a question of the apply before: each for its one machine, for this apply (applyask.py)
+    given = applyask.of_options(getattr(args, "without_backup", None), getattr(args, "data_from", None))
+    # (those that were named: a standby master comes along with its master and has the same apps)
+    given = applyask.shared_out(given, {h.name: h.modules for h in hosts if h.name in (args.hosts or [])} or {h.name: h.modules for h in hosts})
+    if given and args.no_run:
+        raise KiwiError("--without-backup and --data-from are for an apply that runs now: leave out --no-run")
     if not args.no_run:
         own_keys_again(args, fleet, hosts, roles, ms)
     newer_secrets(args, fleet, hosts)
@@ -7279,12 +7311,13 @@ def cmd_apply(args):
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         r.scan()            # rings at another site: unlock.via through the master's relay, before binding
     public, unknown_rings = public_tang(fleet, hosts, known_role(roles, ms))
-    scripts, views = {}, {}
+    scripts, views, sign_ins = {}, {}, {}
     for h in hosts:
         try:
             if not args.no_run and not moving:
                 oauth.reconnect(fleet, ms, h)
             scripts[h.name], b = r.script(h)
+            sign_ins[h.name] = oauth.left(fleet, ms, h.name, h.modules), oauth.rendered(h)
             views[h.name] = getattr(b, "names_view", "") if b is not None else ""
         except KiwiError as e:
             failed.append(h.name)
@@ -7372,10 +7405,11 @@ def cmd_apply(args):
         return True
 
     def oauth_applied(h):
-        if not moving:
-            ended = oauth.left(fleet, ms, h.name, h.modules)
-            if ended or oauth.watches(fleet_state(fleet), h.name):
-                change_state(fleet, lambda state: oauth.applied(state, h.name, ended))
+        ended, clients = sign_ins[h.name]
+        if moving:    # Only the completed move can retire the source file.
+            ended = {}
+        if ended or oauth.watches(fleet_state(fleet), h.name, clients):
+            change_state(fleet, lambda state: oauth.applied(state, h.name, ended, clients))
 
     detached = set()
 
@@ -7383,10 +7417,7 @@ def cmd_apply(args):
         from . import rings as ringsmod
         pending = after_boot and renewmod.record(fleet_state(fleet), h.name).get("images_left")
         update = r.updating or h.name in catch_up or pending
-        # installed anew: the key it showed before is not its key. (After an install that proved its key, that one stays: proven_first)
-        if getattr(args, "new_host_key", False) and args.ssh and not reinstallmod.record(h):
-            adoptmod.forget_host_key(args.ssh)
-        tgt = remote.reach(h, args.ssh)
+        tgt = apply_target(h)
         from . import connect as connectmod
         if not args.ssh and tgt == remote.target(h) and not connectmod.resolves(h.hostname, 5):
             if getattr(tgt, "why", ""):
@@ -7571,7 +7602,8 @@ def cmd_apply(args):
                 own_role = applyask.shell(given.pop(h.name, applyask.none())) + run_role()
                 job = ownapply.job()
                 # Wait for the role's answer when an app leaves. Starting the unit alone says nothing about its result.
-                follow = update or job or (not moving and (oauth.watches(remembered, h.name) or oauth.left(fleet, ms, h.name, h.modules)))
+                departures, clients = sign_ins[h.name]
+                follow = update or job or (not moving and departures) or oauth.watches(remembered, h.name, clients)
                 if follow:
                     # An earlier apply may have no update at all. Follow only the unit we start, by its own log and exit.
                     out = remote.run(tgt, "if systemctl is-active -q kiwi-self-apply.service; then echo 'kiwi-self-apply: running'; else systemctl reset-failed kiwi-self-apply 2>/dev/null || true; fi").decode()
@@ -9919,9 +9951,10 @@ def cmd_accounts(args):
         off = rest[1:2] if what == "member" and rest[:1] == ["admins"] and rest[2:3] == ["off"] else \
             rest[2:] if what == "group" and rest[:2] == ["admins", "remove"] else \
             rest[:1] if got.get("was_admin") and rest[1:2] != ["admin"] else []         # (an app's own admin who was none here stays one)
-        if off or what in ("enable", "disable", "delete"):
-            change_state(fleet, lambda s: peoplemod.ask(s.setdefault(peoplemod.KINDS[public][0], {}), noadmin=off,
-                                                       on=rest[:1] if what == "enable" else (), off=rest[:1] if what in ("disable", "delete") else ()))
+        if what in ("enable", "disable", "delete"):
+            change_state(fleet, lambda s: peoplemod.request(s.setdefault(peoplemod.KINDS[public][0], {}), what, rest[0], out))
+        elif off:
+            change_state(fleet, lambda s: peoplemod.ask(s.setdefault(peoplemod.KINDS[public][0], {}), noadmin=off))
         ends = rest[:1] if what in ("disable", "delete") or what == "role" and rest[1:2] != ["admin"] else off
         if what == "role" and args.later and rest[1:2] != ["none"]:     # (the control page set it: that login goes on with the new role)
             ends = []
@@ -10241,7 +10274,8 @@ def accounts_handover(args, fleet, roles, ms, acc):
     leaves = bool(mine) and (mine[0] in off or mine[0] not in names)
     if mine and mine[0] in off:
         change_state(fleet, lambda s: peoplemod.disabled(s.setdefault("people", {}), mine[0], name, handover="%s/%s" % (machine, app)))
-    own = not mine or leaves and not peoplemod.ended(m["host"], app, mine, args.ssh)
+    own = not mine or leaves and not peoplemod.ended(
+        m["host"], app, mine, args.ssh, back=(fleet_state(fleet).get("people") or {}).get("back") or ())
     print(json.dumps({"name": name, "app": key, "to": to, "came": handover.hand_over(m, app, name, to, mine, new, off=own, names=names)}))
 
 
@@ -12359,10 +12393,14 @@ def auto_backup(fleet):
             backupmod.store_remote(data, backupmod.ssh_target(h), name, int(cfg.get("keep") or 10))
             util.say("network backup on %s (%s)" % (h.name, name))
             recoverymod.record_copy(fleet, [h.name], data=data)
-            copy_login(fleet, h, backupmod.ssh_target(h))
+            tgt = backupmod.ssh_target(h)
         except KiwiError as e:
             util.warn("network backup to %s failed: %s" % (h.name, e))
             continue
+        try:
+            copy_login(fleet, h, tgt)
+        except KiwiError as e:
+            util.warn(NO_COPY_LOGIN % (h.name, str(e).splitlines()[-1][:160]))
         if stored:
             boot.put(h)
     if stored:
@@ -12371,11 +12409,56 @@ def auto_backup(fleet):
 
 
 def _send_copies(hosts, one):
-    """Send to at most eight machines at once and return the results in the order given."""
-    if len(hosts) <= 1:
-        return [one(h) for h in hosts]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, at_once(len(hosts)))) as pool:
-        return list(pool.map(one, hosts))
+    """Send to at most eight machines at once and return the results in the order given. Every machine gets its turn, also where this
+    computer can start fewer threads: what one of them raises is raised at the end."""
+    left, got, raised = list(enumerate(hosts))[::-1], {}, {}
+
+    def work():
+        while True:
+            try:
+                i, h = left.pop()
+            except IndexError:
+                return
+            try:
+                got[i] = one(h)
+            except Exception as e:
+                raised[i] = e
+
+    others = []
+    try:
+        for _ in range(min(8, at_once(len(hosts))) - 1):
+            t = threading.Thread(target=work)
+            try:
+                t.start()
+            except RuntimeError:
+                break
+            others.append(t)
+        work()
+    finally:
+        left.clear()        # (Ctrl-C: nobody starts another one)
+        for t in others:
+            t.join()
+    for i in sorted(raised):
+        raise raised[i]
+    return [got[i] for i in range(len(hosts))]
+
+
+def _discard_stdout():
+    try:
+        fd = sys.stdout.fileno()
+    except (AttributeError, OSError):    # An in-memory stream has no descriptor.
+        return
+    with open(os.devnull, "w") as sink:
+        os.dup2(sink.fileno(), fd)
+
+
+def _backup_say(message):
+    """Keep sending even if the reader leaves before the first copy."""
+    try:
+        util.say(message)
+        sys.stdout.flush()      # A failed backup may exit before the usual flush.
+    except BrokenPipeError:
+        _discard_stdout()
 
 
 def offsite_copies(fleet, data, when, ssh=None):
@@ -12401,10 +12484,10 @@ def offsite_copies(fleet, data, when, ssh=None):
     def one(h):
         try:
             kept = backupmod.store_offsite(wrapped, backupmod.ssh_target(h, (ssh or {}).get(h.name)), name)
-            with book:
-                util.say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
-        except KiwiError as e:
+        except (KiwiError, OSError) as e:
             return h, e
+        with book:
+            _backup_say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
 
     return [failure for failure in _send_copies(servers, one) if failure]
 
@@ -12432,8 +12515,14 @@ class BootCopies:
             why = (str(e).splitlines() or [""])[-1][:160]
             util.warn("%s: the network backup is not on its boot partition: %s%s" % (h.name, self.SAID["failed"], ": " + why if why else ""))
             return "failed"
+        # A newer archive may have arrived first and stayed on the partition.
+        if word in ("kept", "writable") and kept != self.name:
+            util.warn("%s (boot): %s" % (h.name, backupmod.UNCONFIRMED))
+            if word == "kept":
+                return "failed"
+            kept = ""
         if word == "kept":
-            util.say("%s: the network backup on its boot partition too (%s)" % (h.name, kept))
+            _backup_say("%s: the network backup on its boot partition too (%s)" % (h.name, kept))
         elif word == "writable":
             util.warn("%s: %sits boot partition stays writable: it could not be made read-only again. The next network backup tries "
                       "again, and so does a restart" % (h.name, "the network backup is on it (%s), but " % kept if kept else ""))
@@ -12466,17 +12555,17 @@ def boot_copy_of(state, name):
     return (rec.get("name") or "") if isinstance(rec, dict) else ""
 
 
+NO_COPY_LOGIN = "%s: a new machine cannot fetch the network backup from it yet: %s"
+
+
 def copy_login(fleet, h, tgt):
     """Install both logins again with every backup. A machine installed anew or in RAM has forgotten them."""
     from . import copylogin
     mine = copylogin.read(fleet.resolve_path("secrets"))
     if not mine:
         return
-    try:
-        copylogin.install(h, tgt, mine.get("key"), recovery=mine.get("recovery"))
-        change_state(fleet, lambda state: copylogin.stored(state, h.name, mine.get("recovery") or mine["key"]))
-    except KiwiError as e:
-        util.warn("%s: a new machine cannot fetch the network backup from it yet: %s" % (h.name, str(e).splitlines()[-1][:160]))
+    copylogin.install(h, tgt, mine.get("key"), recovery=mine.get("recovery"))
+    change_state(fleet, lambda state: copylogin.stored(state, h.name, mine.get("recovery") or mine["key"]))
 
 
 def cmd_backup(args):
@@ -12491,8 +12580,8 @@ def cmd_backup(args):
             applied = fleet_state(fleet).get("applied") or {}
             hosts = [h for h in fleet.hosts.values() if h.name in applied]
             if hosts:
-                util.say("no machine is named for the network backup (backup.hosts): it goes to every machine that is set up (%s)"
-                         % ", ".join(h.name for h in hosts))
+                _backup_say("no machine is named for the network backup (backup.hosts): it goes to every machine that is set up (%s)"
+                            % ", ".join(h.name for h in hosts))
     if not hosts and not args.local:
         raise KiwiError("nowhere to back up to: no machine is set up yet. Name machines, set backup.hosts in the fleet file, "
                         "or give --local DIR")
@@ -12500,7 +12589,7 @@ def cmd_backup(args):
         raise KiwiError("--ssh goes with exactly one machine")
     if backupmod.has_store(fleet):          # the store's keys encrypt it: the recovery key opens it
         if args.passphrase_file:
-            util.say("this network has a secret store: its recovery key opens the network backup, the backup passphrase is not used")
+            _backup_say("this network has a secret store: its recovery key opens the network backup, the backup passphrase is not used")
         data = backupmod.create_copy(fleet)
         n = 2 + len(backupmod.copy_files(fleet))
     else:
@@ -12512,39 +12601,52 @@ def cmd_backup(args):
     when = time.time()
     name = backupmod.archive_name(fleet, when)
     if args.local:
-        util.say("%s (%d files, %d KB)" % (backupmod.store_local(data, args.local, name), n, len(data) >> 10))
+        _backup_say("%s (%d files, %d KB)" % (backupmod.store_local(data, args.local, name), n, len(data) >> 10))
         recoverymod.record_copy(fleet, local=args.local, data=data)
     boot = BootCopies(fleet, data, when) if backupmod.has_store(fleet) else None
     book = threading.Lock()
 
-    def not_stored(h, error):
-        if len(hosts) == 1:
-            raise error
-        util.warn("%s: not stored: %s" % (h.name, error))
-        return h.name
-
     def one(h):
         try:
-            kept = backupmod.store_remote(data, backupmod.ssh_target(h, args.ssh), name, int(cfg.get("keep") or 10))
-        except KiwiError as e:
-            with book:
-                return not_stored(h, e)
+            tgt = backupmod.ssh_target(h, args.ssh)
+            kept = backupmod.store_remote(data, tgt, name, int(cfg.get("keep") or 10))
+        except (KiwiError, OSError) as e:       # (no room for another program here is this machine's failure, and no other's)
+            if len(hosts) > 1:
+                with book:
+                    util.warn("%s: not stored: %s" % (h.name, e))
+            return e if isinstance(e, KiwiError) else KiwiError(str(e))
         with book:       # Keep each machine's output and changes to the fleet together.
+            _backup_say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
             try:
-                util.say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
                 recoverymod.record_copy(fleet, [h.name], data=data)
-                copy_login(fleet, h, backupmod.ssh_target(h, args.ssh))
-            except KiwiError as e:
-                return not_stored(h, e)
+            except OSError as e:
+                util.warn("%s: the copy is stored there, and could not be noted: %s" % (h.name, e))
+            try:
+                copy_login(fleet, h, tgt)
+            except (KiwiError, OSError) as e:
+                util.warn(NO_COPY_LOGIN % (h.name, str(e).splitlines()[-1][:160]))
             if boot:
                 boot.put(h, args.ssh)
 
-    missed = set(_send_copies(hosts, one))
+    errors = _send_copies(hosts, one)
+    single_error = errors[0] if len(hosts) == 1 else None
+    if single_error and args.ssh:
+        raise single_error
+    missed = {h.name for h, e in zip(hosts, errors) if e}
     failed = [n for n in fleet.hosts if n in missed]
-    if hosts and backupmod.has_store(fleet):
-        for h, e in offsite_copies(fleet, data, when, {hosts[0].name: args.ssh} if args.ssh else None):
+    if hosts and boot:
+        try:
+            offsite = offsite_copies(fleet, data, when, {hosts[0].name: args.ssh} if args.ssh else None)
+        except (KiwiError, OSError) as e:
+            if not single_error:
+                raise
+            util.warn("the offsite copies could not be prepared: %s" % e)
+            raise single_error
+        for h, e in offsite:
             failed.append("the offsite copy of %s" % h.name)
             util.warn("%s: not stored for its offsite copy: %s" % (h.name, e))
+    if single_error:
+        raise single_error
     if failed:
         raise KiwiError("the network backup did not reach %s" % ", ".join(failed))
 
@@ -14397,6 +14499,123 @@ def save_ai_model(fleet, h, values):
         "" if os.environ.get("KIWI_CONTROL_HOST") or to_control_node(fleet.dir) else " (apply it)"))
 
 
+def disk_rows(tgt, new=None):
+    """Use for data reads every disk. At the first apply we only read candidates, largest first."""
+    from . import datadisk
+    look = "" if new else datadisk.LOOK_SH + (
+        'for d in $(lsblk -dnpo NAME -e 1,2,7,11 2>/dev/null); do echo "signs $d $(kiwi_look "$d")"; done;')
+    # its filesystems, then its whole disks with what is on each (as its status report has them: facts.disks_of)
+    guard = datadisk.app_check(new) if new else ""
+    out, _mark, whole = remote.run(tgt, guard + "lsblk -P -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT -e 7,11; echo %s; %s 2>/dev/null; "
+                                   "for p in /dev/disk/by-path/*; do [ -e \"$p\" ] && echo \"bypath ${p##*/} $(readlink -f \"$p\")\"; "
+                                   "done 2>/dev/null; %s; %s true"
+                                   % (DRIVES_MARK, facts.DRIVES_LSBLK, facts.DRIVES_BYID % "echo byid", look),
+                                   timeout=30 if new else None).decode().partition(DRIVES_MARK)
+    if new and out.strip() == "kiwi-occupied":
+        return [], None
+    rows = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in out.splitlines() if line.strip()]
+    # The installer may name a system disk by a different link than the one facts.by_id prefers.
+    reserved = set()
+    if new:
+        own = installmod.disks(new)
+        reserved = {own["disk"], own["scratch"], *own["mirror"], *own["erase"]}
+    bypath, signs, byid, links = {}, {}, [], {}
+    for ln in whole.splitlines():
+        if ln.startswith(("bypath ", "byid ")) and len(ln.split()) == 3:
+            kind, link, dev = ln.split()
+            if new:
+                links.setdefault(dev, []).append(link)
+            if kind == "byid":
+                byid.append((link, dev))
+            elif "-part" not in link:
+                bypath.setdefault(dev, link)
+            if "/dev/disk/by-%s/%s" % (kind[2:], link) in reserved:
+                reserved.add(dev)
+        elif ln.startswith("signs ") and len(ln.split()) > 2:
+            signs[ln.split()[1]] = " ".join(ln.split()[2:])     # (what the role's own test of an empty disk looks at)
+    inventory = "".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs ", "byid ")))
+    drives = facts.disks_of(inventory, bypath, None if new else signs, facts.by_id(byid), internal=bool(new), links=links)
+    if new and not drives and not facts.disks_of(inventory):
+        util.warn("Kiwi could not find any internal disks on %s." % new.name)
+    return rows, [d for d in drives if d["path"] not in reserved]
+
+
+def first_data_disk(h, tgt):
+    from . import datadisk
+    end = time.monotonic() + 30
+    try:
+        _, drives = disk_rows(tgt, new=h)
+        if drives is None:
+            util.say("Kiwi left the disks on %s alone because its app folders may hold data." % h.name)
+            return ""
+        for drive in sorted(drives, key=lambda d: -d["size"]):
+            if "use" not in datadisk.ways(drive, [])[0]:
+                continue
+            left = int(end - time.monotonic())
+            if left <= 0:
+                util.warn("Kiwi ran out of time to read the disks on %s." % h.name)
+                break
+            # Apps installed from media may have started writing while we read the disk.
+            script = datadisk.sample_script(drive, left) + " || exit 1\n" + datadisk.app_check(h)
+            try:
+                result = remote.run(tgt, script, timeout=left).decode().splitlines()
+            except (KiwiError, OSError):
+                util.warn("Kiwi could not read %s in time and left it alone." % drive["name"])
+                continue
+            if "kiwi-occupied" in result:
+                util.say("Kiwi left the disks on %s alone because its app folders may hold data." % h.name)
+                return ""
+            look = datadisk.look_of(result[0] if result else "")
+            if look == (0, "") and result[1:] == ["uniform"]:
+                return datadisk.line(drive, [], "use")
+            if look is None or look == (0, ""):
+                util.warn("Kiwi could not read a uniform sample from %s and left it alone." % drive["name"])
+    except remote.Unreachable:
+        raise  # No SSH connection yet. The first apply is still to come.
+    except (KiwiError, OSError, ValueError):
+        util.warn("Kiwi could not read the disks on %s in 30 seconds and left them alone." % h.name)
+    return ""
+
+
+def auto_data_disk(h, apply_target, state, fresh, media):
+    """Consume the switch once, with the ordinary settings that check() will render."""
+    from . import datadisk
+    history = ("adopted", "lost", "backed_up") + (() if media else ("applied", "rendered"))
+    known = any(h.name in (state.get(key) or {}) for key in history)
+    moved = any(h.name in (row.get("from"), row.get("to")) for moves in (state.get("moved") or {}).values() for row in moves.values())
+    manual = "mounts" in h.overrides or "mounts" in h.fleet.defaults_raw
+    raw = h.role_settings_raw
+    downloader = datadisk.downloader_settings(h)
+    line = ""
+    if "docker_dir" in raw:
+        util.say("Kiwi left the disks on %s alone because you set docker_dir." % h.name)
+    elif fresh and not (known or moved or manual or machtable.as_it_runs(_adopt_row(h))):
+        line = first_data_disk(h, apply_target(h))
+    path = os.path.realpath(h.fleet.path)
+    with config.vpn_lock(path):
+        before = util.read_text(path)
+        doc = formmod.Doc.parse(before)
+        current = doc.block(h.name)
+        if current.get("auto_data_disk") is not True:
+            return
+        if current != h.fleet.as_file["hosts"][h.name] or doc.data["defaults"] != h.fleet.defaults_raw:
+            line = ""
+        changes = {"auto_data_disk": None}
+        if line:
+            changes["mounts"] = [line]
+            changes[h.role + ".docker_dir"] = datadisk.PLACE + "/docker"
+            if "downloader" in config.configured_modules(h) and "download_dir" not in downloader:
+                changes[h.role + ".downloader.download_dir"] = datadisk.PLACE + "/downloads"
+        text = before
+        for key, value in changes.items():
+            text = fleettext.change(text, ["hosts", h.name] + key.split("."), value)
+            if text is None:
+                raise KiwiError("Kiwi could not edit the settings for %s without losing comments." % h.name)
+        util.write_text(path, text, 0o600)
+    send_done(h.fleet.path)
+    return bool(line)
+
+
 def cmd_disks(args):
     """The disks a machine has, as it sees them, and which of them hold data that is not
     mounted: with the line for `mounts` in the fleet file that puts it there."""
@@ -14404,26 +14623,11 @@ def cmd_disks(args):
     fleet, roles, ms = load(args)
     host = fleet.select([args.host])[0]
     tgt = remote.reach(host, args.ssh)
-    # its filesystems, then its whole disks with what is on each (as its status report has them: facts.disks_of)
-    out, _mark, whole = remote.run(tgt, "lsblk -P -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT -e 7,11; echo %s; %s 2>/dev/null; "
-                                   "for p in /dev/disk/by-path/*; do [ -e \"$p\" ] && echo \"bypath ${p##*/} $(readlink -f \"$p\")\"; "
-                                   "done 2>/dev/null; %s; %sfor d in $(lsblk -dnpo NAME -e 1,2,7,11 2>/dev/null); do echo \"signs $d $(kiwi_look \"$d\")\"; done; true"
-                                   % (DRIVES_MARK, facts.DRIVES_LSBLK, facts.DRIVES_BYID % "echo byid", datadisk.LOOK_SH)).decode().partition(DRIVES_MARK)
-    rows = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in out.splitlines() if line.strip()]
+    rows, drives = disk_rows(tgt)
     plain = datadisk.why_plain(host.cfg, unlock.plain_system(host))      # why a new data disk here is not encrypted
     keyed = unlock.data_way(host)                                        # else: how its key is kept (file, tang)
     mounts = config.mounts_of(host.cfg, system_plain=unlock.plain_system(host))
     set_up = {m[0]: m[1] for m in mounts}
-    bypath, signs, byid = {}, {}, []
-    for ln in whole.splitlines():
-        if ln.startswith("bypath ") and len(ln.split()) == 3 and "-part" not in ln.split()[1]:
-            bypath.setdefault(ln.split()[2], ln.split()[1])
-        elif ln.startswith("byid ") and len(ln.split()) == 3:
-            byid.append(tuple(ln.split()[1:]))
-        elif ln.startswith("signs ") and len(ln.split()) > 2:
-            signs[ln.split()[1]] = " ".join(ln.split()[2:])     # (what the role's own test of an empty disk looks at)
-    drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs ", "byid "))),
-                            bypath, signs, facts.by_id(byid))
     for d in drives:        # what Use for data… can do with each (datadisk.py), in the words every surface shows
         can, why = datadisk.ways(d, mounts)
         d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
@@ -15280,7 +15484,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
     if failed:
         raise util.Worded("%s runs on %s, but an apply after it failed: kiwi-server apply %s --changed" % (part, dst_name, typed_path(fleet.path)),
                           "%s runs on %s, but an apply after it failed: Apply on Overview brings the rest" % (part, dst_name))
-    partmove.left_sign_in(fleet, ms, part, src_name)
+    partmove.left_sign_in(fleet, ms, part, src_name, gone)
     if gone:
         util.say("%s runs on %s now%s, with the data of %s's newest backup. Should %s be reachable again, apply it "
                  "(kiwi-server apply %s %s): until then it runs its old one" % (
@@ -15924,7 +16128,7 @@ def _switch(args, held):
             raise KiwiError("%s: %s did not stop there (%s): it was not started on %s. Try the switchover again"
                             % (src_name, part, str(e).splitlines()[-1][:80], dst_name))
     _run_there(args, fleet, p, src_name, dst_name, d_tgt, ready, began, gone, out_dir)
-    partmove.left_sign_in(fleet, ms, part, src_name)
+    partmove.left_sign_in(fleet, ms, part, src_name, gone)
     if os.environ.get(partmove.JOB_ENV) != "1":         # (the control node's job: when the fleet file is on its disk)
         change_state(fleet, lambda now: partstandby.mark(now, src_name, part, "done"))
     if gone:
@@ -17848,7 +18052,7 @@ def cmd_card(args):
         raise KiwiError("%s cannot write its own SD card" % board.name)
     tgt, where = (remote.reach(on), on.name) if on is not None else ("", "this computer")
     from . import controlsync
-    known = cardmod.known_names(fleet.data)
+    known = cardmod.known_names(fleet.raw)
     if args.known_stdin:        # the page or the desktop passes what the machines reported, off the command line
         known.update(json.load(sys.stdin))
     reports = os.environ.get("KIWI_AGENT_REPORTS")
@@ -18706,6 +18910,8 @@ def build_parser():
     s = sub("add", cmd_add); s.add_argument("fleet", metavar="network"); s.add_argument("role", choices=["master", "node", "bare", "standby"],
                                                                      help="standby: a standby master")
     s.add_argument("name", nargs="?", help="default: a free fruit (a node) or fruit dish (a master)")
+    from . import addflow
+    s.add_argument("--auto-data-disk", action=argparse.BooleanOptionalAction, default=True, help=addflow.EMPTY_DISK)
     s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"), help="At boot: when it unlocks without a person (default: the network's)")
     s.add_argument("--preset", choices=["gateway", "cloud", "minimal"], help="a node's preset: gateway (Gateway), cloud (Files and passwords), minimal (VPN only; the default)")
     s.add_argument("--os", "--target", dest="target", choices=systems.add_names(),
@@ -18849,6 +19055,7 @@ def build_parser():
     s = sub("preview", cmd_plan, aliases=["plan"]); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one machine given, instead of admin@hostname")
     s = sub("apply", cmd_apply_or_preview); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
+    s.add_argument("--if-empty-disk", action="store_true", help=argparse.SUPPRESS)  # first report from install media
     s.add_argument("--changed", action="store_true",
                    help="every machine with changes not applied yet (its role script is another now), besides those named")
     s.add_argument("--at-once", type=int, metavar="N",
@@ -19548,10 +19755,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         rc = 130
     except BrokenPipeError:
-        if args.cmd == "card":
+        if args.cmd in ("card", "backup"):
             rc = 1
         # `kiwi-server roles -v | head`: the reader went away, which is fine
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        _discard_stdout()
     finally:
         util.QUIET = False      # (a command whose stdout is a value or a script sets it, for itself)
         saved = save_store(args, busy)

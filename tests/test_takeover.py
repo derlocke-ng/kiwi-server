@@ -835,7 +835,7 @@ class TestAnOffboarding(Two):
             jobs[jid] = {"id": jid, "action": action, "state": "running", "user": user}
             return jid
         c.has_accounts, c.accounts_read = (lambda: True), (lambda *a: self.PEOPLE if a == ("list",) else [])
-        c.accounts = lambda *a, user="admin": asked.append(a)
+        c.accounts = lambda *a, user="admin": asked.append(a) or {"active": False, "id": "cccccccc-1111-4111-8111-111111111111"}
         c.start, c.job = start, jobs.get
         c.device_cut = lambda name: asked.append(("cut", name)) or {"gate": True}
         return asked, jobs

@@ -280,7 +280,7 @@ DISK_DETAILS = r"""    ks_disk_details() {
     }"""
 
 
-def mount_lines(mounts, ways=None, bundle=None):
+def mount_lines(mounts, ways=None, bundle=None, stack=""):
     """The role script's part for the data disks (fleet.yaml `mounts`): each in /etc/fstab
     (and, with a key file, /etc/crypttab) between two marks, so a disk taken out of the fleet file
     leaves the files again, and mounted before the role's own steps. A new, empty disk is put
@@ -307,7 +307,7 @@ def mount_lines(mounts, ways=None, bundle=None):
         return no_mount_lines()
     out = ["# ---- data disks (fleet.yaml mounts) --------------------------------------",
            "ks_data_mounts() {",
-           "    " + _bash_var("KS_DISK_APPS", datadisk.waiters(mounts, bundle) if bundle else {}),
+           "    " + _bash_var("KS_DISK_APPS", datadisk.waiters(mounts, bundle, stack) if bundle else {}),
            "    local apps f dev at fmt enc way real state fs name kf mk made half src uuid opts piece port now was disks etc=${KS_ETC:-/etc} sbin=${KS_SBIN:-/usr/local/sbin}",
            "    disks=$etc/kiwi-server/disks",
            "    ks_mkfs() {     # FORMAT DEVICE [again]: the tool comes along where a small system has none (Debian: xfsprogs)",
@@ -620,7 +620,7 @@ def no_mount_lines():
             "        [[ ! -s $etc/kiwi-server/disks/table ]] || ks_say 'its data disks stay as they are: this goes back to what ran before'",
             "        return 0",
             "    fi",
-            "    rm -f $etc/kiwi-server/disks/*.making",
+            "    rm -f $etc/kiwi-server/disks/*.making $etc/kiwi-server/disks/details",
             "    for f in crypttab fstab; do",
             "        grep -q '^# kiwi-server mounts: begin' $etc/$f 2>/dev/null || continue",
             "        cp -p $etc/$f $etc/$f.kiwi-new",
@@ -1312,7 +1312,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     if mounts:
         # how each data disk's key is kept (never the key: it comes before the role, or with the machine's pieces)
         ways = {at: unlock.data_way(host) for _d, at, _f, e in mounts if e}
-        lines += mount_lines(mounts, ways, bundle)
+        lines += mount_lines(mounts, ways, bundle, host.role_settings.get("docker_dir") or "/home/user/docker")
         data += ["disk " + row for row in mount_rows(mounts, ways)]
     else:
         lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too

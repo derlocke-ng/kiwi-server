@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 
-from kiwiserver import backup, cli, config, copylogin, recovery, util
+from kiwiserver import backup, cli, config, control, copylogin, recovery, util
 from kiwiserver.util import KiwiError
 from test_kiwiserver import Base, StoreBase, have, web_module
 
@@ -38,7 +38,84 @@ class TestBackupMachines(Base):
         copylogin.note(self.f.resolve_path("secrets"), recovery="test login key")
         self.install = self.enterContext(mock.patch.object(copylogin, "install"))
 
-    def test_ten_transfers_take_less_than_half_the_serial_time(self):
+    def test_only_the_machine_that_names_the_archive_gets_credit(self):
+        answers = {"jade": b"", "lime": b"fleet-new.tar.old\n", "fig": b"other\nfleet-new.tar\n"}
+        with mock.patch.object(backup, "archive_name", return_value="fleet-new.tar"), \
+                mock.patch.object(backup, "_ssh", lambda tgt, *args: answers[tgt]):
+            rc, out, err = self.run_cli("backup", self.f.path, *answers)
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(err.count("The machine did not confirm the copy."), 2)
+        self.assertIn("did not reach jade, lime", err)
+        self.assertEqual(out.count(" stored in "), 1)
+        state = cli.fleet_state(self.f)
+        for places in (state["copy"]["hosts"], state["copy"]["boot"], state[copylogin.STATE]):
+            self.assertEqual(list(places), ["fig"])
+
+    def test_an_empty_answer_does_not_delay_the_daily_backup(self):
+        with mock.patch.object(backup, "_ssh", return_value=b""):
+            result = self.run_cli("backup", self.f.path, "jade")
+        c = control.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram"))
+        with mock.patch.object(c, "locked", return_value=False), mock.patch.object(copylogin, "read", return_value={}), \
+                mock.patch.object(c, "start", return_value="job"), mock.patch.dict(os.environ, KIWI_NO_DAILY_COPY=""):
+            self.assertEqual(c.copy_tick(now=time.time() + 7 * 3600), "job")
+        self.assertEqual(result, (1, "", "error: The machine did not confirm the copy.\n"))
+
+    def test_the_offsite_inventory_must_name_the_archive_on_its_own_line(self):
+        name = backup.offsite_name(0)
+        for reply in ("", name + ".old", "other " + name):
+            with self.subTest(reply=reply), mock.patch.object(backup, "_ssh", return_value=reply.encode()), \
+                    self.assertRaisesRegex(KiwiError, "The machine did not confirm the copy"):
+                backup.store_offsite(b"wrapped", "fig", name)
+
+    def test_a_different_boot_archive_does_not_confirm_this_copy(self):
+        self.boot.side_effect = [("kept", backup.offsite_name(0)), ("writable", backup.offsite_name(0))]
+        with mock.patch.object(backup, "store_remote", side_effect=lambda data, tgt, name, keep: [name]):
+            rc, out, err = self.run_cli("backup", self.f.path, "jade", "fig")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("boot partition", out)
+        self.assertEqual(err.count("The machine did not confirm the copy."), 2)
+        self.assertIn("stays writable", err)
+        self.assertNotIn("boot", cli.fleet_state(self.f)["copy"])
+
+    def test_a_closed_pipe_does_not_decide_whether_the_backup_arrived(self):
+        fleet = self.fleet({"defaults": self.base_defaults(), "hosts": {"jade": {}, "fig": {}}})
+        cli.record_applied(fleet, "jade", "fig")
+        for buffering, missing in ((1, "jade"), (1, None), (-1, "fig")):
+            sent = []
+
+            def send(data, tgt, name, keep):
+                sent.append(tgt)
+                if tgt == missing:
+                    raise KiwiError("No answer.")
+                return [name]
+
+            reader, writer = os.pipe()
+            os.close(reader)
+            self.boot.reset_mock()
+            with self.subTest(buffering=buffering, missing=missing), os.fdopen(writer, "w", buffering) as pipe, \
+                    mock.patch("sys.stdout", pipe), mock.patch("sys.stderr", io.StringIO()) as err, \
+                    mock.patch.object(backup, "store_remote", send), mock.patch.object(cli, "offsite_copies", return_value=[]) as offsite:
+                rc = cli.main(["backup", fleet.path])
+                self.assertCountEqual(sent, fleet.hosts)
+                self.assertEqual(rc, 1 if missing else 0, err.getvalue())
+                self.assertCountEqual([c.args[1] for c in self.boot.call_args_list], set(fleet.hosts) - {missing})
+                offsite.assert_called_once()
+
+    def test_only_a_broken_progress_pipe_can_be_ignored(self):
+        self.offsite_servers([self.f.hosts["fig"]])
+        with mock.patch.object(cli, "load", return_value=(self.f, None, None)), mock.patch.object(util, "say", side_effect=BrokenPipeError), \
+                mock.patch.object(backup, "store_offsite", side_effect=lambda data, tgt, name: [name]) as offsite, \
+                mock.patch.object(backup, "store_remote", side_effect=lambda data, tgt, name, keep: [name]):
+            rc, out, err = self.run_cli("backup", self.f.path, "jade", "--local", self.tmp, "--passphrase-file", "unused")
+        self.assertEqual(rc, 0, out + err)
+        offsite.assert_called_once()
+        state = cli.fleet_state(self.f)["copy"]
+        self.assertIn("local", state)
+        self.assertIn("jade", state["boot"])
+        with mock.patch.object(backup, "create_copy", side_effect=BrokenPipeError):
+            self.assertEqual(self.run_cli("backup", self.f.path, "jade")[0], 1)
+
+    def test_ten_transfers_go_up_to_eight_at_once(self):
         active = peak = 0
         lock = threading.Lock()
 
@@ -54,11 +131,9 @@ class TestBackupMachines(Base):
             return [name]
 
         with mock.patch.object(backup, "store_remote", send):
-            start = time.monotonic()
             rc, out, err = self.run_cli("backup", self.f.path)
-            elapsed = time.monotonic() - start
         self.assertEqual(rc, 0, out + err)
-        self.assertLess(elapsed, 1.5)
+        self.assertGreater(peak, 2)         # (counted, no time: a busy computer starts them one by one)
         self.assertLessEqual(peak, 8)
         self.assertCountEqual(cli.fleet_state(self.f)["copy"]["hosts"], self.f.hosts)
 
@@ -116,6 +191,68 @@ class TestBackupMachines(Base):
         for places in (state["copy"]["hosts"], state["copy"]["boot"], state[copylogin.STATE]):
             self.assertCountEqual(places, reached)
 
+    def test_no_room_for_another_program_is_that_machines_failure_alone(self):
+        """An OSError (too many open files) ended the whole command, and the offsite copy was left out (outside review, 1 Jan 2027)."""
+        def send(data, tgt, name, keep):
+            if tgt == "fig":
+                raise OSError(24, "Too many open files")
+            return [name]
+        with mock.patch.object(backup, "store_remote", send), mock.patch.object(cli, "offsite_copies", return_value=[]) as offsite:
+            rc, out, err = self.run_cli("backup", self.f.path)
+            self.assertEqual(rc, 1, out + err)
+            offsite.assert_called_once()
+            self.assertEqual(self.run_cli("backup", self.f.path, "fig")[0], 1)
+        self.assertEqual(err.splitlines()[-1], "error: the network backup did not reach fig")
+        self.assertCountEqual(cli.fleet_state(self.f)["copy"]["hosts"], set(self.f.hosts) - {"fig"})
+
+    def test_every_machine_gets_its_turn_with_one_thread_and_when_the_note_of_one_fails(self):
+        stored = []
+        with mock.patch.object(backup, "store_remote", lambda data, tgt, name, keep: stored.append(tgt) or [name]), \
+                mock.patch.object(cli.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            rc, out, err = self.run_cli("backup", self.f.path)
+        self.assertEqual((rc, stored), (0, list(self.f.hosts)), out + err)
+        stored.clear()
+        real = recovery.record_copy
+
+        def note(fleet, hosts=(), **more):
+            if hosts == ["lime"]:
+                raise OSError(24, "Too many open files")
+            return real(fleet, hosts, **more)
+        with mock.patch.object(backup, "store_remote", lambda data, tgt, name, keep: stored.append(tgt) or [name]), \
+                mock.patch.object(recovery, "record_copy", note):
+            rc, out, err = self.run_cli("backup", self.f.path)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("lime: the copy is stored there, and could not be noted: [Errno 24] Too many open files", err)
+        self.assertCountEqual(stored, self.f.hosts)
+        self.assertCountEqual(cli.fleet_state(self.f)["copy"]["hosts"], self.f.hosts)     # (lime's note is from the first run)
+
+    def offsite_servers(self, servers):
+        for h in servers:
+            h.role_settings_raw = h.module_settings = {"backup-server": {"offsite_url": "https://example.org"}}
+            h.modules = ["backup-server"]
+        cli.record_applied(self.f, *(h.name for h in servers))
+        self.enterContext(mock.patch.object(cli.rolesmod, "resolve_settings"))
+
+    def test_one_unreachable_machine_still_allows_independent_offsite_copies(self):
+        self.offsite_servers([self.f.hosts["fig"], self.f.hosts["lime"]])
+        failure = util.NamedError("no-answer", "No answer.")
+        with mock.patch.dict(os.environ, KIWI_NAMES="1"), mock.patch.object(cli, "load", return_value=(self.f, None, None)), \
+                mock.patch.object(backup, "store_remote", side_effect=failure), mock.patch.object(backup, "_ssh") as offsite, \
+                mock.patch.object(backup, "offsite_name", return_value=backup.offsite_name(0)):
+            self.assertEqual(self.run_cli("backup", self.f.path, "jade", "--ssh", "core@192.0.2.5"),
+                             (1, "", "error: No answer.\nkiwi-error: no-answer\n"))
+            offsite.assert_not_called()
+            offsite.side_effect = lambda tgt, *args: b"19700101T000000Z.age\n" if tgt == "fig" else b""
+            rc, out, err = self.run_cli("backup", self.f.path, "jade")
+            self.wrap.side_effect = KiwiError("Offsite preparation failed.")
+            again = self.run_cli("backup", self.f.path, "jade")
+        self.assertCountEqual([c.args[0] for c in offsite.call_args_list], ["fig", "lime"])
+        self.assertIn("fig: the network backup goes to its offsite copy", out)
+        self.assertIn("lime: not stored for its offsite copy: The machine did not confirm the copy.", err)
+        self.assertEqual(rc, 1)
+        self.assertTrue(err.endswith("error: No answer.\nkiwi-error: no-answer\n"), err)
+        self.assertEqual(again, (1, "", "warning: the offsite copies could not be prepared: Offsite preparation failed.\nerror: No answer.\nkiwi-error: no-answer\n"))
+
     def test_one_machine_keeps_its_error_and_ssh_override(self):
         target = "core@192.0.2.5"
         caller = threading.current_thread()
@@ -140,6 +277,31 @@ class TestBackupMachines(Base):
             step.assert_called_once()
             self.assertEqual(step.call_args.args[1], target)
 
+    def test_a_failed_login_leaves_the_copy_and_boot_copy_in_place(self):
+        with mock.patch.object(backup, "store_remote", side_effect=lambda data, tgt, name, keep: [name]):
+            for error in (KiwiError("Login failed."), OSError("Login failed.")):
+                with self.subTest(error=error):
+                    self.install.side_effect = error
+                    self.boot.reset_mock()
+                    rc, out, err = self.run_cli("backup", self.f.path, "jade")
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertEqual(err, "warning: jade: a new machine cannot fetch the network backup from it yet: Login failed.\n")
+                    self.assertIn(" stored in ", out)
+                    self.boot.assert_called_once()
+                    state = cli.fleet_state(self.f)
+                    self.assertIn("jade", state["copy"]["hosts"])
+                    self.assertIn("jade", state["copy"]["boot"])
+                    self.assertNotIn("jade", state.get(copylogin.STATE, {}))
+
+    def test_a_render_keeps_its_login_warning(self):
+        self.f.defaults["backup"]["hosts"] = ["jade"]
+        self.install.side_effect = KiwiError("Login failed.")
+        with mock.patch.object(backup, "store_remote", side_effect=lambda data, tgt, name, keep: [name]), \
+                mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as err:
+            cli.auto_backup(self.f)
+        self.assertEqual(err.getvalue(), "warning: jade: a new machine cannot fetch the network backup from it yet: Login failed.\n")
+        self.boot.assert_called_once()
+
     def test_each_machine_speaks_in_whole_lines(self):
         together = threading.Barrier(8, timeout=3)
         names = list(self.f.hosts)[:8]
@@ -161,24 +323,20 @@ class TestBackupMachines(Base):
             rc = cli.main(["backup", self.f.path, *names])
         self.assertEqual(rc, 1)
         lines = log.getvalue().splitlines()
-        self.assertEqual(lines.pop(), "error: the network backup did not reach jade, lime, plum, fig, pear")
+        self.assertEqual(lines.pop(), "error: the network backup did not reach jade, lime, plum")
         for n in names[3:]:
             stored = ":: %s: fleet.tar stored in %s (1 kept)" % (n, backup.REMOTE_DIR)
             self.assertIn(stored, lines)
             i = lines.index(stored)
+            del lines[i]
             if n in ("fig", "pear"):
-                self.assertEqual(lines[i + 1], "warning: %s: not stored: Login failed." % n)
-            else:
-                self.assertEqual(lines[i + 1], ":: %s: the network backup on its boot partition too (boot.age)" % n)
-            del lines[i:i + 2]
+                self.assertEqual(lines.pop(i), "warning: %s: a new machine cannot fetch the network backup from it yet: Login failed." % n)
+            self.assertEqual(lines.pop(i), ":: %s: the network backup on its boot partition too (boot.age)" % n)
         self.assertCountEqual(lines, ["warning: %s: not stored: No answer." % n for n in names[:3]])
 
     def test_offsite_transfers_overlap_and_return_failures_in_file_order(self):
         servers = list(self.f.hosts.values())[:4]
-        for h in servers:
-            h.role_settings_raw = h.module_settings = {"backup-server": {"offsite_url": "https://example.org"}}
-            h.modules = ["backup-server"]
-        cli.record_applied(self.f, *(h.name for h in servers))
+        self.offsite_servers(servers)
         together = threading.Barrier(len(servers), timeout=3)
 
         def send(data, tgt, name):
@@ -188,8 +346,7 @@ class TestBackupMachines(Base):
                 raise KiwiError("No answer.")
             return [name]
 
-        with mock.patch.object(cli.rolesmod, "resolve_settings"), mock.patch.object(backup, "store_offsite", send), \
-                mock.patch("sys.stdout", SlowOutput()) as log:
+        with mock.patch.object(backup, "store_offsite", send), mock.patch("sys.stdout", SlowOutput()) as log:
             failed = cli.offsite_copies(self.f, b"encrypted", 0)
         self.assertEqual([(h.name, str(e)) for h, e in failed], [("jade", "No answer."), ("plum", "No answer.")])
         line = ":: %s: the network backup goes to its offsite copy too (19700101T000000Z.age, 1 kept)"

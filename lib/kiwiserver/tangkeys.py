@@ -446,7 +446,7 @@ printf '[Unit]\nDescription=kiwi-server: whom the Tang servers here answer for, 
 wrote=$wrote$kiwi_wrote; kiwi_reload; kiwi_enable --now kiwi-tang-keys.timer; kiwi_timer kiwi-tang-keys.timer "$wrote"
 '''.replace("SELF_PATH", PATH).replace("CONF_FILE", CONF).replace("PEER_FILE", PEER_FILE).replace("PEER_PORT", str(PEER_PORT))
 
-_LOCK, _HEARD, _TTL = threading.Lock(), {}, 120
+_LOCK, _HEARD, _TTL = threading.RLock(), {}, 120
 _NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.now)?\Z")
 _LISTED = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(@\d{1,12})?\Z")      # (in a list: with the end of its VPN group's time)
 
@@ -621,17 +621,20 @@ def renewed(fleet):
     return sorted(unlock_json(fleet, RENEWED))
 
 
-def note_renewed(fleet, name, expected=True):
-    if expected or name in renewed(fleet):       # Discard any old record again before lifting the rotation marker.
-        applied_now(fleet, name, None)
+def note_renewed(fleet, name, expected=True, bound=None):
     with _LOCK:
         known = unlock_json(fleet, RENEWED)
         if expected:
             known[name] = expected
         elif name in known:
             del known[name]
-        else:
+        elif not bound:
             return
+        # Save the confirmed binding before lifting the rotation marker.
+        if bound:
+            applied_now(fleet, name, bound, rotated=True)
+        else:
+            applied_now(fleet, name, None)
         util.write_text(fleet.resolve_path(RENEWED), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
 
 
@@ -843,9 +846,10 @@ def computers(fleet):
 def blocks(fleet, every=False):
     """{name: its `unlock` settings} of every machine and every PC whose settings name Tang servers. `every`: the others too."""
     out = {h.name: h.cfg.get("unlock") or {} for h in fleet.hosts.values()}
-    for n, b in ((getattr(fleet, "raw", None) or {}).get("clients") or {}).items():
-        if isinstance(b, dict) and isinstance(b.get("unlock"), dict):
-            out.setdefault(str(n), config.disk_unlock(b["unlock"]))
+    for n, b in clients(fleet).items():
+        u = b.get("unlock", {})
+        if isinstance(u, dict):
+            out[n] = config.disk_unlock(u)
     return {n: u for n, u in out.items() if every or u.get("rings")}
 
 
@@ -916,12 +920,14 @@ def gave_up(fleet, name):
             util.write_text(fleet.resolve_path(APPLIED), json.dumps(dict(known, **new), indent=1, sort_keys=True) + "\n", 0o600)
 
 
-def applied_now(fleet, name, got):
+def applied_now(fleet, name, got, *, rotated=False):
     """Its disk is bound to `got` ({rings, threshold}, and "on" where it is known: named_on) now: a bind that worked. None: to no Tang
     server, or it left."""
     with _LOCK:
         known = unlock_json(fleet, APPLIED)
         if got and got.get("rings"):
+            if not rotated and name in renewed(fleet):       # A PC rotation may have begun since the policy check.
+                return
             new = _bound_to(got)
             if known.get(name) == new:
                 return

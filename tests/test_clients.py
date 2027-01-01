@@ -867,11 +867,16 @@ esac
         self.w("token", fake_token.token(policy))
         real = self.read("bin/clevis")
         # The emergency key opens the whole token, but the required part fails.
-        self.w("bin/clevis", '[ "$1" != decrypt ] || { cmp - %s/token; exit; }\n' % self.t + real, 0o755)
+        self.w("bin/clevis", '[ "$1" != decrypt ] || { [ "$(cat)" = "$(cat %s/token)" ]; exit; }\n' % self.t + real, 0o755)
+        fails = self.read("bin/clevis")
+        self.w("bin/timeout", '#!/bin/sh\n[ "$3" != decrypt ] || echo "$1" >> %s/waits\nexec /usr/bin/timeout "$@"\n' % self.t, 0o755)
         self.with_unlock(json.dumps(policy))
-        for _ in range(2):
-            self.run_agent()
+        for wait in ("", "7"):
+            with mock.patch.dict(os.environ, KIWI_CLEVIS_WAIT=wait):
+                self.run_agent()
             os.utime(self.t + "/state/unlock.tried", (1, 1))
+        with self.subTest("both probes"):
+            self.assertEqual(self.read("waits").split(), ["20", "20", "7", "7"])
         self.assertNotIn("luks bind", self.read("clevis"))
         self.assertNotIn("luks unbind", self.read("clevis"))
         self.assertEqual(self.read("state/unlock.slot"), "1\n")
@@ -879,6 +884,11 @@ esac
         self.w("bin/clevis", real, 0o755)
         self.run_agent()
         self.assertEqual(self.read("slots"), "2: sss {}\n")
+
+        self.w("bin/clevis", fails, 0o755)
+        self.with_unlock(json.dumps(dict(policy, another=True)))
+        self.run_agent()
+        self.assertEqual(self.read("logged").count("new Clevis policy waits"), 2)
 
     def test_a_replacement_must_fit_and_open_the_new_slot(self):
         self.clevis_stub()
@@ -1422,7 +1432,7 @@ esac
         self.w("bin/systemctl", "exit 0\n", 0o755)
         self.run_agent()
         self.assertEqual(json.loads(self.read("sys/kiwi-killswitch/network.json")), policy)
-        self.assertEqual(oct(os.stat(os.path.join(self.t, "sys", "kiwi-killswitch", "network.json")).st_mode & 0o777), "0o644")
+        self.assertEqual(oct(os.stat(os.path.join(self.t, "sys", "kiwi-killswitch", "network.json")).st_mode & 0o777), "0o600")
         nm = self.read("nm")
         self.assertIn("connection modify kiwi-home ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
                       "ipv6.method disabled ipv6.never-default no ipv6.routes  ipv6.routing-rules  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)

@@ -120,7 +120,7 @@ def setup_fields(network, ring, *, accept_plain, **options):
 def add_fields(picker, name, asked_gateway):
     from ...addflow import _f, at_boot_field
     return [_f("address", "IP address", required=True, placeholder="192.168.1.40"),
-            _f("code", "Setup code", required=True, placeholder="abcd-1234",
+            _f("code", "Setup code", required=True, placeholder="abcd-efgh-2345",
                help="The code on the machine's screen: it shows that you are at that machine.")] + picker + [name, at_boot_field()] + asked_gateway
 
 

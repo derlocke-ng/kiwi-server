@@ -34,7 +34,7 @@ _STABLE = re.compile(r"^/dev/disk/by-(id|path)/[A-Za-z0-9._:-]+$")       # (what
 
 # The opener and the report check the same boot entry when a plain disk did not mount.
 PLAIN_THERE = r"""plain_there() {
-    dev=$(awk -v p="$1" '$2==p {print $1; exit}' "${KIWI_FSTAB:-/etc/fstab}" 2>/dev/null)
+    dev=$(awk -v p="$1" '$1 !~ /^#/ && $2==p {print $1; exit}' "${KIWI_FSTAB:-/etc/fstab}" 2>/dev/null)
     case "$dev" in *=*) dev=$(findfs "$dev" 2>/dev/null) ;; esac
     [ -b "$dev" ]
 }
@@ -49,7 +49,9 @@ PLAIN_THERE = r"""plain_there() {
 # those where btrfs and ext4 (on the disk itself or in a first partition) keep a copy of their superblock. Read past the
 # cache, whole: a disk that gives read errors shows nothing either (the review of #1003). In a POSIX shell; also in the role,
 # under set -e. FROM: only from that megabyte on.
-LOOK_SH = r"""kiwi_look() {     # DISK [FROM]
+# Ubuntu 26.04 brings a dd of its own that cannot read past the cache on many disks ("Invalid input"). GNU's is there as gnudd.
+LOOK_SH = r"""! command -v gnudd > /dev/null || dd() { gnudd "$@"; }
+kiwi_look() {     # DISK [FROM]
     kl_size=$(blockdev --getsize64 "$1" 2>/dev/null) || kl_size=0
     kl_size=${kl_size:-0}
     [ "$kl_size" -ge 1048576 ] && kl_s=$(wipefs -n "$1" 2>/dev/null) || { echo unreadable; return 0; }
@@ -57,7 +59,8 @@ LOOK_SH = r"""kiwi_look() {     # DISK [FROM]
     kl_got=$(for kl_b in $(kiwi_blocks "$kl_size" "${2:-0}"); do
         { dd if="$1" bs=1M skip="$kl_b" count=1 iflag=direct 2>/dev/null || echo unreadable >&3; } | sha256sum
     done 3>&1)
-    case $kl_got in *unreadable*) echo unreadable; return 0 ;; esac
+    # (the sum of no bytes at all: each of these megabytes is on the disk, so a read that gave nothing read nothing)
+    case $kl_got in *unreadable*|*e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855*) echo unreadable; return 0 ;; esac
     kl_none=$(for kl_b in 1048576 $((kl_size % 1048576)); do
         head -c "$kl_b" /dev/zero | sha256sum; head -c "$kl_b" /dev/zero | tr '\000' '\377' | sha256sum
     done)
@@ -70,6 +73,110 @@ kiwi_blocks() {     # BYTES FROM: the megabytes of a disk of this size that are 
                 out(64); out(65); out(128); out(129); for (i = n - 4; i <= n; i++) if (i >= 0) out(i) }'
 }
 """
+
+
+# The role on install media may have written the stack's own files. stack.env lists them.
+# Any other file, even one in a stopped container's volume, rules out changing the folders.
+NO_APP_DATA = r"""set -eo pipefail
+env=/etc/kiwi-server/stack.env
+[[ ! -s /etc/kiwi-server/disks/table ]]
+files=
+if [[ -f $env ]]; then
+    old=$(sed -n 's/^STACK_DIR=//p' "$env" | tr -d '"')
+    [[ $old == "$1" ]]
+    files=$(sed -n 's/^STACK_FILES="\(.*\)"$/\1/p' "$env")
+fi
+for dir in "$@"; do
+    [[ $dir == /* && ! -L $dir ]] || exit 1
+    [[ -e $dir ]] || continue
+    [[ -d $dir ]]
+    find "$dir" ! -type d -printf '%P\0' | while IFS= read -r -d '' path; do
+        [[ $dir == "$1" && " $files " == *" $path "* && $path != *" "* && ! -L $dir/$path ]] || exit 1
+    done
+done
+for dir in /var/lib/docker/volumes /var/lib/containers/storage/volumes; do
+    [[ -d $dir ]] || continue
+    content=$(find "$dir" -mindepth 3 -print -quit)
+    [[ -z $content ]]
+done
+"""
+
+
+def downloader_settings(host):
+    # The first disk check runs before the module resolver can check this block.
+    block = host.role_settings_raw.get("downloader")
+    if block is None:               # (`downloader:` with nothing in it yet)
+        return {}
+    if not isinstance(block, dict):
+        raise KiwiError("%s: %s.downloader must be a mapping." % (host.name, host.role))
+    return block
+
+
+def app_check(host):
+    raw = host.role_settings_raw
+    paths = [raw.get("docker_dir") or "/home/user/docker", PLACE]
+    downloads = downloader_settings(host).get("download_dir")
+    if downloads:
+        paths.append(downloads)
+    if not all(isinstance(p, str) for p in paths):
+        raise KiwiError("%s: docker_dir and download_dir must be paths." % host.name)
+    return "timeout 10 bash -c %s bash %s || { echo kiwi-occupied; exit 0; }\n" % (shlex.quote(NO_APP_DATA), shlex.join(paths))
+
+
+# Only for the controller's first look. LOOK_SH has already computed the hashes of the full
+# and partial blocks for both fill bytes. Require the same fill throughout, even on a short read.
+SAMPLE_SH = r"""set -eo pipefail
+kiwi_look "$1"
+[[ $kl_s == 0 && -n $kl_none && $kl_got != *unreadable* ]] || exit 0
+mapfile -t empty <<< "$kl_none"
+mapfile -t hashes <<< "$kl_got"
+fill=0
+[[ ${hashes[0]} == "${empty[0]}" ]] || fill=1
+n=0
+for block in $(kiwi_blocks "$kl_size" 0); do
+    expected=$fill
+    (( block < kl_size / 1048576 )) || expected=$((fill + 2))
+    [[ ${hashes[n]} == "${empty[expected]}" ]] || exit 0
+    n=$((n + 1))
+done
+(( n > 0 && n == ${#hashes[@]} )) || exit 0
+byte='\000'
+(( fill == 0 )) || byte='\377'
+edge=$((64 << 20))
+step=65536
+samples() {
+    dd if="$1" bs=1M iflag=direct,skip_bytes,count_bytes,fullblock skip="$2" count="$3" status=none || exit 1
+}
+# Count only matching bytes. An early EOF cannot give the requested count.
+if (( kl_size <= 2 * edge )); then
+    count=$(samples "$1" 0 "$kl_size" | LC_ALL=C tr -cd "$byte" | wc -c)
+    (( count == kl_size )) || exit 0
+else
+    count=$({
+        samples "$1" 0 "$edge"
+        for ((i=1; i<1024; i++)); do
+            samples "$1" "$((kl_size / 4096 * i / 1024 * 4096))" "$step"
+        done
+        samples "$1" "$((kl_size - edge))" "$edge"
+    } | LC_ALL=C tr -cd "$byte" | wc -c)
+    (( count == 2 * edge + 1023 * step )) || exit 0
+fi
+echo uniform
+"""
+
+
+def sample_script(drive, seconds):
+    """Check that the stable name still points to this unused whole disk before reading it."""
+    check = r"""set -e
+real=$(readlink -f "$1")
+[[ $real == "$2" && $(blockdev --getsize64 "$1") == "$3" ]]
+sys=$(readlink -e "/sys/class/block/${real##*/}")
+[[ $sys != */usb[0-9]*/* && ! -e $sys/partition ]]
+held=$(ls -A "$sys/holders")
+[[ -z $held ]]
+"""
+    return "timeout -s KILL %d bash -c %s bash %s %s %d" % (
+        seconds, shlex.quote(check + LOOK_SH + SAMPLE_SH), shlex.quote(drive["id"]), shlex.quote(drive["path"]), drive["size"])
 
 
 def look_of(words):
@@ -127,25 +234,56 @@ def keep_line(row):
     return "%s /mnt/%s" % (dev, (row.get("LABEL") or "data").lower() if dev.startswith("LABEL=") else "data")
 
 
-def waiters(mounts, bundle):
-    """Only the checks that modules.ask_for_disks put on the rendered containers count."""
-    waiting = {}
-    for app, names in bundle.module_services.items():
-        for name in names:
-            check = (bundle.compose["services"][name] or {}).get("x-kiwi-check") or ""
-            match = re.search(r"(?:^| && )/usr/local/bin/kiwi-stack mounted (.*)", check)
-            if not match:
-                continue
-            for path in shlex.split(match[1]):
-                if path == "&&":
-                    break
-                folder = config.same_place(os.path.normpath(path)) + "/"
-                for _, at, _, _ in mounts:
-                    if folder.startswith(config.same_place(at) + "/"):
-                        apps, services = waiting.setdefault(at, (set(), set()))
-                        apps.add(app)
-                        services.add(name)
-    return {at: ",".join(sorted(apps)) + " " + ",".join(sorted(services)) for at, (apps, services) in waiting.items()}
+def _checked_paths(check):
+    match = re.search(r"(?:^| && )/usr/local/bin/kiwi-stack mounted (.*)", check)
+    if not match:
+        return []
+    # Stop before a module's own shell expression, even with quoted paths.
+    words = shlex.shlex(match[1], posix=True)
+    words.whitespace_split, words.commenters = True, ""
+    paths = []
+    try:
+        for path in words:
+            if path == "&&":
+                break
+            paths.append(path)
+    except ValueError:
+        return []
+    return paths
+
+
+def waiters(mounts, bundle, stack=""):
+    """{disk: "APPS SERVICES"}: the services that kiwi-stack holds back while that disk is away, and the apps that own them. They ask
+    for it (modules.ask_for_disks), have a folder of the stack's own on it, or need one that does (kiwi-stack's checked_no and
+    with_what_needs). A disk that `stack`, the stack's own folder, lies on holds up every container: nothing starts then."""
+    slashed = lambda folder: config.same_place(os.path.normpath(folder)).rstrip("/") + "/"
+    waiting, dependents = {}, {}
+    owners = {name: app for app, names in bundle.module_services.items() for name in names}
+    for name in owners:
+        body = bundle.compose["services"][name] or {}
+        if "profiles" in body:
+            continue
+        needs, mode = set(body.get("depends_on") or ()), body.get("network_mode") or ""
+        if mode.startswith("service:"):
+            needs.add(mode.split(":", 1)[1])
+        for need in needs:
+            dependents.setdefault(need, set()).add(name)
+        paths = _checked_paths(body.get("x-kiwi-check") or "")
+        if stack:
+            own = stack.rstrip("/") + "/"
+            paths += [v.split(":")[0] for v in body.get("volumes") or [] if isinstance(v, str) and v.startswith(own)]
+        for _, at, _, _ in mounts:
+            if (stack and slashed(stack).startswith(slashed(at))) or any(slashed(p).startswith(slashed(at)) or slashed(at).startswith(slashed(p)) for p in paths):
+                waiting.setdefault(at, set()).add(name)
+    out = {}
+    for at, services in waiting.items():
+        todo = list(services)
+        while todo:
+            more = dependents.get(todo.pop(), set()) - services
+            services |= more
+            todo += more
+        out[at] = ",".join(sorted({owners[name] for name in services})) + " " + ",".join(sorted(services))
+    return out
 
 
 def place(mounts):

@@ -2693,7 +2693,7 @@ browsers() {    # CA-FILE PROFILE: the network's CA for Firefox, which has a lis
     done
 }
 apply() {       # PROFILE: the network's CA into the system's trust, the VPN as a NetworkManager connection
-    local p=$1 ca f upd policy more
+    local p=$1 ca f upd policy more vpn
     ca=$(sed -n 's/^ca //p' "$p" | base64 -d 2>/dev/null)
     if [ -n "$ca" ]; then
         if [ -d /etc/pki/ca-trust/source/anchors ]; then f=/etc/pki/ca-trust/source/anchors/kiwi-$NETWORK.pem; upd=update-ca-trust
@@ -2712,7 +2712,6 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     if [ -n "$ca" ] && [ "$(cat "$d/ca.pem" 2>/dev/null)" != "$ca" ]; then
         printf '%%s\n' "$ca" > "$d/ca.pem.new" && mv -f "$d/ca.pem.new" "$d/ca.pem" && say "it checks the control node with the network's CA of now"
     fi
-    pc_profile "$p" || return 1
     # a master's new WireGuard key, announced: "a|b ADDRESS OLD NEW" a line (wg_next)
     sed -n 's/^vpn_next //p' "$p" > "$st/vpn-next.new" && mv -f "$st/vpn-next.new" "$st/vpn-next"
     NETKEY=$(sed -n 's/^disk_password //p' "$p" | head -n 1 | cut -c1-1)
@@ -2735,6 +2734,10 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     # its VPN, one at a time with Auto-connect's watch: both change the masters' connections (review of 18 Dec 2026)
     mkdir -m 0700 "$wst" 2>/dev/null
     ( flock -w 30 7 || say "its VPN waited 30 s for Auto-connect's watch, and is set up all the same"; vpn_part "$p" ) 7>"$wst/lock"
+    vpn=$?
+    # Last, whatever became of the VPN: a boot image takes minutes, and one that cannot be built holds nothing else up
+    pc_profile "$p" || return 1
+    return "$vpn"
 }
 peer_key() {    # CONNECTION: the WireGuard key of its master as NetworkManager has it now (wg_next may have turned it), or nothing
     local kf; kf=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$1" '$1 == n {print $2; exit}')

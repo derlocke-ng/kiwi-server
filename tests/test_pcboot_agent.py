@@ -117,6 +117,24 @@ esac''')
         self.assertIn("boot_ssh_key " + HOST + "\n", self.read("run/sent.1"))
         self.assertNotIn("private", self.read("run/sent.1"))
 
+    def test_boot_ssh_comes_after_the_vpn_and_holds_up_nothing(self):
+        """A boot image takes minutes, and one that could not be noted ended the whole profile before its VPN was set up."""
+        for old, new in (('vpn_part "$p" ) 7>', 'echo vpn >> "$T/order"; [ ! -e "$T/no-vpn" ] ) 7>'),
+                         ('pc_profile "$p" || return 1', 'echo ssh >> "$T/order"; [ ! -e "$T/no-ssh" ] || return 1')):
+            self.assertEqual(self.script.count(old), 1)
+            self.script = self.script.replace(old, new)
+        body = self.profile + section(pin=None).encode()
+        self.w("profile", body.decode())
+        self.w("profile.sign", desktop_keys.answer("profile", "desk", body))
+        for bad, done in (("no-ssh", False), ("no-vpn", False), ("", True)):
+            for name in ("order", "no-ssh", "no-vpn"):
+                (self.root / name).unlink(missing_ok=True)
+            if bad:
+                self.w(bad, "")
+            self.answer("profile " + hashlib.sha256(body).hexdigest())
+            self.run_agent()
+            self.assertEqual((self.read("order"), (self.st / "profile.sum").exists()), ("vpn\nssh\n", done), bad)
+
     def test_no_section_invalid_waiting_and_wrong_pin(self):
         self.agent("")
         self.agent("boot_ssh off\n")
@@ -512,6 +530,7 @@ if [ "${@: -1}" = "$T/state/ssh.built" ]; then kill -KILL "$PPID"; fi
         self.builders()
         self.w("state/unlock.slot", "1\n")
         (self.root / "bin/clevis").unlink()
+        self.script = self.script.replace("command -v clevis ", "command -v no-clevis-here ")      # (the system the tests run in can have it)
         self.agent(section())
         self.assertNotIn("clevis", self.read("sys/dracut.conf.d/kiwi-away.conf"))
         self.assertNotIn("clevis", self.read("packages"))

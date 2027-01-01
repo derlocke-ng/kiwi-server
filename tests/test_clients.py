@@ -609,7 +609,7 @@ luksDump)
         echo "Metadata area: 16384 [bytes]"; printf 'Version: 2\\nKeyslots:\\n  0: luks2\\n'; sed 's/:.*/: luks2/; s/^/  /' %(t)s/slots
         echo Tokens:; sed 's/:.*//; s/^/\\tKeyslot:    /' %(t)s/slots; echo Digests:
     fi ;;
-open) [ ! -e %(t)s/no-proof ] && [ "$4" = 2 ] && [ "$(cat)" = the-old-key ] ;;
+open) if [ "$4" = /dev/vda3 ]; then [ "$(cat)" != a-wrong-password ]; else [ ! -e %(t)s/no-proof ] && [ "$4" = 2 ] && [ "$(cat)" = the-old-key ]; fi ;;
 *) exit 1 ;;
 esac
 """ % {"t": self.t}, 0o755)

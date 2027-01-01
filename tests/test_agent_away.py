@@ -1,7 +1,9 @@
 """Kiwi Agent (76): a laptop's disk has a LUKS slot of its own for away from home, beside the one for home (docs/design/unlock.md, "Away from
 home"). A disk of its own here: its slots with their keys, and a clevis that asks its Tang servers."""
 import base64
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -16,7 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import desktop_keys
 import fake_token
 import test_clients
-from kiwiserver import away, clientagent, control, luks
+from kiwiserver import away, cli, clientagent, control, luks
+from kiwiserver.util import KiwiError
 from test_unlock_away import PORT, Base as Network
 
 Agent = type("Agent", (unittest.TestCase,), {k: v for k, v in vars(test_clients.TestClientProfileAndOrders).items() if not k.startswith("test_")})
@@ -582,6 +585,28 @@ class TestThePolicy(Network):
         self.assertEqual(asked, [("papaya", "infra-public", "dev-book")])
         self.assertEqual(got["pins"]["tang"][0]["adv"], {"payload": "dev-book@infra-public"})
         self.assertEqual(self.policy(self.public(on=False), "dev-1"), (None, []))
+
+    def test_a_machine_that_cannot_be_read_now_is_no_switch_off(self):
+        """Its answer was {}, as for Off, and the control node told the laptop to take the binding off its disk (outside review)."""
+        resolve = cli.rolesmod.resolve_settings
+
+        def broken(role, h, ms):
+            if h.name == "papaya":
+                raise KiwiError("papaya: no answer from the secret store")
+            return resolve(role, h, ms)
+
+        def asked(f, name):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = cli.main(["client", "policy", f.path, name, "--away"])
+            return rc, out.getvalue().strip(), err.getvalue()
+        on, off = self.public(), self.public(on=False)
+        self.assertEqual(asked(off, "dev-1")[:2], (0, "{}"))
+        with mock.patch.object(cli.rolesmod, "resolve_settings", broken):
+            rc, out, err = asked(off, "dev-1")
+            self.assertEqual((rc, out), (1, ""))
+            self.assertIn("its Tang servers are not known now (papaya: papaya: no answer from the secret store)", err)
+            self.assertEqual(asked(on, "dev-book")[:2], (0, "{}"))          # (off is its own setting, whatever the machines say)
 
     def test_any_one_of_two_masters(self):
         f = self.public()

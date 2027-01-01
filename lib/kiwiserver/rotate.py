@@ -970,13 +970,14 @@ PC_LEND = 10        # minutes that a PC's Tang servers answer for it while Kiwi 
 
 def pc_keys(name, unlock):
     """The keys that a PC's disk is bound to on each of its Tang servers, as clientagent.unlock_tree names them."""
+    unlock = config.disk_unlock(unlock)
     rings = unlock.get("rings") or []
     return [name] + ([name + ".now"] if len(rings) > 1 and int(unlock.get("threshold") or len(rings)) > 1 else [])
 
 
 def _pc_rings(name, unlock, servers):
     from . import unlock as unlockmod
-    rings = [str(r) for r in unlock.get("rings") or [] if str(r) in servers and not isinstance(servers[str(r)][0], unlockmod.OperatorRing)]
+    rings = [str(r) for r in config.disk_unlock(unlock).get("rings") or [] if str(r) in servers and not isinstance(servers[str(r)][0], unlockmod.OperatorRing)]
     if not rings:
         raise KiwiError("%s is bound to no Tang server of this network" % name)
     return rings
@@ -1015,7 +1016,7 @@ def pc_tang(fleet, name, unlock, servers, say=util.say):
     from . import tangkeys, unlock as unlockmod
     rings, keys = _pc_rings(name, unlock, servers), pc_keys(name, unlock)
     with _one(fleet, "pc:" + name):
-        tangkeys.note_renewed(fleet, name, False)
+        tangkeys.note_renewed(fleet, name)          # (under way: the control node goes on with it when this is cut off, Control.pc_bind_tick)
         fresh = {}
         targets = [(r, servers[r][0], keys) for r in rings] + [(r, s, [name]) for r, s in _pc_away(name, unlock, servers)]
         for r, s, names in targets:
@@ -1030,6 +1031,8 @@ def pc_tang_done(fleet, name, unlock, servers, say=util.say):
     """Its disk is bound to its new keys: the ones before are gone."""
     from . import clientagent, tangkeys, unlock as unlockmod
     with _one(fleet, "pc:" + name):
+        if not isinstance(tangkeys.unlock_json(fleet, tangkeys.RENEWED).get(name, []), list):
+            raise KiwiError("Not every Tang server of %s has its new key yet." % name)
         reports = os.environ.get("KIWI_AGENT_REPORTS")
         row = clientagent.rows(reports, [name])[0] if reports else {}
         facts = row.get("facts") or {}

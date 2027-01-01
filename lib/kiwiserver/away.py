@@ -83,11 +83,17 @@ def problems(clients):
     return out
 
 
+def _unlock(block):
+    """A laptop's `unlock`, each Tang server in it once (config.disk_unlock, as its binding for home is made)."""
+    from . import config
+    u = (block or {}).get("unlock")
+    return config.disk_unlock(u) if isinstance(u, dict) else {}
+
+
 def part_for(servers, block):
     """The public part that unlocks this laptop away from home: of its own Tang servers the first that has one, else the network's first."""
     there = parts(servers)
-    u = (block or {}).get("unlock")
-    for r in (u.get("rings") or [] if isinstance(u, dict) else []):
+    for r in _unlock(block).get("rings") or []:
         if part(str(r)) in there:
             return part(str(r))
     return next(iter(sorted(there)), None)
@@ -95,8 +101,8 @@ def part_for(servers, block):
 
 def cannot(servers, block):
     """Why this laptop cannot unlock away from home, or ""."""
-    u = (block or {}).get("unlock")
-    rings = [str(r) for r in (u.get("rings") or [])] if isinstance(u, dict) else []
+    u = _unlock(block)
+    rings = [str(r) for r in (u.get("rings") or [])]
     if not parts(servers):
         return "No Tang server is publicly available"
     if not rings:
@@ -212,15 +218,34 @@ def held(fleet, servers):
 
 def forwards(fleet, servers, master, vpn_ip):
     """({public port: "VPN address:port"}, [those that stay closed for now]) for this master's VPN server. `vpn_ip(host)`."""
-    out, shut, closed = {}, [], held(fleet, servers)
+    out, shut, closed, whose = {}, [], held(fleet, servers), {}
     for n, (s, port) in sorted(parts(servers).items()):
         if any(m is master for m, _a in ways(fleet, s)) and vpn_ip(s) and ":" not in vpn_ip(s):     # (it forwards IPv4: unlock.relays)
             at = str(port_of(n))
             if at in out:
-                raise KiwiError("the public Tang servers %s and %s would share the port %s: rename one of them" % (out[at], n, at))
-            out[at] = "%s:%d" % (vpn_ip(s), port)
+                raise KiwiError(SHARED % (whose[at], n[:-len(PART)], at))
+            out[at], whose[at] = "%s:%d" % (vpn_ip(s), port), n[:-len(PART)]
             shut += [at] if n in closed else []
     return out, shut
+
+
+SHARED = "The Tang servers %s and %s would have the same public port %s. Rename one of them."
+
+
+def check_ports(fleet, servers):
+    """Before a switch is saved: every master's forwards as an apply would make them. Two names can lead to one port (unlock.relay_port); the render
+    found that out after the save, and passed no public port on at all."""
+    from . import unlock
+    at_home = lambda s: "10.0.0.1"      # noqa: E731 -- (each has one: only the ports count here)
+    relays = {str(e["port"]): r for r, e in unlock.relays(fleet, servers, at_home).items()}
+    for m in fleet.masters():
+        by_hand = ((m.role_settings_raw or {}).get("vpn-server") or {}).get("unlock_relay")
+        for port in forwards(fleet, servers, m, at_home)[0]:
+            if port in relays or isinstance(by_hand, dict) and port in map(str, by_hand):
+                mine = next(n for n in parts(servers) if str(port_of(n)) == port)[:-len(PART)]
+                if port in relays:
+                    raise KiwiError(SHARED % (mine, relays[port], port))
+                raise KiwiError("The public port %s of the Tang server %s is taken by vpn-server.unlock_relay on %s. Choose another port there." % (port, mine, m.name))
 
 
 def ports(fleet, servers):
@@ -288,9 +313,10 @@ def check_modules(ms):
             raise KiwiError("Update the Tang and VPN server modules before making Tang public.")
 
 
-def switch(fleet, servers, ring, on, roles=None, ms=None):
+def switch(fleet, servers, ring, on, roles=None, ms=None, note=lambda: None):
     """Publicly available on or off, into the fleet file. Off: the masters close the port and the public part answers nobody, at once; the applies
-    after it take the container and the forward away. (the machines that need an apply, {machine: why it could not be told})."""
+    after it take the container and the forward away. (the machines that need an apply, {machine: why it could not be told}). `note`: called
+    before the file is written; it records what is to be applied (APPLY), so the same again after a cut goes on."""
     from . import config, rings
     server = servers[ring][0]
     if on:
@@ -301,8 +327,8 @@ def switch(fleet, servers, ring, on, roles=None, ms=None):
     need = [server.name] + [m.name for m, _a in ways(fleet, server)]
     if on == (ring in now):
         from . import fleetstate
-        pending = fleetstate.read(fleet.dir).get(APPLY) or {}
-        return (need if pending.get(ring) is on else []), {}
+        pending = (fleetstate.read(fleet.dir).get(APPLY) or {}).get(ring) is on
+        return (need if pending else []), _closed(fleet, servers, ring) if pending and not on else {}
     if on:
         now[ring] = _free_port(server)
     else:
@@ -312,24 +338,32 @@ def switch(fleet, servers, ring, on, roles=None, ms=None):
     fresh = config.Fleet.of(fleet.path, yaml.safe_load(text))
     errors = fresh.errors
     if on:
-        from . import cli, names, roles as rolesmod
+        from . import cli, names, roles as rolesmod, unlock
         ms = ms or cli.modset(fresh)
         check_modules(ms)
         fresh.preview_secrets()
         names.assign(fresh, ms)
-        errors = cli.check(fresh, roles or rolesmod.discover(), ms, fresh.hosts.values(), strict=False)
+        roles = roles or rolesmod.discover()
+        errors = cli.check(fresh, roles, ms, fresh.hosts.values(), strict=False)
     if errors:
         raise KiwiError(errors[0])
+    if on:
+        check_ports(fresh, unlock.ring_servers(fresh, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms)))
+    note()
     util.write_text(fleet.path, text, 0o600)
     server.module_settings.setdefault("tang", {})["public"] = now
-    if on:
-        return need, {}
-    failed = tell_ports(fresh, servers)
+    return need, {} if on else _closed(fresh, servers, ring)
+
+
+def _closed(fleet, servers, ring):
+    """Off counts at once: {machine: why it was not told}."""
+    server = servers[ring][0]
+    failed = tell_ports(fleet, servers)
     try:
-        silence(fresh, server, part(ring))
+        silence(fleet, server, part(ring))
     except (KiwiError, OSError) as e:
         failed[server.name] = str(e).splitlines()[-1][:200]
-    return need, failed
+    return failed
 
 
 def silence(fleet, server, name):

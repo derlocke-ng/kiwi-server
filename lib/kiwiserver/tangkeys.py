@@ -45,7 +45,7 @@ PEER_FILE = "/var/lib/kiwi-tang-lists/lists"   # ...those lists, as the control 
 SANE = 10 ** 15                                # a list's number is milliseconds since 1970 at most: a Tang server saying more is not believed
 LISTS = "secrets/tang_lists.json"              # {"MACHINE/TANG SERVER": [number, [names]]}: the lists as the control node numbered them
 GONE = "secrets/tang_gone.json"                # {"MACHINE/TANG SERVER": [names]}: keys of removed machines it still has (it was away)
-RENEWED = "secrets/tang_renewed.json"          # {PC: [home, away]} holds the expected binding checksums. Older entries only have a date.
+RENEWED = "secrets/tang_renewed.json"          # {PC: [home, away]}: the checksums of its new bindings. {PC: true}: not every Tang server has its new key yet
 APPLIED = "secrets/tang_bound.json"            # {MACHINE: {"rings": [...], "threshold": N, "on": {TANG SERVER: its machine}}}: what its disk
 #                                                was bound to last, and where. "" for the machine: it gave that Tang server up since, or
 #                                                has lost its keys ("lost": when that was seen)

@@ -13511,7 +13511,11 @@ class Control:
             if not want:
                 continue
             away = facts.get("away_to") or ""       # (its slot for away from home: a new key there, or its first one)
-            if have == want and (away == more or not more or facts.get("away_full") == more or awaymod.on_image(facts)):
+            if name in new and not isinstance(new[name], list):     # cut off before every Tang server had its new key: the same again goes on
+                seen, argv = self.__dict__.setdefault("_pc_bound_asked", {}), None
+                if now - seen.get(name, -1e12) >= self.PC_BIND_AGAIN:
+                    seen[name], argv = now, ["rotate", self.fleet_path, "tang", name]
+            elif have == want and (away == more or not more or facts.get("away_full") == more or awaymod.on_image(facts)):
                 lent, seen = tried.pop(name, None), self.__dict__.setdefault("_pc_bound_asked", {})
                 confirmed = new.get(name) == [want, more] == [have, away]
                 # Its two policies are not the ones of that day any more (Away from home was changed), or its disk gets no second slot: the

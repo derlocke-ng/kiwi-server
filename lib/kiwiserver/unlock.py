@@ -460,14 +460,17 @@ def control_rings(host):
     return [str(r) for r in (got or []) if str(r).strip()]
 
 
-def ring_servers(fleet, resolve):
+def ring_servers(fleet, resolve, missing=None):
     """ring -> (host, port), for every ring a host of this fleet serves, and the operator's.
-    `resolve(host)` fills in its settings; a host that cannot be resolved serves nothing."""
+    `resolve(host)` fills in its settings; a host that cannot be resolved serves nothing. `missing`: a list that gets each of those, with why:
+    what is not in the answer may be there all the same."""
     out = {OPERATOR: (OperatorRing(fleet), 0)}
     for h in fleet.hosts.values():
         try:
             resolve(h)
-        except KiwiError:
+        except KiwiError as e:
+            if missing is not None:
+                missing.append("%s: %s" % (h.name, str(e).splitlines()[0]))
             continue
         if "tang" not in h.modules:
             continue
@@ -3365,10 +3368,10 @@ def groups_now(rows, times, said=None):
 def pc_rows(fleet, servers):
     """Every PC and laptop with Kiwi Agent, for Disk unlock: [{name, groups: its VPN groups (None: not known), acts, rings: [{ring,
     server, on}], threshold, off: too few of them are on, minutes}]. Never a machine. pcs_now() adds what changes by the minute."""
-    from . import rings as ringsmod, tangkeys
+    from . import config, rings as ringsmod, tangkeys
     blocks, out = tangkeys.clients(fleet), []
     for name, groups in sorted(tangkeys.computers(fleet).items()):
-        u = blocks[name].get("unlock") if isinstance(blocks[name].get("unlock"), dict) else {}
+        u = config.disk_unlock(blocks[name]["unlock"]) if isinstance(blocks[name].get("unlock"), dict) else {}
         named = [str(r) for r in u.get("rings") or []]
         rings = [{"ring": r, "server": servers[r][0].name, "on": not ringsmod.is_stopped(servers, r)} for r in named
                  if r in servers and not isinstance(servers[r][0], OperatorRing)]

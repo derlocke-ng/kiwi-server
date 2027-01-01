@@ -256,6 +256,49 @@ class TestTheSwitch(Base):
                     results = [cli.main(command) for _ in range(4)]
                 self.assertEqual((results, [c.args[0].hosts for c in apply.call_args_list]), ([1, 7, 0, 0], [["papaya", "sorbet"]] * 3))
 
+    def test_cut_off_right_after_the_fleet_file(self):
+        """The same again said "already", and neither machine was ever applied: what is to be applied is noted first."""
+        for state in ("public", "private"):
+            with self.subTest(state=state):
+                f, write = self.public(on=state == "private"), util.write_text
+                self.ran[:], self.asked[:] = [], []
+
+                def cut(path, text, *a, **k):
+                    write(path, text, *a, **k)
+                    if path == f.path:
+                        raise KeyboardInterrupt
+                command = ["ring", f.path, "infra", state]
+                with mock.patch.object(cli, "cmd_apply") as apply, contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()) as said:
+                    with mock.patch.object(util, "write_text", cut):
+                        try:
+                            cli.main(command)
+                        except KeyboardInterrupt:
+                            pass
+                    self.assertEqual((apply.call_count, bool(away.of(self.servers(config.Fleet.load(f.path))["infra"][0]))), (0, state == "public"))
+                    cli.main(command)
+                    self.assertEqual([c.args[0].hosts for c in apply.call_args_list], [["papaya", "sorbet"]])
+                    self.assertEqual(("infra-public", "may", []) in self.asked, state == "private")       # (off counts at once, also then)
+                    cli.main(command)
+                self.assertEqual(apply.call_count, 1)
+                self.assertIn("already " + state, said.getvalue())
+
+    def test_two_names_with_one_port_are_refused_before_anything_is_saved(self):
+        self.assertEqual((away.port_of("room10-public"), away.port_of("room28-public")), (7732, 7732))
+        f = self.public(on=False)
+        f.raw["hosts"]["papaya"]["node"]["tang"] = {"rings": {"infra": "7500", "room10": "7501", "room28": "7502"}, "public": {"room10": "7590"}}
+        f = self.fleet(f.raw)
+        before = util.read_text(f.path)
+        with self.assertRaisesRegex(KiwiError, "^The Tang servers room10 and room28 would have the same public port 7732. Rename one of them.$"):
+            away.switch(f, self.servers(f), "room28", True)
+        self.assertEqual(util.read_text(f.path), before)
+        self.assertEqual(away.switch(f, self.servers(f), "infra", True)[0], ["papaya", "sorbet"])
+        f = self.public(on=False)
+        f.raw["hosts"]["sorbet"]["master"]["vpn-server"]["unlock_relay"] = {PORT: "10.8.0.9:7500"}
+        f = self.fleet(f.raw)
+        with self.assertRaisesRegex(KiwiError, "The public port %s of the Tang server infra is taken by vpn-server.unlock_relay on sorbet" % PORT):
+            away.switch(f, self.servers(f), "infra", True)
+        self.assertNotIn("public:", util.read_text(f.path))
+
     def test_the_command(self):
         f, applied = self.public(on=False), []
         real = cli.main
@@ -403,7 +446,22 @@ class TestACopiedHeader(Base):
             return self.ask(server, ring, command, names, **kwargs)
         with mock.patch.object(tangkeys, "ask", ask), self.assertRaisesRegex(KiwiError, "did not answer"):
             rotate.pc_tang(f, "dev-1", f.raw["clients"]["dev-1"]["unlock"], s)
-        self.assertEqual(tangkeys.renewed(f), [])
+        # The first new key is there, so the note is too: the control node goes on with it, and nothing ends it before that
+        self.assertEqual((tangkeys.renewed(f), tangkeys.unlock_json(f, tangkeys.RENEWED)), (["dev-1"], {"dev-1": True}))
+        with self.assertRaisesRegex(KiwiError, "Not every Tang server of dev-1 has its new key yet"):
+            rotate.pc_tang_done(f, "dev-1", f.raw["clients"]["dev-1"]["unlock"], s)
+        rotate.pc_tang(f, "dev-1", f.raw["clients"]["dev-1"]["unlock"], s, say=lambda *_a: None)
+        self.assertEqual(len(tangkeys.unlock_json(f, tangkeys.RENEWED)["dev-1"]), 2)
+
+    def test_a_tang_server_named_twice_counts_once(self):
+        """Its disk is bound to one (config.disk_unlock). Away from home it was said to need several, and its rotation made a key that nothing uses."""
+        twice = {"rings": ["infra", "infra"], "away": "on-demand"}
+        f = self.public(pcs={"dev-1": ("10.8.20.2", twice)})
+        s = self.servers(f)
+        self.assertEqual((away.cannot(s, {"unlock": twice}), away.part_for(s, {"unlock": twice})), ("", "infra-public"))
+        self.assertEqual((rotate.pc_keys("dev-1", twice), rotate._pc_rings("dev-1", twice, s)), (["dev-1"], ["infra"]))
+        row, = [r for r in unlock.pc_rows(f, s) if r["name"] == "dev-1"]
+        self.assertEqual((len(row["rings"]), row["threshold"], row["off"]), (1, 1, False))
 
     def test_a_new_key_at_the_public_part_too(self):
         f = self.public()
@@ -461,6 +519,20 @@ class TestTheMaster(Base):
         self.assertIn("10.8.0.9:7590", start)
         util.write_text(f.resolve_path(tangkeys.GONE), json.dumps({"papaya/infra-public": ["dev-1"]}))
         self.assertEqual(self.bundle(f, "sorbet").files["km-vpn-server/public.ports"][0].split(), [])
+
+    def test_an_apply_of_the_master_alone_knows_the_tang_servers(self):
+        """Its own disk asks for none, so nobody looked for them, and the ports file was written empty."""
+        f = self.public()
+        resolve = lambda h: rolesmod.resolve_settings(self.roles[h.role], h, self.ms)       # noqa: E731
+        servers, missing = cli.public_tang(f, [f.hosts["sorbet"]], resolve)
+        self.assertEqual((sorted(away.parts(servers)), missing), (["infra-public"], []))
+        self.assertEqual(cli.public_tang(f, [f.hosts["fig"]], resolve), ({}, []))            # (no master: nobody asks for them)
+
+        def broken(h):
+            if h.name == "papaya":
+                raise KiwiError("papaya: its secrets are closed")
+            resolve(h)
+        self.assertEqual(cli.public_tang(f, [f.hosts["sorbet"]], broken)[1], ["papaya: papaya: its secrets are closed"])
 
     def test_it_passes_one_port_on_and_only_while_the_switch_is_on(self):
         got = self.settings(self.public())

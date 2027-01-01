@@ -155,7 +155,7 @@ class TestANewTangKey(Base):
             with self.assertRaisesRegex(KiwiError, "did not answer"):
                 rotate.pc_tang(f, name, block["unlock"], servers)
             self.assertEqual(clientagent.unlock_tree(name, block, servers, cli._pc_adv(f)), old)
-            self.assertEqual(tangkeys.renewed(f), [])
+            self.assertEqual(tangkeys.renewed(f), [name])       # (it goes on with the PC's next report)
             with self.assertRaises(KiwiError):
                 rotate.pc_tang_done(f, name, block["unlock"], servers)
             self.assertEqual(json.loads(self.adv(name + ".old")), old["pins"]["tang"][0]["adv"])
@@ -392,6 +392,29 @@ class TestOnTheControlNode(FormsBase):
                     row["seen"] = now - 10
                     self.c.pc_bind_tick(now=now)
             self.assertEqual(ran, [["tang", "dev-1", "--bound"]] * asked, facts)
+
+    def test_a_rotation_that_was_cut_off_goes_on(self):
+        """One Tang server had its new key, the other not yet, and the note was gone: the key before answered there for good (outside review)."""
+        import base64
+        import hashlib
+        import subprocess
+        self.log_in()
+        f, ran = self.network(), []
+        home = hashlib.sha256(b'{"t":1}').hexdigest()[:12]
+        tangkeys.note_renewed(f, "dev-1")
+
+        def run(argv, **k):
+            ran.append(argv[len(self.c.kiwi) + 2:])
+            if len(ran) == 2:       # (the second try reaches them all)
+                tangkeys.note_renewed(f, "dev-1", [home, ""])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        row = {"name": "dev-1", "state": "on", "facts": {"bound_to": home}}
+        with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (b"unlock " + base64.b64encode(b'{"t":1}') + b"\n", "x")), \
+                mock.patch("kiwiserver.control.subprocess.run", run), mock.patch.object(self.c, "_sync_store", lambda: None):
+            for now in range(1000, 1720, 60):
+                row["seen"] = now - 10
+                self.c.pc_bind_tick(now=now)
+        self.assertEqual(ran[:3], [["tang", "dev-1"], ["tang", "dev-1"], ["tang", "dev-1", "--bound"]])
 
     def test_its_slot_for_away_from_home_is_bound_the_same_way(self):
         """Only the two new bindings together allow retirement."""

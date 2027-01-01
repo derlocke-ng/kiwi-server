@@ -7275,6 +7275,7 @@ def cmd_apply(args):
     if any(unlock.wanted(h) for h in hosts):
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         r.scan()            # rings at another site: unlock.via through the master's relay, before binding
+    public, unknown_rings = public_tang(fleet, hosts, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
     scripts, views = {}, {}
     for h in hosts:
         try:
@@ -7455,9 +7456,9 @@ def cmd_apply(args):
                     #             its network's master stayed locked while the control node was away; the lab, 16 Dec 2026)
                     from . import opener as openermod
                     openermod.after_apply(h, tgt, servers)      # opens the way for a machine away from home (openers)
-                if "vpn-server" in (h.modules or []) and (awaymod.parts(servers or {}) or h.name in awaymod.told(fleet)):
+                if "vpn-server" in (h.modules or []) and not unknown_rings and (awaymod.parts(public) or h.name in awaymod.told(fleet)):
                     #                         (a laptop may have been removed since this apply was rendered)
-                    for m, why in awaymod.tell_ports(fleet, servers or {}, only=h.name, reach=tgt).items():
+                    for m, why in awaymod.tell_ports(fleet, public, only=h.name, reach=tgt).items():
                         util.warn("%s: its public Tang ports were not written (%s)" % (m, why))
                 if h.role == "master":      # the boot systems' unlock tunnels end here (backlog 209, 18 Dec 2026)
                     from . import bootrelay
@@ -11817,11 +11818,16 @@ def cmd_client(args):
             raise KiwiError("no desktop called %s" % args.name)
 
         def resolve(h):
-            if h.role in roles:
-                rolesmod.resolve_settings(roles[h.role], h, ms)
-        servers = unlock.ring_servers(fleet, resolve)
+            if h.role not in roles:
+                raise KiwiError("no role %s" % h.role)
+            rolesmod.resolve_settings(roles[h.role], h, ms)
+        missing = []
+        servers = unlock.ring_servers(fleet, resolve, missing)
         got = awaymod.policy(fleet, servers, args.name, have[args.name], _pc_adv(fleet)) if args.away else \
             clientagent.unlock_tree(args.name, have[args.name], servers, _pc_adv(fleet))
+        # None takes the binding for away from home off the disk: never because a machine's settings could not be read this time
+        if args.away and not got and missing and awaymod.setting(have[args.name]) != "off":
+            raise KiwiError("its Tang servers are not known now (%s)" % missing[0])
         print(json.dumps(got or {}))
         return
     if args.action == "list":
@@ -17245,13 +17251,26 @@ def cmd_ring(args):
         util.warn("%s has not heard it (%s): it hears it with its next report" % (server.name, why))
 
 
+def public_tang(fleet, hosts, resolve):
+    """(the Tang servers, for what the masters among `hosts` pass on; [why they are not known for sure: those ports stay as the apply writes them]).
+    It hangs on no disk of the masters themselves."""
+    missing = []
+    if not any(h.role == "master" for h in hosts):
+        return {}, missing
+    try:
+        return unlock.ring_servers(fleet, resolve, missing), missing
+    except KiwiError as e:
+        return {}, missing + [str(e)]
+
+
 def ring_public(args, fleet, servers, on, roles=None, ms=None):
     """*Publicly available* of a Tang server at home (away.py), and the applies it needs: its machine and the masters."""
-    need, failed = awaymod.switch(fleet, servers, args.ring, on, roles, ms)
+    # Noted before the fleet file changes: after a cut the same again applies it
+    need, failed = awaymod.switch(fleet, servers, args.ring, on, roles, ms, note=lambda: change_state(
+        fleet, lambda state: state.setdefault(awaymod.APPLY, {}).update({args.ring: on})))
     server = servers[args.ring][0].name
     if not need:
         return util.say("The Tang server on %s is already %s." % (server, "public" if on else "private"))
-    change_state(fleet, lambda state: state.setdefault(awaymod.APPLY, {}).update({args.ring: on}))
     util.say("Kiwi is applying the %s setting to the Tang server on %s." % ("public" if on else "private", server))
     for m, why in sorted(failed.items()):
         util.warn("%s has not heard it (%s): the control node tries again" % (m, why))

@@ -248,9 +248,10 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   rotation: Kiwi Agent binds a PC anew only while its key answers.
 - **A PC or laptop whose disk was copied** (`rotate tang NAME`, 30 December 2026): a new key on each of its Tang servers (`new`), which
   its next profile names. Kiwi Agent binds the disk to it by the binding it has and says which policy the disk is bound to
-  (`bound_to`, agent 76). Only then does the control node take the key before out (`done`). When *Away from home* was changed meanwhile, or the disk gets
-  no second slot, the control node compares the disk with the keys that the Tang servers have now, every ten minutes. Until then both answer as one, so a PC that is
-  away keeps opening. Its page says what it waits for.
+  (`bound_to`, agent 76). Only then does the control node take the key before out (`done`). A rotation that was cut off
+  before every Tang server had its new key goes on with the next report of that PC. When *Away from home* was changed meanwhile,
+  or the disk gets no second slot, the control node compares the disk with the keys that the Tang servers have now, every ten
+  minutes. Until then both answer as one, so a PC that is away keeps opening. Its page says what it waits for.
 - A power cut in the middle of a new binding leaves two of them on the disk. The next apply keeps one that opens the disk and removes
   the others before it makes a new one: a header of 16 KB has no room for a third. Where the bindings cannot be
   listed after that, no other one is made.
@@ -492,6 +493,11 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   reaches it. A PC that requires several Tang servers has no room for the binding in its LUKS header (11,674 of 12,288 bytes are taken).
 - **On the laptop** Kiwi Agent binds a second LUKS slot, the highest free one (31 with LUKS2, 7 with LUKS1): the home's is tried first and never
   touched. A LUKS header without room keeps the home's slot; the row says *LUKS header full: LUKS password away from home*.
+  A new binding for home may take the room of the one for away, once a key of the disk is proven and only when that is enough.
+- **A power cut while the binding for away is replaced:** Kiwi Agent notes the new slot and its Tang servers before it binds. At its next run it removes the
+  new one, or keeps it when the old one is gone already. It removes no binding that names other Tang servers.
+- **The binding goes only when somebody switched it off.** When the settings of a machine cannot be read, the control node does not know whether
+  a Tang server is publicly available, and the disk stays as it is.
 - **In its boot system** (`awayboot.py`) a loop runs beside Clevis's own while the password is asked for. It tries only the slot for away, and nothing while a
   Tang server at home answers. A typed LUKS password never waits for it. Debian: by the cable, and by a phone's USB tethering in a network
   namespace of its own (`cdc_ether`, `cdc_ncm`, `rndis_host`). Fedora: both by NetworkManager, which the loop starts.
@@ -509,6 +515,9 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   opened by itself at home. It goes with the binding.
 - **Which computers are offered** under the switch: those whose SMBIOS chassis type is portable. Any other has *Away from home* on its own
   page, and is in the list once it is chosen.
+- **A Tang server at home may have a port like the masters' (7600 to 7799).** The boot system takes a slot for the one for away only when all its
+  Tang servers have such a port and none has a LAN or VPN address. The only slot of a disk is always tried at home.
+- **Two Tang servers can have the same public port**, as it comes from the name. The switch refuses the second one and names both.
 - **The switch goes off** while a laptop is away for weeks: the masters close the port at once and the public part answers nobody. Its folder keeps the keys, so
   after the switch is on again the laptop's slot counts as before; if the laptop reported meanwhile, its slot is gone and is made anew. A
   laptop that is removed, or set to Off, while the switch is off loses its key there before the part answers anybody again.

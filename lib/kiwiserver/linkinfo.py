@@ -86,8 +86,12 @@ def services(fleet, share=None):
         pem = os.path.join(os.path.dirname(key), "cert.pem")
         if not os.path.isfile(pem) or share is not None and not any(e.split(":")[0].split(".")[-1] == h.name for e in share):
             continue
-        names = [n[:-len(domain) - 1] for n in certs.cert_names(pem) if n.endswith("." + domain) and not n.endswith("." + alias)]
-        names = [n for n in names if n != short and not n.endswith("." + short) and SERVICE.fullmatch(n)]
+        try:
+            names = [n[:-len(domain) - 1] for n in certs.cert_names(pem) if n.endswith("." + domain) and not n.endswith("." + alias)]
+        except KiwiError:       # (the next apply makes that one anew; the other machines' go on)
+            continue
+        # (the wildcard in signed_names covers one label below the machine, no more)
+        names = [n for n in names if n != short and not (n.endswith("." + short) and n.count(".") == 1) and SERVICE.fullmatch(n)]
         if names:
             out[short] = sorted(set(names))[:SERVICES]
     return out
@@ -127,18 +131,19 @@ def held(fleet, name):
     return out
 
 
-def _missing(fleet, name, entry):
+def _missing(fleet, name, entry, more=None):
     """The requests of the machines that need a certificate from the linked network: they have none that its CA, as it is
-    known here, signed for their key and names, or it runs out. (A network on an earlier release signs fewer: its certificate
-    counts all the same, `why_not`, and it is asked again.)"""
-    out, have, more = {}, held(fleet, name), services(fleet, entry.get("share") or [])
-    for short, (_h, key) in _machines(fleet).items():
+    known here, signed for their key and names, or it runs out. After them those whose certificate lacks only names of `more`
+    (services; None: a network on an earlier release, which signs none of them and whose certificate counts all the same)."""
+    out, named, have = {}, {}, held(fleet, name)
+    for short, (_h, key) in sorted(_machines(fleet).items()):
         pem = have.get(short)
         if not (pem and entry.get("ca") and certs.kept(alias_path(fleet, name, short))
-                and not why_not(fleet, name, _our_alias(fleet), short, pem, entry["ca"])
-                and set(signed_names(short, _our_alias(fleet), more.get(short, ()))) <= set(certs.cert_names(pem))):
+                and not why_not(fleet, name, _our_alias(fleet), short, pem, entry["ca"])):
             out[short] = certs.request_for(key, short)
-    return out
+        elif more and not set(signed_names(short, _our_alias(fleet), more.get(short, ()))) <= set(certs.cert_names(pem)):
+            named[short] = certs.request_for(key, short)
+    return dict(out, **named)
 
 
 def _serves(fleet, name):
@@ -168,11 +173,12 @@ def _serves(fleet, name):
     return out
 
 
-def _fit(rows, said):
-    """As many rows of {machine: text, or names} as are said at a time, beside what is `said` already."""
+def _fit(rows, said, more=()):
+    """As many rows of {machine: text} as are said at a time, the first ones, beside what is `said` already. Each takes the room
+    of its names in `more` as well."""
     out, room = {}, min(ROOM, ALL - len(json.dumps(said)))
-    for m, text in sorted(rows.items()):
-        room -= len(json.dumps(text)) + len(m) + 6
+    for m, text in rows.items():
+        room -= len(json.dumps(text)) + len(m) + 6 + (len(json.dumps(more[m])) + len(m) + 6 if m in more else 0)
         if room < 0:
             break
         out[m] = text
@@ -190,13 +196,16 @@ def tell(fleet, name, entry):
             out["cross"] = util.read_text(cross)
     if (entry.get("seen_as") or {}).get("domain"):      # one domain on both sides: each signs what it calls the other's machines
         out["machines"] = sorted(_machines(fleet))
-        out["services"] = _fit(services(fleet, entry.get("share") or []), out)
+        reports = os.environ.get("KIWI_AGENT_REPORTS")
+        last = (heard(os.path.join(os.path.dirname(reports), "links"), name) if reports else None) or {}
+        more = services(fleet, entry.get("share") or [])
         out["has"] = {m: _whole(c) for m, c in held(fleet, name).items()}
         out["serves"] = _serves(fleet, name)
-        out["requests"] = _fit(_missing(fleet, name, entry), out)
+        out["services"] = {}            # (an earlier release says none: `_clean`, "names")
+        out["requests"] = _fit(_missing(fleet, name, entry, more if last.get("names", True) else None), out, more)
+        out["services"] = {m: more[m] for m in out["requests"] if m in more}     # (beside its request: never one without the other)
         if os.path.isfile(pem):
-            reports = os.environ.get("KIWI_AGENT_REPORTS")
-            has = ((heard(os.path.join(os.path.dirname(reports), "links"), name) if reports else None) or {}).get("has") or {}
+            has = last.get("has") or {}
             out["chain"] = certs.chain(ca)
             out["signed"] = _fit({m: c for m, c in signed(fleet, name).items()
                                   if has.get(m) != _whole(certs.first_cert(c) + out["chain"])}, out)
@@ -242,15 +251,17 @@ def _clean(got):
 
     def names(v):
         return [m for m in v[:MACHINES] if isinstance(m, str) and federation.LABEL.fullmatch(m)] if isinstance(v, list) else None
+
     def words(v):           # (a name ends up in what openssl reads: nothing else than a name gets that far)
         rows = list(v.items())[:MACHINES] if isinstance(v, dict) else ()
         return {m: [n for n in got[:SERVICES] if isinstance(n, str) and SERVICE.fullmatch(n)] for m, got in rows
                 if isinstance(m, str) and federation.LABEL.fullmatch(m) and isinstance(got, list)}
+
     cert, request = "-----BEGIN CERTIFICATE-----", "-----BEGIN CERTIFICATE REQUEST-----"
     out = {"ca": text(got.get("ca"), cert), "cross": text(got.get("cross"), cert), "chain": text(got.get("chain"), cert),
            "trusts": str(got.get("trusts") or "")[:64], "signed": table(got.get("signed"), cert),
            "requests": table(got.get("requests"), request), "has": marks(got.get("has")), "serves": marks(got.get("serves")),
-           "machines": names(got.get("machines")), "services": words(got.get("services")), "ended": got.get("ended") is True}
+           "machines": names(got.get("machines")), "services": words(got.get("services")), "names": "services" in got, "ended": got.get("ended") is True}
     return out
 
 

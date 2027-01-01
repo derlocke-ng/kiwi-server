@@ -185,7 +185,7 @@ def named(paths):
         try:
             with open(path, encoding="utf-8") as f:
                 defaults = (yaml.safe_load(f) or {}).get("defaults") or {}
-            label, domain = (str(defaults.get(k) or "").strip() for k in ("network_label", "domain"))
+            label, domain = (str(v).strip() if isinstance(v, (str, int)) and v else "" for v in map(defaults.get, ("network_label", "domain")))
         except (OSError, ValueError, AttributeError, yaml.YAMLError):
             label = domain = ""
         store = ("Store open" if os.path.isdir(os.path.join(folder, "secrets")) else "Store closed"

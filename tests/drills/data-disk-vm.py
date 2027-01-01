@@ -255,6 +255,9 @@ def up(system):
         seed = "--disk path=%s/seed.iso,device=disk,bus=virtio,target.dev=vdz,readonly=on,serial=KIWISEED" % D
     if rc != 0:
         raise SystemExit("the image: " + out[-600:])
+    # (Ubuntu 26.04 stopped after GRUB with Secure Boot on, under the firmware of Debian 12's VM host)
+    firmware = "uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=no,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=no" \
+        if system.startswith("ubuntu") else "uefi"
     disks = ""
     for target, bus, serial, wwn in DISKS:
         size = SIZES.get(serial, "2G")
@@ -262,10 +265,10 @@ def up(system):
         disks += " --disk path=%s/%s.qcow2,bus=%s,target.dev=%s%s%s" % (D, target, bus, target, ",serial=" + serial if serial else "",
                                                                          ",wwn=" + wwn if wwn else "")
     rc, out = on("set -e; cd %s; cp %s system.qcow2; qemu-img resize -q system.qcow2 %s; "
-                 "virt-install --connect qemu:///system --name %s --memory %d --vcpus 2 --cpu host-passthrough --boot uefi --import "
+                 "virt-install --connect qemu:///system --name %s --memory %d --vcpus 2 --cpu host-passthrough --boot %s --import "
                  "--disk path=%s/system.qcow2,bus=virtio,target.dev=vda %s --controller scsi,model=virtio-scsi %s --osinfo linux2022 "
                  "--graphics none --noautoconsole --network network=default,model=virtio,mac=%s --serial unix,path=%s/serial,mode=bind >/dev/null"
-                 % (D, image, SYSTEM, VM, MEMORY, D, disks, seed, MAC, D), 600)
+                 % (D, image, SYSTEM, VM, MEMORY, firmware, D, disks, seed, MAC, D), 600)
     if rc != 0:
         raise SystemExit("the VM: " + out[-800:])
     record_console()

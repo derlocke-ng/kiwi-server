@@ -7275,7 +7275,7 @@ def cmd_apply(args):
     if any(unlock.wanted(h) for h in hosts):
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         r.scan()            # rings at another site: unlock.via through the master's relay, before binding
-    public, unknown_rings = public_tang(fleet, hosts, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+    public, unknown_rings = public_tang(fleet, hosts, known_role(roles, ms))
     scripts, views = {}, {}
     for h in hosts:
         try:
@@ -11819,12 +11819,8 @@ def cmd_client(args):
         if args.name not in have:
             raise KiwiError("no desktop called %s" % args.name)
 
-        def resolve(h):
-            if h.role not in roles:
-                raise KiwiError("no role %s" % h.role)
-            rolesmod.resolve_settings(roles[h.role], h, ms)
         missing = []
-        servers = unlock.ring_servers(fleet, resolve, missing)
+        servers = unlock.ring_servers(fleet, known_role(roles, ms), missing)
         got = awaymod.policy(fleet, servers, args.name, have[args.name], _pc_adv(fleet)) if args.away else \
             clientagent.unlock_tree(args.name, have[args.name], servers, _pc_adv(fleet))
         # None takes the binding for away from home off the disk, another Tang server's replaces it: never because a machine's settings could not
@@ -17252,6 +17248,15 @@ def cmd_ring(args):
                                                     "wait for Unlock disk after a restart" if args.state == "off" else "unlock as At boot says"))
     if why:
         util.warn("%s has not heard it (%s): it hears it with its next report" % (server.name, why))
+
+
+def known_role(roles, ms):
+    """What fills in a machine's settings for unlock.ring_servers, and says it of one whose role is not here."""
+    def resolve(h):
+        if h.role not in roles:
+            raise KiwiError("no role %s" % h.role)
+        rolesmod.resolve_settings(roles[h.role], h, ms)
+    return resolve
 
 
 def public_tang(fleet, hosts, resolve):

@@ -213,7 +213,7 @@ volumes, and these stay on the system disk, as the container images do:
 | Portainer | its settings and users |
 | Local AI with Unsloth Studio | the folder of Unsloth Studio; not the models |
 
-The backup holds these volumes wherever the apps' folders are.
+The backup holds these volumes too, without the caches and the queue.
 
 ### The line in the fleet file
 

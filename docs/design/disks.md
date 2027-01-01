@@ -26,7 +26,7 @@ enter there? … make it good and useful."
    their folders (`docker_dir`). Container volumes stay on the system disk (decided on 1 January 2027: to
    move the runtime's storage is a piece of work of its own, and a database loses nothing on the faster
    disk): Nextcloud's program files, settings and database, the databases of Immich and Paperless,
-   PrivateBin's pastes, Portainer's data, Unsloth Studio's folder. The backup holds them as before.
+   PrivateBin's pastes, Portainer's data, Unsloth Studio's folder. The backup holds them as before, without caches.
 3. **Nothing is typed.** The disks come from the machine's own report.
 
 ## New machines

@@ -678,7 +678,7 @@ if flock -n "$T/state/boot-images.lock" true; then exit 6; fi
 echo "$3" >> "$T/made"
 [ ! -e "$T/fail-$3" ] || exit 1
 if [ "$1" = -o ]; then echo lib/cryptsetup/askpass
-else echo usr/lib/systemd/systemd-cryptsetup; echo usr/lib/systemd/systemd-ask-password-console; fi > "$2"
+else echo usr/bin/systemd-cryptsetup; echo usr/lib/systemd/systemd-ask-password-console; fi > "$2"
 [ ! -e "$T/no-console" ] || echo broken > "$2"
 if [ -e "$T/sys/kiwi-away/loop" ] && [ ! -e "$T/no-loop" ]; then echo etc/kiwi-away/loop >> "$2"; fi
 # (mkinitramfs copies conf.d into every image; our hook takes its file out again, while there is one)

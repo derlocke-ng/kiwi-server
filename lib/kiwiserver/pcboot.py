@@ -663,7 +663,8 @@ pc_list() {     # Normalize the two archive readers. A partial listing proves no
 pc_console() {
     if [ "$system" = debian ]; then grep -qxE '(usr/)?lib/cryptsetup/askpass' <<< "$listing"
     else
-        grep -qxF usr/lib/systemd/systemd-cryptsetup <<< "$listing" &&
+        # (since systemd 262 the program is in usr/bin and the other path is a link, which pc_list leaves out)
+        grep -qxE 'usr/(bin|lib/systemd)/systemd-cryptsetup' <<< "$listing" &&
             grep -qE '/systemd-(tty-ask-password-agent|ask-password-console(\.service)?)$' <<< "$listing"
     fi
 }

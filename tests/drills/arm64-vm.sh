@@ -35,6 +35,7 @@ users:
 ssh_pwauth: false
 EOF
 if [ ! -f disk.qcow2 ]; then
+    : > board.fp
     cp "$img" disk.qcow2 && qemu-img resize -q disk.qcow2 20G
     cp /usr/share/AAVMF/AAVMF_CODE.fd code.fd; cp /usr/share/AAVMF/AAVMF_VARS.fd vars.fd
 fi
@@ -61,5 +62,12 @@ done
 eval "$(ssh-agent -s)" >/dev/null
 trap 'ssh-agent -k >/dev/null' EXIT
 ssh-add -q board_ed25519
-"$ROOT/bin/kiwi-server" adopt "$FLEET" "$HOST" --as "ssh://board@127.0.0.1:$PORT" --new-host-key   # a new VM, a new key
+# The VM prints its host fingerprints on its serial console at first boot.
+for _ in $(seq 60); do
+    [ ! -s board.fp ] || break
+    grep -Eo 'SHA256:[[:alnum:]+/]{43} .*[(]ED25519[)]' console.log | tail -1 | cut -d' ' -f1 > board.fp && break
+    sleep 1
+done
+read -r fp < board.fp || { echo "The VM did not print its SSH fingerprint." >&2; exit 1; }
+"$ROOT/bin/kiwi-server" adopt "$FLEET" "$HOST" --as "ssh://board@127.0.0.1:$PORT" --new-host-key --fingerprint "$fp"   # a new VM, a new key
 "$ROOT/bin/kiwi-server" status "$FLEET" "$HOST" --ssh "ssh://$(python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1])); print(((d["hosts"][sys.argv[2]] or {}).get("admin") or {}).get("user") or d["defaults"]["admin"]["user"])' "$FLEET" "$HOST")@127.0.0.1:$PORT"

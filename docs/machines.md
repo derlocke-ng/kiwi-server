@@ -23,6 +23,7 @@ The page then asks how the machine gets its system. Two ways suit most people:
 - **Install media.** The page makes a USB stick's content for exactly this machine.
 
 Either way the PC's disk is erased. If the machine runs Debian already, choose *Debian*, and nothing is erased.
+If Kiwi shows an SSH host key, compare its fingerprint with the one on the machine before you press **Continue**.
 
 Last, choose a *preset* and tick the [apps](apps.md) it should run. Overview then lists each step that is left as a button.
 

@@ -2277,6 +2277,20 @@ class PlacesTest(unittest.TestCase):
         self.assertIn('<form class="adw-settings adw-in" ', str(uihtml.draw(sets["parts"], Ctx())))
 
 
+class JobWordsTest(unittest.TestCase):
+    def test_every_job_has_words_while_it_runs_and_after(self):
+        """The bar said "Adopt-debian lime" and "Adopt-debian failed"."""
+        from kiwiserver import control, timeline
+        for action in control.ACTIONS:
+            with self.subTest(action=action):
+                for words in (timeline.DOING, timeline.VERBS, timeline.FAILED):
+                    self.assertIn(action, words)
+                for state in ("running", "failed"):
+                    title = ui.bar_job({"id": "1", "action": action, "hosts": ["lime"], "state": state})["title"]
+                    self.assertNotIn(action.capitalize() + " ", title + " " if "-" in action else "")
+                    self.assertLessEqual(len(title), ui.TEXT_LIMITS["title"])
+
+
 class SharedPageTest(unittest.TestCase):
     """The control page with KIWI_UI=shared: Home, Controllers and a machine from kiwiserver.ui, Find as JSON;
     ?look=classic still the page's own."""

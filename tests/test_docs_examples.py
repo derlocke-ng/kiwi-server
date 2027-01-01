@@ -62,6 +62,20 @@ class Examples(ks.Base):
         default = next(s.default for s in self.ms.get("backup").settings if s.key == "restore_test")
         self.assertEqual(examples("security-reference", "restore_test"), [first, default])
 
+    def test_fingerprints(self):
+        docs = Path(ks.ROOT) / "docs"
+        api = (docs / "control-reference.md").read_text().splitlines()
+        for route, fields in (
+            ("POST /api/machines/add", ["fingerprint"]),
+            ("POST /api/machines/adopt", ["fingerprint", "host-key-new"]),
+            ("GET /api/jobs/{job}", ["200", "failed", "reason", "host-key-new", "fingerprints"]),
+            ("POST /api/controllers/waiting/{name}", ["fingerprint", "400", "fingerprint-missing", "Refuse"]),
+        ):
+            row = next((line for line in api if line.startswith("| `" + route + "`")), "")
+            for field in fields:
+                self.assertIn(field, row, route)
+        self.assertIn("--fingerprint SHA256:", (docs / "boards.md").read_text())
+
     def test_first_binding(self):
         text = (Path(ks.ROOT) / "docs/control-reference.md").read_text()
         [command] = re.findall(r"`(kiwi-server unlock FLEET MACHINE [^`]+)`", text)

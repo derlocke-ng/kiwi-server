@@ -2,6 +2,7 @@
 on the page's own functions. GET/POST /api/machines/add, /api/machines/take-in, /api/machines/adopt, /api/routers,
 /api/hosters/{provider}/login, the install media of machines and desktops (streamed, with Range and their SHA-256),
 a desktop's install settings. Each read against the page: the same fields, the same functions, the same audit."""
+import base64
 import contextlib
 import functools
 import hashlib
@@ -153,6 +154,7 @@ class TestProvisionApi(StoreBase):
         every field is on the page's form, with its label."""
         self.network()
         st, got, headers = self.call("GET", "/api/machines/add")
+        self.assertIs(got["fingerprint"], True)
         self.assertEqual(st, 200, got)
         self.assertEqual(got["steps"], addflow.ASK)
         self.assertEqual([k["kind"] for k in got["kinds"]], [k for k, _t, _x in addflow.KINDS])
@@ -418,6 +420,91 @@ class TestProvisionApi(StoreBase):
         lines = [(e["user"], e["what"]) for e in self.audit(10)]
         self.assertIn(("phone", "a running Debian machine adopted"), lines)
 
+    def test_confirm_host_key_in_the_adopt_job(self):
+        self.network(NO_MASTER)
+        self.enterContext(mock.patch.object(self.c, "start", functools.partial(self.c.start, wait=True)))
+        # Use the real command and job, with a machine that answers only under its own key.
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGs4vbpNsh2Aj9dKc6cTz1lMvqyhSTQh7aY0n8b2qJ3M"
+        fp = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(key.split()[1])).digest()).decode().rstrip("=")
+        self.c.kiwi = [sys.executable, "-c", """
+import sys
+if sys.argv[1] == "adopt":
+    sys.path.insert(0, %r)
+    from kiwiserver import adopt, cli, remote, util
+    remote.host_keys = lambda *a, **kw: [("host " + %r, %r + " (ED25519)")]
+    cli.cmd_apply = lambda args: None
+    remote.run_ok = lambda tgt: True
+    def login(*args, **kw):
+        import subprocess
+        assert "--new-host-key" not in sys.argv
+        assert kw["password"]
+        def ssh(argv, **kwargs):
+            if argv[0] == "ssh-keygen":
+                return subprocess.run(argv, **kwargs)
+            assert "StrictHostKeyChecking=yes" in argv
+            if "HostKeyAlias=192.168.1.34" in argv:      # (the key on record: another machine had this address)
+                return subprocess.CompletedProcess(argv, 255, b"", b"Host key verification failed.")
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        return original(*args, runner=ssh, **kw)
+    original, adopt.run = adopt.run, login
+    sys.exit(cli.main(sys.argv[1:]))
+""" % (os.path.join(ROOT, "lib"), key, fp) + KIWI]
+        form = dict(name="lime", address="192.168.1.34", login="odroid", password=SECRET, kind="board", plain="yes")
+        page = self.page("/machines/add?kind=board&way=debian")[1]
+        self.assertIn('"title": "SSH host key"', page)      # (the form's own question, tests/drills/adopt-question.py clicks it)
+        csrf = lambda body: re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        st, where, _ = self.page("/machines/adopt", dict(form, csrf=csrf(page)))
+        self.assertEqual(st, 303)
+        job = self.call("GET", "/api" + where)[1]
+        self.assertEqual(job.get("reason"), "host-key-new", self.caught())
+        self.assertEqual(job["error"], "Compare the SSH host key %s and send it again." % fp)
+        self.assertEqual(job["fingerprints"], [fp + " (ED25519)"])
+        body = self.page(where)[1]
+        for words in ("Adopting lime", "SSH host key", fp + " (ED25519)", "Compare it with the one on the machine.",
+                      "On the machine: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. A hosting provider shows it in its console.",
+                      'name="fingerprint" value="%s"' % fp, "Continue"):
+            self.assertIn(words, body)
+        self.assertNotIn(SECRET, body + json.dumps(job) + self.caught())
+        # The names are the control node's. A reader gets the log without them, also in pieces.
+        jid = where.split("/")[-1]
+        with open(self.c._log_path(jid), "rb") as f:
+            raw = f.read()
+        self.assertIn(b"kiwi-note: fingerprint " + fp.encode(), raw)
+        whole = self.call("GET", "/api" + where + "/log")[1]["text"]
+        self.assertIn("error: Compare the SSH host key", whole)
+        self.assertNotIn("kiwi-", whole)
+        made, pieces, offset = dict(self.c.job(jid)), "", 0
+        with mock.patch.object(self.c, "_log_path", return_value=os.path.join(self.tmp, "growing.log")), \
+                mock.patch.object(self.c, "job", return_value=made):
+            del made["ended"]
+            for end in range(1, len(raw) + 1, 7):
+                with open(self.c._log_path(jid), "wb") as f:
+                    f.write(raw[:end])
+                text, offset = self.c.log(jid, offset)
+                pieces += text
+            with open(self.c._log_path(jid), "wb") as f:
+                f.write(raw)
+            self.assertEqual(pieces + self.c.log(jid, offset)[0], whole)
+        st, out, _ = self.call("POST", "/api/machines/adopt", dict(form, plain=True, fingerprint="SHA256:" + "B" * 43))
+        self.assertEqual(st, 200, out)
+        other = self.call("GET", "/api/jobs/" + out["job"])[1]
+        self.assertEqual(other["reason"], "host-key-new")
+        self.assertIn("It shows another key now.", other["error"])
+        changed = self.page("/jobs/" + out["job"])[1]
+        self.assertIn("Compare it with the one on the machine. It shows another key now.", changed)
+        self.assertNotIn(SECRET, changed)
+        known = os.path.join(self.c.fleet_dir, "secrets", "known_hosts")
+        with open(known, "a", encoding="utf-8") as f:
+            f.write("192.168.1.34 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ\n")
+        st, where, _ = self.page("/machines/adopt", dict(form, csrf=csrf(body)))
+        self.assertIn("Compare it with the one on the machine. Kiwi knew another key at this address.", self.page(where)[1])
+        st, where, _ = self.page("/machines/adopt", dict(form, csrf=csrf(body), fingerprint=fp))
+        self.assertEqual(st, 303)
+        self.assertEqual(self.c.job(where.split("/")[-1])["state"], "ok", self.call("GET", "/api" + where + "/log")[1]["text"])
+        with open(known, encoding="utf-8") as f:
+            self.assertEqual([ln for ln in f.read().splitlines() if ln.startswith("192.168.1.34 ")], ["192.168.1.34 " + key])
+        self.assertNotIn(SECRET, self.caught())
+
     def test_a_board_that_asks_after_all_gets_a_password_field(self):
         self.network()
         # As adopt reports it to the job. The password on the second try goes only to that job's stdin.
@@ -426,8 +513,8 @@ class TestProvisionApi(StoreBase):
                "    sys.exit(0)\n")
         self.c.kiwi = [sys.executable, "-c", ask + KIWI]
         self.enterContext(mock.patch.object(self.c, "start", functools.partial(self.c.start, wait=True)))
-        form = {"address": "192.168.1.34", "name": "lime", "login": "odroid"}
-        st, out, _h = self.call("POST", "/api/machines/adopt", dict(form, kind="board", password=""))
+        form = {"address": "192.168.1.34", "name": "lime", "login": "odroid", "fingerprint": "SHA256:" + "C" * 43}
+        st, out, _h = self.call("POST", "/api/machines/add", dict(form, kind="board", way="debian", password=""))
         self.assertEqual(st, 200, out)
         body = self.page("/jobs/" + out["job"])[1]
         self.assertIn("Enter the login password for sudo.", body)

@@ -180,6 +180,7 @@ Later, from the network you have:
 1. **+ → Node**, then the *Install method*: *Install media*, *Starter stick*, *Debian* (adopted as it runs) or *Bare*.
    Give it a free static address. Debian needs SSH with *User name* and *Password* (sudo unless root), a plain disk
    *Accept unencrypted disk*.
+   If Kiwi asks about the SSH host key, press **Continue** only if the fingerprint matches the one on the machine.
 2. Tick *Backup client (restic)* and *Backup server (restic)*.
 3. Follow its *Setup steps*. If adoption failed, fix the cause. On the machine's page press
    *Adopt machine* for Debian or *Adopt again* for the starter stick.

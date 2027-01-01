@@ -33,7 +33,7 @@ class TestEdges(jl.Joins):
         self.keys.update({"pixel-3": self.keys["pixel"], "pixel": first["pixel"]})
         self.now[0] += 60
         self.comes_in("pixel")                                                  # in use after all
-        self.assertEqual(self.says("waiting/pixel-3", {"allow": True}, who="laptop")[0], 200)
+        self.assertEqual(self.allows("pixel-3", who="laptop")[0], 200)
         self.comes_in("pixel-3")
         self.c.join_logins.tick()
         self.assertLessEqual({"pixel", "pixel-2", "pixel-3"}, set(dict(self.c.controllers())))
@@ -201,7 +201,7 @@ class TestStopped(jl.Joins):
         self.factor = True if known else None
         self.adds(self.ident())
         if not known:
-            self.assertEqual(self.says("waiting/pixel", {"allow": True}, who="laptop")[0], 200)
+            self.assertEqual(self.allows(who="laptop")[0], 200)
         self.comes_in()
         self.assertEqual(self.says("joined/pixel", {"mine": False}, who="laptop")[0], 200)
         self.assertTrue(eventually(lambda: self.c.tell_all.called))

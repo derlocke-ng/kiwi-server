@@ -1610,6 +1610,7 @@ class TestAdopt(Base):
         """Add a machine, It runs Debian already: no terminal on the control node, so the login's
         password comes once on stdin; ssh asks a helper that reads it from RAM, sudo takes it on its
         stdin; nothing of it stays."""
+        self.enterContext(remote.setup_key("192.168.2.40", [KEY]))
         h = self.host(role="node", quiet=["disk-plain"])    # its disk is not encrypted, and a person accepted that
         calls, seen = [], {}
 
@@ -1636,6 +1637,7 @@ class TestAdopt(Base):
         self.assertFalse(any("s3cret" in " ".join(map(str, argv)) for argv, _kw in calls))   # never on a command line
 
     def test_a_blank_password_uses_the_key_and_never_prompts(self):
+        self.enterContext(remote.setup_key("192.168.2.40", [KEY]))
         h = self.host(role="node", quiet=["disk-plain"])
         calls = []
 
@@ -1674,6 +1676,7 @@ class TestAdopt(Base):
         """No secret goes to a machine whose disk is not encrypted (docs/security.md, Encrypted disks):
         the machine itself is asked with the first login, and one that says `none` is left as it was,
         unless a person accepted that for it. A disk in LUKS needs no acceptance."""
+        self.enterContext(remote.setup_key("192.168.2.40", [KEY]))
         def take(host, disk):
             calls = []
 

@@ -312,6 +312,8 @@ t_minivm() {    # sudachi's VM: Debian 13 with its root password, a test value i
         vh "set -e; cd $D; cp $IMAGES/debian-13.qcow2 sudachi.qcow2; qemu-img resize -q sudachi.qcow2 ${GB[sudachi]}G; umask 077; rm -rf $R/seed; mkdir $R/seed; cd $R/seed
             printf 'instance-id: $N-sudachi\nlocal-hostname: sudachi\n' > meta-data
             printf '#cloud-config\ndisable_root: false\nssh_pwauth: true\nchpasswd: {expire: false, users: [{name: root, password: \"%s\", type: text}]}\nwrite_files: [{path: /etc/ssh/sshd_config.d/10-lab.conf, content: \"PermitRootLogin yes\\\\nPasswordAuthentication yes\\\\n\"}]\nruncmd: [[systemctl, restart, ssh]]\n' \"\$(cat $R/sudachi.pw)\" > user-data
+        $(cat "$top/tests/drills/seed-host-key.sh")
+        cp fingerprint $D/sudachi.fp
             printf 'version: 2\nethernets:\n  lan:\n    match: {name: \"e*\"}\n    addresses: [${IP[sudachi]}/24]\n    routes: [{to: default, via: 10.86.0.1}]\n    nameservers: {addresses: [10.86.0.1]}\n' > network-config
             xorriso -as mkisofs -quiet -output $R/seed-sudachi.iso -volid cidata -joliet -rock user-data meta-data network-config; rm -rf $R/seed" 2>/dev/null || { say "FAIL sudachi's files"; exit 1; }
         vm sudachi $N-home --import --disk path=$D/sudachi.qcow2,bus=virtio --disk path=$R/seed-sudachi.iso,device=cdrom
@@ -324,7 +326,7 @@ t_mini() {      # sudachi: a mini PC with a plain disk that just starts, Debian 
     # (Add's way for a machine that runs Debian already, with *Accept unencrypted disk*: the media way has no plain disk),
     # the tang app only
     t_minivm
-    k add $F node sudachi --take-over root@${IP[sudachi]} --password-stdin --accept-plain-disk --modules tang < "$K/sudachi.pw" > "$LOGS/mini.log" 2>&1
+    k add $F node sudachi --take-over root@${IP[sudachi]} --fingerprint "$(vh "cat $D/sudachi.fp")" --password-stdin --accept-plain-disk --modules tang < "$K/sudachi.pw" > "$LOGS/mini.log" 2>&1
     check $? "sudachi is adopted by Add (Debian, Accept unencrypted disk, the tang app)"; grep '^::\|error' "$LOGS/mini.log" | tail -n 8 | sed 's/^/    /'
     k unlock $F > "$LOGS/mini-unlock.log" 2>&1; sed 's/^/    /' "$LOGS/mini-unlock.log" | head -n 30
     keyring_out

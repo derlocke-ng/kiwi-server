@@ -159,6 +159,8 @@ t_machines() {  # Debian 13 as a hoster or a stick leaves it; the lab's key and 
         h "set -e; cd /vms; [ -s $m.qcow2 ] || { qemu-img create -q -f qcow2 -b base.qcow2 -F qcow2 $m.qcow2 20G; mkdir -p seed-$m; cd seed-$m
             printf 'instance-id: $m\nlocal-hostname: $([ ${m:1} = m ] && echo $M || echo $W)\n' > meta-data
             { printf '#cloud-config\ndisable_root: false\nssh_pwauth: false\nssh_authorized_keys:\n'; sed 's/^/  - /' /home/anna/.ssh/id_ed25519.pub /root/.ssh/authorized_keys; } > user-data
+        $(cat "$top/tests/drills/seed-host-key.sh")
+        cp fingerprint /vms/$m.fp
             printf 'version: 2\nethernets:\n  lan:\n    match: {name: \"e*\"}\n    addresses: [$a/24]\n    routes: [{to: default, via: ${a%.*}.1}]\n    nameservers: {addresses: [${a%.*}.1]}\n' > network-config
             xorriso -as mkisofs -quiet -output ../seed-$m.iso -volid cidata -joliet -rock user-data meta-data network-config 2>/dev/null; cd ..; rm -rf seed-$m; }
             printf 'MB=${MB[$m]}\nMAC=52:54:00:79:70:$(printf %02x $((16 * (${#MB[@]} + 1) + ${a##*.} + $(echo ${a%.*} | cut -d. -f3))))\nNET=$([ ${m:1} = m ] && echo out || echo ${m:0:1})\n' > $m.env; systemctl start vm@$m" || { check 1 "$m starts"; exit 1; }
@@ -186,7 +188,7 @@ JSON
         adm "grep -q disk-plain $f"; check $? "$n: the first-run questions make the network" || exit 1
     fi
     [ -z "$from" ] || images ${from}m ${n}m
-    k adopt $f $M --as "root@${IP[${n}m]}" --new-host-key > "$LOGS/adopt-${n}m.log" 2>&1 </dev/null; check $? "$n: the master $M is adopted" || exit 1
+    k adopt $f $M --as "root@${IP[${n}m]}" --new-host-key --fingerprint "$(h "cat /vms/${n}m.fp")" > "$LOGS/adopt-${n}m.log" 2>&1 </dev/null; check $? "$n: the master $M is adopted" || exit 1
     adm "grep -q '^  $W:' $f || cat >> $f" <<YAML
   $W:
     role: node
@@ -199,7 +201,7 @@ JSON
     quiet: [disk-plain]
 YAML
     [ -z "$from" ] || images ${from}n ${n}n
-    k adopt $f $W --as "root@${IP[${n}n]}" --new-host-key > "$LOGS/adopt-${n}n.log" 2>&1 </dev/null; check $? "$n: the node $W is adopted" || exit 1
+    k adopt $f $W --as "root@${IP[${n}n]}" --new-host-key --fingerprint "$(h "cat /vms/${n}n.fp")" > "$LOGS/adopt-${n}n.log" 2>&1 </dev/null; check $? "$n: the node $W is adopted" || exit 1
     apply ${n}m; t_device $n; }         # (the master learns the node's names)
 
 t_device() {    # NETWORK: a device of it as a network namespace, everything through the VPN; it trusts its own network's CA and no other

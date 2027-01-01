@@ -532,7 +532,7 @@ class TestTheMaster(Base):
             if h.name == "papaya":
                 raise KiwiError("papaya: its secrets are closed")
             resolve(h)
-        self.assertEqual(cli.public_tang(f, [f.hosts["sorbet"]], broken)[1], ["papaya: papaya: its secrets are closed"])
+        self.assertEqual(cli.public_tang(f, [f.hosts["sorbet"]], broken)[1], ["papaya: its secrets are closed"])
 
     def test_it_passes_one_port_on_and_only_while_the_switch_is_on(self):
         got = self.settings(self.public())

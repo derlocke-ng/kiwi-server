@@ -18047,7 +18047,7 @@ def cmd_card(args):
         raise KiwiError("%s cannot write its own SD card" % board.name)
     tgt, where = (remote.reach(on), on.name) if on is not None else ("", "this computer")
     from . import controlsync
-    known = cardmod.known_names(fleet.data)
+    known = cardmod.known_names(fleet.raw)
     if args.known_stdin:        # the page or the desktop passes what the machines reported, off the command line
         known.update(json.load(sys.stdin))
     reports = os.environ.get("KIWI_AGENT_REPORTS")

@@ -1413,7 +1413,7 @@ def actions(key):
 REBOOT_WAITS = 14 * 86400      # an update that has waited this long for a reboot is a warning, not a note
 
 QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk is not encrypted",
-             "data-disk": "A data disk is locked, missing or not mounted.",
+             "data-disk": "A data disk is locked, missing or not mounted",
              "swap-plain": "Swap in the clear",
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",

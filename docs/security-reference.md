@@ -390,6 +390,8 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
   no other machine can unlock.
 - After a restart a Tang server waits at least 90 seconds for the control node or another Tang server before using its
   saved list of machines. It ignores that list if the last confirmation is at least 24 hours old or ahead of its clock.
+  So a Tang server that you switch off while its machine is off can still answer by its older list after that machine starts, when the
+  control node cannot be reached then. If a Tang server's machine is lost, rotate its keys (**Recovery plan → Machine stolen → Rotate…**).
 - Back up the Tang keys: the `backup` app keeps them.
 
 <a id="self-unlock"></a>

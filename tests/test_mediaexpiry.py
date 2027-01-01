@@ -772,6 +772,13 @@ class Media(unittest.TestCase):
         import inspect
         c = control.Control(str(self.path), run_dir=str(self.base / "run"))
         self.assertIn("self.media_tick(", inspect.getsource(c.loop))
+        # one round of its timers with the store closed: it looks; not where another machine may be the control node
+        for why, looked in (("", 1), ("quince may be the control node", 0)):
+            stop = mock.Mock(is_set=mock.Mock(side_effect=[False, True]))
+            with mock.patch.object(c, "media_tick") as tick, mock.patch.object(c.charge, "holds", return_value=why), \
+                    mock.patch.object(c, "locked", return_value=True), mock.patch.object(c, "try_auto", return_value=False):
+                c.loop(stop)
+            self.assertEqual(tick.call_count, looked, why)
         cache = self.base / "run" / "fleet.json"
         cache.parent.mkdir(exist_ok=True)
         cache.write_text('{"hosts": ["old"]}')

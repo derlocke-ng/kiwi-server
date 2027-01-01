@@ -1297,7 +1297,7 @@ ks_put() {      # POLICY [quiet]: written whole, by a rename, and only when the 
     # while the network's part of it is the same: the network's changed settings end it, not a look
     if [ -s "$st/ks.aside" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha256sum < "$st/ks.json" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$st/ks.aside")" ] \
         && [ "$(printf '%%s' "$(cat "$f")" | sha256sum | cut -d' ' -f1)" = "$was" ]; then
-        chmod 0600 "$f"
+        [ "$(stat -c '%%a' "$f")" = 600 ] || chmod 0600 "$f"       # (a new mode is a change for `same`, also one that is none)
         return
     fi
     # (ks_afresh's: the same text with one more line end; or an agent's before 77, which everybody here could read. Nothing to tell)

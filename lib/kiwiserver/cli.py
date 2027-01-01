@@ -1653,7 +1653,7 @@ def warn_unknown_peers(h):
 NOT_KNOWN_HERE = ("unknown setting", "unknown key", "unknown module")
 
 
-def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
+def check(fleet, roles, ms, hosts, porcelain=False, strict=True, warnings=True):
     errs = list(fleet.errors) + config.unknown_keys(getattr(fleet, "defaults_raw", {}), roles, "defaults")
     errs += partstandby.errors(fleet, roles)
     from . import policy as policymod, runbook as runbookmod
@@ -1666,6 +1666,8 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
         errs += h.validate(roles)
         errs += settings_errors(roles, ms, h)
         errs += netbootmod.errors(h)        # the netboot app holds others' secrets: never on a plain disk
+        if not warnings:
+            continue
         warn_literal_secrets(h, ms)
         warn_data_on_master(h, roles, ms)
         warn_control_on_one(h)
@@ -7258,8 +7260,11 @@ def cmd_apply(args):
             new_key = False
         return remote.reach(h, args.ssh)
 
-    if not pending:
-        check(fleet, roles, ms, hosts)
+    # (before a look at a new machine's disks too: what it finds goes into the network's file. Only the folder for downloads may be open
+    # until then, the look sets it; the warnings come with the check after it)
+    still_open = ["%s: %s.downloader.download_dir is required" % (h.name, h.role) for h in hosts if h.name in pending]
+    if not pending or any(e not in still_open for e in check(fleet, roles, ms, hosts, strict=False, warnings=False)):
+        check(fleet, roles, ms, hosts, warnings=not pending)
     failed = []
     for h in list(hosts):
         try:

@@ -104,7 +104,9 @@ done
 
 def downloader_settings(host):
     # The first disk check runs before the module resolver can check this block.
-    block = host.role_settings_raw.get("downloader", {})
+    block = host.role_settings_raw.get("downloader")
+    if block is None:               # (`downloader:` with nothing in it yet)
+        return {}
     if not isinstance(block, dict):
         raise KiwiError("%s: %s.downloader must be a mapping." % (host.name, host.role))
     return block
@@ -116,6 +118,8 @@ def app_check(host):
     downloads = downloader_settings(host).get("download_dir")
     if downloads:
         paths.append(downloads)
+    if not all(isinstance(p, str) for p in paths):
+        raise KiwiError("%s: docker_dir and download_dir must be paths." % host.name)
     return "timeout 10 bash -c %s bash %s || { echo kiwi-occupied; exit 0; }\n" % (shlex.quote(NO_APP_DATA), shlex.join(paths))
 
 

@@ -752,8 +752,10 @@ class Offboarding:
         step = next((s for s in rec.get("steps", ()) if s["key"] == "account"), {})
         entry = self._entry(name, fresh=True)
         if entry is None:
-            return _pid(step.get("pid"))
+            return _pid(step["pid"]) if step.get("pid") else ""     # (gone before its id was known: its name is all there is)
         pid = (entry.get("uuid") or [""])[0]
+        if step.get("pid") and pid != step["pid"]:       # (their account is gone, and somebody else has the name by now)
+            return _pid(step["pid"])
         try:
             answer = self.c.accounts("disable", name, user=rec["by"])
         except KiwiError:
@@ -788,7 +790,9 @@ class Offboarding:
         try:
             if not pid:
                 entry = self._entry(rec["name"], fresh=True)
-                pid = _pid(((entry or {}).get("uuid") or [""])[0])
+                if entry is None and s["state"] == "ok" and "disabled" in s:
+                    return
+                pid = _pid((entry.get("uuid") or [""])[0]) if entry else ""
             kept = fleetstate.read(self.c.fleet_dir, strict=True).get("people") or {}
             if peoplemod.enabled_again(kept, rec["name"], pid):
                 self._step(rec["name"], "account", only=s["state"], state="failed", disabled=None, waits=[], at=now,

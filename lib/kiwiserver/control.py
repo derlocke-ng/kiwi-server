@@ -13551,7 +13551,8 @@ class Control:
                 seen, argv = self.__dict__.setdefault("_pc_bound_asked", {}), None
                 if now - seen.get(name, -1e12) >= self.PC_BIND_AGAIN:
                     seen[name], argv = now, ["rotate", self.fleet_path, "tang", name]
-            elif have == want and ((name, want, False) in self._pc_fallback or (name, more, True) in self._pc_fallback):
+            elif have == want and ((name, want, False) in self._pc_fallback or (name, more, True) in self._pc_fallback
+                                   and facts.get("away_full") != more and not awaymod.on_image(facts)):
                 continue       # A cached policy proves neither a new binding nor the end of a loan.
             elif have == want and (away == more or not more or facts.get("away_full") == more or awaymod.on_image(facts)):
                 lent, seen = tried.pop(name, None), self.__dict__.setdefault("_pc_bound_asked", {})

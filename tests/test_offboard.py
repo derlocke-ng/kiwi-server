@@ -74,9 +74,23 @@ class AccountTest(unittest.TestCase):
         self.o._role_groups.assert_not_called()
 
     def test_no_id_for_a_deleted_account(self):
+        # gone before its id was known: this step cannot be skipped, so it goes on with the name
         self.c.accounts_read.return_value = []
-        with self.assertRaises(KiwiError):
-            self.o._account(self.rec)
+        self.assertEqual(self.o._account(self.rec), "")
+        self.c.accounts.assert_not_called()
+
+    def test_somebody_else_with_the_name_keeps_their_account(self):
+        pid = str(uuid.uuid4())
+        self.rec["steps"][0]["pid"] = pid
+        self.assertEqual(self.o._account(self.rec), pid)
+        self.c.accounts.assert_not_called()
+        self.o._role_groups.assert_not_called()
+
+    def test_an_older_record_without_an_id_stays_done(self):
+        self.c.accounts_read.return_value = []
+        self.c.clock.return_value = 1000
+        self.o._signouts(self.rec, dict(key="account", state="ok", disabled=10, at=10))
+        self.o._step.assert_not_called()
 
 
 class WordsTest(unittest.TestCase):

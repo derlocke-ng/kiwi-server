@@ -19892,6 +19892,9 @@ class TestPrivacy(StoreBase):
             c.audit("admin", "within the hour")                         # looked half an hour ago: not again yet
             self.assertIn("192.0.2.8", util.read_text(path))
             now[0] += 1800
+            with mock.patch("kiwiserver.auditchain.alone", lambda p: contextlib.nullcontext(False)):
+                c.audit("admin", "beside a command")                    # (that one may write this moment: its line is not lost with the old ones)
+                self.assertIn("192.0.2.8", util.read_text(path))
             c.audit("admin", "an hour later")
             self.assertNotIn("192.0.2.8", util.read_text(path))
         with mock.patch.object(c, "locked", lambda: True):              # locked: the fleet cannot be read, nothing goes

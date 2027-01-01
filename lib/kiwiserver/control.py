@@ -6938,8 +6938,9 @@ class Control:
         with self._audit_lock:
             auditchain.append(path, line, None if self.locked() else auditchain.key_from_seed(self.fleet_dir))
             try:
-                with auditchain.alone(path):        # (a command may write a line this moment: it is not lost with the old ones)
-                    self._audit_drop_old(path)
+                with auditchain.alone(path) as mine:    # (a command may write a line this moment: it is not lost with the old ones)
+                    if mine:
+                        self._audit_drop_old(path)
             except (OSError, UnicodeDecodeError):
                 # a full disk, say: the line is written and what was done stands; the old lines
                 # go at the next look, and no half-written copy is left beside the log

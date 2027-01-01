@@ -2165,9 +2165,10 @@ media_start() { # its first start, the one-time LUKS password typed; what is in 
         setsid nohup python3 $D/con.py $D/n.serial $D/n.console $D/n.keys >/dev/null 2>&1 < /dev/null & echo \$! > $D/n.con.pid"
     ssh-keygen -q -R $M -f "$L/secrets/known_hosts" >/dev/null 2>&1
     for s in $(seq 80); do console n 900 | grep -q "Please unlock disk" && break; sleep 3; done
-    sleep 4; [ -z "${1:-}" ] || "$1"
+    sleep 4
     on $CTL "podman exec kn-control cat /fleet/secrets/luks/$P-n.once; echo" | host "cat > $D/n.keys.new && mv $D/n.keys.new $D/n.keys"
     answers $M 400; check $? "its first start, its one-time LUKS password typed"
+    [ -z "${1:-}" ] || "$1"                     # (what has to run at its first report, some seconds from here)
     on $M "systemd-run -q --unit drill-watch sh -c 'while :; do [ -z \"\$(find /home/user/docker -type f 2>/dev/null | head -n 1)\" ] || date +%T.%N >> /run/drill-seen; sleep 0.3; done'"; check $? "the old folder of its apps is watched"; }
 media_set() { kpy "
 import yaml
@@ -2225,7 +2226,23 @@ step_media_again() { local ON_CTL=1 MC=n M=$N.50; media_back && media_start && m
 step_media_busy() {     # another job has the control node when the first report comes
     local ON_CTL=1 MC=n M=$N.50 first s
     media_back || return 1; media_busy() { (page run apply "$P-ctl" >/dev/null 2>&1 &); }
-    media_start media_busy && media_contact; }
+    media_start media_busy || return 1
+    sleep 30; first=$(media_first); s=$(on $CTL "podman exec kn-control sh -c 'cat /run/kiwi/*/jobs/*.json'" | python3 -c '
+import json, sys
+text, first = sys.stdin.read().replace("}{", "}\n{"), float(sys.argv[1])
+js = [j for j in map(json.loads, text.split("\n")) if j["hosts"] == [sys.argv[2]] and j["action"] == "apply"]
+j = max(js, key=lambda j: j["started"] or 0); print(round(j["started"] - first), round((j["ended"] or first + 9999) - first))' "$first" "$P-ctl")
+    say "     the Apply on the control node began and ended (s after the first report): $s"; [ "${s% *}" -le 0 ] && [ "${s#* }" -ge 1 ]; check $? "it had the control node at the first report"
+    media_contact; }
+step_media_noted() {    # the status check found the machine, with the bare role from its media, before its first report
+    local ON_CTL=1 MC=n M=$N.50 first s
+    media_back || return 1; media_found() { kpy "cli.record_applied(fleet, P + '-n', only_new=True)"; }
+    media_start media_found || return 1
+    sleep 30; first=$(media_first); s=$(kpy "
+from kiwiserver import fleetstate
+print((fleetstate.read(fleet.dir).get('applied') or {}).get(P + '-n') or 0)")
+    say "     the state had it as applied $((s - first)) s after the first report"; [ "$s" -gt 0 ] && [ "$s" -lt "$first" ]; check $? "noted as applied before its first report"
+    media_contact; }
 step_media_no_ssh() {   # the control node cannot log in: the role still comes, and the apps run on the system disk
     local ON_CTL=1 MC=n M=$N.50 s first
     media_back || return 1; on $CTL "nft add table inet drill; for c in output forward; do nft add chain inet drill \$c \"{ type filter hook \$c priority -10; }\"; nft add rule inet drill \$c ip daddr $M tcp dport 22 drop; done"; check $? "the control node cannot reach its SSH"
@@ -2257,6 +2274,6 @@ prove)
     for s in $STEPS; do "step_$s"; done
     say "$fails FAIL"; exit $fails ;;
 *)
-    if [ -n "${1:-}" ] && [[ " $STEPS core core_way core_index $NET_STEPS media_disk media_keep media_again media_busy media_no_ssh " == *" $1 "* ]]; then "step_$1"; say "$fails FAIL"; exit $fails; fi
+    if [ -n "${1:-}" ] && [[ " $STEPS core core_way core_index $NET_STEPS media_disk media_keep media_again media_busy media_noted media_no_ssh " == *" $1 "* ]]; then "step_$1"; say "$fails FAIL"; exit $fails; fi
     echo "up, again, prove, down, steps, a step, or kiwi ARGS" >&2; exit 2 ;;
 esac

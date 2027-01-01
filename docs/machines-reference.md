@@ -181,6 +181,40 @@ An app does not move its data to a new data disk yet. Where an app has a
 setting for the folder its data lives in, such as Nextcloud's, set it to a
 folder on the disk before the app's first start.
 
+### A new machine with an empty second disk
+
+*Add machine* has the switch **Use empty disk**. It is on for a new machine, and
+`kiwi-server add` takes `--no-auto-data-disk` to turn it off. At the machine's
+first apply, before its apps start, Kiwi looks for empty internal disks and
+takes the largest one. The disk becomes a data disk at `/mnt/data`, and the
+apps' folders are made in `/mnt/data/docker`. Both are ordinary settings then
+(`mounts` and `docker_dir`).
+
+Kiwi takes no disk when:
+
+- none of them is empty. A disk with a filesystem, a LUKS header, a partition
+  table or LVM has data, and so has one where Kiwi reads anything else in its
+  samples of the whole disk
+- the empty disk is a USB drive or in a card reader
+- the machine was adopted, restored or applied before, or an app was moved to it
+- the settings name data disks (`mounts`) or a folder for the apps (`docker_dir`)
+  already
+- the folders for the apps hold files
+
+Not everything an app keeps is in its folder. Some apps keep a part in container
+volumes, and these stay on the system disk, as the container images do:
+
+| App | In container volumes, on the system disk |
+|---|---|
+| Nextcloud | its program files and settings, its database and the database's dump, its caches; not the files of its users |
+| Immich | its database, its caches; not the photos |
+| Paperless | its database and its queue; not the documents |
+| PrivateBin | the pastes |
+| Portainer | its settings and users |
+| Local AI with Unsloth Studio | the folder of Unsloth Studio; not the models |
+
+The backup holds these volumes wherever the apps' folders are.
+
 ### The line in the fleet file
 
 An entry is the disk and where it goes. Name the disk by its label

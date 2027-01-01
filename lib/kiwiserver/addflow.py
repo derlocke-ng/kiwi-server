@@ -107,7 +107,7 @@ builders = _BOARD.builders
 # the operating systems a form offers (the others come with a way: coreos with the starter stick, armbian
 # with a board)
 OS_CHOICES = tuple((s.NAME, s.ADD_LABEL) for s in systems.choices())
-EMPTY_DISK = "Kiwi uses the largest empty internal disk other than the system disk for app data."
+EMPTY_DISK = "Kiwi puts the apps' folders on the largest empty internal disk. What an app keeps in container volumes stays on the system disk."
 FRUIT = "Empty: named after a fruit."
 PLAIN_DISK = ("On: accepted. Whoever takes the disk can read its passwords and keys. Off: a machine with an unencrypted "
               "disk is not adopted.")

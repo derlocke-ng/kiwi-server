@@ -382,6 +382,7 @@ exit 0
         for path in ("usr/sbin/sshd", "usr/libexec/openssh/sshd-session", "usr/libexec/openssh/sshd-auth",
                      "usr/lib/systemd/systemd-reply-password", "usr/bin/stat"):
             self.assertEqual(self.contents(path, 0o755), path)
+        self.assertEqual((self.image / "usr/share/empty.sshd").stat().st_mode & 0o777, 0o711)     # (its sshd -t fails without it)
         self.assertIn("root:x:0:0:", self.contents("etc/passwd"))
         self.assertIn("sshd:x:74:", self.contents("etc/passwd"))
         self.assertTrue(self.contents("etc/kiwi-shadow", 0o600).startswith("root:*:"))

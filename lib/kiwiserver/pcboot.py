@@ -230,6 +230,8 @@ kiwi_install() (
     fi
     trap 'rm -f "$@"' EXIT
     @DIRECTORIES@
+    # Fedora's sshd does not start without this one, the empty directory that it is built with.
+    command install -d -m 0711 "$d/usr/share/empty.sshd" || return 1
     for f in @DATA@; do
         command install -m 0600 "$s/$f" "$d@BOOT@/$f" || return 1
     done

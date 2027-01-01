@@ -816,7 +816,10 @@ class Leave(unittest.TestCase):
             echo "systemd-run $*" >> T/said
             if [[ " $* " = *" --wait "* ]]; then
                 while [[ $1 = --* ]]; do shift; done
-                export SSH_SHELL=$PPID
+                # (bash as sh forks for a command substitution, dash does not: the outermost of the same command)
+                SSH_SHELL=$PPID
+                while up=$(awk '{print $4}' "/proc/$SSH_SHELL/stat") && [ "$(tr '\\0' ' ' < "/proc/$up/cmdline")" = "$(tr '\\0' ' ' < "/proc/$SSH_SHELL/cmdline")" ]; do SSH_SHELL=$up; done
+                export SSH_SHELL
                 exec "$@"
             fi
             if [ -f T/state-logins/removed ]; then echo done; else echo early; fi > T/detached

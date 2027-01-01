@@ -17,6 +17,7 @@ console, and removes the TPM (docs/design/encryption.md).
 import contextlib
 import io
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -115,7 +116,112 @@ SSH_PASSWORD = "Enter the login password for SSH."
 SUDO_PASSWORD = "Enter the login password for sudo."
 
 
-def run(host, login, runner=subprocess.run, new_host_key=False, password=None, taken=None):
+ANOTHER_KEY = "It shows another key now."
+
+
+def fingerprints(names):
+    """The public choices passed from the command to the page and Kiwi Server."""
+    return [n.removeprefix("fingerprint ") for n in names if n.startswith("fingerprint ")]
+
+
+def _question(keys, changed):
+    fingerprints = [fp for _, fp in keys]
+    first = fingerprints[0].split()[0]
+    prefix = ANOTHER_KEY + " " if changed else ""
+    error = util.NamedError("host-key-new", prefix + "Compare the SSH host key and run this again with --fingerprint %s." % first,
+                           prefix + "Compare the SSH host key %s and send it again." % first)
+    error.fingerprints = fingerprints
+    for fp in fingerprints:
+        util.tell("fingerprint " + fp)
+    raise error
+
+
+def _shown(login, runner):
+    try:
+        keys = remote.host_keys(remote.address_of(login), remote.port_of(login), runner, jump=os.environ.get("KIWI_SSH_JUMP", "").strip())
+    except (OSError, subprocess.TimeoutExpired):
+        keys = []
+    if not keys:
+        raise KiwiError("The machine did not show an SSH host key.")
+    return keys
+
+
+def _pin(tmp, key):
+    """Only this key can authenticate the server, including on a reconnect for sudo."""
+    path = os.path.join(tmp, "known_hosts")
+    util.write_text(path, "kiwi-setup %s\n" % key, 0o600)
+    kind = key.split()[0]
+    algorithms = "rsa-sha2-512,rsa-sha2-256" if kind == "ssh-rsa" else kind
+    return remote._only_known(path) + ["-o", "HostKeyAlgorithms=" + algorithms]
+
+
+def image_key(host):
+    """The setup key kept with a board's one-time disk key."""
+    if systems.get(host.target).MEDIA == "board":
+        from . import luks
+        if luks.one_time_key(host):
+            with contextlib.suppress(FileNotFoundError):
+                return util.read_text(luks._path(host.fleet, host.name, "host")).strip()
+    return ""
+
+
+def _host_key(host, login, tmp, runner, new, fingerprint, terminal):
+    """SSH options, the key to record after login, and whether a person chose a new key."""
+    address, port = remote.address_of(login), remote.port_of(login)
+    trust = remote.setup_opts(login)
+    if trust:
+        known = remote._keys_at("kiwi-setup", remote._SETUP_KEYS[address])
+    else:
+        name = remote.recorded_as(address, port) if not new else ""
+        known = remote._keys_at(name) if name else []
+        if known:
+            trust = remote._only_known(remote.KNOWN_HOSTS, name)
+    image = "" if trust else image_key(host)
+    if image:
+        known, trust = [image], _pin(tmp, image)
+    if trust:
+        # A retry may carry a fingerprint after the previous login already put its key on record.
+        if fingerprint:
+            for line, fp in remote.fingerprints(["kiwi-setup " + k for k in known], runner):
+                if fp.split()[0] == fingerprint:
+                    return _pin(tmp, line.split(" ", 1)[1]), image, False
+            raise KiwiError("The SSH host key differs from the one on record.")
+        return trust, image, False
+
+    keys = _shown(login, runner)
+    if not fingerprint and terminal and sys.stdin.isatty():
+        print("SSH host key", keys[0][1])
+        if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+            raise KiwiError("The SSH host key was not confirmed.")
+        fingerprint = keys[0][1].split()[0]
+    for line, fp in keys:
+        if fingerprint and fp.split()[0] == fingerprint:
+            key = " ".join(line.split()[1:3])
+            return _pin(tmp, key), key, True
+    _question(keys, bool(fingerprint))
+
+
+def _remember(login, key, new):
+    if not key or not remote.KNOWN_HOSTS:
+        return
+    address, port = remote.address_of(login), remote.port_of(login)
+    name = address if port == 22 else "[%s]:%d" % (address, port)
+    with remote.writing():
+        recorded = remote.recorded_as(address, port)
+        if recorded and (known := remote._keys_at(recorded)):
+            if key in known:
+                return
+            if not new:
+                raise KiwiError("The SSH host key on record changed during login.")
+            if recorded == name:
+                for old in known:
+                    remote.replace_key([name], old, key)
+                return
+        with open(remote.KNOWN_HOSTS, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (name, key))
+
+
+def run(host, login, runner=subprocess.run, new_host_key=False, password=None, taken=None, fingerprint=""):
     """Copy the bundle and run it, asking for the login's password and sudo's on this
     terminal if they are needed; `password`: given once instead (the control page, the app), to
     ssh through an askpass that reads it from a file in RAM, and to sudo on its stdin. "": a key and no prompt.
@@ -125,10 +231,11 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
     user = (login[len("ssh://"):] if login.startswith("ssh://") else login).rsplit("@", 1)
     if len(user) != 2:
         raise KiwiError("--as wants the board's login, user@address (as in: odroid@192.168.2.40)")
+    if not re.fullmatch(r"[a-zA-Z0-9._:%][a-zA-Z0-9._:%-]*", remote.address_of(login)) or user[0].startswith("-"):
+        raise KiwiError("Give one SSH login and address.")
     sudo = "" if user[0] == "root" else "sudo "
-    if new_host_key:
-        forget_host_key(login, runner)
     with tempfile.TemporaryDirectory(prefix="kiwi-adopt-", dir=remote.ram_folder()) as tmp:
+        trust, key, chosen = _host_key(host, login, tmp, runner, new_host_key, fingerprint, password is None)
         env = remote.no_desktop_askpass()     # on this terminal, never the desktop's dialog
         if password:                        # no terminal: ssh asks the launcher, which reads it from RAM
             env = remote.askpass_env(password, tmp)
@@ -143,25 +250,21 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
             for own in ("id_ed25519", "id_ecdsa", "id_rsa"):
                 if os.path.isfile(os.path.expanduser("~/.ssh/" + own)):
                     opts += ["-i", os.path.expanduser("~/.ssh/" + own)]
-        if remote.setup_opts(login):
-            opts += remote.setup_opts(login)
-        elif remote.KNOWN_HOSTS:
-            opts += ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=%s" % remote.KNOWN_HOSTS]
+        opts += trust
         dest = "/tmp/kiwi-adopt"
         if password is not None:
-            # no terminal: a host key question would go to the helper, which answers with the password, again
-            # and again (the lab, 2 Dec 2026); a new host is taken as it is the first time
-            if not remote.KNOWN_HOSTS:
-                opts += ["-o", "StrictHostKeyChecking=accept-new"]
             opts += ["-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"] if password else ["-o", "BatchMode=yes"]
         # with the copy: what its disk is (atrest.py). A disk that is not encrypted gets no secret, so a machine
         # nobody accepted like that is not taken over at all
         r = runner(["ssh"] + opts + [login, "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s && { %s}"
                                      % (dest, dest, dest, atrest.PROBE)],
-                   input=bundle(host), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE if password is not None else None)
-        if password is not None and r.stderr:
+                   input=bundle(host), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r.returncode and chosen and any(word in (r.stderr or b"") for word in
+                                        (b"Host key verification failed", b"HOST IDENTIFICATION HAS CHANGED", b"no matching host key type")):
+            _question(_shown(login, runner), True)
+        if r.stderr:
             sys.stderr.write(r.stderr.decode(errors="replace"))
-            if r.returncode != 0 and b"Permission denied" in r.stderr:
+            if password is not None and r.returncode != 0 and b"Permission denied" in r.stderr:
                 # (it said "could not copy the adopt files … a board flashed again": the password was wrong)
                 if password:
                     raise util.NamedError("login-refused", "%s: %s does not let %s in with this password. Is it the right one, and does its "
@@ -174,6 +277,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
         if r.returncode != 0:
             raise KiwiError("%s: could not copy the adopt files to %s (a board flashed again shows a new "
                             "host key: --new-host-key forgets the old one)" % (host.name, login))
+        _remember(login, key, new_host_key)
         why = atrest.refusal(host, atrest.said(r.stdout or b""))
         if why:
             runner(["ssh"] + opts + [login, "rm -rf %s" % dest], env=env)

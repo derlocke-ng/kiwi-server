@@ -5809,7 +5809,7 @@ class AddMachineDialog(Adw.Dialog):
             return "%s-b" % self.master if self.master else ""
         return self.win.free_name("master" if form == "master" else "node")
 
-    def go(self, kind, form, filled, picked=None):
+    def go(self, kind, form, filled, picked=None, fingerprint=""):
         """The form's button: its command, as a job of the app; the network's file read again afterwards."""
         win, doc, v = self.win, self.win.doc, filled.values()
         lacks = filled.lacks() or ("" if form != "master" or v["address"].strip() else "Public IP address")
@@ -5821,9 +5821,18 @@ class AddMachineDialog(Adw.Dialog):
         if doc.dirty and not win.save():
             return
         path, picked = doc.path, dict(picked or {})
+        names = []
+        if fingerprint:
+            v["fingerprint"] = fingerprint
         args, msg = addflow.command(form, v, kind)
 
         def after():
+            if form == "debian":
+                from kiwiserver import adopt
+                keys = adopt.fingerprints(names)
+                if "host-key-new" in names and keys and win.doc.path == path:
+                    self.confirm_key(kind, filled, keys, bool(fingerprint))
+                    return
             win.open_path(path, sync=False)
             if picked:          # the install knows where and which, and keeps the login, as the page's add does
                 at, server, token = picked["provider"], picked["server"], picked["token"]
@@ -5845,7 +5854,26 @@ class AddMachineDialog(Adw.Dialog):
                 win.select_scope(name)
         win._after_spawn = after
         self.close()
-        win.spawn([path if a == "{fleet}" else a for a in args], msg, secret=v.get("password") or None)
+        win.spawn([path if a == "{fleet}" else a for a in args], msg, secret=v.get("password") or None,
+                  on_name=names.append if form == "debian" else None)
+
+    def confirm_key(self, kind, filled, keys, changed):
+        """Keep the original password entry in this dialog, never in the command line."""
+        from kiwiserver import adopt
+        desc = (adopt.ANOTHER_KEY + " " if changed else "") + uimod.SSH_COMPARE
+        group = Adw.PreferencesGroup(description=desc)
+        pick = Adw.ComboRow(title=uimod.SSH_HOST_KEY, model=Gtk.StringList.new([fp.split()[1] for fp in keys]))
+        pick.add_suffix(info_button(uimod.SSH_KEY_INFO))
+        group.add(pick)
+        shown = Gtk.Label(label=keys[0], selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR,
+                          margin_top=12, css_classes=["ks-mono"])
+        pick.connect("notify::selected", lambda *_: shown.set_text(keys[pick.get_selected()]))
+        group.add(shown)
+        if changed:
+            self.nav.pop()
+        self.nav.push(self.page(uimod.SSH_HOST_KEY, group, ("Continue", lambda: self.go(
+            kind, "debian", filled, fingerprint=keys[pick.get_selected()].split()[0]))))
+        self.present(self.win)
 
     def hoster(self, part, at, picked, set_address):
         """The rented master, as the first run and the page do it: log in, then pick from the account's servers

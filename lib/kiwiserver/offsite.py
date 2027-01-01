@@ -130,18 +130,10 @@ def login(user):
 def host_keys(url, runner=subprocess.run):
     """[(its known_hosts line, its fingerprint)] of an SFTP server, as it shows them now: confirmed before a password goes there."""
     _kind, host, port, _path = where(url)
-    r = runner(["ssh-keyscan", "-p", str(port), "-t", "ed25519,ecdsa,rsa", "--", host], capture_output=True, text=True, timeout=TIMEOUT)
-    lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip() and not ln.startswith("#")]
-    out = []
-    for line in lines:
-        f = runner(["ssh-keygen", "-l", "-E", "sha256", "-f", "-"], input=line + "\n", capture_output=True, text=True, timeout=TIMEOUT)
-        got = re.search(r"(SHA256:[A-Za-z0-9+/=]+).*\((\w+)\)", f.stdout or "")
-        if got:
-            out.append((line, "%s (%s)" % (got.group(1), got.group(2))))
+    out = remote.host_keys(host, port, runner, TIMEOUT)
     if not out:
         raise util.NamedError("offsite-unreachable", "no host key from %s:%d: is it an SFTP server?" % (host, port))
-    order = ("(ED25519)", "(ECDSA)", "(RSA)")             # (the one a provider shows first, as a rule)
-    return sorted(out, key=lambda x: next((i for i, t in enumerate(order) if x[1].endswith(t)), len(order)))
+    return out
 
 
 def _sftp(url, user, password, host_key, commands, into, runner=subprocess.run):

@@ -9,6 +9,7 @@ import getpass
 import hashlib
 import socket
 import datetime
+import io
 import json
 import os
 import queue
@@ -1931,7 +1932,7 @@ def add_on_node(args):
     elif take_over:
         login, address = take_over.split("@", 1)
         body = dict(common, kind="board" if args.arch == systems.for_add("board").ARCH else "home", way="debian", address=address, login=login,
-                    password=password, preset=args.preset or "minimal", plain=bool(args.accept_plain_disk), **apps)
+                    password=password, preset=args.preset or "minimal", plain=bool(args.accept_plain_disk), fingerprint=args.fingerprint or "", **apps)
     elif board:
         body = dict(common, kind="board", way="image", board=args.board or "", preset=args.preset or "minimal",
                     plain=bool(args.accept_plain_disk), builder=getattr(args, "builder", None) or "",
@@ -1994,6 +1995,8 @@ def with_at_boot(args, add):
         return True
     after = set((yaml.safe_load(util.read_text(args.fleet)) or {}).get("hosts") or {})
     new = sorted(after - before)
+    if not new and getattr(args, "take_over", None) and got:
+        new = [got]     # Continue in Add completed the machine that the first attempt added.
     if new:
         fleet = config.Fleet.load(args.fleet)
         set_at_boot(fleet, {}, new, value)
@@ -2026,21 +2029,37 @@ def _cmd_add(args):
             if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", take_over):
                 raise KiwiError("--take-over takes its login, like root@192.168.1.40")
             password = sys.stdin.readline().rstrip("\n") if args.password_stdin else ""
-        name = setupmod.add_home_machine(args.fleet, args.preset or "minimal",
-                                         take_over.split("@", 1)[1] if take_over else args.address or "", args.name or "",
-                                         systems.for_add("takeover").NAME if take_over else args.target or "", args.gateway or "",
-                                         modules=[m for m in args.modules.split(",") if m] if args.modules is not None else None,
-                                         auto_data_disk=args.auto_data_disk, as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
-                                         accept_plain=bool(getattr(args, "accept_plain_disk", False)),
-                                         builder=getattr(args, "builder", None) or "", dns=getattr(args, "dns", None) or "")
-        util.say("added %s as a node to %s" % (name, args.fleet))
+        # Continue in Add uses the machine just added, including the choices already written for it.
+        name = ""
+        if take_over and (args.name in taken or not args.name and args.fingerprint):
+            fleet = config.Fleet.load(args.fleet)
+            for candidate in not_installed(fleet):
+                if args.name and candidate != args.name:
+                    continue
+                row = _adopt_row(fleet.hosts[candidate])
+                if machtable.as_it_runs(row) and row["address"].split("/")[0] == take_over.split("@")[1]:
+                    name = candidate
+                    break
+        if not name:
+            name = setupmod.add_home_machine(args.fleet, args.preset or "minimal",
+                                             take_over.split("@", 1)[1] if take_over else args.address or "", args.name or "",
+                                             systems.for_add("takeover").NAME if take_over else args.target or "", args.gateway or "",
+                                             modules=[m for m in args.modules.split(",") if m] if args.modules is not None else None,
+                                             auto_data_disk=args.auto_data_disk, as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
+                                             accept_plain=bool(getattr(args, "accept_plain_disk", False)),
+                                             builder=getattr(args, "builder", None) or "", dns=getattr(args, "dns", None) or "")
+            util.say("added %s as a node to %s" % (name, args.fleet))
         if take_over:
-            import io as _io
-            sys.stdin = _io.StringIO(password + "\n")
-            rc = main(["adopt", args.fleet, name, "--as", take_over, "--password-stdin", "--new-host-key"])
-            if rc:                      # (Kiwi Server's form goes by the exit status)
+            old = sys.stdin
+            try:
+                sys.stdin = io.StringIO(password + "\n")
+                rc = main(["adopt", args.fleet, name, "--as", take_over, "--password-stdin"]
+                          + (["--fingerprint", args.fingerprint] if args.fingerprint else []))
+            finally:
+                sys.stdin = old
+            if rc:
                 raise SystemExit(rc)
-            return
+            return name
         util.say("next: kiwi-server next %s %s walks it through: its VPN, its install media, its setup"
                  % (os.path.basename(args.fleet), name))
         return
@@ -2859,10 +2878,8 @@ STARTS_IN = 300         # seconds a machine that was given its disk's key has to
 def _running_keys(h):
     """Only keys recorded for the machine itself. A lease, including the one given with --at, can belong to anyone."""
     names = {n for a in remote.addresses(h) for n in (a, "[%s]:22" % a, "[%s]:%d" % (a, remote.ssh_port(h)))}
-    keys = []
-    if systems.get(h.target).MEDIA == "board" and luks.one_time_key(h):
-        with contextlib.suppress(OSError):
-            keys.append(util.read_text(luks._path(h.fleet, h.name, "host")).strip())
+    image = adoptmod.image_key(h)
+    keys = [image] if image else []
     path = h.fleet.resolve_path("secrets/known_hosts")
     with contextlib.suppress(OSError):
         lines = util.read_text(path).splitlines()
@@ -8515,8 +8532,13 @@ def cmd_adopt(args):
         script, _b = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet)).script(hosts[0])
         tgt = adoptmod.run_coreos(hosts[0], getattr(args, "as"), script, key=args.key)
     else:
-        tgt = adoptmod.run(hosts[0], getattr(args, "as"), new_host_key=args.new_host_key, password=password,
-                            taken=lambda: record_adopted(fleet, hosts[0].name))
+        login = getattr(args, "as")
+        if reinstallmod.record(hosts[0]):
+            reinstallmod.first_login(hosts[0], lambda: remote.address_of(login))
+            args.new_host_key = False
+        tgt = adoptmod.run(hosts[0], login, new_host_key=args.new_host_key, password=password, fingerprint=args.fingerprint or "",
+                           taken=lambda: record_adopted(fleet, hosts[0].name))
+        args.new_host_key = False       # apply must keep the key which just proved the login
     util.say("%s: adopted; now its role" % hosts[0].name)
     args.hosts, args.ssh, args.no_run = [hosts[0].name], tgt, False
     cmd_apply(args)
@@ -9237,6 +9259,10 @@ def cmd_control(args):
         what, more = args.link or "", getattr(args, "more", None) or []
         if what not in ("", "allow", "refuse", "not-me", "again") or bool(what) != bool(more) or len(more) > 2:
             raise KiwiError("allow, refuse or not-me and the device, or again and the account, as `control joins` lists them")
+        if what == "allow" and args.fingerprint:
+            if len(more) > 1 and more[1] != args.fingerprint:
+                raise KiwiError("Give just one fingerprint.")
+            more = [more[0], args.fingerprint]
         got = controlsync.joins_api(fleet_dir, what, *(more + ["", ""])[:2], key=key)
         if args.porcelain:
             print(json.dumps(got))
@@ -19104,6 +19130,7 @@ def build_parser():
                    help="a node on site as Add machine adds one (its LAN address: --address, or the router's); "
                         "--home is its old name")
     s.add_argument("--modules", metavar="A,B", help="with --home: its apps, in place of the preset's")
+    s.add_argument("--fingerprint", metavar="SHA256:…", help="Use the SSH host key with this fingerprint.")
     s.add_argument("--take-over", metavar="USER@ADDR", help="a node that runs Debian already: added, then adopted (adopt)")
     s.add_argument("--password-stdin", action="store_true", help="with --take-over: its login's password on stdin, used once")
     s.add_argument("--arch", choices=systems.for_add("takeover").ARCHES, help="with --take-over: its processor (a board: arm64)")
@@ -19358,8 +19385,7 @@ def build_parser():
     s.add_argument("--dir", metavar="FOLDER", help="a synced folder (Nextcloud, …) instead of a control node: push, pull, join")
     s.add_argument("--name", help="join: what this controller is called there (default: its hostname)")
     s.add_argument("--login", metavar="ADDRESS", help="join: without an invite: you log in at the control page with this address")
-    s.add_argument("--fingerprint", metavar="FP", help="accept: the fingerprint of the key that this controller may have, as it shows it "
-                                                       "(without: asked at the terminal)")
+    s.add_argument("--fingerprint", metavar="FP", help="With accept or joins allow, give the fingerprint shown on the device.")
     s.add_argument("--address", help="join: where to connect when the control node's name does not resolve here")
     s.add_argument("--to", metavar="MACHINE", help="which control node, when several machines have the control app")
     s.add_argument("--force", action="store_true", help="overwrite a side that changed since the last sync")
@@ -19425,6 +19451,7 @@ def build_parser():
                    help="the board's own login (root or a sudo user, a password works), e.g. odroid@192.168.2.40")
     s.add_argument("--new-host-key", action="store_true",
                    help="the board was flashed again: forget the SSH host key the network knows for that address")
+    s.add_argument("--fingerprint", metavar="SHA256:…", help="Use the SSH host key with this fingerprint.")
     s.add_argument("--key", metavar="FILE", help="os coreos (a machine the starter stick installed): the SSH key that login takes")
     s.add_argument("--password-stdin", action="store_true",
                    help="the login password on stdin, used once and never kept. Leave it blank for an SSH key and passwordless sudo")

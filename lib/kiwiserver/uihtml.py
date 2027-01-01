@@ -1001,9 +1001,62 @@ document.addEventListener('submit',function(e){var i=[].filter.call(e.target.ele
 if(i){e.preventDefault();clearTimeout(wait);ask(i)}},true)})()</script>"""
 
 
+# Keep the password in the original entry while the job reads the key. A reload has only the job's empty form.
+ADOPT_JS = """<script>(function(){
+const f=document.currentScript.closest("form");
+if(!f)return;
+f.addEventListener("submit",async function(e){
+  e.preventDefault();
+  if(f.inert)return;
+  f.inert=true;
+  const status=document.createElement("p");
+  status.className="banner";
+  status.textContent="Kiwi is checking the SSH host key.";
+  f.after(status);
+  let job;
+  try{
+    const reply=await fetch(f.action,{method:"POST",body:new FormData(f)});
+    const path=new URL(reply.url).pathname;
+    if(!path.startsWith("/jobs/")){location.href=reply.url;return}
+    job=path;
+    const link=document.createElement("a");
+    link.href=job;link.textContent="Open job";
+    status.append(" ",link);
+    for(;;){
+      const state=await (await fetch("/api"+job,{cache:"no-store"})).json();
+      if(state.state!="waiting"&&state.state!="running"){
+        if(state.reason!="host-key-new"){location.href=job;return}
+        break;
+      }
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+    const page=new DOMParser().parseFromString(await (await fetch(job)).text(),"text/html");
+    const keys=page.getElementById("ssh-keys");
+    if(!keys){location.href=job;return}
+    const line=page.getElementById("say");
+    keys.append(line);
+    const bar=f.querySelector(".adw-sbar");
+    bar.querySelector("[name=then]").textContent="Continue";
+    const old=f.querySelector("#ssh-keys");
+    if(old)old.remove();
+    bar.before(keys);
+    status.remove();
+    f.inert=false;
+    keys.querySelector("input").focus();
+  }catch(err){
+    if(job){location.href=job;return}
+    status.textContent="Kiwi could not check the SSH host key. Check Activity before trying again.";
+    f.inert=false;
+  }
+});
+})()</script>"""
+
+
 def sheet(p, ctx):
     """Groups of setting rows saved together (Access rules, Linked networks): one form, Save at its foot."""
     scripts = CONTROLLER_JS if p.get("controller") else ""
+    if p.get("do", "").startswith("add-machine:debian:"):
+        scripts += ADOPT_JS
     if "new_account" in ui.typed_fields(p["parts"]):
         scripts += ACCOUNT_JS
     return form_of(p, ctx, lambda: str(draw(p["parts"], ctx)) + scripts, "adw-sheet adw-col")

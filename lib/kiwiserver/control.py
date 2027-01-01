@@ -6347,10 +6347,10 @@ class Control:
         w = self._waiting.get(name or "")
         if w is None:
             raise KiwiError("nobody asks as %s now" % name)
-        if allow and fingerprint and fingerprint != w["fingerprint"]:
-            raise KiwiError("%s asks with another key now, with the fingerprint %s: compare it again" % (name, w["fingerprint"]))
-        if allow and self.join_logins.stops(w.get("person")):       # (its invite's maker: Not me. Withdrawn in a moment)
-            raise KiwiError("nobody asks as %s now" % name)
+        if allow:
+            if self.join_logins.stops(w.get("person")):       # (its invite's maker: Not me. Withdrawn in a moment)
+                raise KiwiError("nobody asks as %s now" % name)
+            joinlogin.check_fingerprint(name, w["fingerprint"], fingerprint)
         self._waiting.pop(name)
         if not allow:
             self._refused[name] = self.clock() + 900
@@ -7354,7 +7354,8 @@ class Control:
         if action == "adopt-debian":        # its own login: user@address; the password comes on stdin
             if len(hosts) != 1 or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", at):
                 raise KiwiError("its login looks like root@192.168.1.30")
-            return list(self.kiwi) + ["adopt", self.fleet_path, hosts[0], "--as", at, "--password-stdin", "--new-host-key"]
+            return list(self.kiwi) + ["adopt", self.fleet_path, hosts[0], "--as", at, "--password-stdin"] + (
+                ["--fingerprint", confirmed] if confirmed else [])
         if action == "apply" and at:        # over its IP address, where its name does not resolve: `apply --ssh`, as Kiwi Server
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -7661,6 +7662,8 @@ class Control:
                                                   ("again", again)) if v}}      # (`again`: for Retry's question, never run by it)
         if after:
             meta["after"] = after
+        if action == "adopt-debian" and confirmed:
+            meta["ask"]["fingerprint"] = confirmed
         if action == "vps-snapshot":
             meta["ask"]["confirmed"] = argv[-1].removeprefix("--confirmed=")
         if action == "update":
@@ -8333,6 +8336,8 @@ class Control:
             from . import jobsummary
             self._kept_logs[meta["id"]] = {"at": 0, "kept": jobsummary.Kept(self.LOG_KEPT), "lock": threading.Lock()}
             env = dict(self._env(), **{ownapply.JOB: meta["id"]})
+            if meta["action"] == "adopt-debian":
+                env[util.NAMES_ASKED] = "1"
             # a log that cannot be written (the RAM disk full, the research of 13 Dec 2026): the job ends as failed and
             # says so, never "running" for ever with its thread gone
             try:
@@ -8463,6 +8468,11 @@ class Control:
                             break
                 if meta["state"] == "failed" and not meta.get("error"):
                     meta["error"] = self._why(meta) or refuse or ""
+                    if meta["action"] == "adopt-debian":
+                        from . import adopt
+                        names = util.said("\n".join(self._log_lines(meta))).names
+                        if "host-key-new" in names:
+                            meta.update(reason="host-key-new", fingerprints=adopt.fingerprints(names))
                 if meta["action"] in ("move", "old-data"):     # what a move left behind: its record, kept or ended
                     try:
                         (self._note_moved if meta["action"] == "move" else self._old_data_ended)(meta)
@@ -11243,7 +11253,7 @@ class Control:
         return name
 
     def adopt_debian(self, address, login, password, preset, name="", user="admin", gateway="", modules=None, arch="",
-                     accept_plain=False, at_boot=""):
+                     accept_plain=False, at_boot="", fingerprint=""):
         """A machine that runs Debian already, taken over as it is: added with the address it has (fixed
         from now on), then a job logs in with a key or its login's password, given here once and kept
         nowhere, puts the network's key on it and sets it up (`adopt --password-stdin`). The job's id.
@@ -11257,13 +11267,15 @@ class Control:
         login = (login or "").strip() or "root"
         if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", login):
             raise KiwiError("Its login is a user name like root or odroid.")
+        if fingerprint and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{1,43}", fingerprint):
+            raise KiwiError("Use the SSH host key fingerprint that starts with SHA256.")
         again = self._not_adopted_yet(ip, name)
         made = again or self.add_machine(preset, ip, name, systems.for_add("takeover").NAME, user=user, gateway=gateway, modules=modules, as_is=True, arch=arch,
                                          accept_plain=accept_plain, at_boot=at_boot)
         if again and at_boot:               # (tried again after a wrong password: At boot as asked this time)
             self.write_at_boot(again, at_boot)
         self.audit(user, "a running Debian machine adopted", hosts=[made], address=ip)
-        return made, self.start("adopt-debian", [made], user=user, at="%s@%s" % (login, ip), secret=password)
+        return made, self.start("adopt-debian", [made], user=user, at="%s@%s" % (login, ip), secret=password, confirmed=fingerprint)
 
     def _not_adopted_yet(self, ip, name=""):
         """The machine at this address that was added to be adopted and is not set up (a wrong password, say): its adoption

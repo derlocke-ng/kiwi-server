@@ -191,6 +191,10 @@ keys, the sshd and update settings, then applies the role. The disk stays as it
 is. A static IP address takes effect at the next reboot. A password login works.
 The board may ask for the password again for sudo.
 
+Before you answer **Continue?**, compare the fingerprint with the one from
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the board.
+Without a terminal, pass the fingerprint you checked with `--fingerprint SHA256:…`.
+
 - **Stock Armbian:** log in once by hand first; it asks for a new root password.
 - **Flashed again?** New SSH host key: add `--new-host-key`.
 

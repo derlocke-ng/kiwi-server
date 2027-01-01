@@ -1,0 +1,302 @@
+"""The first SSH connection that can carry a password or a bundle."""
+import contextlib
+import functools
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+from unittest import mock
+
+import test_kiwiserver as server
+from kiwiserver import adopt, cli, luks, remote, util
+
+
+class HostKey(server.Base):
+    address = "192.168.1.33"
+    login = "odroid@" + address
+
+    def setUp(self):
+        super().setUp()
+        self.f = self.fleet({"defaults": dict(self.base_defaults(target="debian"), disk=None),
+                             "hosts": {"fig": {"role": "node", "quiet": ["disk-plain"]}}})
+        self.host = self.f.hosts["fig"]
+        self.known = self.f.resolve_path("secrets/known_hosts")
+        self.addCleanup(remote.configure, remote.KNOWN_HOSTS, remote.IDENTITIES, remote.CERTIFICATES)
+        remote.configure(self.known)
+        self.ed, self.ec, self.other = [self.key(t, n) for n, t in enumerate(("ed25519", "ecdsa", "ed25519"))]
+        self.keys = [self.ec, self.ed]
+        self.calls = []
+        self.failure = b""
+        self.copy = self.enterContext(mock.patch.object(adopt, "bundle", return_value=b"secret bundle"))
+        self.enterContext(mock.patch.object(remote, "run_ok", return_value=True))
+        self.enterContext(mock.patch.object(sys, "stdin", io.StringIO()))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def key(self, kind, i):
+        path = self.tmp + "/testkey%d" % i
+        subprocess.run(["ssh-keygen", "-q", "-t", kind, "-N", "", "-f", path], check=True)
+        key = " ".join(util.read_text(path + ".pub").split()[:2])
+        fp = subprocess.check_output(["ssh-keygen", "-lf", path + ".pub"], text=True).split()[1]
+        return key, fp
+
+    def ssh(self, argv, **kw):
+        if argv[0] == "ssh-keygen":
+            return subprocess.run(argv, **kw)
+        env = kw.get("env") or {}
+        self.calls.append((argv, env, kw.get("input")))
+        if argv[0] == "ssh-keyscan":
+            return subprocess.CompletedProcess(argv, 0, "".join("host %s\n" % k for k, _ in self.keys), "")
+        if "tar -xz" in argv[-1]:
+            path = next((x.split("=", 1)[1] for x in argv if x.startswith("UserKnownHostsFile=")), "")
+            self.pin = util.read_text(path) if os.path.exists(path) else ""
+            self.before = util.read_text(self.known) if os.path.exists(self.known) else ""
+            if self.failure:
+                self.keys = [self.other]
+                return subprocess.CompletedProcess(argv, 255, b"", self.failure)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    def take(self, password="example", **kw):
+        return adopt.run(self.host, self.login, runner=self.ssh, password=password, **kw)
+
+    def test_unknown_password_and_key_only(self):
+        for password in ("example", ""):
+            with self.subTest(password=password), self.assertRaises(util.NamedError) as caught:
+                self.take(password)
+            self.assertEqual(caught.exception.name, "host-key-new")
+            self.assertEqual(caught.exception.fingerprints, [self.ed[1] + " (ED25519)", self.ec[1] + " (ECDSA)"])
+            self.copy.assert_not_called()
+            for argv, env, data in self.calls:
+                self.assertEqual(argv[0], "ssh-keyscan")
+                self.assertNotIn("KIWI_ASKPASS_FILE", env)
+                self.assertIsNone(data)
+            self.assertFalse(os.path.exists(self.known))
+
+    def test_confirm_the_second_key_on_its_port(self):
+        self.login = "ssh://" + self.login + ":2200"
+        with mock.patch.object(remote, "installed_anew"), mock.patch.object(remote, "writing", wraps=remote.writing) as write:
+            self.take(fingerprint=self.ec[1])
+            write.assert_called_once()
+        self.assertFalse(self.before)
+        self.assertIn(self.ec[0], self.pin)
+        self.assertNotIn(self.ed[0], self.pin)
+        self.assertIn("[%s]:2200 %s" % (self.address, self.ec[0]), util.read_text(self.known))
+        for argv, env, data in self.calls[1:]:
+            self.assertIn("StrictHostKeyChecking=yes", argv)
+            self.assertIn("GlobalKnownHostsFile=/dev/null", argv)
+            self.assertIn("KnownHostsCommand=none", argv)
+            self.assertIn("HostKeyAlgorithms=ecdsa-sha2-nistp256", argv)
+            self.assertNotIn("UserKnownHostsFile=" + self.known, argv)
+        self.assertIn("KIWI_ASKPASS_FILE", self.calls[1][1])
+        self.assertEqual(self.calls[2][2], b"example\n")
+
+    def test_changed_before_continue(self):
+        with self.assertRaisesRegex(util.NamedError, "It shows another key now") as caught:
+            self.take(fingerprint=self.other[1])
+        self.assertEqual(caught.exception.name, "host-key-new")
+        self.assertIn(self.ed[1], caught.exception.fingerprints[0])
+        self.copy.assert_not_called()
+        self.assertFalse(os.path.exists(self.known))
+
+    def test_changed_during_login(self):
+        self.failure = b"Host key verification failed."
+        with self.assertRaisesRegex(util.NamedError, "It shows another key now") as caught:
+            self.take(fingerprint=self.ed[1])
+        self.assertEqual(caught.exception.fingerprints, [self.other[1] + " (ED25519)"])
+        self.assertIn(self.ed[0], self.pin)
+        self.assertFalse(os.path.exists(self.known))
+
+    def test_login_refused_does_not_save(self):
+        self.failure = b"Permission denied (password)."
+        with self.assertRaisesRegex(util.NamedError, "password"):
+            self.take(fingerprint=self.ed[1])
+        self.assertFalse(os.path.exists(self.known))
+
+    def test_recorded_key_stays(self):
+        line = "%s %s\n" % (self.address, self.ed[0])
+        util.write_text(self.known, line)
+        self.failure = b"Host key verification failed."
+        with self.assertRaisesRegex(util.KiwiError, "could not copy"):
+            self.take()
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("StrictHostKeyChecking=yes", self.calls[0][0])
+        self.assertIn("HostKeyAlias=" + self.address, self.calls[0][0])
+        self.assertEqual(util.read_text(self.known), line)
+        self.failure = b""
+        self.take()
+        self.assertIn(self.ed[0], self.pin)
+
+    def test_existing_record_and_a_confirmation_must_agree(self):
+        util.write_text(self.known, "%s %s\n" % (self.address, self.ed[0]))
+        with self.assertRaisesRegex(util.KiwiError, "on record"):
+            self.take(fingerprint=self.ec[1])
+        self.assertFalse(self.calls)
+        self.copy.assert_not_called()
+        self.take(fingerprint=self.ed[1])
+        self.assertIn("HostKeyAlgorithms=ssh-ed25519", self.calls[0][0])
+        self.assertIn(self.ed[0], self.pin)
+
+    def test_reflash_keeps_the_other_name(self):
+        line = "%s,another %s\n" % (self.address, self.other[0])
+        util.write_text(self.known, line)
+        with self.assertRaises(util.NamedError):
+            self.take(new_host_key=True)
+        self.assertEqual(util.read_text(self.known), line)
+        self.take(new_host_key=True, fingerprint=self.ed[1])
+        self.assertEqual(self.before, line)
+        self.assertEqual(remote._keys_at("another"), [self.other[0]])
+        self.assertEqual(remote._keys_at(self.address), [self.ed[0]])
+
+    def test_setup_key(self):
+        with remote.setup_key(self.address, [self.ec[0]]):
+            self.take(new_host_key=True)
+        self.assertEqual(self.calls[0][0][0], "ssh")
+        self.assertIn("KnownHostsCommand=none", self.calls[0][0])
+        self.assertIn(self.ec[0], self.pin)
+
+    def test_without_terminal(self):
+        with self.assertRaisesRegex(util.NamedError, "--fingerprint SHA256:"):
+            self.take(None)
+        self.copy.assert_not_called()
+
+    def test_command_without_terminal(self):
+        args = ["adopt", self.f.path, "fig", "--as", self.login]
+        with mock.patch.object(cli, "check"), mock.patch.object(cli, "cmd_apply") as apply, \
+                mock.patch.object(adopt, "run", functools.partial(adopt.run, runner=self.ssh)):
+            self.assertTrue(cli.main(args))
+            self.assertIn("--fingerprint " + self.ed[1], sys.stderr.getvalue())
+            self.copy.assert_not_called()
+            apply.assert_not_called()
+            self.assertFalse(cli.main(args + ["--fingerprint", self.ed[1]]))
+            self.assertIn(self.ed[0], self.pin)
+            apply.assert_called_once()
+
+    def test_declined(self):
+        with mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch("builtins.input", return_value=""):
+            with self.assertRaisesRegex(util.KiwiError, "not confirmed"):
+                self.take(None)
+        self.copy.assert_not_called()
+        self.assertFalse(os.path.exists(self.known))
+
+    def test_terminal(self):
+        with mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch("builtins.input", return_value="y") as ask:
+            self.take(None)
+        self.assertIn(self.ed[1], sys.stdout.getvalue())
+        self.assertIn("Continue? [y/N]", ask.call_args.args[0])
+        self.assertIn(self.ed[0], self.pin)
+
+    def test_cli_and_local_add_again(self):
+        from kiwiserver import addflow
+        values = dict(name="lime", login="root", address=self.address, password="example",
+                      fingerprint=self.ed[1], gateway="192.168.1.1", preset="minimal", plain=True)
+        args, _ = addflow.command("debian", values, "board")
+        self.assertIn("--fingerprint", args)
+        self.assertNotIn(values["password"], args)
+        args[1] = self.f.path
+        with mock.patch.object(cli, "check"), mock.patch.object(cli, "cmd_apply") as apply, mock.patch.object(adopt, "run", return_value=self.login) as take:
+            for i in range(2):
+                with mock.patch.object(sys, "stdin", io.StringIO("example\n")):
+                    self.assertIn(cli.main(args), (0, None), sys.stderr.getvalue())
+            self.assertEqual(take.call_count, 2)
+            self.assertEqual(take.call_args.kwargs["fingerprint"], self.ed[1])
+            self.assertFalse(apply.call_args.args[0].new_host_key)
+
+    def test_add_again_with_the_generated_name(self):
+        args = ["add", self.f.path, "node", "--take-over", self.login, "--gateway", "192.168.1.1",
+                "--accept-plain-disk", "--at-boot", "planned"]
+        with mock.patch.object(cli, "check"), mock.patch.object(cli, "cmd_apply"), mock.patch.object(cli, "set_at_boot") as boot, \
+                mock.patch.object(adopt, "run", functools.partial(adopt.run, runner=self.ssh)):
+            with self.assertRaises(SystemExit):
+                cli.main(args)
+            self.assertIn(self.ed[1], sys.stderr.getvalue())
+            self.copy.assert_not_called()
+            self.assertFalse(cli.main(args + ["--fingerprint", self.ed[1]]), sys.stderr.getvalue())
+            made, = set(cli.config.Fleet.load(self.f.path).hosts) - {"fig"}
+            self.assertEqual(self.copy.call_args.args[0].name, made)
+            boot.assert_called_once()
+            self.assertEqual(boot.call_args.args[2:], ([made], "planned"))
+
+    def test_add_on_the_control_node(self):
+        from kiwiserver import controlsync
+        args = ["add", self.f.path, "node", "lime", "--take-over", self.login, "--password-stdin", "--fingerprint", self.ed[1]]
+        with mock.patch.object(cli, "to_control_node", return_value=True), mock.patch.object(controlsync, "push_api"), \
+                mock.patch.object(cli, "add_machine_there", return_value=True) as sent, mock.patch.object(sys, "stdin", io.StringIO("example\n")):
+            self.assertFalse(cli.main(args))
+        body = sent.call_args.args[1]
+        self.assertEqual((body["fingerprint"], body["password"]), (self.ed[1], "example"))
+
+    def test_built_board_without_an_unlock_in_this_process(self):
+        self.host = self.fleet({"defaults": self.base_defaults(target="armbian"), "hosts": {"fig": {
+            "armbian": {"board": "orangepi4-lts", "builder": "lime", "encrypt": True}}}}).hosts["fig"]
+        luks.install_key(self.host)
+        util.write_text(luks._path(self.host.fleet, self.host.name, "host"), self.ec[0] + "\n")
+        self.take(new_host_key=True)
+        self.assertIn("HostKeyAlgorithms=ecdsa-sha2-nistp256", self.calls[0][0])
+        self.assertIn(self.ec[0], self.pin)
+
+        # A failed check of an image key is never an invitation to accept another one.
+        self.failure = b"Host key verification failed."
+        self.calls.clear()
+        with self.assertRaises(util.KiwiError) as err:
+            self.take(new_host_key=True)
+        self.assertFalse(util.named(err.exception, "host-key-new"))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_proven_reinstall_keeps_the_key_for_apply(self):
+        rec = {"stage": cli.reinstallmod.PROVEN, "keys": [self.ed[0]]}
+        with mock.patch.object(cli, "check"), mock.patch.object(cli, "cmd_apply") as apply, \
+                mock.patch.object(cli.reinstallmod, "record", return_value=rec), \
+                mock.patch.object(adopt, "run", functools.partial(adopt.run, runner=self.ssh)):
+            self.assertFalse(cli.main(["adopt", self.f.path, "fig", "--as", self.login, "--new-host-key"]), sys.stderr.getvalue())
+            self.assertEqual(self.calls[0][0][0], "ssh")
+            self.assertIn(self.ed[0], self.pin)
+            self.assertFalse(apply.call_args.args[0].new_host_key)
+
+    def test_behind_the_lab_jump_host(self):
+        def through(argv, **kw):
+            if argv[0] == "ssh" and "ssh-keyscan" in argv[-1]:
+                self.assertIn("lab", argv)
+                self.assertIn("BatchMode=yes", argv)
+                self.assertNotIn("input", kw)
+                self.assertNotIn("KIWI_ASKPASS_FILE", kw.get("env") or {})
+                return subprocess.CompletedProcess(argv, 0, "host %s\n" % self.ed[0], "")
+            self.assertNotEqual(argv[0], "ssh-keyscan")
+            return self.ssh(argv, **kw)
+        with mock.patch.dict(os.environ, KIWI_SSH_JUMP="lab"):
+            adopt.run(self.host, self.login, runner=through, password="", fingerprint=self.ed[1])
+        self.assertIn("ProxyJump=lab", self.calls[0][0])
+        self.assertIn(self.ed[0], self.pin)
+
+    def test_bad_address_is_not_a_keyscan_list(self):
+        for addr in ("-f", "192.168.1.0/24", "host,alias", "a\nb"):
+            with self.subTest(addr=addr), self.assertRaises(util.KiwiError):
+                self.login = "root@" + addr
+                self.take()
+        self.assertFalse(self.calls)
+
+    def test_arm64_console_after_a_restart(self):
+        script = Path(server.ROOT, "tests", "drills", "arm64-vm.sh").read_text()
+        read = script.split("# The VM prints", 1)[1].split("\n", 1)[1].split('"$ROOT/bin/kiwi-server" adopt', 1)[0]
+        for output in ("256 %s root@board (ED25519)\n" % self.ed[1], ""):
+            (Path(self.tmp) / "console.log").write_text(output)
+            fp = subprocess.check_output(["bash", "-euo", "pipefail", "-c", read + 'echo "$fp"'], cwd=self.tmp, text=True, timeout=3)
+            self.assertEqual(fp.strip(), self.ed[1])
+
+    def test_a_drill_supplies_the_vm_key(self):
+        drills = Path(server.ROOT, "tests", "drills")
+        import yaml
+        seed = Path(self.tmp) / "user-data"
+        seed.write_text("#cloud-config\n")
+        subprocess.run(["bash", "-e", str(drills / "seed-host-key.sh")], cwd=self.tmp, check=True)
+        keys = yaml.safe_load(seed.read_text())["ssh_keys"]
+        public = subprocess.check_output(["ssh-keygen", "-y", "-f", self.tmp + "/host"], text=True).strip()
+        self.assertEqual(keys["ed25519_public"].split()[:2], public.split()[:2])
+        fp = subprocess.check_output(["ssh-keygen", "-lf", "-"], input=public + "\n", text=True).split()[1]
+        self.assertEqual(fp, (Path(self.tmp) / "fingerprint").read_text().strip())
+        compile((drills / "first-use.py").read_text(), "first-use.py", "exec")
+        for script in drills.glob("*.sh"):
+            for line in script.read_text().splitlines():
+                if (" adopt " in line and " --as " in line or " --take-over " in line) and not line.strip().startswith("#"):
+                    self.assertIn("--fingerprint", line, script.name)
+        self.assertIn('"fingerprint":', (drills / "first-use.py").read_text())

@@ -233,6 +233,9 @@ class Joins(locks.LockBase):
         more = {"X-Kiwi-Csrf": self.c.csrf(cookie.partition("=")[2])} if cookie else {}
         return self.send("/api/controllers/" + path, body=body, who=who, cookie=cookie, **more)[:2]
 
+    def allows(self, name="pixel", **who):
+        return self.says("waiting/" + name, {"allow": True, "fingerprint": storemod.fingerprint(storemod.public_of(self.keys[name]))}, **who)
+
     def log(self, n=12):
         return [e["what"] for e in self.c.audit_tail(n, ssh=False)]
 
@@ -442,7 +445,7 @@ class TestJoins(Joins):
         self.assertNotIn('name="password"', body)
         watch = {"Authorization": "Bearer " + self.c.watch_token("laptop")}      # Kiwi, closed on her other phone, tells it
         self.assertEqual([j["name"] for j in self.send("/api/watch", **watch)[1]["joining"]], ["pixel"])
-        self.assertEqual(self.says("waiting/pixel", {"allow": True}, who="laptop"), (200, {"name": "pixel", "allowed": True}))
+        self.assertEqual(self.allows("pixel", who="laptop"), (200, {"name": "pixel", "allowed": True}))
         self.assertEqual(self.comes_in(ident=ident), "admin")
 
     def test_a_policy_that_cannot_be_read_waits(self):
@@ -466,7 +469,7 @@ class TestJoins(Joins):
     def test_a_role_that_ends_before_the_yes(self):
         ident = self.waits(person="omar")
         self.c._roles_put({"mira": ["admins"]})
-        self.assertEqual(self.says("waiting/pixel", {"allow": True}, who="laptop")[0], 400)
+        self.assertEqual(self.allows("pixel", who="laptop")[0], 400)
         self.assertEqual(self.state(ident)["reason"], "no-role")
         self.assertNotIn("pixel", dict(self.c.controllers()))
 
@@ -580,6 +583,8 @@ class TestJoins(Joins):
         self.assertEqual(self.says("waiting/pixel", {"allow": True}, cookie=mira)[0], 403)
         self.assertEqual(self.says("waiting/pixel", {"allow": True}, cookie=jonas)[0], 404)
         self.assertEqual(self.state(ident)["state"], "yes")
+        self.assertEqual(self.says("waiting/pixel", {"allow": True}, cookie=omar),
+                         (400, {"error": "Compare the fingerprint first: %s." % row["fingerprint"], "reason": "fingerprint-missing"}))
         self.assertEqual(self.says("waiting/pixel", {"allow": True, "fingerprint": "AAAA"}, cookie=omar)[0], 400)
         self.assertEqual(self.says("waiting/pixel", {"allow": True, "fingerprint": row["fingerprint"]}, cookie=omar)[0], 200)
         self.assertEqual(self.comes_in(), "admin")
@@ -598,7 +603,10 @@ class TestJoins(Joins):
         page = self.send("/controllers", cookie=omar)[1]
         for words in ("Waiting devices", "mira · phone · from " + PHONE, fp, 'action="/join-request/allow"', 'action="/join-request/refuse"'):
             self.assertIn(words, page)
-        self.assertIn("Waiting devices", self.send("/", cookie=omar)[1])
+        for screen in (page, self.send("/", cookie=omar)[1]):
+            self.assertIn("Waiting devices", screen)
+            allow = screen.split('action="/join-request/allow"', 1)[1].split("</form>", 1)[0]
+            self.assertIn('name="fingerprint" value="%s"' % fp, allow)
         hers = self.send("/", cookie=mira)[1]
         self.assertNotIn('action="/join-request/allow"', hers)
         self.assertIn('action="/join-request/refuse"', hers)
@@ -628,7 +636,7 @@ class TestJoins(Joins):
         self.waits("other", person="omar", at=OTHER)
         self.assertEqual([w["name"] for w in self.listed(who="pixel")["waiting"]], ["tab"])     # not somebody else's
         self.assertEqual(self.says("waiting/other", {"allow": True}, who="pixel")[0], 404)
-        self.assertEqual(self.says("waiting/tab", {"allow": True}, who="pixel")[0], 200)
+        self.assertEqual(self.allows("tab", who="pixel")[0], 200)
         self.assertEqual(self.comes_in("tab"), "operator")
 
     def test_a_shared_computer_is_nobodys_own_device(self):
@@ -642,8 +650,9 @@ class TestJoins(Joins):
         self.assertEqual(status, 404, got)
         # with "Admin here" too: whoever sits there names the account that asks. Another admin's name is another admin's yes
         self.c.set_admin_here("desk", True, user="omar")
+        fp = storemod.fingerprint(storemod.public_of(self.keys["pixel"]))
         for says, answer in (("mira", 404), ("", 404), ("omar", 200)):
-            self.assertEqual(self.send("/api/controllers/waiting/pixel", body={"allow": True}, who="desk", **{"X-Kiwi-Person": says})[0], answer, says)
+            self.assertEqual(self.send("/api/controllers/waiting/pixel", body={"allow": True, "fingerprint": fp}, who="desk", **{"X-Kiwi-Person": says})[0], answer, says)
 
     def test_a_yes_from_another_page_is_none(self):
         """The page's login comes along with a request of another app at another port of this name: its mark is asked for."""
@@ -653,7 +662,7 @@ class TestJoins(Joins):
             for origin in ({"Origin": "null"}, {}):
                 self.assertEqual(self.send("/api/controllers/" + path, body=body, cookie=omar, **origin)[:2],
                                  (403, {"error": "from this page only"}), (path, origin))
-        self.assertEqual(self.says("waiting/pixel", {"allow": True}, cookie=omar)[0], 200)
+        self.assertEqual(self.allows("pixel", cookie=omar)[0], 200)
 
     def test_a_no(self):
         ident = self.waits()
@@ -1198,9 +1207,6 @@ class Marked(Joins):
     def operator(self, name="jonas"):
         return "kiwi_session=" + self.c.login_person(name, groups=["operators"])
 
-    def allows(self, name="pixel", **who):
-        return self.says("waiting/" + name, {"allow": True, "fingerprint": storemod.fingerprint(storemod.public_of(self.keys[name]))}, **who)
-
 
 @unittest.skipUnless(AGE, "age not installed")
 class TestElsewhere(Marked):
@@ -1316,14 +1322,16 @@ class TestElsewhere(Marked):
         mira = self.account("mira")
         shown = self.send("/controllers", cookie=mira)[1]
         self.assertIn("It becomes your device, with your role.", shown)
-        to = self.send("/join-request/allow", form={"name": "pixel", "back": "/controllers", "csrf": self.c.csrf(mira.partition("=")[2])}, cookie=mira)[2]
+        fp = storemod.fingerprint(storemod.public_of(self.keys["pixel"]))
+        to = self.send("/join-request/allow", form={"name": "pixel", "fingerprint": fp, "back": "/controllers", "csrf": self.c.csrf(mira.partition("=")[2])}, cookie=mira)[2]
         self.assertIn("pixel waits for a yes: on another device of yours, or from another admin.", self.send(to["location"], cookie=mira)[1])
 
     def test_the_other_page_explains_a_new_factor(self):
         self.marked()
         mira = self.account("mira")
         self.optional_factor(age=1)
-        to = self.send("/join-request/allow", form={"name": "pixel", "csrf": self.c.csrf(mira.partition("=")[2])}, cookie=mira)[2]
+        fp = storemod.fingerprint(storemod.public_of(self.keys["pixel"]))
+        to = self.send("/join-request/allow", form={"name": "pixel", "fingerprint": fp, "csrf": self.c.csrf(mira.partition("=")[2])}, cookie=mira)[2]
         self.assertIn("The second factor is new.", self.send(to["location"], cookie=mira)[1])
 
     def test_another_key_under_that_name_is_not_let_in(self):
@@ -1549,7 +1557,7 @@ class TestTheSameAgain(Joins):
         self.keys["pixel-2"], self.keys["pixel"] = self.keys["pixel"], first
         ident = got["login"].rpartition("/")[2]
         self.assertEqual(self.send("/api/join/%s/elsewhere" % ident, body={})[0], 200)
-        self.assertEqual(self.says("waiting/pixel-2", {"allow": True}, who="pixel")[0], 200)
+        self.assertEqual(self.allows("pixel-2", who="pixel")[0], 200)
         self.now[0] += 1
         self.assertEqual(self.after("pixel-2"), {"pixel", "pixel-2"})
 

@@ -32,6 +32,14 @@ OPEN = ("login", "yes")
 FULL = "Three requests from here wait already. Cancel one, or try again in 15 minutes."
 
 
+def check_fingerprint(name, expected, fingerprint):
+    """Check a person's Allow against the device still waiting under this name."""
+    if not fingerprint:
+        raise util.NamedError("fingerprint-missing", "Compare the fingerprint first: %s." % expected)
+    if fingerprint != expected:
+        raise KiwiError("%s asks with another key now, with the fingerprint %s: compare it again" % (name, expected))
+
+
 def factor_warning(person, error):
     util.warn("control: whether %s needs a second factor could not be read: %s" % (person, error))
 
@@ -632,9 +640,8 @@ class JoinLogins:
             raise KiwiError("the secret store is closed: log in")
         if ("allow" if allow else "refuse") not in can:
             raise util.NamedError("not-yours", "Allow it on a device of yours, or ask an admin.")
-        if allow and fingerprint and fingerprint != a.fingerprint:
-            raise KiwiError("%s asks with another key now, with the fingerprint %s: compare it again" % (name, a.fingerprint))
         if allow:
+            check_fingerprint(name, a.fingerprint, fingerprint)
             if a.state == "login":
                 if not self._theirs(a, who, controller, person):
                     return False

@@ -449,7 +449,8 @@ class LoginTest(WebBase):
             return original(*args)
         with mock.patch.object(self.c, "_answer_join", approve):
             result = []
-            allow = threading.Thread(target=lambda: result.append(self.c.answer_join("tablet", True)), daemon=True)
+            fp = self.c.waiting_fingerprint("tablet")
+            allow = threading.Thread(target=lambda: result.append(self.c.answer_join("tablet", True, fingerprint=fp)), daemon=True)
             allow.start()
             self.assertTrue(entered.wait(5))
             remove = threading.Thread(target=self.c.remove, args=("phone",), daemon=True)

@@ -1440,8 +1440,12 @@ while, and when it is OK again. What everyone on your network sees without a log
 <p id="say" class="banner {{ 'warn' if cut or job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) or job.state == 'stopped' and job.rc == 75 else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
 {% if adoption %}<form method="post" action="/machines/adopt">{{ tok }}
 <input type="hidden" name="name" value="{{ job.hosts[0] }}"><input type="hidden" name="login" value="{{ adoption[0] }}"><input type="hidden" name="address" value="{{ adoption[1] }}">
-<label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off" required>
-<button class="primary">Adopt again</button></form>{% endif %}
+{% if job.fingerprints %}<fieldset id="ssh-keys"><legend>{{ ssh_label }}{{ info(ssh_info) }}</legend>
+{% for fp in job.fingerprints %}<label class="check"><input type="radio" name="fingerprint" value="{{ fp.split()[0] }}" required{% if loop.first %} checked{% endif %}>
+<code>{{ fp }}</code></label>{% endfor %}</fieldset>
+{% elif job.ask.fingerprint %}<input type="hidden" name="fingerprint" value="{{ job.ask.fingerprint }}">{% endif %}
+<label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off"{% if not job.fingerprints %} required{% endif %}>
+<button class="primary">{{ "Continue" if job.fingerprints else "Adopt again" }}</button></form>{% endif %}
 {% if archive %}<a class="btn primary" href="{{ archive.href }}">Download zip</a> <span class="muted">One download only.</span>{% endif %}
 {% if can_stop %}
 {% if job.state == "running" and not job.goes_on %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
@@ -6158,7 +6162,7 @@ def make_app(control: Control):
     @in_a_thread
     async def machines_adopt(request: Request, address: str = Form(""), login: str = Form("root"), password: str = Form(""),
                              preset: str = Form("cloud"), name: str = Form(""), gateway: str = Form(""), kind: str = Form("home"),
-                             plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
+                             fingerprint: str = Form(""), plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
         """It runs Debian already: taken over by a job with its key or a password given once (adopt_debian)."""
         u = posted(request, csrf)
         if not u:
@@ -6168,7 +6172,7 @@ def make_app(control: Control):
         try:
             _made, jid = await run_in_threadpool(control.adopt_debian, address, login, password, preset, name, user=u,
                                                  gateway=gateway, modules=modules, arch=systems.for_add("board").ARCH if kind == "board" else "",
-                                                 accept_plain=bool(plain), at_boot=at_boot)
+                                                 accept_plain=bool(plain), at_boot=at_boot, fingerprint=fingerprint)
         except KiwiError as e:
             return back_to_add(request, kind, "debian", e)
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
@@ -6380,7 +6384,7 @@ def make_app(control: Control):
             name, jid = control.adopt_debian(text("address"), text("login") or "root", str(v.get("password") or ""),
                                              text("preset") or "cloud", text("name"), user=who, gateway=text("gateway"),
                                              modules=v.get("modules"), arch=systems.for_add("board").ARCH if kind == "board" else "",
-                                             accept_plain=v.get("plain") is True, at_boot=at_boot)
+                                             accept_plain=v.get("plain") is True, at_boot=at_boot, fingerprint=text("fingerprint"))
         elif form == "bare":
             name = control.add_bare(text("name"), text("target") or systems.DEFAULT, user=who)
         elif form == "master":
@@ -6426,6 +6430,8 @@ def make_app(control: Control):
         groups = await run_in_threadpool(control.group_choices) if kind == "desktop" else []
         people = await run_in_threadpool(control.persons().choices) if kind == "desktop" else None
         flds = way_fields(kind, w, router, addflow.starts(schema.get("roles")), groups, info.get("default_group") or "", people)
+        if w["form"] == "debian":
+            flds = flds + [addflow._f("fingerprint", uimod.SSH_HOST_KEY)]
         values, wrong = checked(body, flds, schema.get("modules"))
         if wrong:
             return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
@@ -6497,7 +6503,7 @@ def make_app(control: Control):
     @app.post("/api/machines/adopt")
     @in_a_thread
     async def api_adopt_machine(request: Request):
-        """{kind: home, board or router, address, login, password, …} -> {kind, name, job, …}: a running machine
+        """{kind: home, board or router, address, login, password, fingerprint, …} -> {kind, name, job, …}: a running machine
         adopted with its login's password, given once (the page's "It runs Debian already"), or an OpenWrt router
         onto the VPN with its root password (`full`: full tunnel). The password goes to the job's input only:
         never on a command line, in a file, a log or the audit log."""
@@ -8423,11 +8429,14 @@ def make_app(control: Control):
         retry = control.retry(j) if can_stop else None
         # SSH and sudo ask in the job, after Add machine has closed. Offer the field here, for that same machine only.
         adoption = None
-        if j["action"] == "adopt-debian" and j["state"] == "failed" and j.get("error") in (adopt.SSH_PASSWORD, adopt.SUDO_PASSWORD) and allowed(request, "settings"):
+        if j["action"] == "adopt-debian" and j["state"] == "failed" and allowed(request, "settings") and (
+                j.get("error") in (adopt.SSH_PASSWORD, adopt.SUDO_PASSWORD) or j.get("fingerprints")):
             login, address = j["ask"]["at"].split("@")
             if control._not_adopted_yet(address, j["hosts"][0]):
                 adoption = login, address
                 say["failed"] = j["error"]
+                if j.get("fingerprints"):
+                    say["failed"] = (adopt.ANOTHER_KEY + " " if j["ask"].get("fingerprint") else "") + uimod.SSH_COMPARE
         goes_on = retry and (j["action"] != "setup" or (j.get("ask") or {}).get("only"))     # (of any other setup Retry is the set-up alone)
         if not goes_on:
             say["stopped"] = "Stopped. What it changed until then stays."
@@ -8528,7 +8537,7 @@ def make_app(control: Control):
         machines = [h["name"] for h in (control.fleet_info() or {}).get("hosts") or []] if following else []
         return page("job.html", request, "/activity", following=following if machines else [], machines=machines,
                     asked=asked, job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
-                    retry=retry, can_stop=can_stop, may_log=may_log, archive=archive, adoption=adoption)
+                    retry=retry, can_stop=can_stop, may_log=may_log, archive=archive, adoption=adoption, ssh_label=uimod.SSH_HOST_KEY, ssh_info=uimod.SSH_KEY_INFO)
 
     def may_run(request, j):
         return allowed(request, maymod.job_needs(*job_args(j)) or "jobs")
@@ -13696,6 +13705,8 @@ def make_app(control: Control):
         except storemod.KindError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         except KiwiError as e:
+            if util.named(e, "fingerprint-missing"):
+                return JSONResponse({"error": str(e), "reason": e.name}, status_code=400)
             return JSONResponse({"error": str(e)}, status_code=404 if "nobody asks" in str(e) else 403 if util.named(e, "not-yours") else 400)
         return {"name": name, "allowed": done and what in ("allow", "again")}
 
@@ -13981,6 +13992,8 @@ def make_app(control: Control):
 
     def job_fields(j):
         out = {k: j.get(k) for k in JOB_FIELDS}
+        if j.get("reason") == "host-key-new":
+            out.update(reason=j["reason"], fingerprints=j["fingerprints"])
         if j.get("action") == "admin-login":
             out.update(stage=j["stage"], mode=j["mode"])
         if "network_update" in j:

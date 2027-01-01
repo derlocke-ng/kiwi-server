@@ -252,7 +252,8 @@ class PushKeysTest(WebBase):
             return replace(*args)
         with mock.patch.object(self.c, "_replace", syncing):
             push = threading.Thread(target=lambda: done.append(self.push(lambda t: t)[0]), daemon=True)
-            allow = threading.Thread(target=lambda: done.append(self.c.answer_join("tablet", True)), daemon=True)
+            fp = self.c.waiting_fingerprint("tablet")
+            allow = threading.Thread(target=lambda: done.append(self.c.answer_join("tablet", True, fingerprint=fp)), daemon=True)
             push.start()
             self.assertTrue(entered.wait(5))
             allow.start()

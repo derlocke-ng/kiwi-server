@@ -1297,7 +1297,7 @@ class WhoHasWhichRoleTest(WebBase):
         link = self.c.new_invite("https://control.x", "admin")
         self.assertEqual(self.c.join(link.partition("#join=")[2], "tablet", public), "tablet")
         if "tablet" not in dict(self.c.controllers()):
-            self.c.answer_join("tablet", True)
+            self.c.answer_join("tablet", True, fingerprint=self.c.waiting_fingerprint("tablet"))
         self.assertNotIn("tablet", dict(self.c.store.ways()))
         self.assertEqual((self.opens(secret), self.proves("tablet", secret)[0]), (0, 200))
         self.c.set_person("tablet", "anna")

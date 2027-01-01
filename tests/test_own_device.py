@@ -57,7 +57,7 @@ class OwnDeviceTest(WebBase):
         made = self.c.phone_code("https://control.x", name, "family", **code)
         got = self.c.join(made["link"].partition("#join=")[2].split("&")[0], name, storemod.keygen(self.c.store.pq())[1], client="kiwi-app")
         if name not in dict(self.c.controllers()):
-            self.c.answer_join(got, True)
+            self.c.answer_join(got, True, fingerprint=self.c.waiting_fingerprint(got))
         if person:
             self.c.set_person(name, person)
         return name
@@ -243,7 +243,7 @@ class OwnDeviceTest(WebBase):
         self.c.join_approval = True
         name = self.c.join(made["link"].partition("#join=")[2].split("&")[0], "", storemod.keygen(self.c.store.pq())[1], client="kiwi-app")
         self.now[0] += 600
-        self.c.answer_join(name, True)
+        self.c.answer_join(name, True, fingerprint=self.c.waiting_fingerprint(name))
         self.assertEqual(self.c.own_device(name)["until"], int(self.now[0]) + 3600)
         self.c.set_person(name, "vik")
         self.assertEqual(self.c.own_device(name)["group"], "family")                            # (a person set keeps it)

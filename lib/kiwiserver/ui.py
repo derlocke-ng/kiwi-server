@@ -1736,6 +1736,9 @@ def silenced_row(s):
                info=info_of("“%s”" % said if said else "", "Re-tested at each apply; undone once fixed"))
 
 
+SSH_HOST_KEY = "SSH host key"
+SSH_COMPARE = "Compare it with the one on the machine."
+SSH_KEY_INFO = "On the machine: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. A hosting provider shows it in its console."
 ADOPTED_WORDS = ("It is adopted and not set up yet.", "Set up installs its apps. Its system and its data stay.")
 NOT_ADOPTED_WORDS = ("It runs Debian already and is not adopted yet.", "Adopt it with an SSH key or password. It keeps its system and its data.")
 

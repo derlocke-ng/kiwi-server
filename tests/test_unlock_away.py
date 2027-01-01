@@ -585,7 +585,7 @@ class TestTheRows(Base):
         pc["away"] = dict(pc["away"], set="on-demand", acts="on-demand")
         rows = ui.public_rows({"name": "papaya"}, s, [pc])
         self.assertEqual([r["title"] for r in rows], ["Publicly available", "dev-book"])
-        self.assertIn("A PC: on its own page", rows[0]["info"])
+        self.assertIn("Choose a PC on its page", rows[0]["info"])
 
     def test_off_and_where_it_cannot_be_on(self):
         r = self.tang(self.public(on=False))

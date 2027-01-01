@@ -4883,11 +4883,13 @@ class Control:
         and told to the apps that need it first."""
         from . import fleetstate, people
         if now:
-            if not self.people_work.acquire(blocking=False):
-                self._people_again = True               # (the one at work began before this change: once more after it)
-                return None
-            try:
-                while True:
+            # Signal before trying the lock and check again after releasing it. A change at the
+            # end of a pass then either starts its own pass or is seen by the worker finishing up.
+            self._people_again = True
+            while self._people_again:
+                if not self.people_work.acquire(blocking=False):
+                    return None
+                try:
                     self._people_again, self._people_looked = False, self.clock()
                     for kind in ([[]] if self.has_accounts() and not self.accounts_wait() else []) + (
                             [["--public"]] if self.has_public_accounts() and not self.accounts_wait("accounts-public") else []):
@@ -4895,10 +4897,8 @@ class Control:
                                            text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=1800)
                         if r.returncode:
                             util.warn("control: what people may do in the apps: %s" % util.failed(r.stderr, "not done"))
-                    if not self._people_again:
-                        break
-            finally:
-                self.people_work.release()
+                finally:
+                    self.people_work.release()
         return people.everybody(fleetstate.read(self.fleet_dir), self.has_accounts(), self.has_public_accounts())
 
     def people_soon(self):

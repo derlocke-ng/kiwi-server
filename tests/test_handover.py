@@ -742,6 +742,44 @@ class CommandTest(unittest.TestCase):
             self.kiwi("handover", "carla", "git@fig", to, rc=1)
             self.assertIn(why, self.err)
 
+    def test_enable_after_handover_before_the_first_background_read(self):
+        from test_people import answer, person as entry
+        self.apps, self.away = Apps(), ["carla"]
+        self.network("accounts", "cloud", "paperless")
+        os.makedirs(os.path.join(self.dir, "secrets", "accounts"))
+        for app in ("cloud", "paperless"):
+            with open(os.path.join(self.dir, "secrets", "accounts", "fig-%s.json" % app), "w") as f:
+                json.dump({}, f)
+            self.kiwi("handover", "carla", app + "@fig", "ben")
+            self.assertFalse(self.apps.on(app))
+
+        def run(tgt, script, data=None, **kw):
+            if script.endswith('" enable carla'):
+                return b'{"active":true}'
+            if script.endswith('" people'):
+                return answer(entry(CARLA, "carla"), entry(BEN, "ben")).encode()
+            self.assertEqual(data, ("begin %s\n" % CARLA).encode())
+            app = script.split()[-1]
+            {"cloud": self.apps.cloud[CARLA], "paperless": self.apps.papers["carla"]}[app]["on"] = True
+            return b"KIWI-APP %s\nKIWI-RC 0\n" % app.encode()
+
+        hand, self.run_ = self.run_, run
+        self.kiwi("enable", "carla", "--later")
+        self.assertFalse(self.apps.on("cloud"))
+        self.kiwi("access", "--later")
+        self.assertTrue(self.apps.on("cloud") and self.apps.on("paperless"))
+        self.assertEqual(self.apps.has("ben")[:2], (212, 1))
+        self.assertEqual(self.apps.docs_of("ben"), 38)
+        self.assertEqual(self.apps.did, ["off cloud", "give cloud", "off paperless", "give paperless"])
+        # A second departure happens while the previous Enable is still cached.
+        self.run_ = hand
+        self.kiwi("handover", "carla", "cloud@fig", "-")
+        self.assertFalse(self.apps.on("cloud"))
+        self.run_ = run
+        self.kiwi("enable", "carla", "--later")
+        self.kiwi("access", "--later")
+        self.assertTrue(self.apps.on("cloud"))
+
     def test_an_option_it_does_not_know_is_refused(self):
         self.apps = Apps()
         self.network("accounts", "cloud", "git", "paperless")

@@ -9898,8 +9898,9 @@ def cmd_accounts(args):
         off = rest[1:2] if what == "member" and rest[:1] == ["admins"] and rest[2:3] == ["off"] else \
             rest[2:] if what == "group" and rest[:2] == ["admins", "remove"] else \
             rest[:1] if got.get("was_admin") and rest[1:2] != ["admin"] else []         # (an app's own admin who was none here stays one)
-        if off or what == "enable":
-            change_state(fleet, lambda s: peoplemod.ask(s.setdefault(peoplemod.KINDS[public][0], {}), on=rest[:1] if what == "enable" else (), noadmin=off))
+        if off or what in ("enable", "disable", "delete"):
+            change_state(fleet, lambda s: peoplemod.ask(s.setdefault(peoplemod.KINDS[public][0], {}), noadmin=off,
+                                                       on=rest[:1] if what == "enable" else (), off=rest[:1] if what in ("disable", "delete") else ()))
         ends = rest[:1] if what in ("disable", "delete") or what == "role" and rest[1:2] != ["admin"] else off
         if what == "role" and args.later and rest[1:2] != ["none"]:     # (the control page set it: that login goes on with the new role)
             ends = []
@@ -10217,6 +10218,8 @@ def accounts_handover(args, fleet, roles, ms, acc):
         return
     # a disabled or deleted account has no access in the app before anything moves (its own script, people.py); a user of the app's own neither
     leaves = bool(mine) and (mine[0] in off or mine[0] not in names)
+    if mine and mine[0] in off:
+        change_state(fleet, lambda s: peoplemod.disabled(s.setdefault("people", {}), mine[0], name, handover="%s/%s" % (machine, app)))
     own = not mine or leaves and not peoplemod.ended(m["host"], app, mine, args.ssh)
     print(json.dumps({"name": name, "app": key, "to": to, "came": handover.hand_over(m, app, name, to, mine, new, off=own, names=names)}))
 

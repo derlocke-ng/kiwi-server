@@ -14,7 +14,7 @@ Three rules, so that a broken, a restored or a new accounts app locks nobody out
 
 What is kept (the network's state, "people"; no secret): `gone` {id: {name, day, why: disabled|deleted}}, `back` and `lost`
 {id: {name, day}} until every app has it (dicts: a list is sent to the control node item by item, and kept there sorted), `unread`
-{why, since}: the accounts did not answer the last look, `admins` [ids], `asked` {on|noadmin: [names]}: a person's word not worked out yet,
+{why, since}: the accounts did not answer the last look, `admins` [ids], `asked` {on|off|noadmin: [names]}: a person's word not worked out yet,
 `ended` {name: when}: the logins at the control page and the game page that began before then are over (Control), `play_ended` the
 same for the game page alone ("*": everybody's), `players` {id: name}: who was in its group at the last look, `apps` {"MACHINE/APP": {told: {sum: when}, state, why, open}},
 `join` {"APP@MACHINE": {user of the app's own: {id, name} of the account that takes it over, or "-" with no id for nobody}} (joins). Written before any app is asked: a cut in
@@ -77,12 +77,17 @@ def expired(a, now):
     return bool(a.get("account_expire")) and not scim.active({"account_expire": a["account_expire"]}, now)
 
 
-def ask(kept, on=(), noadmin=()):
-    """A person's word, by name, noted before the accounts are read: `on` enabled, `noadmin` out of `admins`."""
-    for key, names in (("on", on), ("noadmin", noadmin)):
+def ask(kept, on=(), noadmin=(), off=()):
+    """Keep the last request for each name until a read that started after it."""
+    for key, names in (("on", on), ("off", off), ("noadmin", noadmin)):
         if names:
             asked = kept.setdefault("asked", {})
             asked[key] = sorted(set(asked.get(key) or []) | set(names))
+            if key != "noadmin":
+                other = "off" if key == "on" else "on"
+                left = set(asked.pop(other, [])) - set(names)
+                if left:
+                    asked[other] = sorted(left)
 
 
 def over(kept, names, now, key="ended"):
@@ -104,18 +109,31 @@ def play_group(hosts):
     return ""
 
 
+def disabled(kept, pid, name, day=None, handover=None):
+    """Record the disabled id even when a hand-over ends access before the next look."""
+    kept.setdefault("back", {}).pop(pid, None)
+    kept.setdefault("gone", {}).setdefault(pid, {"day": day or _day(time.time()), "why": "disabled"})["name"] = name
+    if handover:
+        # A direct end supersedes this app's receipt for a previous Enable of the same id.
+        (kept.get("apps") or {}).get(handover, {}).pop("told", None)
+
+
 def look(kept, answer, now=None, play=""):
-    """Work out who is named to the apps from the accounts' answer, into `kept` (changed in place). `play`: play_group."""
+    """Update `kept` from the accounts' answer and return the ids confirmed active this time."""
     now = now or time.time()
     day = _day(now)
     people, deleted = read(answer)
     asked = kept.pop("asked", None) or {}
     gone, back, lost = (kept.setdefault(k, {}) for k in ("gone", "back", "lost"))
     before = {"gone": set(gone), "lost": set(lost)}
+    for pid, who in list(back.items()):
+        if who["name"] in (asked.get("off") or []):
+            del back[pid]                 # A deleted account can already be missing from the list.
     for pid, (name, active, _groups) in people.items():
         if not active:
+            disabled(kept, pid, name, day)
+        elif name in (asked.get("off") or []):
             back.pop(pid, None)
-            gone.setdefault(pid, {"name": name, "day": day, "why": "disabled"})["name"] = name
         elif name in (asked.get("on") or []) and pid in gone:
             back[pid] = {"name": name, "day": day}
             del gone[pid]
@@ -124,6 +142,10 @@ def look(kept, answer, now=None, play=""):
     for pid, (name, until) in deleted.items():
         back.pop(pid, None)
         gone[pid] = {"name": name, "day": (gone.get(pid) or {"day": until})["day"], "why": "deleted"}
+    # A partial list cannot confirm the request. A disabled or deleted id, or a name now
+    # in use by somebody else, must never leave a request for a future account.
+    missing = {x["name"] for pid, x in gone.items() if pid not in people and x["why"] == "disabled"}
+    ask(kept, on=(set(asked.get("on") or []) & missing) - {p[0] for p in people.values()})
     admins = {pid for pid, p in people.items() if "admins" in p[2]}
     was = set(kept.get("admins") or [])
     for pid, (name, _active, _groups) in people.items():
@@ -144,6 +166,7 @@ def look(kept, answer, now=None, play=""):
     # command ended the logins it meant to end, and one goes on with another role)
     over(kept, {x["name"] for pid, x in gone.items() if pid not in before["gone"]} |
          {x["name"] for pid, x in lost.items() if pid not in before["lost"] and x["name"] not in (asked.get("noadmin") or [])}, now)
+    return {pid for pid, p in people.items() if p[1]}
 
 
 def orders(kept):
@@ -261,7 +284,16 @@ one() { # APP
 umask 077
 for a; do
     echo "KIWI-APP $a"
-    if [ -z "$d" ] || [ ! -e "$d/$a.sh" ]; then echo "KIWI-NONE"; continue; fi
+    if [ -z "$d" ] || [ ! -e "$d/$a.sh" ]; then
+        # A missing folder hides the record too. Never discard an Enable that could still be needed.
+        sed -n 's/^begin //p' "$t/in" > "$t/begin"
+        if [ -s "$t/begin" ] && { [ -z "$d" ] || grep -xFqf "$d/$a.ended" "$t/begin" 2>/dev/null; }; then
+            echo "KIWI-ERR The app needs its access script to enable the account."
+        else
+            echo "KIWI-NONE"
+        fi
+        continue
+    fi
     one "$a" 2> "$t/err" < /dev/null; rc=$?
     echo "KIWI-RC $rc"; [ $rc = 0 ] || tail -n 1 "$t/err" | sed 's/^/KIWI-ERR /'
 done
@@ -290,7 +322,7 @@ def answers(out):
     return got
 
 
-def ask_apps(found, want, ssh=None, run=None, reach=None):
+def ask_apps(found, want, ssh=None, run=None, reach=None, current=None):
     """Every machine at the same time, its apps one after the other: {"MACHINE/APP": answer}."""
     run, reach = run or remote.run, reach or remote.reach
     lines = "".join("%s %s\n" % (op, pid) for op, ids in want.items() for pid in ids).encode()
@@ -298,15 +330,28 @@ def ask_apps(found, want, ssh=None, run=None, reach=None):
     for h, app in found:
         by.setdefault(h.name, (h, []))[1].append(app)
 
-    def one(h, names):
+    def batch(h, names):
         try:
-            got = answers(run(reach(h, ssh), "sudo bash -c %s kiwi-people %s" % (shlex.quote(SCRIPT), " ".join(shlex.quote(a) for a in names)), data=lines,
+            target = reach(h, ssh)
+            if current and not current():
+                raise KiwiError("The accounts changed during the check. Kiwi will check again.")
+            got = answers(run(target, "sudo bash -c %s kiwi-people %s" % (shlex.quote(SCRIPT), " ".join(shlex.quote(a) for a in names)), data=lines,
                               timeout=120 + 60 * len(names)).decode(errors="replace"))
         except KiwiError as e:
             got = {a: {"state": "waiting", "why": str(e).splitlines()[0][:200] if str(e) else "It does not answer", "open": {},
                        "changed": []} for a in names}
         return {"%s/%s" % (h.name, a): got.get(a) or {"state": "waiting", "why": "It gave no answer", "open": {}, "changed": []}
                 for a in names}
+
+    def one(h, names):
+        if not current:
+            return batch(h, names)
+        # A previous app on this machine may take minutes. Recheck before each grant.
+        result = {}
+        for name in names:
+            result.update(batch(h, [name]))
+        return result
+
     out = {}
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(by)))) as pool:
         for got in pool.map(lambda x: one(*x), by.values()):
@@ -369,29 +414,52 @@ def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=N
     run_, reach_, at, now = run or remote.run, reach or remote.reach, now, now or time.time()
     key, script, _client = KINDS[public]
     found = apps(hosts, public)
+    before = state().get(key) or {}
+    active = set()
+
+    def update(s):
+        kept = s.setdefault(key, {})
+        # An accounts command can finish while the list is on its way. Its request belongs to the next read.
+        if any(kept.get(k) != before.get(k) for k in ("asked", "back", "gone")):
+            raise NotKnown("The accounts changed during the check. Kiwi will check again.")
+        active.update(look(kept, answer, at, "" if public else play_group(hosts)))
+        if erased:
+            forget(kept, erased, answer)
+
     cmd = 'S=$(ls /home/*/docker/kiwi/%s.sh /var/home/*/docker/kiwi/%s.sh 2>/dev/null | head -1); sudo sh "$S" people' % (script, script)
     try:
         answer = run_(reach_(accounts, ssh), cmd, timeout=300).decode(errors="replace").strip().splitlines()
         answer, unknown = answer[-1] if answer else "", ""
         # (as late as the answer: a login made while they were asked ends too)
-        change(lambda s: look(s.setdefault(key, {}), answer, at, "" if public else play_group(hosts)))
-        if erased:
-            change(lambda s: forget(s[key], erased, answer))
+        change(update)
     except KiwiError as e:
         unknown = str(e).splitlines()[0][:200] if str(e) else "The accounts app does not answer"
         change(lambda s: s.setdefault(key, {}).update(unread={"why": unknown, "since": (
             (s[key].get("unread") or {}).get("since") or int(now))}))
-    # (what is known from before still goes to an app that did not have it)
+    # Revocations can still go out without a fresh answer. Only acknowledge the orders actually sent.
     names = {"%s/%s" % (h.name, a) for h, a in found}
     if set((state().get(key) or {}).get("apps") or {}) - names:     # (an app that is no more is waited for no longer)
         change(lambda s: [s[key]["apps"].pop(n) for n in list(s[key]["apps"]) if n not in names])
     kept = state().get(key) or {}
     ask_now = found if every and any(orders(kept).values()) else due(kept, found, now)
-    if ask_now:
-        want = _sum(kept)
-        got = ask_apps(ask_now, orders(kept), ssh, run, reach)
+    send = dict(kept, back={pid: who for pid, who in (kept.get("back") or {}).items() if pid in active})
+
+    def current():
+        latest = state().get(key) or {}
+        return not (latest.get("asked") or {}).get("off") and latest.get("back") == kept.get("back") and not latest.get("unread")
+
+    def deliver(batch, guard=None):
+        want = _sum(batch)
+        got = ask_apps(ask_now, orders(batch), ssh, run, reach, guard)
         change(lambda s: took(s.setdefault(key, {}), found, want, got, now))
-        kept = state().get(key) or {}
+        return state().get(key) or {}
+
+    if ask_now and any(orders(send).values()):
+        kept = deliver(send, current if send["back"] else None)
+        # A begin already sent can finish after another worker has ended the same id.
+        # End it again now, without replaying any grant from the old list.
+        if send["back"].keys() & (kept.get("gone") or {}).keys():
+            kept = deliver(dict(kept, back={}))
     return dict(status(kept, found), unknown=unknown)
 
 
@@ -400,6 +468,7 @@ def status(kept, found=None):
     yet; `open` [{name, id, machine, app, title, what: links|byhand|shared|none, n}], what a person has to look at; `again` [{name,
     day}]: active in the accounts, ended in the apps."""
     gone, waiting, still = kept.get("gone") or {}, [], []
+    want = _sum(kept) if kept.get("back") else ""
     names = {"%s/%s" % (h.name, a) for h, a in found} if found is not None else None
     for key, a in sorted((kept.get("apps") or {}).items()):
         if names is not None and key not in names:
@@ -409,6 +478,8 @@ def status(kept, found=None):
         if a.get("state") in ("waiting", "none"):
             why = "Its script is not there. Apply %s" % machine if a["state"] == "none" else a.get("why") or ""
             waiting.append(dict(about, why=why, since=a.get("since") or 0))
+        elif (kept.get("asked") or {}).get("on") or want and _told(a) != want:
+            waiting.append(dict(about, why="Kiwi will retry when the accounts confirm access.", since=kept.get("read") or 0))
         for pid, who in sorted(gone.items(), key=lambda x: x[1]["name"]):
             what = "none" if a.get("state") == "none" else (a.get("open") or {}).get(pid)
             if what:

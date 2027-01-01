@@ -5,6 +5,7 @@ and the role script rendered now with every secret as •••• and its setti
 A made-up network with secret values this test knows, written and generated: none of them may come out of Inspect,
 on the command line (`script --masked`) or on the page. Nothing here reaches a machine and nothing builds an ISO: the
 build job's command only says what it was asked."""
+import hashlib
 import json
 import os
 import re
@@ -328,6 +329,11 @@ class TestMasking(Base):
                      "# minimum %s %s" % (a, a[:40] + "zZ9qLw2xVb7nMk4tRc8yHs1d")):
             self.assertNotEqual(masking.key_material(line), [], line)
             self.assertNotIn(a, masking.nets(line).split("token=")[-1] if "token=" in line else masking.nets(line).replace(a + " " + a[:40], ""), line)
+
+    def test_the_checksum_of_nothing_is_no_key(self):
+        empty = hashlib.sha256(b"").hexdigest()
+        self.assertEqual(masking.key_material("case $x in *%s*) echo unreadable ;; esac" % empty), [])
+        self.assertEqual(masking.key_material("x=" + empty[:-1] + "4"), [empty[:-1] + "4"])
 
     def test_nothing_ordinary_is_taken_for_key_material(self):
         """...and nothing a real render holds besides its secrets: image digests, volume, unit and container names,

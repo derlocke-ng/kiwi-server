@@ -13542,6 +13542,19 @@ class Control:
             self._sync_store()
         return did
 
+    def pc_bind_beside(self):
+        """pc_bind_tick beside the timer, one at a time: a Tang server that is away can take minutes for each PC, and the timer unlocks the
+        machines that wait."""
+        def run():
+            try:
+                self.pc_bind_tick()
+            except Exception as e:      # noqa: BLE001 -- said, never the end of it
+                util.warn("control: the Tang keys of the PCs: %s" % e)
+        t = self.__dict__.get("_pc_binding")
+        if t is None or not t.is_alive():
+            self._pc_binding = threading.Thread(target=run, daemon=True, name="pc-bind")
+            self._pc_binding.start()
+
     def _pc_policy(self, name, line="unlock"):
         """The sum of the Clevis policy in a PC's profile, as its agent names the one its disk is bound to (`bound_to`); "" for none.
         `line` "unlock_away": the one for away from home (`away_to`)."""
@@ -17350,10 +17363,7 @@ class Control:
                     self.bind_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the master's Tang server: %s" % e)
-                try:                            # a PC whose disk is bound anew: its Tang servers answer meanwhile
-                    self.pc_bind_tick()
-                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
-                    util.warn("control: the Tang keys of the PCs: %s" % e)
+                self.pc_bind_beside()           # a PC whose disk is bound anew: its Tang servers answer meanwhile
                 try:                            # a public Tang server's keys and ports that could not be told
                     self.away_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

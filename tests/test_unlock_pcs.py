@@ -418,6 +418,28 @@ class TestOnTheControlNode(FormsBase):
                     self.c.pc_bind_tick(now=1010)
             self.assertEqual(ran, want, facts)
 
+    def test_a_tang_server_that_is_away_does_not_hold_up_the_timer(self):
+        """Its questions wait up to three minutes for each PC, and the same timer unlocks the machines that wait."""
+        import threading
+        self.log_in()
+        asked, goes = [], threading.Event()
+        def tick():
+            asked.append(1)
+            goes.wait(20)
+            if len(asked) == 2:
+                raise KiwiError("no answer")
+        with mock.patch.object(self.c, "pc_bind_tick", tick), mock.patch.object(util, "warn") as warned:
+            began = time.monotonic()
+            for _ in range(3):
+                self.c.pc_bind_beside()
+            self.assertLess(time.monotonic() - began, 5)
+            goes.set()
+            self.c._pc_binding.join(20)
+            self.assertEqual(len(asked), 1)         # (one at a time)
+            self.c.pc_bind_beside()
+            self.c._pc_binding.join(20)
+            self.assertEqual((len(asked), warned.call_count), (2, 1))
+
     def test_ring_off_confirmation_names_the_only_laptop(self):
         self.log_in()
         self.network(pcs={"dev-1": self.PCS["dev-1"]})

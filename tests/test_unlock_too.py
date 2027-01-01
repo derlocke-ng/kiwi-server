@@ -28,6 +28,7 @@ class TestUnlockToo(t.Base):
             return type_key(*args, clock=lambda: self.now, sleep=self.sleep, **kw)
         self.enterContext(mock.patch.object(unlock, "type_key", fast))
         self.sent = []
+        self.enterContext(mock.patch.dict(os.environ, KIWI_CONTROL_JOB="1"))        # (the control node's own jobs, all but one)
         self.ways_in = unlock.ways_in
         self.enterContext(mock.patch.object(unlock, "ways_in", lambda h, address=None, port=None, tunnels=True:
                                             [(h.name + "-boot", 22, "master")] if tunnels else []))
@@ -80,6 +81,15 @@ class TestUnlockToo(t.Base):
         self.assertEqual(self.c._open_beside_jobs(), [])
         self.assertFalse(self.sent)
 
+    def test_a_computer_promises_nothing_the_control_node_does_not_know_of(self):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ), contextlib.redirect_stdout(out):
+            os.environ.pop("KIWI_CONTROL_JOB", None)
+            cli.unlock_disks(self.f, {}, ["pear"], restart=True)
+        self.assertIn("pear waits for its LUKS password after the restart. Use Unlock disk then.", out.getvalue())
+        self.assertNotIn("unlocks at its next start", out.getvalue())
+        self.assert_still_locked()
+
     def test_one_password_when_the_boot_key_answers(self):
         for mode, paused in (("automatic", False), ("on-demand", False), ("planned", False), ("automatic", True)):
             with self.subTest(mode=mode, paused=paused):
@@ -98,7 +108,7 @@ class TestUnlockToo(t.Base):
         self.reboot("pear")
         self.assertEqual(self.c.coming_back(), [])
         with mock.patch.object(unlock.remote, "_answers", side_effect=AssertionError), \
-                mock.patch.object(self.c, "start", side_effect=[util.KiwiError("Busy."), "one", "two"]) as start, \
+                mock.patch.object(self.c, "start", side_effect=[util.KiwiError("Busy."), "one", "two", "three"]) as start, \
                 mock.patch.object(self.c, "job", return_value={"state": "running"}) as job:
             with self.assertRaises(util.KiwiError):
                 self.c._open_beside_jobs()
@@ -106,7 +116,9 @@ class TestUnlockToo(t.Base):
             self.assertEqual(self.c._open_beside_jobs(), [])
             job.return_value = {"state": "failed"}
             self.assertEqual(self.c._open_beside_jobs(), ["two"])
-            self.assertEqual(start.call_count, 3)
+            self.assertEqual(self.c._open_beside_jobs(), ["three"])
+            self.assertEqual(self.c._open_beside_jobs(), [])            # (what failed three times fails every minute)
+            self.assertEqual(start.call_count, 4)
 
     def test_job_waits_beyond_five_minutes(self):
         for via in ("master", None):
@@ -726,6 +738,7 @@ class TestUnlockToo(t.Base):
                 self.assertFalse(self.sent)
 
     def test_manual_no_emergency_uses_the_normal_window(self):
+        del os.environ["KIWI_CONTROL_JOB"]          # (a person's own command)
         for mode, paused in (("on-demand", False), ("automatic", True)):
             self.f = self.network(mode, paused)
             with self.subTest(mode=mode), mock.patch.object(tangkeys, "let", side_effect=AssertionError):

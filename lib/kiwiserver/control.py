@@ -709,7 +709,7 @@ class Control:
         self._held_before()
         self._noted = {}                      # machine -> the pieces it runs that the fleet's memory knows of (_note_runs)
         self._role_failed = {}                # machine -> whether its last report said its role failed (_note_role_failed)
-        self._restart_jobs = {}
+        self._restart_jobs = {}               # machine -> (the end of a person's minutes, the job that waits for its boot system, which try)
         self._opened_beside = {}              # machine -> the restart (its last report's time) Unlock disk was started for
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
         self._pieces_stamp = None             # the network as it was when they were made last
@@ -16299,6 +16299,8 @@ class Control:
                 self._unlock_told[e["host"]] = (self.clock(), "control")
         return events
 
+    RESTART_TRIES = 3
+
     def _open_beside_jobs(self, asked_only=False):
         """The unlock job waits for Boot SSH. Only read local files here."""
         from . import unlock
@@ -16326,9 +16328,11 @@ class Control:
                 if said:
                     if h is None or not unlock.ssh_only(h):
                         continue
-                    previous = self._restart_jobs.get(name)
-                    if previous and (self.job(previous) or {}).get("state") in ("waiting", "running"):
-                        continue
+                    asked, previous, tries = self._restart_jobs.get(name) or (0, "", 0)
+                    if asked != said:
+                        tries = 0
+                    elif tries >= self.RESTART_TRIES or (self.job(previous) or {}).get("state") in ("waiting", "running"):
+                        continue        # (one job waits all the minutes; one that failed three times fails every minute)
                 else:
                     if asked_only or h is None or not unlock.opened_unasked(h):
                         continue
@@ -16341,7 +16345,7 @@ class Control:
                 continue
             if said:
                 job = self.start("unlock", [name], user="control", at="restart-window")
-                self._restart_jobs[name] = job
+                self._restart_jobs[name] = (said, job, tries + 1)
                 with contextlib.suppress(OSError):
                     self._opened_beside[name] = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
             else:

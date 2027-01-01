@@ -17301,7 +17301,8 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
         with _window_lock(fleet, name):
             until = time.time() + mins * 60
             control = agentmod.control_host(fleet) if restart and person and unlock.ssh_only(h) else None
-            asked = control not in (None, h)
+            # (only the control node's own job can leave the sending to it: a computer's word about this restart never gets there)
+            asked = control not in (None, h) and bool(os.environ.get("KIWI_CONTROL_JOB"))
             change_state(fleet, lambda st: _window_open(st, name, until, planned, restart=asked, paused=tangkeys.paused(fleet)))
             by = []
             if unlock.wanted(h):
@@ -17324,6 +17325,9 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
             words = ("%s unlocks at its next start, until %s." if _can_send_password(h, control) else
                      "Kiwi will try to unlock %s until %s.")
             util.say(words % (name, util.at(until)))
+            continue
+        if control not in (None, h) and not unlock.reached_at_boot(h, control):
+            util.say("%s waits for its LUKS password after the restart. Use Unlock disk then." % name)
             continue
         ssh = unlock.takes_password(h)
         place = unlock.waiting_place(h, tunnels=tunnels) if ssh and address is None else None

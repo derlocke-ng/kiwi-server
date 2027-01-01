@@ -484,6 +484,42 @@ class TestACopiedHeader(Base):
         rotate.pc_tang(f, "dev-1", f.raw["clients"]["dev-1"]["unlock"], s, say=lambda *_a: None)
         self.assertEqual(len(tangkeys.unlock_json(f, tangkeys.RENEWED)["dev-1"]), 2)
 
+    def test_one_tang_server_that_is_off_holds_the_key_before_on_itself_alone(self):
+        """All of them were asked first: with one off, the key before answered on at the others too."""
+        two = {"rings": ["home", "infra"], "threshold": 2}
+        f = self.public(pcs={"dev-1": ("10.8.20.2", two)})
+        s, off = self.servers(f), ["home"]
+        rotate.pc_tang(f, "dev-1", two, s, say=lambda *_a: None)
+        noted = tangkeys.unlock_json(f, tangkeys.RENEWED)["dev-1"]
+        clientagent.keep(self.tmp, "dev-1", ("bound_to " + noted[0]).encode())
+
+        def ask(server, ring, command, names, **kwargs):
+            if ring in off:
+                raise KiwiError("SSH could not reach it")
+            return self.ask(server, ring, command, names, **kwargs)
+        done = lambda: [x[0] for x in self.asked if x[1] == "done"]         # noqa: E731
+        with mock.patch.dict(os.environ, KIWI_AGENT_REPORTS=self.tmp), mock.patch.object(tangkeys, "ask", ask), mock.patch.dict(tangkeys._HEARD, clear=True):
+            with self.assertRaisesRegex(KiwiError, "the key before is still on %s .SSH could not reach it" % s["home"][0].name):
+                rotate.pc_tang_done(f, "dev-1", two, s)
+            self.assertEqual((done(), tangkeys.renewed(f)), (["infra"], ["dev-1"]))
+            del off[:]
+            rotate.pc_tang_done(f, "dev-1", two, s, say=lambda *_a: None)
+            self.assertEqual((done(), tangkeys.renewed(f)), (["infra", "home", "infra"], []))
+            # Away from home went off, and its slot is still there, on its new key
+            u = {"rings": ["infra"], "away": "on-demand"}
+            rotate.pc_tang(f, "dev-1", u, s, say=lambda *_a: None)
+            have, more = tangkeys.unlock_json(f, tangkeys.RENEWED)["dev-1"]
+            clientagent.keep(self.tmp, "dev-1", ("bound_to %s\naway_to %s" % (have, more)).encode())
+            rotate.pc_tang_done(f, "dev-1", dict(u, away="off"), s, say=lambda *_a: None)
+            self.assertEqual((more != "", tangkeys.renewed(f)), (True, []))
+            # A machine's the same: its disk is bound anew by then
+            del self.asked[:]
+            host, off[:] = mock.Mock(cfg={"unlock": {"rings": ["home", "infra"]}}), []
+            host.name = "fig"
+            with mock.patch.object(rotate, "ring_keys", lambda *_a: ["fig"]), self.assertRaisesRegex(KiwiError, "the key before is still on"):
+                rotate.machine_tang(f, host, s, lambda _h: off.append("home"))
+            self.assertEqual(done(), ["infra"])
+
     def test_a_tang_server_named_twice_counts_once(self):
         """Its disk is bound to one (config.disk_unlock). Away from home it was said to need several, and its rotation made a key that nothing uses."""
         twice = {"rings": ["infra", "infra"], "away": "on-demand"}

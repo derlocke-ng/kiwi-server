@@ -13533,19 +13533,22 @@ class Control:
                     seen[name], argv = now, ["rotate", self.fleet_path, "tang", name]
             elif have == want and (away == more or not more or facts.get("away_full") == more or awaymod.on_image(facts)):
                 lent, seen = tried.pop(name, None), self.__dict__.setdefault("_pc_bound_asked", {})
-                confirmed = new.get(name) == [want, more] == [have, away]
-                # Its two policies are not the ones of that day any more (Away from home was changed), or its disk gets no second slot: the
-                # Tang servers are asked for its keys of now (rotate.pc_tang_done), every ten minutes. A second slot for the key before: never
-                if name in new and not confirmed and away in ("", more):
+                noted, confirmed = new.get(name), False
+                # On its new keys as they were noted (the slot for away from home may be gone since, or never came): at once, and after one that
+                # failed, its Tang server away, every ten minutes. Another new key has a note of its own, and waits for nothing
+                if noted and have == noted[0] and away in ("", noted[1]):
+                    seen.pop(name, None)
+                    asked, at = seen.get(name + "/done") or (None, 0)
+                    confirmed = asked != noted or now - at >= self.PC_BIND_AGAIN
+                    if confirmed:
+                        seen[name + "/done"] = (noted, now)
+                # Its policies are other ones by now (another Tang server, Away from home came on): the Tang servers are asked for its keys of
+                # now (rotate.pc_tang_done), every ten minutes. A second slot for the key before: never
+                elif noted and away in ("", more):
                     confirmed = now - seen.setdefault(name, now) >= self.PC_BIND_AGAIN
                     if confirmed:
                         seen[name] = now
-                elif confirmed:             # (at once, and after one that failed, its Tang server away, every ten minutes)
-                    seen.pop(name, None)
-                    confirmed = now - seen.get(name + "/done", -1e12) >= self.PC_BIND_AGAIN
-                    if confirmed:
-                        seen[name + "/done"] = now
-                elif name not in new:
+                elif not noted:
                     seen.pop(name, None)
                     seen.pop(name + "/done", None)
                 argv = ["rotate", self.fleet_path, "tang", name, "--bound"] if confirmed else \

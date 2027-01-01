@@ -496,7 +496,7 @@ class TestOnTheControlNode(FormsBase):
         home, one = (hashlib.sha256(x).hexdigest()[:12] for x in (b'{"t":1}', b'{"t":1,"away":1}'))
         run = lambda argv, **k: ran.append(argv[len(self.c.kiwi) + 2:]) or subprocess.CompletedProcess(argv, 1, "", "not yet")     # noqa: E731
         unlock, more = b"unlock " + base64.b64encode(b'{"t":1}') + b"\n", b"unlock_away " + base64.b64encode(b'{"t":1,"away":1}') + b"\n"
-        for profile, facts, asked in ((unlock, {}, 2), (unlock + more, {"away_full": one}, 2), (unlock + more, {"away_boot": "image"}, 2), (unlock, {"away_to": "0123456789ab"}, 0),
+        for profile, facts, asked in ((unlock, {}, 3), (unlock + more, {"away_full": one}, 3), (unlock + more, {"away_boot": "image"}, 3), (unlock, {"away_to": "0123456789ab"}, 0),
                                       (unlock + more, {"away_to": "0123456789ab", "away_full": one}, 0)):
             row = {"name": "dev-1", "state": "on", "facts": dict(facts, bound_to=home)}
             tangkeys.note_renewed(f, "dev-1", [home, "ba9876543210"])
@@ -504,9 +504,10 @@ class TestOnTheControlNode(FormsBase):
             self.c.__dict__.pop("_pc_bound_asked", None)
             with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (profile, "x")), \
                     mock.patch("kiwiserver.control.subprocess.run", run), mock.patch.object(self.c, "_sync_store", lambda: None), mock.patch.object(util, "warn"):
-                for now in range(1000, 2260, 60):           # 21 reports, one a minute
+                for now in range(1000, 2260, 60):           # 21 reports, one a minute: asked with the first (685 s, lab, 1 Jan 2027), then every ten minutes
                     row["seen"] = now - 10
                     self.c.pc_bind_tick(now=now)
+                    self.assertEqual(len(ran), min(asked, 1 + (now - 1000) // 600))
             self.assertEqual(ran, [["tang", "dev-1", "--bound"]] * asked, facts)
 
     def asked_for(self, f, row, argv_rc=0, reports=(), policy=b'{"t":1}'):
@@ -530,6 +531,19 @@ class TestOnTheControlNode(FormsBase):
         tangkeys.note_renewed(f, "dev-1", [home, ""])
         row = {"name": "dev-1", "state": "on", "facts": {"bound_to": home}}
         self.assertEqual(self.asked_for(f, row, 1, [(now, "here") for now in range(1000, 2260, 60)]), [["tang", "dev-1", "--bound"]] * 3)
+
+    def test_a_second_new_key_soon_after_the_first_waits_for_nothing(self):
+        """The time of the first one's end was still noted when the second began before another report: its key before answered 529 s longer (lab, 1 Jan 2027)."""
+        import hashlib
+        self.log_in()
+        f, home = self.network(), hashlib.sha256(b'{"t":1}').hexdigest()[:12]
+        bound, second = [["tang", "dev-1", "--bound"]], hashlib.sha256(b'{"t":2}').hexdigest()[:12]
+        row = {"name": "dev-1", "state": "on", "facts": {"bound_to": home}}
+        tangkeys.note_renewed(f, "dev-1", [home, ""])
+        self.assertEqual(self.asked_for(f, row, 0, [(1000, "here")]), bound)
+        row["facts"]["bound_to"] = second
+        tangkeys.note_renewed(f, "dev-1", [second, ""])
+        self.assertEqual(self.asked_for(f, row, 0, [(1060, "here")], policy=b'{"t":2}'), bound)
 
     def test_away_from_home_its_three_tries_are_not_used_up_for_home(self):
         self.log_in()
@@ -575,11 +589,12 @@ class TestOnTheControlNode(FormsBase):
         run = lambda argv, **k: ran.append(argv[len(self.c.kiwi) + 2:]) or subprocess.CompletedProcess(argv, 0, "", "")     # noqa: E731
         lend, over, bound = ["dev-1", "--lend"], ["dev-1", "--lend", "--over"], ["tang", "dev-1", "--bound"]
         for facts, renewed, want in (({}, False, [lend, over]), ({"away_to": old}, True, [lend, bound]), ({"away_to": old, "away_full": new}, True, []),
-                                      ({"away_boot": "image"}, True, []), ({"away_to": new}, False, [])):
+                                      ({"away_boot": "image"}, True, [bound]), ({"away_to": new}, False, [])):
             row = {"name": "dev-1", "state": "on", "seen": 990, "facts": dict(facts, bound_to=home)}
             tangkeys.note_renewed(f, "dev-1", [home, new] if renewed else False)
             del ran[:]
             self.c.__dict__.pop("_pc_bind_tried", None)
+            self.c.__dict__.pop("_pc_bound_asked", None)
             with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (b"\n".join(lines) + b"\n", "x")), \
                     mock.patch("kiwiserver.control.subprocess.run", run), mock.patch.object(self.c, "_sync_store", lambda: None):
                 self.c.pc_bind_tick(now=1000)

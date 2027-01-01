@@ -86,7 +86,8 @@ LIMIT = 64 * 1024
 # 79: Boot SSH on the wired home network, with a trial image before updating the remaining kernels
 # 80: a managed desktop can give up network logins after checking local access
 # 81: an OS image whose boot system starts the network itself keeps no kernel arguments for it
-VERSION = 81        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 82: Boot SSH off: the copy of its settings that Debian puts into an image is not its SSH server
+VERSION = 82        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)

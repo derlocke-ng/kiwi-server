@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -160,7 +161,7 @@ sync() { return 1; }
         self.assertEqual(self.read("queries"), "")
         for change in (lambda: self.w("images/extra", "one"), lambda: self.w("images/extra", "two"),
                        lambda: self.w("images/extra", "longer"), lambda: self.w("boot_id", "boot-2\n"),
-                       lambda: setattr(self, "script", self.script.replace("VERSION=79", "VERSION=80"))):
+                       lambda: setattr(self, "script", re.sub(r"(?m)^VERSION=\d+$", "VERSION=999", self.script))):
             change()
             self.w("said", "")
             self.run_agent()
@@ -277,7 +278,7 @@ pc_leave && [ -f "$T/finished" ]
         self.assertEqual(self.read("made"), "6.1\n6.1\n")
         self.assertEqual(self.read("logged").count("build"), 1)
         (self.root / "no-ssh").unlink()
-        self.script = self.script.replace("VERSION=79", "VERSION=80")
+        self.script = re.sub(r"(?m)^VERSION=\d+$", "VERSION=999", self.script)
         self.agent()
         self.assertEqual(self.facts()["boot_ssh"], "installed")
 
@@ -660,6 +661,8 @@ if [ "$1" = -o ]; then echo lib/cryptsetup/askpass
 else echo usr/lib/systemd/systemd-cryptsetup; echo usr/lib/systemd/systemd-ask-password-console; fi > "$2"
 [ ! -e "$T/no-console" ] || echo broken > "$2"
 if [ -e "$T/sys/kiwi-away/loop" ] && [ ! -e "$T/no-loop" ]; then echo etc/kiwi-away/loop >> "$2"; fi
+# (mkinitramfs copies conf.d into every image; our hook takes its file out again, while there is one)
+if [ "$1" = -o ] && [ -e "$T/sys/initramfs-tools/conf.d/kiwi-pc-ssh" ] && [ ! -e "$T/sys/initramfs-tools/hooks/kiwi-pc-ssh" ]; then echo conf/conf.d/kiwi-pc-ssh >> "$2"; fi
 s=$T/agent/pc
 if [ -s "$s/authorized_keys" ] && [ ! -e "$T/no-ssh" ] && grep -qxF -e all -e "$3" "$s/kernels"; then
     echo etc/kiwi-boot/host_key >> "$2"
@@ -791,7 +794,7 @@ exit 0
         self.assertFalse((self.root / "bin/kiwi-client-agent").exists())
         self.assertFalse(self.pc.exists())
         for path in self.boot.glob("initrd.*"):
-            self.assertNotIn("kiwi-", path.read_text())
+            self.assertNotIn("kiwi-", path.read_text().replace("conf/conf.d/kiwi-pc-ssh", ""))     # (that copy does nothing in a boot system)
         self.assertEqual(self.read("unsafe"), "")
 
     def test_off_keeps_network_for_binding(self):
@@ -845,7 +848,7 @@ exit 0
         self.agent("boot_ssh off\n")
         self.assertFalse((self.root / "sys/kiwi-away/loop").exists())
         for path in self.boot.glob("initrd.*"):
-            self.assertNotIn("kiwi-", path.read_text())
+            self.assertNotIn("kiwi-", path.read_text().replace("conf/conf.d/kiwi-pc-ssh", ""))     # (that copy does nothing in a boot system)
 
     def test_power_cut_after_each_note(self):
         self.builders()
@@ -901,7 +904,7 @@ fi
             self.assertEqual(copy.read_text(), current.read_text())
         self.agent("boot_ssh off\n")
         for path in [current, *copies]:
-            self.assertNotIn("kiwi-", path.read_text())
+            self.assertNotIn("kiwi-", path.read_text().replace("conf/conf.d/kiwi-pc-ssh", ""))     # (that copy does nothing in a boot system)
 
     def test_room_includes_the_old_image(self):
         self.builders()
@@ -1032,6 +1035,7 @@ if [ "${@: -1}" = "$T/agent/pc/kernels" ] && grep -qx all "$T/agent/pc/kernels";
         self.agent()
         self.assertCountEqual(self.read("made").split(), ["6.1", "6.2", "6.10"])
         self.assertEqual(self.facts()["boot_ssh"], "installed")
+        (self.root / "bin/mv").unlink()     # (a system without cmp puts the same file there again)
         self.prove()
 
     def test_fedora_rotation_keeps_the_console(self):

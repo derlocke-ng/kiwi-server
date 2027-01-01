@@ -2222,6 +2222,10 @@ step_media_disk() {
 step_media_keep() {     # made and installed once, for as many first contacts as wanted (media_again)
     local ON_CTL=1 MC=n M=$N.50
     media_made && media_keep; }
+step_media_code() {     # the kept control node with this checkout's code from now on
+    local ON_CTL=1 MC=n M=$N.50
+    media_back && own_control; check $? "the kept control node runs this checkout, its store open" || return 1
+    media_keep; }
 step_media_again() { local ON_CTL=1 MC=n M=$N.50; media_back && media_start && media_contact; }
 step_media_busy() {     # another job has the control node when the first report comes
     local ON_CTL=1 MC=n M=$N.50 first s
@@ -2247,7 +2251,7 @@ step_media_no_ssh() {   # the control node cannot log in: the role still comes, 
     local ON_CTL=1 MC=n M=$N.50 s first
     media_back || return 1; on $CTL "nft add table inet drill; for c in output forward; do nft add chain inet drill \$c \"{ type filter hook \$c priority -10; }\"; nft add rule inet drill \$c ip daddr $M tcp dport 22 drop; done"; check $? "the control node cannot reach its SSH"
     media_start || return 1
-    lone_system() { [ "$(on $M "podman inspect -f '{{.State.Status}}' kn-paste kn-nginx 2>/dev/null; sed -n 's/^STACK_DIR=//p' /etc/kiwi-server/stack.env" | tr '\n' ' ')" = "running running /home/user/docker " ]; }
+    lone_system() { [ "$(on $M "podman inspect -f '{{.State.Status}}' kn-paste kn-nginx 2>/dev/null; sed -n 's/^STACK_DIR=//p' /etc/kiwi-server/stack.env 2>/dev/null" | tr '\n' ' ')" = "running running /home/user/docker " ]; }
     s=$(within 1800 lone_system); check $? "its role came, the apps run on the system disk ($s)"
     first=$(media_first); say "     containers, from the first report ($(date -d "@$first" +%T)): $(media_starts "$first")"
     say "     the control node's job (state; asked, began, ended in s after the first report): $(media_job "$first")"
@@ -2274,6 +2278,6 @@ prove)
     for s in $STEPS; do "step_$s"; done
     say "$fails FAIL"; exit $fails ;;
 *)
-    if [ -n "${1:-}" ] && [[ " $STEPS core core_way core_index $NET_STEPS media_disk media_keep media_again media_busy media_noted media_no_ssh " == *" $1 "* ]]; then "step_$1"; say "$fails FAIL"; exit $fails; fi
+    if [ -n "${1:-}" ] && [[ " $STEPS core core_way core_index $NET_STEPS media_disk media_keep media_code media_again media_busy media_noted media_no_ssh " == *" $1 "* ]]; then "step_$1"; say "$fails FAIL"; exit $fails; fi
     echo "up, again, prove, down, steps, a step, or kiwi ARGS" >&2; exit 2 ;;
 esac

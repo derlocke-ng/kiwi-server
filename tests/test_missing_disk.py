@@ -150,6 +150,49 @@ esac
                 self.assertEqual([(p["key"], p["target"]) for p in problems], [("service", "web")])
                 self.assertEqual([n.quiet for n in notes if n.quiet], ["data-disk"])
 
+    STACK = ("applied=yes\ndatadisks=/var/mnt/data missing plain|/mnt/data2 %s plain|\n"
+             "datadetails=/var/mnt/data 2000000000000 cloud,immich,paste web,page Big Drive|/mnt/data2 0 paste page|\n"
+             "stack_dir=/mnt/data/docker\nstack_units=kn-nginx-logs.service kn-backup.service kn-backup.timer\n"
+             "service=web inactive\nservice=page inactive\n"
+             "failed=kiwi-stack.service kn-nginx-logs.service web.service other.service\n")
+
+    def failed(self, text, quiet=()):
+        return [p["line"] for p in facts.assess(facts.parse(text), quiet=quiet)[1] if p["key"] == "failed-units"]
+
+    def test_what_needs_the_stacks_disk_is_no_second_problem_while_it_is_away(self):
+        report = self.STACK % "ok"
+        self.assertEqual(self.failed(report), ["other.service"])
+        self.assertEqual(self.failed(report.replace(" other.service", "")), [])
+        # the disk is there; only another disk is away; the warning of the disk is muted: every failed unit is named
+        there = report.replace("missing plain", "ok plain")
+        for text, quiet in ((there, ()), (there.replace("data2 ok", "data2 missing"), ()), (report, ("data-disk",))):
+            self.assertIn("kiwi-stack.service", self.failed(text, quiet)[0])
+
+    def test_no_backups_only_while_the_stacks_disk_is_away(self):
+        hints = lambda text: {p["disk"]: p["hint"] for p in facts.assess(facts.parse(text))[1] if p["key"] == "data-disk"}
+        both = hints(self.STACK % "missing")
+        self.assertEqual(both["/var/mnt/data"], "Nextcloud, Immich and 1 more app are waiting. No backups until it is back.")
+        self.assertEqual(both["/mnt/data2"], "PrivateBin is waiting.")
+        self.assertIn("No backups until it is unlocked.", hints((self.STACK % "ok").replace("data missing", "data locked"))["/var/mnt/data"])
+        self.assertNotIn("backups", hints((self.STACK % "ok").replace("kn-backup.service kn-backup.timer", ""))["/var/mnt/data"])
+        f = facts.parse(self.STACK % "ok")
+        p = next(p for p in facts.assess(f)[1] if p["key"] == "data-disk")
+        row, = ui.problem_rows([("fig", p)], with_host=True)        # the page and the app
+        self.assertTrue(row["info"].endswith("No backups until it is back."), row["info"])
+        self.assertLessEqual(len(row["info"]), ui.TEXT_LIMITS["info"])
+        event, = health.update({}, [{"name": "fig", "ok": True, "problems": [p]}], [], [], 100, after=0)        # a phone's message
+        self.assertTrue(event["hint"].endswith("No backups until it is back."))
+
+    def test_the_machine_reports_where_its_stack_is(self):
+        code = facts.PROBE[facts.PROBE.index("    # which of its data disks the stack itself is on"):facts.PROBE.index("    # the Tang servers it runs: the thumbprints")]
+        self.put(a={"fs": "xfs", "mounted": self.p("data")})
+        self.table((self.p("data"), "-", "plain"))
+        run = lambda: subprocess.check_output(["sh", "-c", 'kv() { echo "$1=$2"; }\nSTACK_DIR=/mnt/data/docker; STACK_UNITS="a.service b.timer"\n' + self.here(code)],
+                                              env=self.env, text=True)
+        self.assertEqual(run(), "stack_dir=/mnt/data/docker\nstack_units=a.service b.timer\n")
+        os.unlink(self.t + "/keys/table")
+        self.assertEqual(run(), "")
+
     def test_a_running_container_can_still_be_unhealthy(self):
         f = facts.parse("applied=yes\ndatadisks=/mnt/data missing plain|\ndatadetails=/mnt/data 0 cloud web|\n"
                         "service=web running\ncontainer=web|running|Up 3 days (unhealthy)|web\n")

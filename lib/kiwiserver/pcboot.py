@@ -884,7 +884,7 @@ pc_clean_images() {
     pc_system && [ "$(cat "$st/ssh.active")" = "$system" ] && boot_lock || return 1
     reason=build
     if [ "$system" = debian ]; then rm -f @DEBIAN@ || return 1
-    else rm -f @FEDORA@ || return 1; fi
+    else rm -f @FEDORA@ || return 1; rmdir /usr/lib/dracut/modules.d/91kiwi-pc 2>/dev/null; fi
     rm -f "$pc"/{page,addresses,ca.pem,root,kernels} || return 1
     if away_bound; then
         "away_$system" || return 1

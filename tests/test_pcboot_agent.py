@@ -579,6 +579,7 @@ fi
         self.agent("boot_ssh off\n")
         self.assertEqual(self.facts(), {"vpn": [], "boot_ssh": "off"})
         self.assertNotIn("kiwi-", (self.boot / "initramfs-6.1.img").read_text())
+        self.assertFalse((self.root / "dracut/modules.d/91kiwi-pc").exists())
 
     def test_busy_dnf_does_not_change_live_units(self):
         self.fedora()

@@ -772,8 +772,8 @@ virt-install --connect qemu:///system --name %(h)s --memory 1024 --vcpus 1 --cpu
  --disk path=%(D)s/seed.iso,device=cdrom --network network=pcboot-net,model=virtio --graphics none --noautoconsole >/dev/null""" % {"D": D, "n": NET, "v": VIRT, "h": HOME}), "the control node's VM")
         if wait(lambda: ssh(NET + ".2", "true")[0] == 0, 240) is None:
             raise SystemExit("the control node does not answer")
-    must(ssh(NET + ".2", "cloud-init status --wait >/dev/null 2>&1; export DEBIAN_FRONTEND=noninteractive; command -v tcpdump >/dev/null || { apt-get update -qq; apt-get install -y -qq --no-install-recommends "
-             "podman netavark aardvark-dns nftables tcpdump curl openssl python3-yaml python3-fastapi python3-uvicorn python3-multipart python3-jinja2 python3-cryptography >/dev/null; }; python3 -c 'import fastapi, uvicorn, yaml'"), "its packages")
+    must(ssh(NET + ".2", "cloud-init status --wait >/dev/null 2>&1; export DEBIAN_FRONTEND=noninteractive; command -v podman >/dev/null || { apt-get update -qq; apt-get install -y -qq --no-install-recommends "
+             "podman netavark aardvark-dns nftables tcpdump curl openssl python3-yaml python3-fastapi python3-uvicorn python3-python-multipart python3-jinja2 python3-cryptography >/dev/null; }; python3 -c 'import fastapi, uvicorn, yaml, python_multipart'"), "its packages")
     tar = subprocess.run("git ls-files -z bin lib modules roles data providers VENDORED container | tar -cz --null -T -", shell=True, cwd=ROOT, capture_output=True, check=True).stdout
     r = subprocess.run(["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ProxyCommand=ssh -o BatchMode=yes -W %%h:%%p %s" % VMHOST, "-o", "IdentityAgent=none", "-o", "UserKnownHostsFile=%s/known_hosts" % S,
                         "-i", S + "/key", "root@%s.2" % NET, "rm -rf /root/kiwi; mkdir /root/kiwi && tar -xz -C /root/kiwi"], input=tar, capture_output=True)
@@ -819,7 +819,7 @@ d-i partman-crypto/passphrase password @PW@
 d-i partman-crypto/passphrase-again password @PW@
 d-i partman-auto-crypto/erase_disks boolean false
 d-i base-installer/kernel/image string linux-image-amd64
-d-i apt-setup/services-select multiselect
+d-i apt-setup/services-select multiselect security, updates
 tasksel tasksel/first multiselect standard
 d-i pkgsel/include string network-manager openssh-server curl ca-certificates openssl
 d-i pkgsel/upgrade select none

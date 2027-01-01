@@ -260,7 +260,7 @@ def running(name=PC):
 def console():
     """[(second, bytes)] of the PC's serial console since it was switched on."""
     out = []
-    for ln in on("cat %s/pc.log" % D)[1].splitlines():
+    for ln in on("cat %s/pc.log 2>/dev/null" % D)[1].splitlines():
         at, tab, data = ln.partition("\t")
         if tab:
             out.append((float(at), ast.literal_eval(data)))
@@ -285,7 +285,7 @@ def power_on(label, cable=True, cut=False, limit=240):
     """Switched on. The second of its password prompt, which every start has to show."""
     load = room()
     must(on("cat > %s/pc.xml" % D, xml(cable, cut)), "the PC's definition")
-    on("rm -f %s/pc.keys; cd %s && { setsid nohup python3 run.py pc.xml pc.sock pc.log pc.keys >run.out 2>&1 </dev/null & }" % (D, D))
+    on("rm -f %s/pc.keys %s/pc.log; cd %s && { setsid nohup python3 run.py pc.xml pc.sock pc.log pc.keys >run.out 2>&1 </dev/null & }" % (D, D, D))
     at = wait(lambda: seen(PROMPT), limit, 1)
     if check(at is not None, "%s: it asks for the LUKS password at its screen%s" % (label, " after %.1f s" % at if at else ""), screen()):
         note(start=label, prompt=at, cable=cable, load=load)
@@ -414,7 +414,7 @@ def sent(what):
 def kept_key(f):
     """The key that answers at the prompt is the one of its signed report."""
     at, _s = waits()
-    got = ssh(NET + ".2", "ssh-keyscan -p 2222 -t ed25519 %s 2>/dev/null" % at)[1].split() if at else []
+    got = ssh(NET + ".2", "ssh-keyscan -p 2222 -t ed25519 %s 2>/dev/null | grep -v '^#'" % at)[1].split() if at else []
     return check(len(got) >= 3 and f.get("pin") and " ".join(got[1:3]) == f["pin"] == f.get("boot_ssh_key"), "port 2222 at its LUKS prompt shows the host key of its report", (got, f))
 
 
@@ -937,6 +937,11 @@ def main(argv):
             globals()[what]()
         else:
             steps = {k.rstrip("_"): f for k, f in STEPS.items()}
+            if not running() or pc("true")[0]:
+                power_off(hard=True)
+                power_on("before the steps")
+                typed()
+                opens("it runs")
             for name in argv[2:] or steps:
                 step_now = name
                 say("---- %s on %s: %s" % (name, system, steps[name].__doc__))

@@ -361,6 +361,12 @@ class Send(Desktop):
         ended.assert_called_once()
         self.assertIn("desk is unlocked", self.said.getvalue())
         self.assertNotIn("does not answer", self.said.getvalue())
+        # no report follows (the cable pulled out in the middle): nobody knows that it took the password, so the job does not end well
+        os.utime(self.path, (old, old))
+        naps.clear()
+        with self.assertRaisesRegex(util.KiwiError, "desk has not reported yet. Check its screen."):
+            self.press(runner=ended, sleep=naps.append)
+        self.assertEqual(len(naps), 120)
         # (before a session: nobody got the password)
         early = mock.Mock(return_value=subprocess.CompletedProcess([], 255, b"", b"kex_exchange_identification: Connection closed by remote host\r\nConnection closed by 192.168.3.5 port 2222\r\n"))
         os.utime(self.path, (old, old))

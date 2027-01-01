@@ -16693,7 +16693,7 @@ def cmd_netboot(args):
 
 def _can_send_password(host, control):
     """Can the control node use a recorded password and boot key on a known route?"""
-    return (control not in (None, host) and unlock.password_over_ssh(host) and bool(unlock._boot_key_of(host))
+    return (control not in (None, host) and unlock.password_over_ssh(host) and unlock.password_reaches(host) and bool(unlock._boot_key_of(host))
             and (unlock.reached_at_boot(host, control) or any(via for _, _, via in unlock.ways_in(host))))
 
 
@@ -16708,6 +16708,32 @@ def _unlocking(args, host):
             and bool(os.environ.get("KIWI_CONTROL_JOB")) and _sends_password(host))
 
 
+def _sent_later(args, host):
+    """Does the question say that the control node sends the password: the restart goes there as its job (reboot_at_control)."""
+    return (args.action == "restart" and not args.ssh and not getattr(args, "no_unlock", False) and to_control_node(host.fleet.dir)
+            and _sends_password(host))
+
+
+def reboot_at_control(fleet, host, at=""):
+    """A person's Reboot is the control node's job wherever one answers: it sends the LUKS password afterwards (unlock_too), and its
+    Activity names the person. True: done there. False: done here, as it always was: this is the control node or its machine, the
+    network has none, or this computer cannot log in there now. A job it refuses or that fails ends this."""
+    from . import controlsync
+    if not to_control_node(fleet.dir) or agentmod.control_host(fleet) is host:
+        return False
+    try:
+        controlsync.api_for(fleet.dir, timeout=20)
+    except KiwiError as e:
+        util.warn("%s is rebooted from here: %s%s" % (host.name, str(e).splitlines()[-1].rstrip("."),
+                                                      ". Use Unlock disk afterwards" if not at and _sends_password(host) else ""))
+        return False
+    # (a master takes this computer's way to the control node with it)
+    away = "%s was told to reboot: do not send it again." % host.name if host in fleet.masters() else ""
+    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "reboot", [host.name], None, at=at, bare=True, away=away):
+        sys.exit(1)
+    return True
+
+
 def reboot_several(args, fleet, roles, ms, hosts):
     """Several machines rebooted one after the other (careful.reboot): on the control node, where the network has one."""
     from . import power as powermod
@@ -16718,7 +16744,8 @@ def reboot_several(args, fleet, roles, ms, hosts):
     for e in check(fleet, roles, ms, hosts, strict=False):      # (nothing is written: a wrong setting is no reason to stay up)
         util.warn(e)
     names, me = [h.name for h in hosts], agentmod.control_host(fleet)
-    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person") and not _unlocking(args, h)],
+    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person") and not _unlocking(args, h)
+                                     and not _sent_later(args, h)],
                              control=me is not None and me.name in names)
     if args.porcelain:
         print(json.dumps({"hosts": names, "action": args.action, "what": [words]}))
@@ -16772,7 +16799,7 @@ def cmd_power(args):
     host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
-    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host))
+    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host), sends=_sent_later(args, host))
     if args.porcelain:
         print(json.dumps({"host": host.name, "action": args.action, "what": words}))
         return
@@ -16812,6 +16839,8 @@ def cmd_power(args):
             if bad:
                 raise KiwiError("%s is not %s: %s is not back (%s), and %s carries the network alone. Try again when %s is back."
                                 % (host.name, "switched off" if args.action == "off" else "restarted", name, "; ".join(bad), host.name, name))
+    if args.action == "restart" and not args.ssh and reboot_at_control(fleet, host, at="no-unlock" if skip else ""):
+        return
     if args.action == "off":
         # off on purpose: not gone. Nothing switches its parts away and nothing restarts it, until it answers again
         mark_off(fleet, host.name, True)
@@ -17706,11 +17735,11 @@ def unlock_pc(fleet, servers, name, minutes=None, person=True):
             return granted
     why, asked = unlock.send_pc_password(fleet, name, facts, folder)
     # (also after a failure: the boot server can close its connection as the PC starts, and a PC that runs reports within its minute)
-    if reported(120 if not why else 70 if asked and time.time() - before.st_mtime < 120 else 0):
+    if reported(120 if why in ("", unlock.NO_REPORT % name) else 70 if asked and time.time() - before.st_mtime < 120 else 0):
         return True
     if why and not granted:
         raise KiwiError(why)
-    util.warn(why or "%s has not reported yet. Check its screen." % name)
+    util.warn(why or unlock.NO_REPORT % name)
     return True
 
 

@@ -6933,11 +6933,11 @@ class Control:
             del more["person"]
         line = dict({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": user, "what": what}, **more)
         path = os.path.join(self.dir, "audit.jsonl")
-        # Direct commands use the same directory lock. Keep it through the replacement of an old log.
-        with util.dir_lock(self.dir), self._audit_lock:
+        with self._audit_lock:
             auditchain.append(path, line, None if self.locked() else auditchain.key_from_seed(self.fleet_dir))
             try:
-                self._audit_drop_old(path)
+                with auditchain.alone(path):        # (a command may write a line this moment: it is not lost with the old ones)
+                    self._audit_drop_old(path)
             except (OSError, UnicodeDecodeError):
                 # a full disk, say: the line is written and what was done stands; the old lines
                 # go at the next look, and no half-written copy is left beside the log

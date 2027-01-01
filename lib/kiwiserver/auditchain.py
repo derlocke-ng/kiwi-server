@@ -6,10 +6,13 @@ its mac. Lines dropped from the front by privacy.audit_days are allowed: the fir
 given. Lines before this existed have no `prev` and are counted, not checked. A power cut can leave the end of the log
 half written or as zero bytes: it stays as it is, and the next entry says so (`torn`, its bytes), signed like the rest.
 """
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
 import os
+import time
 
 from . import util
 
@@ -83,18 +86,40 @@ def entry(fields, prev, key=None):
     return json.dumps(e)
 
 
+@contextlib.contextmanager
+def alone(path):
+    """One writer at a time, across processes: a command beside the control node writes the same log, and two that read the same last
+    line break the chain. The log itself is locked, and looked at again when somebody replaced it meanwhile (the old lines dropped).
+    Nobody holds it longer than one line takes: after five seconds the line is written all the same."""
+    end = time.monotonic() + 5
+    while True:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            mine = False
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mine = os.fstat(fd).st_ino == os.stat(path).st_ino
+            if mine or time.monotonic() > end:
+                yield
+                return
+        finally:
+            os.close(fd)
+        time.sleep(0.02)
+
+
 def append(path, fields, key):
     """One line under the writer's lock, also for Kiwi Server on a network without a control node. It is on the disk before
     this returns: a power cut of the control node took the newest entries with it (lab, 29 Dec 2026)."""
-    torn = _torn(path)
-    text = entry(dict(fields, torn=torn) if torn else fields, last_hash(path), key)
-    data = (("\n" if torn else "") + text + "\n").encode()
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab", buffering=0) as fh:
-        start = fh.tell()
-        if fh.write(data) != len(data):
-            fh.truncate(start)
-            raise OSError("The audit log could not be updated.")
-        os.fsync(fh.fileno())
+    with alone(path):
+        torn = _torn(path)
+        text = entry(dict(fields, torn=torn) if torn else fields, last_hash(path), key)
+        data = (("\n" if torn else "") + text + "\n").encode()
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab", buffering=0) as fh:
+            start = fh.tell()
+            if fh.write(data) != len(data):
+                fh.truncate(start)
+                raise OSError("The audit log could not be updated.")
+            os.fsync(fh.fileno())
 
 
 def _torn(path):

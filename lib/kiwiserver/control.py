@@ -234,12 +234,20 @@ HOST_KEY = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-
 HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,62})$")
 
 
+def typed_code(code):
+    """A setup code as the screen shows it, however it was typed: groups of four with a hyphen, in small letters."""
+    code = (code or "").strip().lower()
+    bare = re.sub(r"[\s.-]", "", code)
+    return "-".join(re.findall("....", bare)) if len(bare) in (8, 12) else code
+
+
 def join_mac(code, *parts):
     """The proof of the code on a starter's screen, without sending the code: HMAC over the parts.
     Both sides know the code (the person typed it on one, the other shows it); a device that only
-    answers at the address does not, so it can neither take the network's key nor send keys of its own."""
+    answers at the address does not, so it can neither take the network's key nor send keys of its own.
+    The code has 12 characters (59 bits): with 8 hexadecimal ones it could be worked out from the proof (backlog 541)."""
     msg = "\x1f".join(str(p) for p in parts).encode()
-    return hmac.new((code or "").strip().lower().encode(), msg, hashlib.sha256).hexdigest()
+    return hmac.new(typed_code(code).encode(), msg, hashlib.sha256).hexdigest()
 
 
 FIRST_RESERVED = storemod.OWN_WAYS + ("desktop",)      # the store's own ways: no controller is called so
@@ -894,8 +902,9 @@ class Control:
 
     def setup_code(self):
         if not self._setup_code:
-            raw = pysecrets.token_hex(4)
-            self._setup_code = "%s-%s" % (raw[:4], raw[4:])
+            # (a stick made before 2.459.0 pulls today's control image, and its screen only finds eight hexadecimal digits)
+            short = os.environ.get("KIWI_STARTER") == "1" and os.environ.get("KIWI_LONG_CODE") != "1"
+            self._setup_code = typed_code(pysecrets.token_hex(4) if short else "".join(pysecrets.choice(util.PASSWORD_ALPHABET) for _ in range(12)))
         return self._setup_code
 
     def _tries(self, address, now):
@@ -937,7 +946,7 @@ class Control:
             parts, proof = mac
             if util.same_mark(proof, join_mac(self.setup_code(), *parts)):
                 return True
-        elif hmac.compare_digest((code or "").strip().lower().encode(), self.setup_code().encode()):
+        elif hmac.compare_digest(typed_code(code).encode(), self.setup_code().encode()):
             return True
         self._failed(address)
         return False

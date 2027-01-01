@@ -344,6 +344,19 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(dict(self.c.store.ways())["phone"], public)
         self.assertIn(b"hosts:", store.decrypt_file(secret, os.path.join(self.dir, "fleet.yaml.age")))
 
+    def test_the_setup_code_has_twelve_characters_however_it_is_typed_and_a_stick_from_before_shows_its_eight(self):
+        code = self.c.setup_code()
+        self.assertRegex(code, r"^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$")
+        for typed in (code, " %s " % code.upper(), code.replace("-", ""), code.replace("-", " "), code.replace("-", ".")):
+            self.assertTrue(self.c.setup_code_ok(typed), typed)
+            self.assertEqual(controlmod.join_mac(typed, "x"), controlmod.join_mac(code, "x"))
+        for wrong in (code[:-1], code[:9], "", None, "-", code + "a"):
+            self.assertFalse(self.c.setup_code_ok(wrong, address=str(wrong)), wrong)
+        for env, want in (({"KIWI_STARTER": "1"}, r"^[0-9a-f]{4}-[0-9a-f]{4}$"), ({"KIWI_STARTER": "1", "KIWI_LONG_CODE": "1"}, r"^(\S{4}-){2}\S{4}$")):
+            self.c._setup_code = None
+            with mock.patch.dict(os.environ, env):
+                self.assertRegex(self.c.setup_code(), want)
+
     @needs_setup_keys
     def test_five_wrong_codes_wait_ten_minutes_counted_with_the_page(self):
         _secret, public = store.keygen(False)
@@ -593,7 +606,7 @@ def b64url(hex_digest):
     return base64.urlsafe_b64encode(bytes.fromhex(hex_digest)).rstrip(b"=").decode()
 
 
-def run_screen(tmp, fp, address="192.168.1.57", encrypted=False, qr_code=False, code="abcd-1234"):
+def run_screen(tmp, fp, address="192.168.1.57", encrypted=False, qr_code=False, code="abcd-efgh-2345"):
     """The starter's screen script once, with the machine's tools stood in for: (the issue file it wrote,
     the URLs it put into QR codes). `qr_code`: the real QR code (kiwi-server's, as the control image has
     it), else QR[url] on one line. An empty `fp`, `address` or `code`: the machine does not know it yet."""
@@ -650,7 +663,7 @@ class TestStarterFingerprint(StoreBase):
         fp_text = urls[0].split("#fp=", 1)[1]
         self.assertEqual(base64.urlsafe_b64decode(fp_text + "="), bytes.fromhex(served))
         self.assertIn("the SHA-256 fingerprint begins %s" % ":".join(fp.split(":")[:8]), shown)
-        self.assertIn("Setup code: abcd-1234", shown)
+        self.assertIn("Setup code: abcd-efgh-2345", shown)
 
 
 class TestStarterScreen(StoreBase):
@@ -685,7 +698,7 @@ class TestStarterScreen(StoreBase):
                     after = "\n".join(lines[at + len(block):])
                     self.assertIn("Scan with the Kiwi app, or open https://kiwi.local or https://%s\n" % address, after)
                     self.assertIn("the SHA-256 fingerprint begins %s\n" % ":".join(self.FP.split(":")[:8]), after)
-                    self.assertIn("Setup code: abcd-1234\n", after)
+                    self.assertIn("Setup code: abcd-efgh-2345\n", after)
                     for line in lines:
                         self.assertLess(len(self.ANSI.sub("", line)), 80, line)         # none wraps on 80 columns
         # the longest address there is still makes a QR code of version 4 (19 lines); 64 hex digits made it 5 (21)
@@ -694,9 +707,9 @@ class TestStarterScreen(StoreBase):
 
     def test_without_an_address_a_code_or_a_fingerprint_no_line_wraps(self):
         for case, fp, address, code, urls_made, says in (
-                ("no address", self.FP, "", "abcd-1234", [], "is the network cable in?"),
+                ("no address", self.FP, "", "abcd-efgh-2345", [], "is the network cable in?"),
                 ("no code", self.FP, "192.168.100.200", "", [], "on a phone or computer in this local network."),
-                ("no fingerprint", "", "192.168.100.200", "abcd-1234", ["https://192.168.100.200/"], "Setup code: abcd-1234")):
+                ("no fingerprint", "", "192.168.100.200", "abcd-efgh-2345", ["https://192.168.100.200/"], "Setup code: abcd-efgh-2345")):
             with self.subTest(case):
                 shown, urls = run_screen(os.path.join(self.tmp, case.replace(" ", "-")), fp, address, code=code)
                 self.assertEqual(urls, urls_made)

@@ -227,7 +227,7 @@ sends_on() {    # PORT: plain HTTP there only sends the browser to HTTPS
 
 up_checks() {   # LOG: the installed system came up with its page and screen
     local log=$1 r
-    wait_log "$log" 'Setup code: [0-9a-f]{4}-[0-9a-f]{4}' 1200; check $? "the console shows a setup code ($(grep -aoE 'Setup code: [0-9a-f-]+' "$log" | tail -1))"
+    wait_log "$log" 'Setup code: [0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}' 1200; check $? "the console shows a setup code ($(grep -aoE 'Setup code: [0-9a-z-]+' "$log" | tail -1))"
     grep -aqiE 'open https://kiwi.local or https://[0-9.]+' "$log"; check $? "the console shows the address ($(grep -aoE 'or https://[0-9.]+' "$log" | tail -1))"
     grep -aqE 'the SHA-256 fingerprint begins [0-9A-F]{2}(:[0-9A-F]{2}){7}' "$log"; check $? "the console shows the certificate's fingerprint"
     grep -aq $'▀' "$log"; check $? "the console shows the QR code"
@@ -249,11 +249,11 @@ inspect() {     # LOG: no password, mDNS, a new code after the container restart
     [ "$(printf '%s\n' "$out" | grep -cE '^(root|core):[*!]+$')" = 2 ]; check $? "no password for root and core"
     r=$(mdns); say "$r"
     [[ $r == "mdns: kiwi.local is 10.0.2.15"* ]]; check $? "kiwi.local answers by mDNS on the VM's network"
-    old=$(grep -aoE 'Setup code: [0-9a-f-]+' "$log" | tail -1)
+    old=$(grep -aoE 'Setup code: [0-9a-z-]+' "$log" | tail -1)
     sh_vm 'systemctl restart kn-control.service' >/dev/null
     n=60; new=$old
     while [ "$n" -gt 0 ] && [ "$new" = "$old" ]; do
-        sleep 5; n=$((n - 1)); new=$(grep -aoE 'Setup code: [0-9a-f-]+' "$log" | tail -1)
+        sleep 5; n=$((n - 1)); new=$(grep -aoE 'Setup code: [0-9a-z-]+' "$log" | tail -1)
     done
     issue=$(sh_vm 'cat /etc/issue.d/50-kiwi.issue')
     [ "$new" != "$old" ] && grep -qF "$new" <<< "$issue" && ! grep -qF "$old" <<< "$issue"
@@ -416,7 +416,7 @@ typed)
     type_serial ERASE
     wait_log serial-typed.log 'kiwi: installing on vda' 60; check $? "\"ERASE\": it installs"
     wait_log serial-typed.log 'kiwi: installed: take the starter stick out' 600; check $? "it installed ($(( $(date +%s) - t0 )) s)"
-    wait_log serial-typed.log 'Setup code: [0-9a-f]{4}-[0-9a-f]{4}' 900; check $? "the installed system shows its setup code"
+    wait_log serial-typed.log 'Setup code: [0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}' 900; check $? "the installed system shows its setup code"
     stop
     ;;
 ask)
@@ -451,7 +451,7 @@ up)     # the VM of `install`, still running (after `code`, say): its page and s
     ;;
 handshake)  # the VM of `install`, still running: taken in as a network would (Control.join_as_starter)
     log=${LOG:-serial-install.log}
-    code=$(grep -aoE 'Setup code: [0-9a-f]{4}-[0-9a-f]{4}' "$log" | tail -1 | cut -d' ' -f3)
+    code=$(grep -aoE 'Setup code: [0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}' "$log" | tail -1 | cut -d' ' -f3)
     rm -f hs-key hs-key.pub; ssh-keygen -q -t ed25519 -N '' -C kiwi-drill -f hs-key
     ours=$(sh_vm 'cat /etc/ssh/ssh_host_*_key.pub' | awk '/^(ssh-|ecdsa-)/ { print $1" "$2 }' | LC_ALL=C sort)
     out=$(python3 - "https://127.0.0.1:$P8743/api/join-me" "$code" "$(cat hs-key.pub)" <<'EOF'
@@ -494,7 +494,7 @@ first-node)
         if [ "$never" = "$sid" ] || [ "$never" = "$addr" ]; then say "FAIL $never is in use: not touched"; exit 1; fi
     done
     log=serial-install.log; master=trifle; node=mango
-    code=$(grep -aoE 'Setup code: [0-9a-f-]+' "$log" | tail -1 | cut -d' ' -f3)
+    code=$(grep -aoE 'Setup code: [0-9a-z-]+' "$log" | tail -1 | cut -d' ' -f3)
     [ -n "$code" ] && kill -0 "$(cat qemu.pid 2>/dev/null)" 2>/dev/null || { say "FAIL run install first: its VM must be running"; exit 1; }
     t0=$(date +%s); rm -f "$jar"
     # a throwaway network: its network password is kept beside the disks, for a look by hand afterwards
@@ -595,7 +595,7 @@ EOF2
     ;;
 alone)
     log=serial-install.log; node=mango
-    code=$(grep -aoE 'Setup code: [0-9a-f-]+' "$log" | tail -1 | cut -d' ' -f3)
+    code=$(grep -aoE 'Setup code: [0-9a-z-]+' "$log" | tail -1 | cut -d' ' -f3)
     [ -n "$code" ] && kill -0 "$(cat qemu.pid 2>/dev/null)" 2>/dev/null || { say "FAIL run install first: its VM must be running"; exit 1; }
     t0=$(date +%s); rm -f "$jar"
     (umask 077; head -c 18 /dev/urandom | base64 | tr -d '/+=' > page-password)

@@ -117,7 +117,7 @@ def text(pg):
 def first(n, *apps):
     """The first-run page as a person fills it in: no master yet, this machine alone, the preset VPN only and the apps given here."""
     for _ in range(60):
-        code = re.findall(r"Setup code: ([0-9a-f]{4}-[0-9a-f]{4})", open(os.path.join(n.work, "serial-install.log"), errors="replace").read())
+        code = re.findall(r"Setup code: ([0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})", open(os.path.join(n.work, "serial-install.log"), errors="replace").read())
         if code:
             break
         time.sleep(2)

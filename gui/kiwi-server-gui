@@ -16483,7 +16483,7 @@ class Window(Adw.ApplicationWindow):
                               body="It shows an address and a setup code on its screen. Type both here: the code shows "
                                    "that you are at that machine. Then it is adopted into this network and set up.")
         address = Gtk.Entry(placeholder_text="IP address, like 192.168.1.40")
-        code = Gtk.Entry(placeholder_text="Setup code, like abcd-1234")
+        code = Gtk.Entry(placeholder_text="Setup code, like abcd-efgh-2345")
         does = Gtk.DropDown.new_from_strings([label for _k, label in self.PRESETS])
         name = Gtk.Entry(placeholder_text="Name (made up when left empty)")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)

@@ -830,6 +830,7 @@ class TestStarter(Base):
         # the fleet where a node's control part keeps it: the node this machine becomes finds it there
         self.assertEqual(dirs, {"/var/lib/kiwi-starter": 0o700, "/var/home/user/docker/kn-control": 0o700})
         self.assertIn("Environment=KIWI_STARTER=1\n", q)
+        self.assertIn("Environment=KIWI_LONG_CODE=1\n", q)
         done = files[starter.DONE]
         self.assertIn("grep -q '^# kiwi-server stack' \"$q\"", done)       # nothing goes before the stack has the control part
         self.assertIn("nft delete table inet kiwi_starter", done)
@@ -29951,7 +29952,7 @@ class TestFirstRunPage(StoreBase):
                     break
                 said += more
             self.assertIsNone(p.poll())                                 # it serves; nothing was flushed by an exit
-            self.assertRegex(said.decode(), r"setup code: [0-9a-f]{4}-[0-9a-f]{4}\n")
+            self.assertRegex(said.decode(), r"setup code: [0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}\n")
         finally:
             p.terminate()
             p.wait(10)

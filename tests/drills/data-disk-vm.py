@@ -22,7 +22,8 @@ What each step proves, a PASS or FAIL line per check:
   formatting  the power cut while an apply formats a data disk: the next apply finishes it (also in `key` and `tang`:
            a LUKS header begun, the filesystem in it begun)
   swap     another disk under the same name between the look and the click: refused, nothing erased (finding 1)
-  again    an apply after all of it erases nothing: a disk that got data again under a used name keeps it (finding 2)
+  again    an apply after all of it erases nothing: a disk that got data again under a used name keeps it (finding 2), and an
+           empty one is not formatted there until its line was out of the settings once
   boot     a restart: the data disks are mounted again, and a disk taken out is said as missing
   hidden   a disk whose only data is in its middle is not empty: not offered as such, not formatted by an apply, erased by its
            name; and a disk of which one partition belongs to a btrfs on two disks loses nothing of its other partition
@@ -675,7 +676,7 @@ INNER_THERE = "[ -e /dev/mapper/$name ] && [ \"$(head -c 4 /dev/mapper/$name | t
 @step
 def formatting():
     """The power cut while an apply makes the filesystem, on a machine whose data disks are not encrypted."""
-    format_cuts("KIWIDATA4", "vdg", "plain", [("xfs begun", FS_THERE)])
+    format_cuts("KIWIDATA4", "vdg", "plain", [("xfs begun", FS_THERE, 15)])
 
 
 @step
@@ -743,7 +744,14 @@ def again():
           "data without a signature under a data disk's line: the apply stops and says so; the disk is byte for byte as before", out + said[-600:])
     vm(CLEAN % {"dev": dev})
     rc, out = apply()
-    check(rc == 0, "with the disk empty the apply goes through again", out[-600:])
+    check(rc != 0 and "because a data disk used its name" in out and not vm("blkid -p %s" % dev)[1],
+          "the disk empty under the name of a data disk that was used: the apply does not format it and says the way", out[-600:])
+    fleet_edit(lambda h, _d: h.__setitem__("mounts", [m for m in h["mounts"] if name not in m]))
+    rc, out = apply()
+    rc2, out2 = use(name)
+    rc3, out3 = apply()
+    check(rc == 0 and rc2 == 0 and rc3 == 0 and vm("findmnt -no FSTYPE %s" % at)[1] == "xfs",
+          "the way it says: out of Data disks, an apply, Use for data, an apply: an empty filesystem at the same place", out[-300:] + out2[-300:] + out3[-600:])
 
 
 def facts_of():

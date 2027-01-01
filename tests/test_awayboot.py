@@ -1,5 +1,6 @@
 """The part of a laptop's boot system that unlocks its disk away from home (lib/kiwiserver/awayboot.py): its loop beside Clevis's own, against a made-up
 boot system, and how Kiwi Agent puts it there and takes it out. Whole starts: tests/drills/away-boot.py."""
+import hashlib
 import os
 import re
 import runpy
@@ -536,7 +537,17 @@ fi''')
         self.assertIn("1", self.read("asked").split())
 
 
+# What phoenix-desktop's image has a copy of, by the first 16 digits of its checksum
+IMAGE = "0eeaf1327b223a7d"
+
+
 class TestTheScripts(unittest.TestCase):
+    def test_the_images_copy_is_written_again(self):
+        """An OS image has this part from its own repository: a change here reaches it only when somebody writes it there."""
+        have = hashlib.sha256(repr((awayboot.FEDORA, awayboot.WANTS)).encode()).hexdigest()[:16]
+        self.assertEqual(have, IMAGE, "Fedora's part of the boot system changed: run tools/kiwi-boot-part.sh THIS-CHECKOUT in phoenix-desktop, commit the "
+                         "files there (its build compares them with the newest release), then put the checksum into IMAGE")
+
     def test_they_are_clean(self):
         expected = {"LOOP": ("while sleep", "clevis_luks_unlock_device_by_slot", "network; available=$?; ssh_turn", 'which "$d"', 'try "$d" "$s"'),
                     "DHCP": ("ip addr add", "route replace default"), "CARD": ("ip link set", "netns"),

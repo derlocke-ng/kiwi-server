@@ -138,8 +138,8 @@ class TestTheDisk(Agent):
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         self.run_agent(rc=rc)
 
-    def later(self, name="away.tried"):
-        old = time.time() - 600
+    def later(self, name="away.tried", ago=600):
+        old = time.time() - ago
         os.utime(os.path.join(self.t, "state", name), (old, old))
 
     def facts(self):
@@ -364,6 +364,94 @@ class TestTheDisk(Agent):
         self.run_agent()
         self.assertEqual((self.disk(), self.read("state/away.slot"), self.facts()["away_to"]),
                          ({"0": "password", "1": "home", "30": "away-new"}, "30\n", hashlib.sha256(self.text(AWAY_2).encode()).hexdigest()[:12]))
+
+    def image(self, args="root=UUID=0 rd.neednet=1 ip=dhcp quiet rd.neednet=1 ip=dhcp\n"):      # (by the image and by its install media: a call takes one of each)
+        for name in ("cmdline", "kargs"):
+            self.w(name, args)
+        self.w("bin/rpm-ostree", """#!/bin/sh
+[ "$*" != kargs ] || { [ ! -e %s/silent ] || { echo away >&2; exit 1; }; cat %s/kargs; exit 0; }
+echo "$*" >> %s/did; [ ! -e %s/refuses ] || { echo busy >&2; exit 1; }
+sed -i 's/ rd.neednet=1//; s/ ip=dhcp//' %s/kargs
+""" % ((self.t,) * 5), 0o755)
+        self.w("bin/systemctl", "#!/bin/sh\n[ \"$1\" != is-system-running ] || echo running\n", 0o755)
+        self.w("bin/ostree", "#!/bin/sh\n[ \"$*\" = 'admin status' ] && cat %s/status\n" % self.t, 0o755)
+        self.w("status", "* default aaa.0\n    origin: new\n  default ccc.0 (rollback)\n")
+        self.w("booted", "")
+        self.script = self.script.replace("/proc/cmdline", self.t + "/cmdline").replace("/run/ostree-booted", self.t + "/booted").replace(
+            "/run/ostree/staged-deployment", self.t + "/staged")
+
+    def test_an_os_image_that_starts_the_network_itself_needs_no_kernel_arguments(self):
+        """With them every start waited for a network after the typed password too, and `bind` or the image before had set them."""
+        self.image()
+        self.run_agent()
+        self.assertEqual(self.read("did"), "")                      # (no part in its boot system: it needs them)
+        os.makedirs(self.t + "/run/kiwi-away")
+        self.w("silent", "")
+        self.run_agent()
+        self.assertEqual(self.read("did"), "")
+        self.assertIn("its boot still waits for a network without one: away", self.read("logged"))
+        os.remove(self.t + "/silent")
+        self.w("refuses", "")
+        self.later("kargs.tried", 90000)
+        self.run_agent()
+        self.run_agent()
+        self.assertEqual(self.read("did"), "kargs --delete-if-present=rd.neednet=1 --delete-if-present=ip=dhcp\n")
+        self.assertIn("its boot still waits for a network without one: busy", self.read("logged"))
+        os.remove(self.t + "/refuses")
+        for _ in range(3):                                          # (once, also before the restart that it counts from)
+            self.later("kargs.tried", 90000)
+            self.run_agent()
+        self.assertEqual((self.read("did").count("\n"), self.read("logged").count("its boot no longer waits for a network")), (3, 1))
+        self.assertEqual(self.read("kargs"), "root=UUID=0 quiet\n")
+
+    def test_another_image_at_the_next_start_keeps_the_kernel_arguments(self):
+        """rpm-ostree changes those of the next start: an older image, or one without the part, needs them to open its disk."""
+        self.image()
+        os.makedirs(self.t + "/run/kiwi-away")
+        self.w("staged", "")
+        self.run_agent()
+        os.remove(self.t + "/staged")
+        now = self.read("status")
+        for status in ("  default ccc.0 (pending)\n* default aaa.0\n", ""):          # (gone back to, or chosen; no answer)
+            self.w("status", status)
+            self.run_agent()
+        self.w("status", now)
+        os.remove(self.t + "/booted")
+        self.run_agent()
+        self.assertEqual(self.read("did"), "")
+        self.w("booted", "")
+        self.run_agent()
+        self.assertEqual(self.read("kargs"), "root=UUID=0 quiet\n")
+
+    def test_kernel_arguments_that_are_not_the_agents_stay(self):
+        """A computer whose disk is not bound has them from somebody else; a fixed address is a person's; and what was taken once and set again is too."""
+        os.makedirs(self.t + "/run/kiwi-away")
+        for args in ("my.rd.neednet=1 xip=dhcp", "rd.neednet=1 ip=192.0.2.9::192.0.2.1:255.255.255.0::eno1:none", "rd.neednet=1", "ip=dhcp",
+                     "rd.neednet=1 ip=dhcp ip=192.0.2.9::192.0.2.1:255.255.255.0::eno1:none"):
+            self.image("root=UUID=0 %s quiet\n" % args)
+            self.run_agent()
+        self.image()
+        slot = self.read("state/unlock.slot")
+        os.remove(self.t + "/state/unlock.slot")
+        self.run_agent()
+        self.assertEqual(self.read("did"), "")
+        self.w("state/unlock.slot", slot)
+        self.run_agent()
+        did = self.read("did")
+        self.assertEqual(self.read("kargs"), "root=UUID=0 quiet\n")
+        self.image()
+        self.later("kargs.tried", 90000)
+        self.run_agent()
+        self.assertEqual(self.read("did"), did)
+
+    def test_arguments_that_stay_are_not_taken_again_and_again(self):
+        """By the image itself, for one: rpm-ostree says yes and they are still there."""
+        os.makedirs(self.t + "/run/kiwi-away")
+        self.image()
+        self.w("bin/rpm-ostree", self.read("bin/rpm-ostree").replace("sed -i", ": sed -i"), 0o755)
+        self.run_agent()
+        self.assertEqual(self.read("did").count("\n"), 1)
+        self.assertIn("without one: rpm-ostree kept them", self.read("logged"))
 
     def test_an_os_image_without_the_part_gets_no_slot(self):
         """Clevis there asks for both slots in turn, the first time before there is a network: at home the public port opened the disk (lab)."""

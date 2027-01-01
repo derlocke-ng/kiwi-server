@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Use empty disk (docs/design/disks.md, "New machines"): a new machine with seven more disks, two of them empty, on a virtual machine.
+"""Use empty disk (docs/design/disks.md, "New machines"): a new machine with seven more disks, two of them empty, and an empty USB disk, on a virtual machine.
 
     tests/drills/first-disk-vm.py up debian13|ubuntu2604|coreos
     tests/drills/first-disk-vm.py never | used | restart | cut
@@ -7,10 +7,11 @@
     tests/drills/first-disk-vm.py down
 
 What each step proves, a PASS or FAIL line per check:
-  never    which disk the first apply takes, decided on the machine and then stopped: the largest empty one; none when there are only
-           disks with a filesystem, in LUKS, with a partition table alone, of LVM and with a few bytes in the middle; none with the
-           switch off, for a machine that was adopted, restored, moved or applied before, with Data disks or an app folder of a
-           person's own, or with files in an app folder. Every disk holds what it held
+  never    which disk the first apply takes, decided on the machine and then stopped: the largest empty one that is not on USB (Debian's
+           cloud kernel does not see that one). None when there are only disks with a filesystem, in LUKS, with a partition table
+           alone, of LVM and with a few bytes in the middle; none with the switch off; none for a machine that was adopted, restored,
+           moved or applied before, with Data disks or an app folder of a person's own, or with files in an app folder. Every disk
+           holds what it held
   used     the real first apply: one filesystem on the largest empty disk, its line in the network's file, the apps' data there; the
            other six disks byte for byte as before; a second apply changes nothing
   restart  the same after a restart
@@ -33,8 +34,8 @@ dd.VM = os.environ.get("KIWI_DATADISK_VM", "hdisk-new")           # (another nam
 dd.MAC, dd.MEMORY, dd.SYSTEM = "52:54:00:d1:5d:%02x" % (zlib.crc32(dd.VM.encode()) % 256), 4096, "20G"
 WITH = {"KIWIFS": "a filesystem", "KIWILUKS": "LUKS", "KIWITABLE": "a partition table alone", "KIWILVM": "LVM", "KIWIBYTES": "16 bytes in the middle"}
 EMPTY = ("KIWIEMPTY1", "KIWIEMPTY2")
-dd.DISKS = [("vd" + "bcdefgh"[i], "virtio", serial, "") for i, serial in enumerate([*WITH, *EMPTY])]
-dd.SIZES = dict({k: "3G" for k in WITH}, KIWIEMPTY1="2G", KIWIEMPTY2="1G")
+dd.DISKS = [("vd" + "bcdefgh"[i], "virtio", serial, "") for i, serial in enumerate([*WITH, *EMPTY])] + [("sdu", "usb", "KIWIUSB", "")]
+dd.SIZES = dict({k: "3G" for k in WITH}, KIWIEMPTY1="2G", KIWIEMPTY2="1G", KIWIUSB="4G")
 D, V, VM, HOST, FLEET, check, say, on, vm, wait = dd.D, dd.V, dd.VM, dd.HOST, dd.FLEET, dd.check, dd.say, dd.on, dd.vm, dd.wait
 sys.path.insert(0, os.path.join(dd.ROOT, "lib"))
 APPS = ("kn-nginx", "kn-paste", "kn-backup-server")
@@ -78,7 +79,18 @@ def plain(h, _d):
 
 
 def sums(*serials):
-    return {s: vm("dd if=/dev/disk/by-id/virtio-%s bs=4M iflag=direct 2>/dev/null | sha256sum" % s, 300)[1].split()[0] for s in serials}
+    """What each disk holds, read past the cache (Ubuntu 26.04's own dd cannot do that on every disk; GNU's is gnudd there)."""
+    out = {}
+    for s in [*serials, *(["KIWIUSB"] if usb() else [])]:
+        got = vm("bash -c %s 3>&1" % dd.shlex.quote("$(command -v gnudd || echo dd) if=$(ls /dev/disk/by-id/*%s* | head -n 1) bs=4M iflag=direct 2>/dev/null | tee >(wc -c >&3) | sha256sum" % s), 300)[1].split()
+        if str(int(dd.SIZES[s][:-1]) * 1024 ** 3) not in got:
+            raise SystemExit("the disk %s was not read whole: %s" % (s, got))
+        out[s] = next(x for x in got if len(x) == 64)
+    return out
+
+
+def usb():
+    return vm("ls /dev/disk/by-id/usb-*KIWIUSB*")[0] == 0
 
 
 def fill():
@@ -89,7 +101,7 @@ mkfs.ext4 -q -F -L letters ${d}FS; mount ${d}FS /mnt; echo old > /mnt/old; umoun
 printf x | cryptsetup luksFormat --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file - ${d}LUKS
 echo 'label: gpt' | sfdisk -q ${d}TABLE
 pvcreate -q ${d}LVM >/dev/null
-printf 'sixteen letters.' | dd of=${d}BYTES bs=1 seek=$((3 * 512 * 1024 * 1024)) conv=notrunc 2>/dev/null
+printf 'sixteen letters.' | $(command -v gnudd || echo dd) of=${d}BYTES bs=1 seek=$((3 * 512 * 1024 * 1024)) conv=notrunc 2>/dev/null
 sync; udevadm settle""", 900)
     check(rc == 0, "five disks that are not empty: " + ", ".join(WITH.values()), out)
 
@@ -160,6 +172,10 @@ def never():
     b, said, took = decide("the switch on")
     check(b.get("mounts") == [LINE] and b["node"].get("docker_dir") == "/mnt/data/docker" and "auto_data_disk" not in b,
           "a new machine: the largest empty disk, its line and the apps' folder in the network's file, the switch gone (%.0f s)" % took, (b, said[-400:]))
+    if usb():
+        check(b.get("mounts") == [LINE], "and not the USB disk, which is empty and larger")
+    else:
+        say("      the system does not see the USB disk")
     disks(False, "vdg", "vdh")
     b, said, took = decide("no empty disk")
     check(none(b), "only disks with data (%s): none is taken (%.0f s)" % (", ".join(WITH.values()), took), (b, said[-400:]))
@@ -194,7 +210,7 @@ def whole(words):
     check(wait(lambda: running() == sorted(APPS), 300) is not None, "%s: its apps run" % words, vm("podman ps -a")[1])
     rc, out = vm("findmnt -rno TARGET,SOURCE,FSTYPE /mnt/data; ls /mnt/data/docker | tr '\\n' ' '; echo; ls -A /home/user/docker 2>/dev/null | wc -l; lsblk -rno NAME,FSTYPE /dev/disk/by-id/virtio-KIWIEMPTY1; "
                  "podman inspect -f '{{range .Mounts}}{{.Source}} {{end}}' %s" % " ".join(APPS))
-    check(rc == 0 and out.startswith("/mnt/data ") and " xfs" in out.splitlines()[0] and out.splitlines()[2] == "0" and "/mnt/data/docker/kn-backup-server/data" in out,
+    check(rc == 0 and out.split()[0] in ("/mnt/data", "/var/mnt/data") and " xfs" in out.splitlines()[0] and out.splitlines()[2] == "0" and "/mnt/data/docker/kn-backup-server/data" in out,
           "%s: one filesystem on the largest empty disk, the apps' folders there, none in /home/user/docker" % words, out)
     say("      " + out.replace("\n", "\n             "))
 

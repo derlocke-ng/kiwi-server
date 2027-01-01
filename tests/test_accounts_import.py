@@ -89,6 +89,14 @@ class ImportPlacesTest(unittest.TestCase):
         self.assertEqual((form["do"], form["fields"][0]["name"], form["fields"][0]["file"]), ("account-import", "csv", True))
         self.assertIn({"label": "Import CSV…", "line": "Many accounts at once, with groups", "do": "accounts:import"},
                       ui.accounts({"available": True, "people": []})["menu"])
+
+    def test_no_answer_is_not_no_accounts(self):
+        """The accounts did not answer: nobody knows whether there are any, and an admin took the line for a loss."""
+        from kiwiserver import ui
+        for error, rows in (("", ["No accounts yet"]), ("The accounts did not answer.", [])):
+            group = next(p for p in ui.accounts({"available": True, "people": [], "error": error})["parts"] if p.get("title") == "Accounts")
+            self.assertEqual([r["title"] for r in group["rows"]], rows)
+            self.assertEqual([b["label"] for b in group["buttons"]], ["Invite code…", "New account…"])
         got = ui.account_imported_place([{"name": "jonas", "groups": ["computers"], "link": "https://id/reset?t=J"},
                                          {"name": "anna", "groups": ["computers"], "exists": True},
                                          {"name": "lena", "groups": [], "link": "https://id/reset?t=L", "failed": ["tech"]}])

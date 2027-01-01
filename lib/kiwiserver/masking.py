@@ -185,6 +185,7 @@ def _plain_token(tok, before):
     return sum(c in "aeiouAEIOU" for c in core) / letters >= 0.35    # letters alone: as many vowels as words have
 
 
+EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"       # the SHA-256 of nothing at all (the role's look at a disk)
 _SUMS = re.compile(r"""# (?:sum [0-9./]+|minimum)(?: [0-9a-f]{64})*\Z|"""
                    r"""\s*if \(kind != "live"\) sum\["[0-9./]+"\] = kind == "minimum" \? "[0-9a-f]{64}" : "[0-9a-f]{64}"\Z""")
 
@@ -192,7 +193,7 @@ _SUMS = re.compile(r"""# (?:sum [0-9./]+|minimum)(?: [0-9a-f]{64})*\Z|"""
 def _plain(m, text):
     """Whether a match of _TOKEN is no secret. The VPN server's access rules (groups.rules) carry checksums of themselves, on lines
     that hold nothing else, and its start.sh the two of the rules it adds itself."""
-    if _plain_token(m.group(0), text[max(0, m.start() - 24):m.start()]):
+    if m.group(0) == EMPTY or _plain_token(m.group(0), text[max(0, m.start() - 24):m.start()]):
         return True
     start, end = text.rfind("\n", 0, m.start()) + 1, text.find("\n", m.end())
     return bool(_SUMS.match(text[start:end if end >= 0 else len(text)]))

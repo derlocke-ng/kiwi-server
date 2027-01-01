@@ -303,11 +303,12 @@ def enabled_again(kept, name, pid):
     return any(who["name"] == name and i in active for k in ("gone", "back") for i, who in (kept.get(k) or {}).items())
 
 
-def pending_ends(kept, found, name, pid, waiting=()):
+def pending_ends(kept, found, name, pid, waiting=(), opened=None):
     """Apps still missing confirmation for this account. Older offboardings kept only the name.
-    A missing script is not a sign-out. The control pages are already excluded by apps()."""
+    A missing script is not a sign-out. Only a current reply can say what is still open (`opened`)."""
     # Switching a module off removes it from the next pass, even if it still holds sessions.
-    keys = sorted(set(waiting) | {"%s/%s" % (h.name, app) for h, app in found})
+    known = {"%s/%s" % (h.name, app) for h, app in found}
+    keys = sorted(set(waiting) | known)
     ids = {i for i, who in (kept.get("gone") or {}).items() if (i == pid if pid else who["name"] == name)}
     asked = kept.get("asked") or {}
     if not ids or ids.intersection(kept.get("again") or ()) or any(
@@ -316,8 +317,14 @@ def pending_ends(kept, found, name, pid, waiting=()):
     want, left = _sum(kept), []
     for key in keys:
         a = (kept.get("apps") or {}).get(key) or {}
-        if a.get("state") != "ok" or _told(a) != want or ids.intersection(a.get("open") or {}):
+        if key not in known or a.get("state") != "ok" or _told(a) != want:
             left.append(key)
+            continue
+        reasons = {a["open"][i] for i in ids.intersection(a.get("open") or {})}
+        if reasons:
+            left.append(key)
+            if opened is not None and len(reasons) == 1:
+                opened[key] = reasons.pop()
     return left
 
 

@@ -6068,8 +6068,8 @@ def offboard_place(v):
 
 
 def _offboard_state(name, rec):
-    def signouts(s):
-        return s["key"] == "account" and s["state"] in ("begun", "failed") and "disabled" in s
+    def checking_account(s):
+        return s["key"] == "account" and s["state"] in ("begun", "failed")
 
     def line(s):
         said, kind = OFFBOARD_STATES[s["state"]]
@@ -6085,14 +6085,14 @@ def _offboard_state(name, rec):
         elif kindof == "controller" and s["state"] == "waiting":
             sub = "Refused. Removed after the job that runs"
         waits, error = s.get("waits") or [], str(s.get("error") or "")
-        if s["state"] == "failed":
+        if checking_account(s):
+            sub, rest = beside(error or s.get("why"), 50)
+        elif s["state"] == "failed":
             sub, rest = beside(error)       # (whole in the line, or behind the ⓘ; where it is about names, the line has some of them)
             if rest and s.get("pins") and error.startswith("Still"):
                 sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
             elif rest and waits:
                 sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
-        if signouts(s):
-            sub, rest = beside(error or s.get("why"))
         elif s["state"] == "begun" and s.get("disk_waits") and (kindof == "luks" or not waits):
             sub = "Waiting for the old disk password to be removed."
         elif s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
@@ -6135,14 +6135,25 @@ def _offboard_state(name, rec):
             rotations.extend(row(desk, why, lines=0) for desk, why in (step.get("disk_waits") or {}).items())
     access = []
     for s in ends:
-        access.append(line(s))
-        if signouts(s) and s.get("waits") and not access[-1]["sub"]:
-            from . import people
-            access[-1].update(sub="Kiwi will retry the sign-outs below.", info="")
+        main = line(s)
+        access.append(main)
+        if not checking_account(s):
+            continue
+        actions = s.get("actions") or {}
+        if s.get("disabled") is not None and s.get("waits") and (actions or not main["sub"]):
+            from . import offboard, people
+            if (s.get("error") or s.get("why")) == offboard.signout_words(s["waits"]):
+                main.update(sub="", info="")  # Only the retry list itself is replaced by the rows.
+            if not main["sub"]:
+                main["sub"] = "Kiwi will retry the sign-outs below."
             for key in s["waits"]:
                 host, _, app = key.partition("/")
-                sub, info = beside("Kiwi will retry on %s." % host)
+                retry = "Kiwi will retry on %s." % host
+                sub, info = (actions[key], retry) if key in actions else beside(retry, 50)
                 access.append(row(people.TITLES.get(app, app), sub, info=info))
+        # A long reply from the accounts can lose whole sentences in an info bubble.
+        if main["info"] and len(s.get("error") or "") > TEXT_LIMITS["info"]:
+            main.update(value=s["error"], info="")
     parts = [group("Access", access), group("Rotate", rotations, info=OFFBOARD_INFO)]
     for title, which, more in (("Users in the apps", "users", {"desc": USERS_DESC, "info": USERS_INFO}), ("Who takes over?", "take", {"info": GIVES_INFO}), ("By hand", None, {})):
         rows = [line(s) for s in gives if which == "take"] + [row(h["title"], h["why"], lines=0, pills=[("done", "ok")] if h["done"] else [], buttons=hand(h), info=info_of(h.get("info")))

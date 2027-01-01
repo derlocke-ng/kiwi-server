@@ -11819,6 +11819,9 @@ def cmd_client(args):
     agent that reports to the control node."""
     import yaml
     from . import clientagent, controlsync, machtable
+    logins = getattr(args, "logins", None)
+    if logins and (args.action != "remove" or not args.ssh):
+        raise KiwiError("Use --logins with desktop remove --ssh.")
     if getattr(args, "values", None) and args.action != "set":
         raise KiwiError("KEY=VALUE goes with set: kiwi-server desktop set %s NAME KEY=VALUE…" % typed_path(args.fleet))
     tunnel, choice = getattr(args, "tunnel", None), getattr(args, "tunnel_choice", None)
@@ -12034,8 +12037,30 @@ def cmd_client(args):
             ca = ""
             with contextlib.suppress(OSError, ValueError):
                 ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
-            said = remote.run(args.ssh, clientagent.leave_there(name, agentmod.url(fleet, ms) or "", ca)).decode(errors="replace").strip()
-            if said != "leaves":
+
+            def there(choice):
+                script = clientagent.leave_there(name, agentmod.url(fleet, ms) or "", ca, logins=choice)
+                return remote.run(args.ssh, script).decode(errors="replace").strip()
+
+            # Both calls check the computer and its network. Only the second starts the detached job.
+            said = there("check")
+            how, _, words = said.partition("\n")
+            if how == "ask" and not logins:
+                if not sys.stdin.isatty():
+                    raise KiwiError("Nothing changed. Run sudo kiwi-client-agent leave on the desktop or use --logins remove or --logins keep.")
+                print(words, file=sys.stderr)
+                try:
+                    answer = input("Answer yes or no. ").strip().lower()
+                except EOFError:
+                    raise KiwiError("Nothing changed because the agent received no answer.") from None
+                if answer not in ("yes", "y", "no", "n", ""):
+                    raise KiwiError("Nothing changed. Answer yes or no.")
+                logins = "remove" if answer in ("yes", "y") else "keep"
+            if how == "keep" and words:
+                util.say(words)
+            if how in ("ask", "keep"):
+                said = there("keep" if how == "keep" else logins)
+            if how not in ("ask", "keep") or said != "leaves":
                 why = ("%s has no /etc/kiwi-client/conf: it is not known to be %s" % (args.ssh, name) if not said else
                        "kiwi-client-agent on %s is missing or too old to leave the network" % args.ssh if said == "old" else
                        "%s is a desktop %s that knows neither this network's control page nor its CA (it reports to %s)" % (
@@ -18906,6 +18931,7 @@ def build_parser():
     s.add_argument("--admin-key", metavar="FILE", help="iso: an SSH public key: a local admin user `kiwi` who logs in by it only "
                                                        "(the admin's SSH key), and sshd on")
     s.add_argument("--ssh", metavar="USER@ADDR", help="install, remove: on another desktop, over SSH")
+    s.add_argument("--logins", choices=("remove", "keep"), help="Choose whether desktop remove --ssh removes network logins and admin rights.")
     s = sub("qr", cmd_qr); s.add_argument("file", help="a device's WireGuard config")
     s.add_argument("--png", action="store_true", help="a PNG image on standard output")
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")

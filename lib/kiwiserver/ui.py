@@ -4013,6 +4013,8 @@ DEVICE_COLS = (("name", "DEVICE", ""), ("group", "GROUPS", "Its VPN groups: what
 DESKTOP_COLS = (("name", "DESKTOP", ""), ("state", "STATE", ""), ("box", "VM HOST", ""), ("os", "OPERATING SYSTEM", ""),
                 ("vpn", "VPN", ""), ("disk", "DISK", ""), ("updates", "OS UPDATES", ""), ("menu", "", ""))
 DEVICES_INFO = ("WireGuard peers. Remove revokes a peer at once.")
+DESKTOP_REMOVE = ("The network refuses its reports and takes it off the VPN. Network logins and admin rights stay on the desktop. "
+                  "To remove them, cancel and choose Unenrol in Kiwi Agent on the desktop first.")
 DESKTOPS_INFO = ("Enrolled via Kiwi Agent: CA, VPN, updates; reports every minute.")
 DESKTOP_STATES = {"on": ("Reporting", "ok"), "away": ("Away", "dim"), "never": ("Not enrolled", "dim")}
 
@@ -4209,7 +4211,7 @@ def desktop_row(d, masters=(), now=None):
         menu.insert(0, {"label": "Unlock disk", "line": UNLOCK_PC, "do": "run:unlock:%s" % d["name"]})
     menu += device_person_menu(d) + [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:%s" % d["name"]},
              {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:%s" % d["name"], "apart": True,
-              "ask": ["Remove %s?" % d["name"], "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}]
+              "ask": ["Remove %s?" % d["name"], DESKTOP_REMOVE, "Remove"]}]
     return {"name": d["name"], "sub": " · ".join(x for x in ("managed desktop" if kind == "managed" else "", d.get("person") or "", host) if x), "tags": [],
             "go": "/desktops/%s" % d["name"], "mark": ("desktop", d["name"]), "cells": cells, "menu": menu}
 
@@ -4691,7 +4693,7 @@ def desktop_place(v, tab="overview", now=None):
                   "ask": ["New LUKS password", desk_luks_new_ask(name), "New LUKS password"]}]
                 if clientagent.disk_by_network(block) else [])
              + [{"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:" + name, "apart": True,
-                       "ask": ["Remove %s?" % name, "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}],
+                       "ask": ["Remove %s?" % name, DESKTOP_REMOVE, "Remove"]}],
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/desktops/%s?tab=%s" % (name, k)} for k, t, i in DESK_TABS]}
     # (the page's own line on top of each tab: what was just done, an enrolment code made)
     waits = [] if locked or not (rep or {}).get("waits") else [{

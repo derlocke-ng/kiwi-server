@@ -162,7 +162,7 @@ ACTIONS = {
         "iso": ("<name>", "its install media: the desktop joins at its first start",
                 "--system --container --base --output --days --keymap --timezone --luks-password-file --admin-key "
                 "--cache --toolchain --image --verbose"),
-        "remove": ("<name>", "unenroll it: its reports are refused, its place on the VPN is gone", "--ssh"),
+        "remove": ("<name>", "unenroll it: its reports are refused, its place on the VPN is gone", "--ssh --logins"),
         "policy": ("<name>", "its Clevis policy, as JSON", ""),
         "joined": ("<name>", "", ""),
     },

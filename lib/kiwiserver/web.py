@@ -1093,7 +1093,7 @@ without your VPN. <a href="/access#tor">Onion services and client authorization<
 <div class="pop" role="menu"><form method="post" action="/desktops/{{ d.name }}/join">{{ tok }}<button class="mi" role="menuitem">{{ item("Enrolment code…", "A new one-time code for Kiwi Agent on it") }}</button></form>
 <form method="post" action="/desktops/{{ d.name }}/media">{{ tok }}<button class="mi" role="menuitem">{{ item("Make install media", inst_words ~ ": an encrypted install that enrols it, about 1.3 GB") }}</button></form>
 <a class="mi" role="menuitem" href="/desktops/{{ d.name }}?tab=settings#install">{{ item("Install settings", "What its install media install") }}</a>
-<form method="post" action="/desktops/{{ d.name }}/remove" onsubmit="return confirm('Remove {{ d.name }}? The network refuses its reports from now on, and it is taken off the VPN.')">{{ tok }}
+<form method="post" action="/desktops/{{ d.name }}/remove" onsubmit="return confirm('Remove {{ d.name }}? {{ uimod.DESKTOP_REMOVE }}')">{{ tok }}
 <button class="mi" role="menuitem">{{ item("Remove…", "Its reports are refused, and it goes off the VPN") }}</button></form></div></details>{% endblock %}{% block main %}
 <p class="lead"><span class="badge {{ d.level if d.level != 'dim' }}">{{ deskword(d.state) }}</span><span>{{ d.kind }}{% if f.os %} · {{ f.os }}{% endif %} · at {{ d.site }}{% if d.line %} · {{ d.line }}{% endif %}</span></p>
 {% if said %}<p class="banner ok">{{ said }}</p>{% endif %}{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -1608,7 +1608,7 @@ installed operating system: one on a portable disk shows the hardware it runs on
 <button class="mi" role="menuitem">{{ item("Apply profile", "Reapply CA and VPN") }}</button></form>{% endif %}
 <form method="post" action="/devices/computer-join">{{ tok }}<input type="hidden" name="name" value="{{ c.name }}">
 <button class="mi" role="menuitem">{{ item("Enrolment code…", "A new one-time code for Kiwi Agent on it") }}</button></form>
-<form method="post" action="/desktops/{{ c.name }}/remove" onsubmit="return confirm('Remove {{ c.name }}? The network refuses its reports from now on, and it is taken off the VPN.')">{{ tok }}
+<form method="post" action="/desktops/{{ c.name }}/remove" onsubmit="return confirm('Remove {{ c.name }}? {{ uimod.DESKTOP_REMOVE }}')">{{ tok }}
 <button class="mi" role="menuitem">{{ item("Remove…", "Its reports are refused, and it goes off the VPN") }}</button></form></div></details></td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 <details><summary>Lost device</summary><p class="muted">Remove it here. From that moment it cannot reach

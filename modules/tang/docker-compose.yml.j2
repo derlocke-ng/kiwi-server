@@ -47,8 +47,9 @@ services:
   {{ container_prefix }}-tang-{{ ring }}-public:
     image: {{ image }}
     container_name: {{ container_prefix }}-tang-{{ ring }}-public
-    # (a backup from before this part was there has no folder for it, and a restore takes it away)
-    x-kiwi-check: /usr/bin/mkdir -p {{ docker_dir }}/{{ container_prefix }}-tang/{{ ring }}-public
+    # (a backup from before this part was there has no folder for it, and a restore takes it away. Made beside the machines' one only: where
+    # that is missing, a disk is not mounted)
+    x-kiwi-check: /usr/bin/test -d {{ docker_dir }}/{{ container_prefix }}-tang/{{ ring }} && /usr/bin/mkdir -p {{ docker_dir }}/{{ container_prefix }}-tang/{{ ring }}-public
     entrypoint: ["/bin/sh"]
     command: ["/public.sh"]
     environment:

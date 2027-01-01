@@ -936,6 +936,26 @@ class TestPeople(unittest.TestCase):
         n.hosts[:] = [host("fig", "cloud")]                 # nor when the accounts app is gone with it
         self.assertEqual(people.everybody({"people": {"apps": {"fig/cloud": {"state": "waiting"}}}}, own=False)["waiting"], [])
 
+    def test_retry_signouts_before_the_first_receipt(self):
+        from unittest import mock
+        c, runs = self.control(), []
+        c.people_soon = lambda: runs.append(c.now)
+        c.people_access = lambda: {}
+        step = {"key": "account", "disabled": NOW, "waits": None}
+        c.offboarding = mock.Mock()
+        c.offboarding.return_value.under_way.return_value = [{"steps": [step]}]
+        c._people_looked = NOW
+        for state in ("begun", "failed"):
+            step["state"] = state
+            c.now += people.AGAIN_WAITING - 1
+            c.people_tick()
+            c.now += 1
+            c.people_tick()
+        step.update(disabled=None, waits=[])
+        c.now += people.AGAIN_WAITING
+        c.people_tick()
+        self.assertEqual(runs, [NOW + 300, NOW + 600])
+
     def test_the_control_node_looks_again_soon_when_it_could_not_look(self):
         from unittest import mock
         from kiwiserver import control

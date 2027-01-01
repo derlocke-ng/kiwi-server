@@ -145,7 +145,7 @@ class TestTheDisk(Agent):
     def facts(self):
         """What its report says of its disk."""
         at = clientagent.FACTS.replace("/var/lib/kiwi-client", self.t + "/state").replace("/run/kiwi-away", self.t + "/run/kiwi-away")
-        lines = [x for x in at.splitlines() if "bound_to" in x or "away_" in x]
+        lines = [x for x in at.splitlines() if "bound_to" in x or "away_" in x or "echo \"unlock " in x]
         said = subprocess.run(["bash", "-c", "\n".join(lines).replace("%%", "%")], capture_output=True, text=True, env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"])).stdout
         return clientagent.parse(said)
 
@@ -245,6 +245,11 @@ class TestTheDisk(Agent):
                 have = self.disk()
                 self.assertEqual((have["0"], have["31"], self.read("state/away.slot")), ("password", "away", "31\n"))
                 self.assertEqual((sorted(set(have) - {"0", "31"}), self.read("state/unlock.slot")), (left, home + "\n"))
+
+    def test_the_agent_reports_a_removed_home_slot(self):
+        self.profiled(home=None)
+        self.assertEqual(self.disk(), {"0": "password"})
+        self.assertEqual(self.facts().get("unlock"), "unbound")
 
     def test_the_slot_for_away_is_no_other_way_in(self):
         """Its key answers nobody On demand, and it goes with its switch: a disk with nothing else keeps its binding for home."""
@@ -408,7 +413,9 @@ class TestTheDisk(Agent):
         self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
         for f in ("adv", "signed"):                                                          # (the masters' port answers)
             self.w(f, "x\n")
+        self.w("bin/timeout", '#!/bin/sh\n[ "$3" != decrypt ] || echo "$1" >> %s/waits\nexec /usr/bin/timeout "$@"\n' % self.t, 0o755)
         self.profiled(home=HOME_2, away=AWAY)
+        self.assertEqual(len(self.read("waits").split()), 1)
         self.assertEqual(self.disk()["2"], "home-new")
         self.assertEqual(self.read("state/unlock.slot"), "2\n")
         self.assertEqual(sorted(self.disk().values()), ["away", "home-new", "password"])     # (bound again once home's old one was gone)

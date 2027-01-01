@@ -6846,7 +6846,7 @@ def make_app(control: Control):
             whole = yaml.safe_load(util.read_text(os.path.realpath(control.fleet_path))) or {}
             rings_here, ring_gaps = machtable.rings_of(whole), machtable.ring_gaps(whole)
         except (OSError, ValueError, yaml.YAMLError):
-            rings_here, ring_gaps = [], {}
+            rings_here, ring_gaps = None, {}
         links = ", ".join(v.get("link") or "" for v in f.get("vpn") or [] if v.get("link"))
         conf = os.path.join(control.fleet_dir, "secrets", "devices", name + ".conf")
         agent = str(f.get("agent") or "0")
@@ -6897,7 +6897,7 @@ def make_app(control: Control):
                     vpn_place=("yes, as %s" % name) if os.path.isfile(conf) else ("its report shows the tunnel %s" % links) if links else "none",
                     desk_tunnel=clientagentmod.tunnel_shown(block) or ("", False),
                     ks_added=machtable.added_mode(conf),
-                    rings=rings_here, desk_rings=[str(r) for r in un.get("rings") or []],
+                    rings=rings_here or [], desk_rings=[str(r) for r in un.get("rings") or []],
                     **kw)
 
     def regroup(name, form, who):

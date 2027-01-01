@@ -45,6 +45,26 @@ class WordsTest(unittest.TestCase):
            {"time": "2026-12-18T09:00:00+0100", "user": "carlas-pc", "what": "logins shown", "hosts": ["fig"]},
            {"time": "2026-12-01T09:00:00+0100", "user": "account:carla", "what": "LUKS password shown", "hosts": ["fig"]}]
 
+    def test_only_pending_signouts_point_to_rows_below(self):
+        error = "Kiwi could not finish signing this person out because the account was enabled again."
+        def rows(**values):
+            step = dict({"key": "account", "title": "Account", "state": "failed", "error": error, "disabled": 10}, **values)
+            return ui._offboard_state("carla", {"steps": [step], "hand": []})[0]["rows"]
+
+        for waits in (None, []):
+            with self.subTest(waits=waits):
+                one, = rows(disabled=None, waits=waits)
+                self.assertNotIn("below", one["sub"])
+                self.assertEqual(one["info"], error)
+        pending = ["fig/cloud", "lime/git"]
+        with self.subTest("finished"):
+            self.assertEqual(len(rows(state="ok", waits=pending)), 1)
+        for state in ("begun", "failed"):
+            one, cloud, git = rows(state=state, waits=pending)
+            self.assertIn("below", one["sub"])
+            self.assertEqual([cloud["sub"], git["sub"]], ["Kiwi will retry on fig.", "Kiwi will retry on lime."])
+        self.assertNotIn("below", rows(error="", waits=None)[0]["sub"])
+
     def test_what_the_log_says_they_saw(self):
         seen = offboard.knew("carla", ["carlas-pc"], self.LOG)
         self.assertEqual((seen["luks"], seen["logins"]), ({"fig": "2026-12-20"}, {"fig": "2026-12-18"}))

@@ -4960,7 +4960,8 @@ class Control:
         # A cut before the first receipt leaves no "waiting" answer in App access.
         elapsed = self.clock() - self._people_looked
         if elapsed >= 3600 or elapsed >= 300 and (s.get("waiting") or s.get("unread") or any(
-                step["key"] == "account" and step.get("waits") for r in self.offboarding().under_way() for step in r["steps"])):
+                step["key"] == "account" and step.get("waits", []) != []       # None means the apps are still unknown.
+                for r in self.offboarding().under_way() for step in r["steps"])):
             self._people_looked = self.clock()
             self.people_soon()
 
@@ -13524,22 +13525,31 @@ class Control:
         here = self._here()
         new = tangkeys.unlock_json(here, tangkeys.RENEWED)
         kept, wants = self._bound_to(), None
-        changed = dropped = False
+        dropped = False
         for row in self.clients():
             name, facts = row["name"], row.get("facts") or {}
             have = facts.get("bound_to") or (clientagent.unproved(facts) and "unproved")       # (bound by hand: On demand nobody answers it yet)
-            if row["state"] != "on" or not have or not 0 <= now - (row.get("seen") or 0) <= self.PC_BIND_FRESH:
+            if row["state"] != "on" or not 0 <= now - (row.get("seen") or 0) <= self.PC_BIND_FRESH:
                 continue
-            if wants is None:
-                wants = self._pc_wants()
-            want, more = self._pc_policy(name), self._pc_policy(name, "unlock_away")
-            if not want:
+            # Older agents count Clevis bindings. A missing checksum alone proves nothing.
+            unbound = not have and (facts.get("unlock") == "unbound" or not facts.get("unlock") and facts.get("clevis") == 0)
+            if not have and not (unbound and name in kept):
                 continue
+            if not unbound:
+                if wants is None:
+                    wants = self._pc_wants()
+                want, more = self._pc_policy(name), self._pc_policy(name, "unlock_away")
+                if not want:
+                    continue
             away = facts.get("away_to") or ""       # (its slot for away from home: a new key there, or its first one)
-            if name in new and not isinstance(new[name], list):     # cut off before every Tang server had its new key: the same again goes on
+            if unbound:
+                argv = ["unlock", self.fleet_path, name, "--lend", "--over"] if tried.pop(name, None) else None
+            elif name in new and not isinstance(new[name], list):     # cut off before every Tang server had its new key: the same again goes on
                 seen, argv = self.__dict__.setdefault("_pc_bound_asked", {}), None
                 if now - seen.get(name, -1e12) >= self.PC_BIND_AGAIN:
                     seen[name], argv = now, ["rotate", self.fleet_path, "tang", name]
+            elif have == want and (name, want) in self._pc_fallback:
+                continue       # A cached policy proves neither a new binding nor the end of a loan.
             elif have == want and (away == more or not more or facts.get("away_full") == more or awaymod.on_image(facts)):
                 lent, seen = tried.pop(name, None), self.__dict__.setdefault("_pc_bound_asked", {})
                 noted, confirmed = new.get(name), False
@@ -13571,25 +13581,33 @@ class Control:
                 argv = ["unlock", self.fleet_path, name, "--lend"] if times < self.PC_BIND_TRIES and now - at >= self.PC_BIND_AGAIN else None
                 if argv:
                     places[facts.get("place") or ""] = (now, times + 1)
+            # Only the reported home policy counts. End any loan before dropping its servers.
+            got = None if unbound else wants.get(name)
+            change = unbound or (have == want and name not in new and got and kept.get(name) != dict({"on": {}}, **got))
             if argv:
-                r = subprocess.run(list(self.kiwi) + argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
-                                   env=dict(self._app_env(), KIWI_AGENT_REPORTS=self.reports_dir), timeout=180)
-                for line in (r.stderr or "").splitlines()[-3:] if r.returncode else ():
-                    util.warn("control: the Tang key of %s: %s" % (name, line[:200]))
-                did.append(name)
-            # Only the reported home policy counts. End any loan on the old servers before dropping them.
-            if have == want and name not in new and (name, want) not in self._pc_fallback:
-                got = wants.get(name)
-                # The profile and loan can take minutes. A Save or rotation may have intervened.
-                if got and kept.get(name) != got and got == self._pc_wants().get(name) and name not in tangkeys.renewed(here):
+                # Only rotation changes the store. A slow loan can run beside jobs on other machines.
+                with self.lock if argv[0] == "rotate" else self.lock.machines([name]):
+                    if self.locked() or self.restored() is not None:
+                        break
+                    if not unbound and (got != self._pc_wants().get(name) or new.get(name) != tangkeys.unlock_json(here, tangkeys.RENEWED).get(name)):
+                        continue
+                    r = subprocess.run(list(self.kiwi) + argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
+                                       env=dict(self._app_env(), KIWI_AGENT_REPORTS=self.reports_dir), timeout=180)
+                    for line in (r.stderr or "").splitlines()[-3:] if r.returncode else ():
+                        util.warn("control: the Tang key of %s: %s" % (name, line[:200]))
+                    did.append(name)
+            if change:
+                with self.lock:
+                    # A save, rotation or store close may have intervened during the profile lookup or loan.
+                    if self.locked() or self.restored() is not None:
+                        break
+                    if not unbound and (got != self._pc_wants().get(name) or name in tangkeys.renewed(here)):
+                        continue
                     tangkeys.applied_now(here, name, got)
-                    changed = True
-                    if name in kept and set(kept[name]["rings"]) - set(got["rings"]):
+                    if unbound or name in kept and set(kept[name]["rings"]) - set(got["rings"]):
                         dropped = True
         if dropped:
             self._settle_tang()
-        if did or changed:
-            self._sync_store()
         return did
 
     def pc_bind_beside(self):
@@ -14033,7 +14051,7 @@ class Control:
             except OSError:
                 last = ""
             had = clientagent.parse(last)
-            keys = ("disk", "retired", "bound_to", "place", "near", "home", "profile", "killswitch", "network_mode", "agent")
+            keys = ("disk", "retired", "unlock", "bound_to", "away_to", "away_full", "place", "near", "home", "profile", "killswitch", "network_mode", "agent")
             if all((says.get(k) or "") == (had.get(k) or "") for k in keys) and machineagent.done_lines(body) == machineagent.done_lines(last.encode()):
                 return None
         self._reported_at["client:" + name] = self.clock()

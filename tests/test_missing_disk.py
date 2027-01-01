@@ -9,7 +9,7 @@ import test_datadisk_keys as keys
 import test_datadisk_swapped as swapped
 import test_kiwiserver
 from test_kiwiserver import write
-from kiwiserver import backup, facts, ui, util
+from kiwiserver import backup, facts, health, ui, util
 
 
 class Render(test_kiwiserver.Base):
@@ -73,8 +73,8 @@ esac
                 self.assertIn(model, p[k])
                 self.assertIn(size, p[k])
         self.assertEqual(second["way"], "file")
-        self.assertIn("Nextcloud", problems[0]["text"])
-        self.assertNotIn("Nextcloud", problems[1]["text"])
+        self.assertEqual(problems[0]["hint"], "Nextcloud is waiting.")
+        self.assertFalse(problems[1]["hint"])
 
     def test_a_virtual_disk_without_a_model_keeps_the_size_it_reports_later(self):
         at = self.p("data")
@@ -124,9 +124,20 @@ esac
                 self.assertFalse(warnings)
             else:
                 p, = warnings
-                self.assertIn("Nextcloud", p["text"])
-                self.assertIn("Immich", p["line"])
+                row, = ui.problem_rows([("fig", p)], with_host=False)
+                self.assertEqual(row["info"], "Nextcloud and Immich are waiting.")
+                self.assertLessEqual(len(row["sub"]), 50)
                 self.assertIn("not mounted" if state == "unmounted" else state, p["text"])
+
+    def test_muting_the_disk_restores_the_stopped_app_warning(self):
+        for state in ("missing", "locked", "unmounted"):
+            with self.subTest(state=state):
+                f = facts.parse("applied=yes\ndatadisks=/mnt/data %s tang|\ndatadetails=/mnt/data 0 cloud web|\n"
+                                "service=web inactive\n" % state)
+                level, problems, notes = facts.assess(f, quiet=("data-disk",))
+                self.assertEqual(level, "bad")
+                self.assertEqual([(p["key"], p["target"]) for p in problems], [("service", "web")])
+                self.assertEqual([n.quiet for n in notes if n.quiet], ["data-disk"])
 
     def test_a_running_container_can_still_be_unhealthy(self):
         f = facts.parse("applied=yes\ndatadisks=/mnt/data missing plain|\ndatadetails=/mnt/data 0 cloud web|\n"
@@ -135,32 +146,61 @@ esac
 
 
 class Words(unittest.TestCase):
+    def test_identical_disks_have_separate_messages_and_alerts(self):
+        disks = [dict(at="/mnt/data%d" % n, state="missing", model="Big Drive", size=2000000000000) for n in (1, 2)]
+        _, problems, _ = facts.assess({"applied": True, "data_disks": disks})
+        events = health.update({}, [{"name": "fig", "ok": True, "problems": problems}], [], [], 100, after=0)
+        with self.subTest("alerts"):
+            self.assertEqual(len(events), 2)
+        for disk, p in zip(disks, problems):
+            for key in ("text", "line"):
+                self.assertIn(disk["at"], p[key])
+                self.assertIn("2.0 TB Big Drive", p[key])
+
+    def test_an_unmounted_disk_is_already_unlocked(self):
+        for way in ("plain", "tang"):
+            with self.subTest(way=way):
+                p = facts.data_disk_problem({"at": "/mnt/data", "state": "unmounted", "way": way})
+                self.assertEqual([b["label"] for b in ui.problem_actions("fig", p)], ["Mute"])
+        self.assertIn("not mounted", facts.QUIETABLE["data-disk"])
+
+    def test_long_titles_are_whole(self):
+        p = facts.data_disk_problem(dict(at="/mnt/archive", state="unmounted", model="Archive (SSD)",
+                                         apps=["control", "downloader", "cloud"]))
+        for text in (p["line"], p["text"], p["hint"]):
+            self.assertEqual(text.count("("), text.count(")"))
+        self.assertIn("kiwi-server", p["text"] + p["hint"])
+
     def problem(self, state, details="", at="/mnt/data"):
         f = facts.parse("applied=yes\ndatadisks=%s %s plain|\ndatadetails=%s\n" % (at, state, details))
         p, = facts.assess(f)[1]
         self.assertEqual(p["key"], "data-disk")
         self.assertLessEqual(len(p["title"].split()), 3)
         for side in ("page", "app"):
-            self.assertEqual(ui.problem_words(p, side), (p["title"], p["text"]))
-        self.assertLessEqual(len(p["text"]), 140)
+            self.assertEqual(ui.problem_words(p, side), (p["title"], p["line"]))
+        self.assertLessEqual(len(p["line"]), 50)
+        self.assertLessEqual(len(p["text"]), ui.TEXT_LIMITS["text"])
+        self.assertLessEqual(len(p["hint"]), 50)
+        self.assertTrue(p["line"].endswith("."))
         self.assertTrue(p["text"].endswith("."))
-        return p["text"]
+        return p
 
     def test_one_sentence_for_one_app_or_ten(self):
         for apps in ("cloud", "cloud,immich,one", "cloud,immich,one,two,three,four,five,six,seven,eight"):
-            line = self.problem("unmounted", "/mnt/data 2000000000000 %s web Big Drive|" % apps)
-            self.assertIn("2.0 TB Big Drive is not mounted", line)
-            self.assertNotIn("missing", line)
-            self.assertIn("Nextcloud", line)
-            self.assertIn("waiting", line)
-            self.assertNotIn(". ", line)
+            p = self.problem("unmounted", "/mnt/data 2000000000000 %s web Big Drive|" % apps)
+            self.assertIn("2.0 TB Big Drive at /mnt/data is not mounted", p["text"])
+            self.assertNotIn(". ", p["text"])
+            self.assertIn("Nextcloud", p["hint"])
+            self.assertIn("waiting", p["hint"])
             if "," in apps:
-                self.assertIn("Immich", line)
-                self.assertIn("1 more app " if apps.count(",") == 2 else "8 more apps ", line)
+                self.assertIn("Immich", p["hint"])
+                self.assertIn("1 more app " if apps.count(",") == 2 else "8 more apps ", p["hint"])
+            else:
+                self.assertIn("Nextcloud is waiting.", p["text"])
 
     def test_never_seen_and_bad_details(self):
         for details in ("", "/mnt/data -1 cloud bad <invented>|", "/other 10 cloud web Big Drive|"):
-            self.assertEqual(self.problem("missing", details), "The data disk at /mnt/data is missing.")
+            self.assertEqual(self.problem("missing", details)["text"], "The data disk at /mnt/data is missing.")
 
     def test_long_names(self):
         at = "/" + "x" * 195
@@ -176,7 +216,7 @@ class Backup(keys.OnTheMachine):
         self.table((at, "-", "plain"))
         self.env.update(KS_FSTAB=self.t + "/fstab", KS_MOUNTINFO=self.t + "/mountinfo")
         write(self.env["KS_FSTAB"], "LABEL=archive %s auto nofail 0 2\n" % at)
-        stack = os.path.join(keys.HERE, "../roles/common/kiwi-stack")
+        installed = stack = os.path.join(keys.HERE, "../roles/common/kiwi-stack")
 
         def run(argv, **kwargs):
             script = shlex.split(argv[-1])[-1].replace("/etc/kiwi-server/disks", self.t + "/keys")
@@ -199,8 +239,18 @@ class Backup(keys.OnTheMachine):
         for line, step in zip(ran, ("unlock", "forget", "prune")):
             self.assertIn(step, line)
             self.assertTrue(line.startswith("secret "))
+        with self.subTest("missing checker"):
+            stack = self.t + "/missing"
+            with self.assertRaisesRegex(util.KiwiError, "could not check"):
+                prune()
+        stack = installed
         os.unlink(self.t + "/keys/table")
         write(self.env["KS_MOUNTINFO"], "")
+        for dry in (False, True):
+            with self.subTest(manual=True, dry=dry), self.assertRaisesRegex(util.KiwiError, r"not mounted\.$"):
+                prune(dry)
+        self.assertEqual(util.read_text(self.t + "/calls").splitlines(), ran)
+        write(self.env["KS_FSTAB"], "")
         prune(dry=True)
 
 

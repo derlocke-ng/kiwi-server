@@ -620,7 +620,7 @@ def no_mount_lines():
             "        [[ ! -s $etc/kiwi-server/disks/table ]] || ks_say 'its data disks stay as they are: this goes back to what ran before'",
             "        return 0",
             "    fi",
-            "    rm -f $etc/kiwi-server/disks/*.making",
+            "    rm -f $etc/kiwi-server/disks/*.making $etc/kiwi-server/disks/details",
             "    for f in crypttab fstab; do",
             "        grep -q '^# kiwi-server mounts: begin' $etc/$f 2>/dev/null || continue",
             "        cp -p $etc/$f $etc/$f.kiwi-new",

@@ -34,7 +34,7 @@ _STABLE = re.compile(r"^/dev/disk/by-(id|path)/[A-Za-z0-9._:-]+$")       # (what
 
 # The opener and the report check the same boot entry when a plain disk did not mount.
 PLAIN_THERE = r"""plain_there() {
-    dev=$(awk -v p="$1" '$2==p {print $1; exit}' "${KIWI_FSTAB:-/etc/fstab}" 2>/dev/null)
+    dev=$(awk -v p="$1" '$1 !~ /^#/ && $2==p {print $1; exit}' "${KIWI_FSTAB:-/etc/fstab}" 2>/dev/null)
     case "$dev" in *=*) dev=$(findfs "$dev" 2>/dev/null) ;; esac
     [ -b "$dev" ]
 }
@@ -136,9 +136,18 @@ def waiters(mounts, bundle):
             match = re.search(r"(?:^| && )/usr/local/bin/kiwi-stack mounted (.*)", check)
             if not match:
                 continue
-            for path in shlex.split(match[1]):
-                if path == "&&":
-                    break
+            # Stop before a module's own shell expression, even with quoted paths.
+            words = shlex.shlex(match[1], posix=True)
+            words.whitespace_split, words.commenters = True, ""
+            paths = []
+            try:
+                for path in words:
+                    if path == "&&":
+                        break
+                    paths.append(path)
+            except ValueError:
+                continue
+            for path in paths:
                 folder = config.same_place(os.path.normpath(path)) + "/"
                 for _, at, _, _ in mounts:
                     if folder.startswith(config.same_place(at) + "/"):

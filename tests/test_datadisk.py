@@ -60,6 +60,19 @@ SSD = "ata-Samsung_SSD_870_EVO_1TB_S5Y1NX0R"
 
 
 class TestWhatTheMachineSaid(unittest.TestCase):
+    def test_only_the_mount_check_is_read_as_paths(self):
+        from types import SimpleNamespace
+        mounts = [("LABEL=data", "/mnt/data", "", False)]
+        check = "/usr/local/bin/kiwi-stack mounted "
+        body = {}
+        bundle = SimpleNamespace(compose={"services": {"files": body}}, module_services={"cloud": ["files"]})
+        for command, expected in ((check + "'/var/mnt/data/my files' && test -d /srv # can't start", {"/mnt/data": "cloud files"}),
+                                  (check + "'/mnt/data/a && b' && test -d /srv # can't start", {"/mnt/data": "cloud files"}),
+                                  (check + "'/mnt/data", {})):
+            with self.subTest(command=command):
+                body["x-kiwi-check"] = command
+                self.assertEqual(datadisk.waiters(mounts, bundle), expected)
+
     def test_each_disk_with_what_is_on_it_and_its_mark(self):
         self.assertEqual({n: d["is"] for n, d in DRIVES.items()},
                          {"nvme0n1": "system", "sda": "empty", "sdb": "has-data", "sdc": "has-data", "sdd": "usb",

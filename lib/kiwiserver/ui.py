@@ -4717,6 +4717,25 @@ def desktop_place(v, tab="overview", now=None):
     return place
 
 
+def _desktop_tang_problem(v):
+    from . import config
+    u, known = (v.get("block") or {}).get("unlock"), v.get("rings")
+    if known is None or not isinstance(u, dict) or not isinstance(u.get("rings"), list):
+        return ""
+    via = u.get("via", {})
+    if not isinstance(via, dict) or not all(isinstance(r, str) and r and isinstance(via.get(r, ""), str) for r in u["rings"]):
+        return ""
+    if type(u.get("threshold", 1)) not in (int, str):
+        return ""
+    u = config.disk_unlock(u)
+    rings, gaps = u["rings"], v.get("ring_gaps") or {}
+    try:
+        need = int(u.get("threshold", len(rings)))
+    except ValueError:
+        return ""
+    return _tang_problem([(r, r in known, r in gaps and not via.get(r)) for r in rings], need)
+
+
 def desktop_overview(v, said, now):
     name, rep, row_ = v["name"], v.get("report"), v.get("row") or {}
     f = (rep or {}).get("facts") or {}
@@ -4783,12 +4802,7 @@ def desktop_overview(v, said, now):
     if f.get("trust") == "none":
         rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
                         info="The network's services open with a warning there. Import the CA certificate by hand: Devices on the control page."))
-    from . import config
-    u = (v.get("block") or {}).get("unlock")
-    u = config.disk_unlock(u) if isinstance(u, dict) else {}
-    rings = [str(r) for r in u.get("rings") or []]
-    gaps, via = v.get("ring_gaps") or {}, u.get("via") or {}
-    problem = _tang_problem([(r, r in v.get("rings", rings), r in gaps and not via.get(r)) for r in rings], int(u.get("threshold") or len(rings)))
+    problem = _desktop_tang_problem(v)
     rows += [row("Disk", problem or said["disk"] or "–", property=True, lines=0)] + (
         [away_row(dict(rep, name=name))] if (rep or {}).get("away") and not v.get("locked") else []) + [row("OS updates", said["updates"] or "–", property=True, lines=0),
              row("Machine agent", said["agent"] or "–", property=True, lines=0), row("Profile", f.get("profile") or "–", property=True, lines=0)]
@@ -6054,6 +6068,9 @@ def offboard_place(v):
 
 
 def _offboard_state(name, rec):
+    def signouts(s):
+        return s["key"] == "account" and s["state"] in ("begun", "failed") and "disabled" in s
+
     def line(s):
         said, kind = OFFBOARD_STATES[s["state"]]
         kindof, tag, rest, buttons, menu = s["key"].partition(":")[0], "%s:%s" % (name, s["key"]), "", [], []
@@ -6074,11 +6091,8 @@ def _offboard_state(name, rec):
                 sub = "Still the old value: %s" % facts.listed(s["pins"], TEXT_LIMITS["sub"] - 21)
             elif rest and waits:
                 sub = "No report: %s" % facts.listed(waits, TEXT_LIMITS["sub"] - 11)
-        if kindof == "account" and s["state"] in ("begun", "failed") and "disabled" in s:
-            sub, rest = beside(error or s["why"])
-            if not sub:
-                sub = "Kiwi will retry the sign-outs below."
-                rest = ""
+        if signouts(s):
+            sub, rest = beside(error or s.get("why"))
         elif s["state"] == "begun" and s.get("disk_waits") and (kindof == "luks" or not waits):
             sub = "Waiting for the old disk password to be removed."
         elif s["state"] == "begun" and (kindof == "luks" or waits):   # its job is over; what has to follow says so in its next report
@@ -6122,9 +6136,10 @@ def _offboard_state(name, rec):
     access = []
     for s in ends:
         access.append(line(s))
-        if s["key"] == "account" and len(s.get("error") or s.get("why") or "") > TEXT_LIMITS["sub"]:
+        if signouts(s) and s.get("waits") and not access[-1]["sub"]:
             from . import people
-            for key in s.get("waits") or []:
+            access[-1].update(sub="Kiwi will retry the sign-outs below.", info="")
+            for key in s["waits"]:
                 host, _, app = key.partition("/")
                 sub, info = beside("Kiwi will retry on %s." % host)
                 access.append(row(people.TITLES.get(app, app), sub, info=info))

@@ -1286,8 +1286,10 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
     keep = keep or KEEP
     restic = _restic(runtime, repo, image)
     # Even unlock must not use a directory left under a missing mount. Keep stdin for restic.
-    mounted = ("if [ -s /etc/kiwi-server/disks/table ]; then\n"
+    mounted = ("if [ -x /usr/local/bin/kiwi-stack ]; then\n"
                "    /usr/local/bin/kiwi-stack mounted %s </dev/null || { echo 'The disk for this backup store is not mounted.' >&2; exit 1; }\n"
+               "elif [ -s /etc/kiwi-server/disks/table ]; then\n"
+               "    echo 'Kiwi could not check the backup disk because kiwi-stack is unavailable.' >&2; exit 1\n"
                "fi\n" % shlex.quote(repo))
     held = ("exec 8>>%s && flock -w 600 8 || { echo '%s: the offsite copy of this store runs' >&2; exit 75; }\n" % (shlex.quote(lock), BUSY)
             if lock and not dry_run else "")

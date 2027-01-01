@@ -1213,6 +1213,7 @@ class TestTheRole(OnTheMachine):
                   + "\nks_data_mounts\n")
         r = subprocess.run(["bash", "-c", script], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "keys", "details")))
         self.assertNotIn("kiwi-server", self.etc("fstab") + self.etc("crypttab"))
         self.assertFalse(os.path.exists(os.path.join(self.t, "keys", "table")) or os.path.exists(os.path.join(self.t, "units", "kiwi-data-disks.service")))
 
@@ -1572,6 +1573,15 @@ class TestTheOpener(OnTheMachine):
             return r.returncode, util.read_text(os.path.join(self.t, "run", "data-disks")).splitlines(), r.stdout
         except OSError:
             return r.returncode, [], r.stdout
+
+    def test_a_comment_in_fstab_cannot_hide_a_plain_disk(self):
+        at = self.p("data")
+        self.table((at, "-", "plain"))
+        self.env["KIWI_FSTAB"] = os.path.join(self.t, "etc", "fstab")
+        write(self.env["KIWI_FSTAB"], "   # %s old entry\n%s %s xfs nofail 0 2\n" % (at, self.dev("a"), at))
+        self.assertEqual(self.look("--once")[1], [at + " unmounted plain"])
+        os.unlink(self.dev("a"))
+        self.assertEqual(self.look("--once")[1], [at + " missing plain"])
 
     def test_each_disk_opened_and_mounted_and_how_each_is(self):
         p = self.p

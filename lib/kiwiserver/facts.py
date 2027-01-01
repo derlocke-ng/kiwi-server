@@ -1413,7 +1413,7 @@ def actions(key):
 REBOOT_WAITS = 14 * 86400      # an update that has waited this long for a reboot is a warning, not a note
 
 QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk is not encrypted",
-             "data-disk": "A data disk is locked or missing",
+             "data-disk": "A data disk is locked, missing or not mounted.",
              "swap-plain": "Swap in the clear",
              "clock": "The clock", "memory": "Little free memory", "failed-units": "Failed systemd units",
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
@@ -1605,22 +1605,38 @@ def data_disk_problem(disk):
 
     state = disk["state"]
     title = "Disk not mounted" if state == "unmounted" else "Data disk " + state
-    name = disk.get("model") or "data disk at " + disk["at"]
-    if disk.get("size"):
-        name = datadisk._size(disk["size"]) + " " + name
-    end = " is " + ("not mounted" if state == "unmounted" else state)
-    apps = disk.get("apps", [])
+    at = disk["at"]
+    size = datadisk._size(disk["size"]) + " " if disk.get("size") else ""
+    status = "not mounted" if state == "unmounted" else state
+
+    def description(limit):
+        # Keep the model whole and leave room for the end of the mount path.
+        for name in (size + (disk.get("model") or "data disk"), size + "data disk", "disk"):
+            room = limit - len("The %s at  is %s." % (name, status))
+            if room >= min(10, len(at)):
+                place = at if len(at) <= room else "…" + at[1 - room:]
+                return "The %s at %s is %s." % (name, place, status)
+
+    line, text, hint = description(50), description(80), ""
+    apps = disk.get("apps") or []
     if apps:
         names = [titles.title(a) for a in apps[:2]]
-        names = [n if len(n) <= 24 else n[:23] + "…" for n in names]
-        if len(apps) > 2:
-            names.append(util.count(len(apps) - 2, "more app"))
-        end += ", so %s %s waiting" % (applyask.names(names), "is" if len(apps) == 1 else "are")
-    room = 140 - len("The .") - len(end)
-    if len(name) > room:
-        name = name[:room - 16] + "…" + name[-15:]
-    text = "The %s%s." % (name, end)
-    return problem("warn", text, "data-disk", text, title=title)
+        names = [n.partition(" (")[2].removesuffix(")") or n for n in names]
+        verb = "is" if len(apps) == 1 else "are"
+        while names:
+            more = [util.count(len(apps) - len(names), "more app")] if len(apps) > len(names) else []
+            hint = "%s %s waiting." % (applyask.names(names + more), verb)
+            if len(hint) <= 50:
+                break
+            names.pop()
+        else:
+            hint = "%s %s waiting." % (util.count(len(apps), "app"), verb)
+        if len(text) + 4 + len(hint) <= 80:
+            text = text[:-1] + ", so " + hint
+    p = problem("warn", text, "data-disk", line, title=title, disk=at, hint=hint)
+    if state == "unmounted":
+        p["actions"] = []
+    return p
 
 
 def assess(f, quiet=(), now=None):
@@ -1641,7 +1657,8 @@ def assess(f, quiet=(), now=None):
         notes.append(Note(volume_left_words(f["volume_left"]), "Old app data", shown=False))
     waiting = {c for g in f.get("gate") or [] if g["waits"] for c in g["containers"]}
     unavailable = [d for d in f.get("data_disks") or [] if d["state"] in ("missing", "locked", "unmounted")]
-    waiting.update(s for d in unavailable for s in d.get("services", []))
+    if "data-disk" not in quiet:
+        waiting.update(s for d in unavailable for s in d.get("services", []))
     for g in f.get("gate") or []:       # (the word comes within the first minute, normally)
         if g.get("runs_on"):
             notes.append(Note("%s runs on %s now: this machine becomes its warm standby with its next apply" % (g["part"], g["runs_on"]),

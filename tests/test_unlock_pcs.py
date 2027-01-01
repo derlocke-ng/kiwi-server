@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from test_api_forms import FormsBase  # noqa: E402
 from test_unlock_groups import NOW, Network  # noqa: E402
 from test_tang_keys import Sandbox  # noqa: E402
-from kiwiserver import clientagent, cli, machtable, roles as rolesmod, rotate, tangkeys, ui, unlock, util  # noqa: E402
+from kiwiserver import clientagent, cli, config, machtable, roles as rolesmod, rotate, tangkeys, ui, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -364,6 +364,110 @@ class TestOnTheControlNode(FormsBase):
         self.assertNotIn(name, tangkeys.bound(f, "infra"))
         self.assertEqual(tangkeys.bound_to(f)[name]["on"], {"home": "lime"})
 
+    def test_only_a_report_of_unbinding_releases_the_old_server(self):
+        self.log_in()
+        name, f = "dev-2", self.network()
+        row = {"name": name, "state": "away", "seen": 990, "facts": {}}
+        self.enterContext(mock.patch.object(self.c, "clients", return_value=[row]))
+        self.enterContext(mock.patch.object(self.c, "_sync_store"))
+        settle = self.enterContext(mock.patch.object(self.c, "_settle_tang"))
+        for keep, report in (({}, {"unlock": "unbound"}), ({"at_boot": "automatic"}, {"crypt": 1, "clevis": 0})):
+            with self.subTest(keep=keep):
+                tangkeys.applied_now(f, name, {"rings": ["infra"]})
+                f.raw["clients"][name] = {"unlock": dict(keep, rings=["infra"])}
+                self.fleet(f.raw)
+                self.c.set_computer(name, rings=[])
+                f = config.Fleet.load(self.c.fleet_path)
+                self.assertEqual(f.raw["clients"][name], {"unlock": keep} if keep else {})
+                if not keep:
+                    # The fleet file can also leave just the PC's name.
+                    with mock.patch.dict(f.raw["clients"], {name: None}):
+                        self.assertIn(name, tangkeys.allowed(f, "infra"))
+                settle.reset_mock()
+                for state, seen, facts in (("away", 990, report), ("on", 10, report), ("on", 990, {}),
+                                            ("on", 990, {"unlock": "bound", "agent": "76"}),
+                                            ("on", 990, {"bound_to": "123456789abc"})):
+                    row.update(state=state, seen=seen, facts=facts)
+                    self.c.pc_bind_tick(now=1000)
+                    self.assertIn(name, tangkeys.allowed(f, "infra"))
+                settle.assert_not_called()
+                row.update(facts=report)
+                if keep:
+                    self.c._pc_bind_tried = {name: ["123456789abc", {}]}
+                with mock.patch("kiwiserver.control.subprocess.run", return_value=mock.Mock(returncode=0)) as run:
+                    self.c.pc_bind_tick(now=1000)
+                    self.c.pc_bind_tick(now=1001)
+                    if keep:
+                        self.assertEqual([call.args[0][-3:] for call in run.call_args_list], [[name, "--lend", "--over"]])
+                    else:
+                        run.assert_not_called()
+                self.assertNotIn(name, tangkeys.applied(f))
+                settle.assert_called_once_with()
+                self.assertNotIn(name, tangkeys.allowed(f, "infra"))
+                self.c.set_computer(name, rings=["home"])
+                f = config.Fleet.load(self.c.fleet_path)
+                self.assertNotIn(name, tangkeys.allowed(f, "infra"))
+                self.assertIn(name, tangkeys.allowed(f, "home"))
+
+    def test_a_binding_without_a_known_host_is_saved_once_under_the_gate(self):
+        self.log_in()
+        f = self.network()
+        name, have = "dev-2", "0123456789ab"
+        row = {"name": name, "state": "on", "seen": 990, "facts": {"bound_to": have}}
+        got = {"rings": ["infra"], "threshold": 1}
+        locks = []
+        apply = tangkeys.applied_now
+
+        def record(*args):
+            locks.append(self.c.lock.locked())
+            apply(*args)
+
+        with mock.patch.object(self.c, "clients", return_value=[row]), mock.patch.object(self.c, "_pc_policy", return_value=have), \
+                mock.patch.object(self.c, "_pc_wants", return_value={name: got}), mock.patch.object(tangkeys, "applied_now", record), \
+                mock.patch.object(self.c, "_sync_store", side_effect=lambda: locks.append(self.c.lock.locked())):
+            self.c.pc_bind_tick(now=1000)
+            self.assertEqual(tangkeys.applied(f)[name], got)
+            self.c.pc_bind_tick(now=1001)
+        self.assertEqual(locks, [True, True])
+
+    def test_rotation_and_confirmation_are_exclusive(self):
+        self.log_in()
+        f, name = self.network(), "dev-2"
+        tangkeys.applied_now(f, name, {"rings": ["infra"]})
+        apply = tangkeys.applied_now
+
+        def record(*args):
+            from concurrent.futures import ThreadPoolExecutor
+            def can_enter():
+                if not tangkeys._LOCK.acquire(blocking=False):
+                    return False
+                tangkeys._LOCK.release()
+                return True
+            with ThreadPoolExecutor(1) as pool:
+                self.assertFalse(pool.submit(can_enter).result())
+            apply(*args)
+
+        with mock.patch.object(tangkeys, "applied_now", record):
+            tangkeys.note_renewed(f, name)
+        tangkeys.applied_now(f, name, {"rings": ["infra"]})
+        self.assertNotIn(name, tangkeys.applied(f))
+
+    def test_a_cached_policy_neither_retires_a_key_nor_ends_a_loan(self):
+        self.log_in()
+        f, name = self.network(), "dev-2"
+        home = hashlib.sha256(b'{"t":1}').hexdigest()[:12]
+        row = {"name": name, "state": "on", "facts": {"bound_to": home}}
+        self.c._pc_fallback.add((name, home))
+        self.c._pc_bind_tried = {name: [home, {}]}
+        with self.subTest("loan"):
+            self.assertEqual(self.asked_for(f, row, reports=[(1000, "home")]), [])
+            self.assertIn(name, self.c._pc_bind_tried)
+        tangkeys.note_renewed(f, name, [home, ""])
+        with self.subTest("rotation"):
+            self.assertEqual(self.asked_for(f, row, reports=[(1001, "home")]), [])
+        self.c._pc_fallback.clear()
+        self.assertEqual(self.asked_for(f, row, reports=[(1002, "home")]), [["tang", name, "--bound"]])
+
     def test_a_save_during_the_policy_check_does_not_confirm_other_servers(self):
         self.log_in()
         name, f = "dev-2", self.network()
@@ -408,9 +512,14 @@ class TestOnTheControlNode(FormsBase):
         self.log_in()
         self.network()
         with mock.patch.object(self.c, "_client_asks", return_value=("key", None)), mock.patch.object(self.c, "_has_new"), mock.patch.object(self.c, "_desk_joined"):
-            for have in ("0123456789ab", "123456789abc"):
-                self.c.client_report("dev-2", "", "", "", ("bound_to " + have).encode())
-                self.assertEqual(self.c._desk_facts("dev-2")["bound_to"], have)
+            for key in ("bound_to", "away_to", "away_full"):
+                for have in ("0123456789ab", "123456789abc"):
+                    with self.subTest(key=key, have=have):
+                        self.c.client_report("dev-2", "", "", "", (key + " " + have).encode())
+                        self.assertEqual(self.c._desk_facts("dev-2").get(key), have)
+            for state in ("bound", "unbound"):
+                self.c.client_report("dev-2", "", "", "", ("unlock " + state).encode())
+                self.assertEqual(self.c._desk_facts("dev-2").get("unlock"), state)
 
     def test_no_old_binding_after_removal_or_rotation(self):
         self.log_in()
@@ -444,7 +553,10 @@ class TestOnTheControlNode(FormsBase):
         row = {"name": "dev-1", "state": "on", "seen": 0, "facts": {"unlock": "bound", "bound_to": old}}
         tangkeys.note_renewed(f, "dev-1", [new, ""])
         def run(argv, **kwargs):
+            if "--lend" in argv:
+                self.assertFalse(self.c.lock._alone)
             if "--bound" in argv:
+                self.assertTrue(self.c.lock._alone)
                 self.assertEqual(kwargs["env"].get("KIWI_AGENT_REPORTS"), self.c.reports_dir)
             ran.append(argv[len(self.c.kiwi):])
             return subprocess.CompletedProcess(argv, 0, "", "")
@@ -563,11 +675,13 @@ class TestOnTheControlNode(FormsBase):
         f, ran = self.network(), []
         home = hashlib.sha256(b'{"t":1}').hexdigest()[:12]
         tangkeys.note_renewed(f, "dev-1")
+        self.c._pc_fallback.add(("dev-1", home))
 
         def run(argv, **k):
             ran.append(argv[len(self.c.kiwi) + 2:])
             if len(ran) == 2:       # (the second try reaches them all)
                 tangkeys.note_renewed(f, "dev-1", [home, ""])
+                self.c._pc_fallback.clear()
             return subprocess.CompletedProcess(argv, 0, "", "")
         row = {"name": "dev-1", "state": "on", "facts": {"bound_to": home}}
         with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (b"unlock " + base64.b64encode(b'{"t":1}') + b"\n", "x")), \
@@ -634,6 +748,16 @@ class TestOnTheControlNode(FormsBase):
         self.assertEqual(status, 200)
         self.assertIn("Dev-1 then waits for Unlock disk after a restart.", action["confirm"])
         self.assertNotIn("No machine waits", action["confirm"])
+
+    def test_a_failed_server_lookup_does_not_claim_a_server_is_missing(self):
+        self.log_in()
+        self.network()
+        self.waits()
+        with mock.patch.object(machtable, "rings_of", side_effect=OSError("unreadable")):
+            status, page = self.ask("/desktops/dev-1")
+        self.assertEqual(status, 200)
+        self.assertNotIn("No machine runs the Tang server", page)
+        self.assertIn("encrypted, bound to the network", page)
 
     def test_a_tang_server_names_the_pcs_it_unlocks(self):
         """Turning it off keeps them waiting too: the question before it said that no machine waits."""

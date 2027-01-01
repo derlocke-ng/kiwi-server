@@ -124,7 +124,8 @@ fi
 [ -s /var/lib/kiwi-client/joined ] && echo "joined $(cat /var/lib/kiwi-client/joined)"     # the one-time VPN address it came in with (agent 25)
 [ -e /var/lib/kiwi-client/ca.none ] && echo "trust none"       # its system has no place for the network's CA (agent 24)
 [ -s /var/lib/kiwi-client/kind ] && echo "kind $(cat /var/lib/kiwi-client/kind)"
-if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
+if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"
+elif [ ! -s /var/lib/kiwi-client/unlock.slot ]; then echo "unlock unbound"; fi
 [ ! -s /var/lib/kiwi-client/unlock.slot ] || [ ! -s /var/lib/kiwi-client/unlock.sum ] || echo "bound_to $(cut -c1-12 /var/lib/kiwi-client/unlock.sum)"
 [ ! -s /var/lib/kiwi-client/away.slot ] || [ ! -s /var/lib/kiwi-client/away.sum ] || echo "away_to $(cut -c1-12 /var/lib/kiwi-client/away.sum)"
 # this start had Kiwi Agent's part of the boot system, or the next one has it, or its OS image brings a boot system without it, or there is none for it
@@ -891,8 +892,11 @@ unlocked() {    # POLICY or an explicit request to unbind
         [ -s "$st/disk.key" ] && cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" </dev/null >/dev/null 2>&1 && key=$(cat "$st/disk.key")
     } || { disksay "its disk's new Clevis policy waits: its Tang servers do not open the disk now"; return 0; }
     # fits may remove the slot for away from home to make room.
-    tang_answers "$cfg" || { disksay "its disk's new Clevis policy waits: the required Tang servers do not answer. The old binding stays."; return 0; }
-    fits "$dev" "$cfg" || {
+    tang_answers "$cfg" "${KIWI_CLEVIS_WAIT:-20}" || {
+        disksay "The new Clevis policy waits because the required Tang servers do not answer. The old binding stays."
+        return 0
+    }
+    fits "$dev" "$cfg" true || {       # The policy just passed the check.
         case $? in
             4) say "$no_room The old binding stays." ;;
             5) say "its disk's new Clevis policy waits: its Tang servers do not open the disk now" ;;
@@ -914,7 +918,7 @@ unlocked() {    # POLICY or an explicit request to unbind
         fi
         clevis luks unbind -d "$dev" -s "$slot" -f </dev/null >/dev/null 2>&1
         slot=$new; bound_by "$slot" "$sum" || return 0
-        rm -f "$st/away.full"           # (there may be room now for the one for away from home)
+        rm -f "$st/disk.said" "$st/away.full"   # (there may be room now for the one for away from home)
         say "its disk unlocks by the network's Tang servers as they are now (slot $new)"
     else
         say "its disk could not be bound anew: $(tr '\n' ' ' < "$err" | cut -c1-160)"

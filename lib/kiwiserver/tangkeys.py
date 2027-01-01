@@ -446,7 +446,7 @@ printf '[Unit]\nDescription=kiwi-server: whom the Tang servers here answer for, 
 wrote=$wrote$kiwi_wrote; kiwi_reload; kiwi_enable --now kiwi-tang-keys.timer; kiwi_timer kiwi-tang-keys.timer "$wrote"
 '''.replace("SELF_PATH", PATH).replace("CONF_FILE", CONF).replace("PEER_FILE", PEER_FILE).replace("PEER_PORT", str(PEER_PORT))
 
-_LOCK, _HEARD, _TTL = threading.Lock(), {}, 120
+_LOCK, _HEARD, _TTL = threading.RLock(), {}, 120
 _NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.now)?\Z")
 _LISTED = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(@\d{1,12})?\Z")      # (in a list: with the end of its VPN group's time)
 
@@ -622,8 +622,6 @@ def renewed(fleet):
 
 
 def note_renewed(fleet, name, expected=True):
-    if expected or name in renewed(fleet):       # Discard any old record again before lifting the rotation marker.
-        applied_now(fleet, name, None)
     with _LOCK:
         known = unlock_json(fleet, RENEWED)
         if expected:
@@ -632,6 +630,7 @@ def note_renewed(fleet, name, expected=True):
             del known[name]
         else:
             return
+        applied_now(fleet, name, None)       # Discard any old record again before lifting the rotation marker.
         util.write_text(fleet.resolve_path(RENEWED), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
 
 
@@ -843,9 +842,10 @@ def computers(fleet):
 def blocks(fleet, every=False):
     """{name: its `unlock` settings} of every machine and every PC whose settings name Tang servers. `every`: the others too."""
     out = {h.name: h.cfg.get("unlock") or {} for h in fleet.hosts.values()}
-    for n, b in ((getattr(fleet, "raw", None) or {}).get("clients") or {}).items():
-        if isinstance(b, dict) and isinstance(b.get("unlock"), dict):
-            out.setdefault(str(n), config.disk_unlock(b["unlock"]))
+    for n, b in clients(fleet).items():
+        u = b.get("unlock", {})
+        if isinstance(u, dict):
+            out[n] = config.disk_unlock(u)
     return {n: u for n, u in out.items() if every or u.get("rings")}
 
 
@@ -922,6 +922,8 @@ def applied_now(fleet, name, got):
     with _LOCK:
         known = unlock_json(fleet, APPLIED)
         if got and got.get("rings"):
+            if name in renewed(fleet):       # A PC rotation may have begun since the policy check.
+                return
             new = _bound_to(got)
             if known.get(name) == new:
                 return

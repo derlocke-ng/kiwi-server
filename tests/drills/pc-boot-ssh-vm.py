@@ -340,8 +340,14 @@ def up(limit=150):
     return None if wait(lambda: pc("true", timeout=20)[0] == 0, limit, 2) is None else max(1, round(time.time() - began))
 
 
+NAMES = "getent ahostsv4 control.home >/dev/null && ! nmcli -t -f TYPE,STATE device 2>/dev/null | grep -q '^ethernet:connected (externally)'"
+
+
 def opens(what, limit=150):
-    return check(up(limit) is not None, what, screen())
+    """The system runs, and it has its own network settings: the boot system's leave it without names (Fedora, 2 Jan 2027)."""
+    if not check(up(limit) is not None, what, screen()):
+        return False
+    return check(wait(lambda: pc(NAMES)[0] == 0, 60, 2) is not None, "its names resolve, and its card has its own settings", pc("nmcli device; resolvectl status; cat /etc/resolv.conf; ip addr")[1])
 
 
 def listens(address=None):

@@ -538,12 +538,12 @@ fi''')
         self.w("run/NetworkManager/devices/3", "[device]\nconnection-uuid=bfd230ea-b8ad-4c2e-8b52-3e2c846cbe52\n")
         self.w("run/NetworkManager/system-connections/kiwi-away-lan.nmconnection", awayboot.LAN)
 
-    def test_our_card_goes_down_and_no_other(self):
+    def test_our_card_loses_its_addresses_and_no_other(self):
         """systemd ends NetworkManager first: the card kept its address, and the running system had no DNS servers and left the person's own
         profile unused (tests/drills/pc-boot-ssh-vm.py)."""
         self.brought()
         self.run_loop("stop", seconds=1)
-        self.assertEqual([x for x in self.read("ip").splitlines() if "flush" in x or "down" in x], ["addr flush dev enp1s0", "link set enp1s0 down"])
+        self.assertEqual([x for x in self.read("ip").splitlines() if "flush" in x or "link" in x], ["addr flush dev enp1s0"])
         self.assertEqual(os.listdir(self.t + "/run/NetworkManager/devices"), ["3"])
         self.assertEqual(os.listdir(self.t + "/run/NetworkManager/system-connections"), [])
         self.assertFalse(os.path.exists(self.t + "/run/kiwi-away/nm"))
@@ -554,7 +554,7 @@ fi''')
         self.w("bin/systemctl", '#!/bin/bash\necho x >> %s/turns\n[ "$(wc -l < %s/turns)" -lt 4 ] && { echo deactivating; exit; }\n'
                'mv %s/note %s/run/NetworkManager/devices/2; echo inactive\n' % ((self.t,) * 4))
         self.run_loop("stop", seconds=2)
-        self.assertIn("link set enp1s0 down", self.read("ip"))
+        self.assertIn("addr flush dev enp1s0", self.read("ip"))
 
     def test_a_system_on_the_network_keeps_its_cards(self):
         for path, text in (("mounts", "srv:/root /sysroot nfs4 rw 0 0\n"), ("iscsi/session1", ""), ("nvme/nvme0/transport", "tcp\n"), ("block/nbd0/pid", "7\n")):

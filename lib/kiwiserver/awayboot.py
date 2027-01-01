@@ -205,7 +205,7 @@ if [ "$how" = stop ]; then
     for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ "$(systemctl show -P ActiveState nm-initrd.service 2>/dev/null)" = deactivating ] || break; sleep .1; done
     for n in $(grep -lsxE 'connection-uuid=5d0b8f3e-0c7e-4f0e-9a52-4b1f0a46146[01]' /run/NetworkManager/devices/*); do
         for c in $(cards); do
-            [ "$(cat "/sys/class/net/$c/ifindex" 2>/dev/null)" = "${n##*/}" ] && ip addr flush dev "$c" && ip link set "$c" down && rm -f "$n"
+            [ "$(cat "/sys/class/net/$c/ifindex" 2>/dev/null)" = "${n##*/}" ] && ip addr flush dev "$c" && rm -f "$n"     # (with its link: a new one takes seconds)
         done
     done; exit 0
 fi

@@ -953,6 +953,8 @@ The proxy asks the other network for `papaya.home` and gives you the translated 
 The partner's web server answers under the name you use. Keep the original names in `share` and `from`.
 Several linked networks can have your domain. All of them call your machine by the same name, and each one's devices get the certificate
 that their own CA signed. The machine's web server picks it by the address that network's connections come from.
+An app named by service (`names: service`) is `cloud.berg-k7mq.home` there. The other network's CA signs that name too,
+as soon as your network shares something on that machine with it.
 
 ### A linked network's certificates on your devices
 

@@ -257,6 +257,24 @@ class Checklist(SwitchBase):
         data = tk.eventually(self.shown, lambda d: "accounts app" not in d["missing"])
         self.assertEqual(data["missing"], ["second factor", "secret store", "recovery key"])
 
+    def test_an_admin_made_at_the_accounts_counts_at_once(self):
+        """Made by the command line since the roles were read here: they are read anew before this refuses (backlog 816)."""
+        c, asked = self.c, []
+        c.roles_tick(now=True)
+        self.people.append(dict(name=["neu"], memberof=["admins@id.example"]))
+        self.factors["enrolled"].append("neu")
+        c.accounts = lambda cmd: asked.append(cmd) or (self.factors if cmd == "factors" else self.people)
+        self.assertNotIn("neu", c.role_groups())
+        self.assertEqual(c.admin_login.second_factor(True)["state"], "ok")
+        self.assertEqual(c.role_groups()["neu"], ["admins"])
+        self.assertEqual(asked, ["factors", "list"])
+        c.admin_login.second_factor(True)
+        self.assertEqual(asked[2:], ["factors"])            # (the same admins: the roles are not read again)
+        # one who is an admin here only, and the accounts give no list: refused as before
+        c.accounts = lambda cmd: self.factors if cmd == "factors" else []
+        self.factors["people"] = self.people[:1]
+        self.assertEqual(c.admin_login.second_factor(True)["line"], "Check the admins in Accounts")
+
     def test_check_key_and_session(self):
         self.assertIn('href="/controllers/accounts"', self.ask("/controllers?look=shared")[1])
         for key in ("wrong", self.recovery):
@@ -306,6 +324,15 @@ class Checklist(SwitchBase):
 
 
 class SwitchJob(SwitchBase):
+    def test_an_admin_made_since_the_last_look_does_not_stop_it(self):
+        self.ready()
+        self.c.roles_tick(now=True)
+        self.people.append(dict(name=["neu"], memberof=["admins@id.example"]))
+        self.factors["enrolled"].append("neu")
+        result = self.ended(self.send())
+        self.assertEqual(result["state"], "ok", result)
+        self.assertEqual(self.c.network_mode(), "accounts")
+
     def test_double_click(self):
         c = self.c
         self.ready()

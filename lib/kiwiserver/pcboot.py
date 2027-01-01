@@ -539,7 +539,7 @@ pc_failed() {
     touch "$st/ssh.tried"
 }
 pc_current() {
-    [ ! -s "$st/ssh.pending" ] || cmp -s "$st/ssh.pending" "$st/ssh.request"
+    [ ! -s "$st/ssh.pending" ] || [ "$(cat "$st/ssh.pending")" = "$(cat "$st/ssh.request" 2>/dev/null)" ]
 }
 pc_requested() {
     [ -s "$st/ssh.pending" ] || [ -s "$st/ssh.want" ] || [ -s "$st/ssh.request" ] || [ -s "$st/ssh.network" ] || [ -s "$st/ssh.away" ]

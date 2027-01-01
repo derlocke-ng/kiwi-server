@@ -367,7 +367,8 @@ def kept_of(fleet, part, src, mod):
     out = [s.key for s in getattr(mod, "settings", None) or []
            if getattr(s, "type", "") == "secret" and not getattr(s, "generate", False)
            and pins.get("%s/%s/%s" % (src.hostname, part, s.key)) not in (None, "")]
-    if any(os.path.isfile(fleet.resolve_path(ACCOUNTS % (src.name, part + x))) for x in ("", "-public")):
+    from . import oauth
+    if any(oauth.account(fleet, src.name, part, public) is not None for public in (False, True)):      # (not a copy left for cleanup)
         out.append(SIGN_IN)
     return out
 

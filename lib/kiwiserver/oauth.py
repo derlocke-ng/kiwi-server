@@ -189,8 +189,9 @@ def account(fleet, name, app, public=False):
     path = cli.accounts_file(fleet, name, app, public)
     if os.path.isfile(path):
         saved = _read(path)
-        status = _status((fleetstate.read(fleet.dir).get(LEFT) or {}).get(key(name, app, public)), path)
-        if status is None or _back(status):
+        record = (fleetstate.read(fleet.dir).get(LEFT) or {}).get(key(name, app, public))
+        status = _status(record, path)
+        if status is None or _back(status) or not _owns(record, saved, app, name):       # (the last: it came with a move, after that record)
             return saved
 
 
@@ -434,7 +435,7 @@ def before_connect(fleet, ms, target, app, public, tgt):
             status = _remove(now, hosts, ms, target.name, app, public) if len(hosts) == len(now.hosts) else "waiting"
         except (util.KiwiError, OSError, ValueError):
             status = "waiting"
-        if not (_back(status) or isinstance(status, list)):
+        if not (_back(status) or isinstance(status, list) or status == "kept"):      # (kept: another name is chosen below)
             raise util.KiwiError("Kiwi could not remove the old sign-in for %s on %s." % (app, target.name))
         _mark(fleet, k, status, record)
         saved = _read(path)
@@ -471,13 +472,14 @@ def _returned(fleet, ms, target):
     for app, public in connections(ms) if todo else ():
         real = cli.SSO_MODULE.get(app, app)
         path = cli.accounts_file(fleet, target.name, app, public)
-        status = _status(todo.get(key(target.name, app, public)), path)
+        record = todo.get(key(target.name, app, public))
+        status = _status(record, path)
         if status is None or status == "kept" or real not in target.modules:
             continue
         if (target.module_settings.get(real) or {}).get(people.KINDS[public][2]):
             continue
         saved = _read(path)
-        if saved and _back(status):
+        if saved and (_back(status) or not _owns(record, saved, app, target.name)):
             continue    # a sign-in arrived with a move
         yield app, public, status, saved
 

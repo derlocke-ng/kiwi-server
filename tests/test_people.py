@@ -354,6 +354,38 @@ class TestPeople(unittest.TestCase):
         self.assertNotIn(ANNA, kept["back"])
         self.assertEqual(kept["gone"][ANNA]["why"], "deleted")
 
+    def test_a_request_with_the_id_is_the_later_word_for_the_name(self):
+        """An older script's answer had the name only. The next one's id ends that request, both ways."""
+        def said(name):
+            return json.dumps(dict(id=ANNA, name=name, active=True))
+        for first, then, (on, off) in (("enable", "disable", ([], [ANNA])), ("disable", "enable", ([ANNA], []))):
+            with self.subTest(first=first):
+                kept = {}
+                people.look(kept, answer(person(ANNA, "anna", off=True), person(BEN, "ben", off=True)))
+                people.request(kept, first, "anna", "")
+                people.request(kept, then, "anna", said("anna"))
+                self.assertEqual((kept["asked"].get("on") or [], kept["asked"].get("off") or []), (on, off))
+                people.look(kept, answer(person(ANNA, "anne", off=then == "disable"), person(BEN, "anna", off=True)))
+                self.assertEqual(sorted(kept["back"]), [ANNA] if then == "enable" else [])     # (Ben has Anna's old name now)
+
+    def test_a_handover_leaves_the_others_enable_standing(self):
+        """An app that moved without its record: naming who leaves makes that record, with who still waits for an Enable."""
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben", off=True))
+        n.settle()
+        os.unlink(os.path.join(n.dir("fig"), "cloud.ended"))
+        n.off.add("fig")
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        people.ask(n.kept, on=["ben"])
+        n.settle()
+        n.off.clear()
+        self.assertIn(BEN, n.kept["back"])
+        fig = next(h for h in n.hosts if h.name == "fig")
+        self.assertTrue(people.ended(fig, "cloud", [ANNA], run=n.run, reach=lambda h, _s: h.name, back=n.kept["back"]))
+        self.assertEqual(n.users("fig", "cloud")[BEN], "off")       # (that one is for the next look)
+        self.assertFalse(n.settle(now=NOW + people.AGAIN_WAITING)["waiting"])
+        self.assertEqual((n.users("fig", "cloud")[ANNA], n.users("fig", "cloud")[BEN]), ("off", "on"))
+
     def test_an_older_disable_cancels_the_matching_pending_id(self):
         kept = {}
         people.look(kept, answer(person(ANNA, "anna", off=True)))
@@ -721,6 +753,15 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(left(), ["mango/git"])
         people.ask(n.kept, off=["anna"])
         self.assertEqual(left(), all_apps)
+        # renamed since: the id decides, and a word for somebody who has the old name now is none for this account
+        os.rename(os.path.join(n.dir("mango"), "git.away"), os.path.join(n.dir("mango"), "git.sh"))
+        n.kept["asked"] = {}
+        n.accounts = answer(person(ANNA, "anne", off=True))
+        n.settle(now=NOW + 2 * people.AGAIN_WAITING)
+        people.ask(n.kept, on=["anna"])
+        self.assertEqual((left(), people.enabled_again(n.kept, "anna", ANNA)), ([], False))
+        people.ask(n.kept, on=["anne"])
+        self.assertEqual((left(), people.enabled_again(n.kept, "anna", ANNA)), (all_apps, True))
 
     def test_an_app_without_its_script_has_not_been_told(self):
         """Who left `admins` is named to the apps until each has said it: one whose script was not there counted as told, and its

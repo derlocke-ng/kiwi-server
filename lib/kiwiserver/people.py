@@ -101,6 +101,11 @@ def request(kept, op, name, answer):
         pid = reply["id"] if reply["name"] == name and ID.fullmatch(reply["id"]) else ""
     except (ValueError, KeyError, TypeError, IndexError):
         pid = ""
+    if pid:         # (an earlier answer of an older script had only the name: this is the later word for the same account)
+        asked = kept.get("asked") or {}
+        for key in ("on", "off"):
+            if name in (asked.get(key) or []):
+                asked[key] = [x for x in asked[key] if x != name]
     if op == "enable":
         ask(kept, on=[pid or name])
     else:
@@ -225,10 +230,10 @@ def join(kept, key, user, name="", pid=""):
     kept["join"] = {k: v for k, v in kept["join"].items() if v}
 
 
-def ended(m, app, ids, ssh=None, run=None, reach=None):
+def ended(m, app, ids, ssh=None, run=None, reach=None, back=()):
     """These ids named to one app now, for what may not wait for the next look (a hand-over): True once it has ended them all, False when Kiwi has no
-    script there. KiwiError when it did not do it."""
-    got = ask_apps([(m, app)], {"end": list(ids)}, ssh, run, reach)["%s/%s" % (m.name, app)]
+    script there. KiwiError when it did not do it. `back`: who waits for an Enable there, for the record of an app that moved without it."""
+    got = ask_apps([(m, app)], {"end": list(ids), "defer": sorted(set(back) - set(ids))}, ssh, run, reach)["%s/%s" % (m.name, app)]
     if got["state"] == "waiting":
         raise KiwiError("%s has not ended their access: %s" % (TITLES.get(app, app), got["why"]))
     return got["state"] == "ok"
@@ -279,12 +284,18 @@ def due(kept, found, now):
     return out if any(orders(kept).values()) else []
 
 
+def _said_as(kept, name, pid):
+    """What a request for this account can say: its id, and its name now. Once it was renamed its old name can be somebody else's."""
+    who = ((kept.get("gone") or {}).get(pid) or (kept.get("back") or {}).get(pid) or {}) if pid else {}
+    return {pid or name, who.get("name") or name}
+
+
 def enabled_again(kept, name, pid):
     """An Enable here, or an account the directory now reports as active. Older records have only the name."""
-    asked = kept.get("asked") or {}
-    if {pid, name}.intersection(asked.get("off") or []):
+    asked, mine = kept.get("asked") or {}, _said_as(kept, name, pid)
+    if mine.intersection(asked.get("off") or []):
         return False
-    if {pid, name}.intersection(asked.get("on") or []):
+    if mine.intersection(asked.get("on") or []):
         return True
     active = set(kept.get("back") or {}) | set(kept.get("again") or [])
     if pid:
@@ -297,9 +308,10 @@ def pending_ends(kept, found, name, pid, waiting=()):
     A missing script is not a sign-out. The control pages are already excluded by apps()."""
     # Switching a module off removes it from the next pass, even if it still holds sessions.
     keys = sorted(set(waiting) | {"%s/%s" % (h.name, app) for h, app in found})
-    ids = {i for i, who in (kept.get("gone") or {}).items() if who["name"] == name and (not pid or i == pid)}
+    ids = {i for i, who in (kept.get("gone") or {}).items() if (i == pid if pid else who["name"] == name)}
     asked = kept.get("asked") or {}
-    if not ids or ids.intersection(kept.get("again") or ()) or any((ids | {name}).intersection(asked.get(k) or []) for k in ("off", "on")):
+    if not ids or ids.intersection(kept.get("again") or ()) or any(
+            (ids | _said_as(kept, name, pid)).intersection(asked.get(k) or []) for k in ("off", "on")):
         return keys
     want, left = _sum(kept), []
     for key in keys:

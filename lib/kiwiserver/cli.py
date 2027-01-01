@@ -10246,7 +10246,8 @@ def accounts_handover(args, fleet, roles, ms, acc):
     leaves = bool(mine) and (mine[0] in off or mine[0] not in names)
     if mine and mine[0] in off:
         change_state(fleet, lambda s: peoplemod.disabled(s.setdefault("people", {}), mine[0], name, handover="%s/%s" % (machine, app)))
-    own = not mine or leaves and not peoplemod.ended(m["host"], app, mine, args.ssh)
+    own = not mine or leaves and not peoplemod.ended(
+        m["host"], app, mine, args.ssh, back=(fleet_state(fleet).get("people") or {}).get("back") or ())
     print(json.dumps({"name": name, "app": key, "to": to, "came": handover.hand_over(m, app, name, to, mine, new, off=own, names=names)}))
 
 

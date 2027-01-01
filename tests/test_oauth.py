@@ -124,6 +124,7 @@ class TestClients(Clients, tk.Base):
         self.moved()
         self.assertEqual(partmove.carry_kept(self.f, "git", self.f.hosts["lime"], self.f.hosts["id1"], [partmove.SIGN_IN]), 0)
         self.assertFalse(self.saved(host="id1").exists())
+        self.assertEqual([partmove.SIGN_IN in partmove.kept_of(self.f, "git", self.f.hosts[n], None) for n in ("lime", "pear")], [False, True])
 
     def test_connect_does_not_replace_a_running_client(self):
         self.network(["git"])
@@ -415,6 +416,25 @@ class TestClients(Clients, tk.Base):
         self.assertFalse(any("oauth-delete" in call for call in self.calls))
         self.assertEqual(old.read_text(), "previous")
         self.assertNotEqual(json.loads(self.saved(host="pear").read_bytes())["secret"], "previous")
+
+    def test_an_apply_keeps_a_legacy_arrival(self):
+        """A record of an earlier release has no checksum: a file with another machine's client came with a move, and runs."""
+        self.network(second=["git"])
+        self.seed()
+        self.saved(host="pear").write_bytes(self.saved().read_bytes())
+        before = self.saved(host="pear").read_bytes()
+        cli.change_state(self.f, lambda state: state.update({oauth.LEFT: {"pear/git": "waiting"}}))
+        self.assertEqual(oauth.account(self.f, "pear", "git")["client"], "git-lime")
+        self.cmd("apply", "pear")
+        self.assertEqual(self.saved(host="pear").read_bytes(), before)
+
+    def test_connect_takes_another_name_when_kanidm_keeps_the_old_one(self):
+        self.seed(host="pear")
+        self.network(second=["git"])
+        cli.change_state(self.f, lambda state: state.update({oauth.LEFT: {"pear/git": "waiting"}}))
+        with mock.patch.object(oauth, "_remove", return_value="kept"):
+            self.cmd("accounts", "connect", "pear", "git")
+        self.assertEqual(json.loads(self.saved(host="pear").read_bytes())["client"], "git-pear_2")
 
     def test_an_unbound_removal_cannot_delete_a_different_client(self):
         self.seed()

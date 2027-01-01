@@ -1,5 +1,6 @@
 """The sign-ins an app left behind. Only completed applies, moves and removals put a name
 on this list. The proof that a client is ours stays in the secret store until Kanidm answers."""
+import hashlib
 import json
 import os
 import re
@@ -20,6 +21,29 @@ def script(public):
 
 def key(name, app, public):
     return name + "/" + app + ("/public" if public else "")
+
+
+def client_name(app, name, number=1):
+    """Keep the original name when possible. A machine name cannot contain an underscore."""
+    base = app + "-" + name
+    suffix = "" if number == 1 else "_%d" % number
+    if len(base + suffix) > 32:
+        # Both forms of accounts.sh accept at most 32 characters.
+        suffix = "_" + hashlib.sha256((app + "/" + name).encode()).hexdigest()[:12] + suffix
+        base = base[:32 - len(suffix)]
+    return base + suffix
+
+
+def assigned(saved, app, name):
+    """Check the name independently of the secret before using a saved assignment."""
+    if not isinstance(saved, dict):
+        return None
+    origin, number = saved.get("origin", name), saved.get("number", 1)
+    if (isinstance(origin, str) and re.fullmatch("[a-z0-9][a-z0-9-]*", origin)
+            and type(number) is int and number >= 1):
+        client = client_name(app, origin, number)
+        if saved.get("client") == client and re.fullmatch("[a-z][a-z0-9_-]{1,31}", client):
+            return client
 
 
 def connections(ms):
@@ -111,6 +135,32 @@ def _read(path):
     return data if isinstance(data, dict) else {}
 
 
+def _left_copy(fleet, name, app, public, saved, users):
+    """A move can leave a copy for cleanup while the destination is still using it."""
+    from . import cli
+    if not isinstance(users, list) or not saved.get("client"):
+        return False
+    real = cli.SSO_MODULE.get(app, app)
+    # An empty list means Apply finished but cleanup has yet to check who still uses the client.
+    for other in users or fleet.hosts:
+        h = fleet.hosts.get(other)
+        if h and other != name and real in (h.modules or (h.role_settings_raw or {}).get("modules") or ()):
+            if _read(cli.accounts_file(fleet, other, app, public)).get("client") == saved["client"]:
+                return True
+    return False
+
+
+def account(fleet, name, app, public=False):
+    """Return the sign-in for this app. A copy left for cleanup cannot sign a new app in."""
+    from . import cli
+    path = cli.accounts_file(fleet, name, app, public)
+    if os.path.isfile(path):
+        saved = _read(path)
+        status = (fleetstate.read(fleet.dir).get(LEFT) or {}).get(key(name, app, public))
+        if not _left_copy(fleet, name, app, public, saved, status):
+            return saved
+
+
 def used(fleet, hosts, ms, public, skip=None):
     """Count both the files Apply uses and clients set by hand. A move can keep the old name."""
     from . import cli
@@ -133,7 +183,7 @@ def used(fleet, hosts, ms, public, skip=None):
                     continue
             path = cli.accounts_file(fleet, h.name, app, public)
             if path != skip:
-                value = _read(path).get("client")
+                value = (account(fleet, h.name, app, public) or {}).get("client")
                 if isinstance(value, str):
                     clients.setdefault(value, set()).add(h.name)
     return clients
@@ -146,7 +196,7 @@ def _issuer(h, public):
 
 def confirmed(answer, provider, public, client):
     """Only these known identifiers may return to a caller, even if the script gave an unexpected reply."""
-    return (isinstance(answer, dict) and answer.get("client") == client
+    return (bool(client) and isinstance(answer, dict) and answer.get("client") == client
             and answer.get("issuer") == _issuer(provider, public) + client
             and isinstance(answer.get("secret"), str) and bool(answer["secret"].strip()) and "\n" not in answer["secret"])
 
@@ -169,9 +219,9 @@ def _remove(fleet, hosts, ms, name, app, public, sync=None):
     provider = None
     if os.path.isfile(path):
         saved = _read(path)
-        client = app + "-" + name
+        client = assigned(saved, app, name)
         secret, issuer = saved.get("secret"), saved.get("issuer", "")
-        if (os.path.islink(path) or not re.fullmatch("[a-z][a-z0-9_-]{1,31}", client) or saved.get("client") != client
+        if (os.path.islink(path) or not client
                 or not isinstance(issuer, str) or issuer and not issuer.endswith("/oauth2/openid/" + client)
                 or not isinstance(secret, str) or not secret.strip() or "\n" in secret):
             return "kept"
@@ -220,7 +270,11 @@ def settle(fleet, tell=util.warn, sync=None):
             name, app, *extra = k.split("/")
             if _control(name, app) or name in hosts and cli.SSO_MODULE.get(app, app) in hosts[name].modules:
                 if was == []:
-                    _mark(fleet, k, None)   # back with the original client, which was never revoked
+                    # The other machine may have applied without giving up the client.
+                    path = cli.accounts_file(fleet, name, app, bool(extra))
+                    client = assigned(_read(path), app, name)
+                    users = used(fleet, hosts, ms, bool(extra), skip=path).get(client, ())
+                    _mark(fleet, k, sorted(users))
                 continue        # added again: reconnect before rendering it
             try:
                 ask = len(hosts) == len(fleet.hosts) and bool(extra) not in away
@@ -237,28 +291,69 @@ def settle(fleet, tell=util.warn, sync=None):
                     told = True
 
 
-def connected(fleet, name, app, public):
+def connected(fleet, name, app, public, answer):
+    """Keep the assignment with the credentials that moves and network backups already carry."""
+    from . import cli
+    path = cli.accounts_file(fleet, name, app, public)
+    old = _read(path)
+    if ("origin" not in old and old.get("client") != answer["client"] and not os.path.islink(path)
+            and assigned(old, app, name)):
+        # An older move left its proof here. Pass it to the matching copy before replacing this file.
+        for other in fleet.hosts:
+            copy = cli.accounts_file(fleet, other, app, public)
+            if copy != path and not os.path.islink(copy) and _read(copy) == old:
+                util.write_text(copy, json.dumps(dict(old, origin=name)) + "\n", 0o600)
+    util.write_text(path, json.dumps(answer) + "\n", 0o600)
     k = key(name, app, public)
     if k in (fleetstate.read(fleet.dir).get(LEFT) or {}):
         store.Store.for_fleet(fleet.path).sync()
         _mark(fleet, k, None)
 
 
-def before_connect(fleet, ms, target, app, public):
-    """An app that comes back while its old sign-in still waits for removal: that one goes first, so that its secret ends with it."""
+def _listed(tgt, public):
+    cmd = script(public) + 'sudo sh "$S" oauth-list'
+    names = json.loads(remote.run(tgt, cmd, timeout=45))
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ValueError
+    return set(names)
+
+
+def before_connect(fleet, ms, target, app, public, tgt):
+    """Choose a free name under the same lock that protects cleanup and the saved answer."""
+    from . import cli
     k = key(target.name, app, public)
     status = (fleetstate.read(fleet.dir).get(LEFT) or {}).get(k)
-    if not status or isinstance(status, list) or status == "kept" or _back(status):
-        return
     now = config.Fleet.load(fleet.path)
     hosts = recovery._resolved(now, roles.discover(), ms)
-    try:
-        status = _remove(now, hosts, ms, target.name, app, public) if len(hosts) == len(now.hosts) else "waiting"
-    except (util.KiwiError, OSError, ValueError):
-        status = "waiting"
-    if not _back(status):
-        raise util.KiwiError("Kiwi could not remove the old sign-in for %s on %s." % (app, target.name))
-    _mark(fleet, k, status)
+    if len(hosts) != len(now.hosts):
+        raise util.KiwiError("Kiwi could not check which apps use the sign-in.")
+    path = cli.accounts_file(now, target.name, app, public)
+    saved = _read(path)
+    # A client that arrived with a move is not the previous app's pending removal.
+    if status in ("new", "waiting") and saved.get("origin", target.name) == target.name:
+        try:
+            status = _remove(now, hosts, ms, target.name, app, public)
+        except (util.KiwiError, OSError, ValueError):
+            status = "waiting"
+        if not (_back(status) or isinstance(status, list)):
+            raise util.KiwiError("Kiwi could not remove the old sign-in for %s on %s." % (app, target.name))
+        _mark(fleet, k, status)
+        saved = _read(path)
+
+    taken = set(used(now, hosts, ms, public, skip=path))
+    client = assigned(saved, app, target.name)
+    if client and client not in taken and status != "kept":
+        return dict(client=client, origin=saved.get("origin", target.name), number=saved.get("number", 1))
+    # The usual name also recovers a missing secret after a restore. A new alternative must be free on Kanidm too.
+    if client in taken or client_name(app, target.name) in taken or status == "kept":
+        try:
+            taken.update(_listed(tgt, public))
+        except (util.KiwiError, OSError, ValueError):
+            raise util.KiwiError("Kiwi could not check the sign-in names with the accounts app.") from None
+    number = 1
+    while (client := client_name(app, target.name, number)) in taken:
+        number += 1
+    return dict(client=client, origin=target.name, number=number)
 
 
 def _returned(fleet, ms, target):
@@ -268,19 +363,21 @@ def _returned(fleet, ms, target):
     for app, public in connections(ms) if todo else ():
         real = cli.SSO_MODULE.get(app, app)
         status = todo.get(key(target.name, app, public))
-        if not status or isinstance(status, list) or status == "kept" or real not in target.modules:
+        if status is None or status == "kept" or real not in target.modules:
             continue
         if (target.module_settings.get(real) or {}).get(people.KINDS[public][2]):
             continue
         saved = _read(cli.accounts_file(fleet, target.name, app, public))
-        if saved and (_back(status) or saved.get("client") != app + "-" + target.name):
+        if saved and (_back(status) or not assigned(saved, app, target.name)):
             continue    # a sign-in arrived with a move
+        if isinstance(status, list) and not _left_copy(fleet, target.name, app, public, saved, status):
+            continue
         yield app, public, status, saved
 
 
 def returned(fleet):
     """Is there an app that got its bundle without a sign-in, since the accounts were away then?"""
-    if not any(_back(s) or s in ("new", "waiting", []) for s in (fleetstate.read(fleet.dir).get(LEFT) or {}).values()):
+    if not any(_back(s) or s in ("new", "waiting") or isinstance(s, list) for s in (fleetstate.read(fleet.dir).get(LEFT) or {}).values()):
         return False
     from . import cli
     ms = cli.modset(fleet)
@@ -293,7 +390,8 @@ def reconnect(fleet, ms, target):
     for app, public, status, saved in list(_returned(fleet, ms, target)):
         hosts = recovery._resolved(config.Fleet.load(fleet.path), roles.discover(), ms)
         try:
-            provider = _provider(hosts, public, saved.get("issuer") or "", status.partition("/")[2])
+            previous = status.partition("/")[2] if _back(status) else ""
+            provider = _provider(hosts, public, saved.get("issuer") or "", previous)
             if provider:
                 cli.connect_account(fleet, ms, provider, target, app, public)
         except (util.KiwiError, OSError, ValueError):   # the accounts are away: the app itself starts all the same
@@ -315,15 +413,12 @@ def restored(fleet, host, parts, tgt):
 def report(fleet, ms, provider, public, ssh):
     """Keep 'accounts list' JSON compatible. A matching name is a hint, never permission to delete."""
     try:
-        cmd = script(public) + 'sudo sh "$S" oauth-list'
-        names = json.loads(remote.run(remote.reach(provider, ssh), cmd, timeout=45))
-        if not isinstance(names, list):
-            return
-        prefixes = tuple(app + "-" for app, outside in connections(ms) if outside == public)
+        names = _listed(remote.reach(provider, ssh), public)
+        prefixes = tuple(client_name(app, "") for app, outside in connections(ms) if outside == public)
         clients = used(fleet, fleet.hosts, ms, public)
-        for name in sorted(set(names) - clients.keys()):
-            if (isinstance(name, str) and len(name) <= 32 and any(
-                    name.startswith(p) and re.fullmatch("[a-z0-9][a-z0-9-]*", name[len(p):]) for p in prefixes)):
+        for name in sorted(names - clients.keys()):
+            if len(name) <= 32 and any(name.startswith(p) and re.fullmatch(
+                    r"[a-z0-9][a-z0-9-]*(_[0-9a-f]{12})?(_([2-9]|[1-9][0-9]+))?", name[len(p):]) for p in prefixes):
                 util.warn("No app uses the sign-in client %s." % name)
     except (util.KiwiError, OSError, ValueError, TypeError):
         util.warn("Kiwi could not check which sign-in clients are unused.")

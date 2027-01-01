@@ -2136,7 +2136,7 @@ print(h.get('auto_data_disk'), h.get('mounts'), ','.join(h['node']['modules']))"
     [[ $s == "True None "*paste* ]]; check $? "added with Use empty disk on, no data disk yet"
     rings_on "hosts[P + '-n'].update(install={'on_done': 'poweroff'}, updates={'enabled': False}); hosts[P + '-n'].setdefault('debian', {})['kernel_arguments'] = ['console=tty0', 'console=ttyS0,115200n8']"
     LINES_SAID=3 page run build $P-n; check $? "its install media are made on the control node"
-    f=$(on $CTL "podman exec kn-control sh -c 'find / -xdev -name \"$P-n*.iso\" 2>/dev/null | head -n 1'"); [ -n "$f" ] || { check 1 "where they are"; return 1; }
+    f=$(on $CTL "podman exec kn-control sh -c 'ls /run/kiwi/*/media/$P-n/$P-n.iso | head -n 1'"); [ -n "$f" ] || { check 1 "where they are"; return 1; }
     on $CTL "podman exec kn-control cat '$f'" | host "cat > $D/n.iso"
     room 3 || { check 1 "room on $VMHOST"; return 1; }
     host "set -e; cd $D; qemu-img create -q -f qcow2 n.qcow2 16G; qemu-img create -q -f qcow2 n-data.qcow2 3G

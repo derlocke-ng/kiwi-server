@@ -241,7 +241,8 @@ class TestTheControlNode(t.Base):
         typed.assert_not_called()
         self.assertTrue(cli.build_parser().parse_args(["unlock", f.path, "lychee", "--no-emergency"]).no_emergency)
         src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "control.py"))
-        self.assertIn('self.start("unlock", [name], user="control", at="no-emergency")', src)
+        # (after a person's Reboot with "Unlock it too" its job sends the password in that one window: test_unlock_too)
+        self.assertIn('self.start("unlock", [name], user="control", at="restart-window" if said else "no-emergency")', src)
 
     def test_the_windows_guard_asks_the_control_node_before_it_waits(self):
         """Finding 22: the window restart's ExecCondition waited for silent Tang servers before the window's script could ask."""

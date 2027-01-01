@@ -87,7 +87,8 @@ LIMIT = 64 * 1024
 # 80: a managed desktop can give up network logins after checking local access
 # 81: an OS image whose boot system starts the network itself keeps no kernel arguments for it
 # 82: Boot SSH off: the copy of its settings that Debian puts into an image is not its SSH server
-VERSION = 82        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 83: leaving with the network logins compares their files without diff
+VERSION = 83        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -458,11 +459,22 @@ login_module() {
     modules=$(LC_ALL=C semodule -l --checksum 2>/dev/null) || return 1
     awk '$1=="kiwi-kanidm2" {if (NF < 2) exit 1; print}' <<< "$modules"
 }
+login_sum() {   # FILE or FOLDER: every name in it, its kind, where a link leads and every file's content, as one checksum
+    local names contents
+    [ -e "$1" ] || [ -L "$1" ] || return 1
+    names=$(find "$1" -printf '%P %y %l\n') && names=$(LC_ALL=C sort <<< "$names") &&
+        contents=$(set -o pipefail; find "$1" -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | cut -c1-64) || return 1
+    printf '%s\n%s' "$names" "$contents" | sha256sum
+}
+login_same() {  # (without diff: a small system may have none)
+    local sum
+    sum=$(login_sum "$1") && [ -n "$sum" ] && [ "$sum" = "$(login_sum "$2")" ]
+}
 login_files_ours() {
     local f saved=${1:-$lg/saved}
     for f in "$login_profile" "${login_files[@]}"; do
         if [ -f "$lg/moving" ] && [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi
-        [ ! -L "$f" ] && diff -qr --no-dereference "$saved/${f##*/}" "$f" >/dev/null || return 1
+        [ ! -L "$f" ] && login_same "$saved/${f##*/}" "$f" || return 1
     done
 }
 login_ours() {
@@ -620,11 +632,11 @@ login_restore() {
         if [ ! -e "$f" ] && [ ! -L "$f" ]; then
             # A cut during the copy must not leave a partial file that looks like a hand edit.
             tmp=$(mktemp -d "${f%/*}/.kiwi.XXXXXXXX") || return 1
-            cp -a "$saved" "$tmp/item" && diff -qr --no-dereference "$saved" "$tmp/item" >/dev/null &&
+            cp -a "$saved" "$tmp/item" && login_same "$saved" "$tmp/item" &&
                 sync -f "$tmp" && mv -nT "$tmp/item" "$f" || failed=1
             rmdir "$tmp" 2>/dev/null || rm -rf "$tmp"
         fi
-        diff -qr --no-dereference "$saved" "$f" >/dev/null || failed=1
+        login_same "$saved" "$f" || failed=1
     done
     for unit in "${login_units[@]}"; do
         if grep -Fxq "enable $unit" "$lg/moving"; then login_systemctl enable -q "$unit" || failed=1; fi

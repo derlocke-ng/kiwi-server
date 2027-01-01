@@ -3,7 +3,7 @@
 
     tests/drills/data-disk-vm.py up debian13|debian12|ubuntu2604|coreos
     tests/drills/data-disk-vm.py report | empty | refuse | twice | cut | formatting | swap | again | boot | hidden | port |
-                              key | tang | place | newkeys | rotate | back
+                              key | tang | place | rotate | back
     tests/drills/data-disk-vm.py all          every step above, in that order
     tests/drills/data-disk-vm.py down         the VM, its disks and the drill's network are gone (the images stay)
 
@@ -36,8 +36,8 @@ What each step proves, a PASS or FAIL line per check:
            while it is off: a person opens the disk with the machine's LUKS password (`unlock MACHINE --data`)
   place    another disk at the place of one that is in use: the apply stops and writes to neither; when nothing uses the
            first one it gives way, and it still opens with its own key when it is back
-  newkeys  `rotate ring`: the data disk is bound to the new Tang keys before the old ones go, and opens at the next start
   rotate   `rotate luks`: the new LUKS password opens the data disks, the old one does not
+           (new Tang keys with a data disk: disk-unlock-lab.sh, step two_rotate)
   back     the way back after pieces that did not apply, to a role from before the data disks: none of them is taken out
 
 The VM (hdisk-lab, 3 GB) is on libvirt's NAT network `default` of the VM host (VMHOST, default sh3); kiwi-server
@@ -654,7 +654,7 @@ def format_cuts(serial, target, way, moments):
         left = vm("blkid -p -o export %s | grep -E '^(TYPE|UUID)='; ls /etc/kiwi-server/disks/; "
                   "cryptsetup luksDump %s 2>/dev/null | grep -cE '^  [0-9]+: luks2'" % (dev, dev))[1]
         check(seen == 0 and p.returncode != 0 and ".making" in left, "the VM was killed in the middle of an apply that formats (%s): left on the disk: %s"
-              % (words, " ".join(left.split()) or "nothing"), out[-400:])
+              % (words, " ".join(left.split()) or "nothing"), "the look ended with %s, the apply with %s. %s" % (seen, p.returncode, out[-400:]))
         rc, out = apply()
         state = vm("cat /run/kiwi-server/data-disks; echo w > %s/proof && sync && cat %s/proof; ls /etc/kiwi-server/disks/" % (at, at))[1]
         check(rc == 0 and "%s ok %s" % (at, way) in state and "\nw" in "\n" + state and ".making" not in state,
@@ -1116,37 +1116,6 @@ def place():
     check(rc == 0 and vm("cat %s/proof" % at)[1] == "first", "the first one at its place again: it opens with its own key, with what was on it",
           out[-600:] + vm("ls /etc/kiwi-server/disks; cat /etc/kiwi-server/disks/table")[1])
     free_disks("KIWIDATA4", "KIWISCSI1")
-
-
-@step
-def newkeys():
-    """`rotate NETWORK ring`: new Tang keys, each machine bound to them, the old ones gone. The Tang server is the drill's own on
-    the VM (tang), and the VM's system disk is not bound to it: what asks those is stood in for, the rest is cmd_rotate's."""
-    encrypted_system()
-    url, _tree = tang_tree()
-    name = by_id("KIWIDATA2")
-    dev = drives()[name]["path"]
-    at = vm("realpath -m %s" % next(m.split()[1] for m in mounts() if name in m))[1]
-    data_disks(_tree)
-    check(slots(dev) == (2, 1), "before: bound to the Tang server", slots(dev))
-    from unittest import mock
-    from kiwiserver import cli, remote, unlock
-    folder = "/var/lib/drill-tang" if T["system"] == "coreos" else "/var/lib/tang"
-    keygen = ("podman exec drill-tang /usr/libexec/tangd-keygen /db" if T["system"] == "coreos" else
-              "$(command -v tangd-keygen || ls /usr/libexec/tangd-keygen /usr/lib/*/tangd-keygen 2>/dev/null | head -n 1) %s; chown -R --reference=%s %s/" % (folder, folder, folder))
-    new = "cd %s && for k in *.jwk; do mv $k .$k; done; %s" % (folder, keygen)
-    done = []
-    with mock.patch.object(unlock, "ring_servers", lambda *a, **k: {"home": (mock.Mock(), 7500)}), \
-            mock.patch.object(unlock, "tree", lambda *a: tang_tree()[1]), mock.patch.object(unlock, "regen", lambda *a: 1), \
-            mock.patch.object(unlock, "rotate_ring", lambda *a: done.append(vm(new)[0])), \
-            mock.patch.object(unlock, "finish_ring", lambda *a: done.append(vm("rm -f %s/.*.jwk" % folder)[0])), \
-            mock.patch.object(remote, "reach", lambda *a, **k: ssh_target()):
-        cli.main(["rotate", FLEET, "ring", "home"])
-    check(done == [0, 0], "rotate ring ran to its end: new Tang keys, the old ones gone", done)
-    took = restart()
-    opened = wait(lambda: "%s ok tang" % at in vm("cat /run/kiwi-server/data-disks")[1], 90, 5)
-    check(took is not None and opened is not None and slots(dev) == (2, 1) and opens(dev, T.get("password") or PW),
-          "a restart: the data disk opens with the new Tang keys", vm("cat /run/kiwi-server/data-disks")[1])
 
 
 @step

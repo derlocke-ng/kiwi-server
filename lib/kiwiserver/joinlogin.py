@@ -1,7 +1,8 @@
 """A phone or computer joins by its person's login (docs/design/controllers.md, "Joining is logging in").
 
 The device sends its public key and gets the address of a page. There its person logs in with the network's accounts. With a second
-factor required for that person the login is the yes. Else the request waits for one: from a device of theirs, another admin, or the
+factor required for that person the login is the yes. Without the rule it can count after a day with only strong ways in.
+Otherwise the request waits for a yes from a device of theirs, another admin, or the
 recovery key. A request is an entry in memory for fifteen minutes. Only its id, which that device alone knows, says how it stands.
 "Log in on another device" (`elsewhere`): the request stands under Controllers for whoever may let controllers in, and becomes a device
 of the person who allows it there. A taken name gets a number, and the device that has it stays. After the login the new one hears that
@@ -16,6 +17,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from dataclasses import dataclass, field
 
 from . import emergencylogin, pagelock, store as storemod, util
@@ -24,6 +26,7 @@ from .util import KiwiError
 SECONDS, SESSION_SECONDS = 900, 300
 EACH, ALL = 3, 200              # open requests of one address, and of all
 KEPT = 7 * 86400                # how long "That was not me" is offered
+FACTOR_SUM = re.compile(r"[0-9a-f]{64}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,27}")
 OPEN = ("login", "yes")
 FULL = "Three requests from here wait already. Cancel one, or try again in 15 minutes."
@@ -46,7 +49,8 @@ class Ask:
     state: str = "login"        # login, yes, in, refused
     reason: str = ""            # of a refusal: no-role, not-allowed, account-blocked
     person: str = ""
-    factor: bool = False        # the accounts require a second factor of this person
+    factor: bool = False        # this login can let the device in
+    factors: str = ""           # which optional factors it relied on
     credential: str = ""        # which password it was, as the accounts number them
     proof: str = field(default="", repr=False)
     key_yes: bool = False       # the recovery key said yes
@@ -57,6 +61,10 @@ class Ask:
     there: bool = False         # and did
     emergency: str = ""         # its emergency login, which has no name before the login
     token: str = field(default="", repr=False)
+
+    @property
+    def new_factor(self):
+        return self.state == "yes" and not self.factor and bool(self.factors)
 
     @property
     def fingerprint(self):
@@ -72,6 +80,8 @@ class JoinLogins:
         self.c, self.path = control, os.path.join(control.dir, "joins.json")
         self._lock, self._asks, self._going = threading.RLock(), {}, threading.Lock()
         self._unsaved, self._odd_keys, self._looked = None, {}, -1e9
+        self._factors_path = os.path.join(control.dir, "factors.json")
+        self._factors_looked, self._factors_new, self.ticks = -1e9, {}, time.monotonic
         self._know(self.kept())
 
     def _know(self, got):
@@ -112,6 +122,47 @@ class JoinLogins:
                 self._unsaved = text
                 util.warn("control: %s counts, and is written later: %s" % (self.path, e))
             self._know(got)
+
+    def factors_due(self):
+        c, now = self.c, self.c.clock()
+        with self._lock:
+            if 0 <= now - self._factors_looked < 3600 or c.page_settings()[2][1] or c.charge.holds():
+                return False
+            self._factors_looked = now
+        return not c.accounts_wait() and c.accounts_answer()
+
+    def known_factors(self):
+        """Only complete observations count. A clock set back can make an old observation unusable."""
+        now = self.c.clock()
+        try:
+            rows = json.loads(util.read_text(self._factors_path))
+            if isinstance(rows, dict) and all(FACTOR_SUM.fullmatch(r["sum"]) and type(r["since"]) in (int, float)
+                                              and 0 < r["since"] <= now for r in rows.values()):
+                return rows
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return {}
+
+    def note_factors(self, sums, groups=None):
+        """The hourly report starts and prunes the list. A login can also see a change between reports."""
+        if not isinstance(sums, dict) or groups is not None and not groups.keys() <= sums.keys():
+            return {}
+        with self._lock:
+            before, now = self.known_factors(), self.c.clock()
+            names = before if groups is None else groups
+            rows = {n: before[n] for n in names if n in before}
+            for name in sums.keys() & names.keys():
+                value = sums[name]
+                if value == "":              # the accounts could not say
+                    continue
+                if not isinstance(value, str) or not FACTOR_SUM.fullmatch(value):
+                    return {}
+                if rows.get(name, {}).get("sum") != value:
+                    rows[name] = {"sum": value, "since": now}
+                    self._factors_new[name] = value, self.ticks()
+            if rows != before:
+                util.write_text(self._factors_path, json.dumps(rows, sort_keys=True) + "\n", 0o600)
+            return rows
 
     # ---- the requests ----
     def _sweep(self):
@@ -232,6 +283,8 @@ class JoinLogins:
             out["state"] = "elsewhere"
         if out["state"] == "yes":
             out.update(self.named(a), by=self.by(a))
+            if a.new_factor:
+                out["reason"] = "new-factor"
         if out["state"] == "refused":
             out["reason"] = a.reason
         return out
@@ -282,14 +335,26 @@ class JoinLogins:
 
     # ---- the login ----
     def factor(self, person):
-        """(is a second factor required of them, which password they have) as the accounts say it now. No answer: not required,
-        so that the request waits for a yes."""
+        """Whether the login suffices, the password id, and the sum for a voluntary second factor."""
         try:
             got = self.c.accounts("login", person)
-            return got.get("second_factor") is True, got["credential"] if isinstance(got.get("credential"), str) else ""
-        except (KiwiError, OSError, ValueError, AttributeError) as e:
+            if got.get("name") != person or not isinstance(got.get("credential"), str):
+                return False, "", ""
+            credential = got["credential"]
+            if got.get("second_factor") is True and got.get("required") is True:
+                return True, credential, ""
+            value = got.get("factors")
+            if got.get("required") is False and got.get("second_factor") is False and isinstance(got.get("strong"), bool) \
+                    and value and not self.c.page_settings()[2][1]:
+                known = self.note_factors({person: value}).get(person)
+                if got["strong"] and known and known["sum"] == value:
+                    seen, at = self._factors_new.get(person, ("", 0))       # (a clock set forward makes nothing a day older)
+                    day = self.c.clock() - known["since"] >= 86400 and (seen != value or self.ticks() - at >= 86400)
+                    return day, credential, value
+            return False, credential, ""
+        except (KiwiError, OSError, ValueError, AttributeError, TypeError) as e:
             factor_warning(person, e)
-            return False, ""
+            return False, "", ""
 
     def _refuse(self, a, reason):
         a.state, a.reason, a.proof = "refused", reason, ""
@@ -350,11 +415,11 @@ class JoinLogins:
         may = c._person_may(person, address, groups)
         if not may and c.locked():
             return a
-        factor = self.factor(person) if may and (not a.session or person in self.kept()["stopped"]) else (False, "")
+        factor = self.factor(person) if may and (not a.session or person in self.kept()["stopped"]) else (False, "", "")
         with self._lock:
             if a.state != "login" or not self._open(a):
                 return a
-            a.person, (a.factor, a.credential) = person, factor
+            a.person, (a.factor, a.credential, a.factors) = person, factor
             if not may:
                 self._refuse(a, "account-blocked" if person in c.barred()[1] else "no-role")
                 return a
@@ -387,13 +452,13 @@ class JoinLogins:
                 c.emergency_logins.give_name(a.emergency, a.person, "", address)
         if a.factor or a.key_yes:
             try:
-                self._let_in(a, "its login" if a.factor else "the recovery key", a.name)
+                self._let_in(a, "its login" if a.factor else "the recovery key", a.name, by_login=True)
             except (KiwiError, OSError):        # (a job holds the store, a full disk: Add can be pressed again)
                 with self._lock:
                     if a.state == "yes":
                         a.state, a.proof = "login", secrets.token_urlsafe(24)
                 raise
-        else:
+        if a.state == "yes":
             c.audit("account:" + a.person, "asks to manage the network, by a login", host=a.name, hosts=[a.name], address=a.address, fingerprint=a.fingerprint)
         return a
 
@@ -461,7 +526,7 @@ class JoinLogins:
         return True
 
     # ---- the yes ----
-    def _let_in(self, a, how, user):
+    def _let_in(self, a, how, user, by_login=False):
         """The key becomes a controller's, with its person, under the locks of every join. Whatever changed since the login counts."""
         c = self.c
         with c.lock.turn(c._join_lock):
@@ -476,19 +541,24 @@ class JoinLogins:
                     a.until = c.clock() - 1             # (another device has the name now: it asks again)
                     return
             old = self._instead_of(a, user)
-            with c.lock, self._lock:            # (a job may have held it for minutes: Refuse, Not me or an offboarding meanwhile counts)
-                if a.state != "yes" or self._asks.get(a.id) is not a:
-                    raise KiwiError("nobody asks as %s now" % a.name)
-                why = self._account(a)
-                if why:
-                    self._refuse(a, why)
-                    return
-                row = {"name": a.name, "sum": c._key_sum(a.key), "person": a.person, "at": int(c.clock()), "from": a.address, "kind": a.kind,
-                       "credential": a.credential, "how": how, **({"instead": old, "since": a.since} if old else {})}
-                # first what Not me needs, then the key. After a cut in between the row is of a device that is not there (_here)
-                self._keep(lambda got: got.update(joined=[r for r in got["joined"] if (r["name"], r.get("sum")) != (a.name, row["sum"])] + [row]))
-                c._let_in(a.name, a.key, person=a.person, asked=a.asked)
-                a.state = "in"
+            with c.lock:     # A job can hold the store for minutes. Ask again after that wait, without blocking cancellations.
+                checked = self.factor(a.person) if by_login and a.factor and a.factors and not a.key_yes else None
+                with self._lock:
+                    if a.state != "yes" or self._asks.get(a.id) is not a:
+                        raise KiwiError("nobody asks as %s now" % a.name)
+                    why = self._account(a)
+                    if why:
+                        self._refuse(a, why)
+                        return
+                    if checked and checked != (True, a.credential, a.factors) and not a.key_yes:
+                        a.factor, a.factors = False, checked[2] if not checked[0] else ""
+                        return
+                    row = {"name": a.name, "sum": c._key_sum(a.key), "person": a.person, "at": int(c.clock()), "from": a.address, "kind": a.kind,
+                           "credential": a.credential, "how": how, **({"instead": old, "since": a.since} if old else {})}
+                    # first what Not me needs, then the key. After a cut in between the row is of a device that is not there (_here)
+                    self._keep(lambda got: got.update(joined=[r for r in got["joined"] if (r["name"], r.get("sum")) != (a.name, row["sum"])] + [row]))
+                    c._let_in(a.name, a.key, person=a.person, asked=a.asked)
+                    a.state = "in"
             try:
                 c.note_kind(a.name, a.kind)
             except (KiwiError, OSError) as e:
@@ -584,30 +654,31 @@ class JoinLogins:
         """Allow for a request nobody logged in to: whoever allows it logs in for it, so it is their device, with their role. On a device of
         theirs that is enough. A login of the page counts as one on the request's own page: with a second factor it lets the device in,
         with a password alone the request waits for a yes (False)."""
-        factor = (False, "") if controller else self.factor(person)
+        factor = (False, "", "") if controller else self.factor(person)
         with self._lock:
             if a.state != "login" or not self._open(a):
                 raise KiwiError("nobody asks as %s now" % a.name)
-            a.person, (a.factor, a.credential) = person, factor
+            a.person, (a.factor, a.credential, a.factors) = person, factor
             self._password_seen(person, a.credential or None)
             why = self._account(a)
             if why:                             # (another admin may still allow it, and its own page goes on)
-                a.person, a.factor, a.credential = "", False, ""
+                a.person, a.factor, a.credential, a.factors = "", False, "", ""
                 raise KiwiError(self.refusal(person, why))
             a.proof, a.state, a.there = "", "yes", True
         if a.emergency:
             with contextlib.suppress(KiwiError, OSError):
                 self.c.emergency_logins.give_name(a.emergency, person, "", a.address)
-        if not (controller or a.factor or a.key_yes):
-            self.c.audit(who, "asks to manage the network, by a login", host=a.name, hosts=[a.name], address=a.address, fingerprint=a.fingerprint)
-            return False
         try:
-            self._let_in(a, "a login on another device", who)
+            if controller or a.factor or a.key_yes:
+                self._let_in(a, "a login on another device", who, by_login=True)
         except (KiwiError, OSError):            # (a job holds the store, a full disk: Allow can be pressed again)
             with self._lock:
                 if a.state == "yes":
-                    a.state, a.there, a.person, a.factor, a.credential = "login", False, "", False, ""
+                    a.state, a.there, a.person, a.factor, a.credential, a.factors = "login", False, "", False, "", ""
             raise
+        if a.state == "yes":
+            self.c.audit(who, "asks to manage the network, by a login", host=a.name, hosts=[a.name], address=a.address, fingerprint=a.fingerprint)
+            return False
         return True
 
     # ---- afterwards: "That was not me" ----
@@ -795,7 +866,11 @@ def page_of(joins, a, error=""):
         if "recovery" in said["by"] and c.account_role(a.person) == "admin":
             lines.append("Or type the recovery key in %s." % app)
         mine = joins.password_says_yes(a)
-        return dict(about, title="Waits for a yes", lines=lines or ["Ask an admin."], fingerprint=a.fingerprint, password=mine, go="Allow", refresh=not mine)
+        lines = lines or ["Ask an admin."]
+        if a.new_factor:
+            from . import ui
+            lines.insert(0, ui.NEW_FACTOR)
+        return dict(about, title="Waits for a yes", lines=lines, fingerprint=a.fingerprint, password=mine, go="Allow", refresh=not mine)
     if a.proof:
         lines = ["Logged in as %s." % a.person] + (["At %s." % a.address] if a.session else [])
         return dict(about, title="Log in on this computer?" if a.session else "Add this %s?" % a.kind, lines=lines, proof=a.proof,

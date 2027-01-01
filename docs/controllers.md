@@ -21,6 +21,8 @@ If you want to unlock a server this way even when it uses Tang, turn on **Boot S
 
 Without an invite, a computer joins by its person's login: in **Join as controller…**, type the control page's address and press
 **Join**. The browser opens the login. The computer must trust the network's CA certificate already.
+With *Require 2FA* off, you can still join without approval if every login needs a passkey or a password with a second factor.
+The control node must have seen the same ways to sign in for at least 24 hours.
 
 *Controller invites* lists the invites that are still valid. **Revoke…** makes one invalid before it is used.
 

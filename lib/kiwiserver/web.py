@@ -8843,7 +8843,9 @@ def make_app(control: Control):
         h = request.headers
         if not await run_in_threadpool(control.first_try, address(request), True):
             return PlainTextResponse("too many tries from here: again in a minute", status_code=429, headers={"Retry-After": "60"})
-        why = await run_in_threadpool(control.client_enrol, h.get("x-kiwi-client") or "", body, h.get("x-kiwi-sign") or "")
+        name = h.get("x-kiwi-client") or ""
+        async with in_order(name, "client:"):       # (a report signed with the key before, under way, writes nothing after it)
+            why = await run_in_threadpool(control.client_enrol, name, body, h.get("x-kiwi-sign") or "")
         if why:
             return PlainTextResponse(why + "\n", status_code=410 if why == clientagentmod.CODE_USED else
                                      503 if "locked" in why or "now" in why else 400)

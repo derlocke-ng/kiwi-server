@@ -399,8 +399,7 @@ pc_system() {
     reason="boot-system"
     if [ -e /usr/share/initramfs-tools/hook-functions ] && command -v mkinitramfs >/dev/null && command -v lsinitramfs >/dev/null; then
         system=debian prefix=initrd.img- suffix=
-    elif [ -d /usr/lib/dracut/modules.d ] && command -v dracut >/dev/null && command -v lsinitrd >/dev/null &&
-            command -v nmcli >/dev/null && compgen -G '/usr/lib/dracut/modules.d/*network-manager' >/dev/null; then
+    elif [ -d /usr/lib/dracut/modules.d ] && command -v dracut >/dev/null && command -v lsinitrd >/dev/null && command -v nmcli >/dev/null; then
         system=fedora prefix=initramfs- suffix=.img
     else return 1; fi
 }
@@ -413,6 +412,12 @@ pc_package() {
         reason=busy
     fi
     return 1
+}
+pc_fedora_network() {     # dracut's NetworkManager module is in a package of its own, which a stock Fedora does not have
+    compgen -G '/usr/lib/dracut/modules.d/*network-manager' >/dev/null && return 0
+    pc_package dnf -y -q --setopt=exit_on_lock=True install dracut-network || return 1
+    reason="boot-system"
+    compgen -G '/usr/lib/dracut/modules.d/*network-manager' >/dev/null
 }
 pc_fedora_package() {
     local unit rc=0
@@ -470,7 +475,7 @@ pc_preflight() {
         dpkg-query -W -f='${db:Status-Status}' dropbear-bin 2>/dev/null | grep -qx installed ||
             DEBIAN_FRONTEND=noninteractive pc_package apt-get -o DPkg::Lock::Timeout=0 install -y -q --no-install-recommends dropbear-bin || return 1
     else
-        pc_fedora_package || return 1
+        pc_fedora_network && reason=packages && pc_fedora_package || return 1
     fi
     reason=build
 }

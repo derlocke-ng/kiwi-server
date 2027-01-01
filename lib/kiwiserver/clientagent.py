@@ -88,7 +88,8 @@ LIMIT = 64 * 1024
 # 81: an OS image whose boot system starts the network itself keeps no kernel arguments for it
 # 82: Boot SSH off: the copy of its settings that Debian puts into an image is not its SSH server
 # 83: leaving with the network logins compares their files without diff
-VERSION = 83        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 84: a stock Fedora gets dracut's NetworkManager module for Boot SSH
+VERSION = 84        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)

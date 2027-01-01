@@ -560,6 +560,26 @@ fi
         self.assertEqual(self.facts()["boot_ssh"], "off")
         self.assertNotIn("host_key", self.read("images/initrd.img-6.1"))
 
+    def test_a_stock_fedora_gets_dracut_network(self):
+        """Its NetworkManager module for dracut is in a package of its own, which only Clevis brought (tests/drills/pc-boot-ssh-vm.py)."""
+        self.fedora()
+        self.builders()
+        module = self.root / "dracut/modules.d/35network-manager"
+        module.rmdir()
+        self.w("fail-pkg", "")
+        self.agent(section())
+        self.assertEqual(self.facts()["boot_ssh_why"], "packages")
+        (self.root / "fail-pkg").unlink()
+        self.stub("dnf", 'echo "$*" >> "$T/packages"; if [[ $* == *dracut-network ]]; then mkdir "%s"; else touch "$T/installed"; fi' % module)
+        self.profile += b"attempt other\n"
+        self.agent(section())
+        self.assertEqual(self.facts()["boot_ssh"], "installed")
+        self.assertIn("install dracut-network", self.read("packages"))
+        module.rmdir()                      # (somebody takes that package away: Boot SSH still goes off)
+        self.agent("boot_ssh off\n")
+        self.assertEqual(self.facts(), {"vpn": [], "boot_ssh": "off"})
+        self.assertNotIn("kiwi-", (self.boot / "initramfs-6.1.img").read_text())
+
     def test_busy_dnf_does_not_change_live_units(self):
         self.fedora()
         self.builders()

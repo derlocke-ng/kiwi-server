@@ -591,8 +591,9 @@ class Offboarding:
         chosen += also
         steps = []
         if v["account"]:
-            entry = self._entry(name, fresh=True)
-            pid = ((entry or {}).get("uuid") or [""])[0]
+            pid = ""
+            with contextlib.suppress(KiwiError):       # (the list view() just read: accounts that are away now hold nobody's leaving up)
+                pid = ((self._entry(name) or {}).get("uuid") or [""])[0]
             steps.append({"key": "account", "title": "Account", "state": "waiting", "pid": pid})
         steps += [{"key": "controller:%s" % c["name"], "title": c["name"], "state": "waiting"} for c in v["controllers"]]
         steps += [{"key": "device:%s" % d, "title": d, "state": "waiting"} for d in v["devices"]]

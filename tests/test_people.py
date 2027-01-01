@@ -231,11 +231,10 @@ class TestPeople(unittest.TestCase):
                 people.ask(n.kept, on=["anna"])
             return old
 
-        with mock.patch.object(n, "run", during_read):
-            n.settle()   # A previous change was already reading the accounts.
         down = n.file("pear", "paperless") + ".down"
         open(down, "w").close()
-        n.settle()       # The worker goes round again after Enable.
+        with mock.patch.object(n, "run", during_read):
+            n.settle()   # A previous change was already reading the accounts: they are read once more at once.
         self.assertEqual(n.users("pear", "cloud")[ANNA], "on")
         self.assertEqual(n.users("pear", "paperless")[ANNA], "off")
         rows = ui.access_rows(people.everybody({"people": n.kept}))

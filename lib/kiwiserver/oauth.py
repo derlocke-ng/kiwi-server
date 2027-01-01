@@ -325,14 +325,12 @@ def before_connect(fleet, ms, target, app, public, tgt):
     status = (fleetstate.read(fleet.dir).get(LEFT) or {}).get(k)
     now = config.Fleet.load(fleet.path)
     hosts = recovery._resolved(now, roles.discover(), ms)
-    if len(hosts) != len(now.hosts):
-        raise util.KiwiError("Kiwi could not check which apps use the sign-in.")
     path = cli.accounts_file(now, target.name, app, public)
     saved = _read(path)
     # A client that arrived with a move is not the previous app's pending removal.
     if status in ("new", "waiting") and saved.get("origin", target.name) == target.name:
         try:
-            status = _remove(now, hosts, ms, target.name, app, public)
+            status = _remove(now, hosts, ms, target.name, app, public) if len(hosts) == len(now.hosts) else "waiting"
         except (util.KiwiError, OSError, ValueError):
             status = "waiting"
         if not (_back(status) or isinstance(status, list)):
@@ -341,6 +339,9 @@ def before_connect(fleet, ms, target, app, public, tgt):
         saved = _read(path)
 
     taken = set(used(now, hosts, ms, public, skip=path))
+    # (a machine whose settings cannot be read now: what its files say counts as used)
+    taken |= {_read(cli.accounts_file(now, n, a, public)).get("client") for n in now.hosts if n not in hosts
+              for a, outside in connections(ms) if outside == public} - {None}
     client = assigned(saved, app, target.name)
     if client and client not in taken and status != "kept":
         return dict(client=client, origin=saved.get("origin", target.name), number=saved.get("number", 1))

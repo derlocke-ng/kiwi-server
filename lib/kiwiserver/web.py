@@ -10214,7 +10214,7 @@ def make_app(control: Control):
                     return RedirectResponse("/accounts/sign-on/%s/%s" % (name.strip(), note.strip()), status_code=303)
         try:
             shown, said = accounts_done(what, u, name, note, last=last == "1", hint=hint, uses=uses, days=days, display=display,
-                                        tell=choice != "1" or tell == "1")
+                                        tell=choice != "1" or tell.lower() not in ("", "0", "false", "off"))     # (Kiwi sent "true" back)
         except KiwiError as e:
             return accounts_page(request, error=str(e))     # (drawn anew: its question names the last admin of now)
         if shown and not shown.get("value"):        # (nothing to copy: a sentence, which Kiwi gets too)

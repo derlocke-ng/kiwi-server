@@ -5802,7 +5802,7 @@ def account_link_place(name, public=False, unreachable=False):
     do = "account-link-make:" + ("public:" if public else "") + name
     return {"key": "account-link", "title": "Reset link", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
         {"kind": "form", "title": name, "do": do, "submit": button("Make link", do, "suggested"),
-         "fields": [{"name": "tell", "label": "Tell the person", "kind": "check", "value": True,
+         "fields": [{"name": "tell", "label": "Tell the person", "kind": "check", "value": "1",
                      "hint": "We cannot reach this person." if public or unreachable else ""}]}]}
 
 

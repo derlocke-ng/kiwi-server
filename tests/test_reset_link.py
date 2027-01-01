@@ -75,7 +75,8 @@ class ResetLinkTest(WebBase):
         make = self.call("laptop", "POST", "/api/act", {"do": "account-link-make:bert"})[1]
         self.assertEqual((make["post"], make["fields"]), ("/accounts/link", {"choice": "1", "name": "bert"}))
         self.c.accounts.assert_not_called()
-        for fields, extra in (({}, []), ({"choice": "1"}, ["--no-tell"]), ({"choice": "1", "tell": "1"}, [])):
+        for fields, extra in (({}, []), ({"choice": "1"}, ["--no-tell"]), ({"choice": "1", "tell": "1"}, []), ({"choice": "1", "tell": "true"}, []),
+                              ({"choice": "1", "tell": "false"}, ["--no-tell"])):
             self.assertIn("token=once", self.ask("/accounts/link", dict(name="bert", csrf=self.csrf, **fields))[1])
             self.c.accounts.assert_called_with("link", "bert", *extra, user="admin")
 

@@ -6447,8 +6447,8 @@ def make_app(control: Control):
     def api_add_machine_choices(request: Request):
         """What Add machine offers, as its page asks it (addflow): `steps` (the three steps' words), `kinds` with their
         `ways`, each way with the `fields` of its form; `apps` (the picker's categories), `presets`, `boards`,
-        `targets`, `providers` (with `login_kept`), `sites`, `groups`, `default_group`, `default_gateway`, `master`.
-        Only reads, as /api/machines."""
+        `targets`, `providers` (with `login_kept`), `sites`, `groups`, `default_group`, `default_gateway`, `master`;
+        `fingerprint`: the job of a takeover ends with the SSH host keys to compare (`host-key-new`) before it logs in. Only reads, as /api/machines."""
         if not (bearer(request) or user(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         from . import config as configmod
@@ -6462,7 +6462,7 @@ def make_app(control: Control):
                             "fields": way_fields(k, w, router, presets, groups, default_group, people)}
                            for w in addflow.ways(k, not master, master)]} for k, t, x in addflow.KINDS]
         sites = sorted({str(m.get("site") or "home") for m in placed([])[0] if m.get("role") and m["role"] != "master"})
-        return {"steps": addflow.ASK, "kinds": kinds,
+        return {"steps": addflow.ASK, "kinds": kinds, "fingerprint": True,
                 "apps": [{"category": g, "apps": xs} for g, xs in addflow.parts(schema.get("modules"))],
                 "presets": [{"preset": k, "title": t, "apps": ms} for k, t, ms in presets],
                 "boards": list(addflow.BOARDS),

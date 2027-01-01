@@ -154,6 +154,7 @@ class TestProvisionApi(StoreBase):
         every field is on the page's form, with its label."""
         self.network()
         st, got, headers = self.call("GET", "/api/machines/add")
+        self.assertIs(got["fingerprint"], True)
         self.assertEqual(st, 200, got)
         self.assertEqual(got["steps"], addflow.ASK)
         self.assertEqual([k["kind"] for k in got["kinds"]], [k for k, _t, _x in addflow.KINDS])

@@ -3856,8 +3856,9 @@ def make_app(control: Control):
         def way(do):
             if not act:             # (the page's net once, and only for a place with buttons)
                 act.append(page_act(page_net()[0], where, role(request), place.get("confirmed")))
-            if do not in known:         # (what a backup holds: a part only the browser draws so far, backlog 604)
-                known[do] = act[0](do) if not do.startswith(("backup-open:", "backup-files:", "backup-ls:", "backup-get:")) else None
+            if do not in known:         # (what a backup holds: a program that does not say it draws that part has no button to it, backlog 604)
+                known[do] = act[0](do) if "files" in says_it_can(request) or not do.startswith(
+                    ("backup-open:", "backup-files:", "backup-ls:", "backup-get:")) else None
             return known[do]
 
         def offered(x):
@@ -3877,7 +3878,7 @@ def make_app(control: Control):
 
         def collect(x):
             if isinstance(x, dict):
-                for k in ("do", "go"):
+                for k in ("do", "go") + (("get",) if x.get("kind") == "files" else ()):        # (get: its Download)
                     if isinstance(x.get(k), str) and x[k]:
                         dos.add(x[k])
                 for v in x.values():
@@ -5990,15 +5991,19 @@ def make_app(control: Control):
             reason += "."
         return "The account %s was created. %s" % (created["name"], reason) if created else reason
 
+    def says_it_can(request):
+        """What a program (Kiwi, `kiwi-server control`) says it knows: words, separated by commas, in `?can=` or the header X-Kiwi-Can.
+        An unknown one is no error. `new-account`: the fields of an account made beside a device; `files`: what a backup holds."""
+        can = "%s,%s" % (request.query_params.get("can") or "", request.headers.get("x-kiwi-can") or "")
+        return [w.strip() for w in can[:500].split(",")]
+
     def makes_accounts(request):
-        """May this request make an account beside a device? A program (Kiwi, `kiwi-server control`) is offered it only when it says that
-        it knows its fields (`?can=new-account`, or the header X-Kiwi-Can with every place it asks for; more words after a comma, unknown
-        ones are no error): one of before would draw a choice that it cannot send."""
+        """May this request make an account beside a device? A program is offered it only when it says that it knows its fields: one of
+        before would draw a choice that it cannot send."""
         if not allowed(request, "accounts"):
             return False
         program = wants_json(request) or request.url.path.startswith("/api/")
-        can = "%s,%s" % (request.query_params.get("can") or "", request.headers.get("x-kiwi-can") or "")
-        return not program or "new-account" in [w.strip() for w in can.split(",")]
+        return not program or "new-account" in says_it_can(request)
 
     def add_choices(request, typed, controller=False):
         """Keep a failed submission editable even if Accounts went away while the form was open."""

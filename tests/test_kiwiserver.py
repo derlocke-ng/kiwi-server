@@ -30457,8 +30457,10 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(pieces.read_sums(self.c.pieces_dir, name))
         made = self.c._made_at[name]
 
-        def task(action="apply", hosts=(name,), at=1, state="ok"):
+        def task(action="apply", hosts=(name,), at=1, state="ok", ended=None):
             job = {"id": "j", "action": action, "hosts": list(hosts), "state": state, "started": made + at if at is not None else None}
+            if ended is not None:
+                job["ended"] = made + ended
             return mock.patch.object(self.c, "jobs", lambda *a: [job])
         with mock.patch.object(self.c, "publish", lambda *a, **k: None):            # (the new ones are not made yet)
             with task():
@@ -30472,11 +30474,16 @@ class TestFirstRunPage(StoreBase):
                                             ((name,), "apply", -1, True), ((name,), "apply", None, True)):
                 with self.subTest(action=action, hosts=hosts, at=at), task(action, hosts, at):
                     self.assertEqual(bool(self.c.want(name)), want)
+            # made while the task ran: it can have changed the network after that (a new VPN key: the agent put the old one back)
+            for state, ended, want in (("running", None, False), ("ok", 2, False), ("failed", 2, False), ("ok", -1, True)):
+                with self.subTest("made while it ran", state=state, ended=ended), task(at=-3, state=state, ended=ended):
+                    self.assertEqual(bool(self.c.want(name)), want)
+                    self.assertFalse(self.c._older_than_its_task(other))
         with task(at=0):
             self.c.publish(wait=True)
             self.assertGreater(self.c._made_at[name], made)
             util.write_text(path, util.read_text(path) + "\n# and again\n", 0o600)
-            self.assertTrue(self.c.want(name))                                      # (made since that task began: they have what it gave)
+            self.assertTrue(self.c.want(name))                                      # (made since that task ended: they have what it gave)
 
     @unittest.skipUnless(have("openssl") and have("curl") and have("flock") and have("logger"), "openssl, curl, flock or logger not installed")
     def test_a_machine_fetches_its_pieces_and_applies_them_by_itself(self):

@@ -13018,15 +13018,17 @@ class Control:
         return False
 
     def _older_than_its_task(self, name):
-        """Has the network changed since this machine's pieces were made, and a task of it begun since? An apply gives it the network
+        """Has the network changed since this machine's pieces were made, and does a task of it run, or did one end since? An apply gives it the network
         as it is now over SSH, and its agent runs whatever is named to it right after: pieces from before would take that back. (Apply
         all a few seconds after a Tang server had moved: the machine that got it had it, and a moment later not; the disk that was to
-        be bound to it there kept its old binding, and the task failed. The lab, 31 Dec 2026.) New ones are being made (publish), and the
-        next report hears of them."""
+        be bound to it there kept its old binding, and the task failed. The lab, 31 Dec 2026.) Made while the task ran is before too: it can
+        have changed the network after that (a new VPN key, and the agent put the old one back. The lab, 1 Jan 2027). New ones are being
+        made (publish), and the next report hears of them."""
         if self._pieces_stamp == (self._gen, self._rev(), tuple(self.kiwi)):
             return False
         made = (self.__dict__.get("_made_at") or {}).get(name, 0)
-        return any(j.get("action") in CHANGES and j.get("started") and j["started"] >= made and name in (j.get("hosts") or [name]) for j in self.jobs())
+        return any(j.get("action") in CHANGES and j.get("started") and name in (j.get("hosts") or [name])
+                   and (j.get("state") == "running" or max(j["started"], j.get("ended") or 0) >= made) for j in self.jobs())
 
     def names_line(self, name):
         """The line that tells a machine with a stack which zone to take (zone.fetches), `names SUM AT SIGNATURE`,

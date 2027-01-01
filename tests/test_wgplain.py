@@ -345,11 +345,17 @@ class PushLoadsTest(unittest.TestCase):
         self.conf = os.path.join(self.tmp, "wg0.conf")
         with open(self.conf, "w") as fh:
             fh.write("[Interface]\n\n# annas-phone (1-a)\n[Peer]\nPublicKey = A=\n")
-        # the container: `exec` reads what run.sh says it loaded; `kill` is run.sh loading it a moment later
+        # the container: `exec` reads what run.sh says it loaded, `inspect` names run.sh, which loads it a moment after its signal
+        self.run_sh = subprocess.Popen(["sh", "-c", "trap 'sleep 0.3; sha256sum < wg0.conf | cut -c1-64 > loaded' USR1; echo ready\n"
+                                                    "while :; do sleep 0.1; done"], cwd=self.tmp, stdout=subprocess.PIPE)
+        self.addCleanup(self.run_sh.stdout.close)
+        self.addCleanup(self.run_sh.wait)
+        self.addCleanup(self.run_sh.kill)
+        self.run_sh.stdout.readline()
         self.podman = os.path.join(self.tmp, "podman")
         with open(self.podman, "w") as fh:
             fh.write('#!/bin/sh\nT=%s\necho "$*" >> $T/calls\ncase $1 in\n  exec) cat $T/loaded 2>/dev/null ;;\n'
-                     '  kill) (sleep 0.3; sha256sum < $T/wg0.conf | cut -c1-64 > $T/loaded) & ;;\nesac\n' % self.tmp)
+                     '  inspect) echo %d ;;\nesac\n' % (self.tmp, self.run_sh.pid))
         os.chmod(self.podman, 0o755)
 
     def loads(self, had):
@@ -365,9 +371,23 @@ class PushLoadsTest(unittest.TestCase):
     def test_the_master_loads_it_now_and_the_push_waits_for_that(self):
         said, calls, took = self.loads("an older one")
         self.assertEqual(said, "loaded")
-        self.assertIn("kill", calls)
         self.assertLess(took, 3)
-        self.assertIn("kill --signal USR1 km-vpn-server", open(os.path.join(self.tmp, "calls")).read())
+        # Podman and Docker take a signal sent through them for a stop by hand: after it the restart policy brings nothing back
+        self.assertNotIn("kill", calls)
+        self.assertIsNone(self.run_sh.poll())
+
+    def test_a_vpn_server_without_a_process_gets_no_signal(self):
+        """(kill 0 would signal the whole login)"""
+        script = wgplain.LOADED_SH.replace("sleep 0.2", ":").replace("@CONF@", self.conf)
+        with open(os.path.join(self.tmp, "loaded"), "w") as fh:
+            fh.write("an older one\n")
+        for pid in ("", "0", "1", "no such object"):
+            with self.subTest(pid=pid):
+                with open(self.podman, "w") as fh:
+                    fh.write("#!/bin/sh\ncase $1 in exec) cat %s/loaded ;; inspect) echo '%s' ;; esac\n" % (self.tmp, pid))
+                r = subprocess.run(["sh", "-c", "kill() { echo \"signal $*\"; }\n" + script], capture_output=True, text=True,
+                                   env=dict(os.environ, STACK_RUNTIME=self.podman))
+                self.assertEqual(r.stdout.split(), ["waits"])
 
     def test_one_that_has_it_is_not_asked_again(self):
         sha = subprocess.run(["sh", "-c", "sha256sum < %s | cut -c1-64" % self.conf], capture_output=True, text=True).stdout.strip()
@@ -388,7 +408,7 @@ class PushLoadsTest(unittest.TestCase):
 
         def run(tgt, script, data=None, runner=None):
             ran.append(tgt)
-            self.assertIn("kill --signal USR1", script)
+            self.assertIn('kill -USR1 "$pid"', script)
             return b"put\nloaded\n" if tgt == "core@gate" else b"same\nwaits\n"
         loaded = {}
         with mock.patch.object(wgplain.remote, "run", run), \

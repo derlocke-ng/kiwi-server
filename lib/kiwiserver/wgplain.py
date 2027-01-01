@@ -525,13 +525,16 @@ fi
 
 
 # after a push: the master's run.sh is told to load the conf now (USR1) and says what it has loaded (/run/kiwi-wg0.loaded, the
-# conf's SHA-256), waited for up to five seconds. A VPN server that says nothing (it does not run: a standby) is not waited for
+# conf's SHA-256), waited for up to five seconds. A VPN server that says nothing (it does not run: a standby) is not waited for.
+# The signal goes to its first process from the host, never through the engine: Podman and Docker take `kill`, with any signal, for a
+# stop by hand, and the restart policy then no longer brings the container back when it ends
 LOADED_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
 rt=${STACK_RUNTIME:-podman} c=${STACK_PREFIX:-km}-vpn-server
 want=$(sha256sum < @CONF@ | cut -c1-64)
 got=$("$rt" exec "$c" cat /run/kiwi-wg0.loaded 2>/dev/null)
 if [ -n "$got" ] && [ "$got" != "$want" ]; then
-  "$rt" kill --signal USR1 "$c" >/dev/null 2>&1
+  pid=$("$rt" inspect -f '{{.State.Pid}}' "$c" 2>/dev/null)
+  case $pid in ''|0|1|*[!0-9]*) ;; *) kill -USR1 "$pid" 2>/dev/null ;; esac
   for _ in $(seq 25); do
     sleep 0.2
     got=$("$rt" exec "$c" cat /run/kiwi-wg0.loaded 2>/dev/null)

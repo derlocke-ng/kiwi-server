@@ -605,7 +605,9 @@ class TestThePolicy(Network):
         with mock.patch.object(cli.rolesmod, "resolve_settings", broken):
             rc, out, err = asked(off, "dev-1")
             self.assertEqual((rc, out), (1, ""))
-            self.assertIn("its Tang servers are not known now (papaya: papaya: no answer from the secret store)", err)
+            self.assertIn("its Tang servers are not known now (papaya: no answer from the secret store)", err)
+            with mock.patch.object(away, "policy", lambda *_a: {"t": 1}):           # (another Tang server's, for as long as its own is not known)
+                self.assertEqual(asked(on, "dev-1")[:2], (1, ""))
             self.assertEqual(asked(on, "dev-book")[:2], (0, "{}"))          # (off is its own setting, whatever the machines say)
 
     def test_any_one_of_two_masters(self):

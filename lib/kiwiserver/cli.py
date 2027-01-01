@@ -11825,8 +11825,9 @@ def cmd_client(args):
         servers = unlock.ring_servers(fleet, resolve, missing)
         got = awaymod.policy(fleet, servers, args.name, have[args.name], _pc_adv(fleet)) if args.away else \
             clientagent.unlock_tree(args.name, have[args.name], servers, _pc_adv(fleet))
-        # None takes the binding for away from home off the disk: never because a machine's settings could not be read this time
-        if args.away and not got and missing and awaymod.setting(have[args.name]) != "off":
+        # None takes the binding for away from home off the disk, another Tang server's replaces it: never because a machine's settings could not
+        # be read this time
+        if args.away and missing and awaymod.setting(have[args.name]) != "off" and (not got or not awaymod.all_known(servers, have[args.name])):
             raise KiwiError("its Tang servers are not known now (%s)" % missing[0])
         print(json.dumps(got or {}))
         return

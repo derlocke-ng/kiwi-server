@@ -470,7 +470,8 @@ def ring_servers(fleet, resolve, missing=None):
             resolve(h)
         except KiwiError as e:
             if missing is not None:
-                missing.append("%s: %s" % (h.name, str(e).splitlines()[0]))
+                why = str(e).splitlines()[0]
+                missing.append(why if why.startswith(h.name + ":") else "%s: %s" % (h.name, why))
             continue
         if "tang" not in h.modules:
             continue

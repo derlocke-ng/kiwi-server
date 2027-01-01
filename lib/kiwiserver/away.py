@@ -90,6 +90,11 @@ def _unlock(block):
     return config.disk_unlock(u) if isinstance(u, dict) else {}
 
 
+def all_known(servers, block):
+    """Are all Tang servers of this laptop among these?"""
+    return all(str(r) in servers for r in _unlock(block).get("rings") or [])
+
+
 def part_for(servers, block):
     """The public part that unlocks this laptop away from home: of its own Tang servers the first that has one, else the network's first."""
     there = parts(servers)

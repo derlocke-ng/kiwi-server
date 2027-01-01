@@ -73,7 +73,7 @@ export DEBIAN_FRONTEND=noninteractive
 cloud-init status --wait >/dev/null 2>&1 || true
 apt-get -q update >/dev/null; apt-get -q -y --no-install-recommends install podman netavark aardvark-dns nftables dnsmasq-base curl >/dev/null; apt-get clean
 printf 'net.ipv4.ip_nonlocal_bind=1\nnet.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-world.conf; sysctl -q --system
-printf '[Unit]\nAfter=network.target\n[Service]\nType=oneshot\nExecStart=/sbin/ip addr add 203.0.113.1/32 dev lo\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/public-ip.service
+printf '[Unit]\nAfter=network.target\n[Service]\nType=oneshot\nExecStart=/sbin/ip addr replace 203.0.113.1/32 dev lo\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/public-ip.service
 systemctl enable -q --now public-ip.service
 podman load -q < /root/tang.tar; rm /root/tang.tar
 i=$(podman images -q | head -n 1); podman rm -f tang-home tang-public >/dev/null 2>&1 || true

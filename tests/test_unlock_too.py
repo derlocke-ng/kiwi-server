@@ -701,6 +701,8 @@ class TestUnlockToo(t.Base):
                     mock.patch.object(unlock, "_boot_key_of", return_value=key):
                 self.assertEqual(cli._sends_password(self.f.hosts["pear"]), bool(key))
                 self.assertFalse(cli._sends_password(self.f.hosts["lime"]))
+                with mock.patch.object(unlock, "_boot_ssh_out", return_value=True):         # (on again in the settings, and no apply yet)
+                    self.assertFalse(cli._sends_password(self.f.hosts["pear"]))
 
     def at_home(self, answers=True, job=True):
         """A computer that is joined to the control node (which answers or not), no job of the control node itself."""

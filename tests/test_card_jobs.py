@@ -56,10 +56,10 @@ sys.exit(cli.main(sys.argv[1:]))
             "loquat": {"role": "node", "target": "armbian", "armbian": {"board": "orangepi4-lts"}, "mounts": [{"device": "LABEL=data", "at": "/mnt/data"}]}}}))
         written = []
         with mock.patch.object(card, "here", lambda: self.look), mock.patch.object(
-                card, "write", lambda *a, **k: written.append((a, k)) or {"drive": card.drives(*self.look)[0], "sum": self.sha, "raw": "", "total": MB}):
+                card, "write_open", lambda *a, **k: written.append((a, k)) or {"drive": card.drives(*self.look)[0], "sum": self.sha, "raw": "", "total": MB}):
             self.assertIn(cli.main(["card", self.path, "loquat", CARD, "--file", self.image, "--sha256", self.sha, "--erase", "--seen", self.mark]), (0, None))
         (a, k), = written
-        self.assertEqual((a[1], k["seen_as"], k["sha256"]), (CARD, self.mark, self.sha))
+        self.assertEqual((a[0][:2], a[1], k["seen_as"]), ((MB, self.sha), CARD, self.mark))
         self.assertIn("data", " ".join(k["known"]))
 
     def test_each_ordered_job_makes_a_command(self):
@@ -138,7 +138,7 @@ sys.exit(cli.main(sys.argv[1:]))
         board.name = "loquat"
         fleet.select.return_value = [board]
         util.write_text(self.image + ".sha256", "0" * 64)
-        with mock.patch.object(cli, "load", return_value=(fleet, None, None)), mock.patch.object(card, "write") as writer:
+        with mock.patch.object(cli, "load", return_value=(fleet, None, None)), mock.patch.object(card, "write_open") as writer:
             for extra in ([], ["--file", self.image, "--sha256", self.sha]):
                 args = cli.build_parser().parse_args(["card", self.path, "loquat", CARD, "--erase", "--seen", self.mark] + extra)
                 with self.assertRaisesRegex(util.KiwiError, "SHA-256"):

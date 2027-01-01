@@ -626,9 +626,10 @@ def broken():
     """The build killed, and the power cut in it."""
     switch_off()
     must(home("set", '{"boot_ssh": true}'), "the switch")
-    pc("cat > /run/kill.sh; systemd-run -q --unit=lab-kill bash /run/kill.sh", CUTS["while it writes the image"] + "\nsystemctl kill -s KILL kiwi-client-boot-ssh.service; date > /run/killed\n")
+    pc("cat > /run/kill.sh; systemd-run -q --unit=lab-kill bash /run/kill.sh", CUTS["while it writes the image"] + "\nsystemctl kill -s KILL kiwi-client-boot-ssh.service; ls -A /boot/.kiwi-boot.* > /run/left 2>&1; mv /run/left /run/killed\n")
     check(wait(lambda: agent() or pc("test -e /run/killed")[0] == 0, 900, 5), "the build is killed (SIGKILL) in the middle")
-    say("      left: " + pc("ls -A /boot | tr '\\n' ' '; cat /var/lib/kiwi-client/ssh.state")[1])
+    left = pc("cat /run/killed")[1]
+    check("initr" in left, "it left half an image in its own folder (%s)" % left, left)
     power_off(hard=True)
     if power_on("after a killed build"):
         typed()

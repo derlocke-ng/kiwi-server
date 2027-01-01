@@ -1444,6 +1444,16 @@ class OffboardTest(WebBase):
         with self.assertRaises(KiwiError):
             self.c.argv("rotate-luks", ["a"], at="--yes")
 
+    def test_an_open_page_follows_its_steps(self):
+        """They move after the audit log's line: the page stayed at "waiting" until it was opened anew (1 Jan 2027, on a phone)."""
+        o = offboard.Offboarding(self.c)
+        before = self.c.changes()
+        o.begin("carla", [], "admin")
+        begun = self.c.changes()
+        self.assertNotEqual(begun, before)
+        o._step("carla", "account", state="begun", why="Kiwi will retry the sign-outs below.")
+        self.assertNotEqual(self.c.changes(), begun)
+
     def test_a_shared_controller_cannot_begin_an_offboarding_for_a_barred_person(self):
         o = offboard.Offboarding(self.c)
         o.begin("carla", [], "admin")

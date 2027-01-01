@@ -153,15 +153,15 @@ def _tang_destination(value):
 PUBLIC_PORTS = {"tang": ("public",), "vpn-server": ("unlock_public", "unlock_public_closed")}
 
 
-def _plain_ports(value):
+def _plain_ports(value, keys=True):
     """The ports of a setting as the numbers that its checks read: iptables takes 07590 for an octal one, and refuses it. What is no port stays,
-    for those checks."""
+    for those checks. `keys`: its keys are ports too (those of tang.public are names: 01 and 1 are two Tang servers)."""
     def plain(text):
         host, colon, port = str(text).rpartition(":")
         n = _port_number(port)
         return text if n is None else host + colon + str(n)
     if isinstance(value, dict):
-        out = {(plain(k) if re.fullmatch("[0-9]+", str(k)) else k): plain(v) for k, v in value.items()}
+        out = {(plain(k) if keys and re.fullmatch("[0-9]+", str(k)) else k): plain(v) for k, v in value.items()}
         return out if len(out) == len(value) else value
     return [plain(x) for x in value] if isinstance(value, list) else value
 
@@ -1321,7 +1321,7 @@ class Renderer:
             ctx.setdefault(s.key, s.default)
         ctx.update(_lower_keys(spec.module_config.get(name) or {}))
         for key in PUBLIC_PORTS.get(name, ()):
-            ctx[key] = _plain_ports(ctx.get(key))
+            ctx[key] = _plain_ports(ctx.get(key), keys=name != "tang")
         if name == "tang":
             # Only a fleet supplies the empty machine list for a stopped ring.
             ctx["stopped_profile"] = READY if spec.secrets is None or isinstance(spec.secrets, Secrets) else ""

@@ -1050,14 +1050,14 @@ class Renderer:
                 rp["via"] = self._master_ip
         for module in set(CONNECTABLE) | {m for m in host.modules if m in self.ms.modules and getattr(self.ms.get(m), "accounts", None)}:
             # the network's accounts sign people in here (kiwi-server accounts connect)
-            if module not in host.modules:
-                continue
-            a = oauth.account(self.fleet, host.name, module)
-            if a is not None:
+            path = accounts_file(self.fleet, host.name, module)
+            if module in host.modules and os.path.isfile(path):
+                a = json.loads(util.read_text(path))
                 host.module_settings[module].update(accounts_client=a["client"], accounts_issuer=a["issuer"],
                                                     accounts_secret=a["secret"])
-            a = oauth.account(self.fleet, host.name, module, public=True) if module in PUBLIC_CALLBACKS else None
-            if a is not None:
+            path = accounts_file(self.fleet, host.name, module, public=True)
+            if module in PUBLIC_CALLBACKS and module in host.modules and os.path.isfile(path):      # (accounts connect --public)
+                a = json.loads(util.read_text(path))
                 host.module_settings[module].update(public_accounts_client=a["client"], public_accounts_issuer=a["issuer"],
                                                     public_accounts_secret=a["secret"])
         if "reverse-proxy" in host.modules and self._status_page:
@@ -9756,27 +9756,27 @@ def connect_account(fleet, ms, h, target, module, public, ssh=None):
         if not re.fullmatch(r"[a-z0-9.-]+", name):
             raise KiwiError("%s: its web address for single sign-on came out as %r, no host name" % (module, name))
         label, callbacks, pkce, group = declared["label"], declared["callbacks"], declared["pkce"], declared["group"] or None
-    words = ["%s on %s" % (label, target.name), "https://" + name]
+    client = "%s-%s" % (module, target.name)
+    words = [client, "%s on %s" % (label, target.name), "https://" + name]
     words += ["https://" + name + c for c in ((callbacks,) if isinstance(callbacks, str) else callbacks)]
     words += ["--pkce"] if pkce else []
     if group:
         words += ["--group", group]
     path = accounts_file(fleet, target.name, module, public)
     with util.dir_lock(os.path.dirname(path), None):
-        tgt = remote.reach(h, ssh)
-        assignment = oauth.before_connect(fleet, ms, target, module, public, tgt)
-        client = assignment["client"]
+        oauth.before_connect(fleet, ms, target, module, public)
         # (a client that is there under this name is taken as it is, with the secret it has: that puts the sign-in right after a
         # restore of the accounts or of the network from an older backup)
-        cmd = oauth.script(public) + 'sh "$S" oauth %s' % " ".join(shlex.quote(x) for x in [client, *words])
+        cmd = oauth.script(public) + 'sh "$S" oauth %s' % " ".join(shlex.quote(x) for x in words)
+        tgt = remote.reach(h, ssh)
         try:
             answer = json.loads(remote.run(tgt, cmd).decode().strip().splitlines()[-1])
             if not oauth.confirmed(answer, h, public, client):
                 raise ValueError
         except (KiwiError, OSError, ValueError, IndexError):
             raise KiwiError("The accounts could not set up sign-in for %s on %s." % (module, target.name)) from None
-        answer = dict(assignment, issuer=answer["issuer"], secret=answer["secret"])
-        oauth.connected(fleet, target.name, module, public, answer)
+        util.write_text(path, json.dumps(answer) + "\n", 0o600)
+        oauth.connected(fleet, target.name, module, public)
     return label, answer
 
 
@@ -9880,7 +9880,7 @@ def cmd_accounts(args):
             if controlsync.pull_after(fleet.dir, fname):
                 with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
                     saved = json.loads(util.read_text(accounts_file(fleet, target.name, module, public)))
-                    if oauth.confirmed(saved, h, public, oauth.assigned(saved, module, target.name)):
+                    if oauth.confirmed(saved, h, public, "%s-%s" % (module, target.name)):
                         result.update(client=saved["client"], issuer=saved["issuer"])
             print(json.dumps(result))
             return

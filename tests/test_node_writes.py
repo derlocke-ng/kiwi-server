@@ -192,20 +192,6 @@ class TestJoinedCommands(NodeBase):
                     self.assertEqual((rc, self.steps), (0, ["push"]), err)      # (done, then the control node has it)
         self.assertFalse(self.calls)
 
-    def test_connect_reports_only_the_assigned_name_after_a_pull(self):
-        self.accounts()
-        path = os.path.join(os.path.dirname(self.path), "secrets", "accounts", "papaya-cloud.json")
-        for client in ("cloud-papaya_2", "cloud-another_2"):
-            issuer = "https://id.id1.home/oauth2/openid/" + client
-            write(path, json.dumps(dict(client=client, issuer=issuer, secret="sensitive", origin="papaya", number=2)))
-            rc, out, err = self.run_cli("accounts", self.path, "connect", "papaya", "cloud")
-            self.assertEqual(rc, 0, err)
-            self.assertNotIn("sensitive", out + err)
-            expected = dict(host="papaya", module="cloud")
-            if client == "cloud-papaya_2":
-                expected.update(client=client, issuer=issuer)
-            self.assertEqual(json.loads(out.splitlines()[-1]), expected)
-
     def test_an_add_sends_its_boot_setting_with_the_new_machine_only(self):
         def pull(*args, **kw):
             data = yaml.safe_load(self.before)

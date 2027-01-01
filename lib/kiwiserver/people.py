@@ -222,13 +222,12 @@ def apps(hosts, public=False):
 def connected(fleet, hosts, public=False):
     """`accounts connect` keeps what it was told in a file of its own (cli.accounts_file), which only an apply puts into the
     settings: here the settings of `hosts` say at least that an app is connected."""
-    from . import oauth
+    import os
     for h in hosts:
         for m in h.modules or []:
-            saved = oauth.account(fleet, h.name, m, public)
-            if saved is not None:
+            if os.path.isfile(fleet.resolve_path("secrets/accounts/%s-%s%s.json" % (h.name, m, "-public" if public else ""))):
                 s = h.module_settings.setdefault(m, {})
-                s[KINDS[public][2]] = s.get(KINDS[public][2]) or saved.get("client") or True
+                s[KINDS[public][2]] = s.get(KINDS[public][2]) or True
 
 
 def _told(a):

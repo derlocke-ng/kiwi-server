@@ -339,12 +339,9 @@ def before_connect(fleet, ms, target, app, public, tgt):
         saved = _read(path)
 
     taken = set(used(now, hosts, ms, public, skip=path))
-    # A machine whose settings do not resolve now: what its files and its settings as written say counts as used.
-    for h in (h for n, h in now.hosts.items() if n not in hosts):
-        files = [cli.accounts_file(now, h.name, a, public) for a, outside in connections(ms) if outside == public]
-        said = [_read(p).get("client") for p in files if p != path]
-        said += [v.get(people.KINDS[public][2]) for v in (h.role_settings_raw or {}).values() if isinstance(v, dict)]
-        taken.update(x for x in said if isinstance(x, str) and x)
+    # (a machine whose settings cannot be read now: what its files say counts as used)
+    taken |= {_read(cli.accounts_file(now, n, a, public)).get("client") for n in now.hosts if n not in hosts
+              for a, outside in connections(ms) if outside == public} - {None}
     client = assigned(saved, app, target.name)
     if client and client not in taken and status != "kept":
         return dict(client=client, origin=saved.get("origin", target.name), number=saved.get("number", 1))

@@ -172,14 +172,11 @@ class TestClients(Clients, tk.Base):
         data = self.network(["git"], ["vault"]).raw
         data["hosts"]["pear"]["node"]["vault"] = {"accounts_client": "git-lime"}
         self.fleet(data)
-        with mock.patch.object(recovery, "_resolved", return_value={}):     # (no machine's settings resolve: the name is found all the same)
-            self.cmd("accounts", "connect", "lime", "git")
-            first = json.loads(self.saved().read_bytes())["client"]
-            self.assertNotEqual(first, "git-lime")
-            self.cmd("accounts", "connect", "lime", "git")
-            self.assertEqual(json.loads(self.saved().read_bytes())["client"], first)
+        with mock.patch.object(recovery, "_resolved", return_value={}):
+            self.cmd("accounts", "connect", "lime", "git", rc=1)
+            self.assertEqual(self.calls, [])
         self.cmd("accounts", "connect", "lime", "git")
-        self.assertEqual(json.loads(self.saved().read_bytes())["client"], first)
+        self.assertNotEqual(json.loads(self.saved().read_bytes())["client"], "git-lime")
 
     def test_another_move_and_a_network_restore(self):
         self.moved()

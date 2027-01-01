@@ -136,8 +136,8 @@ class TestTheDisk(Agent):
         self.answer("profile " + hashlib.sha256(body).hexdigest())
         self.run_agent(rc=rc)
 
-    def later(self, name="away.tried"):
-        old = time.time() - 600
+    def later(self, name="away.tried", ago=600):
+        old = time.time() - ago
         os.utime(os.path.join(self.t, "state", name), (old, old))
 
     def facts(self):
@@ -357,6 +357,31 @@ class TestTheDisk(Agent):
         self.run_agent()
         self.assertEqual((self.disk(), self.read("state/away.slot"), self.facts()["away_to"]),
                          ({"0": "password", "1": "home", "30": "away-new"}, "30\n", hashlib.sha256(self.text(AWAY_2).encode()).hexdigest()[:12]))
+
+    def test_an_os_image_that_starts_the_network_itself_needs_no_kernel_arguments(self):
+        """With them every start waited for a network after the typed password too, and `bind` or the image before had set them."""
+        args = "root=UUID=0 rd.neednet=1 ip=dhcp quiet\n"
+        for name in ("cmdline", "kargs"):
+            self.w(name, args)
+        self.w("bin/rpm-ostree", """#!/bin/sh
+[ "$*" != kargs ] || { cat %s/kargs; exit 0; }
+echo "$*" >> %s/did; [ ! -e %s/refuses ] || { echo busy >&2; exit 1; }
+echo root=UUID=0 quiet > %s/kargs
+""" % ((self.t,) * 4), 0o755)
+        self.script = self.script.replace("/proc/cmdline", self.t + "/cmdline")
+        self.run_agent()
+        self.assertEqual(self.read("did"), "")                      # (no part in its boot system: it needs them)
+        os.makedirs(self.t + "/run/kiwi-away")
+        self.w("refuses", "")
+        self.run_agent()
+        self.run_agent()
+        self.assertEqual(self.read("did"), "kargs --delete-if-present=rd.neednet=1 --delete-if-present=ip=dhcp\n")
+        self.assertIn("its boot still waits for a network without one: busy", self.read("logged"))
+        os.remove(self.t + "/refuses")
+        for _ in range(3):                                          # (once, also before the restart that it counts from)
+            self.later("kargs.tried", 90000)
+            self.run_agent()
+        self.assertEqual((self.read("did").count("\n"), self.read("logged").count("its boot no longer waits for a network")), (2, 1))
 
     def test_an_os_image_without_the_part_gets_no_slot(self):
         """Clevis there asks for both slots in turn, the first time before there is a network: at home the public port opened the disk (lab)."""

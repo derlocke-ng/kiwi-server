@@ -180,8 +180,6 @@ def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en
     drive = "" if disk == "all" else disk[len("/dev/"):]
     disks = ("ignoredisk --only-use=%s\nclearpart --all --initlabel --drives=%s --disklabel=gpt\n" % (drive, drive) if drive
              else "clearpart --all --initlabel --disklabel=gpt\n")
-    # a system with clevis in its boot system whose disk the rings open: the network at boot
-    kargs = 'bootloader --append="rd.neednet=1 ip=dhcp"\n' if (luks is not None and policy and img.startswith("ghcr.io/derlocke-ng/phoenix-desktop")) else ""
     return """# kiwi-server: install media for %(name)s%(kind)s
 text
 lang %(lang)s
@@ -190,7 +188,7 @@ timezone %(timezone)s --utc
 %(network)s
 rootpw --lock
 %(admin)szerombr
-%(disks)s%(kargs)sautopart --type=btrfs --encrypted --luks-version=luks2%(secret)s
+%(disks)sautopart --type=btrfs --encrypted --luks-version=luks2%(secret)s
 ostreecontainer --url=%(img)s --transport=registry --no-signature-verification
 firstboot --%(firstboot)s
 poweroff
@@ -211,7 +209,7 @@ systemctl enable kiwi-join-once.service
 systemctl set-default graphical.target
 %(wifi)s%(tunnel)s%(disk)s%(sshd)s%(sign)s%%end
 """ % {"name": name, "lang": lang, "keymap": keymap, "timezone": timezone, "secret": secret, "img": img,
-       "network": _network_lines(name, network, wifi), "disks": disks, "kargs": kargs,
+       "network": _network_lines(name, network, wifi), "disks": disks,
        "wifi": _wifi_post(wifi), "disk": _disk_post(luks, policy),
        "ca": ca_pem if ca_pem.endswith("\n") else ca_pem + "\n", "url": join_url, "unit": JOIN_UNIT,
        "at": "printf '%%s\\n' %s > /etc/kiwi-client-join/at\n" % " ".join("'%s'" % x for x in at) if at else "",

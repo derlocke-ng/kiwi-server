@@ -515,7 +515,8 @@ if [ "${1:-}" = bind ]; then
         && { lsinitrd -m 2>/dev/null; lsinitrd -m "/usr/lib/modules/$(uname -r)/initramfs.img" 2>/dev/null; } | grep -qx clevis; then
         # an image with clevis in its boot system (phoenix-desktop): nothing to layer, no local boot system
         echo "clevis is in the OS image and its initramfs already"
-        grep -qw rd.neednet=1 /proc/cmdline || { rpm-ostree kargs --append-if-missing=rd.neednet=1 --append-if-missing=ip=dhcp >/dev/null || exit 1
+        # (its boot system starts the network itself where it has Kiwi Agent's part: image_kargs)
+        [ -d /run/kiwi-away ] || grep -qw rd.neednet=1 /proc/cmdline || { rpm-ostree kargs --append-if-missing=rd.neednet=1 --append-if-missing=ip=dhcp >/dev/null || exit 1
             echo "the network at boot counts from the next start"; }
     elif command -v rpm-ostree >/dev/null 2>&1; then
         echo "clevis into the OS image and its initramfs, and the network at boot (rpm-ostree)"
@@ -921,6 +922,14 @@ unlocked() {    # POLICY or an explicit request to unbind
     key=
 }
 away_stays="The disk keeps its previous binding for away from home: the new one does not open it."
+image_kargs() { # an OS image whose boot system starts the network itself (Kiwi Agent's part): without the two kernel arguments of the image before it,
+    # or of `bind`. With them every start waits for a network after the typed LUKS password too, 94 s with a cable that gives no address
+    : > "$st/kargs.tried"
+    [[ " $(rpm-ostree kargs 2>/dev/null) " == *" rd.neednet=1 "* ]] || return 0          # (gone already, from the next start on)
+    if rpm-ostree kargs --delete-if-present=rd.neednet=1 --delete-if-present=ip=dhcp >/dev/null 2>"$err"; then
+        say "its boot no longer waits for a network after the LUKS password, from its next start on"
+    else say "its boot still waits for a network without one: $(tail -n 1 "$err" | cut -c1-120)"; fi
+}
 away_image() { [ -e "$st/boot.none" ] || { command -v rpm-ostree >/dev/null 2>&1 && [ ! -d /run/kiwi-away ]; }; }
 away() {        # POLICY or nothing: its disk bound to its key behind the masters' public port, or unbound. Nothing answers for that key now (On
     # demand: only a person opens it), so the first Unlock disk away from home is what proves it. The slot for home never changes here
@@ -3427,6 +3436,8 @@ if [ "$out" = 200 ]; then
         else
             mv -f "$st/kiwi-clevis.cfg" /etc/default/grub.d/kiwi-clevis.cfg; say "its boot still waits for a network without one: $(tail -n 1 "$err" | cut -c1-120)"
         fi
+    elif [ -d /run/kiwi-away ] && grep -qw rd.neednet=1 /proc/cmdline && command -v rpm-ostree >/dev/null 2>&1 && [ -z "$(find "$st/kargs.tried" -mmin -1440 2>/dev/null)" ]; then
+        image_kargs
     elif [ -s "$st/agent.want" ] && [ "$(tr -cd '0-9' < "$st/agent.want")" -gt "$VERSION" ] 2>/dev/null; then
         renew "$(tr -cd '0-9' < "$st/agent.want")"
     elif [ -s "$st/disk.key" ] && [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] \

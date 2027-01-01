@@ -7,6 +7,7 @@ import contextlib
 import contextvars
 import gzip
 import hashlib
+import hmac
 import os
 import re
 import select
@@ -73,6 +74,22 @@ def setup_key(address, keys):
             yield path
         finally:
             del _SETUP_KEYS[address]
+
+
+@contextlib.contextmanager
+def known_only_by(address, key):
+    """In this block the machine at this address counts as known by this one key. A setup under way there has its own proof again afterwards."""
+    with tempfile.TemporaryDirectory(prefix="kiwi-key-") as work:
+        path, was = os.path.join(work, "known_hosts"), _SETUP_KEYS.get(address)
+        util.write_text(path, "kiwi-setup %s\n" % key, 0o600)
+        _SETUP_KEYS[address] = path
+        try:
+            yield
+        finally:
+            if was is None:
+                del _SETUP_KEYS[address]
+            else:
+                _SETUP_KEYS[address] = was
 
 
 def setup_opts(tgt):
@@ -271,6 +288,38 @@ def _keys_at(address, path=None, hashed_only=False):
     r = subprocess.run(["ssh-keygen", "-F", address, "-f", path or KNOWN_HOSTS], capture_output=True, text=True)
     return [" ".join(x.split()[1:3]) for x in r.stdout.splitlines() if x.strip() and not x.startswith(("#", "@"))
             and (not hashed_only or x.startswith("|1|"))]
+
+
+def _is_one_of(entry, names):
+    """Is this entry of known_hosts one of these names? A hashed one is "|1|salt|HMAC-SHA1 of the name" (sshd(8))."""
+    if not entry.startswith("|1|"):
+        return entry in names
+    try:
+        salt, digest = (base64.b64decode(x) for x in entry[3:].split("|"))
+    except ValueError:
+        return False
+    return any(hmac.new(salt, n.encode(), "sha1").digest() == digest for n in names)
+
+
+def replace_key(names, old, new):
+    """Where `old` is on record for one of these names, `new` is from now on. Other names in the same line keep it, every other line stays."""
+    lines = util.read_text(KNOWN_HOSTS).splitlines()
+    out = []
+    for line in lines:
+        fields = line.split()
+        entries = fields[0].split(",") if len(fields) >= 3 and " ".join(fields[1:3]) == old else []
+        mine = [n for n in entries if _is_one_of(n, names)]
+        if not mine:
+            out.append(line)
+            continue
+        rest = [n for n in entries if n not in mine]
+        if rest:
+            out.append(" ".join([",".join(rest)] + fields[1:]))
+        now = "%s %s" % (",".join(mine), new)
+        if now not in lines and now not in out:
+            out.append(now)
+    if out != lines:
+        util.write_text(KNOWN_HOSTS, "\n".join(out) + "\n", 0o600)
 
 
 def forget(names):

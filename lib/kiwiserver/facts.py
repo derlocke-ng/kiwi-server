@@ -1626,7 +1626,7 @@ def data_disk_problem(disk):
 
     state = disk["state"]
     title = "Disk not mounted" if state == "unmounted" else "Data disk " + state
-    at = disk["at"]
+    at = config.same_place(disk["at"])      # (as its line in the settings says it: CoreOS reports /var/mnt/data)
     size = datadisk._size(disk["size"]) + " " if disk.get("size") else ""
     status = "not mounted" if state == "unmounted" else state
 
@@ -1643,6 +1643,7 @@ def data_disk_problem(disk):
     if apps:
         names = [titles.title(a) for a in apps[:2]]
         names = [n.partition(" (")[2].removesuffix(")") or n for n in names]
+        names = [n[:1].upper() + n[1:] if n == a else n for n, a in zip(names, apps)]       # (restic: a part without a title)
         verb = "is" if len(apps) == 1 else "are"
         while names:
             more = [util.count(len(apps) - len(names), "more app")] if len(apps) > len(names) else []
@@ -1656,8 +1657,8 @@ def data_disk_problem(disk):
             text = text[:-1] + ", so " + hint
     if disk.get("stack") == "backup":      # the nightly run's script lies on it: systemd skips it, and nothing else would say so
         hint = (hint + " " + NO_BACKUPS[state]).strip()
-    p = problem("warn", text, "data-disk", line, title=title, disk=at, hint=hint)
-    if state == "unmounted":
+    p = problem("warn", text, "data-disk", line, title=title, disk=disk["at"], hint=hint)
+    if state == "unmounted" or disk.get("way") == "plain":      # (nothing to unlock)
         p["actions"] = []
     return p
 

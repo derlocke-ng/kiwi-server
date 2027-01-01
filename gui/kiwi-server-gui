@@ -5831,7 +5831,7 @@ class AddMachineDialog(Adw.Dialog):
                 from kiwiserver import adopt
                 keys = adopt.fingerprints(names)
                 if "host-key-new" in names and keys and win.doc.path == path:
-                    self.confirm_key(kind, filled, keys, bool(fingerprint))
+                    self.confirm_key(kind, filled, keys, adopt.asked_why(names), bool(fingerprint))
                     return
             win.open_path(path, sync=False)
             if picked:          # the install knows where and which, and keeps the login, as the page's add does
@@ -5857,11 +5857,9 @@ class AddMachineDialog(Adw.Dialog):
         win.spawn([path if a == "{fleet}" else a for a in args], msg, secret=v.get("password") or None,
                   on_name=names.append if form == "debian" else None)
 
-    def confirm_key(self, kind, filled, keys, changed):
+    def confirm_key(self, kind, filled, keys, why, again):
         """Keep the original password entry in this dialog, never in the command line."""
-        from kiwiserver import adopt
-        desc = (adopt.ANOTHER_KEY + " " if changed else "") + uimod.SSH_COMPARE
-        group = Adw.PreferencesGroup(description=desc)
+        group = Adw.PreferencesGroup(description=why + uimod.SSH_COMPARE)
         pick = Adw.ComboRow(title=uimod.SSH_HOST_KEY, model=Gtk.StringList.new([fp.split()[1] for fp in keys]))
         pick.add_suffix(info_button(uimod.SSH_KEY_INFO))
         group.add(pick)
@@ -5869,7 +5867,7 @@ class AddMachineDialog(Adw.Dialog):
                           margin_top=12, css_classes=["ks-mono"])
         pick.connect("notify::selected", lambda *_: shown.set_text(keys[pick.get_selected()]))
         group.add(shown)
-        if changed:
+        if again:
             self.nav.pop()
         self.nav.push(self.page(uimod.SSH_HOST_KEY, group, ("Continue", lambda: self.go(
             kind, "debian", filled, fingerprint=keys[pick.get_selected()].split()[0]))))

@@ -8436,7 +8436,7 @@ def make_app(control: Control):
                 adoption = login, address
                 say["failed"] = j["error"]
                 if j.get("fingerprints"):
-                    say["failed"] = (adopt.ANOTHER_KEY + " " if j["ask"].get("fingerprint") else "") + uimod.SSH_COMPARE
+                    say["failed"] = adopt.asked_why(j.get("error") or "") + uimod.SSH_COMPARE
         goes_on = retry and (j["action"] != "setup" or (j.get("ask") or {}).get("only"))     # (of any other setup Retry is the set-up alone)
         if not goes_on:
             say["stopped"] = "Stopped. What it changed until then stays."

@@ -438,7 +438,11 @@ if sys.argv[1] == "adopt":
         assert "--new-host-key" not in sys.argv
         assert kw["password"]
         def ssh(argv, **kwargs):
+            if argv[0] == "ssh-keygen":
+                return subprocess.run(argv, **kwargs)
             assert "StrictHostKeyChecking=yes" in argv
+            if "HostKeyAlias=192.168.1.34" in argv:      # (the key on record: another machine had this address)
+                return subprocess.CompletedProcess(argv, 255, b"", b"Host key verification failed.")
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         return original(*args, runner=ssh, **kw)
     original, adopt.run = adopt.run, login
@@ -468,9 +472,16 @@ if sys.argv[1] == "adopt":
         changed = self.page("/jobs/" + out["job"])[1]
         self.assertIn("It shows another key now. Compare it with the one on the machine.", changed)
         self.assertNotIn(SECRET, changed)
+        known = os.path.join(self.c.fleet_dir, "secrets", "known_hosts")
+        with open(known, "a", encoding="utf-8") as f:
+            f.write("192.168.1.34 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ\n")
+        st, where, _ = self.page("/machines/adopt", dict(form, csrf=csrf(body)))
+        self.assertIn("Kiwi knew another key at this address. Compare it with the one on the machine.", self.page(where)[1])
         st, where, _ = self.page("/machines/adopt", dict(form, csrf=csrf(body), fingerprint=fp))
         self.assertEqual(st, 303)
-        self.assertEqual(self.c.job(where.split("/")[-1])["state"], "ok", self.caught())
+        self.assertEqual(self.c.job(where.split("/")[-1])["state"], "ok", self.call("GET", "/api" + where + "/log")[1]["text"])
+        with open(known, encoding="utf-8") as f:
+            self.assertEqual([ln for ln in f.read().splitlines() if ln.startswith("192.168.1.34 ")], ["192.168.1.34 " + key])
         self.assertNotIn(SECRET, self.caught())
 
     def test_a_board_that_asks_after_all_gets_a_password_field(self):

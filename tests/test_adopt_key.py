@@ -117,9 +117,10 @@ class HostKey(server.Base):
         line = "%s %s\n" % (self.address, self.ed[0])
         util.write_text(self.known, line)
         self.failure = b"Host key verification failed."
-        with self.assertRaisesRegex(util.KiwiError, "could not copy"):
+        with self.assertRaisesRegex(util.NamedError, "^Kiwi knew another key at this address") as caught:
             self.take()
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual((caught.exception.name, caught.exception.fingerprints), ("host-key-new", [self.other[1] + " (ED25519)"]))
+        self.assertEqual([c[0][0] for c in self.calls], ["ssh", "ssh-keyscan"])
         self.assertIn("StrictHostKeyChecking=yes", self.calls[0][0])
         self.assertIn("HostKeyAlias=" + self.address, self.calls[0][0])
         self.assertEqual(util.read_text(self.known), line)
@@ -127,15 +128,33 @@ class HostKey(server.Base):
         self.take()
         self.assertIn(self.ed[0], self.pin)
 
-    def test_existing_record_and_a_confirmation_must_agree(self):
+    def test_a_compared_key_replaces_the_one_of_an_earlier_machine(self):
         util.write_text(self.known, "%s %s\n" % (self.address, self.ed[0]))
-        with self.assertRaisesRegex(util.KiwiError, "on record"):
-            self.take(fingerprint=self.ec[1])
-        self.assertFalse(self.calls)
-        self.copy.assert_not_called()
         self.take(fingerprint=self.ed[1])
         self.assertIn("HostKeyAlgorithms=ssh-ed25519", self.calls[0][0])
         self.assertIn(self.ed[0], self.pin)
+        line = "%s,another %s\n" % (self.address, self.other[0])
+        util.write_text(self.known, line)
+        self.failure = b"Permission denied (password)."
+        with self.assertRaisesRegex(util.NamedError, "password"):
+            self.take(fingerprint=self.ec[1])
+        self.assertEqual(util.read_text(self.known), line)      # (only a login that worked changes the record)
+        self.failure, self.keys = b"", [self.ec, self.ed]
+        self.take(fingerprint=self.ec[1])
+        self.assertIn(self.ec[0], self.pin)
+        self.assertNotIn(self.other[0], self.pin)
+        self.assertEqual((remote._keys_at(self.address), remote._keys_at("another")), ([self.ec[0]], [self.other[0]]))
+
+    def test_a_key_that_kiwi_made_is_the_only_one(self):
+        with mock.patch.object(adopt, "image_key", return_value=self.ed[0]):
+            with self.assertRaisesRegex(util.KiwiError, "differs from the one on record"):
+                self.take(fingerprint=self.ec[1])
+            self.assertFalse(self.calls)
+            self.failure = b"Host key verification failed."
+            with self.assertRaisesRegex(util.KiwiError, "could not copy"):
+                self.take()
+        self.copy.assert_called_once()
+        self.assertFalse(os.path.exists(self.known))
 
     def test_reflash_keeps_the_other_name(self):
         line = "%s,another %s\n" % (self.address, self.other[0])

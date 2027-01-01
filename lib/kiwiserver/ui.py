@@ -4888,7 +4888,7 @@ def desktop_settings(v):
         enabled = pcboot.setting(block)
         state = unlock.pc_ssh_state(enabled, facts, report.get("boot_ssh_pending"))
         disk += [field("Boot SSH", "boot_ssh", "switch", enabled, sub=pc_ssh_line(state, facts.get("boot_ssh_why")),
-                       info="At home only, by cable. The control node sends the LUKS password when Tang does not open the disk."),
+                       info="At home only, by cable, when Tang does not open the disk. Its SSH host key lies on the boot partition, which is not encrypted."),
                  field("", "boot_ssh_shown", "hidden", "1")]
     inner.append(group("Disk", disk or [row("LUKS password only", "This network runs no Tang server", lines=0, go="/unlock")],
                        desc="Network unlock (NBDE): its Clevis binding to these Tang servers" if rings else "",

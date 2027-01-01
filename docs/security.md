@@ -44,6 +44,8 @@ It is off by default. It works at home over a network cable.
 Press **Unlock disk** to try Tang first.
 If the PC still waits after 20 seconds, the control node sends its LUKS password over SSH.
 Without a Tang server it tries SSH straight away.
+Its SSH host key lies on the boot partition, which is not encrypted.
+Somebody who had the PC in their hands can copy that key and pass for the PC on your network, so press **Unlock disk** only for a PC that you switched on a moment ago.
 
 On a machine with a TPM 2.0, choose **⋮ → Reboot with self-unlock…** for one reboot. For updates, use
 **Settings → Disk unlock → Self-unlock for updates**. Anyone who has the machine while [Self-unlock](security-reference.md#self-unlock)

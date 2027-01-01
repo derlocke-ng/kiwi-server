@@ -1192,10 +1192,10 @@ esac
             '  select) echo custom/kanidm > %(t)s/auth-current ;;\n'
             '  apply-changes) : ;; esac\n') % {"t": self.t}, 0o755)
 
-    def run_managed(self, apps="org.mozilla.firefox,org.libreoffice.LibreOffice"):
+    def run_managed(self, apps="org.mozilla.firefox,org.libreoffice.LibreOffice", login="computers,staff", admins="admins"):
         import hashlib
         body = self.profile.decode().replace("network home", "network home\nkind managed\naccounts https://id.quince.home\n"
-                                             "login_groups computers,staff\nadmin_groups admins\nlock_software yes\n"
+                                             f"login_groups {login}\nadmin_groups {admins}\nlock_software yes\n"
                                              "apps " + apps, 1).encode()
         self.w("profile", body.decode())
         self.w("profile.sign", desktop_keys.answer("profile", "desk", body))

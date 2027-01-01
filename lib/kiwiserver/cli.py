@@ -12084,17 +12084,24 @@ def cmd_client(args):
                     raise KiwiError("Nothing changed. Run sudo kiwi-client-agent leave on the desktop or use --logins remove or --logins keep.")
                 print(words, file=sys.stderr)
                 try:
-                    answer = input("Answer yes or no. ").strip().lower()
+                    while True:
+                        answer = input("Answer yes or no. ").strip().lower()
+                        if answer in ("yes", "y", "no", "n", ""):
+                            break
                 except EOFError:
                     raise KiwiError("Nothing changed because the agent received no answer.") from None
-                if answer not in ("yes", "y", "no", "n", ""):
-                    raise KiwiError("Nothing changed. Answer yes or no.")
                 logins = "remove" if answer in ("yes", "y") else "keep"
             if how == "keep" and words:
                 util.say(words)
-            if how in ("ask", "keep"):
-                said = there("keep" if how == "keep" else logins)
-            if how not in ("ask", "keep") or said != "leaves":
+            if how == "legacy":
+                if logins == "remove":
+                    raise KiwiError("This agent is too old to remove network logins. Nothing was removed.")
+                said = there("")
+                if said == "leaves":
+                    util.say("Network logins and admin rights stay on this computer.")
+            elif how in ("ask", "keep", "done"):
+                said = there(logins if how == "ask" else how)
+            if how not in ("legacy", "ask", "keep", "done") or said != "leaves":
                 why = ("%s has no /etc/kiwi-client/conf: it is not known to be %s" % (args.ssh, name) if not said else
                        "kiwi-client-agent on %s is missing or too old to leave the network" % args.ssh if said == "old" else
                        "%s is a desktop %s that knows neither this network's control page nor its CA (it reports to %s)" % (

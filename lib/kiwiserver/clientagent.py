@@ -403,43 +403,55 @@ login_stack() {
     authselect check >/dev/null 2>&1 && unix_pam /etc/pam.d/system-auth &&
         unix_pam /etc/pam.d/password-auth && local_names /etc/nsswitch.conf
 }
+login_put() {
+    local name=$1
+    shift
+    sync -f "$lg" && mv -T "$@" "$lg/$name.new" "$lg/$name" && sync -f "$lg"
+}
 login_before() {
     # Never infer the previous profile from the distribution or from an old backup.
     local old f
+    # A new enrolment supersedes the stub. Keep a previous enrolment's evidence.
+    if [ -f "$lg/retry" ]; then rm -f "$lg/retry" && rmdir "$lg" 2>/dev/null; fi
     old=$(authselect current --raw 2>/dev/null) || return 1
     if [ -e "$lg" ]; then
-        if [ -s "$lg/active" ]; then login_ours; return; fi
+        # A missing hash file cannot turn an existing snapshot into a first installation.
+        if [ -e "$lg/active" ] || [ -d "$lg/saved" ]; then login_ours; return; fi
         [ -s "$lg/before" ] && { [ "$old" = custom/kanidm ] || [ "$old" = "$(cat "$lg/before")" ]; }
         return
     fi
     # Older agents can still update their profile, but there is no record to authorise its removal.
-    [ "$old" != custom/kanidm ] || return 0
+    [ "${old%% *}" != custom/kanidm ] || return 1
     [ -n "$old" ] && authselect check >/dev/null || return 1
     for f in "$login_profile" "${login_files[@]}"; do
         [ ! -e "$f" ] && [ ! -L "$f" ] || return 1
     done
-    mkdir -m 0700 "$lg" && printf '%s\n' "$old" > "$lg/before" && sync -f "$lg"
+    mkdir -m 0700 "$lg" && printf '%s\n' "$old" > "$lg/before.new" && login_put before
 }
 login_saved() {
+    local new=$lg/saved.new
     [ -s "$lg/before" ] && [ "$(authselect current --raw)" = custom/kanidm ] || return 1
-    mkdir -p "$lg/saved" && cp -a --remove-destination "${login_files[@]}" "$lg/saved/" || return 1
-    [ -d "$lg/saved/kanidm" ] || cp -a "$login_profile" "$lg/saved/" || return 1
+    rm -rf "$new" && mkdir "$new" && cp -a "${login_files[@]}" "$login_profile" "$new/" &&
+        login_files_ours "$new" || return 1
+    if [ -d "$lg/saved" ]; then
+        login_put saved --exchange && rm -rf "$new" || return 1
+    else login_put saved || return 1; fi
     login_stamp active
 }
 login_stamp() {
     sha256sum /etc/pam.d/{system-auth,password-auth} /etc/nsswitch.conf > "$lg/$1.new" &&
-        mv "$lg/$1.new" "$lg/$1" && sync -f "$lg"
+        login_put "$1"
 }
 login_module() {
     local modules
     modules=$(LC_ALL=C semodule -l --checksum) || return 1
-    awk '$1=="kiwi-kanidm2"' <<< "$modules"
+    awk '$1=="kiwi-kanidm2" {if (NF < 2) exit 1; print}' <<< "$modules"
 }
 login_files_ours() {
-    local f
+    local f saved=${1:-$lg/saved}
     for f in "$login_profile" "${login_files[@]}"; do
         if [ -f "$lg/moving" ] && [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi
-        [ ! -L "$f" ] && diff -qr --no-dereference "$lg/saved/${f##*/}" "$f" >/dev/null || return 1
+        [ ! -L "$f" ] && diff -qr --no-dereference "$saved/${f##*/}" "$f" >/dev/null || return 1
     done
 }
 login_ours() {
@@ -454,7 +466,7 @@ login_ours() {
     if [ -f "$lg/module" ]; then
         module=$(login_module) && [ -s "$lg/module" ] || return 1
         [ -z "$module" ] && [ -f "$lg/moving" ] || [ "$module" = "$(cat "$lg/module")" ] || return 1
-    fi
+    elif [ -f "$lg/kiwi-kanidm2.cil" ]; then return 1; fi
     login_files_ours
 }
 login_target() {    # Ask authselect to render each file separately. One complete PAM stack cannot stand in for the other.
@@ -573,16 +585,18 @@ login_begin() {
     {
         if [ -f "$lg/module" ]; then
             mods=$(semodule -l) || return 1
-            if grep -qx kiwi-kanidm2 <<< "$mods"; then echo module; fi
+            if grep -qx kiwi-kanidm2 <<< "$mods"; then echo module || return 1; fi
         fi
         for unit in "${login_units[@]}"; do
-            if systemctl is-enabled --quiet "$unit"; then echo "enable $unit"; fi
-            if systemctl is-active --quiet "$unit"; then echo "start $unit"; fi
+            if systemctl is-enabled --quiet "$unit"; then echo "enable $unit" || return 1; fi
+            if systemctl is-active --quiet "$unit"; then echo "start $unit" || return 1; fi
         done
-    } > "$lg/moving.new" && mv "$lg/moving.new" "$lg/moving" && sync -f "$lg"
+    } > "$lg/moving.new" && login_put moving
 }
 login_restore() {
-    local f unit mods failed=
+    local f unit mods tmp saved failed=
+    # A failed sync after the rename must never leave a receipt for a change we roll back.
+    if [ -f "$lg/removed" ]; then rm -f "$lg/removed" && sync -f "$lg" || return 1; fi
     if grep -qx module "$lg/moving"; then
         if ! mods=$(semodule -l); then failed=1
         elif ! grep -qx kiwi-kanidm2 <<< "$mods"; then semodule -i "$lg/kiwi-kanidm2.cil" || failed=1
@@ -590,8 +604,15 @@ login_restore() {
         [ "$(login_module)" = "$(cat "$lg/module")" ] || failed=1
     fi
     for f in "${login_files[@]}" "$login_profile"; do
-        if [ ! -e "$f" ] && [ ! -L "$f" ]; then cp -a "$lg/saved/${f##*/}" "$f" || failed=1; fi
-        diff -qr --no-dereference "$lg/saved/${f##*/}" "$f" >/dev/null || failed=1
+        saved=$lg/saved/${f##*/}
+        if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+            # A cut during the copy must not leave a partial file that looks like a hand edit.
+            tmp=$(mktemp -d "${f%/*}/.kiwi.XXXXXXXX") || return 1
+            cp -a "$saved" "$tmp/item" && diff -qr --no-dereference "$saved" "$tmp/item" >/dev/null &&
+                sync -f "$tmp" && mv -nT "$tmp/item" "$f" || failed=1
+            rmdir "$tmp" 2>/dev/null || rm -rf "$tmp"
+        fi
+        diff -qr --no-dereference "$saved" "$f" >/dev/null || failed=1
     done
     for unit in "${login_units[@]}"; do
         if grep -Fxq "enable $unit" "$lg/moving"; then systemctl enable -q "$unit" || failed=1; fi
@@ -606,7 +627,7 @@ login_restore() {
         rm -f "$lg/switched" "$lg/moving"
 }
 login_remove() {
-    local unit old mods f
+    local unit old mods f tmp
     [ -n "$retry" ] || [ "$(cat "$st/kind")" = managed ] || return 1
     login_ours && login_stack && login_target && local_admin && login_begin || return 1
     old="${previous[*]}"
@@ -629,8 +650,14 @@ login_remove() {
         fi
         mods=$(semodule -l) && ! grep -qx kiwi-kanidm2 <<< "$mods" && local_access "$old" || return 1
     fi
-    login_ours && rm -rf "$login_profile" && [ ! -e "$login_profile" ] && local_access "$old" &&
-        sync && : > "$lg/removed" && sync -f "$lg"
+    login_ours || return 1
+    if [ -d "$login_profile" ]; then
+        # Retire the entire profile before deleting any part of it.
+        tmp=$(mktemp -d "${login_profile%/*}/.kiwi.XXXXXXXX") &&
+            mv -T "$login_profile" "$tmp/profile" && sync -f "$tmp" && rm -rf "$tmp" || return 1
+    fi
+    for f in "$login_profile" "${login_files[@]}"; do [ ! -e "$f" ] && [ ! -L "$f" ] || return 1; done
+    local_access "$old" && sync && : > "$lg/removed.new" && login_put removed
 }
 login_decide() {
     local reply rc verified=
@@ -642,20 +669,21 @@ login_decide() {
         *) return 2 ;;
     esac
     if [ -z "$retry" ] && { [ "$(cat "$st/kind" 2>/dev/null)" != managed ] ||
-        { [ ! -d "$lg" ] && [ ! -f "$login_rule" ]; }; }; then
+        { [ ! -d "$lg" ] && [ ! -f "$login_rule" ] && [ ! -d "$login_profile" ]; }; }; then
         choice=none
         return 0
     fi
     if [ -f "$lg/removed" ]; then choice=done; return 0; fi
     if login_ours 2>/dev/null && login_target 2>/dev/null && login_stack 2>/dev/null; then verified=yes; fi
-    if ! local_admin 2>/dev/null; then
+    if [ -z "$verified" ]; then
+        [ -z "$preview" ] || echo keep
+        echo "Network logins and admin rights stay because the login settings changed or the original settings could not be verified."
+        choice=keep explained=yes
+        if [ ! -f "$lg/moving" ] && { [ ! -s "$lg/before" ] || [ ! -s "$lg/active" ]; }; then choice=unrecorded; fi
+    elif ! local_admin 2>/dev/null; then
         [ -z "$preview" ] || echo keep
         echo "Network logins and admin rights stay because the agent could not verify a local administrator with a password."
         echo "Give a local administrator a password, then run sudo kiwi-client-agent leave again."
-        choice=keep explained=yes
-    elif [ -z "$verified" ]; then
-        [ -z "$preview" ] || echo keep
-        echo "Network logins and admin rights stay because the login settings changed or the original settings could not be verified."
         choice=keep explained=yes
     elif [ -n "$preview" ]; then
         echo ask
@@ -663,9 +691,11 @@ login_decide() {
     elif [ -z "$choice" ]; then
         if [ -t 0 ] && [ -z "${PKEXEC_UID:-}" ]; then
             login_question
-            echo "Answer yes or no."
-            IFS= read -r reply || return 1
-            case "${reply,,}" in yes|y) choice=remove ;; no|n|"") choice=keep ;; *) return 2 ;; esac
+            while [ -z "$choice" ]; do
+                echo "Answer yes or no."
+                IFS= read -r reply || return 1
+                case "${reply,,}" in yes|y) choice=remove ;; no|n|"") choice=keep ;; esac
+            done
         elif [[ ${PKEXEC_UID:-} =~ ^[1-9][0-9]*$ ]]; then
             # Kiwi Agent invokes leave through polkit. Run the dialog in that user's session.
             reply=$(systemd-run --user --machine="$PKEXEC_UID@.host" --quiet --collect --wait --pipe \
@@ -689,7 +719,7 @@ login_finish() {
             else echo "The agent could not restore all login settings. Stay logged in and check the login settings now."; fi
             return 1
         fi
-        echo "The agent removed network logins and admin rights. All home folders are still here."
+        [ -n "$only_logins" ] || echo "The agent removed network logins and admin rights. All home folders are still here."
     elif [ "$choice" = keep ]; then
         if [ -f "$lg/moving" ]; then
             login_ours && login_restore || { echo "The interrupted change needs review. Stay logged in and check the login settings now."; return 1; }
@@ -699,10 +729,23 @@ login_finish() {
 }
 login_start() {
     [ "$(id -u)" = 0 ] || { echo "as root: sudo $0 leave" >&2; exit 2; }
+    only_logins=
+    if [ -z "$retry" ] && [ "$#" = 4 ] && [ "$2" = --logins ] && [ "$3" = remove ] && [ "$4" = --only-logins ]; then
+        only_logins=yes
+        set -- leave --logins remove
+    fi
+    # A repeated SSH call waits for the previous one to finish or roll back. Neither may stop the agent.
+    if [ -n "$only_logins" ] || [ "${2:-}" = --check-logins ]; then
+        exec 9>/run/kiwi-client-agent.lock
+        flock -w 60 9 || { echo "The agent is busy. Run leave again in a minute." >&2; exit 1; }
+    fi
     login_decide "${@:2}" || { rc=$?; [ "$rc" != 2 ] || echo "Choose --logins remove or --logins keep." >&2; exit "$rc"; }
     if [ -n "$preview" ]; then
-        case "$choice" in none|done) echo keep ;; esac
+        case "$choice" in none) echo keep ;; done) echo done ;; esac
         exit 0
+    fi
+    if [ -n "$only_logins" ]; then
+        case "$choice" in remove|done) return 0 ;; *) exit 1 ;; esac
     fi
     # Only after the answer may we stop a report that would put the settings back.
     exec 9>/run/kiwi-client-agent.lock
@@ -710,6 +753,8 @@ login_start() {
         systemctl stop -q kiwi-client-agent.service 2>/dev/null
         flock -w 10 9 || [ "$choice" = none ] || { echo "The agent is busy. Run leave again in a minute."; exit 1; }
     }
+    # A removal could have completed while the question was on screen.
+    [ ! -f "$lg/removed" ] || choice=done
     if [ -n "$retry" ]; then
         login_finish || exit 1
         [ "$choice" = keep ] || { rm -rf "$lg"; rm -f "$0"; }
@@ -1056,6 +1101,11 @@ if [ "${1:-}" = leave ]; then
             { echo "The agent cannot confirm another way to open the disk. Check the disk before leaving." >&2; exit 1; }
     fi
     login_finish || exit 1
+    if [ -n "$only_logins" ]; then
+        [ -f "$lg/removed" ] || exit 1
+        echo done
+        exit 0
+    fi
     if [ "$choice" = keep ]; then
         mkdir -p -m 0700 "$lg" && : > "$lg/retry" && sync -f "$lg" || exit 1
     fi
@@ -1153,6 +1203,8 @@ else
     exec 9>/run/kiwi-client-agent.lock
     if [ "${1:-}" = prove-disk ]; then flock -w 60 9 || { echo "The agent is busy. Try again in a minute."; exit 1; }
     else flock -n 9 || exit 0; fi
+    # Leave may have begun after this report read conf but before it acquired the lock.
+    [ -f "$d/conf" ] && [ ! -f "$lg/moving" ] || exit 0
     body=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; err=$(mktemp) || exit 0; trap 'rm -f "$body" "$resp" "$err"' EXIT
 fi
 held=$(cat "$d/answers.pub" 2>/dev/null)        # the public half of the key the control node signs its answers with; a new one comes with the profile
@@ -1372,7 +1424,7 @@ away() {        # POLICY or nothing: its disk bound to its key behind the master
 toml_list() { printf '%%s' "$1" | tr ',' '\n' | grep -v '^$' | sed 's/.*/"&"/' | paste -sd, - | sed 's/,/, /g; s/^/[/; s/$/]/'; }
 managed() {     # PROFILE: a managed computer: its people log in with the network's accounts (Kanidm's
     # kanidm-unixd, kept for when it is away), and the network's admins get sudo here
-    local p=$1 idm login admins conf unixd sudo_rules want prof
+    local p=$1 idm login admins conf unixd sudo_rules want prof record=
     idm=$(sed -n 's/^accounts //p' "$p"); [ -n "$idm" ] || return 0
     login=$(sed -n 's/^login_groups //p' "$p"); admins=$(sed -n 's/^admin_groups //p' "$p")
     if ! command -v kanidm_unixd >/dev/null 2>&1 && [ ! -x /usr/sbin/kanidm_unixd ]; then
@@ -1394,7 +1446,8 @@ managed() {     # PROFILE: a managed computer: its people log in with the networ
             say "logins with the network's accounts are for Fedora-based computers (kanidm-unixd): not on this one"; return 0
         fi
     fi
-    login_before 2>/dev/null || { say "The agent could not verify the login settings. It left them in place."; return 1; }
+    # A mismatch rules out updating the record for leave, never a change of CA, groups or sudo rights.
+    login_before 2>/dev/null && record=yes
     mkdir -p /etc/kanidm
     [ -f /etc/kanidm/ca.pem ] && cmp -s "$d/ca.pem" /etc/kanidm/ca.pem || install -m 0644 "$d/ca.pem" /etc/kanidm/ca.pem
     conf=$(printf 'uri = "%%s"\nca_path = "/etc/kanidm/ca.pem"' "$idm")
@@ -1448,7 +1501,10 @@ managed() {     # PROFILE: a managed computer: its people log in with the networ
         cil=$(mktemp -d) && cat > "$cil/kiwi-kanidm2.cil" <<'KIWI_CIL'
 %(cil)sKIWI_CIL
         if semodule -i "$cil/kiwi-kanidm2.cil" 2>"$err"; then
-            [ ! -d "$lg" ] || { cp "$cil/kiwi-kanidm2.cil" "$lg/" && login_module > "$lg/module"; }
+            if [ -n "$record" ]; then
+                cp "$cil/kiwi-kanidm2.cil" "$lg/kiwi-kanidm2.cil.new" && login_put kiwi-kanidm2.cil &&
+                    login_module > "$lg/module.new" && [ -s "$lg/module.new" ] && login_put module || record=
+            fi
             changed=1; printf '%%s\n' "$mods" | grep -qx kiwi-kanidm && semodule -r kiwi-kanidm 2>/dev/null
         else say "SELinux's rule for Kanidm's client did not go in: $(tail -n 1 "$err" | cut -c1-160)"; fi
         rm -rf "$cil"
@@ -1464,7 +1520,11 @@ $sudo_rules"
         if visudo -cf /etc/sudoers.d/kiwi-network.new >/dev/null 2>&1; then mv -f /etc/sudoers.d/kiwi-network.new /etc/sudoers.d/kiwi-network
         else rm -f /etc/sudoers.d/kiwi-network.new; say "the sudo rule for the network's admins did not pass visudo: left out"; fi
     fi
-    login_saved 2>/dev/null || say "The agent could not record the login settings for a later departure."
+    if [ -n "$record" ]; then login_saved 2>/dev/null || record=; fi
+    if [ -z "$record" ] && [ ! -s "$lg/active" ] && [ ! -e "$st/logins.said" ]; then
+        say "The agent could not record the login settings for a later departure."
+        : > "$st/logins.said"
+    fi
     [ -n "$changed" ] && say "logins with the network's accounts ($idm; groups: ${login:-computers}; sudo: ${admins:-admins})"
     return 0
 }
@@ -3901,13 +3961,22 @@ def leave_there(name, url="", ca="", logins=""):
     Another network: it knows neither this one's control page (`url`) nor its CA. One of them alone may have changed while it was off."""
     lines = [c.split()[-2] for c in re.findall("BEGIN CERTIFICATE-+(.*?)-+END", ca, re.S) if len(c.split()) > 1]    # (of its signature)
     if logins == "check":     # Older agents ignore extra arguments to leave. Never probe one by running it.
-        action = ("grep -qF -- '--check-logins' %s || { echo old; exit 0; }\n"
+        action = ("grep -qF -- '--check-logins' %s || { echo legacy; exit 0; }\n"
                   "%s leave --check-logins\n" % (SCRIPT_PATH, SCRIPT_PATH))
     else:
-        if logins not in ("", "keep", "remove"):
+        if logins not in ("", "keep", "remove", "done"):
             raise KiwiError("Choose --logins remove or --logins keep.")
-        action = "systemd-run --quiet --collect --unit=%s %s leave%s || exit\necho leaves\n" % (
-            LEAVE_UNIT, SCRIPT_PATH, " --logins " + logins if logins else "")
+        action = ""
+        if logins in ("remove", "done"):
+            # The service survives a lost connection. Wait for the agent's receipt before detaching anything.
+            command = ("systemd-run --quiet --collect --wait --pipe --unit=%s-logins %s leave --logins remove --only-logins"
+                       % (LEAVE_UNIT, SCRIPT_PATH) if logins == "remove" else SCRIPT_PATH + " leave --check-logins")
+            action = ("grep -qF -- '--only-logins' %s || { echo old; exit 0; }\n"
+                      "reply=$(%s </dev/null) || { [ -z \"$reply\" ] || echo \"$reply\" >&2; exit 1; }\n"
+                      "[ \"$reply\" = done ] || { echo 'The agent could not confirm removal of network logins.' >&2; exit 1; }\n"
+                      % (SCRIPT_PATH, command))
+        action += "systemd-run --quiet --collect --unit=%s %s leave%s || exit\necho leaves\n" % (
+            LEAVE_UNIT, SCRIPT_PATH, " --logins keep" if logins == "keep" else "")
     return ("is=$(sed -n 's/^NAME=//p' %(dir)s/conf 2>/dev/null | head -n 1); [ -n \"$is\" ] || exit 0\n"
             "[ \"$is\" = %(name)s ] || { echo \"is $is\"; exit 0; }\n"
             "at=$(sed -n 's/^URL=//p' %(dir)s/conf | head -n 1)\n%(same)s"

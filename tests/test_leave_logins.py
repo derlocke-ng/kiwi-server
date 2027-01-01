@@ -1,4 +1,5 @@
 """Run the installed desktop script, including managed(), with a private login database."""
+import base64
 import os
 import pty
 import shutil
@@ -103,15 +104,15 @@ class Leave(unittest.TestCase):
                     if [ "$p" = T/old ]; then step select; fi ;;
                 esac''',
             "rm": '''/bin/rm "$@" || exit 1
-                case "${*: -1}" in */kiwi-network) step sudo ;; */ca.pem) step config ;; */custom/kanidm) step profile ;; esac''',
+                case "${*: -1}" in */kiwi-network) step sudo ;; */ca.pem) step config ;; */custom/kanidm|*/custom/.kiwi.*) step profile ;; esac''',
         }
         for name, code in stubs.items():
             self.w("bin/" + name, ("#!/bin/bash\nstep() { echo \"$1\" >> T/steps; "
                                    "if [ \"$CUT\" = \"$1\" ]; then kill -KILL \"$PPID\"; fi; "
                                    "if [ \"$FAIL\" = \"$1\" ]; then exit 1; fi; }\n" + code + "\n").replace("T/", self.t + "/"), 0o755)
+        self.w("module-id", "sha256:original\n")
         if not setup:
             return
-        self.w("module-id", "sha256:original\n")
         self.run_managed()
         self.assertEqual(self.read("auth-current").strip(), "custom/kanidm")
         self.w("steps", "")
@@ -195,6 +196,15 @@ class Leave(unittest.TestCase):
         r = self.leave(answer="no\n")
         self.assertIn("admin rights", r.stdout)
         self.assertFalse((self.root / "agent").exists())
+        self.intact()
+
+    def test_terminal_asks_again_after_a_wrong_word(self):
+        self.desktop()
+        r = self.leave(answer="maybe\nkeep\nno\n")
+        self.assertEqual(r.returncode, 0, r)
+        self.assertEqual(r.stdout.count("Answer yes or no."), 3)
+        self.assertEqual(r.stdout.count("Remove network logins"), 1)
+        self.assertNotIn("--logins", r.stdout + r.stderr)
         self.intact()
 
     def test_failure_after_each_change(self):
@@ -301,6 +311,89 @@ class Leave(unittest.TestCase):
         self.assertNotIn("module", self.read("steps"))
         self.removed(module="kiwi-kanidm2\n")
 
+    def test_partial_profile_copy_is_never_published(self):
+        self.desktop(setup=False)
+        self.w("bin/cp", '''#!/bin/bash
+            if [[ "$*" = *authselect/custom/kanidm* && "$*" = *state-logins/saved* ]]; then
+                /bin/cp "$@" || exit 1
+                find "''' + self.t + '''/state-logins" -name password-auth -delete
+                exit 1
+            fi
+            exec /bin/cp "$@"
+        ''', 0o755)
+        self.run_managed()
+        self.assertFalse((self.root / "state-logins/saved/kanidm").exists())
+        self.assertFalse((self.root / "state-logins/active").exists())
+        (self.root / "bin/cp").unlink()
+        self.update_logins()
+        self.assertIn("ask", self.leave("--check-logins").stdout)
+
+    def test_incomplete_refresh_preserves_the_previous_copy(self):
+        self.desktop()
+        saved = self.record()
+        self.w("bin/cp", '''#!/bin/bash
+            /bin/cp "$@" || exit 1
+            if [[ "$*" = *state-logins/saved* ]]; then
+                /bin/rm -f "${@: -1}/unixd"
+            fi
+        ''', 0o755)
+        self.update_logins()
+        for path, contents in saved.items():
+            self.assertEqual(path.read_bytes(), contents)
+        self.assertIn("settings changed", self.leave("--check-logins").stdout)
+
+    def test_failed_sync_does_not_publish_before(self):
+        self.desktop(setup=False)
+        self.w("bin/sync", "#!/bin/sh\nexit 1\n", 0o755)
+        self.run_managed()
+        self.assertFalse((self.root / "state-logins/before").exists())
+        self.intact()
+
+    def test_module_query_must_finish_before_publication(self):
+        self.desktop(setup=False)
+        self.w("bin/semodule", self.read("bin/semodule").replace("case", '''
+            if [ "$2" = --checksum ]; then echo "kiwi-kanidm2 partial"; exit 1; fi
+            case''', 1), 0o755)
+        self.run_managed()
+        self.assertFalse((self.root / "state-logins/module").exists())
+        self.intact()
+        self.assertIn("original settings", self.leave("--check-logins").stdout)
+
+    def test_an_empty_module_answer_is_not_a_record(self):
+        self.desktop(setup=False)
+        self.w("bin/semodule", self.read("bin/semodule").replace("case", 'if [ "$2" = --checksum ]; then exit 0; fi\ncase', 1), 0o755)
+        self.run_managed()
+        self.assertFalse((self.root / "state-logins/module").exists())
+        self.assertIn("original settings", self.leave("--check-logins").stdout)
+
+    def test_a_module_name_alone_cannot_authorise_removal(self):
+        self.desktop(setup=False)
+        self.w("module-id", "")
+        self.run_managed()
+        self.assertFalse((self.root / "state-logins/module").exists())
+        self.update_logins()
+        self.assertIn("original settings", self.leave("--check-logins").stdout)
+
+    def test_each_line_of_moving_must_fit(self):
+        self.desktop()
+        self.w("full", 'echo() { if [ "$*" = "$FULL" ]; then return 1; fi; builtin echo "$@"; }\n')
+        for line in ("module", "enable kanidm-unixd.service", "start kanidm-unixd.service"):
+            with self.subTest(line=line):
+                r = self.leave("--logins", "remove", BASH_ENV=self.t + "/full", FULL=line)
+                self.assertNotEqual(r.returncode, 0, r)
+                self.assertFalse((self.root / "state-logins/moving").exists())
+                self.assertEqual(self.read("steps"), "")
+                self.intact()
+
+    def test_failed_sync_does_not_publish_moving(self):
+        self.desktop()
+        self.w("bin/sync", "#!/bin/sh\nexit 1\n", 0o755)
+        r = self.leave("--logins", "remove")
+        self.assertNotEqual(r.returncode, 0, r)
+        self.assertFalse((self.root / "state-logins/moving").exists())
+        self.assertEqual(self.read("steps"), "")
+        self.intact()
+
     def test_a_replacement_module_stays(self):
         self.desktop()
         self.w("module-id", "sha256:replacement\n")
@@ -331,12 +424,89 @@ class Leave(unittest.TestCase):
                 self.assertEqual(self.read(f), "custom/own\n")
                 self.w(f, old)
 
-    def test_setup_does_not_replace_manual_files(self):
+    def update_logins(self):
+        self.profile = self.profile.replace(base64.b64encode(self.ca.encode()), base64.b64encode(b"new CA"))
+        (self.root / "state/profile.sum").unlink(missing_ok=True)
+        self.run_managed(login="staff", admins="support")
+        self.assertEqual(self.read("sys/kanidm/ca.pem"), "new CA\n")
+        self.assertIn('pam_allowed_login_groups = ["staff"]', self.read("sys/kanidm/unixd"))
+        self.assertIn("%support ", self.read("sys/sudoers.d/kiwi-network"))
+        self.assertNotIn("%admins ", self.read("sys/sudoers.d/kiwi-network"))
+
+    def record(self):
+        return {p: p.read_bytes() for p in (self.root / "state-logins").rglob("*") if p.is_file()}
+
+    def test_updates_after_an_outside_change(self):
+        self.desktop()
+        record = self.record()
+        self.w("sys/nsswitch.conf", self.read("sys/nsswitch.conf") + "# by hand\n")
+        self.update_logins()
+        self.assertEqual(self.record(), record)
+        self.assertIn("by hand", self.read("sys/nsswitch.conf"))
+        r = self.leave("--logins", "remove")
+        self.assertIn("settings changed", r.stdout)
+        self.assertIn("%support ", self.read("sys/sudoers.d/kiwi-network"))
+
+    def test_updates_after_a_feature_change(self):
+        self.desktop()
+        record = self.record()
+        self.w("auth-current", "custom/kanidm with-fingerprint\n")
+        self.w("modules", "")
+        self.w("module-id", "sha256:new\n")
+        self.update_logins()
+        self.assertEqual(self.record(), record)
+        self.assertIn("with-fingerprint", self.read("auth-current"))
+        self.assertIn("settings changed", self.leave("--check-logins").stdout)
+
+    def test_record_follows_our_profile_repair(self):
+        self.desktop()
+        for folder in ("sys/authselect/custom/kanidm", "state-logins/saved/kanidm"):
+            self.w(folder + "/nsswitch.conf", self.read("old/nsswitch.conf"))
+        self.update_logins()
+        self.assertIn("kanidm", self.read("state-logins/saved/kanidm/nsswitch.conf"))
+        self.assertIn("ask", self.leave("--check-logins").stdout)
+        self.assertEqual(self.leave("--logins", "remove").returncode, 0)
+        self.removed()
+
+    def test_a_repair_cannot_claim_a_manual_file(self):
+        self.desktop()
+        record = self.record()
+        folder = "sys/authselect/custom/kanidm/"
+        self.w(folder + "local", "keep me\n")
+        self.w(folder + "nsswitch.conf", self.read("old/nsswitch.conf"))
+        self.update_logins()
+        self.assertIn("kanidm", self.read(folder + "nsswitch.conf"))
+        self.assertEqual(self.record(), record)
+        self.assertIn("settings changed", self.leave("--logins", "remove").stdout)
+        self.assertEqual(self.read(folder + "local"), "keep me\n")
+
+    def test_missing_hashes_do_not_make_a_manual_file_removable(self):
+        self.desktop()
+        (self.root / "state-logins/active").unlink()
+        self.w("sys/authselect/custom/kanidm/local", "keep me\n")
+        self.update_logins()
+        self.assertIn("original settings", self.leave("--logins", "remove").stdout)
+        self.assertEqual(self.read("sys/authselect/custom/kanidm/local"), "keep me\n")
+
+    def test_first_check_failure_only_costs_the_offer(self):
         self.desktop(setup=False)
-        self.w("sys/kanidm/config", "other login service\n")
+        self.w("invalid", "")
         self.run_managed()
-        self.assertEqual(self.read("sys/kanidm/config"), "other login service\n")
-        self.assertEqual(self.read("auth-current").strip(), self.old)
+        (self.root / "invalid").unlink()
+        self.update_logins()
+        self.assertEqual(self.read("logged").count("could not record the login settings"), 1)
+        self.assertFalse((self.root / "state-logins/before").exists())
+        self.assertIn("original settings", self.leave("--check-logins").stdout)
+
+    def test_preexisting_files_are_never_claimed_for_removal(self):
+        self.desktop(setup=False)
+        self.w("sys/kanidm/ca.pem", self.ca + "\n")
+        self.run_managed()
+        self.intact()
+        self.update_logins()
+        self.assertEqual(self.read("logged").count("could not record the login settings"), 1)
+        self.assertIn("original settings", self.leave("--logins", "remove").stdout)
+        self.assertEqual(self.read("sys/kanidm/ca.pem"), "new CA\n")
 
     def test_rollback_leaves_an_inactive_service_off(self):
         self.desktop()
@@ -350,6 +520,59 @@ class Leave(unittest.TestCase):
         self.assertEqual(self.leave("--logins", "remove", CUT="module").returncode, -9)
         r = self.leave("--logins", "keep")
         self.assertEqual(r.returncode, 0, r)
+        self.intact()
+
+    def test_cut_during_profile_deletion(self):
+        self.desktop()
+        self.w("bin/rm", self.read("bin/rm").replace('/bin/rm "$@"', '''
+            case "${*: -1}" in */custom/kanidm|*/custom/.kiwi.*)
+                find "${*: -1}" -name password-auth -delete
+                kill -KILL "$PPID"
+                exit 1 ;;
+            esac
+            /bin/rm "$@"'''), 0o755)
+        self.assertEqual(self.leave("--logins", "remove").returncode, -9)
+        self.assertEqual(self.leave("--logins", "remove").returncode, 0)
+        self.removed()
+
+    def test_cut_during_rollback(self):
+        self.desktop()
+        self.w("bin/cp", '''#!/bin/bash
+            if [[ "$*" = *state-logins/saved/kanidm* ]]; then
+                mkdir -p "${@: -1}"
+                touch "${@: -1}/partial"
+                kill -KILL "$PPID"
+                exit 1
+            fi
+            exec /bin/cp "$@"
+        ''', 0o755)
+        self.assertEqual(self.leave("--logins", "remove", FAIL="profile").returncode, -9)
+        (self.root / "bin/cp").unlink()
+        self.assertEqual(self.leave("--logins", "keep").returncode, 0)
+        self.intact()
+
+    def test_rollback_checks_the_copy_before_installing_it(self):
+        self.desktop()
+        self.w("bin/cp", '''#!/bin/bash
+            if [[ "$*" = *state-logins/saved/unixd* ]]; then
+                echo partial > "${@: -1}"
+                exit 0
+            fi
+            exec /bin/cp "$@"
+        ''', 0o755)
+        self.assertNotEqual(self.leave("--logins", "remove", FAIL="config").returncode, 0)
+        self.assertFalse((self.root / "sys/kanidm/unixd").exists())
+        (self.root / "bin/cp").unlink()
+        self.assertEqual(self.leave("--logins", "keep").returncode, 0)
+        self.intact()
+
+    def test_sudo_must_still_be_gone_at_commit(self):
+        self.desktop()
+        self.w("bin/systemctl", self.read("bin/systemctl").replace("step services",
+               f"cp {self.t}/state-logins/saved/kiwi-network {self.t}/sys/sudoers.d/\nstep services"), 0o755)
+        r = self.leave("--logins", "remove")
+        self.assertNotEqual(r.returncode, 0, r)
+        self.assertIn("restored", r.stdout)
         self.intact()
 
     def test_retry_cannot_touch_a_new_enrolment(self):
@@ -436,6 +659,67 @@ class Leave(unittest.TestCase):
         self.intact()
         self.assertIn("original settings", r.stdout)
         self.assertNotIn("?", r.stdout)
+        self.assertFalse(self.agent.exists())
+        self.assertFalse((self.root / "state-logins/retry").exists())
+
+    def test_old_desktop_without_a_password_leaves_once(self):
+        self.desktop()
+        shutil.rmtree(self.root / "state-logins")
+        self.shadow(password="!")
+        shutil.copytree(self.root / "agent", self.root / "enrol")
+        for r in (self.leave("--check-logins"), self.leave()):
+            self.assertEqual(r.returncode, 0, r)
+            self.assertEqual(r.stdout.count("original settings"), 1)
+            self.assertNotIn("password", r.stdout)
+            self.assertNotIn("again", r.stdout)
+        self.intact()
+        self.assertFalse(self.agent.exists())
+        self.assertFalse((self.root / "state-logins/retry").exists())
+        shutil.copytree(self.root / "enrol", self.root / "agent")
+        self.update_logins()
+        self.assertIn("original settings", self.leave("--check-logins").stdout)
+
+    def test_old_desktop_with_logins_but_no_sudo_rule(self):
+        self.desktop()
+        shutil.rmtree(self.root / "state-logins")
+        (self.root / "sys/sudoers.d/kiwi-network").unlink()
+        r = self.leave()
+        self.assertIn("original settings", r.stdout)
+        self.assertFalse(self.agent.exists())
+        self.assertIn("kanidm", self.read("sys/nsswitch.conf"))
+
+    def test_reenrol_after_keep_reuses_a_matching_record(self):
+        self.desktop()
+        shutil.copytree(self.root / "agent", self.root / "enrol")
+        self.assertEqual(self.leave("--logins", "keep").returncode, 0)
+        self.assertTrue((self.root / "state-logins/retry").exists())
+        shutil.copytree(self.root / "enrol", self.root / "agent")
+        self.update_logins()
+        self.assertFalse((self.root / "state-logins/retry").exists())
+        self.assertEqual(self.read("state-logins/before").strip(), self.old)
+        self.assertIn("ask", self.leave("--check-logins").stdout)
+        self.assertEqual(self.leave("--logins", "remove").returncode, 0)
+        self.removed()
+
+    def test_stale_retry_alone_does_not_block_a_new_record(self):
+        self.desktop(setup=False)
+        (self.root / "state-logins").mkdir()
+        self.w("state-logins/retry", "")
+        self.run_managed()
+        self.assertFalse((self.root / "state-logins/retry").exists())
+        self.w("steps", "")
+        self.eligible(True)
+
+    def test_a_partial_record_cannot_be_retried(self):
+        self.desktop()
+        (self.root / "state-logins/active").unlink()
+        self.shadow(password="!")
+        r = self.leave("--logins", "remove")
+        self.assertIn("original settings", r.stdout)
+        self.assertNotIn("password", r.stdout)
+        self.assertFalse(self.agent.exists())
+        self.assertFalse((self.root / "state-logins/retry").exists())
+        self.intact()
 
     def eligible(self, expected):
         r = self.leave("--check-logins")
@@ -524,25 +808,135 @@ class Leave(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r)
         self.removed()
 
-    def test_ssh_preview_before_the_unit(self):
+    def ssh_desktop(self):
         self.desktop()
         self.w("said", "")
+        (self.root / "bin/flock").unlink()  # Use a real lock across the two services.
+        self.w("bin/systemd-run", '''#!/bin/bash
+            echo "systemd-run $*" >> T/said
+            if [[ " $* " = *" --wait "* ]]; then
+                while [[ $1 = --* ]]; do shift; done
+                export SSH_SHELL=$PPID
+                exec "$@"
+            fi
+            if [ -f T/state-logins/removed ]; then echo done; else echo early; fi > T/detached
+        '''.replace("T/", self.t + "/"), 0o755)
 
-        def there(name, choice):
-            script = clientagent.leave_there(name, logins=choice).replace(clientagent.SCRIPT_PATH, str(self.agent))
-            script = script.replace(clientagent.DIR + "/", self.t + "/agent/")
-            return subprocess.check_output(["sh", "-c", script], text=True, env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]))
+    def there(self, name, choice, **env):
+        script = clientagent.leave_there(name, logins=choice).replace(clientagent.SCRIPT_PATH, str(self.agent))
+        script = script.replace(clientagent.DIR + "/", self.t + "/agent/")
+        return subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=30,
+                              env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"], **env))
 
-        self.assertEqual(there("other", "check"), "is desk\n")
-        self.assertEqual(there("other", "remove"), "is desk\n")
+    def still_enrolled(self):
+        self.assertTrue((self.root / "agent/conf").exists())
+        self.assertTrue(self.agent.exists())
+        self.assertTrue((self.root / "anchors/kiwi-home.pem").exists())
+        self.assertNotIn("connection delete", self.read("nm"))
+        self.assertNotIn("other", self.read("steps"))
+
+    def test_ssh_preview_before_the_unit(self):
+        self.ssh_desktop()
+        self.assertEqual(self.there("other", "check").stdout, "is desk\n")
+        self.assertEqual(self.there("other", "remove").stdout, "is desk\n")
         self.assertEqual(self.read("said"), "")
-        check = there("desk", "check")
+        check = self.there("desk", "check").stdout
         self.assertIn("nina", check)
         self.assertNotIn("systemd-run", self.read("said"))
         self.assertEqual(self.read("steps"), "")
         self.intact()
-        self.assertEqual(there("desk", "remove"), "leaves\n")
-        self.assertIn("leave --logins remove", self.read("said"))
+        r = self.there("desk", "remove")
+        self.assertEqual(r.stdout, "leaves\n", r)
+        self.assertEqual(self.read("detached"), "done\n")
+        self.still_enrolled()
+        self.run_managed(login="different")
+        self.assertFalse((self.root / "sys/sudoers.d/kiwi-network").exists())
+        self.assertEqual(self.there("desk", "check").stdout, "done\n")
+        self.assertEqual(self.leave().returncode, 0)
+        self.removed()
+
+    def test_ssh_failure_and_a_changed_answer_stop_leave(self):
+        self.ssh_desktop()
+        self.assertIn("ask", self.there("desk", "check").stdout)
+        r = self.there("desk", "remove", FAIL="services")
+        self.assertNotEqual(r.returncode, 0, r)
+        self.assertIn("restored", r.stderr)
+        self.assertFalse((self.root / "state-logins/moving").exists())
+        self.shadow(password="!")
+        r = self.there("desk", "remove")
+        self.assertNotEqual(r.returncode, 0, r)
+        self.assertIn("password", r.stderr)
+        self.assertFalse((self.root / "detached").exists())
+        self.still_enrolled()
+        self.intact()
+
+    def test_ssh_lost_during_login_work(self):
+        self.ssh_desktop()
+        self.w("bin/systemctl", self.read("bin/systemctl").replace("step services", 'kill -KILL "$SSH_SHELL"\nstep services'), 0o755)
+        for fail, outcome in (("config", "ask"), ("", "done")):
+            r = self.there("desk", "remove", FAIL=fail)
+            self.assertEqual(r.returncode, -9, r)
+            self.assertFalse((self.root / "detached").exists())
+            self.still_enrolled()
+            check = self.there("desk", "check")
+            self.assertEqual(check.stdout.splitlines()[0], outcome, check)
+            if fail:
+                self.intact()
+        steps = self.read("steps")
+        self.assertEqual(self.there("desk", "done").stdout, "leaves\n")
+        self.assertEqual(self.read("steps"), steps)
+        self.assertEqual(self.read("detached"), "done\n")
+
+    def test_ssh_requires_confirmation_even_after_successful_exit(self):
+        self.ssh_desktop()
+        self.w("bin/systemd-run", self.read("bin/systemd-run").replace('exec "$@"', "exit 0"), 0o755)
+        for choice in ("remove", "done"):
+            r = self.there("desk", choice)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("could not confirm", r.stderr)
+            self.assertFalse((self.root / "detached").exists())
+        self.still_enrolled()
+        self.intact()
+
+    def test_waiting_leave_does_not_undo_a_completed_removal(self):
+        self.desktop()
+        self.w("bin/flock", f'''#!/bin/bash
+            if [ -z "$INSIDE" ] && [ "$1" = -w ]; then
+                INSIDE=yes {self.agent} leave --logins remove --only-logins 9>&- || exit 1
+            fi
+        ''', 0o755)
+        r = self.leave("--logins", "keep")
+        self.assertEqual(r.returncode, 0, r)
+        self.removed()
+
+    def test_ssh_busy_does_not_stop_the_agent(self):
+        self.ssh_desktop()
+        self.w("bin/flock", "#!/bin/sh\nexit 1\n", 0o755)
+        self.w("bin/systemctl", '#!/bin/sh\necho "$*" >> ' + self.t + '/systemctl\n', 0o755)
+        for choice in ("check", "remove"):
+            r = self.there("desk", choice)
+            self.assertNotEqual(r.returncode, 0, r)
+            self.assertIn("busy", r.stderr)
+        self.assertNotIn("stop", self.read("systemctl"))
+        self.assertFalse((self.root / "detached").exists())
+        self.still_enrolled()
+        self.intact()
+
+    def test_report_rechecks_moving_under_lock(self):
+        self.desktop()
+        self.w("bin/flock", '#!/bin/sh\nif [ "$1" = -n ]; then touch ' + self.t + '/state-logins/moving; fi\n', 0o755)
+        self.run_managed(admins="support")
+        self.intact()
+
+    def test_sync_failure_cannot_leave_a_false_removed_marker(self):
+        self.desktop()
+        self.w("bin/sync", "#!/bin/sh\ntest ! -f " + self.t + "/state-logins/removed\n", 0o755)
+        r = self.leave("--logins", "remove")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("restored", r.stdout)
+        self.assertFalse((self.root / "state-logins/removed").exists())
+        self.w("steps", "")
+        self.eligible(True)
 
     def test_signed_in_network_people(self):
         self.desktop()
@@ -572,6 +966,36 @@ class Remote(test_kiwiserver.Base):
     manage_fleet = test_kiwiserver.TestManage.manage_fleet
     run_cli = test_kiwiserver.TestManage.run_cli
 
+    def test_ssh_agent_with_plain_leave(self):
+        f = self.manage_fleet()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "conf").write_text("NAME=desk\n")
+        agent = root / "agent"
+        agent.write_text('#!/bin/sh\nif [ "$1" = leave ]; then echo "$*" >> ' + str(root / "ran") + '; fi\n')
+        agent.chmod(0o755)
+        run = root / "systemd-run"
+        run.write_text('#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')
+        run.chmod(0o755)
+
+        def there(host, script):
+            script = script.replace(clientagent.SCRIPT_PATH, str(agent)).replace(clientagent.DIR + "/", str(root) + "/")
+            return subprocess.check_output(["sh", "-c", script], env=dict(os.environ, PATH=str(root) + ":" + os.environ["PATH"]))
+
+        args = ["desktop", "remove", f.path, "desk", "--ssh", "me@192.0.2.1"]
+        with mock.patch.object(cli.remote, "run", side_effect=there), mock.patch("builtins.input", side_effect=AssertionError):
+            for flag in ([], ["--logins", "keep"]):
+                self.assertEqual(self.run_cli("desktop", "add", f.path, "desk")[0], 0)
+                rc, out, err = self.run_cli(*args, "--logins", "remove")
+                self.assertNotEqual(rc, 0)
+                self.assertIn("too old", err)
+                self.assertIn("desk", Path(f.path).read_text())
+                self.assertFalse((root / "ran").exists())
+                rc, out, err = self.run_cli(*args, *flag)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual((out + err).count("Network logins and admin rights stay"), 1)
+                self.assertEqual((root / "ran").read_text(), "leave\n")
+                (root / "ran").unlink()
+
     def test_ssh_choices(self):
         f = self.manage_fleet()
         self.assertEqual(self.run_cli("desktop", "add", f.path, "desk")[0], 0)
@@ -593,6 +1017,17 @@ class Remote(test_kiwiserver.Base):
                     self.assertIn("sudo kiwi-client-agent leave", err)
                 self.assertIn("desk", Path(f.path).read_text())
 
+    def test_ssh_asks_again_after_a_wrong_word(self):
+        f = self.manage_fleet()
+        self.assertEqual(self.run_cli("desktop", "add", f.path, "desk")[0], 0)
+        with mock.patch.object(cli.remote, "run", side_effect=[b"ask\nRemove logins?\n", b"leaves\n"]) as run, \
+                mock.patch.object(cli.sys.stdin, "isatty", return_value=True), mock.patch("builtins.input", side_effect=["maybe", "no"]) as ask:
+            rc, out, err = self.run_cli("desktop", "remove", f.path, "desk", "--ssh", "me@192.0.2.1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(ask.call_args_list, [mock.call("Answer yes or no. ")] * 2)
+        self.assertEqual(run.call_count, 2)
+        self.assertIn("leave --logins keep", run.call_args.args[1])
+
     def test_ssh_does_not_override_the_local_check(self):
         f = self.manage_fleet()
         self.assertEqual(self.run_cli("desktop", "add", f.path, "desk")[0], 0)
@@ -604,6 +1039,21 @@ class Remote(test_kiwiserver.Base):
         self.assertEqual(rc, 0, err)
         self.assertIn("Give a local administrator a password.", out + err)
         self.assertIn("leave --logins keep", run.call_args.args[1])
+
+    def test_ssh_retries_after_a_lost_reply(self):
+        f = self.manage_fleet()
+        self.assertEqual(self.run_cli("desktop", "add", f.path, "desk")[0], 0)
+        args = ["desktop", "remove", f.path, "desk", "--ssh", "me@192.0.2.1", "--logins", "remove"]
+        reason = "A check failed. The agent restored network logins and admin rights."
+        with mock.patch.object(cli.remote, "run", side_effect=[b"ask\n", cli.KiwiError(reason), b"done\n", b"leaves\n"]) as run:
+            rc, out, err = self.run_cli(*args)
+            self.assertNotEqual(rc, 0)
+            self.assertIn(reason, err)
+            self.assertIn("desk", Path(f.path).read_text())
+            rc, out, err = self.run_cli(*args)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(run.call_count, 4)
+            self.assertNotIn("desk", Path(f.path).read_text())
 
     def test_registration_only(self):
         for place in (ui.desktop_row({"name": "desk", "kind": "managed"}), ui.desktop_place({"name": "desk", "block": {"kind": "managed"}})):

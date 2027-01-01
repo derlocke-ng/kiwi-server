@@ -2134,7 +2134,8 @@ import yaml
 h = yaml.safe_load(open(fleet.path))['hosts'][P + '-n']
 print(h.get('auto_data_disk'), h.get('mounts'), ','.join(h['node']['modules']))"); say "     its settings: $s"
     [[ $s == "True None "*paste* ]]; check $? "added with Use empty disk on, no data disk yet"
-    rings_on "hosts[P + '-n'].update(install={'on_done': 'poweroff'}, updates={'enabled': False}); hosts[P + '-n'].setdefault('debian', {})['kernel_arguments'] = ['console=tty0', 'console=ttyS0,115200n8']"
+    rings_on "hosts[P + '-n'].update(install={'on_done': 'poweroff'}, updates={'enabled': False}, disk='/dev/disk/by-id/virtio-SYSTEM'); hosts[P + '-n'].setdefault('debian', {})['kernel_arguments'] = ['console=tty0', 'console=ttyS0,115200n8']"
+    # (with `disk: auto` and two disks Debian's installer asks for the system disk at its console: docs/getting-started-reference.md)
     LINES_SAID=3 page run build $P-n; check $? "its install media are made on the control node"
     f=$(on $CTL "podman exec kn-control sh -c 'ls /run/kiwi/*/media/$P-n/$P-n.iso | head -n 1'"); [ -n "$f" ] || { check 1 "where they are"; return 1; }
     on $CTL "podman exec kn-control cat '$f'" | host "cat > $D/n.iso"

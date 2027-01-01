@@ -17583,8 +17583,9 @@ class Control:
         last_status = 0
         while not stop.is_set():
             now = self.clock()
-            try:
-                self.media_tick(now)
+            try:                            # (also while the store is closed, and never where another one may be in charge)
+                if not self.charge.holds():
+                    self.media_tick(now)
             except Exception as e:
                 util.warn("Kiwi could not check the install media (%s)." % e)
             try:

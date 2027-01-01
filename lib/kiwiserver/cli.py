@@ -12359,10 +12359,14 @@ def auto_backup(fleet):
             backupmod.store_remote(data, backupmod.ssh_target(h), name, int(cfg.get("keep") or 10))
             util.say("network backup on %s (%s)" % (h.name, name))
             recoverymod.record_copy(fleet, [h.name], data=data)
-            copy_login(fleet, h, backupmod.ssh_target(h))
+            tgt = backupmod.ssh_target(h)
         except KiwiError as e:
             util.warn("network backup to %s failed: %s" % (h.name, e))
             continue
+        try:
+            copy_login(fleet, h, tgt)
+        except KiwiError as e:
+            util.warn(NO_COPY_LOGIN % (h.name, str(e).splitlines()[-1][:160]))
         if stored:
             boot.put(h)
     if stored:
@@ -12405,6 +12409,24 @@ def _send_copies(hosts, one):
     return [got[i] for i in range(len(hosts))]
 
 
+def _discard_stdout():
+    try:
+        fd = sys.stdout.fileno()
+    except (AttributeError, OSError):    # An in-memory stream has no descriptor.
+        return
+    with open(os.devnull, "w") as sink:
+        os.dup2(sink.fileno(), fd)
+
+
+def _backup_say(message):
+    """Keep sending even if the reader leaves before the first copy."""
+    try:
+        util.say(message)
+        sys.stdout.flush()      # A failed backup may exit before the usual flush.
+    except BrokenPipeError:
+        _discard_stdout()
+
+
 def offsite_copies(fleet, data, when, ssh=None):
     """The network backup for each backup server that keeps an offsite copy and is set up, whatever backup.hosts says: its
     backup-offsite.sh takes it to the offsite host, which then brings the network back with the recovery key alone (backlog 473).
@@ -12431,7 +12453,7 @@ def offsite_copies(fleet, data, when, ssh=None):
         except (KiwiError, OSError) as e:
             return h, e
         with book:
-            util.say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
+            _backup_say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
 
     return [failure for failure in _send_copies(servers, one) if failure]
 
@@ -12459,8 +12481,14 @@ class BootCopies:
             why = (str(e).splitlines() or [""])[-1][:160]
             util.warn("%s: the network backup is not on its boot partition: %s%s" % (h.name, self.SAID["failed"], ": " + why if why else ""))
             return "failed"
+        # A newer archive may have arrived first and stayed on the partition.
+        if word in ("kept", "writable") and kept != self.name:
+            util.warn("%s (boot): %s" % (h.name, backupmod.UNCONFIRMED))
+            if word == "kept":
+                return "failed"
+            kept = ""
         if word == "kept":
-            util.say("%s: the network backup on its boot partition too (%s)" % (h.name, kept))
+            _backup_say("%s: the network backup on its boot partition too (%s)" % (h.name, kept))
         elif word == "writable":
             util.warn("%s: %sits boot partition stays writable: it could not be made read-only again. The next network backup tries "
                       "again, and so does a restart" % (h.name, "the network backup is on it (%s), but " % kept if kept else ""))
@@ -12493,17 +12521,17 @@ def boot_copy_of(state, name):
     return (rec.get("name") or "") if isinstance(rec, dict) else ""
 
 
+NO_COPY_LOGIN = "%s: a new machine cannot fetch the network backup from it yet: %s"
+
+
 def copy_login(fleet, h, tgt):
     """Install both logins again with every backup. A machine installed anew or in RAM has forgotten them."""
     from . import copylogin
     mine = copylogin.read(fleet.resolve_path("secrets"))
     if not mine:
         return
-    try:
-        copylogin.install(h, tgt, mine.get("key"), recovery=mine.get("recovery"))
-        change_state(fleet, lambda state: copylogin.stored(state, h.name, mine.get("recovery") or mine["key"]))
-    except KiwiError as e:
-        util.warn("%s: a new machine cannot fetch the network backup from it yet: %s" % (h.name, str(e).splitlines()[-1][:160]))
+    copylogin.install(h, tgt, mine.get("key"), recovery=mine.get("recovery"))
+    change_state(fleet, lambda state: copylogin.stored(state, h.name, mine.get("recovery") or mine["key"]))
 
 
 def cmd_backup(args):
@@ -12518,8 +12546,8 @@ def cmd_backup(args):
             applied = fleet_state(fleet).get("applied") or {}
             hosts = [h for h in fleet.hosts.values() if h.name in applied]
             if hosts:
-                util.say("no machine is named for the network backup (backup.hosts): it goes to every machine that is set up (%s)"
-                         % ", ".join(h.name for h in hosts))
+                _backup_say("no machine is named for the network backup (backup.hosts): it goes to every machine that is set up (%s)"
+                            % ", ".join(h.name for h in hosts))
     if not hosts and not args.local:
         raise KiwiError("nowhere to back up to: no machine is set up yet. Name machines, set backup.hosts in the fleet file, "
                         "or give --local DIR")
@@ -12527,7 +12555,7 @@ def cmd_backup(args):
         raise KiwiError("--ssh goes with exactly one machine")
     if backupmod.has_store(fleet):          # the store's keys encrypt it: the recovery key opens it
         if args.passphrase_file:
-            util.say("this network has a secret store: its recovery key opens the network backup, the backup passphrase is not used")
+            _backup_say("this network has a secret store: its recovery key opens the network backup, the backup passphrase is not used")
         data = backupmod.create_copy(fleet)
         n = 2 + len(backupmod.copy_files(fleet))
     else:
@@ -12539,40 +12567,52 @@ def cmd_backup(args):
     when = time.time()
     name = backupmod.archive_name(fleet, when)
     if args.local:
-        util.say("%s (%d files, %d KB)" % (backupmod.store_local(data, args.local, name), n, len(data) >> 10))
+        _backup_say("%s (%d files, %d KB)" % (backupmod.store_local(data, args.local, name), n, len(data) >> 10))
         recoverymod.record_copy(fleet, local=args.local, data=data)
     boot = BootCopies(fleet, data, when) if backupmod.has_store(fleet) else None
     book = threading.Lock()
-
-    def not_stored(h, error):
-        if len(hosts) == 1:
-            raise error
-        util.warn("%s: not stored: %s" % (h.name, error))
-        return h.name
 
     def one(h):
         try:
             tgt = backupmod.ssh_target(h, args.ssh)
             kept = backupmod.store_remote(data, tgt, name, int(cfg.get("keep") or 10))
         except (KiwiError, OSError) as e:       # (no room for another program here is this machine's failure, and no other's)
-            with book:
-                return not_stored(h, e if isinstance(e, KiwiError) else KiwiError(str(e)))
+            if len(hosts) > 1:
+                with book:
+                    util.warn("%s: not stored: %s" % (h.name, e))
+            return e if isinstance(e, KiwiError) else KiwiError(str(e))
         with book:       # Keep each machine's output and changes to the fleet together.
+            _backup_say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
             try:
-                util.say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
                 recoverymod.record_copy(fleet, [h.name], data=data)
+            except OSError as e:
+                util.warn("%s: the copy is stored there, and could not be noted: %s" % (h.name, e))
+            try:
                 copy_login(fleet, h, tgt)
             except (KiwiError, OSError) as e:
-                return not_stored(h, e)
+                util.warn(NO_COPY_LOGIN % (h.name, str(e).splitlines()[-1][:160]))
             if boot:
                 boot.put(h, args.ssh)
 
-    missed = set(_send_copies(hosts, one))
+    errors = _send_copies(hosts, one)
+    single_error = errors[0] if len(hosts) == 1 else None
+    if single_error and args.ssh:
+        raise single_error
+    missed = {h.name for h, e in zip(hosts, errors) if e}
     failed = [n for n in fleet.hosts if n in missed]
-    if hosts and backupmod.has_store(fleet):
-        for h, e in offsite_copies(fleet, data, when, {hosts[0].name: args.ssh} if args.ssh else None):
+    if hosts and boot:
+        try:
+            offsite = offsite_copies(fleet, data, when, {hosts[0].name: args.ssh} if args.ssh else None)
+        except (KiwiError, OSError) as e:
+            if not single_error:
+                raise
+            util.warn("the offsite copies could not be prepared: %s" % e)
+            raise single_error
+        for h, e in offsite:
             failed.append("the offsite copy of %s" % h.name)
             util.warn("%s: not stored for its offsite copy: %s" % (h.name, e))
+    if single_error:
+        raise single_error
     if failed:
         raise KiwiError("the network backup did not reach %s" % ", ".join(failed))
 
@@ -19576,10 +19616,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         rc = 130
     except BrokenPipeError:
-        if args.cmd == "card":
+        if args.cmd in ("card", "backup"):
             rc = 1
         # `kiwi-server roles -v | head`: the reader went away, which is fine
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        _discard_stdout()
     finally:
         util.QUIET = False      # (a command whose stdout is a value or a script sets it, for itself)
         saved = save_store(args, busy)

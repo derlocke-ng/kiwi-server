@@ -11852,6 +11852,8 @@ class TestBackup(Base):
             calls.append((argv, input))
             if "cat /var/lib" in argv[-1]:
                 return R(b"DATA")
+            if input is not None:
+                return R(b"fleet-x.tar.enc\nfleet-b.tar.enc\n")
             return R(b"/var/lib/kiwi-server/backups/fleet-a.tar.enc\n/var/lib/kiwi-server/backups/fleet-b.tar.enc\n")
         kept = backup.store_remote(b"DATA", "core@m1.home", "fleet-x.tar.enc", keep=3, runner=runner)
         argv, data = calls[-1]

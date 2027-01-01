@@ -56,6 +56,7 @@ d=$DESTDIR
 [ ! -e "$d/usr/sbin/dropbear" ] && [ ! -e "$d/usr/sbin/sshd" ] && [ ! -e "$d/root/.ssh/authorized_keys" ] || exit 1
 # Check the installed build for hybrid key exchange before packaging it.
 LC_ALL=C grep -aqE 'sntrup761x25519-sha512|mlkem768x25519-sha256' /usr/sbin/dropbear
+dropbearkey -y -f @SOURCE@/host_key >/dev/null
 copy_exec /usr/sbin/dropbear
 copy_exec /usr/bin/dbclient
 [ -x "$d/lib/cryptsetup/askpass" ] && [ -x "$d/bin/busybox" ] || exit 1
@@ -76,17 +77,24 @@ case ${1:-} in prereqs) echo; exit 0 ;; esac
 BOTTOM = r'''#!/bin/sh
 case ${1:-} in prereqs) echo; exit 0 ;; esac
 # Stop the listener and its sessions. The real root may already cover /root.
-for p in /proc/[0-9]*; do
-    [ "$(readlink "$p/exe")" = /usr/sbin/dropbear ] || continue
-    kill "${p##*/}" 2>/dev/null
+for signal in TERM KILL; do
+    found=
+    for p in /proc/[0-9]*; do
+        [ "$p/exe" -ef /usr/sbin/dropbear ] || continue
+        kill -"$signal" "${p##*/}" 2>/dev/null && found=yes
+    done
+    [ "$signal" = TERM ] && [ -n "$found" ] || break
+    sleep 1
 done
+rm -f /run/kiwi-pc-ssh.pid
 exit 0
 '''
 
 
 def _debian(keys):
     tools = awayboot.TOOLS
-    mark = images.sum_hook(f"{SOURCE}/authorized_keys {tools}/hooks/{NAME} {tools}/scripts/*/{NAME}", SOURCE + "/host_key")
+    inputs = f"{SOURCE}/authorized_keys {tools}/hooks/{NAME} {tools}/scripts/*/{NAME} {tools}/conf.d/{NAME}"
+    mark = images.sum_hook(inputs, SOURCE + "/host_key")
     return ((SOURCE + "/authorized_keys", 600, _authorized(keys, ssh.dropbear_controller)),
             (tools + "/hooks/" + NAME, 755, HOOK),
             (tools + "/scripts/init-premount/" + NAME, 755, PREMOUNT),
@@ -106,35 +114,62 @@ Before=initrd-switch-root.target
 Conflicts=initrd-switch-root.target shutdown.target
 
 [Service]
+TimeoutStopSec=5s
 BindReadOnlyPaths=/etc/kiwi-shadow:/etc/shadow
 ExecStart=/usr/sbin/sshd -D -e -f %s/sshd_config
 """ % BOOT
 
 MODULE = r'''#!/bin/bash
 check() {
-    command -v nmcli >/dev/null && require_binaries sshd ssh @REPLY@
+    require_binaries nmcli sshd ssh /usr/libexec/openssh/sshd-session @REPLY@ || {
+        echo "Dracut skipped Boot SSH because a required program is missing." >&2
+        return 1
+    }
 }
-depends() { echo systemd; }
+depends() { echo systemd network-manager; }
 install() {
-    local d=$initdir s=@SOURCE@
-    # dracut can ignore a return from install. Never finish an incomplete image.
-    dracut_module_included network-manager || exit 1
-    if dracut_module_included sshd; then exit 1; fi
-    [ ! -e "$d/usr/sbin/sshd" ] && [ ! -e "$d/usr/sbin/dropbear" ] || exit 1
-    inst_multiple /usr/sbin/sshd /usr/libexec/openssh/sshd-session /usr/libexec/openssh/sshd-auth \
-        /usr/bin/ssh @REPLY@ /bin/sh grep sed sleep cat || exit 1
-    mkdir -p "$d/var/empty/sshd" "$d/root" "$d/etc/systemd/system/sysinit.target.wants" || exit 1
-    grep -qs '^root:' "$d/etc/passwd" || echo 'root:x:0:0::/root:/bin/sh' >> "$d/etc/passwd" || exit 1
-    grep -qs '^root:' "$d/etc/group" || echo 'root:x:0:' >> "$d/etc/group" || exit 1
-    grep -qs '^sshd:' "$d/etc/passwd" || grep '^sshd:' /etc/passwd >> "$d/etc/passwd" || exit 1
-    grep -qs '^sshd:' "$d/etc/group" || grep '^sshd:' /etc/group >> "$d/etc/group" || exit 1
-    inst_simple "$s/kiwi-shadow" /etc/kiwi-shadow || exit 1
-    inst_simple "$s/kiwi-boot-unlock" @UNLOCK@ || exit 1
-    inst_simple "$s/kiwi-pc-ssh.service" /etc/systemd/system/kiwi-pc-ssh.service || exit 1
-    ln -sfn ../kiwi-pc-ssh.service "$d/etc/systemd/system/sysinit.target.wants/kiwi-pc-ssh.service" || exit 1
-    command install -d -m 0700 "$d@BOOT@" || exit 1
-    command install -m 0600 "$s/host_key" "$s/authorized_keys" "$s/sshd_config" "$d@BOOT@/" || exit 1
-    DESTDIR=$d sh "$s/mark" || exit 1
+    if ! dracut_module_included network-manager; then
+        echo "Dracut skipped Boot SSH because the network-manager module is missing." >&2
+    elif ! kiwi_install; then
+        echo "Dracut could not install Boot SSH. Use the console to unlock the disk." >&2
+    fi
+}
+kiwi_install() {
+    local d=$initdir s=@SOURCE@ shell
+    dracut_module_included sshd && return 1
+    [ ! -e "$d/usr/sbin/sshd" ] && [ ! -e "$d/usr/sbin/dropbear" ] || return 1
+    [ -s "$s/host_key" ] || return 1
+    shell=$(sed -n 's/^root:.*://p' "$d/etc/passwd" 2>/dev/null)
+    case $shell in
+        ""|/bin/sh) ;;
+        /*) [ -x "$d$shell" ] || return 1 ;;
+        *) return 1 ;;
+    esac
+    inst_multiple /usr/sbin/sshd /usr/libexec/openssh/sshd-session \
+        /usr/bin/ssh @REPLY@ /bin/sh grep sed sleep cat stat || return 1
+    if require_binaries /usr/libexec/openssh/sshd-auth; then
+        inst_multiple /usr/libexec/openssh/sshd-auth || return 1
+    fi
+    mkdir -p "$d/var/empty/sshd" "$d/root" "$d/etc/systemd/system/sysinit.target.wants" || return 1
+    grep -qs '^root:' "$d/etc/passwd" || echo 'root:x:0:0::/root:/bin/sh' >> "$d/etc/passwd" || return 1
+    grep -qs '^root:' "$d/etc/group" || echo 'root:x:0:' >> "$d/etc/group" || return 1
+    grep -qs '^sshd:' "$d/etc/passwd" || grep '^sshd:' /etc/passwd >> "$d/etc/passwd" || return 1
+    grep -qs '^sshd:' "$d/etc/group" || grep '^sshd:' /etc/group >> "$d/etc/group" || return 1
+    inst_simple "$s/kiwi-shadow" /etc/kiwi-shadow || return 1
+    inst_simple "$s/kiwi-boot-unlock" @UNLOCK@ || return 1
+    inst_simple "$s/kiwi-pc-ssh.service" /etc/systemd/system/kiwi-pc-ssh.service || return 1
+    command install -d -m 0700 "$d@BOOT@" || return 1
+    command install -m 0600 "$s/authorized_keys" "$s/sshd_config" "$d@BOOT@/" || return 1
+    # OpenSSH 9.8 has sshd-session but does not recognize ML-KEM.
+    if ! ssh -Q kex | grep -qx mlkem768x25519-sha256; then
+        sed -i 's/^KexAlgorithms mlkem768x25519-sha256,/KexAlgorithms /' "$d@BOOT@/sshd_config" || return 1
+    fi
+    local link=$d/etc/systemd/system/sysinit.target.wants/kiwi-pc-ssh.service
+    command install -m 0600 "$s/host_key" "$d@BOOT@/" &&
+        ln -sfn ../kiwi-pc-ssh.service "$link" && DESTDIR=$d sh "$s/mark" || {
+        rm -f "$link" "$d@BOOT@/host_key"
+        return 1
+    }
 }
 '''.replace("@SOURCE@", SOURCE).replace("@BOOT@", BOOT).replace("@REPLY@", ssh.REPLY).replace("@UNLOCK@", ssh.UNLOCK_PATH)
 
@@ -144,17 +179,17 @@ def _fedora(keys, source, mapper):
     if not re.fullmatch(rf"/dev/(?:{name}/)*{name}", source or "") or not re.fullmatch(rf"/dev/mapper/{name}", mapper or ""):
         raise ValueError("Supply the encrypted root device and its mapper path.")
     config = ssh.sshd_config(BOOT + "/authorized_keys", host_key=BOOT + "/host_key", port=PORT)
-    config += "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com\n"
+    config += "PidFile none\nKexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com\n"
     files = (("authorized_keys", 600, _authorized(keys, ssh.openssh_controller)),
              ("sshd_config", 600, config), ("kiwi-shadow", 600, ssh.SHADOW + "\n"),
              ("kiwi-boot-unlock", 755, ssh.boot_unlock(source, mapper) + "\n"), (NAME + ".service", 644, SERVICE))
     module = "/usr/lib/dracut/modules.d/91kiwi-pc/module-setup.sh"
     inputs = module + " " + " ".join(SOURCE + "/" + name for name, _, _ in files)
     mark = images.sum_hook(inputs, SOURCE + "/host_key", public='ssh-keygen -y -P "" -f "$k"')
+    # Dracut discovers the installed module. An explicit add would make a missing dependency fatal.
     return tuple((SOURCE + "/" + name, mode, text) for name, mode, text in files) + (
         (SOURCE + "/mark", 755, mark),
-        (module, 755, MODULE),
-        ("/etc/dracut.conf.d/kiwi-pc.conf", 644, 'add_dracutmodules+=" kiwi-pc "\n'))
+        (module, 755, MODULE))
 
 
 def render(system, keys, *, source=None, mapper=None, network_manager=False):

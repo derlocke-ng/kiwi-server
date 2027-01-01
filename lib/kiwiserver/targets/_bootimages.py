@@ -1,5 +1,6 @@
 """Shell fragments for boot images. Paths, globs and commands here come from the image builder."""
 import os
+import shlex
 
 MARKS = "/etc/kiwi-boot"
 
@@ -35,7 +36,7 @@ def lock_conf(lock, *, strict=True):
     KIWI_BOOT_LOCKED=1
     export KIWI_BOOT_LOCKED
 fi
-""".replace("@DIR@", os.path.dirname(lock)).replace("@LOCK@", lock)
+""".replace("@DIR@", shlex.quote(os.path.dirname(lock))).replace("@LOCK@", shlex.quote(lock))
     return r'''# kiwi-server: one boot system made at a time (backlog 535), kiwi-server's and apt's alike. Not at boot: no such folder there
 if [ -z "${KIWI_BOOT_LOCKED:-}" ] && [ -w @DIR@ ] && [ -w @LOCK@ ] && command -v flock >/dev/null 2>&1; then
     exec 8>>@LOCK@
@@ -64,13 +65,13 @@ def kernels(boot, prefix, suffix=""):
         for f in @BOOT@/vmlinuz-* @BOOT@/@PREFIX@*@SUFFIX@; do
             [ -e "$f" ] || continue
             v=${f#@BOOT@/vmlinuz-}; v=${v#@BOOT@/@PREFIX@}@STRIP@
-            case $v in *.bak|*.new|*.dpkg-bak|*.dpkg-*|*.old-dkms) continue ;; esac
+            case $v in *.bak|*.new|*.dpkg-bak|*.dpkg-*|*.old-dkms@EXTRA@) continue ;; esac
             printf '%s\n' "$v"
         done | sort -uV > "$t/all"
         { grep -vxF -e "$boots" "$t/all" || true; grep -xF -e "$boots" "$t/all" || true; } > "$t/order"
     }
 """.replace("@BOOT@", boot).replace("@PREFIX@", prefix).replace("@SUFFIX@", suffix).replace(
-        "@STRIP@", "; v=${v%" + suffix + "}" if suffix else "")
+        "@STRIP@", "; v=${v%" + suffix + "}" if suffix else "").replace("@EXTRA@", "|0-rescue-*|*kdump" if suffix == ".img" else "")
 
 
 def room(boot, *, reserved=False):
@@ -84,16 +85,20 @@ def look(extra=""):
     return r"""    look() { { stat -c '%i.%s.%Y' "$i" || echo -;@EXTRA@ } 2>/dev/null | tr '\n' /; }""".replace("@EXTRA@", extra)
 
 
+def _listed(reader, path, *, mark=False):
+    if os.path.basename(reader) == "lsinitrd":
+        return """awk -v m="%s" '/^-/ && $NF == m { found=1 } END { exit !found }'""" % path
+    return 'grep -qxF "%s"' % path if mark else "grep -qx '%s'" % path
+
+
 def inspect_image(reader, *, marks=MARKS, check_copy=""):
     """Read the entire archive before checking the mark. A partial listing can contain the mark."""
-    check = 'grep -qxF "@MARKS@/$now" "$t/list"'
-    if os.path.basename(reader) == "lsinitrd":
-        check = """awk -v m="@MARKS@/$now" '/^-/ && $NF == m { found=1 } END { exit !found }' "$t/list" """
+    check = _listed(reader, marks.lstrip("/") + "/$now", mark=True)
     return r"""    has() {     # 0: read whole, with the mark of now, and the board's copy is that image; 1 no mark, 2 unread, 3 the copy
         @READER@ "$i" > "$t/list" 2>/dev/null </dev/null || return 2
-        @CHECK@ || return 1
+        @CHECK@ "$t/list" || return 1
 @COPY@    }
-""".replace("@READER@", reader).replace("@CHECK@", check.rstrip()).replace("@MARKS@", marks.lstrip("/")).replace("@COPY@", check_copy)
+""".replace("@READER@", reader).replace("@CHECK@", check).replace("@COPY@", check_copy)
 
 
 def note(seen):
@@ -119,12 +124,12 @@ def build(command):
 def result(reader, server):
     return r"""        if [ -z "$state" ]; then
             note "$v" due
-            ssh=-; if @READER@ "$i" 2>/dev/null </dev/null | grep -qx '@SERVER@'; then ssh=ssh; fi
+            ssh=-; if @READER@ "$i" 2>/dev/null </dev/null | @CHECK@; then ssh=ssh; fi
             echo "image $v failed $(room) $ssh $why" >> "$t/res"; return
         fi
         note "$v" "$(look) $now"
         echo "image $v $state" >> "$t/res"
-""".replace("@READER@", reader).replace("@SERVER@", server)
+""".replace("@READER@", reader).replace("@CHECK@", _listed(reader, server))
 
 
 SCAN = r"""    : > "$t/res"
@@ -145,7 +150,7 @@ def check_backups(pattern, reader, server, prefix, *, backup):
     case $f in *.new) continue ;; esac
     why=
     if ! @READER@ "$f" 2>/dev/null </dev/null > "$e"; then why=unread
-    elif grep -qx '@SERVER@' "$e"; then why=left
+    elif @CHECK@ "$e"; then why=left
     fi
     [ -n "$why" ] || continue
     case $f in
@@ -153,7 +158,8 @@ def check_backups(pattern, reader, server, prefix, *, backup):
         *) v=${f#@PREFIX@}; note "$v" due; echo "image $v failed 0 ssh $why"; whole= ;;
     esac
 done
-""".replace("@PATTERN@", pattern).replace("@READER@", reader).replace("@SERVER@", server).replace("@PREFIX@", prefix).replace("@BACKUP@", backup)
+""".replace("@PATTERN@", pattern).replace("@READER@", reader).replace("@CHECK@", _listed(reader, server)).replace(
+        "@PREFIX@", prefix).replace("@BACKUP@", backup)
 
 
 def private_build(boot, command, reader, *, marks=MARKS):
@@ -165,13 +171,18 @@ def private_build(boot, command, reader, *, marks=MARKS):
 build_image() (     # VERSION NAME REQUIRED-KiB MARK
     umask 077
     v=$1 name=$2 need=$3 now=$4
+    case $v in ''|.|..|-*|*[!A-Za-z0-9._+~-]*) exit 1 ;; esac
     case $name in ''|.*|*/*) exit 1 ;; esac
     case $need in ''|*[!0-9]*) exit 1 ;; esac
-    [ "$need" -gt 0 ] && [ -n "$now" ] || exit 1
+    case $now in ''|*[!0-9a-fA-F]*) exit 1 ;; esac
+    [ "$need" -gt 0 ] || exit 1
     free=$(room)
-    [ "$free" -ge "$need" ] && [ "$(stat -f -c %d @BOOT@/)" -ge 3 ] || exit 1
-    t=$(mktemp -d @BOOT@/.kiwi-boot.XXXXXXXX) || exit 1
+    [ "$free" -ge "$need" ] || exit 1
+    [ "$(stat -f -c %c @BOOT@/)" = 0 ] || [ "$(stat -f -c %d @BOOT@/)" -ge 3 ] || exit 1
+    t=
     trap 'rm -rf "$t"' EXIT
+    trap 'exit 1' INT TERM HUP
+    t=$(mktemp -d @BOOT@/.kiwi-boot.XXXXXXXX) || exit 1
     i=$t/$name
     @COMMAND@ </dev/null || exit 1
     [ -s "$i" ] && [ ! -L "$i" ] && chmod 0600 "$i" && has || exit 1

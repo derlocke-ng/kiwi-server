@@ -28,9 +28,15 @@ copy_exec() { install -D "$host$1" "$DESTDIR$1"; }
 copy_file() { install -D "$host$2" "$DESTDIR$3"; }
 '''
 DRACUT = r'''
-nmcli() { :; }
-require_binaries() { :; }
-dracut_module_included() { [ "$1" = "$network" ]; }
+require_binaries() {
+    for binary; do
+        case $binary in
+            /*) [ -x "$host$binary" ] || return 1 ;;
+            *) [ -x "$host/usr/bin/$binary" ] || [ -x "$host/usr/sbin/$binary" ] || return 1 ;;
+        esac
+    done
+}
+dracut_module_included() { [[ " systemd $network " == *" $1 "* ]]; }
 inst_simple() { install_file "$1" "$initdir$2"; }
 install_file() { command install -D -m "$(stat -c %a "$1")" "$1" "$2"; }
 inst_multiple() {
@@ -49,7 +55,10 @@ class BootFiles(unittest.TestCase):
         self.image = self.root / "image"
         self.source = self.host / "etc/kiwi-client/boot"
         self.put(self.source / "host_key", "private host key", 600)
-        self.put(self.root / "stubs/dropbearkey", "#!/bin/sh\necho ssh-test", 755)
+        self.put(self.root / "stubs/dropbearkey", '''#!/bin/sh
+[ "$1 $2" = "-y -f" ] && grep -qx "private host key" "$3" || exit 1
+echo ssh-test
+''', 755)
         self.put(self.root / "stubs/ssh-keygen", "#!/bin/sh\necho ssh-test", 755)
 
     def put(self, path, text, mode=644):
@@ -74,8 +83,10 @@ class BootFiles(unittest.TestCase):
         script = script.replace(MODULE, str(self.host) + MODULE)
         env = dict(os.environ, host=str(self.host), DESTDIR=str(self.image), initdir=str(self.image), network=network,
                    PATH=str(self.root / "stubs") + ":" + os.environ["PATH"])
-        result = subprocess.run(["sh", "-c", script], env=env, text=True, capture_output=True, timeout=5)
+        shell = "bash" if script.startswith(DRACUT) else "sh"
+        result = subprocess.run([shell, "-c", script], env=env, text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
+        return result
 
     def contents(self, path, mode=None):
         p = self.image / path
@@ -134,25 +145,117 @@ class BootFiles(unittest.TestCase):
         self.build(script, ok=False)
         self.assertFalse((self.image / "etc/kiwi-boot/host_key").exists())
 
+    def test_debian_rejects_an_invalid_host_key_before_replacing_the_image(self):
+        script = self.debian()
+        self.put(self.source / "host_key", "wrong format", 600)
+        self.put(self.root / "initrd", "old")
+        self.build(script + '\necho new > "$host/../initrd"', ok=False)
+        self.assertEqual((self.root / "initrd").read_text(), "old")
+        self.assertFalse((self.image / "etc/kiwi-boot/host_key").exists())
+
+    def test_debian_requires_both_package_hooks(self):
+        for path in ("bin/busybox", "lib/cryptsetup/askpass"):
+            with self.subTest(path=path):
+                script = self.debian()
+                (self.image / path).unlink()
+                self.build(script, ok=False)
+                self.assertFalse((self.image / "etc/kiwi-boot/host_key").exists())
+                shutil.rmtree(self.image)
+
+    def test_debian_refuses_a_second_server_or_other_keys(self):
+        script = self.debian()
+        for path in ("usr/sbin/sshd", "root/.ssh/authorized_keys"):
+            with self.subTest(path=path):
+                self.put(self.image / path, "other")
+                self.build(script, ok=False)
+                self.assertEqual(self.contents(path), "other")
+                self.assertFalse((self.image / "usr/sbin/dropbear").exists())
+                (self.image / path).unlink()
+
+    def test_debian_checks_the_root_shell_but_allows_a_locked_password(self):
+        script = self.debian()
+        self.put(self.image / "etc/passwd", "root:!:0:0::/root:/bin/false\n")
+        self.build(script, ok=False)
+        shutil.rmtree(self.image)
+        script = self.debian()
+        self.put(self.image / "etc/passwd", "root:!:0:0::/root:/bin/sh\n")
+        self.build(script)
+
+    def test_debian_mark_includes_conf(self):
+        self.debian()
+        script = "set -- sum\n" + (self.host / "etc/initramfs-tools/hooks/kiwi-boot-sum").read_text()
+        before = self.build(script).stdout
+        self.put(self.host / "etc/initramfs-tools/conf.d/kiwi-pc-ssh", "UMASK=0022\n")
+        self.assertNotEqual(before, self.build(script).stdout)
+
+    def test_debian_stops_the_listener_and_sessions(self):
+        self.debian()
+        daemon = self.image / "usr/sbin/dropbear"
+        self.put(self.image / "usr/bin/server", '#!/bin/sh\necho 23 > "$3"\n', 755)
+        daemon.parent.mkdir(parents=True)
+        daemon.symlink_to("../bin/server")
+        for pid in (23, 24, 25):
+            exe = self.image / f"proc/{pid}/exe"
+            exe.parent.mkdir(parents=True)
+            exe.symlink_to(daemon.resolve() if pid != 25 else "/bin/sh")
+        (self.image / "run").mkdir()
+
+        def run(stage, stubs=""):
+            script = self.contents(f"scripts/{stage}/kiwi-pc-ssh")
+            for path in ("/usr/sbin/dropbear", "/run/", "/proc/"):
+                script = script.replace(path, str(self.image) + path)
+            return self.build(stubs + script + "\nwait").stdout
+
+        run("init-premount")
+        pidfile = self.image / "run/kiwi-pc-ssh.pid"
+        self.assertTrue(pidfile.is_file())
+        self.assertEqual(pidfile.read_text(), "23\n")
+        events = run("local-bottom", '''
+kill() { echo "$*"; }
+sleep() { echo wait; rm -f "$DESTDIR/proc/23/exe"; }
+''')
+        self.assertEqual(events.splitlines(), ["-TERM 23", "-TERM 24", "wait", "-KILL 24"])
+        self.assertFalse(pidfile.exists())
+
     def fedora(self):
         self.stage("fedora", **FEDORA)
-        for path in ("usr/sbin/sshd", "usr/libexec/openssh/sshd-session", "usr/libexec/openssh/sshd-auth", "usr/bin/ssh",
-                     "usr/lib/systemd/systemd-reply-password", "bin/sh", "usr/bin/grep", "usr/bin/sed", "usr/bin/sleep", "usr/bin/cat"):
+        self.put(self.root / "stubs/ssh", "#!/bin/sh\necho mlkem768x25519-sha256", 755)
+        for path in ("usr/sbin/sshd", "usr/libexec/openssh/sshd-session", "usr/libexec/openssh/sshd-auth", "usr/bin/ssh", "usr/bin/nmcli",
+                     "usr/lib/systemd/systemd-reply-password", "bin/sh", "usr/bin/grep", "usr/bin/sed", "usr/bin/sleep", "usr/bin/cat", "usr/bin/stat"):
             self.put(self.host / path, path, 755)
         self.put(self.host / "etc/passwd", "sshd:x:74:74::/var/empty/sshd:/sbin/nologin\n")
         self.put(self.host / "etc/group", "sshd:x:74:\n")
         self.put(self.image / "etc/passwd", "")
         self.put(self.image / "etc/group", "")
         script = (self.host / MODULE[1:]).read_text().replace(" /etc/passwd ", ' "$host/etc/passwd" ').replace(" /etc/group ", ' "$host/etc/group" ')
-        # dracut 106 continues after a nonzero return from module_install.
-        return DRACUT + script + '\ncheck && [ "$(depends)" = systemd ] || exit 1\ninstall\nexit 0\n'
+        # Dracut 106 fails if a module named in add_dracutmodules cannot load.
+        conf = self.host / "etc/dracut.conf.d/kiwi-pc.conf"
+        return DRACUT + (conf.read_text() if conf.exists() else "") + script + r'''
+if check; then
+    for dep in $(depends); do
+        if ! dracut_module_included "$dep"; then
+            echo "Dracut skipped kiwi-pc because $dep is missing." >&2
+            [[ $add_dracutmodules != *kiwi-pc* ]] || exit 1
+            exit 0
+        fi
+    done
+    install
+elif [[ $add_dracutmodules == *kiwi-pc* ]]; then
+    exit 1
+fi
+exit 0
+'''
+
+    def test_fedora_depends_on_network_manager(self):
+        self.fedora()
+        script = (self.host / MODULE[1:]).read_text()
+        self.assertEqual(set(self.build(script + "\ndepends").stdout.split()), {"systemd", "network-manager"})
 
     def test_fedora(self):
-        self.build(self.fedora())
+        self.assertEqual(self.build(self.fedora()).stderr, "")
         self.check_keys("etc/kiwi-boot/authorized_keys", openssh)
-        self.assertEqual((self.host / "etc/dracut.conf.d/kiwi-pc.conf").read_text(), 'add_dracutmodules+=" kiwi-pc "\n')
         for path in ("usr/sbin/sshd", "usr/libexec/openssh/sshd-session", "usr/libexec/openssh/sshd-auth", "usr/bin/ssh",
-                     "usr/lib/systemd/systemd-reply-password"):
+                     "usr/lib/systemd/systemd-reply-password", "usr/bin/stat"):
             self.assertEqual(self.contents(path, 0o755), path)
         self.assertIn("root:x:0:0:", self.contents("etc/passwd"))
         self.assertIn("sshd:x:74:", self.contents("etc/passwd"))
@@ -162,10 +265,11 @@ class BootFiles(unittest.TestCase):
         self.assertIn(FEDORA["mapper"], command)
         unit = self.contents("etc/systemd/system/sysinit.target.wants/kiwi-pc-ssh.service")
         for line in ("ConditionPathExists=/etc/initrd-release", "Conflicts=initrd-switch-root.target", "BindReadOnlyPaths=/etc/kiwi-shadow:/etc/shadow",
+                     "TimeoutStopSec=5s",
                      "ExecStart=/usr/sbin/sshd -D -e -f /etc/kiwi-boot/sshd_config"):
             self.assertIn(line, unit)
         config = self.contents("etc/kiwi-boot/sshd_config", 0o600)
-        for line in ("Port 2222", "HostKey /etc/kiwi-boot/host_key", "AuthorizedKeysFile /etc/kiwi-boot/authorized_keys",
+        for line in ("Port 2222", "PidFile none", "HostKey /etc/kiwi-boot/host_key", "AuthorizedKeysFile /etc/kiwi-boot/authorized_keys",
                      "AuthenticationMethods publickey", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
                      "UsePAM no", "PermitRootLogin forced-commands-only", "PermitTTY no", "PermitTunnel no", "PermitUserRC no",
                      "DisableForwarding yes", "AllowTcpForwarding no", "AllowAgentForwarding no", "AllowStreamLocalForwarding no", "X11Forwarding no"):
@@ -173,12 +277,64 @@ class BootFiles(unittest.TestCase):
         self.assertNotIn("Include", config)
         self.assertIn("KexAlgorithms mlkem768x25519-sha256", config)
 
-    def test_fedora_requires_network_manager_and_session_helpers(self):
+    def test_fedora_with_only_sshd_session(self):
         script = self.fedora()
-        self.build(script, ok=False, network="none")
-        (self.host / "usr/libexec/openssh/sshd-session").unlink()
-        self.build(script, ok=False)
+        (self.host / "usr/libexec/openssh/sshd-auth").unlink()
+        self.put(self.root / "stubs/ssh", "#!/bin/sh\necho sntrup761x25519-sha512@openssh.com", 755)
+        self.assertEqual(self.build(script).stderr, "")
+        self.check_keys("etc/kiwi-boot/authorized_keys", openssh)
+        self.assertTrue((self.image / "usr/libexec/openssh/sshd-session").exists())
+        self.assertFalse((self.image / "usr/libexec/openssh/sshd-auth").exists())
+        self.assertIn("KexAlgorithms sntrup761x25519-sha512@openssh.com", self.contents("etc/kiwi-boot/sshd_config").splitlines())
+
+    def skipped(self, script, network="network-manager"):
+        result = self.build(script, network=network)
+        self.assertRegex(result.stderr, "Dracut (skipped|could not install)")
         self.assertFalse((self.image / "etc/kiwi-boot/host_key").exists())
+        self.assertFalse((self.image / "etc/systemd/system/sysinit.target.wants/kiwi-pc-ssh.service").is_symlink())
+        self.assertFalse(list((self.image / "etc/kiwi-boot").glob("[0-9a-f]" * 32)))
+
+    def test_fedora_without_network_module(self):
+        script = self.fedora()
+        self.skipped(script, network="none")
+        self.skipped(DRACUT + (self.host / MODULE[1:]).read_text() + "\ninstall", network="none")
+        self.assertFalse((self.image / "usr/sbin/sshd").exists())
+
+    def test_fedora_without_a_required_program(self):
+        for path in ("usr/libexec/openssh/sshd-session", "usr/bin/nmcli"):
+            with self.subTest(path=path):
+                script = self.fedora()
+                (self.host / path).unlink()
+                self.skipped(script)
+                self.assertFalse((self.image / "usr/sbin/sshd").exists())
+
+    def test_fedora_preserves_the_console_shell(self):
+        script = self.fedora()
+        root = "root:x:0:0::/root:/bin/missing\n"
+        self.put(self.image / "etc/passwd", root)
+        self.skipped(script)
+        self.assertEqual(self.contents("etc/passwd"), root)
+
+    def test_fedora_leaves_an_existing_server_alone(self):
+        script = self.fedora()
+        self.skipped(script, network="network-manager sshd")
+        for name in ("sshd", "dropbear"):
+            with self.subTest(name=name):
+                path = "usr/sbin/" + name
+                self.put(self.image / path, "other")
+                self.skipped(script)
+                self.assertEqual(self.contents(path), "other")
+                (self.image / path).unlink()
+
+    def test_fedora_does_not_enable_an_incomplete_install(self):
+        script = self.fedora()
+        (self.source / "host_key").unlink()
+        self.skipped(script)
+
+    def test_fedora_does_not_enable_an_unmarked_image(self):
+        script = self.fedora()
+        self.put(self.source / "mark", "exit 1")
+        self.skipped(script)
 
     def test_unsupported_system_or_unknown_disk(self):
         for system, options in (("bluefin", FEDORA), ("fedora", {}), ("fedora", dict(FEDORA, network_manager=False)),

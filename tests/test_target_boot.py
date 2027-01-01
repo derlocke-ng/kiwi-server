@@ -73,6 +73,12 @@ class TargetBoot(unittest.TestCase):
                 files.update(network=initramfs.PREPARE_DEBIAN, tpm=boot.self_unlock())
             self.assertEqual({k: hashlib.sha256(v.encode()).hexdigest() for k, v in files.items()}, before[boot.SERVER], name)
 
+    def test_away_boot_files(self):
+        from kiwiserver import awayboot
+        self.assertEqual(hashlib.sha256(awayboot.LOOP.encode()).hexdigest(),
+                         "0c88ce64d5886cc7c97c36757af67d8273f2382c4877bff4fcb718ab90bb17c9")
+        self.assertEqual(awayboot.SUM, "76b9ed0353c5d558")
+
     def test_private_host_key_and_port_without_forwarding(self):
         from kiwiserver.targets import _bootssh
         self.assertEqual(_bootssh.dropbear_options(2222, "/keys/host"), "-p 2222 -s -j -k -T 3 -I 600 -r /keys/host")
@@ -82,6 +88,16 @@ class TargetBoot(unittest.TestCase):
             self.assertIn(option, lines)
         with self.assertRaises(ValueError):
             _bootssh.boot_unlock("/dev/disk;exit")
+
+    def test_ssh_paths_stay_in_one_setting(self):
+        from kiwiserver.targets import _bootssh
+        for path in ("/keys/a b", "/keys/a\nPort 22", "/keys/../file"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                _bootssh.sshd_config(path)
+            with self.subTest(host=path), self.assertRaises(ValueError):
+                _bootssh.sshd_config("/keys/public", host_key=path)
+        with self.assertRaises(ValueError):
+            _bootssh.boot_unlock("/dev/../etc/shadow")
 
     def test_command_paths_are_part_of_the_image(self):
         from kiwiserver.targets import _bootssh

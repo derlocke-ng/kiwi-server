@@ -50,23 +50,26 @@ class TestWhatTheBootSystemRuns(unittest.TestCase):
             given = []
         return r.returncode, r.stdout, r.stderr, given
 
-    def pc(self, *devices):
+    def pc(self, *devices, source="/dev/null"):
         from kiwiserver.targets import _bootssh
+        # These device nodes have distinct numbers and need no disk access.
         for n, device in enumerate(devices):
             s = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
             path = "%s/sck.%d" % (self.net, n)
             s.bind(path)
             with open("%s/ask/ask.%d" % (self.net, n), "w") as f:
                 f.write("Id=cryptsetup:%s\nSocket=%s\n" % (device, path))
-        script = _bootssh.boot_unlock("/dev/vda4", self.net + "/luks-abcd", ask=self.net + "/ask", program=self.net + "/reply")
+        script = _bootssh.boot_unlock(source, self.net + "/luks-abcd", ask=self.net + "/ask", program=self.net + "/reply")
         with open(self.net + "/unlock", "w") as f:
             f.write(script)
         with open(self.net + "/reply", "w") as f:
-            f.write(REPLY.replace("$NET/root", "$NET/luks-abcd").replace("/ask/sck.2", "/sck.1")
+            f.write(REPLY.replace("$NET/root", "$NET/luks-abcd").replace("/ask/sck.2", "/sck.1").replace("/dev/vda4", "/dev/null")
                     .replace("pw=$(cat)", 'echo "$2" > "$NET/socket"; pw=$(cat)'))
 
     def test_only_the_pc_root_question_gets_the_password(self):
-        self.pc("/dev/vda40", "/dev/vda4")
+        alias = self.net + "/by-uuid"
+        os.symlink("/dev/null", alias)
+        self.pc("/dev/zero", alias)
         rc, out, err, given = self.go("right", pc=True)
         self.assertEqual((rc, err, given), (0, "", ["right"]))
         self.assertEqual(out.splitlines(), [unlock.GIVEN, "The disk is open."])
@@ -74,17 +77,49 @@ class TestWhatTheBootSystemRuns(unittest.TestCase):
             self.assertEqual(f.read().strip(), self.net + "/sck.1")
 
     def test_another_disk_gets_nothing(self):
-        self.pc("/dev/vda40")
+        self.pc("/dev/zero")
+        self.assertEqual(self.go("right", pc=True)[::3], (3, []))
+
+    def test_the_caller_can_name_the_root_by_link(self):
+        alias = self.net + "/by-id"
+        os.symlink("/dev/null", alias)
+        self.pc("/dev/null", source=alias)
+        self.assertEqual(self.go("right", pc=True)[::3], (0, ["right"]))
+
+    def test_missing_devices_do_not_match_even_by_name(self):
+        missing = self.net + "/missing"
+        self.pc(missing, source=missing)
+        self.assertEqual(self.go("right", pc=True)[::3], (3, []))
+
+    def test_regular_files_are_not_disks(self):
+        self.pc(self.net + "/reply", source=self.net + "/reply")
         self.assertEqual(self.go("right", pc=True)[::3], (3, []))
 
     def test_ambiguous_questions_get_nothing(self):
-        self.pc("/dev/vda4", "/dev/vda4")
+        alias = self.net + "/by-uuid"
+        os.symlink("/dev/null", alias)
+        self.pc("/dev/null", alias)
         self.assertEqual(self.go("right", pc=True)[::3], (1, []))
 
     def test_a_second_question_gets_no_second_reply(self):
-        self.pc("/dev/vda4", "/dev/vda40")
+        self.pc("/dev/null", "/dev/zero")
         rc, out, _, given = self.go("wrong", pc=True)
         self.assertEqual((rc, out.splitlines(), given), (2, [unlock.GIVEN], ["wrong"]))
+
+    def test_empty_or_failed_pc_reply(self):
+        self.pc("/dev/null")
+        self.assertEqual(self.go("", pc=True), (1, "", "No disk password arrived.\n", []))
+        with open(self.net + "/reply", "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        rc, _, err, given = self.go("right", pc=True)
+        self.assertEqual((rc, err, given), (1, "The boot system could not take the disk password.\n", []))
+
+    def test_the_pc_waits_for_the_mapper_after_a_reply(self):
+        self.pc("/dev/null")
+        with open(self.net + "/reply", "w") as f:
+            f.write('#!/bin/sh\ncat >> "$NET/given"\nrm "$NET"/ask/ask.*\n')
+        rc, _, err, given = self.go("right", pc=True)
+        self.assertEqual((rc, err, given), (3, "The disk did not open within 90 seconds.\n", ["right"]))
 
     def test_the_right_one_opens(self):
         self.ask()

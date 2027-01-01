@@ -8,7 +8,7 @@ UNLOCK_PATH = "/usr/bin/kiwi-boot-unlock"
 
 
 def _path(path):
-    if not isinstance(path, str) or not re.fullmatch(r"/[a-zA-Z0-9._+/-]+", path):
+    if not isinstance(path, str) or not re.fullmatch(r"/[a-zA-Z0-9._+/-]+", path) or ".." in path.split("/"):
         raise ValueError("Use an absolute device or file path.")
     return path
 
@@ -105,7 +105,9 @@ SHADOW_PRE = "ExecStartPre=/bin/sh -c 'grep -q ^root: /etc/shadow || cat /etc/ki
 
 
 def sshd_config(keys, *, host_key=None, port=None, forwards=False):
-    listen = ("Port %d\n" % port if port else "") + ("HostKey %s\n" % host_key if host_key else "")
+    if keys != ".ssh/authorized_keys":
+        _path(keys)
+    listen = ("Port %d\n" % port if port else "") + ("HostKey %s\n" % _path(host_key) if host_key is not None else "")
     policy = "remote" if forwards else "no\nDisableForwarding yes\nPermitTTY no\nAllowUsers root"
     return listen + """PermitRootLogin forced-commands-only
 AuthorizedKeysFile %s
@@ -199,7 +201,14 @@ _FIRST = r"""    for f in "$a"/ask.*; do
         grep -q '^Id=cryptsetup:' "$f" || continue
         s=$(sed -n 's/^Socket=//p' "$f")"""
 
+# Block and character devices have separate number spaces. Ordinary files report 0:0.
+_PC_SOURCE = r"""device() { stat -L -c '%F %t:%T' -- "$1" 2>/dev/null; }
+set -- @DEVICE@
+"""
+_PC_MATCH = '[ -n "$root" ] && [ -n "$id" ] && [ -S "$s" ] && [ "$(device "$id")" = "$root" ]'
 _ROOT = r"""    found=
+    root=$(device "$1") || root=
+    case $root in *' 0:0') root= ;; esac
     for q in "$a"/ask.*; do
         [ -f "$q" ] || continue
         @QUESTION@
@@ -210,7 +219,7 @@ _ROOT = r"""    found=
     for q in "$found"; do
         [ -n "$q" ] || continue
         @QUESTION@
-        @MATCH@ && [ "$s" = "$socket" ] || continue""".replace("@QUESTION@", QUESTION).replace("@MATCH@", MATCH)
+        @MATCH@ && [ "$s" = "$socket" ] || continue""".replace("@QUESTION@", QUESTION).replace("@MATCH@", _PC_MATCH)
 
 
 def boot_unlock(source=None, mapper="/dev/mapper/root", *, ask=ASK_DIR, program=REPLY):
@@ -219,6 +228,6 @@ def boot_unlock(source=None, mapper="/dev/mapper/root", *, ask=ASK_DIR, program=
     script = _UNLOCK
     for token, (server, pc) in _MESSAGES.items():
         script = script.replace(token, server if source is None else pc)
-    return (script.replace("@SOURCE@", "set -- %s\n" % _path(source) if source is not None else "")
+    return (script.replace("@SOURCE@", _PC_SOURCE.replace("@DEVICE@", _path(source)) if source is not None else "")
             .replace("@ASK@", _path(ask)).replace("@PROGRAM@", _path(program)).replace("@ROOT@", _path(mapper))
             .replace("@FIND@", find).replace("@GIVEN@", GIVEN).replace("@REPLY@", reply("pw", '"$reply"', "'%s'")))

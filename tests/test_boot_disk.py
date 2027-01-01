@@ -140,6 +140,23 @@ class ImageHelpers(unittest.TestCase):
         self.assertEqual(self.shell(script), "1\n")
         self.assertTrue(lock.exists())
 
+    def test_strict_lock_is_inherited_by_the_next_hook(self):
+        conf = images.lock_conf(str(self.boot / "lock"), strict=True)
+        script = 'flock() { echo "$*"; }\n' + conf + conf + 'sh -c \'echo "$KIWI_BOOT_LOCKED"\''
+        self.assertEqual(self.shell(script), "-w 900 8\n1\n")
+
+    def test_room_counts_only_unreserved_blocks(self):
+        script = r'''
+stat() {
+    case $3 in
+        "%a %S") echo "3 4096" ;;
+        "%f %S") echo "10 4096" ;;
+        *) return 1 ;;
+    esac
+}
+'''
+        self.assertEqual(self.shell(script + images.room(str(self.boot)) + "room"), "12\n")
+
     def test_inventory_ignores_backups_and_orders_each_kernel_once(self):
         for name in ("vmlinuz-6.1", "vmlinuz-6.2", "initramfs-6.1.img", "initramfs-6.10.img", "initramfs-6.4.img.bak", "initramfs-6.5.img.new",
                      "initramfs-6.4.bak.img", "vmlinuz-6.5.new", "vmlinuz-0-rescue-abc", "initramfs-0-rescue-abc.img", "initramfs-6.6kdump.img"):
@@ -181,6 +198,7 @@ has
 '''
         self.shell(script)
         self.shell(script.replace("i=right", "i=wrong"), ok=False)
+        self.shell(script.replace("-rw-------", "lrwxrwxrwx"), ok=False)
         self.shell(script.replace("return 0", "return 1"), ok=False)
 
     def test_dracut_reports_the_server_in_images_and_backups(self):
@@ -207,6 +225,68 @@ result() {
                 self.shell(script, version, name, need, mark, ok=False)
                 self.assertFalse((self.boot / "built").exists())
 
+    def test_image_name_is_one_safe_filename(self):
+        script = images.private_build(str(self.boot), 'touch built; echo etc/kiwi-boot/ab > "$i"', "cat") + '\nbuild_image 6 "$1" 1 ab'
+        for name in ("", ".hidden", "-x", "_x", "~backup", "+x", "a/b", "a b", "a\nb", "a;b", "a*", "aé"):
+            with self.subTest(name=name):
+                (self.boot / "built").unlink(missing_ok=True)
+                self.shell(script, name, ok=False)
+                self.assertFalse((self.boot / "built").exists())
+        for name in ("0", "initrd-6.2_a+Z~1"):
+            self.shell(script, name)
+            self.assertTrue((self.boot / name).is_file())
+
+    def test_refuse_a_symlink_even_when_its_target_is_missing(self):
+        script = images.private_build(str(self.boot), 'touch built; echo etc/kiwi-boot/ab > "$i"', "cat")
+        image = self.boot / "initrd"
+        image.symlink_to("old")
+        for exists in (False, True):
+            with self.subTest(exists=exists):
+                if exists:
+                    (self.boot / "old").write_text("current")
+                self.shell(script + "\nbuild_image 6 initrd 1 ab", ok=False)
+                self.assertTrue(image.is_symlink())
+                self.assertFalse((self.boot / "built").exists())
+
+    def test_image_named_list_does_not_collide_with_the_listing(self):
+        script = images.private_build(str(self.boot), 'echo archive > "$i"', "reader")
+        self.shell(script + r'''
+reader() { echo etc/kiwi-boot/ab; }
+build_image 6 list 1 ab
+''')
+        self.assertEqual((self.boot / "list").read_text(), "archive\n")
+
+    def test_stale_builds_are_removed_before_measuring_space(self):
+        stale = self.boot / ".kiwi-boot.abandoned"
+        stale.mkdir()
+        (stale / "image").write_text("partial")
+        (self.boot / ".kiwi-boot-other").touch()
+        script = images.private_build(str(self.boot), 'echo etc/kiwi-boot/ab > "$i"', "cat")
+        self.shell(script + r'''
+stat() {
+    [ ! -e .kiwi-boot.abandoned ] || return 1
+    command stat "$@"
+}
+build_image 6 initrd 1 ab
+''')
+        self.assertFalse(stale.exists())
+        self.assertTrue((self.boot / ".kiwi-boot-other").exists())
+
+    def test_no_empty_cleanup_on_mktemp_failure(self):
+        script = images.private_build(str(self.boot), "touch built", "cat")
+        self.shell(script + r'''
+mktemp() { return 1; }
+rm() { for f; do [ -n "$f" ] || touch empty; done; }
+build_image 6 initrd 1 ab
+''', ok=False)
+        self.assertFalse((self.boot / "empty").exists())
+        self.assertFalse((self.boot / "built").exists())
+
+    def test_build_helpers_leave_the_callers_functions_alone(self):
+        script = images.private_build(str(self.boot), 'echo etc/kiwi-boot/ab > "$i"', "cat")
+        self.assertEqual(self.shell("room() { echo space; }\nhas() { echo image; }\n" + script +
+                                    "\nbuild_image 6 initrd 1 ab || exit 1\nroom; has"), "space\nimage\n")
+
     def test_interrupt_removes_the_private_build(self):
         image = self.boot / "initrd"
         image.write_text("old")
@@ -230,6 +310,37 @@ build_image 6 initrd 1 ab
 '''
         self.shell(script)
         self.assertEqual((self.boot / "initrd").stat().st_mode & 0o777, 0o600)
+
+    def test_replace_in_one_rename_after_checking_the_whole_listing(self):
+        current = self.boot / "initramfs-6.img"
+        current.write_text("original")
+        script = images.private_build(str(self.boot), 'builder "$v" "$i"', "lsinitrd") + r'''
+builder() {
+    [ "$1" = 6 ] || return 1
+    echo new > "$2"
+    chmod 0644 "$2"
+    stat -c %i "$2" > inode
+}
+lsinitrd() {
+    echo "-rw------- 1 root root 0 Jan 1 01:00 etc/kiwi-boot/ab"
+    [ "$failure" != read ]
+}
+mv() {
+    [ "$1" = -fT ] && [ "$3" = "$PWD/initramfs-6.img" ] || return 1
+    [ "$(cat "$3")" = original ] && [ "$(stat -c %a "$2")" = 600 ] || return 1
+    echo rename
+    command mv "$@"
+}
+failure=$1
+build_image 6 initramfs-6.img 1 ab
+'''
+        self.assertEqual(self.shell(script, "read", ok=False), "")
+        self.assertEqual(current.read_text(), "original")
+        self.assertFalse(list(self.boot.glob(".kiwi-boot.*")))
+        self.assertEqual(self.shell(script, "success"), "rename\n")
+        self.assertEqual(current.read_text(), "new\n")
+        self.assertEqual(current.stat().st_ino, int((self.boot / "inode").read_text()))
+        self.assertEqual(current.stat().st_mode & 0o777, 0o600)
 
     def test_only_a_complete_private_image_can_replace_the_selected_one(self):
         old = self.boot / "initrd-1"

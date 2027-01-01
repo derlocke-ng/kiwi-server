@@ -40,6 +40,7 @@ class TestWhatTheBootSystemRuns(unittest.TestCase):
         env = dict(os.environ, PATH=self.net + ":" + os.environ["PATH"], NET=self.net, KIWI_ASK=self.net + "/ask", KIWI_REPLY=self.net + "/reply",
                    KIWI_ROOT=self.net + "/root")
         if pc:
+            env.pop("LC_ALL", None)
             for k in ("KIWI_ASK", "KIWI_REPLY", "KIWI_ROOT"):
                 del env[k]
         r = subprocess.run([self.net + "/unlock"], input=password, env=env, capture_output=True, text=True, timeout=30)
@@ -52,7 +53,17 @@ class TestWhatTheBootSystemRuns(unittest.TestCase):
 
     def pc(self, *devices, source="/dev/null"):
         from kiwiserver.targets import _bootssh
-        # These device nodes have distinct numbers and need no disk access.
+        # Give two harmless nodes block device numbers. Keep real file types for everything else.
+        with open(self.net + "/stat", "w") as f:
+            f.write('''#!/bin/sh
+if [ "$5" -ef /dev/null ] || [ "$5" -ef /dev/zero ]; then
+    [ "$LC_ALL" = C ] && [ "$1" = -L ] || exit 1
+    if [ "$5" -ef /dev/null ]; then echo "block special file 8:1"; else echo "block special file 8:2"; fi
+else
+    exec /usr/bin/stat "$@"
+fi
+''')
+        os.chmod(self.net + "/stat", 0o755)
         for n, device in enumerate(devices):
             s = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
             path = "%s/sck.%d" % (self.net, n)
@@ -76,6 +87,10 @@ class TestWhatTheBootSystemRuns(unittest.TestCase):
         with open(self.net + "/socket") as f:
             self.assertEqual(f.read().strip(), self.net + "/sck.1")
 
+    def test_no_pc_prompt_within_the_timeout(self):
+        self.pc()
+        self.assertEqual(self.go("right", pc=True), (3, "", "The disk did not ask for a password within 90 seconds.\n", []))
+
     def test_another_disk_gets_nothing(self):
         self.pc("/dev/zero")
         self.assertEqual(self.go("right", pc=True)[::3], (3, []))
@@ -89,6 +104,10 @@ class TestWhatTheBootSystemRuns(unittest.TestCase):
     def test_missing_devices_do_not_match_even_by_name(self):
         missing = self.net + "/missing"
         self.pc(missing, source=missing)
+        self.assertEqual(self.go("right", pc=True)[::3], (3, []))
+
+    def test_character_devices_are_not_disks(self):
+        self.pc("/dev/full", source="/dev/full")
         self.assertEqual(self.go("right", pc=True)[::3], (3, []))
 
     def test_regular_files_are_not_disks(self):

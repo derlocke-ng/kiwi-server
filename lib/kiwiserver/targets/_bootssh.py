@@ -202,7 +202,13 @@ _FIRST = r"""    for f in "$a"/ask.*; do
         s=$(sed -n 's/^Socket=//p' "$f")"""
 
 # Block and character devices have separate number spaces. Ordinary files report 0:0.
-_PC_SOURCE = r"""device() { stat -L -c '%F %t:%T' -- "$1" 2>/dev/null; }
+_PC_SOURCE = r"""device() {
+    info=$(LC_ALL=C stat -L -c '%F %t:%T' -- "$1" 2>/dev/null) || return 1
+    case $info in
+        'block special file '?*) echo "$info" ;;
+        *) return 1 ;;
+    esac
+}
 set -- @DEVICE@
 """
 _PC_MATCH = '[ -n "$root" ] && [ -n "$id" ] && [ -S "$s" ] && [ "$(device "$id")" = "$root" ]'

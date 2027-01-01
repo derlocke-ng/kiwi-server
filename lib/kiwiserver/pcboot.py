@@ -48,26 +48,79 @@ def _authorized(keys, controller_line):
     return "\n".join(lines) + "\n"
 
 
+_DIRECTORIES = r"""command install -d -m 0700 "$d@BOOT@" "$d/root" "$d/root/.ssh" || return 1
+    command install -d -m 0711 "$d/var/empty/sshd" || return 1
+    chown 0:0 "$d/var/empty/sshd" || return 1"""
+
+
 HOOK = r'''#!/bin/sh
 case ${1:-} in prereqs) echo; exit 0 ;; esac
-set -e
-. /usr/share/initramfs-tools/hook-functions
-d=$DESTDIR
-[ ! -e "$d/usr/sbin/dropbear" ] && [ ! -e "$d/usr/sbin/sshd" ] && [ ! -e "$d/root/.ssh/authorized_keys" ] || exit 1
-# Check the installed build for hybrid key exchange before packaging it.
-LC_ALL=C grep -aqE 'sntrup761x25519-sha512|mlkem768x25519-sha256' /usr/sbin/dropbear
-dropbearkey -y -f @SOURCE@/host_key >/dev/null
-copy_exec /usr/sbin/dropbear
-copy_exec /usr/bin/dbclient
-[ -x "$d/lib/cryptsetup/askpass" ] && [ -x "$d/bin/busybox" ] || exit 1
-[ -x "$d/bin/cryptroot-unlock" ] || copy_file script /usr/share/cryptsetup/initramfs/bin/cryptroot-unlock /bin/cryptroot-unlock
-install -d -m 0700 "$d@BOOT@" "$d/root/.ssh"
-install -m 0600 @SOURCE@/host_key "$d@BOOT@/host_key"
-install -m 0600 @SOURCE@/authorized_keys "$d/root/.ssh/authorized_keys"
-grep -qs '^root:' "$d/etc/passwd" || echo 'root:*:0:0::/root:/bin/sh' >> "$d/etc/passwd"
-grep -qs '^root:[^:]*:0:0:[^:]*:/root:/bin/sh$' "$d/etc/passwd"
-grep -qs '^root:' "$d/etc/group" || echo 'root:!:0:' >> "$d/etc/group"
-'''.replace("@SOURCE@", SOURCE).replace("@BOOT@", BOOT)
+d=${DESTDIR:?}
+s=@SOURCE@
+keys=$d/root/.ssh/authorized_keys
+start=$d/scripts/init-premount/kiwi-pc-ssh
+stop=$d/scripts/local-bottom/kiwi-pc-ssh
+
+# Restore account files to their lengths before this hook appended root entries.
+restore() {
+    case $2 in
+        absent) rm -f "$1" ;;
+        "") ;;
+        *) truncate -s "$2" "$1" ;;
+    esac
+}
+rollback() {
+    restore "$d/etc/passwd" "$passwd_size"
+    restore "$d/etc/group" "$group_size"
+    rm -f "$d/usr/sbin/dropbear" "$keys" "$d@BOOT@/host_key" "$start" "$stop"
+    if [ -n "$added_unlock" ]; then rm -f "$d/bin/cryptroot-unlock"; fi
+}
+kiwi_install() (
+    . /usr/share/initramfs-tools/hook-functions
+    for f in "$d/usr/sbin/dropbear" "$d/usr/sbin/sshd" "$keys" "$d@BOOT@/host_key" "$start" "$stop"; do
+        [ ! -e "$f" ] && [ ! -L "$f" ] || return 1
+    done
+    [ -x "$d/lib/cryptsetup/askpass" ] && [ -x "$d/bin/busybox" ] || return 1
+    # Check the installed build for hybrid key exchange before packaging it.
+    LC_ALL=C grep -aqE 'sntrup761x25519-sha512|mlkem768x25519-sha256' /usr/sbin/dropbear || return 1
+    public=$(dropbearkey -y -f "$s/host_key") || return 1
+    printf '%s\n' "$public" | grep -q '^ssh-ed25519 .' || return 1
+
+    added_unlock= passwd_size= group_size=
+    trap rollback EXIT
+    copy_exec /usr/sbin/dropbear || return 1
+    if [ ! -x "$d/bin/cryptroot-unlock" ]; then
+        [ ! -e "$d/bin/cryptroot-unlock" ] && [ ! -L "$d/bin/cryptroot-unlock" ] || return 1
+        added_unlock=yes
+        copy_file script /usr/share/cryptsetup/initramfs/bin/cryptroot-unlock /bin/cryptroot-unlock || return 1
+    fi
+    [ -x "$d/usr/sbin/dropbear" ] && [ -x "$d/bin/cryptroot-unlock" ] || return 1
+    @DIRECTORIES@
+    install -m 0600 "$s/host_key" "$d@BOOT@/host_key" || return 1
+    install -m 0600 "$s/authorized_keys" "$keys" || return 1
+    install -D -m 0755 "$s/init-premount" "$start" || return 1
+    install -D -m 0755 "$s/local-bottom" "$stop" || return 1
+    if ! grep -qs '^root:' "$d/etc/passwd"; then
+        passwd_size=absent
+        [ ! -e "$d/etc/passwd" ] || passwd_size=$(stat -c %s "$d/etc/passwd") || return 1
+        echo 'root:*:0:0::/root:/bin/sh' >> "$d/etc/passwd" || return 1
+    fi
+    grep -qs '^root:[^:]*:0:0:[^:]*:/root:/bin/sh$' "$d/etc/passwd" || return 1
+    if ! grep -qs '^root:' "$d/etc/group"; then
+        group_size=absent
+        [ ! -e "$d/etc/group" ] || group_size=$(stat -c %s "$d/etc/group") || return 1
+        echo 'root:!:0:' >> "$d/etc/group" || return 1
+    fi
+    sh "$s/mark" || return 1
+    trap - EXIT
+)
+# mkinitramfs copies conf.d before running hooks. The lock and umask are only for the builder.
+rm -f "$d/conf/conf.d/kiwi-pc-ssh"
+if ! kiwi_install 2>/dev/null; then
+    echo "Boot SSH is unavailable in this image, so use the console to unlock the disk." >&2
+fi
+exit 0
+'''.replace("@DIRECTORIES@", _DIRECTORIES).replace("@SOURCE@", SOURCE).replace("@BOOT@", BOOT)
 
 PREMOUNT = r'''#!/bin/sh
 case ${1:-} in prereqs) echo; exit 0 ;; esac
@@ -93,13 +146,13 @@ exit 0
 
 def _debian(keys):
     tools = awayboot.TOOLS
-    inputs = f"{SOURCE}/authorized_keys {tools}/hooks/{NAME} {tools}/scripts/*/{NAME} {tools}/conf.d/{NAME}"
+    inputs = f"{SOURCE}/authorized_keys {tools}/hooks/{NAME} {SOURCE}/init-premount {SOURCE}/local-bottom {tools}/conf.d/{NAME}"
     mark = images.sum_hook(inputs, SOURCE + "/host_key")
     return ((SOURCE + "/authorized_keys", 600, _authorized(keys, ssh.dropbear_controller)),
             (tools + "/hooks/" + NAME, 755, HOOK),
-            (tools + "/scripts/init-premount/" + NAME, 755, PREMOUNT),
-            (tools + "/scripts/local-bottom/" + NAME, 755, BOTTOM),
-            (tools + "/hooks/kiwi-boot-sum", 755, mark),
+            (SOURCE + "/init-premount", 755, PREMOUNT),
+            (SOURCE + "/local-bottom", 755, BOTTOM),
+            (SOURCE + "/mark", 755, mark),
             (tools + "/conf.d/" + NAME, 644, images.DEBIAN_CONF + images.lock_conf(LOCK)))
 
 
@@ -121,7 +174,7 @@ ExecStart=/usr/sbin/sshd -D -e -f %s/sshd_config
 
 MODULE = r'''#!/bin/bash
 check() {
-    require_binaries nmcli sshd ssh /usr/libexec/openssh/sshd-session @REPLY@ || {
+    require_binaries nmcli sshd ssh ssh-keygen /usr/libexec/openssh/sshd-session @REPLY@ || {
         echo "Dracut skipped Boot SSH because a required program is missing." >&2
         return 1
     }
@@ -130,48 +183,59 @@ depends() { echo systemd network-manager; }
 install() {
     if ! dracut_module_included network-manager; then
         echo "Dracut skipped Boot SSH because the network-manager module is missing." >&2
-    elif ! kiwi_install; then
-        echo "Dracut could not install Boot SSH. Use the console to unlock the disk." >&2
+    elif ! kiwi_install 2>/dev/null; then
+        echo "Dracut skipped Boot SSH, so use the console to unlock the disk." >&2
     fi
 }
-kiwi_install() {
-    local d=$initdir s=@SOURCE@ shell
+kiwi_install() (
+    local d=$initdir s=@SOURCE@ shell public f output=${outfile:-}
+    local link=$d/etc/systemd/system/sysinit.target.wants/kiwi-pc-ssh.service
+    # A rescue image can outlive every key in it.
+    case ${kernel:-} in 0-rescue-*) return 1 ;; esac
+    case ${output##*/} in 0-rescue-*|initramfs-0-rescue-*) return 1 ;; esac
+    dracut_module_included rescue && return 1
     dracut_module_included sshd && return 1
-    [ ! -e "$d/usr/sbin/sshd" ] && [ ! -e "$d/usr/sbin/dropbear" ] || return 1
-    [ -s "$s/host_key" ] || return 1
+    set -- "$d@BOOT@/host_key" "$d@BOOT@/authorized_keys" "$d@BOOT@/sshd_config" \
+        "$d/etc/kiwi-shadow" "$d@UNLOCK@" "$d/etc/systemd/system/kiwi-pc-ssh.service" "$link"
+    for f in "$d/usr/sbin/sshd" "$d/usr/sbin/dropbear" "$@"; do
+        [ ! -e "$f" ] && [ ! -L "$f" ] || return 1
+    done
+    public=$(ssh-keygen -y -P "" -f "$s/host_key") || return 1
+    case $public in "ssh-ed25519 "?*) ;; *) return 1 ;; esac
     shell=$(sed -n 's/^root:.*://p' "$d/etc/passwd" 2>/dev/null)
     case $shell in
         ""|/bin/sh) ;;
+        */nologin|*/false) return 1 ;;
         /*) [ -x "$d$shell" ] || return 1 ;;
         *) return 1 ;;
     esac
     inst_multiple /usr/sbin/sshd /usr/libexec/openssh/sshd-session \
-        /usr/bin/ssh @REPLY@ /bin/sh grep sed sleep cat stat || return 1
+        @REPLY@ /bin/sh grep sed sleep cat stat || return 1
     if require_binaries /usr/libexec/openssh/sshd-auth; then
         inst_multiple /usr/libexec/openssh/sshd-auth || return 1
     fi
-    mkdir -p "$d/var/empty/sshd" "$d/root" "$d/etc/systemd/system/sysinit.target.wants" || return 1
+    @DIRECTORIES@
+    mkdir -p "$d/etc/systemd/system/sysinit.target.wants" || return 1
     grep -qs '^root:' "$d/etc/passwd" || echo 'root:x:0:0::/root:/bin/sh' >> "$d/etc/passwd" || return 1
     grep -qs '^root:' "$d/etc/group" || echo 'root:x:0:' >> "$d/etc/group" || return 1
     grep -qs '^sshd:' "$d/etc/passwd" || grep '^sshd:' /etc/passwd >> "$d/etc/passwd" || return 1
     grep -qs '^sshd:' "$d/etc/group" || grep '^sshd:' /etc/group >> "$d/etc/group" || return 1
+    trap 'rm -f "$@"' EXIT
     inst_simple "$s/kiwi-shadow" /etc/kiwi-shadow || return 1
     inst_simple "$s/kiwi-boot-unlock" @UNLOCK@ || return 1
     inst_simple "$s/kiwi-pc-ssh.service" /etc/systemd/system/kiwi-pc-ssh.service || return 1
-    command install -d -m 0700 "$d@BOOT@" || return 1
     command install -m 0600 "$s/authorized_keys" "$s/sshd_config" "$d@BOOT@/" || return 1
     # OpenSSH 9.8 has sshd-session but does not recognize ML-KEM.
     if ! ssh -Q kex | grep -qx mlkem768x25519-sha256; then
         sed -i 's/^KexAlgorithms mlkem768x25519-sha256,/KexAlgorithms /' "$d@BOOT@/sshd_config" || return 1
     fi
-    local link=$d/etc/systemd/system/sysinit.target.wants/kiwi-pc-ssh.service
-    command install -m 0600 "$s/host_key" "$d@BOOT@/" &&
-        ln -sfn ../kiwi-pc-ssh.service "$link" && DESTDIR=$d sh "$s/mark" || {
-        rm -f "$link" "$d@BOOT@/host_key"
-        return 1
-    }
-}
-'''.replace("@SOURCE@", SOURCE).replace("@BOOT@", BOOT).replace("@REPLY@", ssh.REPLY).replace("@UNLOCK@", ssh.UNLOCK_PATH)
+    command install -m 0600 "$s/host_key" "$d@BOOT@/" || return 1
+    ln -s ../kiwi-pc-ssh.service "$link" || return 1
+    DESTDIR=$d sh "$s/mark" || return 1
+    trap - EXIT
+)
+'''.replace("@DIRECTORIES@", _DIRECTORIES).replace("@SOURCE@", SOURCE).replace("@BOOT@", BOOT).replace(
+    "@REPLY@", ssh.REPLY).replace("@UNLOCK@", ssh.UNLOCK_PATH)
 
 
 def _fedora(keys, source, mapper):

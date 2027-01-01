@@ -91,14 +91,14 @@ def _listed(reader, path, *, mark=False):
     return 'grep -qxF "%s"' % path if mark else "grep -qx '%s'" % path
 
 
-def inspect_image(reader, *, marks=MARKS, check_copy=""):
+def inspect_image(reader, *, marks=MARKS, check_copy="", listing="list"):
     """Read the entire archive before checking the mark. A partial listing can contain the mark."""
     check = _listed(reader, marks.lstrip("/") + "/$now", mark=True)
     return r"""    has() {     # 0: read whole, with the mark of now, and the board's copy is that image; 1 no mark, 2 unread, 3 the copy
-        @READER@ "$i" > "$t/list" 2>/dev/null </dev/null || return 2
-        @CHECK@ "$t/list" || return 1
+        @READER@ "$i" > "$t/@LIST@" 2>/dev/null </dev/null || return 2
+        @CHECK@ "$t/@LIST@" || return 1
 @COPY@    }
-""".replace("@READER@", reader).replace("@CHECK@", check).replace("@COPY@", check_copy)
+""".replace("@READER@", reader).replace("@CHECK@", check).replace("@COPY@", check_copy).replace("@LIST@", listing)
 
 
 def note(seen):
@@ -167,20 +167,26 @@ def private_build(boot, command, reader, *, marks=MARKS):
 
     The builder writes $i for kernel $v. The reader lists paths, one per line.
     """
-    return room(boot) + inspect_image(reader, marks=marks) + r'''
+    helpers = room(boot) + inspect_image(reader, marks=marks, listing=".list")
+    return r'''
 build_image() (     # VERSION NAME REQUIRED-KiB MARK
+@HELPERS@
     umask 077
+    export LC_ALL=C
     v=$1 name=$2 need=$3 now=$4
     case $v in ''|.|..|-*|*[!A-Za-z0-9._+~-]*) exit 1 ;; esac
-    case $name in ''|.*|*/*) exit 1 ;; esac
+    case $name in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._+~-]*) exit 1 ;; esac
     case $need in ''|*[!0-9]*) exit 1 ;; esac
     case $now in ''|*[!0-9a-fA-F]*) exit 1 ;; esac
     [ "$need" -gt 0 ] || exit 1
+    [ ! -L "@BOOT@/$name" ] || exit 1
+    # The caller holds the lock, so any previous build was interrupted.
+    rm -rf -- "@BOOT@"/.kiwi-boot.* || exit 1
     free=$(room)
     [ "$free" -ge "$need" ] || exit 1
     [ "$(stat -f -c %c @BOOT@/)" = 0 ] || [ "$(stat -f -c %d @BOOT@/)" -ge 3 ] || exit 1
     t=
-    trap 'rm -rf "$t"' EXIT
+    trap '[ -z "$t" ] || rm -rf -- "$t"' EXIT
     trap 'exit 1' INT TERM HUP
     t=$(mktemp -d @BOOT@/.kiwi-boot.XXXXXXXX) || exit 1
     i=$t/$name
@@ -188,7 +194,7 @@ build_image() (     # VERSION NAME REQUIRED-KiB MARK
     [ -s "$i" ] && [ ! -L "$i" ] && chmod 0600 "$i" && has || exit 1
     sync -f "$i" && mv -fT "$i" "@BOOT@/$name" && sync -f @BOOT@/
 )
-'''.replace("@BOOT@", boot).replace("@COMMAND@", command)
+'''.replace("@HELPERS@\n", helpers).replace("@BOOT@", boot).replace("@COMMAND@", command)
 
 
 # the boot system holds a private key now: its image unreadable for the machine's users (initramfs.conf(5))

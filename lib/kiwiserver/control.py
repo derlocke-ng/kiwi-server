@@ -748,6 +748,8 @@ class Control:
         self._arming = threading.Lock()       # see arm_auto
         self._arm_due = self._renew_due = self._rotate_due = False     # keys_follow retries while the store stays open
         self._arm_again, self._arm_said = 0, ""       # when it tries the next time, and what was said about it last
+        self._link_path = os.path.join(self.dir, "reset-links.json")
+        self._link_notices = self._read_link_notices()
         self._owed = []             # lines of the audit log that a full disk did not take (audit_later)
         self._half = None           # a change of the keys that the disk stopped in its last step: (its key, do the admin logins end?)
         self._joins = {}                      # the invites that are out: sha256 of the code -> {id, expires, made, by, meta}
@@ -9631,6 +9633,7 @@ class Control:
             yield
 
     def _accounts(self, argv, words, told, user):
+        before = self._ids.get(words[1]) if words[:1] == ["link"] and len(words) > 1 else None
         try:        # where a person has data: every part on every machine is asked
             r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
@@ -9697,10 +9700,26 @@ class Control:
                 note(name, words[1], words[2] == "add" if "members" not in said else name in said["members"])
         if "--public" not in argv and words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["role"], ["delete"], ["disable"]):
             self._roles_looked = 0      # (the next tick looks: what a read under way just then kept is set right)
-        if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member", "role",
+        if words[:1] == ["link"] and said.get("link"):
+            name, public, person = words[1], "--public" in argv, self.person_of(user)
+            own = user == "account:" + name or person == name
+            sent = False
+            if not (own or user == "control" or "--no-tell" in argv):
+                from . import ui
+                try:
+                    sent = not public and self._tell_link(name, user, person, said, before)
+                except (OSError, KiwiError, ValueError, TypeError, KeyError, AttributeError):
+                    # The link is already valid. Keep its one copy even when the notice could not be saved.
+                    pass
+                if not sent:
+                    said["warning"] = ui.LINK_UNSENT
+            self.audit_later(user, "accounts: public link" if public else "accounts: link", name=name, person=person, told=sent)
+            return said
+        if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "delete", "jabber", "desktop", "connect", "member", "role",
                                   "update", "disable", "enable", "group", "join"):
             self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "public " if "--public" in argv else "", words[0]),
-                       name=" ".join(words[1:4] if words[0] in ("member", "role") else words[1:][:102] if words[0] == "group" else words[1:2]))
+                       name=" ".join(words[1:4] if words[0] in ("member", "role") else words[1:][:102] if words[0] == "group" else words[1:2]),
+                       **({"told": False} if words[0] == "create" and said.get("link") else {}))
         try:
             got = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
         except (ValueError, IndexError):
@@ -9723,6 +9742,9 @@ class Control:
         self.persons_over([p["name"] for p in people if not p.get("exists") and p.get("error") != "not made"])      # (as after `create`)
         self.people_soon()
         made = [p["name"] for p in people if p.get("link") or str(p.get("error") or "").startswith("made ")]     # (also one without a link)
+        for p in people:
+            if p.get("link"):
+                self.audit_later(user, "accounts: create", name=p["name"], told=False)
         self.audit(user, "accounts: import", name="%d made, %d there already" % (len(made), sum(1 for p in people if p.get("exists"))))
         return people
 
@@ -10518,7 +10540,7 @@ class Control:
         for p in admins:            # (first-run's admin: its password link until its first login)
             if first and p["name"] == first["name"]:
                 p["link"] = first["link"]
-        more.update(self.recovery_warnings(people))
+        more.update(self.recovery_warnings(people), unreachable=self.unreachable(people))
         return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins,
                 "all": people if listed is not None else self._known_people(), "control_host": os.environ.get("KIWI_CONTROL_HOST") or "", **more}
 
@@ -12474,7 +12496,7 @@ class Control:
         File times only, so it is cheap: the pages' event stream asks for it every second."""
         mark = []
         for path in (os.path.join(self.run, "status.json"), os.path.join(self.run, "fleet.json"),
-                     os.path.join(self.dir, "audit.jsonl"), self._waiting_path(), os.path.join(self.dir, "queue.json"),
+                     os.path.join(self.dir, "audit.jsonl"), self._link_path, self._waiting_path(), os.path.join(self.dir, "queue.json"),
                      os.path.join(self.fleet_dir, ".kiwi-state.json")):
             try:
                 st = os.stat(path)
@@ -16400,6 +16422,80 @@ class Control:
     ODD_HOURS = 24
     WRONG_IN_A_ROW = 5
 
+    def unreachable(self, people):
+        """People without a page role or a personal controller that can read their own list."""
+        out, barred = self.barred()
+        owners = {p for n, (p, entry) in self._persons_kept().items()
+                  if n not in out and entry.get("id") and entry["id"] == self._ids.get(p, entry["id"])}
+        return [p["name"] for p in people if p["name"] in barred or
+                (p["name"] not in owners and (p.get("off") or not p.get("role")))]
+
+    def _read_link_notices(self):
+        try:
+            rows = json.loads(util.read_text(self._link_path))
+            return [(ident, line) for ident, line in rows if isinstance(ident, str) and ident and isinstance(line, dict)
+                    and isinstance(line.get("at"), int) and isinstance(line.get("key"), str) and isinstance(line.get("text"), str)]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, TypeError):
+            util.warn("The reset link notices could not be read.")
+            return []
+
+    def _keep_link_notices(self, new=None):
+        with self._audit_lock:
+            old = self.clock() - self.ODD_HOURS * 3600
+            rows = [r for r in self._link_notices if r[1]["at"] > old]
+            if new:
+                rows.insert(0, new)
+            elif len(rows) == len(self._link_notices):
+                return
+            util.write_text(self._link_path, json.dumps(rows) + "\n", 0o600)
+            self._link_notices = rows
+
+    def link_account_id(self, name, answer, before):
+        """The id at login or link creation. With an older script the id must agree before and after the command."""
+        if "account_id" in answer:
+            return answer["account_id"]
+        if before:
+            self.accounts_anew("list")
+            if any(p.get("name") == [name] and p.get("uuid") == [before] for p in self.accounts_read("list") or []):
+                return before
+        return None
+
+    def _tell_link(self, name, user, person, answer, before):
+        ident = self.link_account_id(name, answer, before)
+        if ident and name not in self._ids:
+            self.roles_read()           # the first link can precede the first scheduled read
+        if not ident or ident != self._ids.get(name) or self.unreachable([{"name": name, "role": self.account_role(name)}]):
+            return False
+        maker = user[8:] if user.startswith("account:") else person or user
+        at = int(self.clock())
+        line = {"key": "reset-link:" + pysecrets.token_hex(12), "at": at,
+                "text": "%s made a reset link at %s." % (maker, util.at(at, "%H:%M on %d %b"))}
+        self._keep_link_notices((ident, line))
+        return True
+
+    def link_notices(self, who, now=None, token=None):
+        """Only a personal controller or an account login. A shared computer's claim is not a login."""
+        if not who or not self._link_notices:
+            return []
+        if who.startswith("account:"):
+            person = who[8:]
+            ident = self._ids.get(person)
+            if token is not None:
+                factor = self._login_factors.get(self.page_login(token)[1])
+                ident = factor.account_id if factor else None
+        else:
+            person, entry = self._persons_kept().get(who, ("", {}))
+            ident = entry.get("id")
+        out, barred = self.barred()
+        if not ident or person in ("", self.SHARED, self.NOBODY) or who in out or person in barred:
+            return []
+        if self._ids and self._ids.get(person) != ident:
+            return []
+        now = self.clock() if now is None else now
+        return [line for owner, line in self._link_notices if owner == ident and now - self.ODD_HOURS * 3600 < line["at"] <= now + 300]
+
     def odd(self, who="", now=None):
         """[{key, text, at}], newest first: the last day's, 20 at most. Not what `who` did (the phone that asks knows). Before
         them a credential reset, for as long as it is under way: no line of the log, which others could fill up."""
@@ -16410,7 +16506,7 @@ class Control:
         seen = [(e["at"] if e.get("what") in ("restarted unasked", "Reboot on Tang loss") and isinstance(e.get("at"), int)
                  else timeline._ts(e.get("when") or e.get("time")), e) for e in reversed(self.audit_tail(1000, ssh=False))]
         seen = sorted(((t, e) for t, e in seen if t and now - self.ODD_HOURS * 3600 <= e.get("found", t) <= now + 300), key=lambda x: x[0])
-        out, wrong, restarts = [], [], []
+        out, wrong, restarts = self.link_notices(who, now), [], []
         for t, e in seen:
             what, host = e.get("what"), (e.get("hosts") or ["A machine"])[0]
             if what == "restarted unasked":
@@ -17400,6 +17496,10 @@ class Control:
                 self._say_owed()
             except Exception as e:      # noqa: BLE001 -- the next tick tries again
                 util.warn("control: a change of the keys: %s" % e)
+            try:
+                self._keep_link_notices()
+            except OSError:
+                util.warn("The old reset link notices could not be removed.")
             try:
                 self.emergency_logins.retry()      # including unfinished work after a restart
             except Exception as e:      # noqa: BLE001 -- the next tick tries again

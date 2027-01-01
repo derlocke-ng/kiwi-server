@@ -1071,7 +1071,8 @@ def accounts_connect_api(fleet_dir, body, key=None):
     api, _key = api_for(fleet_dir, key, timeout=180)
     status, out = api.call("POST", "/api/accounts", body)
     if status != 200 or out.get("done") != body["op"]:
-        raise KiwiError(out.get("error") or "The control node could not connect the app.")
+        why = "The reset link could not be made." if body["op"] in ("link", "public-link") else "The control node could not connect the app."
+        raise KiwiError(out.get("error") or why)
     return out
 
 
@@ -2934,7 +2935,7 @@ def joins_api(fleet_dir, what="", name="", fingerprint="", key=None):
     status, out = api.call("GET", "/api/controllers/waiting")
     if status != 200 or not isinstance(out.get("waiting"), list):
         raise KiwiError(out.get("error") or "the control node did not say it (%d)" % status)
-    return {k: out.get(k) or [] for k in ("waiting", "joined", "stopped")}
+    return {k: out.get(k) or [] for k in ("waiting", "joined", "stopped", "odd") if k != "odd" or out.get(k)}
 
 
 def reset_api(api, what="", body=None, key=None):

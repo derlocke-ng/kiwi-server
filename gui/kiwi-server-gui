@@ -3690,6 +3690,8 @@ class AccountsDialog(OffboardPages, Area):
             except (ValueError, IndexError):
                 answer = {}
             title, key, note = show
+            if key == "link" and told(err, err, "link-unsent", uimod.LINK_UNSENT):
+                note = uimod.LINK_UNSENT + "\n\n" + note
             if answer.get("used"):
                 note += "\n\n" + uimod.used_text(answer["used"])
             TextDialog(title, "%s\n\n%s" % (answer.get(key, ""), note), mono=False).present(self.win)
@@ -3709,6 +3711,7 @@ class AccountsDialog(OffboardPages, Area):
     def build(self, got):
         from kiwiserver import oauth
         self.remove_admin = got.get("remove_admin", {})
+        self.unreachable = got.get("admins", {}).get("unreachable")
         sign_ins = oauth.sign_ins(self.win.doc.path)
         if CLASSIC_UI:
             return self.build_classic(got, sign_ins)
@@ -3923,8 +3926,17 @@ class AccountsDialog(OffboardPages, Area):
 
     def reset_link(self, rest):
         kind, name = uimod.account_kind(rest)
-        self.act(["link", name] + self.of(kind), "A reset link for %s" % name,
-                 ("Reset link for %s" % name, "link", "Hand it to its person. It works for a day, once."))
+        place = uimod.account_link_place(name, kind == "public", self.unreachable is None or name in self.unreachable)
+
+        def make(_rest, typed):
+            args = ["link", name] + self.of(kind) + ([] if typed.get("tell") else ["--no-tell"])
+            self.act(args, "The reset link is ready.", ("Reset link", "link", uimod.link_for(name) + " " + uimod.LINK_NOTE))
+
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], local={"account-link-make": make}))
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.push(Adw.NavigationPage(child=tb, title=place["title"]))
 
     def erase(self, name):
         if name.strip():
@@ -4055,9 +4067,7 @@ class AccountsDialog(OffboardPages, Area):
                 name = (p_.get("name") or [""])[0]
                 row = Adw.ActionRow(title=name, subtitle=(p_.get("displayname") or [""])[0])
                 link = Gtk.Button(label="Reset link", valign=Gtk.Align.CENTER)
-                link.connect("clicked", lambda _b, n=name: self.act(["link", n], "A reset link for %s" % n,
-                                                                    ("Reset link for %s" % n, "link",
-                                                                     "Hand it to its person. It works for a day, once.")))
+                link.connect("clicked", lambda _b, n=name: self.reset_link(n))
                 gone = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete the account", valign=Gtk.Align.CENTER,
                                   css_classes=["flat"])
                 gone.connect("clicked", lambda _b, n=name: self.confirm_delete(n))
@@ -4142,7 +4152,9 @@ class AccountsDialog(OffboardPages, Area):
         head.pack_end(again)
         tb = Adw.ToolbarView(content=page)
         tb.add_top_bar(head)
-        self.set_child(tb)
+        self.nav = Adw.NavigationView()
+        self.nav.add(Adw.NavigationPage(child=tb, title="Accounts"))
+        self.set_child(self.nav)
 
     def invite(self, extra, label):
         d = Adw.AlertDialog(heading="An invite code for %s" % label, body="It is shown once. Give it to the person; they enter it at /join.")
@@ -14732,7 +14744,7 @@ class Window(Adw.ApplicationWindow):
 
     def render_fleet_classic(self):
         n = self.numbers()
-        parts = []
+        parts = self.ui_draw(uimod.link_notices(self.joining)) if self.doc.path else []
         if not self.store:
             store = ("–", "secrets", None)
         elif not self.store.get("store"):

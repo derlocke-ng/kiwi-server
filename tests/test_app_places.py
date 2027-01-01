@@ -80,6 +80,19 @@ class AppPlaces(unittest.TestCase):
         bind(w, self.env, "Window", "ui_action", "ui_then", "ui_menu", "machine_ways", "machine_menu", "add_app",
              "ui_net", "answer_fleet", "control_page", "network_ca", "save_ca", "save_file", "incident_report", "write_card")
 
+    def test_reset_link_in_classic_overview(self):
+        w = self.w
+        self.env.update(flow=mock.Mock(return_value="tiles"), tile=mock.Mock())
+        bind(w, self.env, "Window", "render_fleet_classic")
+        w.fleet_column, w.emergencies, w.on_network = mock.Mock(), [], True
+        w.table_machines.return_value, w.picture.return_value = [], None
+        w.numbers.return_value = dict(answers=False, attention=[], backup=None, running=0, expected=0)
+        w.ui_draw.side_effect = lambda parts: parts
+        text = "anna made a reset link at 12:00 on 01 Jan."
+        w.joining = {"odd": [{"key": "one", "text": text, "at": ui.time.time()}]}
+        w.render_fleet_classic()
+        self.assertIn(text, str(w.fleet_column.show.call_args))
+
     def test_waiting_jobs_beside_the_bar_and_in_activity(self):
         w = self.w
         bind(w, self.env, "Window", "heard_bar", "stop_node_job")
@@ -181,6 +194,7 @@ class AppPlaces(unittest.TestCase):
         cards, back = self.card_handlers()
         accounts = local("AccountsDialog", "build")
         own = {k: accounts for k in ("accounts", "account-new", "account-display", "account-erase", "account-import", "invite-new", "scim", "account-offboard")}
+        own["account-link"] = local("AccountsDialog", "reset_link")
         own.update({"activity": local("ActivityDialog", "fill"), "access": local("AccessDialog", "build"),
                     "federation": local("FederationDialog", "build"), "rotate": local("RotateDialog", "show"),
                     "card": cards, "delete-network": local("Window", "delete_network_dialog"),
@@ -206,7 +220,7 @@ class AppPlaces(unittest.TestCase):
                    *(ui.sign_on_place({"host": "fig", "app": "paperless", "title": "Documents (Paperless)", "connected": on, "admin": "admin", "admins": ["anna"],
                                        "accounts": ["anna"], "users": [{"user": "office", "name": "", "has": "2 documents", "how": "join", "account": "", "noted": ""}]})
                      for on in (False, True)),
-                   ui.account_erase_place(), ui.account_import_place(),
+                   ui.account_erase_place(), ui.account_import_place(), ui.account_link_place("anna"), ui.account_link_place("ida", public=True),
                    ui.account_display_place("anna", "Anna Berg"), ui.account_new_place(), ui.account_new_place("public"), *(ui.invite_place(k) for k in ("", "public", "xmpp"))]
         for place in places:
             key = place["key"]

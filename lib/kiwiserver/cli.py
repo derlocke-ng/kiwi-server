@@ -8515,7 +8515,7 @@ def activity_lines(out):
         if isinstance(t, (int, float)) and not isinstance(t, bool) and t:
             return util.at(t, "%Y-%m-%d %H:%M")
         return timeline.said_at(t or j.get("id"))[:16]
-    from . import ui as uimod
+    from . import auditwords, ui as uimod
     queue = out.get("queue") or []
     waiting = {j["id"] for j in queue}
     lines = []
@@ -8533,7 +8533,7 @@ def activity_lines(out):
     lines.append("Audit log")
     for e in out.get("entries") or []:
         lines.append("  %-16s %s %s  (%s%s)" % (timeline.said_at(e.get("time")), e.get("what") or "",
-                                               " ".join(e.get("hosts") or []),
+                                               auditwords.link_outcome(e) or " ".join(e.get("hosts") or []),
                                                "%s (%s)" % (e["person"], e.get("user")) if e.get("person") else e.get("user") or "",
                                                ", " + e["address"] if e.get("address") else ""))
     return lines
@@ -9183,6 +9183,8 @@ def cmd_control(args):
             return
         for r in got["waiting"]:
             print("%s  waits for a yes  %s  from %s  %s" % (r["name"], r["fingerprint"], r["from"], "nobody logged in yet" if r.get("elsewhere") else r.get("person") or ""))
+        for line in got.get("odd", []):
+            print(line["text"])
         for r in got["joined"]:
             print("%s  joined %s  from %s  %s" % (r["name"], util.at(r["at"]), r["from"], r["person"]))
         for r in got["stopped"]:
@@ -9785,6 +9787,21 @@ def connect_account(fleet, ms, h, target, module, public, ssh=None):
     return label, answer
 
 
+def audit_local_links(fleet, action, people):
+    """Links made by a direct command. The control node records its own requests with their actual maker."""
+    from . import auditchain
+    directory = os.path.join(fleet.dir, "control")
+    try:
+        with util.dir_lock(directory):
+            for p in people:
+                if isinstance(p, dict) and p.get("link"):
+                    auditchain.append(os.path.join(directory, "audit.jsonl"), {
+                        "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": getpass.getuser(),
+                        "what": "accounts: " + action, "name": p["name"], "told": False}, auditchain.key_from_seed(fleet.dir))
+    except (OSError, KiwiError):
+        util.warn("The audit log could not be updated.")
+
+
 def cmd_accounts(args):
     """The network's accounts (the accounts module), from here: invite codes and requests (the
     sign-up page's), and the accounts themselves with the links that set their passwords. Prints
@@ -9824,6 +9841,17 @@ def cmd_accounts(args):
     if getattr(args, "dry_run", False) and what in ACCOUNT_KNOWN and what not in ACCOUNT_READS + ("erase", "handover"):
         util.say("accounts %s would be done on %s. Nothing done" % (" ".join([what] + rest), h.name))
         return
+    direct = not args.jabber and not os.environ.get(util.PARENT_SAVES)
+    if direct and what == "link" and len(rest) != 1:
+        raise KiwiError("Choose one account.")
+    if direct and what == "link" and not (args.to or args.ssh) and to_control_node(fleet.dir):
+        from . import controlsync
+        body = {"op": "public-link" if public else "link", "name": rest[0], "tell": not args.no_tell}
+        shown = controlsync.accounts_connect_api(fleet.dir, body)["shown"]
+        if shown.get("warning"):
+            util.warn(shown["warning"], "link-unsent")
+        print(json.dumps({"name": rest[0], "link": shown["value"]}))
+        return
     if what in ("where", "erase") and not args.jabber:
         return accounts_erase(args, fleet, roles, h, what, rest)
     if what == "handover" and not args.jabber:
@@ -9842,6 +9870,8 @@ def cmd_accounts(args):
             people = import_rows(f.read())
         out = remote.run(remote.reach(h, args.ssh), import_script(people), timeout=60 + 5 * len(people)).decode(errors="replace")
         people = import_answer(people, out)
+        if direct:
+            audit_local_links(fleet, "create", people)
         for p in people:
             if "used" in p:
                 p["used"] = used_before(fleet, p)
@@ -9917,6 +9947,16 @@ def cmd_accounts(args):
         out = json.dumps(got)
     else:
         out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
+    if direct and what in ("link", "create"):
+        from . import ui
+        # The accounts script also gives the control node an id. Keep the command's original answer.
+        with contextlib.suppress(ValueError, TypeError, KeyError, IndexError):
+            answer = json.loads(out.splitlines()[-1])
+            audit_local_links(fleet, ("public " if public else "") + what, [answer])
+            if what == "link":
+                out = json.dumps({"name": answer["name"], "link": answer["link"]})
+                if not args.no_tell:
+                    util.warn(ui.LINK_UNSENT, "link-unsent")
     if what == "list" and not os.environ.get(util.PARENT_SAVES):
         oauth.report(fleet, ms, h, public, args.ssh)
     if what in ACCOUNT_ACCESS:
@@ -19115,6 +19155,7 @@ def build_parser():
                    help="erase: only these apps (as where lists them), else the ticked ones; the account always. export: only these, else all")
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
     s.add_argument("--later", action="store_true", help=argparse.SUPPRESS)      # the control node tells the apps itself, after its answer
+    s.add_argument("--no-tell", action="store_true", help="Make a reset link without telling the person.")
     s.add_argument("--no-link", action="store_true", help=argparse.SUPPRESS)    # create: no reset link, which nobody would read (SCIM)
     s.add_argument("--disabled", action="store_true", help=argparse.SUPPRESS)   # create --no-link: it may not log in until it is enabled (SCIM)
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)

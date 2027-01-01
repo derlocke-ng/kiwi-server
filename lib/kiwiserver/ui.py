@@ -1164,10 +1164,16 @@ def waiting_devices(j, overview=False):
                   key="joining")] if waiting else []
 
 
+def link_notices(j):
+    """The personal lines of Overview and Controllers, including when a computer has been offline for a day."""
+    notices = [row("Reset link", value=line["text"]) for line in (j or {}).get("odd") or [] if time.time() - line["at"] < 86400]
+    return [group("", notices)] if notices else []
+
+
 def new_devices(j, overview=False):
     """What joined by a login lately, with Not me, and the accounts whose logins add no device after it. `overview`: only this
     person's own, for a day."""
-    j, parts = j or {}, []
+    j, parts = j or {}, link_notices(j)
     joined = [row(r["name"], "%s\n%s" % (_joins(r), util.at(r["at"], "%d %b %H:%M")), lines=2, buttons=[
         button("Not me…" if r["mine"] else "Not theirs…", "join-not-me:" + r["name"], "",
                ["Put %s out?" % r["name"], "No other device joins by the login of %s until the password is changed." % r["person"], "Put out"])])
@@ -5779,6 +5785,22 @@ def account_new_place(kind=""):
          "desc": "" if kind else addone.DISPLAY_HELP,
          "fields": [{"name": "name", "label": "Name", "hint": "lowercase letters and digits", "pattern": scim.NAME.pattern,
                      "required": True}] + ([] if kind else [{"name": "display", "label": "Display name"}])}]}
+
+
+LINK_UNSENT = "We could not tell the person."
+LINK_NOTE = "The link works once within a day."
+
+
+def link_for(name):
+    return "Give it to %s." % name
+
+
+def account_link_place(name, public=False, unreachable=False):
+    do = "account-link-make:" + ("public:" if public else "") + name
+    return {"key": "account-link", "title": "Reset link", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
+        {"kind": "form", "title": name, "do": do, "submit": button("Make link", do, "suggested"),
+         "fields": [{"name": "tell", "label": "Tell the person", "kind": "check", "value": True,
+                     "hint": "We cannot reach this person." if public or unreachable else ""}]}]}
 
 
 def account_display_place(name, display):

@@ -987,6 +987,8 @@ elif sys.argv[1] == "enroll":
             html = self.page(page % name)[1]
             self.assertTrue(line in html, page)
         self.c.media_tick(info["made"] + 7 * mediaexpiry.DAY)
+        self.assertEqual(self.call("GET", url)[1]["state"], "ready")
+        self.c.media_tick(info["made"] + 7 * mediaexpiry.DAY + 3600)
         self.assertEqual(self.call("GET", url)[1]["state"], "none")
         html = self.page("/hosts/%s/install-media" % name)[1]
         self.assertTrue(line not in html and "Make" in html)

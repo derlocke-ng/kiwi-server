@@ -1925,6 +1925,28 @@ class TestUpdateNetwork(tk.Base):
         self.assertEqual((rc, self.log), (1, ["gate: role"]))
         self.assertIn("listed in KIWI_NEVER", err)
 
+    def test_only_the_image_is_locked_during_the_renewal_upload(self):
+        import kiwi_test
+        world = self.w["gate"]
+        upload = world.upload_iso
+        power = world.power
+        iso = self.f.resolve_path("output/gate/gate.iso")
+
+        def send(key, media):
+            kiwi_test.check_media_lock(self, media, True)
+            self.assertFalse(os.path.exists(iso + cli.mediaexpiry.END))
+            upload(key, media)
+
+        def restart(sid, on):
+            self.assertFalse(os.path.exists(iso))
+            kiwi_test.check_build_free(iso)
+            power(sid, on)
+
+        world.upload_iso, world.power = send, restart
+        rc, out, err = self.update("gate")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(world.runs, NEW)
+
     def test_an_update_can_upload_thin_media(self):
         # A control node keeps only the changed bytes in .thin. Its id and the update's own mark stay beside the ISO name.
         made = cli.installmod.made

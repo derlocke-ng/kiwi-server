@@ -41,7 +41,11 @@ class Media(unittest.TestCase):
         expiry.record(str(self.root), "plum", str(path), files, made=NOW)
         return path
 
-    def sweep(self, days=7, **kw):
+    def sweep(self, days=None, **kw):
+        # Without a specific time, give expiry both looks at the end of the week.
+        if days is None:
+            self.sweep(7, **kw)
+            days = 7 + 1 / 24
         expiry.sweep(str(self.root), now=NOW + days * DAY, removed=self.removed.append, **kw)
 
     def test_build_records_only_its_own_outputs(self):
@@ -139,8 +143,39 @@ class Media(unittest.TestCase):
                 self.assertTrue(expiry.record(root, "plum", image))
                 self.assertEqual(expiry.created(image), NOW)
                 expiry.sweep(root, now=NOW + 7 * DAY)
+                expiry.sweep(root, now=NOW + 7 * DAY + 3600)
                 self.assertFalse(image.exists())
                 warning.assert_not_called()
+
+    def test_custom_export_rejects_a_linked_output_folder(self):
+        image = self.host / "laptop.iso"
+        image.write_text("image")
+        self.assertTrue(expiry.record(self.root, "plum", image, export=True))
+        self.assertEqual(expiry.created(image), NOW)
+        self.root.rename(self.base / "real")
+        self.root.symlink_to(self.base / "real")
+        self.assertIsNone(expiry.created(image))
+
+    def test_flat_export_accepts_a_link_above_the_output_folder(self):
+        from test_app_places import bind, machtable
+        network = self.base / "network"
+        network.symlink_to(self.base)
+        root = network / "output"
+        image = root / "plum-bluefin.iso"
+        image.write_text("image")
+        self.assertTrue(expiry.record(root, "plum", image, export=True))
+        self.assertEqual(expiry.created(image, root), NOW)
+        w = mock.Mock(busy=False, fleet_info={})
+        w.doc.dir, w.doc.path, w.doc.data = str(network), str(self.path), {}
+        w.clients_of.return_value = {"plum": {}}
+        w.table_machines.return_value = []
+        ui = mock.Mock()
+        ui.desktop_place.side_effect = StopIteration
+        bind(w, dict(os=os, mediaexpiry=expiry, machtable=machtable, uimod=ui),
+             "Window", "desk_media_file", "render_desktop_shared")
+        with self.assertRaises(StopIteration):
+            w.render_desktop_shared("plum")
+        self.assertEqual(ui.desktop_place.call_args.args[0]["media_here_deletion"], "It will be deleted on 8 Jan.")
 
     def test_linked_network_does_not_allow_a_linked_machine(self):
         self.make()
@@ -206,6 +241,33 @@ class Media(unittest.TestCase):
         self.sweep(8)
         self.assertFalse(self.iso.exists())
 
+    def test_a_long_gap_needs_two_expired_looks_an_hour_apart(self):
+        for before, after in ((0, 7), (0, 8), (0, 30), (-10, 15), (0, 365)):
+            with self.subTest(before=before, after=after):
+                self.make()
+                self.sweep(before)
+                self.sweep(after)
+                self.assertTrue(self.iso.exists())
+                self.sweep(after + 3599 / DAY)
+                self.assertTrue(self.iso.exists())
+                self.sweep(after + 3600 / DAY)
+                self.assertFalse(self.iso.exists())
+
+    def test_a_day_between_looks_is_not_a_jump(self):
+        self.make()
+        for day in range(1, 8):
+            self.sweep(day)
+            self.assertEqual(self.iso.exists(), day < 7)
+
+    def test_a_return_to_the_right_time_cancels_the_first_expired_look(self):
+        self.make()
+        self.sweep(12)
+        self.sweep(1)
+        self.sweep(12)
+        self.assertTrue(self.iso.exists())
+        self.sweep(12 + 3600 / DAY)
+        self.assertFalse(self.iso.exists())
+
     def test_a_jump_waits_for_a_stable_clock(self):
         self.make()
         self.sweep(-10)
@@ -222,6 +284,9 @@ class Media(unittest.TestCase):
         os.utime(self.iso, (1, 1))
         Path(str(self.iso) + ".id").write_text("0123456789abcdef\n")
         install.made(self.fleet.hosts["plum"], str(self.iso))
+        self.sweep(0)
+        self.assertIsNone(expiry.created(self.iso))
+        os.utime(str(self.iso) + ".id", (1, 1))
         with thin.open_media(str(self.iso)):
             self.sweep(1)
             self.assertIsNone(expiry.created(str(self.iso)))
@@ -289,6 +354,70 @@ class Media(unittest.TestCase):
             self.assertTrue(f.exists())
             self.assertIsNone(expiry.created(str(f)))
 
+    def test_old_markers_must_be_within_a_day_of_the_image(self):
+        for suffix, end, text in ((".iso", ".id", "0123456789abcdef"), (".iso.thin", ".bare", RAM),
+                                  (".img", ".bare", BARE), (".img.xz", ".id", "a" * 16)):
+            image = self.host / ("plum" + suffix)
+            marker = self.host / (image.name.removesuffix(".thin") + end)
+            image.write_text("image")
+            marker.write_text(text)
+            os.utime(image, (NOW, NOW))
+            for offset in (-DAY - 1, DAY + 1):
+                with self.subTest(suffix=suffix, offset=offset):
+                    os.utime(marker, (NOW, NOW + offset))
+                    self.sweep(0)
+                    self.assertFalse(Path(str(image) + expiry.END).exists())
+            os.utime(marker, (NOW, NOW - DAY))
+            self.sweep(0)
+            self.assertEqual(expiry.created(image), NOW)
+            self.sweep()
+            self.assertFalse(image.exists())
+            self.assertFalse(marker.exists())
+
+    def test_an_existing_note_with_a_stale_marker_is_ignored(self):
+        self.iso.write_text("image")
+        (self.host / "plum.iso.id").write_text("a" * 16)
+        self.sweep(0)
+        note = Path(str(self.iso) + expiry.END)
+        data = json.loads(note.read_text())
+        data["files"]["plum.iso.id"][3] = 1
+        note.write_text(json.dumps(data))
+        self.sweep()
+        self.assertTrue(self.iso.exists())
+        self.assertIsNone(expiry.created(self.iso))
+
+    def test_a_rebuild_replaces_the_old_note(self):
+        self.iso.write_text("image")
+        (self.host / "plum.iso.id").write_text("a" * 16)
+        self.sweep(0)
+        self.assertEqual(expiry.created(self.iso), NOW)
+        self.iso.write_text("new image")
+        self.assertTrue(expiry.record(self.root, "plum", self.iso, made=NOW + DAY))
+        self.assertEqual(expiry.created(self.iso), NOW + DAY)
+
+    def test_a_fresh_marker_does_not_claim_a_stale_one(self):
+        self.iso.write_text("image")
+        mid = self.host / "plum.iso.id"
+        mid.write_text("0123456789abcdef")
+        os.utime(mid, (1, 1))
+        (self.host / "plum.iso.bare").write_text(BARE)
+        self.sweep(0)
+        self.sweep()
+        self.assertEqual(list(self.host.iterdir()), [mid])
+
+    def test_a_touch_after_discovery_retires_the_old_note(self):
+        image = self.host / "plum.img"
+        image.write_text("image")
+        marker = self.host / "plum.img.bare"
+        marker.write_text(BARE)
+        self.sweep(0)
+        self.assertEqual(expiry.created(image), NOW)
+        os.utime(image, (1, 1))
+        self.sweep()
+        self.assertTrue(image.exists())
+        self.assertTrue(marker.exists())
+        self.assertIsNone(expiry.created(image))
+
     def test_old_bare_images_start_at_first_look(self):
         for suffix, text in ((".iso", BARE), (".iso.thin", RAM), (".img", BARE), (".img.xz", BARE)):
             with self.subTest(suffix=suffix):
@@ -297,6 +426,7 @@ class Media(unittest.TestCase):
                 image.write_text("image")
                 os.utime(image, (1, 1))
                 marker.write_text(text)
+                os.utime(marker, (1, 1))
                 with thin.shared_file(image):
                     self.sweep(0)
                     self.assertIsNone(expiry.created(image))
@@ -391,36 +521,106 @@ class Media(unittest.TestCase):
 
     def test_desktop_build_only_inside_the_media_folder(self):
         self.path.write_text("hosts: {pear: {}}\nclients: {plum: {kind: personal, install: {disk_key: own}}}\n")
+        link = self.base / "network"
+        link.symlink_to(self.base)
+        self.root = link / "output"
+        self.iso = self.root / "plum" / "plum.iso"
         join = "echo QkVHSU4gQ0VSVElGSUNBVEU= | base64 -d; https://control.test/api/client/join/abcdefghijklmnop"
         for dest in (self.root / "plum-bluefin.iso", self.iso, self.root / "work laptop.iso", self.base / "plum-bluefin.iso"):
             with mock.patch.object(sys, "stdin", io.StringIO(join)), mock.patch.object(cli, "make_tc"), \
                     mock.patch.object(util, "ram_dir", return_value=str(self.base)), mock.patch.object(util, "say") as said, \
                     mock.patch.object(clientiso, "build", side_effect=lambda tc, base, out, ks, work: Path(out).write_text(ks)):
                 self.assertEqual(cli.main(["desktop", "iso", str(self.path), "plum", "--join-stdin", "--base", "base.iso",
-                                           "--output", str(dest)]), 0)
-                self.assertEqual(bool(expiry.created(str(dest))), self.root in dest.parents)
+                                           "--output", str(dest), "--output-dir", str(self.root)]), 0)
+                self.assertEqual(bool(expiry.created(dest, self.root)), self.root in dest.parents)
                 self.assertEqual(mock.call("It will be deleted on 8 Jan.") in said.call_args_list, self.root in dest.parents)
         self.sweep()
         self.assertTrue(dest.exists())
         self.assertFalse((self.root / "work laptop.iso").exists())
 
-    def test_pxe_export_and_its_ignition(self):
+    def netboot(self, *options, main=False):
         host = self.fleet.hosts["plum"]
         out = cli.Outputs(str(self.root), host)
         Path(out.bu).write_text("private")
         Path(out.ign).write_text("private")
-        tar = self.root / "my installer"
-        args = cli.build_parser().parse_args(["netboot", str(self.path), "plum", "--out", str(tar)])
+        argv = ["netboot", str(self.path), "plum", *options]
         with mock.patch.object(cli, "load", return_value=(self.fleet, {}, mock.Mock())), \
                 mock.patch.object(cli.netbootmod, "mac_of"), mock.patch.object(cli.netbootmod, "check", return_value=(host, "mac")), \
                 mock.patch.object(cli.netbootmod, "https_of"), mock.patch.object(cli, "make_bare"), mock.patch.object(cli, "check"), \
                 mock.patch.object(cli, "lan_cache", return_value=None), mock.patch.object(cli.Renderer, "render", return_value=(out, [out.bu, out.ign])), \
                 mock.patch.object(cli.Renderer, "ca_cert", return_value="cert"), mock.patch.object(cli.netbootmod, "piece"), \
                 mock.patch.object(cli.netbootmod, "tar", return_value=b"installer"), mock.patch.object(util, "say") as said:
-            cli.cmd_netboot(args)
-            said.assert_any_call("It will be deleted on 8 Jan.")
-        expiry.sweep(str(self.root), now=expiry.created(str(tar)) + 8 * DAY)
-        self.assertFalse(any(os.path.exists(p) for p in (tar, out.ign, out.bu)))
+            if main:
+                self.assertEqual(cli.main(argv), 0)
+            else:
+                cli.cmd_netboot(cli.build_parser().parse_args(argv))
+        return said
+
+    def test_netboot_checks_only_after_making_or_sending_an_installer(self):
+        from kiwiserver import controlsync
+        with mock.patch.object(expiry, "local") as cleanup, mock.patch.object(cli.remote, "reach"), \
+                mock.patch.object(cli.netbootmod, "put"), mock.patch.object(cli.netbootmod, "boot_next"), \
+                mock.patch.object(controlsync, "remote_of", return_value=None) as remote, mock.patch.object(controlsync, "run_api"):
+            self.netboot(main=True)
+            cleanup.assert_not_called()
+            self.netboot("--out", str(self.root / "plum.tar"), main=True)
+            cleanup.assert_called_once()
+            cleanup.reset_mock()
+            self.netboot("--yes", main=True)
+            cleanup.assert_called_once()
+            cleanup.reset_mock()
+            remote.return_value = "control"
+            self.netboot("--cancel", main=True)
+            cleanup.assert_not_called()
+            self.netboot("--yes", main=True)
+            cleanup.assert_called_once()
+
+    def test_pxe_export_and_its_ignition(self):
+        link = self.base / "network"
+        link.symlink_to(self.base)
+        self.root = link / "output"
+        tar = self.root / "my installer"
+        for _ in range(2):
+            self.netboot("--out", str(tar), "--output-dir", str(self.root)).assert_any_call("It will be deleted on 8 Jan.")
+        self.assertEqual(tar.read_bytes(), b"installer")
+        self.sweep()
+        self.assertFalse(tar.exists())
+        self.assertEqual(list(self.host.iterdir()), [])
+
+    def test_netboot_without_an_export_dates_its_inputs(self):
+        with mock.patch.object(cli.remote, "reach"), mock.patch.object(cli.netbootmod, "put") as put, \
+                mock.patch.object(cli.netbootmod, "boot_next"):
+            self.netboot("--yes")
+            put.assert_called_once()
+        self.sweep()
+        self.assertEqual(list(self.host.iterdir()), [])
+
+    def test_netboot_cannot_replace_inputs_or_their_notes(self):
+        self.make()
+        for name in ("plum.bu", "plum.ign", "plum.bu" + expiry.END, "plum.iso"):
+            with self.subTest(name=name), self.assertRaises(util.KiwiError):
+                self.netboot("--out", str(self.host / name))
+        self.assertEqual(self.iso.read_text(), "keys")
+        self.assertEqual((self.host / "plum.bu").read_text(), "private")
+        self.sweep()
+        self.assertEqual(list(self.host.iterdir()), [])
+
+    def test_netboot_does_not_write_through_a_link(self):
+        mine = self.base / "mine"
+        mine.write_text("untouched")
+        link = self.root / "network.tar"
+        link.symlink_to(mine)
+        folder = self.root / "linked"
+        folder.symlink_to(self.base)
+        for path in (link, folder / "mine"):
+            with self.subTest(path=path), self.assertRaises(util.KiwiError):
+                self.netboot("--out", str(path))
+        self.assertEqual(mine.read_text(), "untouched")
+        self.root.rename(self.base / "real")
+        self.root.symlink_to(self.base / "real")
+        with mock.patch.object(util, "warn"), self.assertRaises(util.KiwiError):
+            self.netboot("--out", str(self.host / "network.tar"))
+        self.assertFalse((self.host / "network.tar").exists())
 
     def test_gui_board_copy_holds_the_source(self):
         from test_app_places import bind
@@ -453,24 +653,43 @@ class Media(unittest.TestCase):
         self.assertFalse(self.iso.exists())
 
     def test_download_stick_and_card_hold_the_file(self):
+        from kiwi_test import check_media_lock
         from kiwiserver import card, stick
         for source in (thin.open_media, stick._source, lambda p: card._checked_image(p, "")):
             img = self.host / "plum.img"
             img.write_bytes(b"x" * card.HEAD)
             expiry.record(str(self.root), "plum", str(img), made=NOW)
             with source(str(img)):
+                check_media_lock(self, img, True)
                 self.sweep()
                 self.assertTrue(img.exists())
             self.sweep()
             self.assertFalse(img.exists())
 
+    def test_failed_thin_open_closes_both_files_even_with_a_live_exception(self):
+        stock = self.base / "publisher.iso"
+        stock.write_bytes(b"base")
+        path = self.host / "plum.iso.thin"
+        for ranges in (None, [[0, "a"]]):
+            with self.subTest(ranges=ranges):
+                path.write_text(json.dumps(dict(base=str(stock), size=4, ranges=ranges, stock=[4, stock.stat().st_mtime_ns])))
+                reader = thin.Thin.__new__(thin.Thin)
+                self.addCleanup(reader.close)
+                with self.assertRaises((util.KiwiError, ValueError)):
+                    reader.__init__(str(path))
+                self.assertTrue(reader._source.closed)
+                if ranges:
+                    self.assertTrue(reader._base.closed)
+
     def test_thin_download_holds_no_claim_on_stock(self):
+        from kiwi_test import check_media_lock
         stock = self.base / "publisher.iso"
         stock.write_bytes(b"base")
         p = self.host / "plum.iso.thin"
         p.write_text(json.dumps(dict(base=str(stock), size=4, ranges=[], stock=[4, stock.stat().st_mtime_ns])))
         expiry.record(str(self.root), "plum", str(p), made=NOW)
         with thin.open_media(str(p)):
+            check_media_lock(self, p, True)
             self.sweep()
             self.assertTrue(p.exists())
         self.sweep()
@@ -543,6 +762,7 @@ class Media(unittest.TestCase):
 
     def test_pc_audit_line(self):
         self.make()
+        self.sweep(6)
         expiry.local(str(self.path), str(self.root), now=NOW + 7 * DAY)
         log = json.loads((self.base / "control" / "audit.jsonl").read_text())
         self.assertEqual((log["what"], log["hosts"]), ("install media removed", ["plum"]))
@@ -562,6 +782,8 @@ class Media(unittest.TestCase):
             self.assertTrue(self.iso.exists())
             jobs.return_value = []
             c.media_tick(NOW + 8 * DAY)
+            self.assertTrue(self.iso.exists())
+            c.media_tick(NOW + 8 * DAY + 3600)
         self.assertEqual(cache.read_text(), '{"hosts": ["old"]}')
         with mock.patch.object(c, "locked", return_value=False), mock.patch.object(c, "_env", return_value={}), \
                 mock.patch.object(control.subprocess, "run", return_value=mock.Mock(stdout='{"hosts": ["fresh"]}')) as run:
@@ -571,7 +793,7 @@ class Media(unittest.TestCase):
         log = json.loads((self.base / "control" / "audit.jsonl").read_text())
         self.assertEqual((log["what"], log["hosts"]), ("install media removed", ["plum"]))
 
-    def test_startup_uses_the_selected_directory_before_the_store_opens(self):
+    def test_build_checks_the_selected_directory_only_after_success(self):
         other = self.base / "media"
         self.root.rename(other)
         self.root = other
@@ -579,11 +801,13 @@ class Media(unittest.TestCase):
         self.iso = self.host / "plum.iso"
         for options, env in ((["--output-dir", str(other)], {}), ([], {"KIWI_MEDIA_DIR": str(other)})):
             self.make()
+            self.sweep(6)
             with mock.patch.dict(os.environ, env), mock.patch.object(cli, "cmd_build") as build, \
                     mock.patch.object(cli, "save_store"), mock.patch("time.time", return_value=NOW + 7 * DAY), \
                     mock.patch.object(cli.store.Store, "for_fleet", side_effect=AssertionError("secret store")):
-                build.side_effect = lambda _: self.assertFalse(self.iso.exists())
-                cli.main(["build", str(self.path), "plum", *options])
+                build.side_effect = lambda _: self.assertTrue(self.iso.exists())
+                self.assertEqual(cli.main(["build", str(self.path), "plum", *options]), 0)
+                self.assertFalse(self.iso.exists())
 
     def test_readers_do_not_even_date_older_media(self):
         self.make()
@@ -591,13 +815,54 @@ class Media(unittest.TestCase):
                         "vps list F", "client list F", "secrets status F", "control diff F", "netboot F",
                         "rotate F", "card F plum", "device qr F", "unlock F plum --boot-key", "vps offers F",
                         "secrets recovery F --make", "netboot F plum --porcelain --yes", "netboot F --yes", "apply F plum --dry-run --yes", "next F --dry-run",
-                        "update F --dry-run", "power F plum off", "move F plum pear fig", "build F --starter"):
+                        "access F group", "device groups F plum", "secrets rekey F --porcelain", "secrets move-pq F --porcelain",
+                        "ai bench F plum", "accounts F export", "accounts F export anne --out file.zip", "accounts F access",
+                        "link F --end pear", "netboot F plum", "netboot F plum --cancel",
+                        "vps install F plum --dry-run", "update F --dry-run", "power F plum off", "move F plum pear fig", "build F --starter"):
             words = command.replace(" F", " " + str(self.path)).split()
             handler = cli.build_parser().parse_args(words).fn
             with self.subTest(command=command), mock.patch.object(cli, handler.__name__), mock.patch.object(cli, "save_store"), \
                     mock.patch.object(expiry, "local") as cleanup:
                 cli.main(words)
                 cleanup.assert_not_called()
+
+    def test_only_completed_media_commands_check_afterwards(self):
+        for command in ("add F bare pear", "desktop iso F plum", "client iso F plum", "netboot F plum --out plum.tar",
+                        "netboot F plum --yes", "card F plum /dev/sdb --erase", "vps install F plum --yes"):
+            words = command.replace(" F", " " + str(self.path)).split()
+            handler = cli.build_parser().parse_args(words).fn
+            with self.subTest(command=command), mock.patch.object(cli, handler.__name__) as work, mock.patch.object(cli, "save_store"), \
+                    mock.patch.object(expiry, "local") as cleanup, mock.patch.object(util, "error"):
+                work.side_effect = util.KiwiError("Nothing changed.")
+                self.assertEqual(cli.main(words), 1)
+                cleanup.assert_not_called()
+                work.side_effect = lambda args: cleanup.assert_not_called() or True
+                self.assertEqual(cli.main(words), 0)
+                cleanup.assert_called_once_with(str(self.path), str(self.root))
+
+    def test_stick_checks_its_own_network_after_writing(self):
+        from kiwiserver import stick
+        self.make()
+        with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus"), \
+                mock.patch.object(stick, "check"), mock.patch.object(stick, "pin", return_value=("drive", "", "/dev/sdb")), \
+                mock.patch.object(stick, "write_open", return_value=4) as write, mock.patch.object(expiry, "local") as cleanup, \
+                mock.patch.object(util, "say"), mock.patch.object(util, "error"):
+            write.side_effect = lambda *a, **k: cleanup.assert_not_called() or 4
+            self.assertEqual(cli.main(["stick", str(self.iso)]), 0)
+            with mock.patch.object(sys.stdin, "isatty", return_value=False):
+                self.assertEqual(cli.main(["stick", str(self.iso), "/dev/sdb"]), 1)
+            with mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch.object(stick, "not_removable", return_value=False), \
+                    mock.patch.object(stick, "on_it", return_value=[]), mock.patch("builtins.input", return_value="n"), mock.patch.object(util, "warn"):
+                self.assertEqual(cli.main(["stick", str(self.iso), "/dev/sdb"]), 0)
+            cleanup.assert_not_called()
+            write.assert_not_called()
+            self.assertEqual(cli.main(["stick", str(self.iso), "/dev/sdb", "--erase"]), 0)
+            cleanup.assert_called_once_with(str(self.path), str(self.root))
+            cleanup.reset_mock()
+            other = self.base / "my.iso"
+            other.write_text("mine")
+            self.assertEqual(cli.main(["stick", str(other), "/dev/sdb", "--erase"]), 0)
+            cleanup.assert_not_called()
 
     def test_setting_is_for_the_network_and_only_whole_days(self):
         self.assertEqual(expiry.days({}), 7)
@@ -643,6 +908,7 @@ class Media(unittest.TestCase):
                    FleetDoc=lambda path: doc, load_recent=lambda: [], save_recent=mock.Mock(), gui_conf=lambda: {})
         bind(w, env, "Window", "open_path")
         self.make()
+        self.sweep(6)
         with mock.patch("time.time", return_value=NOW + 7 * DAY):
             w.open_path(str(self.path))
         self.assertFalse(self.iso.exists())
@@ -677,6 +943,7 @@ class Media(unittest.TestCase):
 
     def test_locked_audit_defers_deletion(self):
         self.make()
+        self.sweep(6)
         lock = self.base / "control" / ".kiwi-lock"
         lock.parent.mkdir()
         import fcntl
@@ -712,6 +979,7 @@ class Media(unittest.TestCase):
         expiry.local(str(self.path), str(self.root), now=NOW + 7 * DAY)
         self.assertTrue(self.iso.exists())
         expiry.record(str(self.root), "plum", str(self.iso), made=NOW, keep=2)
+        expiry.local(str(self.path), str(self.root), now=NOW + 2 * DAY)
         expiry.local(str(self.path), str(self.root), now=NOW + 3 * DAY)
         self.assertFalse(self.iso.exists())
 

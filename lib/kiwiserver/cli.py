@@ -4789,12 +4789,10 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
         media_dir, cache = media_dir_for(args, fleet), cache_dir_for(args)
     except KiwiError as e:
         raise renewmod.NotNow("its OS image stays as it is: %s" % str(e).splitlines()[-1])
-    with renewmod.alone(fleet, h.name) as free, util.dir_lock(media_dir, ".build-" + h.name):
+    with renewmod.alone(fleet, h.name) as free:
         if not free:
             raise renewmod.NotNow("its OS image is being changed already")
         base = os.path.join(media_dir, h.name, h.name + ".iso")
-        _drop_made(media_dir, h.name)
-        kept = thin.find(base)              # install media somebody made: made anew, and they stay
         renewal = _renewal(fleet, h, client, role, well, ready)
         its, r.media_dir = r.media_dir, media_dir
         try:
@@ -4807,17 +4805,22 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
             if not osimagemod.newer(version, had):
                 util.say("%s: update held: OS image %s cannot be fetched yet. Try again later." % (h.name, newest))
                 return None
-            if not kept:
-                util.write_text(base + ".renewal", "made for a change of its OS image\n", 0o600)
-            # The build record and .renewal belong to the ISO name. begin finds the bytes (possibly .thin) before upload.
-            renewal.begin(server["id"], r.build(h, cache).iso, _iso_key(h), version, had,
-                          update=r.updating or h.name in getattr(r, "catch_up", ()),
-                          pending_images=getattr(r, "pending_images", {}).get(h.name))
+            with util.dir_lock(media_dir, ".build-" + h.name):
+                _drop_made(media_dir, h.name)
+                if not thin.find(base):
+                    util.write_text(base + ".renewal", "made for a change of its OS image\n", 0o600)
+                iso = r.build(h, cache).iso
+                source = thin.shared_file(thin.find(iso) or iso)
+            with source:
+                renewal.begin(server["id"], iso, _iso_key(h), version, had,
+                              update=r.updating or h.name in getattr(r, "catch_up", ()),
+                              pending_images=getattr(r, "pending_images", {}).get(h.name))
         except (KiwiError, OSError) as e:
             raise renewmod.NotNow("its OS image stays as it is: %s" % (str(e).splitlines() or ["?"])[-1])
         finally:
             r.media_dir = its
-            _drop_made(media_dir, h.name)
+            with util.dir_lock(media_dir, ".build-" + h.name):
+                _drop_made(media_dir, h.name)
             if not controller:
                 image.tidy(cache, media_dir)
         if renewal.through() == "back":
@@ -4948,7 +4951,7 @@ def vps_install(args, fleet, client, server):
 
     # Nobody owns the server while a person is thinking. Take another look under both locks before any write.
     with one_install(fleet, server, h.name, client.id), (renewmod.alone(fleet, h.name) if ram else contextlib.nullcontext(True)) as free, \
-            util.dir_lock(folder, ".build-" + h.name, read=True):
+            thin.shared_file(media) as source:
         if not free:
             raise KiwiError("%s gets a new OS image already: try again when that is done" % h.name)
         old = p["before"]["server"]
@@ -5038,14 +5041,15 @@ def vps_install(args, fleet, client, server):
             raise KiwiError("Could not record the installation of %s (%s). The installer did not start." % (h.name, e)) from e
         say = lambda m: util.say("%s: %s" % (h.name, m))    # noqa: E731
         if anew:            # it is done once the installed system has proven its SSH host key
-            at = reinstallmod.install(client, h, current, media, digest, say, begun, check_start, check_provider)
+            at = reinstallmod.install(client, h, current, media, digest, say, begun, check_start, check_provider, release=source.close)
             say("its SSH host key is proven and on record")
             util.say("%s: next: kiwi-server apply %s %s --ssh %s@%s" % (h.name, typed_path(fleet.path), h.name, h.admin["user"], at))
             return
         if ram:
-            installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
+            installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"),
+                                 check_provider, release=source.close)
         else:
-            installmod.install(client, current, media, key, say, check_start, digest, check_provider)
+            installmod.install(client, current, media, key, say, check_start, digest, check_provider, release=source.close)
             # the system in RAM this server ran before is over: the ISO it started from is on no record after `finish`
             over = [(x or {}).get("key") for x in (old if old and systems.get(old["target"]).IN_RAM else None, (old or {}).get("updated"), (old or {}).get("fallback"))]
             for k in wipe.isos_gone(h, client, sid, [k for k in dict.fromkeys(over) if k and k != key]):
@@ -12062,7 +12066,7 @@ def cmd_client(args):
                 clientiso.build(tc, base, os.path.abspath(out), ks, work)
                 os.chmod(os.path.abspath(out), 0o600)       # it carries the join code
                 if mediaexpiry.record(root, name, out, keep=fleet.defaults.get("install_media_days"), export=True):
-                    mediaexpiry.announce(fleet, out)
+                    mediaexpiry.announce(fleet, out, root)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         util.say("%s: install media for %s (%s); a USB stick from it with any image writer. It installs from the "
@@ -16403,7 +16407,7 @@ def cmd_netboot(args):
                                    module="cancel" if args.cancel else "restart" if args.restart else "",
                                    at="%g" % args.hours):
             sys.exit(1)
-        return
+        return not args.cancel
     book = getattr(args, "book", None) or os.path.join(fleet_dir, "control", "netboot")
     if args.cancel:
         if queue:           # (its netboot node as the request named it: also when it runs the netboot app no more)
@@ -16443,15 +16447,17 @@ def cmd_netboot(args):
         piece = netbootmod.piece(tc, host, o, produced, cache, mac, https, ca)
         data = netbootmod.tar(host, piece, args.hours, mac=mac, via=via.name)
         inputs = [p for p in produced if p in (o.bu, o.preseed)]
+        files = produced + o.installer_files
         if inputs:
-            mediaexpiry.record(r.media_dir, host.name, inputs[0], produced + o.installer_files, keep=fleet.defaults.get("install_media_days"))
+            mediaexpiry.record(r.media_dir, host.name, inputs[0], files, keep=fleet.defaults.get("install_media_days"))
         if args.out:
+            mediaexpiry.check_export(r.media_dir, args.out, files)
             util.write_bytes(args.out, data, 0o600)
             if mediaexpiry.record(r.media_dir, host.name, args.out, keep=fleet.defaults.get("install_media_days"), export=True):
-                mediaexpiry.announce(fleet, args.out)
+                mediaexpiry.announce(fleet, args.out, r.media_dir)
             util.say("%s (%s): its installer for %s in %s (it holds its secrets: hand it on, then delete it)"
                      % (host.name, mac, via.name, args.out))
-            return
+            return True
     if queue:
         pid = netbootmod.enqueue(queue, mac, data, book)
         util.say("%s (%s): its installer waits on the control node; %s fetches it with its next report (within a minute)"
@@ -16468,6 +16474,7 @@ def cmd_netboot(args):
     util.say("%s (%s) waits for its reinstall on %s for %g hours: its disk is wiped at its next network boot"
              % (host.name, mac, via.name, args.hours))
     netbootmod.boot_next(host, mac, True, restart=args.restart)
+    return True
 
 
 def _can_send_password(host, control):
@@ -18049,6 +18056,7 @@ def cmd_stick(args):
                                       progress=lambda done, total: util.say("%d %% written" % (done * 100 // total)))
     util.say("%s is on %s (%d MB): take the stick out and start the machine from it" % (
         os.path.basename(args.file), shown, written // 10 ** 6))
+    return True
 
 
 def card_lines(d):
@@ -18078,7 +18086,7 @@ def cmd_card(args):
         raise KiwiError("%s cannot write its own SD card" % board.name)
     tgt, where = (remote.reach(on), on.name) if on is not None else ("", "this computer")
     from . import controlsync
-    known = cardmod.known_names(fleet.data)
+    known = cardmod.known_names(fleet.raw)
     if args.known_stdin:        # the page or the desktop passes what the machines reported, off the command line
         known.update(json.load(sys.stdin))
     reports = os.environ.get("KIWI_AGENT_REPORTS")
@@ -18119,35 +18127,38 @@ def cmd_card(args):
         if expected and expected.lower() != digest:
             raise KiwiError("The image's SHA-256 is not the one its build took. Nothing was written")
         expected = digest
-    total, checked = cardmod.check_image(image, expected)
-    ident, typed = args.drive, args.typed or ""
-    if not args.erase:
-        if not sys.stdin.isatty():          # erasing a card is never taken for granted
-            raise KiwiError("writing erases everything on %s: run this in a terminal, or with --erase" % args.drive)
-        got = cardmod.probe_on(tgt) if tgt else cardmod.here()
-        found = cardmod.drives(*(got or ("", {})), known=known, need=total)
-        real = os.path.realpath(args.drive) if not tgt else args.drive
-        d = next((x for x in found if args.drive in (x["id"], x["dev"]) or real == x["dev"]), None)
-        if d is None:
-            raise KiwiError("%s: no SD card or USB drive of that name in %s" % (args.drive, where))
-        for line in card_lines(d):
-            util.say(line)
-        cardmod.allowed(dict(d, ask=""), args.seen)       # (refused: said now, before any question)
-        ident = d["id"]
-        if d["ask"]:
-            util.say("%s: %s" % (d["name"], d["ask"]))
-            typed = input("Type its name, %s, to write %s's image onto it. EVERYTHING ON IT IS ERASED: " % (d["name"], board.name)).strip()
-        elif input("Write %s's image onto it? EVERYTHING ON IT IS ERASED. [y/N]: " % board.name).strip().lower() not in ("y", "yes"):
-            util.say("nothing written")
-            return
-        args.seen = args.seen or d["seen"]
-    elif not args.seen:
-        raise KiwiError("--erase writes a drive only as it was shown: give the mark it was shown with (--seen)")
-    done = cardmod.write(image, ident, tgt=tgt, where=where, seen_as=args.seen or "", typed=typed, sha256=checked,
-                         known=known, progress=lambda n, t: util.say("%d %% written" % (n * 100 // t)))
+    with cardmod._checked_image(image, expected) as checked:
+        total, _, _ = checked
+        ident, typed = args.drive, args.typed or ""
+        if not args.erase:
+            if not sys.stdin.isatty():          # erasing a card is never taken for granted
+                raise KiwiError("writing erases everything on %s: run this in a terminal, or with --erase" % args.drive)
+            got = cardmod.probe_on(tgt) if tgt else cardmod.here()
+            found = cardmod.drives(*(got or ("", {})), known=known, need=total)
+            real = os.path.realpath(args.drive) if not tgt else args.drive
+            d = next((x for x in found if args.drive in (x["id"], x["dev"]) or real == x["dev"]), None)
+            if d is None:
+                raise KiwiError("%s: no SD card or USB drive of that name in %s" % (args.drive, where))
+            for line in card_lines(d):
+                util.say(line)
+            cardmod.allowed(dict(d, ask=""), args.seen)       # (refused: said now, before any question)
+            ident = d["id"]
+            if d["ask"]:
+                util.say("%s: %s" % (d["name"], d["ask"]))
+                typed = input("Type its name, %s, to write %s's image onto it. EVERYTHING ON IT IS ERASED: " % (d["name"], board.name)).strip()
+            elif input("Write %s's image onto it? EVERYTHING ON IT IS ERASED. [y/N]: " % board.name).strip().lower() not in ("y", "yes"):
+                util.say("nothing written")
+                return
+            args.seen = args.seen or d["seen"]
+        elif not args.seen:
+            raise KiwiError("--erase writes a drive only as it was shown: give the mark it was shown with (--seen)")
+        done = cardmod.write_open(checked, ident, tgt=tgt, where=where, seen_as=args.seen or "", typed=typed,
+                                    known=known, progress=lambda n, t: util.say("%d %% written" % (n * 100 // t)))
     d = done["drive"]
     util.say("Written and read back: %s's image is on the %s %s in %s (%s); SHA-256 of the image %s" % (
         board.name, d["size_said"], "SD card" if d["kind"] == "card" else "drive", where, d["model"], done["sum"]))
+    return True
+
 
 def cmd_doctor(args):
     checks = []
@@ -19728,31 +19739,25 @@ INNER = {"agent", "helper", "notify", "pieces", "bundle", "serve-public", "recov
 INNER |= {"gone", "federate", "standby", "switch", "service", "plan", "watch", "client", "enroll", "qr", "take-in"}
 
 
-def _check_media(args, words, sub):
-    """Only commands that write can do housekeeping. The control service has its own timer."""
-    if (getattr(args, "dry_run", False) or getattr(args, "starter", False) or os.environ.get("KIWI_CONTROL_JOB")
-            or os.environ.get("KIWI_COMPLETING") or args.fleet == "-"):
+def _check_media(args, result):
+    """Check local media only after a command has made or used them or added a machine."""
+    if os.environ.get("KIWI_CONTROL_JOB") or os.environ.get("KIWI_COMPLETING") or getattr(args, "dry_run", False):
         return
-    cmd = sub.prog.split()[-1]
-    pos, dests = frontmod.scan(words, sub)
-    slot, _ = frontmod.network_slot(sub)
-    given = [words[i] for j, i in enumerate(pos) if j != slot]
-    if cmd not in frontmod.ASKS | frontmod.READS.keys() or frontmod.reads(cmd, given, dests):
-        return
-    # Some forms ask about the network even when they only display information.
-    if cmd in ("serve", "ssh", "openwrt") or cmd == "desktop" and args.action in ("policy", "joined"):
-        return
-    if cmd == "netboot" and (not args.host or args.porcelain):
-        return
-    if cmd == "control" and args.action not in ("push", "pull", "run", "settings", "order", "add", "accept", "deny"):
-        return
-    if cmd == "vps" and args.action == "offers" or cmd == "accounts" and given and given[0] in ACCOUNT_READS:
-        return
-    if cmd == "device" and args.action == "qr" or cmd == "unlock" and args.boot_key:
-        return
-    if cmd == "secrets" and (args.make or args.action in ("autolock", "screen-watch")):
-        return
-    mediaexpiry.local(args.fleet, media_dir_for(args))
+    cmd = args.cmd
+    if cmd == "stick" and result is True:
+        # A stick takes a file. Only a network with that file in its output folder is ours to check.
+        folder = os.path.dirname(os.path.abspath(args.file))
+        selected = args.output_dir or os.environ.get("KIWI_MEDIA_DIR")
+        for root in (folder, os.path.dirname(folder)):
+            path = os.path.join(os.path.dirname(root), "fleet.yaml")
+            if (root == os.path.abspath(selected) if selected else os.path.basename(root) == "output") and os.path.isfile(path):
+                mediaexpiry.local(path, root)
+                return
+    if (cmd == "add" or cmd == "build" and not args.starter or cmd in ("card", "netboot") and result is True
+            or cmd in ("desktop", "client") and args.action == "iso"
+            or cmd == "vps" and args.action == "install"):
+        if args.fleet and args.fleet != "-":
+            mediaexpiry.local(args.fleet, media_dir_for(args))
 
 
 def main(argv=None):
@@ -19792,10 +19797,10 @@ def main(argv=None):
     util.QUIET = bool(getattr(args, "quiet", False))
     if getattr(args, "fleet", None):
         util.network_zone(os.path.abspath(args.fleet))
-        _check_media(args, words, known[args.cmd])
     rc, saved, busy = 0, True, None
     try:
         result = args.fn(args)
+        _check_media(args, result)
         if args.fn in (cmd_ring, cmd_apply_or_preview) and type(result) is int:
             rc = result
         sys.stdout.flush()      # a closed pipe must surface here, not in the interpreter's exit flush

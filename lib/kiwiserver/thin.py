@@ -116,15 +116,19 @@ class Thin(io.RawIOBase):
         super().__init__()
         self._base = None
         self._source = shared_file(path)
-        d = _read(path)
-        if not d or not _good(d):
-            raise KiwiError("%s: the stock image these install media were made from is gone or another one now: make them again"
-                            % name_of(path))
-        self.name = path
-        self._base = open(d["base"], "rb")
-        self._size = int(d["size"])
-        self._own = [(int(at), base64.b64decode(b)) for at, b in d["ranges"]]
-        self._at = 0
+        try:
+            d = _read(path)
+            if not d or not _good(d):
+                raise KiwiError("%s: the stock image these install media were made from is gone or another one now: make them again"
+                                % name_of(path))
+            self.name = path
+            self._base = open(d["base"], "rb")
+            self._size = int(d["size"])
+            self._own = [(int(at), base64.b64decode(b)) for at, b in d["ranges"]]
+            self._at = 0
+        except BaseException:
+            self.close()
+            raise
 
     def readable(self):
         return True

@@ -134,7 +134,16 @@ def _time(value):
     return type(value) in (float, int) and 0 < value < 253402214400 and math.isfinite(value)
 
 
-def _load(fd, image, folder):
+def _legacy_markers(image, files):
+    """Only keep markers written within a day of the image."""
+    base = image.removesuffix(".thin")
+    for marker in (base + ".bare", base + ".id"):
+        if marker in files and abs(files[marker][3] - files[image][3]) > DAY * 1_000_000_000:
+            del files[marker]
+    return base + ".bare" in files or base + ".id" in files
+
+
+def _load(fd, image, folder, *, replacing=False):
     data = json.loads(_read(fd, image + END))
     files = data["files"]
     host = data["host"]
@@ -145,6 +154,11 @@ def _load(fd, image, folder):
             or not all(_allowed(host, image, not folder, n, data.get("export")) and isinstance(s, list) and len(s) == 6
                        and all(type(i) is int for i in s[:5]) and re.fullmatch("[0-9a-f]{64}", s[5]) for n, s in files.items())):
         raise ValueError
+    # Only notes made on first discovery lack the export field. Check earlier notes too.
+    if not replacing and "export" not in data:
+        current = _identity(fd, image)
+        if not current or current[1:] != files[image][1:5] or not _legacy_markers(image, files):
+            raise ValueError
     return data
 
 
@@ -161,6 +175,25 @@ def _parent(fd, name):
         os.close(child)
 
 
+def check_export(root, path, inputs):
+    """Keep the installer archive separate from the files used to make it."""
+    folder, image = os.path.split(os.path.abspath(path))
+    target = os.path.realpath(path)
+    if os.path.islink(path) or image.endswith(END) or target in map(os.path.realpath, inputs):
+        raise util.KiwiError("Choose a separate file for the installer with --out.")
+    if folder == root or os.path.dirname(folder) == root:
+        if os.path.islink(root) or os.path.islink(folder):
+            raise util.KiwiError("Choose a folder without a symbolic link for --out.")
+    if os.path.lexists(path + END):
+        try:
+            with _directory(folder) as fd:
+                if _load(fd, image, "", replacing=True).get("export") is True:
+                    return
+        except (OSError, KeyError, TypeError, ValueError, RecursionError):
+            pass
+        raise util.KiwiError("This file already has a media record. Choose another file with --out.")
+
+
 def record(root, host, path, files=(), made=None, keep=DEFAULT, *, export=False):
     """Call under the build lock. Only include the paths actually produced by this invocation."""
     folder, image = os.path.split(os.path.abspath(path))
@@ -175,7 +208,7 @@ def record(root, host, path, files=(), made=None, keep=DEFAULT, *, export=False)
             except FileNotFoundError:
                 pass
             else:
-                _load(fd, image, "" if folder == root else host)   # never overwrite somebody else's note
+                _load(fd, image, "" if folder == root else host, replacing=True)
             stamp = _fingerprint(fd, image)
             if not stamp:
                 return
@@ -196,14 +229,19 @@ def record(root, host, path, files=(), made=None, keep=DEFAULT, *, export=False)
         util.warn("Kiwi could not date %s (%s)." % (path, str(e) or "invalid note"))
 
 
-def created(path):
+def created(path, root=None):
     folder, image = os.path.split(os.path.abspath(path))
-    root, host = os.path.split(folder)
-    if not image.startswith(host + "."):
-        root, host = folder, ""
+    parent, host = os.path.split(folder)
+    if root is not None:
+        root = os.path.abspath(root)
+        if folder == root:
+            parent, host = root, ""
+        elif parent != root:
+            return
     try:
-        with _directory(root, host) as fd:
-            data = _load(fd, image, host)
+        # Without an explicit root, check both folders even for a custom export name.
+        with _directory(parent, host) as fd:
+            data = _load(fd, image, host if root is not None or image.startswith(host + ".") else "")
             saved = data["files"][image]
             if _identity(fd, image) == saved[:5] or _matches(fd, image, saved):
                 return data["made"]
@@ -273,7 +311,7 @@ def _legacy(fd, host, image, now, days):
         if not source:
             return
         files = {p: _fingerprint(fd, p) for p in [image, *markers]}
-        if not all(files.values()) or files[image][:5] != stamp:
+        if not all(files.values()) or files[image][:5] != stamp or not _legacy_markers(image, files):
             return
         if rec and image == base and stamp[2] <= 2 * _SAMPLE and files[image][-1] != rec["sha256"]:
             return
@@ -281,25 +319,23 @@ def _legacy(fd, host, image, now, days):
 
 
 def _due(fd, note, data, now, days):
-    # Allow a long absence, but require a second observation after a large jump.
     changed = days is not None and days != data["days"]
     if changed:
         data["days"] = days
-    if not data["days"]:
-        if changed:
-            _save(fd, note, data)
-        return False
     elapsed = now - data["seen"]
-    if elapsed < 0 or elapsed > 30 * DAY:
-        data.update(seen=now, wait=now + 3600)
-        _save(fd, note, data)
-        return False
-    if now < data.get("wait", 0):
-        return False
-    if now >= data["made"] + data["days"] * DAY:
-        return True
-    if changed or elapsed >= DAY:
-        data.update(seen=now)
+    deadline = data["made"] + data["days"] * DAY
+    if data["days"] and now >= deadline:
+        # Only a look after the deadline can start the hour.
+        wait = data.get("wait", 0)
+        if elapsed >= 0 and wait - 3600 >= deadline:
+            return now >= wait
+        if 0 <= elapsed <= DAY and not wait:
+            return True
+        data["wait"] = now + 3600
+    else:
+        data.pop("wait", None)
+    if changed or elapsed:
+        data["seen"] = now
         _save(fd, note, data)
     return False
 
@@ -444,8 +480,8 @@ def line(made, days):
     return "It will be deleted on %s." % util.at(made + days * DAY, "%-d %b") if days else "Kiwi keeps this file."
 
 
-def announce(fleet, path):
-    text = line(created(path), fleet.defaults.get("install_media_days", DEFAULT))
+def announce(fleet, path, root=None):
+    text = line(created(path, root), fleet.defaults.get("install_media_days", DEFAULT))
     if text:
         util.say(text)
 

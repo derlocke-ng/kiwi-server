@@ -141,6 +141,32 @@ class TestInstall(unittest.TestCase):
         self.assertIn(key, said)       # even after the control node has dropped its local copy
         self.assertIn("kiwi-server build", said)
 
+    def test_an_expired_iso_stays_until_a_confirmed_install_finishes(self):
+        client = provider()
+        iso = self.f.resolve_path("output/gate/gate.iso")
+        cli.mediaexpiry.record(self.f.resolve_path("output"), "gate", iso, made=1)
+        with mock.patch.object(sys.stdin, "isatty", return_value=False):
+            self.assertEqual(run(client, "vps", "install", self.path, "gate")[0], 1)
+        self.assertTrue(os.path.isfile(iso))
+        rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+        self.assertEqual(rc, 0, said)
+        client.upload_iso.assert_called_once()
+        self.assertFalse(os.path.exists(iso))
+
+    def test_only_the_image_is_locked_until_boot(self):
+        for target in ("ucore", "coreos-ram"):
+            with self.subTest(target=target):
+                cli.change_state(self.f, lambda s: s.clear())
+                util.write_text(self.path, util.read_text(self.path).replace("ucore", target))
+                self.fresh()
+                client = provider()
+                iso = self.f.resolve_path("output/gate/gate.iso")
+                client.upload_iso.side_effect = lambda *a, **kw: kiwi_test.check_media_lock(self, iso, True)
+                client.power.side_effect = lambda sid, on: kiwi_test.check_media_lock(self, iso, not on)
+                rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+                self.assertEqual(rc, 0, said)
+                client.upload_iso.assert_called_once()
+
     def test_disk_boot_no_longer_needs_the_local_image(self):
         client = provider()
         def poll(sid):
@@ -827,7 +853,7 @@ class TestInstall(unittest.TestCase):
                 with self.assertRaisesRegex(util.KiwiError, "gate.iso no longer matches"):
                     installmod.check_attached(h.fleet, client, 7, restart=True)
 
-    def test_cleanup_waits_until_the_provider_is_done(self):
+    def test_cleanup_waits_until_the_last_media_check(self):
         from kiwiserver import mediaexpiry
         client = provider()
         root = self.f.resolve_path("output")
@@ -837,12 +863,12 @@ class TestInstall(unittest.TestCase):
 
         def check(*args, **kw):
             mediaexpiry.sweep(root, now=later)
-            self.assertTrue(os.path.isfile(path))
+            mediaexpiry.sweep(root, now=later + 3600)
+            self.assertEqual(os.path.isfile(path), not client.attach_iso.called)
         client.upload_iso.side_effect = check
         client.power.side_effect = check
         rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
         self.assertEqual(rc, 0, said)
-        mediaexpiry.sweep(root, now=later)
         self.assertFalse(os.path.exists(path))
 
     def test_a_change_during_upload_stops_before_power_off(self):

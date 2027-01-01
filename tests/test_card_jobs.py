@@ -34,7 +34,7 @@ class Jobs(unittest.TestCase):
 import sys, types
 sys.path.insert(0, %r)
 from kiwiserver import cli, card
-fleet = types.SimpleNamespace(data={}, hosts={"fig": None}, dir=%r, select=lambda names: [types.SimpleNamespace(target='armbian', name=names[0])])
+fleet = types.SimpleNamespace(raw={}, hosts={"fig": None}, dir=%r, select=lambda names: [types.SimpleNamespace(target='armbian', name=names[0])])
 cli.load = lambda *a, **k: (fleet, None, None)
 cli.save_store = lambda args, busy=None: True
 cli.remote.reach = lambda host: host.name
@@ -86,8 +86,41 @@ sys.exit(cli.main(sys.argv[1:]))
         with self.assertRaises(util.KiwiError):
             self.c.argv("card", ["loquat", "lime"], CARD, "seen-" + self.mark)
 
+    def test_card_keeps_an_expired_image_from_the_question_through_the_write(self):
+        from kiwiserver import mediaexpiry
+        root = os.path.join(self.folder, "output")
+        util.write_text(self.path, "hosts: {loquat: {target: armbian, armbian: {board: odroidm1}}}\n")
+        mediaexpiry.record(root, "loquat", self.image, made=1)
+        argv = ["card", self.path, "loquat", CARD]
+
+        def confirm(question):
+            mediaexpiry.sweep(root)
+            self.assertTrue(os.path.isfile(self.image))
+            return "sda"
+
+        def write(drive, chunks, total, **kw):
+            mediaexpiry.sweep(root)
+            self.assertTrue(os.path.isfile(self.image))
+            self.assertEqual(b"".join(chunks), b"i" * MB)
+            return self.sha
+
+        with mock.patch.object(card, "here", return_value=self.look), mock.patch.object(card, "write_here", write), \
+                mock.patch.object(util, "say"), mock.patch.object(util, "error"), mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                mock.patch("builtins.input", side_effect=confirm) as ask, mock.patch.object(card, "_checked_image", wraps=card._checked_image) as check:
+            self.assertEqual(cli.main(argv), 0)
+            ask.assert_called_once()
+            check.assert_called_once()
+        self.assertFalse(os.path.exists(self.image))
+
+    def test_an_unconfirmed_card_never_checks_expiry(self):
+        util.write_text(self.path, "hosts: {loquat: {target: armbian, armbian: {board: odroidm1}}}\n")
+        with mock.patch.object(sys.stdin, "isatty", return_value=False), mock.patch.object(util, "error"), \
+                mock.patch.object(cli.mediaexpiry, "local") as cleanup:
+            self.assertEqual(cli.main(["card", self.path, "loquat", CARD]), 1)
+            cleanup.assert_not_called()
+
     def test_cli_build_sum_cannot_be_overridden(self):
-        fleet = mock.Mock(dir=self.folder, path=self.path, data={})
+        fleet = mock.Mock(dir=self.folder, path=self.path, raw={})
         board = mock.Mock(target="armbian", cfg={"armbian": {}})
         board.name = "loquat"
         fleet.select.return_value = [board]
@@ -102,7 +135,7 @@ sys.exit(cli.main(sys.argv[1:]))
     def test_command_refuses_a_reader_without_python_before_sending_the_image(self):
         import contextlib
         import io
-        fleet = mock.Mock(dir=self.folder, data={})
+        fleet = mock.Mock(dir=self.folder, raw={})
         board = mock.Mock(target="armbian", cfg={"armbian": {}})
         board.name = "loquat"
         reader = mock.Mock()

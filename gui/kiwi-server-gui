@@ -11852,7 +11852,7 @@ class Window(Adw.ApplicationWindow):
         media = self.desk_media_file(name)
         if media:
             v.update(media_here=os.path.getsize(media), media_here_old=self.desk_media_old(name, media),
-                     media_here_deletion=mediaexpiry.line(mediaexpiry.created(media), mediaexpiry.setting(self.doc.path)))
+                     media_here_deletion=mediaexpiry.line(mediaexpiry.created(media, os.path.dirname(media)), mediaexpiry.setting(self.doc.path)))
         if v["on_vpn"] and not self.locked():       # its VPN groups, and the ones there are (vpn_group_form)
             v.update(vpn=self.vpn_row(name),
                      groups=self.vpn_choices(), exits=(self.fleet_info or {}).get("group_exits"))

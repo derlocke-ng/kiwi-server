@@ -73,3 +73,30 @@ class Workers:
                 t.cancel()
             if t.ident is not None:
                 t.join()
+
+
+def check_build_free(path):
+    """Another builder and another reader can work while the image is in use."""
+    import fcntl
+    root = os.path.dirname(os.path.dirname(path))
+    folder = os.open(root, os.O_DIRECTORY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(folder)
+    lock = os.path.join(root, ".build-" + os.path.basename(os.path.dirname(path)))
+    if os.path.exists(lock):
+        with open(lock) as build:
+            fcntl.flock(build, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def check_media_lock(test, path, reading):
+    import fcntl
+    check_build_free(path)
+    with open(path, "rb") as image:
+        fcntl.flock(image, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if reading:
+            with test.assertRaises(BlockingIOError):
+                fcntl.flock(image, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            fcntl.flock(image, fcntl.LOCK_EX | fcntl.LOCK_NB)

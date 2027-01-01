@@ -1048,21 +1048,28 @@ def write(path, ident, tgt="", where="this computer", seen_as="", typed="", sha2
     SSH; `where`: its name, as the refusals say it). Looked at again first (drives(): refused, not as shown (`seen_as`), its
     name not typed (`typed`) where it has to be), the image checked against the build's SHA-256 (`sha256`). Returns
     {drive, raw: the SHA-256 written and read back, sum: the image file's, total: the bytes written}."""
-    with _checked_image(path, sha256) as (total, got_sum, chunks):
-        look = probe or ((lambda: probe_on(tgt)) if tgt else here)
-        seen_now = look()
-        if seen_now is None:
-            raise KiwiError("the drives of %s could not be listed (lsblk): nothing was written" % where)
-        d = pick(drives(*seen_now, known=known, need=total), ident)
-        allowed(d, seen_as, typed)
-        if tgt:
-            raw = write_on(tgt, d, chunks, total, progress, popen=popen, known=known, typed=typed)
-        else:
-            def again():
-                now = look()
-                allowed(pick(drives(*(now or ("", {})), known=known, need=total), ident), seen(_unmounted(d)), typed)
-            raw = write_here(d, chunks, total, bus=bus, progress=progress, again=again)
-        return {"drive": d, "raw": raw, "sum": got_sum, "total": total}
+    with _checked_image(path, sha256) as checked:
+        return write_open(checked, ident, tgt, where, seen_as, typed, known, progress, bus, probe, popen)
+
+
+def write_open(checked, ident, tgt="", where="this computer", seen_as="", typed="", known=None, progress=None, bus=None,
+               probe=None, popen=subprocess.Popen):
+    """Write from the image held open since the drive was shown."""
+    total, got_sum, chunks = checked
+    look = probe or ((lambda: probe_on(tgt)) if tgt else here)
+    seen_now = look()
+    if seen_now is None:
+        raise KiwiError("the drives of %s could not be listed (lsblk): nothing was written" % where)
+    d = pick(drives(*seen_now, known=known, need=total), ident)
+    allowed(d, seen_as, typed)
+    if tgt:
+        raw = write_on(tgt, d, chunks, total, progress, popen=popen, known=known, typed=typed)
+    else:
+        def again():
+            now = look()
+            allowed(pick(drives(*(now or ("", {})), known=known, need=total), ident), seen(_unmounted(d)), typed)
+        raw = write_here(d, chunks, total, bus=bus, progress=progress, again=again)
+    return {"drive": d, "raw": raw, "sum": got_sum, "total": total}
 
 
 def here():

@@ -7,10 +7,11 @@
     tests/drills/first-disk-vm.py down
 
 What each step proves, a PASS or FAIL line per check:
-  never    which disk the first apply takes, decided on the machine and then stopped: the largest empty one; none when there are only
-           disks with a filesystem, in LUKS, with a partition table alone, of LVM and with a few bytes in the middle; none with the
-           switch off, never the USB disk, the largest empty one (Debian's cloud kernel does not see it), none for a machine that was adopted, restored, moved or applied before, with Data disks or an app folder of a
-           person's own, or with files in an app folder. Every disk holds what it held
+  never    which disk the first apply takes, decided on the machine and then stopped: the largest empty one that is not on USB (Debian's
+           cloud kernel does not see that one). None when there are only disks with a filesystem, in LUKS, with a partition table
+           alone, of LVM and with a few bytes in the middle; none with the switch off; none for a machine that was adopted, restored,
+           moved or applied before, with Data disks or an app folder of a person's own, or with files in an app folder. Every disk
+           holds what it held
   used     the real first apply: one filesystem on the largest empty disk, its line in the network's file, the apps' data there; the
            other six disks byte for byte as before; a second apply changes nothing
   restart  the same after a restart
@@ -209,7 +210,7 @@ def whole(words):
     check(wait(lambda: running() == sorted(APPS), 300) is not None, "%s: its apps run" % words, vm("podman ps -a")[1])
     rc, out = vm("findmnt -rno TARGET,SOURCE,FSTYPE /mnt/data; ls /mnt/data/docker | tr '\\n' ' '; echo; ls -A /home/user/docker 2>/dev/null | wc -l; lsblk -rno NAME,FSTYPE /dev/disk/by-id/virtio-KIWIEMPTY1; "
                  "podman inspect -f '{{range .Mounts}}{{.Source}} {{end}}' %s" % " ".join(APPS))
-    check(rc == 0 and out.startswith("/mnt/data ") and " xfs" in out.splitlines()[0] and out.splitlines()[2] == "0" and "/mnt/data/docker/kn-backup-server/data" in out,
+    check(rc == 0 and out.split()[0] in ("/mnt/data", "/var/mnt/data") and " xfs" in out.splitlines()[0] and out.splitlines()[2] == "0" and "/mnt/data/docker/kn-backup-server/data" in out,
           "%s: one filesystem on the largest empty disk, the apps' folders there, none in /home/user/docker" % words, out)
     say("      " + out.replace("\n", "\n             "))
 

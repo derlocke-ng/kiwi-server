@@ -7517,6 +7517,11 @@ def cmd_apply(args):
                             change_state(fleet, lease_note)
                 if hasattr(system, "persistence"):
                     system.persistence().save(fleet, h, tgt)
+                if hasattr(system.media, "trust_own_key"):
+                    try:
+                        system.media.trust_own_key(h, tgt, book)
+                    except (KiwiError, OSError, ValueError) as e:       # (nothing changed: the next apply tries again)
+                        util.warn("%s: the SSH host key of its image still counts: %s" % (h.name, (str(e).splitlines() or [""])[-1][:200]))
             unlock.forget_images(h)
             if os.environ.get("KIWI_CONTROL_HOST") == h.name:
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key

@@ -7,6 +7,7 @@ import contextlib
 import contextvars
 import gzip
 import hashlib
+import hmac
 import os
 import re
 import select
@@ -79,6 +80,10 @@ def setup_opts(tgt):
     path = _SETUP_KEYS.get(address_of(tgt)) if tgt else None
     if not path:
         return []
+    return _only_known(path)
+
+
+def _only_known(path):
     return ["-o", "HostKeyAlias=kiwi-setup", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=%s" % path]
 
@@ -226,6 +231,19 @@ def _strict(opts):
     return ["-o", "StrictHostKeyChecking=yes"] + list(opts)
 
 
+def proves(tgt, key, timeout=30):
+    """Does a login there work when this is the only host key that counts? Nothing else may vouch for the machine, whatever this computer's
+    own ssh settings say."""
+    with tempfile.TemporaryDirectory(prefix="kiwi-key-") as work:
+        path = os.path.join(work, "known_hosts")
+        util.write_text(path, "kiwi-setup %s\n" % key, 0o600)
+        only = _only_known(path) + ["-o", "KnownHostsCommand=none", "-o", "VerifyHostKeyDNS=no"]       # (in front: ssh takes the first)
+        try:
+            return subprocess.run(["ssh"] + only + ssh_opts(tgt=tgt) + [tgt, "true"], capture_output=True, timeout=timeout).returncode == 0
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return False
+
+
 def run_ok(tgt, timeout=30):
     """Does a login there work, the host key checked as everywhere?"""
     argv = ["ssh"] + ssh_opts(tgt=tgt) + ["-o", "ConnectTimeout=10", tgt, "true"]
@@ -271,6 +289,38 @@ def _keys_at(address, path=None, hashed_only=False):
     r = subprocess.run(["ssh-keygen", "-F", address, "-f", path or KNOWN_HOSTS], capture_output=True, text=True)
     return [" ".join(x.split()[1:3]) for x in r.stdout.splitlines() if x.strip() and not x.startswith(("#", "@"))
             and (not hashed_only or x.startswith("|1|"))]
+
+
+def _is_one_of(entry, names):
+    """Is this entry of known_hosts one of these names? A hashed one is "|1|salt|HMAC-SHA1 of the name" (sshd(8))."""
+    if not entry.startswith("|1|"):
+        return entry in names
+    try:
+        salt, digest = (base64.b64decode(x) for x in entry[3:].split("|"))
+    except ValueError:
+        return False
+    return any(hmac.new(salt, n.encode(), "sha1").digest() == digest for n in names)
+
+
+def replace_key(names, old, new):
+    """Where `old` is on record for one of these names, `new` is from now on. Other names in the same line keep it, every other line stays."""
+    lines = util.read_text(KNOWN_HOSTS).splitlines()
+    out = []
+    for line in lines:
+        fields = line.split()
+        entries = fields[0].split(",") if len(fields) >= 3 and " ".join(fields[1:3]) == old else []
+        mine = [n for n in entries if _is_one_of(n, names)]
+        if not mine:
+            out.append(line)
+            continue
+        rest = [n for n in entries if n not in mine]
+        if rest:
+            out.append(" ".join([",".join(rest)] + fields[1:]))
+        now = "%s %s" % (",".join(mine), new)
+        if now not in lines and now not in out:
+            out.append(now)
+    if out != lines:
+        util.write_text(KNOWN_HOSTS, "\n".join(out) + "\n", 0o600)
 
 
 def forget(names):

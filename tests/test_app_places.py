@@ -62,6 +62,42 @@ def actions(x):
             yield from actions(item)
 
 
+class NetworkMenu(unittest.TestCase):
+    """The name at the top of Kiwi Server's sidebar: the networks this computer knows, and what makes another one (455)."""
+
+    def test_its_entries(self):
+        from kiwiserver import front
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [os.path.join(tmp, n, "fleet.yaml") for n in ("one", "two")]
+            for path, label in zip(paths, ("Zwei", "Berg")):
+                os.mkdir(os.path.dirname(path))
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("defaults: {network_label: %s, domain: home}\n" % label)
+            link = os.path.join(tmp, "link.yaml")
+            os.symlink(paths[0], link)
+            did = []
+            win = types.SimpleNamespace(doc=types.SimpleNamespace(path=link), activate_action=lambda name: did.append(name),
+                                        confirm_discard=lambda then: did.append("asked") or agreed, open_path=did.append)
+            bind(win, {"os": os, "uimod": ui}, "Window", "network_menu", "open_recent")
+            with mock.patch.object(front, "known_networks", return_value=paths):
+                got = win.network_menu()
+            line = got.index(None)
+            self.assertEqual([(e[1], e[2], e[4]) for e in got[:line]], [("Berg", "home", False), ("Zwei", "home", True)])
+            got[1][3]()                                     # the one that is open: nothing is read anew
+            self.assertEqual(did, [])
+            for agreed, then in ((True, ["asked", paths[1]]), (False, ["asked"])):      # (the other one: unsaved changes are asked about)
+                got[0][3]()
+                self.assertEqual(did, then)
+                did.clear()
+            self.assertEqual([e[1] for e in got[line + 1:]], ["Open fleet file…", "Start a new network…", "Join as controller…", "Restore network…"])
+            for e in got[line + 1:]:
+                e[3]()
+            self.assertEqual(did, ["win.open", "win.new", "win.join", "win.restore"])
+            win.doc.path = None                             # a computer that knows none yet
+            with mock.patch.object(front, "known_networks", return_value=[]):
+                self.assertEqual(len(win.network_menu()), 4)
+
+
 class AppPlaces(unittest.TestCase):
     def setUp(self):
         self.env = dict(os=os, urllib=urllib, json=json, CLASSIC_UI=False, uimod=ui, areasmod=areas, addone=addone, machtable=machtable,

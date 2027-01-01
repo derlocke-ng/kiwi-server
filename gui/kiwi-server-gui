@@ -92,6 +92,7 @@ popover.ks-popmenu > contents { padding: 6px; }
 .ks-popmenu-list { background: none; }
 .ks-popmenu-list > row { border-radius: 8px; }
 .ks-popmenu-name { font-weight: 600; }
+.ks-network > button { padding: 2px 8px; }
 row.ks-even { min-height: 58px; }
 .ks-section { font-size: .72em; font-weight: 700; opacity: .55; margin: 14px 10px 2px 10px; letter-spacing: .06em; }
 /* the Machines table: its counts (a click filters), its head, and an area's own bar inside the window */
@@ -5480,7 +5481,7 @@ def area_icon(name, dark):
 class PopMenu(Gtk.Popover):
     """A popup menu whose entries each have a name and one line, and a line drawing where it has one: the + in the
     corner, a machine's ⋮ and a row's ⋮, as the control page has them. `fill()` gives its entries each time it
-    opens: [(picture or None, name, line, then)], where `then` is what a click does, or a list of entries for a page of
+    opens: [(picture or None, name, line, then[, True for the one chosen now])], where `then` is what a click does, or a list of entries for a page of
     its own (with its title as `then[0]`), and None leaves the entry greyed out; an entry None is a line between."""
 
     def __init__(self, fill):
@@ -5496,7 +5497,7 @@ class PopMenu(Gtk.Popover):
             self.stack.remove(child)
         entries = self.fill() or []
         self.stack.add_named(self.page(None, entries), "main")
-        for _pic, name, _line, then in [e for e in entries if e]:
+        for _pic, name, _line, then in [e[:4] for e in entries if e]:
             if isinstance(then, (list, tuple)):
                 self.stack.add_named(self.page(then[0], then[1:]), self.key(name))
         self.stack.set_visible_child_name("main")
@@ -5527,7 +5528,7 @@ class PopMenu(Gtk.Popover):
                 lb.append(Gtk.ListBoxRow(child=Gtk.Separator(margin_top=3, margin_bottom=3), activatable=False, selectable=False))
                 thens.append((None, None))
                 continue
-            pic, name, line, then = entry
+            pic, name, line, then = entry[:4]
             row = Gtk.ListBoxRow(activatable=then is not None, sensitive=then is not None)
             row.ks_name = name
             inner = Gtk.Box(spacing=12, margin_top=6, margin_bottom=6, margin_start=6, margin_end=8)
@@ -5542,6 +5543,8 @@ class PopMenu(Gtk.Popover):
             inner.append(words)
             if isinstance(then, (list, tuple)):
                 inner.append(Gtk.Image(icon_name="go-next-symbolic", valign=Gtk.Align.CENTER, css_classes=["dim-label"]))
+            if entry[4:] == (True,):    # (the one of a choice that holds now)
+                inner.append(Gtk.Image(icon_name="object-select-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Open now"))
             row.set_child(inner)
             lb.append(row)
             thens.append((name, then))
@@ -8225,6 +8228,29 @@ def person_menu(me, side, **then):
     return [(None, title, line, then[do.replace("-", "_")]) for title, line, do in (uimod.logged_in(me, side) or {"menu": []})["menu"]]
 
 
+class NetworkButton(Gtk.MenuButton):
+    """The network at the top of the sidebar: its name, its control node, and the menu of the networks this computer knows."""
+
+    def __init__(self, fill):
+        super().__init__(popover=PopMenu(fill), css_classes=["flat", "ks-network"])
+        self.name = Gtk.Label(ellipsize=3, css_classes=["title"])
+        self.sub = Gtk.Label(ellipsize=3, css_classes=["subtitle"])
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        words.append(self.name)
+        words.append(self.sub)
+        line = Gtk.Box(spacing=6)
+        line.append(words)
+        line.append(Gtk.Image(icon_name="pan-down-symbolic", css_classes=["dim-label"]))
+        self.set_child(line)
+
+    def set_title(self, text):
+        self.name.set_label(text)
+
+    def set_subtitle(self, text):
+        self.sub.set_label(text)
+        self.sub.set_visible(bool(text))
+
+
 def person_button(fill):
     """The person at the foot of the sidebar, in one line: picture, name, role, and the menu. `name_it(name, role)` says who."""
     line = Gtk.Box(spacing=8)
@@ -9038,19 +9064,13 @@ class Window(Adw.ApplicationWindow):
             act = Gio.SimpleAction(name=name)
             act.connect("activate", lambda _a, _p, cb=cb: cb())
             self.add_action(act)
-        act = Gio.SimpleAction(name="open-recent", parameter_type=GLib.VariantType.new("s"))
-        act.connect("activate", lambda _a, p: self.open_recent(p.get_string()))
-        self.add_action(act)
 
         # ---- sidebar ----
-        self.recent_menu = Gio.Menu()
         menu = Gio.Menu()
         section = Gio.Menu()
         for item in uimod.main_menu("app"):
             if item is None:
                 menu.append_section(None, section)
-                if menu.get_n_items() == 1:
-                    menu.append_section("Recent", self.recent_menu)
                 section = Gio.Menu()
             else:
                 title, do, _on = item
@@ -9080,7 +9100,9 @@ class Window(Adw.ApplicationWindow):
         self.side_stack.add_named(Gtk.ScrolledWindow(child=self.found, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER), "found")
         side_tb = Adw.ToolbarView(content=self.side_stack)
         side_hb = Adw.HeaderBar(show_title=True)
-        self.title = Adw.WindowTitle(title="Kiwi Server", subtitle="no network open")
+        self.title = NetworkButton(self.network_menu)
+        self.title.set_title("Kiwi Server")
+        self.title.set_subtitle("no network open")
         side_hb.set_title_widget(self.title)
         side_hb.pack_start(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu", primary=True))
         # the + in the corner: one menu of what to add (areas.ADD, the same on the control page), each entry to the
@@ -9319,7 +9341,6 @@ class Window(Adw.ApplicationWindow):
             if rc == 0 and out.strip().startswith("{"):
                 self.name_pools = json.loads(out)
         run_cli_then(self.cli, ["names"], names)
-        self.rebuild_recent(load_recent())
         self.show_scope(None)
         self.set_actions_sensitive()
 
@@ -9369,16 +9390,21 @@ class Window(Adw.ApplicationWindow):
             self.open_path(f.get_path())
         dlg.open(self, None, done)
 
+    def network_menu(self):
+        """The networks this computer knows, by name; then what makes another one."""
+        from kiwiserver import front
+        now = os.path.realpath(self.doc.path) if self.doc.path else ""
+        out = []
+        for n in front.named(front.known_networks()):
+            here = os.path.realpath(n["path"]) == now
+            out.append((None, n["name"], n["line"], (lambda: None) if here else (lambda p=n["path"]: self.open_recent(p)), here))
+        add = [(None, title, "", lambda do=do: self.activate_action("win." + do)) for title, do, _on in
+               [i for i in uimod.main_menu("app") if i] if do in ("new", "join", "restore", "open")]
+        return out + [None] * bool(out) + add
+
     def open_recent(self, path):
         if self.confirm_discard(lambda: self.open_path(path)):
             self.open_path(path)
-
-    def rebuild_recent(self, paths):
-        self.recent_menu.remove_all()
-        for p in paths[:8]:
-            item = Gio.MenuItem.new(tilde(p), None)
-            item.set_action_and_target_value("win.open-recent", GLib.Variant.new_string(p))
-            self.recent_menu.append_item(item)
 
     def move_dialog(self):
         """How to manage the network from another computer: two ways, said plainly."""
@@ -9873,7 +9899,6 @@ class Window(Adw.ApplicationWindow):
         self.current_scope = None
         recent = [path] + [p for p in load_recent() if p != path]
         save_recent(recent)
-        self.rebuild_recent(recent)
         if was is None:                     # another network: what was changed and not saved in the one before is not its
             self.area_dirty.clear()
             for holder in self.area_bins.values():

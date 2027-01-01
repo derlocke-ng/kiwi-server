@@ -556,7 +556,8 @@ class TestAppSave(unittest.TestCase):
         win.writing.return_value = ""
         win.save_on_node.return_value = ("file", "")
         env = dict(self.ns, tilde=lambda p: p, KiwiError=KiwiError, network_zone=lambda path: None, controlsync=controlsync,
-                   load_recent=list, save_recent=lambda paths: None, gui_conf=dict, FLEET="fleet", time=mock.Mock())
+                   load_recent=list, save_recent=lambda paths: None, gui_conf=dict, FLEET="fleet", time=mock.Mock(),
+                   mediaexpiry=mock.Mock())
         bind(win, env, "Window", "open_path", "mark_dirty", "update_title", "set_busy", "save", "note_saved")
         def check(title, subtitle, path):
             win.title.set_title.assert_called_with(title)

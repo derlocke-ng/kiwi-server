@@ -360,6 +360,30 @@ class TestDefaultNetwork(Home):
         with self.assertRaisesRegex(KiwiError, "knows 2"):
             self.rewrite("logins")
 
+    def test_the_networks_by_name(self):
+        """Kiwi Server's menu at the top: the Network name, without one the domain, else the folder (455)."""
+        def made(folder, text, **files):
+            path = os.path.join(self.home, folder, "fleet.yaml")
+            os.makedirs(os.path.join(os.path.dirname(path), "secrets") if files.get("open") else os.path.dirname(path))
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            if files.get("store"):
+                open(os.path.join(os.path.dirname(path), "secrets.age"), "w").close()
+            return path
+        made("kiwi", "defaults: {network_label: Kanzlei Berg, domain: berg.internal}\n", store=True, open=True)
+        made("kiwi-2", "defaults: {domain: home}\n", store=True)
+        made("kiwi-3", "defaults: {network_label: 7, domain: [a, b]}\n")
+        made("kiwi-4", "hosts: [\n")
+        made("kiwi-5", "- a list\n", store=True)
+        twin = made("kiwi-6", "defaults: {network_label: Kanzlei Berg, domain: two.internal}\n")
+        got = front.named(front.known_networks())
+        self.assertEqual([(r["name"], r["line"]) for r in got], [
+            ("7", ""), ("home", "Store closed"), ("Kanzlei Berg", "~/kiwi-6/fleet.yaml · two.internal"),
+            ("Kanzlei Berg", "~/kiwi/fleet.yaml · berg.internal · Store open"), ("kiwi-4", ""), ("kiwi-5", "Store closed")])
+        self.assertEqual(got[2]["path"], twin)
+        self.assertEqual(front.named([os.path.join(self.home, "gone", "fleet.yaml")])[0]["name"], "gone")
+        self.assertEqual(front.named([]), [])
+
     def test_none_known_says_how_to_name_or_make_one(self):
         rc, out, err = self.main("status")
         self.assertEqual(rc, 2)

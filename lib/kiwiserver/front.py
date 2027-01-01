@@ -175,6 +175,30 @@ def known_networks():
     return out
 
 
+def named(paths):
+    """What a list of networks says of each: [{path, name, line}] by name. The name is the Network name, without one its domain, else its
+    folder; the line says its domain and whether its secret store is open here, and the file where two have one name."""
+    import yaml
+    out = []
+    for path in paths:
+        folder = os.path.dirname(os.path.abspath(path))
+        try:
+            with open(path, encoding="utf-8") as f:
+                defaults = (yaml.safe_load(f) or {}).get("defaults") or {}
+            label, domain = (str(v).strip() if isinstance(v, (str, int)) and v else "" for v in map(defaults.get, ("network_label", "domain")))
+        except (OSError, ValueError, AttributeError, yaml.YAMLError):
+            label = domain = ""
+        store = ("Store open" if os.path.isdir(os.path.join(folder, "secrets")) else "Store closed"
+                 if os.path.isfile(os.path.join(folder, "secrets.age")) else "")
+        name = label or domain or os.path.basename(folder)
+        out.append({"path": path, "name": name, "line": " · ".join(x for x in (domain if name != domain else "", store) if x)})
+    names = [r["name"] for r in out]
+    for r in out:
+        if names.count(r["name"]) > 1:
+            r["line"] = " · ".join(x for x in (where(r["path"]), r["line"]) if x)
+    return sorted(out, key=lambda r: (r["name"].lower(), r["path"]))
+
+
 def where(path):
     """A network's fleet file as a person reads it wherever they stand: from ~, else in full."""
     p, home = os.path.abspath(path), os.path.expanduser("~")

@@ -412,6 +412,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
             "luks_disk": bool(listed.get("luks_disk")), "luks_waits": bool(listed.get("luks_waits")),    # New LUKS password…
             "opens": listed.get("opens") or "",                   # how its disk opens at boot (cli.disk_opens)
+            "unlock_sent": bool(listed.get("unlock_sent")),       # after a person's Reboot the control node sends its LUKS password
             # added with the Debian it runs: waits for its adoption, or for its first apply after it (machtable)
             "adopts": machtable.not_adopted(listed) and phase != "invalid", "adopted": machtable.not_set_up(listed),
             "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
@@ -2197,7 +2198,7 @@ def machine_cells(m, net, now, masters):
         ("never", "bad") if b else ("–", "")
     return {"name": m["name"], "go": "/hosts/%s" % m["name"], "tick": m["phase"] not in machtable.FRESH, "tags": more,
             # for the question before Reboot: its disk waits for its LUKS password after; the control page goes with it
-            "waits": m["x"]["opens"].startswith("by a person"), "control": "control" in m["modules"],
+            "waits": m["x"]["opens"].startswith("by a person") and not m["x"].get("unlock_sent"), "control": "control" in m["modules"],
             # for the bar's Power on: it does not answer, and whether a packet wakes it, or why not (wake.able)
             "away": away, "wakes": away and bool(wakes["can"]),
             "why": {"line": wakes["line"] or NO_WAKE, "go": settings_at(m["name"], wakes["go"]) if wakes.get("go") else "",

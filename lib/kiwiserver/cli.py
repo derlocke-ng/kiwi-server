@@ -16708,6 +16708,29 @@ def _unlocking(args, host):
             and bool(os.environ.get("KIWI_CONTROL_JOB")) and _sends_password(host))
 
 
+def _sent_later(args, host):
+    """Does the question say that the control node sends the password: this is its copy, or the restart goes there (reboot_at_control)."""
+    return (args.action == "restart" and not args.ssh and not getattr(args, "no_unlock", False) and _sends_password(host)
+            and (bool(os.environ.get("KIWI_CONTROL_HOST")) or to_control_node(host.fleet.dir)))
+
+
+def reboot_at_control(fleet, host, at=""):
+    """A person's Reboot is the control node's job wherever one answers: it sends the LUKS password afterwards (unlock_too), and its
+    Activity names the person. True: done there. False: done here, as this is the control node or its machine, the network has
+    none, or it does not answer. Its refusal is raised: nothing goes around it."""
+    from . import controlsync
+    if not to_control_node(fleet.dir) or agentmod.control_host(fleet) is host:
+        return False
+    try:
+        controlsync.api_for(fleet.dir, timeout=20)
+    except KiwiError as e:
+        util.warn("%s is rebooted from here: %s" % (host.name, str(e).splitlines()[-1]))
+        return False
+    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "reboot", [host.name], None, at=at, bare=True):
+        sys.exit(1)
+    return True
+
+
 def reboot_several(args, fleet, roles, ms, hosts):
     """Several machines rebooted one after the other (careful.reboot): on the control node, where the network has one."""
     from . import power as powermod
@@ -16718,7 +16741,8 @@ def reboot_several(args, fleet, roles, ms, hosts):
     for e in check(fleet, roles, ms, hosts, strict=False):      # (nothing is written: a wrong setting is no reason to stay up)
         util.warn(e)
     names, me = [h.name for h in hosts], agentmod.control_host(fleet)
-    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person") and not _unlocking(args, h)],
+    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person") and not _unlocking(args, h)
+                                     and not _sent_later(args, h)],
                              control=me is not None and me.name in names)
     if args.porcelain:
         print(json.dumps({"hosts": names, "action": args.action, "what": [words]}))
@@ -16772,7 +16796,7 @@ def cmd_power(args):
     host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
-    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host))
+    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host), sends=_sent_later(args, host))
     if args.porcelain:
         print(json.dumps({"host": host.name, "action": args.action, "what": words}))
         return
@@ -16812,6 +16836,8 @@ def cmd_power(args):
             if bad:
                 raise KiwiError("%s is not %s: %s is not back (%s), and %s carries the network alone. Try again when %s is back."
                                 % (host.name, "switched off" if args.action == "off" else "restarted", name, "; ".join(bad), host.name, name))
+    if args.action == "restart" and not args.ssh and reboot_at_control(fleet, host, at="no-unlock" if skip else ""):
+        return
     if args.action == "off":
         # off on purpose: not gone. Nothing switches its parts away and nothing restarts it, until it answers again
         mark_off(fleet, host.name, True)

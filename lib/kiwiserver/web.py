@@ -3012,7 +3012,7 @@ def wants_json(request):
 # what the page hands ui.machine of a machine's listing, as the app hands it all of `list`'s (a key missing here is a
 # field the page shows empty while the app shows it: At boot on the Overview, 25 Dec 2026)
 LISTED = ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip",
-          "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready",
+          "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "unlock_sent", "provider", "ai", "offsite", "unbacked", "keep_ready",
           "standby", "address", "at_boot", "join_waiting")
 
 

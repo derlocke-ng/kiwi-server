@@ -18,8 +18,8 @@ def words(action, master=False, control=False, opens="", ssh=False, wake=None, r
     by itself" for every machine, also one whose disk then waits for its LUKS password, and for the control node's own
     machine, whose page (the only place with Unlock disk) goes with it. `wake`: wake.able's word on Power on, promised only
     where it has worked (27 Dec 2026: "Power on starts it again" stood before the first Power off of a board that no packet
-    woke). `self_unlock`: its TPM unlocks its disk. `sends`: the page's and Kiwi's Reboot, after
-    which the control node sends the LUKS password (a computer's own restart of one machine leaves that to a person)."""
+    woke). `self_unlock`: its TPM unlocks its disk. `sends`: a person's Reboot as the
+    control node's job, which sends the LUKS password (a restart that a computer does itself leaves that to a person)."""
     if action not in ACTIONS:
         raise KiwiError("off or restart")
     if self_unlock:
@@ -74,14 +74,14 @@ def several(names, waits=(), control=False):
                     + ([WAITS % ", ".join(waits)] if waits else []) + ([CONTROL] if control else []))
 
 
-def what(host, roles, action, self_unlock=False, unlocking=False):
+def what(host, roles, action, self_unlock=False, unlocking=False, sends=False):
     """[sentences]: what switching this machine off or restarting it means."""
     if action not in ACTIONS:
         raise KiwiError("off or restart")
     role = roles.get(host.role)
     return words(action, master=role is not None and role.node_type == "master",
                  control="control" in (host.modules or []) or os.environ.get("KIWI_CONTROL_HOST") == host.name,
-                 opens=unlock._way(host), ssh=bool((host.cfg.get("unlock") or {}).get("ssh")) and unlock.takes_password(host), unlocking=unlocking,
+                 opens=unlock._way(host), ssh=bool((host.cfg.get("unlock") or {}).get("ssh")) and unlock.takes_password(host), unlocking=unlocking, sends=sends,
                  wake=wakemod.able(host, wakemod.known(host.fleet).get(host.name)), rented=bool(host.provider()), self_unlock=self_unlock)
 
 

@@ -19,7 +19,11 @@
 #                                            control node on PREFIX-ctl (SUBNET.40) that runs this checkout; then these steps, on its page:
 #                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind
 #   LONE=1 tests/drills/disk-unlock-lab.sh lone media_disk down     the control node alone; a machine added on its page and installed from
-#                                            its media, with an empty second disk (Use empty disk): two VMs, 2 and 3 GB, about 40 minutes
+#                                            its media, with an empty second disk (Use empty disk): two VMs, 2 and 3 GB, about 25 minutes
+#   LONE=1 ... media_keep, then media_again media_busy media_noted media_no_ssh     the same machine's first contact as often as wanted, about 7
+#                                            minutes each: both VMs are kept right after the install. As it is; while another job has the control
+#                                            node; after the status check noted the machine; without SSH to it. media_code: this checkout's code on
+#                                            the kept control node. (PREFIX-kiwi is removed after `lone`: nothing here needs it then)
 #   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
@@ -1446,7 +1450,7 @@ step_net_up() {
         all=ctl:$CTL; vm_make ctl $CTL 2048 || return 1
         python3 -c 'import sys, yaml; p = sys.argv[1]; d = yaml.safe_load(open(p)); d["hosts"] = {k: v for k, v in d["hosts"].items() if k.endswith("-ctl")}; open(p, "w").write(yaml.safe_dump(d, sort_keys=False))' "$NL/fleet.yaml"
     else vm_make ctl $CTL 2048 && vm_make tang $T1 1024 && vm_make tang2 $T2 1024 || return 1; fi
-    for a in $(tr ' ' '\n' <<< "$all" | cut -d: -f2); do answers "$a" 300 || { check 1 "$a answers"; return 1; }; on "$a" "cloud-init status --wait >/dev/null 2>&1; true"; done
+    for a in $all; do a=${a#*:}; answers "$a" 300 || { check 1 "$a answers"; return 1; }; on "$a" "cloud-init status --wait >/dev/null 2>&1; true"; done
     for n in $all; do
         on "${n#*:}" "test -e /var/lib/kiwi-server/role.done" 2>/dev/null || nk_said adopt "$NL/fleet.yaml" "$P-${n%%:*}" --as "core@${n#*:}" --new-host-key --fingerprint "$(host "cat $D/seed-${n%%:*}/fingerprint")"
         check $? "$P-${n%%:*} is adopted and applied"
@@ -2126,18 +2130,19 @@ print(yaml.safe_load(open(fleet.path))['hosts'][P + '-n'].get('unlock'), '|', h(
     apply_page n; s=$(gone); check $? "one more Apply changes nothing ($s)"
 }
 
-step_media_disk() {
+media_made() {
     say "== Use empty disk from install media: a machine added on the page, with an empty second disk in it"
-    local ON_CTL=1 MC=n M=$N.50 s f t0 E=/dev/disk/by-id/virtio-KIWIEMPTY
+    local s f t0
     page post /machines/add preset=minimal parts_shown=1 modules=reverse-proxy modules=paste "address=$M" "name=$P-n" target=debian "gateway=$N.1" auto_data_disk=1
     s=$(kpy "
 import yaml
 h = yaml.safe_load(open(fleet.path))['hosts'][P + '-n']
 print(h.get('auto_data_disk'), h.get('mounts'), ','.join(h['node']['modules']))"); say "     its settings: $s"
     [[ $s == "True None "*paste* ]]; check $? "added with Use empty disk on, no data disk yet"
-    rings_on "hosts[P + '-n'].update(install={'on_done': 'poweroff'}, updates={'enabled': False}); hosts[P + '-n'].setdefault('debian', {})['kernel_arguments'] = ['console=tty0', 'console=ttyS0,115200n8']"
+    rings_on "hosts[P + '-n'].update(install={'on_done': 'poweroff'}, updates={'enabled': False}, disk='/dev/disk/by-id/virtio-SYSTEM'); hosts[P + '-n'].setdefault('debian', {})['kernel_arguments'] = ['console=tty0', 'console=ttyS0,115200n8']"
+    # (with `disk: auto` and two disks Debian's installer asks for the system disk at its console: docs/getting-started-reference.md)
     LINES_SAID=3 page run build $P-n; check $? "its install media are made on the control node"
-    f=$(on $CTL "podman exec kn-control sh -c 'find / -xdev -name \"$P-n*.iso\" 2>/dev/null | head -n 1'"); [ -n "$f" ] || { check 1 "where they are"; return 1; }
+    f=$(on $CTL "podman exec kn-control sh -c 'ls /run/kiwi/*/media/$P-n/$P-n.iso | head -n 1'"); [ -n "$f" ] || { check 1 "where they are"; return 1; }
     on $CTL "podman exec kn-control cat '$f'" | host "cat > $D/n.iso"
     room 3 || { check 1 "room on $VMHOST"; return 1; }
     host "set -e; cd $D; qemu-img create -q -f qcow2 n.qcow2 16G; qemu-img create -q -f qcow2 n-data.qcow2 3G
@@ -2148,24 +2153,114 @@ print(h.get('auto_data_disk'), h.get('mounts'), ','.join(h['node']['modules']))"
         setsid nohup python3 $D/con.py $D/n.serial $D/n.console $D/n.keys >/dev/null 2>&1 < /dev/null & echo \$! > $D/n.con.pid"; check $? "the VM $P-n starts from them, an empty second disk in it"
     t0=$(date +%s); s=; while [ $(($(date +%s) - t0)) -lt 3600 ]; do s=$(host "$V domstate $P-n" | head -n 1); [ "$s" = "shut off" ] && break; sleep 10; done
     [ "$s" = "shut off" ]; check $? "installed, switched off ($(($(date +%s) - t0)) s)"
-    host "$V detach-disk $P-n sda --config >/dev/null; rm -f $D/n.iso; kill \$(cat $D/n.con.pid) 2>/dev/null; rm -f $D/n.serial $D/n.keys; : > $D/n.console; $V start $P-n >/dev/null
+    host "$V detach-disk $P-n sda --config >/dev/null; rm -f $D/n.iso"
+}
+media_keep() {  # the control node (memory and disk) and the machine's two disks as they are before its first start: the media's id counts once there
+    host "set -e; cd $D; rm -rf keep; mkdir keep; $V save $P-ctl $D/keep/ctl.save >/dev/null; cp --reflink=auto ctl.qcow2 n.qcow2 n-data.qcow2 keep/; $V restore $D/keep/ctl.save >/dev/null"
+    check $? "the control node and the machine's disks are kept"; media_clock; }
+media_clock() { answers $CTL 60 && on $CTL "date -s @$(date +%s) >/dev/null"; check $? "the control node goes on, with the time of now"; }
+media_back() {  # both as they were kept
+    room 2 || { check 1 "room on $VMHOST"; return 1; }
+    host "$V destroy $P-n >/dev/null 2>&1; $V destroy $P-ctl >/dev/null 2>&1; set -e; cd $D; rm -f ctl.qcow2 n.qcow2 n-data.qcow2; cp --reflink=auto keep/ctl.qcow2 keep/n.qcow2 keep/n-data.qcow2 .; $V restore $D/keep/ctl.save >/dev/null"
+    check $? "the control node and the machine are back where they were kept"; media_clock; }
+media_start() { # its first start, the one-time LUKS password typed; what is in the old folder of the apps is watched from its first SSH answer
+    local s
+    room 3 || { check 1 "room on $VMHOST"; return 1; }
+    host "kill \$(cat $D/n.con.pid) 2>/dev/null; rm -f $D/n.serial $D/n.keys; : > $D/n.console; $V start $P-n >/dev/null
         setsid nohup python3 $D/con.py $D/n.serial $D/n.console $D/n.keys >/dev/null 2>&1 < /dev/null & echo \$! > $D/n.con.pid"
+    ssh-keygen -q -R $M -f "$L/secrets/known_hosts" >/dev/null 2>&1
     for s in $(seq 80); do console n 900 | grep -q "Please unlock disk" && break; sleep 3; done
-    sleep 4; on $CTL "podman exec kn-control cat /fleet/secrets/luks/$P-n.once; echo" | host "cat > $D/n.keys"
+    sleep 4
+    on $CTL "podman exec kn-control cat /fleet/secrets/luks/$P-n.once; echo" | host "cat > $D/n.keys.new && mv $D/n.keys.new $D/n.keys"
     answers $M 400; check $? "its first start, its one-time LUKS password typed"
-    t0=$(date +%s); s=; while [ $(($(date +%s) - t0)) -lt 1500 ]; do s=$(kpy "
+    [ -z "${1:-}" ] || "$1"                     # (what has to run at its first report, some seconds from here)
+    on $M "systemd-run -q --unit drill-watch sh -c 'while :; do [ -z \"\$(find /home/user/docker -type f 2>/dev/null | head -n 1)\" ] || date +%T.%N >> /run/drill-seen; sleep 0.3; done'"; check $? "the old folder of its apps is watched"; }
+media_set() { kpy "
 import yaml
 h = yaml.safe_load(open(fleet.path))['hosts'][P + '-n']
-print(h.get('auto_data_disk'), h.get('mounts'), h['node'].get('docker_dir'))"); [[ $s == True* ]] || break; sleep 10; done
-    say "     after $(($(date +%s) - t0)) s its settings say: $s"
-    [[ $s == "None ['/dev/disk/by-id/virtio-KIWIEMPTY /mnt/data xfs'] /mnt/data/docker" ]]; check $? "the control node took the empty disk at its first report, asked by nobody"
-    lone_whole() { [ "$(on $M "findmnt -no FSTYPE /mnt/data; { podman inspect -f '{{.State.Status}}' kn-paste || docker inspect -f '{{.State.Status}}' kn-paste; } 2>/dev/null; test -e /mnt/data/docker/kn-paste/conf.php && echo there; find /home/user/docker -type f 2>/dev/null | wc -l" | tr '\n' ' ')" = "xfs running there 0 " ]; }
-    s=$(within 1500 lone_whole); check $? "one filesystem on it, the app runs with its folder there, nothing in /home/user/docker ($s)"
+print(h.get('auto_data_disk'), h.get('mounts'), h['node'].get('docker_dir'))"; }
+media_job() {   # the control node's own job for the machine: STATE SECONDS-AFTER-THE-FIRST-REPORT it began and ended
+    on $CTL "podman exec kn-control sh -c 'cat /run/kiwi/*/jobs/*.json'" | python3 -c '
+import json, sys
+first, name, text, at, d = float(sys.argv[1]), sys.argv[2], sys.stdin.read(), 0, json.JSONDecoder()
+while at < len(text):
+    j, at = d.raw_decode(text, at)
+    while at < len(text) and text[at].isspace(): at += 1
+    if name in j["hosts"] and j["user"] == "control": print(j["state"], *[round(j[k] - first) if j.get(k) else "-" for k in ("asked", "started", "ended")])' "$1" "$P-n" | tail -n 1; }
+media_first() { # the seconds from its first report, and what it ran when
+    on $M "journalctl -b -o short-unix -u kiwi-agent.service | grep -m 1 Starting | sed 's/[. ].*//'"; }
+media_starts() { # the first start of each app's container: SECONDS after the first report
+    on $M "podman events --since 2h --stream=false --filter event=start --filter event=create --format json" | python3 -c '
+import json, sys
+seen = {}
+for x in sys.stdin:
+    if x.strip():
+        e = json.loads(x); n = e.get("Name") or ""
+        if n.startswith("kn-"): seen.setdefault(n, []).append("%s %d s" % (e["Status"], int(e["time"]) - int(float(sys.argv[1]))))
+print("; ".join("%s: %s" % (n, ", ".join(v)) for n, v in sorted(seen.items())))' "$1"; }
+media_whole() { [ "$(on $M "findmnt -no FSTYPE /mnt/data; podman inspect -f '{{.State.Status}}' kn-paste kn-nginx 2>/dev/null; test -e /mnt/data/docker/kn-paste/conf.php && echo there" | tr '\n' ' ')" = "xfs running running there " ]; }
+media_contact() {       # the first contact: the empty disk is taken before its role comes, and the apps never ran on the system disk
+    local s first ran
+    s=$(within 1500 media_whole); check $? "its apps run with their folders on the data disk ($s)"
+    first=$(media_first); ran=$(on $M "podman inspect -f '{{.State.StartedAt}}' kn-paste kn-nginx | sort | tail -n 1")
+    say "     first report $(date -d "@$first" +%T), the last app started $(($(date -d "${ran% *}" +%s) - first)) s after it"
+    say "     containers, from the first report: $(media_starts "$first")"
+    for s in $(seq 60); do [[ $(media_job "$first") == waiting* || $(media_job "$first") == running* ]] || break; sleep 5; done
+    s=$(media_job "$first"); say "     the control node's job (state; asked, began, ended in s after the first report): $s"; [[ $s == ok* ]]; check $? "it ended well"
+    s=$(media_set); say "     its settings: $s"; [[ $s == "None ['/dev/disk/by-id/virtio-KIWIEMPTY /mnt/data xfs'] /mnt/data/docker" ]]; check $? "the disk is taken, the switch used up"
+    ran=$(on $M "podman inspect -f '{{.Id}} {{.State.StartedAt}}' kn-paste kn-nginx")
+    sleep 200                   # (its agent hears of its role again once the job is over: the older one must not come over the applied one)
+    [ "$(on $M "podman inspect -f '{{.Id}} {{.State.StartedAt}}' kn-paste kn-nginx")" = "$ran" ] && media_whole; check $? "200 s after the job: the same containers, still on the data disk"
+    on $M "journalctl -b -o short -u kiwi-agent.service | grep 'runs the pieces\|pieces wait' | tail -n 4" | sed 's/^/     /'
+    s=$(on $M "cat /run/drill-seen 2>/dev/null | wc -l; find /home/user/docker -type f 2>/dev/null | wc -l; systemctl is-active drill-watch" | tr '\n' ' '); [ "$s" = "0 0 active " ]; check $? "no file of an app was in /home/user/docker, at any time ($s)"
+    s=$(on $M "date -d \"\$(systemctl show -p ActiveEnterTimestamp --value mnt-data.mount)\" +%s"); say "     /mnt/data mounted $((s - first)) s after the first report"
+    s=$(media_starts "$s"); [[ $s == *kn-nginx*kn-paste* && $s != *" -"* ]]; check $? "no container was made before the data disk was mounted (from then: $s)"; }
+step_media_disk() {
+    local ON_CTL=1 MC=n M=$N.50 s E=/dev/disk/by-id/virtio-KIWIEMPTY
+    media_made && media_start || return 1
+    media_contact
     page jobs 8
     on $M "lsblk -no NAME,FSTYPE,MOUNTPOINT $E; cat /etc/kiwi-server/disks/details; df -h / /mnt/data | tail -n 2; findmnt -no SOURCE /"
     s=$(on $M "blkid -c /dev/null -o value -s UUID $E"); on $M "echo kept > /mnt/data/docker/proof; sync"
     LINES_SAID=3 apply_page n; [ "$(on $M "blkid -c /dev/null -o value -s UUID $E; cat /mnt/data/docker/proof" | tr '\n' ' ')" = "$s kept " ]; check $? "one more Apply: the same filesystem, the data on it"
 }
+step_media_keep() {     # made and installed once, for as many first contacts as wanted (media_again)
+    local ON_CTL=1 MC=n M=$N.50
+    media_made && media_keep; }
+step_media_code() {     # the kept control node with this checkout's code from now on
+    local ON_CTL=1 MC=n M=$N.50
+    media_back && own_control; check $? "the kept control node runs this checkout, its store open" || return 1
+    media_keep; }
+step_media_again() { local ON_CTL=1 MC=n M=$N.50; media_back && media_start && media_contact; }
+step_media_busy() {     # another job has the control node when the first report comes
+    local ON_CTL=1 MC=n M=$N.50 first s
+    media_back || return 1; media_busy() { (page run apply "$P-ctl" >/dev/null 2>&1 &); }
+    media_start media_busy || return 1
+    sleep 30; first=$(media_first); s=$(on $CTL "podman exec kn-control sh -c 'cat /run/kiwi/*/jobs/*.json'" | python3 -c '
+import json, sys
+text, first = sys.stdin.read().replace("}{", "}\n{"), float(sys.argv[1])
+js = [j for j in map(json.loads, text.split("\n")) if j["hosts"] == [sys.argv[2]] and j["action"] == "apply"]
+j = max(js, key=lambda j: j["started"] or 0); print(round(j["started"] - first), round((j["ended"] or first + 9999) - first))' "$first" "$P-ctl")
+    say "     the Apply on the control node began and ended (s after the first report): $s"; [ "${s% *}" -le 0 ] && [ "${s#* }" -ge 1 ]; check $? "it had the control node at the first report"
+    media_contact; }
+step_media_noted() {    # the status check found the machine, with the bare role from its media, before its first report
+    local ON_CTL=1 MC=n M=$N.50 first s
+    media_back || return 1; media_found() { kpy "cli.record_applied(fleet, P + '-n', only_new=True)"; }
+    media_start media_found || return 1
+    sleep 30; first=$(media_first); s=$(kpy "
+from kiwiserver import fleetstate
+print((fleetstate.read(fleet.dir).get('applied') or {}).get(P + '-n') or 0)")
+    say "     the state had it as applied $((s - first)) s after the first report"; [ "$s" -gt 0 ] && [ "$s" -lt "$first" ]; check $? "noted as applied before its first report"
+    media_contact; }
+step_media_no_ssh() {   # the control node cannot log in: the role still comes, and the apps run on the system disk
+    local ON_CTL=1 MC=n M=$N.50 s first
+    media_back || return 1; on $CTL "nft add table inet drill; for c in output forward; do nft add chain inet drill \$c \"{ type filter hook \$c priority -10; }\"; nft add rule inet drill \$c ip daddr $M tcp dport 22 drop; done"; check $? "the control node cannot reach its SSH"
+    media_start || return 1
+    lone_system() { [ "$(on $M "podman inspect -f '{{.State.Status}}' kn-paste kn-nginx 2>/dev/null; sed -n 's/^STACK_DIR=//p' /etc/kiwi-server/stack.env 2>/dev/null" | tr '\n' ' ')" = "running running /home/user/docker " ]; }
+    s=$(within 1800 lone_system); check $? "its role came, the apps run on the system disk ($s)"
+    first=$(media_first); say "     containers, from the first report ($(date -d "@$first" +%T)): $(media_starts "$first")"
+    say "     the control node's job (state; asked, began, ended in s after the first report): $(media_job "$first")"
+    say "     its settings: $(media_set)"; on $M "lsblk -no NAME,FSTYPE,MOUNTPOINT /dev/disk/by-id/virtio-KIWIEMPTY" | sed 's/^/     /'; }
 
 # ---- what to do -----------------------------------------------------------------------------------------------------------------
 case ${1:-} in
@@ -2188,6 +2283,6 @@ prove)
     for s in $STEPS; do "step_$s"; done
     say "$fails FAIL"; exit $fails ;;
 *)
-    if [ -n "${1:-}" ] && [[ " $STEPS core core_way core_index $NET_STEPS media_disk " == *" $1 "* ]]; then "step_$1"; say "$fails FAIL"; exit $fails; fi
+    if [ -n "${1:-}" ] && [[ " $STEPS core core_way core_index $NET_STEPS media_disk media_keep media_code media_again media_busy media_noted media_no_ssh " == *" $1 "* ]]; then "step_$1"; say "$fails FAIL"; exit $fails; fi
     echo "up, again, prove, down, steps, a step, or kiwi ARGS" >&2; exit 2 ;;
 esac

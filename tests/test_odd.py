@@ -115,7 +115,7 @@ class TestOdd(StoreBase):
         self.now += 20
         self.c.clock = lambda: self.now
         self.c._agent_keys = lambda: {name: "k"}
-        self.c._back = lambda name: None
+        self.c._back = lambda name, *a, **k: None
         when = str(sent or self.now)
         why = self.c.report(name, when, boot, machineagent.signature("k", name, when, boot, body), body)
         self.assertIn("a later time is here already", why) if late else self.assertIsNone(why)

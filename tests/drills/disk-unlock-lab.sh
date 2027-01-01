@@ -1445,7 +1445,7 @@ step_net_up() {
         all=ctl:$CTL; vm_make ctl $CTL 2048 || return 1
         python3 -c 'import sys, yaml; p = sys.argv[1]; d = yaml.safe_load(open(p)); d["hosts"] = {k: v for k, v in d["hosts"].items() if k.endswith("-ctl")}; open(p, "w").write(yaml.safe_dump(d, sort_keys=False))' "$NL/fleet.yaml"
     else vm_make ctl $CTL 2048 && vm_make tang $T1 1024 && vm_make tang2 $T2 1024 || return 1; fi
-    for a in $(tr ' ' '\n' <<< "$all" | cut -d: -f2); do answers "$a" 300 || { check 1 "$a answers"; return 1; }; on "$a" "cloud-init status --wait >/dev/null 2>&1; true"; done
+    for a in $all; do a=${a#*:}; answers "$a" 300 || { check 1 "$a answers"; return 1; }; on "$a" "cloud-init status --wait >/dev/null 2>&1; true"; done
     for n in $all; do
         on "${n#*:}" "test -e /var/lib/kiwi-server/role.done" 2>/dev/null || nk_said adopt "$NL/fleet.yaml" "$P-${n%%:*}" --as "core@${n#*:}" --new-host-key
         check $? "$P-${n%%:*} is adopted and applied"

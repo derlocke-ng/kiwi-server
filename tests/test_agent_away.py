@@ -360,13 +360,13 @@ class TestTheDisk(Agent):
 
     def test_an_os_image_that_starts_the_network_itself_needs_no_kernel_arguments(self):
         """With them every start waited for a network after the typed password too, and `bind` or the image before had set them."""
-        args = "root=UUID=0 rd.neednet=1 ip=dhcp quiet\n"
+        args = "root=UUID=0 rd.neednet=1 ip=dhcp quiet rd.neednet=1 ip=dhcp\n"           # (by the image and by its install media: a call takes one of each)
         for name in ("cmdline", "kargs"):
             self.w(name, args)
         self.w("bin/rpm-ostree", """#!/bin/sh
 [ "$*" != kargs ] || { cat %s/kargs; exit 0; }
 echo "$*" >> %s/did; [ ! -e %s/refuses ] || { echo busy >&2; exit 1; }
-echo root=UUID=0 quiet > %s/kargs
+sed -i 's/ rd.neednet=1//; s/ ip=dhcp//' %s/kargs
 """ % ((self.t,) * 4), 0o755)
         self.script = self.script.replace("/proc/cmdline", self.t + "/cmdline")
         self.run_agent()
@@ -381,7 +381,8 @@ echo root=UUID=0 quiet > %s/kargs
         for _ in range(3):                                          # (once, also before the restart that it counts from)
             self.later("kargs.tried", 90000)
             self.run_agent()
-        self.assertEqual((self.read("did").count("\n"), self.read("logged").count("its boot no longer waits for a network")), (2, 1))
+        self.assertEqual((self.read("did").count("\n"), self.read("logged").count("its boot no longer waits for a network")), (3, 1))
+        self.assertEqual(self.read("kargs"), "root=UUID=0 quiet\n")
 
     def test_an_os_image_without_the_part_gets_no_slot(self):
         """Clevis there asks for both slots in turn, the first time before there is a network: at home the public port opened the disk (lab)."""

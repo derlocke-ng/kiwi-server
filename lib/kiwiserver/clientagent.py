@@ -923,12 +923,16 @@ unlocked() {    # POLICY or an explicit request to unbind
 }
 away_stays="The disk keeps its previous binding for away from home: the new one does not open it."
 image_kargs() { # an OS image whose boot system starts the network itself (Kiwi Agent's part): without the two kernel arguments of the image before it,
-    # or of `bind`. With them every start waits for a network after the typed LUKS password too, 94 s with a cable that gives no address
+    # or of `bind`. With them every start waits for a network after the typed LUKS password too, over four minutes with a cable that gives no address
+    # (`bootc upgrade` takes them off, `rpm-ostree upgrade` leaves them). Set by the install media too, they are there twice, and one call takes one
+    local i
     : > "$st/kargs.tried"
-    [[ " $(rpm-ostree kargs 2>/dev/null) " == *" rd.neednet=1 "* ]] || return 0          # (gone already, from the next start on)
-    if rpm-ostree kargs --delete-if-present=rd.neednet=1 --delete-if-present=ip=dhcp >/dev/null 2>"$err"; then
-        say "its boot no longer waits for a network after the LUKS password, from its next start on"
-    else say "its boot still waits for a network without one: $(tail -n 1 "$err" | cut -c1-120)"; fi
+    for i in 1 2 3 4; do
+        [[ " $(rpm-ostree kargs 2>/dev/null) " =~ " "(rd\.neednet=1|ip=dhcp)" " ]] || {       # (gone already, from the next start on)
+            [ $i = 1 ] || say "its boot no longer waits for a network after the LUKS password, from its next start on"; return 0; }
+        rpm-ostree kargs --delete-if-present=rd.neednet=1 --delete-if-present=ip=dhcp >/dev/null 2>"$err" || break
+    done
+    say "its boot still waits for a network without one: $(tail -n 1 "$err" | cut -c1-120)"
 }
 away_image() { [ -e "$st/boot.none" ] || { command -v rpm-ostree >/dev/null 2>&1 && [ ! -d /run/kiwi-away ]; }; }
 away() {        # POLICY or nothing: its disk bound to its key behind the masters' public port, or unbound. Nothing answers for that key now (On

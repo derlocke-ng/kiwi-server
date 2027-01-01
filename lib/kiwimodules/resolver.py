@@ -408,10 +408,10 @@ def _network_warnings(host):
     for key, rings in (("tang.rings", tang.get("rings", {})), ("tang.public", tang.get("public", {})), ("vpn-server.local_rings", server.get("local_rings", {}))):
         for name, value in rings.items():
             port(key + "." + name, value)
-    for key in ("unlock_relay", "unlock_public"):
-        for value, dest in server.get(key, {}).items():
-            port("vpn-server." + key, value)
-            port("vpn-server.%s.%s" % (key, value), dest.rsplit(":", 1)[-1])
+    # The firewall takes no rule for a port that is none, and the whole VPN server stays closed. (unlock_public: its module's own checks)
+    for value, dest in server.get("unlock_relay", {}).items():
+        if None in (modmod._port_number(value), modmod._port_number(dest.rsplit(":", 1)[-1])):
+            raise KiwiError("%s: vpn-server.unlock_relay %s -> %s: use ports from 1 to 65535" % (host.hostname, value, dest))
 
     if "vip" in apps:
         vip = apps["vip"]

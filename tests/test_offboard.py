@@ -51,7 +51,7 @@ class WordsTest(unittest.TestCase):
             step = dict({"key": "account", "title": "Account", "state": "failed", "error": error, "disabled": 10}, **values)
             return ui._offboard_state("carla", {"steps": [step], "hand": []})[0]["rows"]
 
-        for waits in (None, []):
+        for waits in (None, [], ["fig/cloud"]):
             with self.subTest(waits=waits):
                 one, = rows(disabled=None, waits=waits)
                 self.assertNotIn("below", one["sub"])
@@ -62,8 +62,28 @@ class WordsTest(unittest.TestCase):
         for state in ("begun", "failed"):
             one, cloud, git = rows(state=state, waits=pending)
             self.assertIn("below", one["sub"])
+            self.assertEqual(one["info"], error)
             self.assertEqual([cloud["sub"], git["sub"]], ["Kiwi will retry on fig.", "Kiwi will retry on lime."])
         self.assertNotIn("below", rows(error="", waits=None)[0]["sub"])
+
+    def test_account_errors_keep_the_last_sentence(self):
+        error = ("Kiwi could not disable this account because the accounts machine did not answer. "
+                 "Check that the machine is running and connected to the network.")
+        step = dict(key="account", title="Account", state="failed", disabled=None, waits=[], error=error)
+        rows = ui._offboard_state("carla", {"steps": [step], "hand": []})[0]["rows"]
+        self.assertIn(error, str(rows))
+        self.assertNotIn("below", str(rows))
+
+    def test_a_long_list_of_signouts_is_shown_once(self):
+        hosts = ["fig", "mango", "lime"]
+        retry = " ".join("Kiwi will retry the sign-out in Nextcloud on %s." % h for h in hosts)
+        for state in ("begun", "failed"):
+            with self.subTest(state=state):
+                step = dict(key="account", title="Account", state=state, disabled=10, waits=[h + "/cloud" for h in hosts])
+                step["why" if state == "begun" else "error"] = retry
+                rows = ui._offboard_state("carla", {"steps": [step], "hand": []})[0]["rows"]
+                self.assertEqual(len(rows), 4)
+                self.assertEqual([str(rows).count(h) for h in hosts], [1, 1, 1])
 
     def test_what_the_log_says_they_saw(self):
         seen = offboard.knew("carla", ["carlas-pc"], self.LOG)

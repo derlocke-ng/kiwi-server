@@ -207,6 +207,12 @@ def own_word(host, app):
     return {"key": "own:%s/%s" % (host, app), "title": "Admin login: %s" % app, "why": "Set in the app: change it there", "do": "logins:%s" % host}
 
 
+def signout_words(waits):
+    """The retry list in the record. The page can show the same list as separate rows."""
+    return " ".join("Kiwi will retry the sign-out in %s on %s." % (peoplemod.TITLES.get(app, app), host)
+                    for host, _, app in (key.partition("/") for key in waits or [])) or "Kiwi will check the apps again."
+
+
 def leaving(recs):
     """Those of `recs` without an account, for Controllers: Accounts lists the others."""
     return [x for x in recs or [] if not any(s["key"] == "account" for s in x["steps"])]
@@ -682,13 +688,14 @@ class Offboarding:
             self.c.offboard_work.release()
         return started
 
-    def _step(self, name, key, only=None, **change):
+    def _step(self, name, key, only=None, hand=(), **change):
         """One step's change into the record as it is kept now (`only`: while it still is in that state)."""
         with self.c.offboard_lock:
             rec = self.under_way(name)
             s = next((s for s in (rec or {}).get("steps") or [] if s["key"] == key), None)
             if s is not None and (only is None or s["state"] == only):
                 s.update(change)
+                rec["hand"].extend(hand)
                 self._write(rec)
 
     def _access_left(self):
@@ -751,35 +758,57 @@ class Offboarding:
         """Read the background worker's receipts without waiting for any machine or holding the record lock."""
         now = int(self.c.clock())
         since = s.get("disabled", s.get("at", now))
+        confirmed = s["state"] == "ok" and "disabled" in s
+        opened, hand, actions = {}, [], {}
+        # A machine can disappear between the choice of a recipient and the first check.
+        waiting = set(s.get("waits") or [])
+        for step in rec["steps"]:
+            if step["key"].startswith("over:") and step["state"] not in SETTLED:
+                app, _, host = step["key"][5:].partition("@")
+                waiting.add("%s/%s" % (host, app))
         try:
             kept = fleetstate.read(self.c.fleet_dir, strict=True).get("people") or {}
             if peoplemod.enabled_again(kept, rec["name"], s.get("pid")):
                 self._step(rec["name"], "account", only=s["state"], state="failed", disabled=None, waits=[], at=now,
                            why="", error="The account was enabled again.")
                 return
-            if s["state"] == "ok" and "disabled" in s:
+            if confirmed:
                 return
             fleet, _, unknown = self.c.with_apps()
-            hosts = fleet.hosts.values()
+            hosts = [h for h in fleet.hosts.values() if h.name not in unknown]
             peoplemod.connected(fleet, hosts)
-            left = peoplemod.pending_ends(kept, peoplemod.apps(hosts), rec["name"], s.get("pid"), s.get("waits") or [])
+            left = peoplemod.pending_ends(kept, peoplemod.apps(hosts), rec["name"], s.get("pid"), waiting, opened)
+            for key, reason in opened.items():
+                host, _, app = key.partition("/")
+                if app == "vault" and reason == "byhand":
+                    left.remove(key)
+                    if not any(h["key"] == "end:" + key for h in rec["hand"]):
+                        hand.append({"key": "end:" + key, "title": peoplemod.TITLES[app], "done": False,
+                                     "why": "Disable the user on the admin page.",
+                                     "info": "The master password still works on %s. Set an admin token if the page is off." % host})
+                elif reason == "shared":
+                    actions[key] = "Check who uses this shared login."
+                elif reason.startswith("links "):
+                    actions[key] = "Close the public link." if reason == "links 1" else "Close the public links."
             if unknown and not left:
                 left = None
         except (KiwiError, OSError, ValueError, KeyError):
-            left = s.get("waits") or None
+            if confirmed:
+                return
+            left = sorted(waiting) or None
         change = dict(disabled=since, pid=s.get("pid", ""), waits=left, why="", error="")
+        if actions or s.get("actions"):
+            change["actions"] = actions
         if left == []:
             change.update(state="ok", at=s["at"] if s["state"] == "ok" and "at" in s else now)
         else:
-            why = " ".join("Kiwi will retry the sign-out in %s on %s." % (peoplemod.TITLES.get(app, app), host)
-                           for host, app in (key.split("/") for key in left or []))
-            why = why or "Kiwi will check the apps again."
+            why = signout_words(left)
             if now - since >= REPORT_WAIT:
                 change.update(state="failed", at=s.get("at", now), error=why)
             else:
                 change.update(state="begun", why=why)
-        if any(s.get(k) != v for k, v in change.items()):
-            self._step(rec["name"], "account", only=s["state"], **change)
+        if hand or any(s.get(k) != v for k, v in change.items()):
+            self._step(rec["name"], "account", only=s["state"], hand=hand, **change)
 
     def _role_groups(self, name):
         """The groups that give this account a role (may.GROUPS), as the accounts say it now: enabled again, it has none."""

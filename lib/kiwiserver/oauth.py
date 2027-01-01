@@ -103,6 +103,11 @@ def _owns(record, saved, app, name):
     return isinstance(record, dict) or not saved or assigned(saved, app, name) == client_name(app, name)
 
 
+def _arrived(record, status, saved, app, name):
+    """A record of an earlier release, and the file came with a move after it. While somebody still uses the client (a list) it is the copy left here."""
+    return not isinstance(status, list) and not _owns(record, saved, app, name)
+
+
 def rendered(host):
     """Keep only client names from the settings that went into this bundle."""
     return {app + ("/public" if public else ""): client for app in host.modules
@@ -191,7 +196,7 @@ def account(fleet, name, app, public=False):
         saved = _read(path)
         record = (fleetstate.read(fleet.dir).get(LEFT) or {}).get(key(name, app, public))
         status = _status(record, path)
-        if status is None or _back(status) or not _owns(record, saved, app, name):       # (the last: it came with a move, after that record)
+        if status is None or _back(status) or _arrived(record, status, saved, app, name):
             return saved
 
 
@@ -479,7 +484,7 @@ def _returned(fleet, ms, target):
         if (target.module_settings.get(real) or {}).get(people.KINDS[public][2]):
             continue
         saved = _read(path)
-        if saved and (_back(status) or not _owns(record, saved, app, target.name)):
+        if saved and (_back(status) or _arrived(record, status, saved, app, target.name)):
             continue    # a sign-in arrived with a move
         yield app, public, status, saved
 

@@ -4700,7 +4700,7 @@ def desktop_place(v, tab="overview", now=None):
     managed = block.get("kind") == "managed"
     from . import pcboot
     tangs = isinstance(block.get("unlock"), dict) and block["unlock"].get("rings")
-    ssh = pcboot.setting(block) and f.get("boot_ssh") in ("installed", "on")
+    ssh = pcboot.setting(block) and f.get("boot_ssh") in ("installed", "on") and f.get("crypt") != 0 and clientagent.disk_by_network(block)
     unlock_line = "The control node sends the LUKS password over SSH at home." if ssh and not tangs else UNLOCK_PC
     level = row_.get("level") or "dim"
     hero = {"dot": {"ok": "ok", "warn": "warn", "bad": "bad"}.get(level, "unknown"), "title": name,

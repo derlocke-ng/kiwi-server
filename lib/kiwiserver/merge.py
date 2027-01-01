@@ -31,7 +31,7 @@ YAMLS = ("fleet.yaml", "federation.yaml")
 # The secret store's JSON maps, merged key by key as well (a machine's MAC on one side, a pin on
 # the other); of one key both changed, the entry with the later "seen" or "at" counts.
 PINS = "secrets/pins.json"
-JSONS = ("secrets/macs.json", PINS)
+JSONS = ("secrets/macs.json", PINS, "secrets/unlock_controllers.installed.json")     # (the last: which keys each boot system has, by machine)
 FOLDER_KEYS = "secrets/" + storemod.FOLDER_KEYS     # every key of both sides
 # Files of the store that hold nothing secret: what differs in them is shown as it is.
 OPEN = ("secrets/macs.json",)

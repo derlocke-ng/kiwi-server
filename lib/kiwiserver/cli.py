@@ -16878,7 +16878,7 @@ def set_boot_ssh(fleet, name, value):
         groups = formmod.groups({}, [], fleet.raw, name)
         typed = unlockset.typed(groups, name, "ssh", value)
         body = {"host": name, "values": typed}
-        path, block = ("hosts", name, "unlock"), dict(fleet.raw["hosts"][name].get("unlock") or {})
+        path, block = ("hosts", name, "unlock"), dict((fleet.raw["hosts"][name] or {}).get("unlock") or {})
         block["ssh"] = value == "on"
     elif name in clientagent.names(fleet):
         body = {"desktop": name, "settings": {"boot_ssh": value == "on"}}
@@ -16891,7 +16891,7 @@ def set_boot_ssh(fleet, name, value):
         if got["error"]:
             raise KiwiError(got["error"])
     else:
-        text = fleettext.put(util.read_text(fleet.path), path, block)
+        text = fleettext.change(util.read_text(fleet.path), path, block)
         if not text:
             raise KiwiError("The Boot SSH setting could not be saved.")
         _write_checked(fleet, text)
@@ -17628,8 +17628,9 @@ def unlock_pc(fleet, servers, name, minutes=None, person=True):
         block = tangkeys.clients(fleet).get(name)
         if not pcboot.setting(block) or not clientagent.disk_by_network(block):
             return granted
-    why = unlock.send_pc_password(fleet, name, facts, folder)
-    if reported(0 if why else 120):     # (also after a failure: the boot server can close its connection as the PC starts)
+    why, asked = unlock.send_pc_password(fleet, name, facts, folder)
+    # (also after a failure: the boot server can close its connection as the PC starts, and a PC that runs reports within its minute)
+    if reported(120 if not why else 70 if asked and time.time() - before.st_mtime < 120 else 0):
         return True
     if why and not granted:
         raise KiwiError(why)

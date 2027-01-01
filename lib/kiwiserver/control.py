@@ -8601,7 +8601,9 @@ class Control:
                 for res, names in (("ok", [h for h in meta["hosts"] if h not in failed]),
                                    ("failed", [h for h in meta["hosts"] if h in failed])):
                     if names:
-                        self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res, person=meta.get("person"))
+                        pcs = [n for n in meta.get("pc_unlock") or [] if n in names]
+                        self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res, person=meta.get("person"),
+                                   **({"pc_unlock": pcs} if pcs else {}))
             else:
                 self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"], person=meta.get("person"),
                            **({"pc_unlock": meta["pc_unlock"]} if meta.get("pc_unlock") else {}),
@@ -14108,7 +14110,10 @@ class Control:
         def remember(pins):
             if verified["public"] != pins.get(clientagent.SIGNING % name):
                 raise KiwiError("The PC's enrolment changed.")
-            if host and pins.get(pin) != host:
+            if says.get("boot_ssh") == "off" and not verified.get("boot_ssh"):
+                if pins.pop(pin, None):
+                    changed.append("")
+            elif host and pins.get(pin) != host:
                 changed.append(pins.get(pin))
                 pins[pin] = host
 
@@ -14416,15 +14421,10 @@ class Control:
         return "Removed, but %s is still on the VPN%s. Remove again takes it off there" % (name, " of " + " and ".join(on) if on else "")
 
     def offboard_pc(self, name, user):
-        """The desktop can stay enrolled when its VPN access goes."""
-        from . import config, unlock
+        """The desktop can stay enrolled when its VPN access goes, without Boot SSH. What is on record of it stays until the PC says that its
+        boot system has none any more: one that is off now still has to be told, also after a restart of the control node."""
         if self._client_keys().get(name, {}).get("boot_ssh"):
             self.set_computer(name, user, boot_ssh=False)
-        with self.lock:
-            fleet = config.Fleet.load(self.fleet_path)
-            fleet.change_pins(lambda pins: pins.pop(config.PC_BOOT_KEY % name, None))
-            unlock.forget_pc_keys(fleet, name, self.reports_dir)
-            self._sync_store()
 
     def set_computer_kind(self, name, managed, user="admin"):
         """A person's computer as a managed desktop (a company's: its people log in with the network's

@@ -112,8 +112,10 @@ class Keys(Desktop):
     def test_a_different_set_is_not_confirmation_of_a_profile(self):
         issued = self.profile()
         self.report("boot_ssh on\nboot_ssh_keys " + "e" * 64)
-        self.assertEqual(unlock.pc_keys_left(self.f), ["desk"])
-        self.assertFalse(os.path.exists(unlock.pc_identity(self.f, "desk")))
+        # Keys that nobody here knows replace none that is known: the last one that may open it would be deleted.
+        self.assertTrue(os.path.exists(unlock.pc_identity(self.f, "desk")))
+        kept = unlock._unlock_key(self.f) + "." + hashlib.sha256(base64.b64decode(issued["boot_ssh_keys"])).hexdigest()
+        self.assertTrue(os.path.isfile(kept))
         self.report("boot_ssh installed\nboot_ssh_keys " + hashlib.sha256(base64.b64decode(issued["boot_ssh_keys"])).hexdigest())
         self.assertFalse(unlock.pc_keys_left(self.f))
 
@@ -302,6 +304,20 @@ class Send(Desktop):
         with mock.patch.object(tangkeys, "let", return_value={}), self.assertRaisesRegex(util.KiwiError, "does not answer over SSH"):
             self.press(runner=off)
 
+    def test_a_pc_that_runs_is_no_failure(self):
+        """It closed the port with its boot system and reports within its minute."""
+        off = mock.Mock(return_value=subprocess.CompletedProcess([], 255, b"", b"Connection refused"))
+        naps = []
+        self.press(runner=off, sleep=lambda s: naps.append(s) or (self.back() if len(naps) == 40 else None))
+        off.assert_called_once()
+        self.assertIn("desk is unlocked", self.said.getvalue())
+        old = time.time() - 600             # (silent for ten minutes: nothing to wait for)
+        os.utime(self.path, (old, old))
+        naps.clear()
+        with self.assertRaisesRegex(util.KiwiError, "does not answer over SSH"):
+            self.press(runner=off, sleep=naps.append)
+        self.assertFalse(naps)
+
     def test_an_admin_turns_it_off_while_tang_answers(self):
         self.f.raw["clients"]["desk"]["unlock"]["rings"] = ["infra"]
         with mock.patch.object(tangkeys, "let", return_value={"desk": ["papaya"]}):
@@ -437,6 +453,14 @@ class Jobs(Desktop):
             run.assert_called_once()
         self.assertNotIn("unlocked", message.getvalue())
 
+    def test_several_at_once_and_one_fails(self):
+        """The PC that its Tang servers were told of is not "Unlocked" because another one in the same job failed."""
+        meta = {"id": "1", "action": "unlock", "user": "admin", "hosts": ["desk", "book"], "state": "failed", "pc_unlock": ["desk", "book"]}
+        with mock.patch.object(self.c, "_failed_hosts", return_value={"book"}), mock.patch.object(self.c, "audit") as audit:
+            self.c._say_ended(meta, {})
+        self.assertEqual([(c.kwargs["hosts"], c.kwargs["result"], c.kwargs["pc_unlock"]) for c in audit.call_args_list],
+                         [(["desk"], "ok", ["desk"]), (["book"], "failed", ["book"])])
+
     def test_only_a_person_and_only_a_report_confirms(self):
         with mock.patch.object(self.c, "_start_job") as start, mock.patch.object(self.c, "reload_if_pushed"):
             self.c.start("unlock", ["desk"], user="control")
@@ -503,6 +527,19 @@ class Settings(Desktop):
                                                               if why in ("image", "boot-system") else "The boot image could not be built")
             self.assertEqual(self.row(True, boot_ssh="failed", boot_ssh_why=why)["sub"], expected)
 
+    def test_a_password_that_only_its_person_has_is_never_offered(self):
+        """Nothing could be sent: the switch is not offered, and a button would always fail."""
+        facts = {"agent": "79", "crypt": 1}
+        own = {"install": {"disk_key": "own"}}
+        self.assertTrue(unlock.pc_ssh_offered({}, facts))
+        self.assertFalse(unlock.pc_ssh_offered(own, facts))
+        v = {"name": "desk", "block": dict(own, unlock={"ssh": True}), "report": {"facts": {"boot_ssh": "on", "crypt": 1}}}
+        self.assertNotIn("run:unlock:desk", [b["do"] for b in ui.desktop_place(v)["menu"]])
+        row = {"name": "desk", "rings": [], "ssh": True, "sends": False, "acts": "on-demand", "threshold": 0, "off": False, "groups": None, "minutes": 5}
+        said = {"desk": {"facts": {"boot_ssh": "on", "crypt": 1}}}
+        self.assertFalse(unlock.pcs_now([row], {}, said)[0]["can"])
+        self.assertTrue(unlock.pcs_now([dict(row, sends=True)], {}, said)[0]["can"])
+
     def test_pc_menu_without_tang(self):
         v = {"name": "desk", "block": {"unlock": {"ssh": True}}, "report": {"facts": {"boot_ssh": "on"}}}
         button = next(b for b in ui.desktop_place(v)["menu"] if b["do"] == "run:unlock:desk")
@@ -563,6 +600,10 @@ class Settings(Desktop):
                 self.assertEqual(cli.main(["unlock", self.f.path, name, "--boot-ssh", value]), 0)
                 block = config.Fleet.load(self.f.path).raw[kind][name]
                 self.assertEqual((block.get("unlock") or {}).get("ssh"), True if value == "on" else None if kind == "clients" else False)
+        util.write_text(self.f.path, util.read_text(self.f.path).replace('"lychee":', '"bare": null, "lychee":', 1))
+        if "bare" in config.Fleet.load(self.f.path).raw["hosts"]:
+            self.assertEqual(cli.main(["unlock", self.f.path, "bare", "--boot-ssh", "on"]), 0)
+            self.assertTrue(config.Fleet.load(self.f.path).raw["hosts"]["bare"]["unlock"]["ssh"])
         self.assertEqual(cli.main(["desktop", "set", self.f.path, "desk", "boot_ssh=no"]), 0)
         self.assertFalse(pcboot.setting(config.Fleet.load(self.f.path).raw["clients"]["desk"]))
 
@@ -686,11 +727,13 @@ class Leave(Desktop):
             flow._access(rec)
             self.assertEqual(update.call_args.kwargs["state"], "ok")
         self.assertFalse(pcboot.setting(config.Fleet.load(self.f.path).raw["clients"]["desk"]))
-        self.assertNotIn(self.host, self.f.pins().values())
-        self.assertFalse(os.path.exists(self.source))
-        self.assertFalse(os.path.exists(self.saved))
         self.assertIn(clientagent.SIGNING % "desk", self.f.pins())
+        # It is off now, and the control node restarts: what it last said is gone, and it still has to be told.
+        shutil.rmtree(os.path.dirname(self.source))
         self.assertEqual(self.profile(), {"boot_ssh": "off"})
         self.report(self.last)
+        self.assertEqual(self.profile(), {"boot_ssh": "off"})
+        self.report("boot_ssh off")
+        self.assertEqual(self.profile(), {})
         self.assertNotIn(self.host, self.f.pins().values())
         self.assertFalse(os.path.exists(self.saved))

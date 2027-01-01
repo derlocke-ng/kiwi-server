@@ -152,7 +152,11 @@ with open(log, "w") as f:
         try:
             d = s.recv(4096)
             if not d: break
-            print("%.2f\t%r" % (time.time() - began, d), file=f, flush=True)
+            at, end = time.time() - began, time.time() + 0.1        # (it comes byte by byte: a tenth of a second in one piece)
+            while time.time() < end:
+                try: d += s.recv(4096)
+                except socket.timeout: break
+            print("%.2f\t%r" % (at, d), file=f, flush=True)
         except socket.timeout: pass
         except OSError: break
         if os.path.exists(keys):
@@ -800,7 +804,7 @@ d-i mirror/http/hostname string deb.debian.org
 d-i mirror/http/directory string /debian
 d-i mirror/http/proxy string
 d-i passwd/root-login boolean true
-d-i passwd/root-password-crypted password !
+d-i passwd/root-password-crypted password @HASH@
 d-i passwd/make-user boolean false
 d-i clock-setup/utc boolean true
 d-i time/zone string UTC
@@ -863,6 +867,8 @@ def install():
     with open(S + "/key.pub") as f:
         pub = f.read().strip()
     answers = (PRESEED if system == "debian" else KICKSTART).replace("@KEY@", pub).replace("@PW@", must(home("password"), "the password"))
+    # (root has a password that nobody knows: the installer asks for one where there is none)
+    answers = answers.replace("@HASH@", run(["openssl", "passwd", "-6", "-stdin"], os.urandom(18).hex())[1])
     name = "preseed.cfg" if system == "debian" else "ks.cfg"
     must(on("mkdir -p -m 700 %s/inst && cat > %s/inst/%s" % (D, D, name), answers), "the installer's answers")
     room()

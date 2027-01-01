@@ -784,7 +784,7 @@ class TestTheAgent(OnTheMachine):
         write(os.path.join(eng, "current"), "aa bb\n")
         tree = tree or {"pins": {"tang": [{"thp": "T" * 43, "url": u} for u in urls]}, "t": 1}
         write(os.path.join(folder, "tree.json"), json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n")
-        write(os.path.join(self.t, "bin", "logger"), "#!/bin/sh\nexit 0\n")
+        write(os.path.join(self.t, "bin", "logger"), '#!/bin/sh\necho "$*" >> "$FAKE_LUKS.logged"\n')
         os.chmod(os.path.join(self.t, "bin", "logger"), 0o755)
         env = dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run"), KIWI_DATA_TABLE=os.path.join(self.t, "keys", "table"),
                    KIWI_BOUND_ANEW=os.path.join(self.t, "anew", "bound"))      # (not the /run of the computer that tests)
@@ -861,6 +861,20 @@ class TestTheAgent(OnTheMachine):
                     os.unlink(os.path.join(self.t, "engine", "rings.tried"))
                     self.assertEqual(self.rings([], want).split()[0], "bound")
                     self.assertEqual([c["tree"] for c in self.disk("system")["clevis"].values()], [want])
+
+    def test_ask_before_writing_the_header(self):
+        self.system("system")
+        self.put(system={"slots": [PW, "old"], "clevis": {"1": {"cfg": json.dumps(TREE), "key": "old"}}})
+        self.servers([B], [A])     # only the emergency key answers
+        for _ in range(2):
+            self.assertTrue(self.rings([], EMERGENCY).startswith("waits "))
+            os.utime(os.path.join(self.t, "engine", "rings.tried"), (1, 1))
+        self.assertFalse(self.calls("clevis luks bind") + self.calls("clevis luks unbind"))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "anew")))
+        self.assertEqual(len(util.read_text(self.state + ".logged").splitlines()), 1)
+        self.servers()
+        self.assertTrue(self.rings([], EMERGENCY).startswith("bound "))
+        self.assertEqual(len(self.calls("clevis luks unbind")), 1)
 
     def test_a_note_or_a_token_that_cannot_be_read_counts_for_nothing(self):
         want = self.tree("k1", "k2")

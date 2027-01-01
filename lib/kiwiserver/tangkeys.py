@@ -46,7 +46,7 @@ SANE = 10 ** 15                                # a list's number is milliseconds
 LISTS = "secrets/tang_lists.json"              # {"MACHINE/TANG SERVER": [number, [names]]}: the lists as the control node numbered them
 GONE = "secrets/tang_gone.json"                # {"MACHINE/TANG SERVER": [names]}: keys of removed machines it still has (it was away)
 RENEWED = "secrets/tang_renewed.json"          # {PC: [home, away]}: the checksums of its new bindings. {PC: true}: not every Tang server has its new key yet
-APPLIED = "secrets/tang_bound.json"            # {MACHINE: {"rings": [...], "threshold": N, "on": {TANG SERVER: its machine}}}: what its disk
+APPLIED = "secrets/tang_bound.json"            # {MACHINE or PC: {"rings": [...], "threshold": N, "on": {TANG SERVER: its machine}}}: what its disk
 #                                                was bound to last, and where. "" for the machine: it gave that Tang server up since, or
 #                                                has lost its keys ("lost": when that was seen)
 
@@ -622,6 +622,8 @@ def renewed(fleet):
 
 
 def note_renewed(fleet, name, expected=True):
+    if expected or name in renewed(fleet):       # Discard any old record again before lifting the rotation marker.
+        applied_now(fleet, name, None)
     with _LOCK:
         known = unlock_json(fleet, RENEWED)
         if expected:
@@ -884,7 +886,7 @@ def named_on(fleet, unlock):
 def keep_applied(fleet):
     """Before its settings change: each machine with no binding on record is bound to what its settings name now, on the machines that run
     those Tang servers now. Its disk stays bound so until it is bound anew, and its Tang servers answer for it meanwhile (the next restart
-    opens it)."""
+    opens it). A PC's binding is recorded only on confirmation by its agent (Control.pc_bind_tick)."""
     with _LOCK:
         known = unlock_json(fleet, APPLIED)
         more = {}
@@ -932,6 +934,8 @@ def applied_now(fleet, name, got):
 def _named(fleet):
     """{name: (its `unlock` settings, [the Tang servers they name, and those its disk is still bound to])}."""
     out, kept = {}, applied(fleet)
+    for name in renewed(fleet):       # A copied disk never keeps an earlier Tang server answering for it.
+        kept.pop(name, None)
     for n, u in blocks(fleet, every=True).items():
         rings = [str(r) for r in u.get("rings") or []]
         rings += [r for r in (kept.get(n) or {}).get("rings") or [] if r not in rings]

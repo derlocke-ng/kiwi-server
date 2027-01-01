@@ -79,6 +79,40 @@ class Controls(t.Base):
 
 
 class TestTang(Controls):
+    def test_only_the_disk_and_tang_rows_explain_bad_settings(self):
+        from kiwiserver import machtable
+
+        def shown(settings, fixed=True):
+            fleet = network(self, lychee=dict(settings, ssh=True))
+            if not fixed:
+                fleet.raw["hosts"]["papaya"]["network"] = {"dhcp": True}
+                fleet = self.fleet(fleet.raw)
+            machines = unlock.picture(fleet, self.roles, self.ms)
+            m = next(x for x in machines if x["name"] == "lychee")
+            machine = ui.ways_to_unlock(machines, m)
+            v = {"name": "desk", "block": {"unlock": settings}, "rings": machtable.rings_of(fleet.raw),
+                 "ring_gaps": machtable.ring_gaps(fleet.raw), "report": {"facts": {"crypt": 1, "clevis": 1}}}
+            desktop = ui.desktop_place(v, now=1000)
+            disk = next(r for p in desktop["parts"] for r in p.get("rows", []) if r["title"] == "Disk")
+            tang = next(r for r in machine if r["title"] == "Tang")
+            return (disk.pop("sub"), tang.pop("sub")), (desktop, machine)
+
+        normal, pages = shown({"rings": ["infra"]})
+        self.assertEqual(normal, ("encrypted, bound to the network's Tang servers", "papaya, 1 needed"))
+        for settings, fixed, why in (({"rings": ["absent"]}, True, "No machine runs the Tang server absent."),
+                                     ({"rings": ["infra"], "threshold": 2}, True, "Tang needs 2 replies from only 1 server."),
+                                     ({"rings": ["infra"]}, False, "Tang needs a fixed IP address or unlock.via.")):
+            with self.subTest(settings=settings):
+                words, other = shown(settings, fixed)
+                self.assertEqual(words, (why, why))
+                self.assertEqual(other[0], pages[0])
+                if not fixed:
+                    self.assertEqual(other, shown(dict(settings, via={"infra": "http://192.168.2.3:7500"}), False)[1])
+        self.assertEqual(shown({"rings": ["infra"], "via": {"infra": "http://192.168.2.3:7500"}}, False)[0], normal)
+        for words in shown({"rings": ["missing" * 8]})[0]:
+            self.assertLessEqual(len(words), 50)
+            self.assertTrue(words.endswith("."))
+
     def test_existing_repeated_names_count_once_without_changing_the_file(self):
         for rings, need, count in ((["infra", "infra", "home"], 2, 2), (["infra", "infra", "home"], 3, 2), (["home", "home"], 2, 1)):
             with self.subTest(rings=rings, need=need):

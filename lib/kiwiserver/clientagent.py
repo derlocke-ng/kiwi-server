@@ -82,7 +82,8 @@ LIMIT = 64 * 1024
 # the network's old LUKS password goes only where the required Tang servers open the disk
 # 76: says which Clevis policies its disk is bound to, so that the network takes an old Tang key out only once a new one opens the disk;
 # its boot system brings the network for its Tang servers; a slot of its own for away from home
-VERSION = 76        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 77: asks the required Tang servers before writing a replacement binding to the disk
+VERSION = 77        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -887,9 +888,10 @@ unlocked() {    # POLICY or an explicit request to unbind
     # What it is bound to may open it no more (a Tang server installed anew, without its keys): then with the LUKS password that the network
     # keeps here, once the Tang servers of the new policy answer for this computer. The new binding has to open it all the same
     key=$(tang_password "$dev" "$slot") || {
-        [ -s "$st/disk.key" ] && printf x | clevis encrypt sss "$cfg" -y 2>/dev/null | timeout "${KIWI_CLEVIS_WAIT:-20}" clevis decrypt >/dev/null 2>&1 \
-            && cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" </dev/null >/dev/null 2>&1 && key=$(cat "$st/disk.key")
-    } || { say "its disk's new Clevis policy waits: its Tang servers do not open the disk now"; return 0; }
+        [ -s "$st/disk.key" ] && cryptsetup open --test-passphrase --key-file "$st/disk.key" "$dev" </dev/null >/dev/null 2>&1 && key=$(cat "$st/disk.key")
+    } || { disksay "its disk's new Clevis policy waits: its Tang servers do not open the disk now"; return 0; }
+    # fits may remove the slot for away from home to make room.
+    tang_answers "$cfg" || { disksay "its disk's new Clevis policy waits: the required Tang servers do not answer. The old binding stays."; return 0; }
     fits "$dev" "$cfg" || {
         case $? in
             4) say "$no_room The old binding stays." ;;

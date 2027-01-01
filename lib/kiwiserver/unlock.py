@@ -3261,6 +3261,11 @@ def picture(fleet, roles, ms, new=()):
                 path = "the master's Tang port forward"
             rings.append({"ring": r, "server": getattr(server, "name", None) if not isinstance(server, OperatorRing)
                           else "operator", "path": path, "on": not ringsmod.is_stopped(servers, r)})
+            if server and not isinstance(server, OperatorRing) and (not _lan(server) or not _lan(h)):
+                try:
+                    url(h, r, *servers[r])     # unlock.via or a master's public address can still reach it
+                except KiwiError:
+                    rings[-1]["no_address"] = True
         way, at_boot = _way(h), tangkeys.mode(cfg)
         acts = tangkeys.acts(fleet, cfg)
         off = bool(rings) and ringsmod.switched_off(fleet, h, servers)

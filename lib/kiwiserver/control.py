@@ -676,6 +676,7 @@ class Control:
         self._several = {}                    # the last restarts of several machines, by their job's id: its meta (_told_down)
         self._unlock_told = {}                # machine -> (when, who): the last unlock run or told of here
         self._reported_at = {}                # machine -> when its last report was taken
+        self._pc_fallback = set()             # (PC, checksum) served from disk while its current home policy is unknown
         self._asks_from = clock()             # since when this node takes reports (asking)
         self._reported_to = {}                # machine -> (the name of this page it reported to, since when) (reported_to)
         self._login_book, self._login_write = threading.Lock(), threading.Lock()
@@ -13506,19 +13507,22 @@ class Control:
         a minute of a report of its own (it is signed with its key): that computer runs and is unlocked. Nothing else begins it, so
         nobody is let in who has a laptop that is off. Bound: they stop at once. One that is bound to a new key of its own (`rotate
         tang`): the key before goes. The names something was done for."""
-        import types
         from . import away as awaymod, clientagent, tangkeys
         if self.locked() or self.restored() is not None:
             return []
         now, did = self.clock() if now is None else now, []
         tried = self.__dict__.setdefault("_pc_bind_tried", {})
-        here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
+        here = self._here()
         new = tangkeys.unlock_json(here, tangkeys.RENEWED)
+        kept, wants = self._bound_to(), None
+        changed = dropped = False
         for row in self.clients():
             name, facts = row["name"], row.get("facts") or {}
             have = facts.get("bound_to") or (clientagent.unproved(facts) and "unproved")       # (bound by hand: On demand nobody answers it yet)
             if row["state"] != "on" or not have or not 0 <= now - (row.get("seen") or 0) <= self.PC_BIND_FRESH:
                 continue
+            if wants is None:
+                wants = self._pc_wants()
             want, more = self._pc_policy(name), self._pc_policy(name, "unlock_away")
             if not want:
                 continue
@@ -13561,7 +13565,18 @@ class Control:
                 for line in (r.stderr or "").splitlines()[-3:] if r.returncode else ():
                     util.warn("control: the Tang key of %s: %s" % (name, line[:200]))
                 did.append(name)
-        if did:
+            # Only the reported home policy counts. End any loan on the old servers before dropping them.
+            if have == want and name not in new and (name, want) not in self._pc_fallback:
+                got = wants.get(name)
+                # The profile and loan can take minutes. A Save or rotation may have intervened.
+                if got and kept.get(name) != got and got == self._pc_wants().get(name) and name not in tangkeys.renewed(here):
+                    tangkeys.applied_now(here, name, got)
+                    changed = True
+                    if name in kept and set(kept[name]["rings"]) - set(got["rings"]):
+                        dropped = True
+        if dropped:
+            self._settle_tang()
+        if did or changed:
             self._sync_store()
         return did
 
@@ -13577,6 +13592,16 @@ class Control:
         if t is None or not t.is_alive():
             self._pc_binding = threading.Thread(target=run, daemon=True, name="pc-bind")
             self._pc_binding.start()
+
+    def _pc_wants(self):
+        """The binding each PC's home policy names. A PC requires all its servers unless its settings say otherwise."""
+        from . import config, tangkeys
+
+        def read():
+            fleet = config.Fleet.load(self.fleet_path)
+            return {n: tangkeys.named_on(fleet, dict(u, threshold=u.get("threshold") or len(u["rings"])))
+                    for n, u in tangkeys.blocks(fleet).items() if n not in fleet.hosts}
+        return self._read_once("pc-wants", read)
 
     def _pc_policy(self, name, line="unlock"):
         """The sum of the Clevis policy in a PC's profile, as its agent names the one its disk is bound to (`bound_to`); "" for none.
@@ -13996,7 +14021,7 @@ class Control:
             except OSError:
                 last = ""
             had = clientagent.parse(last)
-            keys = ("disk", "retired", "place", "near", "home", "profile", "killswitch", "network_mode", "agent")
+            keys = ("disk", "retired", "bound_to", "place", "near", "home", "profile", "killswitch", "network_mode", "agent")
             if all((says.get(k) or "") == (had.get(k) or "") for k in keys) and machineagent.done_lines(body) == machineagent.done_lines(last.encode()):
                 return None
         self._reported_at["client:" + name] = self.clock()
@@ -14085,11 +14110,16 @@ class Control:
             # policy it is part of stays the one kept while its rings and their keys are the same, else every
             # profile was another and the computer bound its disk anew every five minutes (lab, 7 Dec 2026)
             if kept and _policy_shape(kept) == _policy_shape(got):
-                return kept
-            os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
-            util.write_text(keep, json.dumps(got) + "\n", 0o600)
+                got = kept
+            else:
+                os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
+                util.write_text(keep, json.dumps(got) + "\n", 0o600)
+            if not away:
+                self._pc_fallback.discard((name, hashlib.sha256(clientagent.policy_bytes(got)).hexdigest()[:12]))
             return got
         if isinstance(kept, dict) and kept:
+            if not away:
+                self._pc_fallback.add((name, hashlib.sha256(clientagent.policy_bytes(kept)).hexdigest()[:12]))
             return kept
         util.warn("The disk policy for %s%s is unavailable. Its current binding stays. %s" % (name, " away from home" if away else "", why))
         return None

@@ -323,6 +323,115 @@ class TestOnTheControlNode(FormsBase):
         self.assertTrue(self.c.has_pc("dev-1"))
         self.assertFalse(self.c.has_pc("fig"))
 
+    def test_an_offline_pc_keeps_only_the_binding_it_reported(self):
+        self.log_in()
+        name = "dev-2"
+        f = self.network()
+        old, new = (hashlib.sha256(p).hexdigest()[:12] for p in (b"old", b"new"))
+        row = {"name": name, "state": "on", "seen": 990, "facts": {"bound_to": old}}
+        policy = self.enterContext(mock.patch.object(self.c, "_pc_policy", side_effect=lambda n, line="unlock": "" if line == "unlock_away" else want))
+        self.enterContext(mock.patch.object(self.c, "clients", return_value=[row]))
+        self.enterContext(mock.patch("kiwiserver.control.subprocess.run", return_value=mock.Mock(returncode=0)))
+        self.enterContext(mock.patch.object(self.c, "_sync_store"))
+        settle = self.enterContext(mock.patch.object(self.c, "_settle_tang"))
+        want = old
+        self.c.pc_bind_tick(now=1000)
+        self.assertEqual(tangkeys.bound_to(f)[name]["on"], {"infra": "papaya"})
+        tangkeys.keep_applied(f)
+        self.assertNotIn("dev-1", tangkeys.applied(f))     # never confirmed
+        f.raw["clients"][name]["unlock"]["rings"] = ["home"]
+        f = self.fleet(f.raw)
+        want = new
+        row["state"] = "away"
+        policy.reset_mock()
+        self.c.pc_bind_tick(now=1000)
+        policy.assert_not_called()
+        self.assertIn(name, tangkeys.allowed(f, "infra"))
+        self.assertIn(name, tangkeys.allowed(f, "home"))
+        f.raw["clients"][name]["unlock"]["at_boot"] = "on-demand"
+        self.assertIn(name, tangkeys.bound(f, "infra"))
+        self.assertNotIn(name, tangkeys.allowed(f, "infra"))
+        self.assertNotIn(name, tangkeys.allowed(f, "home"))
+        del f.raw["clients"][name]["unlock"]["at_boot"]
+        row["state"] = "on"
+        self.c.pc_bind_tick(now=1000)                    # still on the old binding
+        self.assertIn(name, tangkeys.allowed(f, "infra"))
+        settle.reset_mock()
+        row["facts"]["bound_to"] = new
+        self.c.pc_bind_tick(now=1001)
+        self.c.pc_bind_tick(now=1002)
+        settle.assert_called_once_with()
+        self.assertNotIn(name, tangkeys.bound(f, "infra"))
+        self.assertEqual(tangkeys.bound_to(f)[name]["on"], {"home": "lime"})
+
+    def test_a_save_during_the_policy_check_does_not_confirm_other_servers(self):
+        self.log_in()
+        name, f = "dev-2", self.network()
+        have = "123456789abc"
+        row = {"name": name, "state": "on", "seen": 990, "facts": {"bound_to": have}}
+        def policy(n, line="unlock"):
+            if line == "unlock_away":
+                f.raw["clients"][name]["unlock"]["rings"] = ["home"]
+                self.fleet(f.raw)
+                return ""
+            return have
+        tangkeys.applied_now(f, name, {"rings": ["infra"]})
+        with mock.patch.object(self.c, "clients", return_value=[row]), mock.patch.object(self.c, "_pc_policy", policy), \
+                mock.patch.object(self.c, "_sync_store"), mock.patch.object(self.c, "_settle_tang"):
+            self.c.pc_bind_tick(now=1000)
+        self.assertIn(name, tangkeys.allowed(self.fleet(f.raw), "infra"))
+
+    def test_a_cached_policy_is_no_confirmation_of_the_new_settings(self):
+        self.log_in()
+        f, name = self.network(), "dev-2"
+        tangkeys.applied_now(f, name, {"rings": ["home"]})
+        old = {"t": 1, "pins": {"tang": [{"url": "http://192.168.2.40:7500", "adv": {}}]}}
+        util.write_text(os.path.join(self.c.run, "client-unlock", name + ".json"), json.dumps(old))
+        have = hashlib.sha256(clientagent.policy_bytes(old)).hexdigest()[:12]
+        row = {"name": name, "state": "on", "seen": 990, "facts": {"bound_to": have}}
+        with mock.patch.object(self.c, "clients", return_value=[row]), mock.patch.object(self.c, "_sync_store"), \
+                mock.patch.object(self.c, "_settle_tang"), mock.patch("kiwiserver.control.subprocess.run", return_value=mock.Mock(returncode=1, stderr="offline")):
+            self.assertEqual(self.c._pc_policy(name), have)
+            self.c.pc_bind_tick(now=1000)
+            # The next profile lookup can succeed while the tick still has the old checksum.
+            def policy(n, line="unlock"):
+                if line == "unlock":
+                    return have
+                with mock.patch("kiwiserver.control.subprocess.run", return_value=mock.Mock(returncode=0, stdout='{"t":1}', stderr="")):
+                    self.c._client_unlock(f, n)
+                return ""
+            with mock.patch.object(self.c, "_pc_policy", policy):
+                self.c.pc_bind_tick(now=1001)
+        self.assertIn(name, tangkeys.allowed(f, "home"))
+
+    def test_a_second_report_with_a_new_binding_counts_at_once(self):
+        self.log_in()
+        self.network()
+        with mock.patch.object(self.c, "_client_asks", return_value=("key", None)), mock.patch.object(self.c, "_has_new"), mock.patch.object(self.c, "_desk_joined"):
+            for have in ("0123456789ab", "123456789abc"):
+                self.c.client_report("dev-2", "", "", "", ("bound_to " + have).encode())
+                self.assertEqual(self.c._desk_facts("dev-2")["bound_to"], have)
+
+    def test_no_old_binding_after_removal_or_rotation(self):
+        self.log_in()
+        f, name = self.network(), "dev-2"
+        tangkeys.applied_now(f, name, {"rings": ["home"]})
+        block = f.raw["clients"].pop(name)
+        self.assertNotIn(name, tangkeys.bound(f, "home"))
+        f.raw["clients"][name] = block
+        tangkeys.note_renewed(f, name)
+        self.assertNotIn(name, tangkeys.applied(f))
+        self.assertNotIn(name, tangkeys.bound(f, "home"))
+        # A concurrent write of the binding file can bring back the record from before rotation.
+        tangkeys.applied_now(f, name, {"rings": ["home"]})
+        self.assertNotIn(name, tangkeys.allowed(f, "home"))
+        row = {"name": name, "state": "on", "seen": 990, "facts": {"bound_to": "123456789abc"}}
+        with mock.patch.object(self.c, "clients", return_value=[row]), mock.patch.object(self.c, "_pc_policy", return_value="123456789abc"), \
+                mock.patch("kiwiserver.control.subprocess.run", return_value=mock.Mock(returncode=0)), mock.patch.object(self.c, "_sync_store"):
+            self.c.pc_bind_tick(now=1000)
+        tangkeys.note_renewed(f, name, False)
+        self.assertNotIn(name, tangkeys.applied(f))
+
     def test_its_disk_is_bound_anew_and_the_key_before_goes(self):
         """The control node's part: Kiwi Agent binds the disk by the binding it has, so the Tang servers answer meanwhile, and not on and on."""
         import base64

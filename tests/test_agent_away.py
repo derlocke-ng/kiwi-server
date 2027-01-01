@@ -43,7 +43,11 @@ ids = json.load(open(at + "/ids")) if there("ids") else {}         # (the number
 ids = {n: int(ids.get(n, n)) for n in disk if disk[n][1]}
 def cut(what):       # (a power cut right after it)
     if there("cut." + what): os.remove(at + "/cut." + what); os.kill(os.getppid(), 9)
-if a[0] == "encrypt":
+if a[0] == "encrypt" and sys.stdin.read() == "x":
+    print(fake_token.token(json.loads(a[2])))
+elif a[0] == "decrypt":
+    sys.exit(0 if fake_token.opens(sys.stdin.read(), lambda p: not there("silent.new")) else 1)
+elif a[0] == "encrypt":
     if there("breaks"): open(at + "/broken.dump", "w")       # (the room is measured with this: the dump after it breaks off)
     jwe = fake_token.token(json.loads(a[2]))
     print(jwe.ljust(int(open(at + "/size.new").read()) if there("size.new") else size, "j"))
@@ -427,6 +431,14 @@ class TestTheDisk(Agent):
         self.profiled(home=HOME_2, away=AWAY)                                               # another binding for home: there may be room now
         self.assertIn("away", self.disk().values())
         self.assertIsNone(self.facts().get("away_full"))
+
+    def test_an_unanswered_policy_never_makes_room_by_removing_away(self):
+        self.w("size", "4000")
+        self.profiled(away=AWAY)
+        self.w("silent.new", "")
+        self.profiled(home=HOME_2, away=AWAY)
+        self.assertEqual(self.read("bound").split(), ["31"])
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
 
     def test_a_policy_that_never_fits_costs_nothing(self):
         """The one for away from home made room for it, and only then the header was found to be too small all the same."""

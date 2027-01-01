@@ -7063,7 +7063,7 @@ class TestSshCa(Base):
         write(os.path.join(bin_, "clevis"), r"""#!/bin/bash
 S=%s
 case "$1 $2" in
-"encrypt sss") echo "dummy.jwe" ;;
+"encrypt sss") cat "$S/token" ;;
 "luks list") cat "$S/listing" 2>/dev/null ;;
 "luks pass") echo x >> "$S/asked"; [ -f "$S/dead" ] && exit 1; printf 'k%%s' "${@: -1}" ;;
 "luks bind") [ -f "$S/transient" ] && exit 1
@@ -7084,7 +7084,8 @@ fi
         write(os.path.join(bin_, "logger"), "#!/bin/sh\nexit 0\n")
         for x in ("clevis", "cryptsetup", "findmnt", "lsblk", "logger"):
             os.chmod(os.path.join(bin_, x), 0o755)
-        fake_token.reader(bin_, "echo '%s'" % fake_token.token(fake_token.ONE))
+        write(os.path.join(st, "token"), fake_token.token(fake_token.ONE))
+        fake_token.reader(bin_, "cat %s/token" % st)
 
         def tree(t, *urls):
             text = json.dumps({"pins": {"tang": [{"thp": "T" * 43, "url": u} for u in urls]}, "t": t}, separators=(",", ":"),

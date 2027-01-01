@@ -3796,6 +3796,20 @@ def boot_ssh_controls(m, tang, n):
     return out
 
 
+def _tang_problem(rings, need):
+    """Each entry is (Tang server name, whether someone runs it, whether it lacks a boot address)."""
+    for name, served, _gap in rings:
+        if not served:
+            text = "No machine runs the Tang server %s." % name
+            return text if len(text) <= 50 else "A selected Tang server has no host."
+    if rings and need > len(rings):
+        text = "Tang needs %d replies from only %d %s." % (need, len(rings), "server" if len(rings) == 1 else "servers")
+        return text if len(text) <= 50 else "Tang needs more servers than are listed."
+    if any(gap for _name, _served, gap in rings):
+        return "Tang needs a fixed IP address or unlock.via."
+    return ""
+
+
 def ways_to_unlock(machines, m, waiting=(), pending=False):
     """Inside a machine's row of Disk unlock: At boot, then the ways in the order they are tried, at most four (the owner, 25
     Dec 2026): Tang, Boot SSH, Self-unlock, its LUKS password. Each states how it is set and is where it is set (unlockset.py);
@@ -3810,14 +3824,15 @@ def ways_to_unlock(machines, m, waiting=(), pending=False):
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in m.get("rings") or [] if x["server"]))
     n = int(m.get("threshold") or 1)
     tang = tang_controls(machines, m)
+    problem = _tang_problem([(x.get("ring"), x["server"], x.get("no_address")) for x in m.get("rings") or []], n)
     if who:
         off = [x["server"] for x in m["rings"] if x.get("on") is False]
         text = "%s, %s needed" % (unlock._either(who, "and" if n > 1 else "or"), "both" if n > 1 and len(who) == 2 else
                                   "all" if n >= len(who) > 1 else n)
-        out.append(row(unlock.TANG, text if not off else "%s: off" % unlock._either(off, "and"), lines=0,
+        out.append(row(unlock.TANG, problem or (text if not off else "%s: off" % unlock._either(off, "and")), lines=0,
                        info=info_of(m.get("more")), **({"expand": tang} if tang else {})))
-    elif tang:
-        out.append(row(unlock.TANG, "None: pick a Tang server", lines=0, expand=tang))
+    elif tang or problem:
+        out.append(row(unlock.TANG, problem or "None: pick a Tang server", lines=0, **({"expand": tang} if tang else {})))
     on = m.get("ssh", m.get("over_ssh", True))
     if on or boot_ssh_can(m):
         if not on and m.get("ssh_reason") == "" and m.get("rings"):
@@ -4768,7 +4783,13 @@ def desktop_overview(v, said, now):
     if f.get("trust") == "none":
         rows.append(row("Network's CA", "Not trusted: its system has no folder for CAs", property=True, lines=0, dot="warn",
                         info="The network's services open with a warning there. Import the CA certificate by hand: Devices on the control page."))
-    rows += [row("Disk", said["disk"] or "–", property=True, lines=0)] + (
+    from . import config
+    u = (v.get("block") or {}).get("unlock")
+    u = config.disk_unlock(u) if isinstance(u, dict) else {}
+    rings = [str(r) for r in u.get("rings") or []]
+    gaps, via = v.get("ring_gaps") or {}, u.get("via") or {}
+    problem = _tang_problem([(r, r in v.get("rings", rings), r in gaps and not via.get(r)) for r in rings], int(u.get("threshold") or len(rings)))
+    rows += [row("Disk", problem or said["disk"] or "–", property=True, lines=0)] + (
         [away_row(dict(rep, name=name))] if (rep or {}).get("away") and not v.get("locked") else []) + [row("OS updates", said["updates"] or "–", property=True, lines=0),
              row("Machine agent", said["agent"] or "–", property=True, lines=0), row("Profile", f.get("profile") or "–", property=True, lines=0)]
     parts.append(group("Status", rows, desc="From its last report to the control node" if rep else (row_.get("line") or "No report of it yet")))

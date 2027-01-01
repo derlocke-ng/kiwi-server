@@ -5859,7 +5859,7 @@ class AddMachineDialog(Adw.Dialog):
 
     def confirm_key(self, kind, filled, keys, why, again):
         """Keep the original password entry in this dialog, never in the command line."""
-        group = Adw.PreferencesGroup(description=why + uimod.SSH_COMPARE)
+        group = Adw.PreferencesGroup(description=uimod.SSH_COMPARE + why)
         pick = Adw.ComboRow(title=uimod.SSH_HOST_KEY, model=Gtk.StringList.new([fp.split()[1] for fp in keys]))
         pick.add_suffix(info_button(uimod.SSH_KEY_INFO))
         group.add(pick)

@@ -1440,9 +1440,9 @@ while, and when it is OK again. What everyone on your network sees without a log
 <p id="say" class="banner {{ 'warn' if cut or job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) or job.state == 'stopped' and job.rc == 75 else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
 {% if adoption %}<form method="post" action="/machines/adopt">{{ tok }}
 <input type="hidden" name="name" value="{{ job.hosts[0] }}"><input type="hidden" name="login" value="{{ adoption[0] }}"><input type="hidden" name="address" value="{{ adoption[1] }}">
-{% if job.fingerprints %}<fieldset id="ssh-keys"><legend>{{ ssh_label }}{{ info(ssh_info) }}</legend>
-{% for fp in job.fingerprints %}<label class="check"><input type="radio" name="fingerprint" value="{{ fp.split()[0] }}" required{% if loop.first %} checked{% endif %}>
-<code>{{ fp }}</code></label>{% endfor %}</fieldset>
+{% if job.fingerprints %}<fieldset id="ssh-keys" style="border:0;padding:0;margin:0 0 12px"><legend style="padding:0;font-weight:600">{{ ssh_label }}{{ info(ssh_info) }}</legend>
+{% for fp in job.fingerprints %}<label class="check" style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="radio" name="fingerprint" value="{{ fp.split()[0] }}" required{% if loop.first %} checked{% endif %}>
+<code style="margin:0;overflow-wrap:anywhere">{{ fp }}</code></label>{% endfor %}</fieldset>
 {% elif job.ask.fingerprint %}<input type="hidden" name="fingerprint" value="{{ job.ask.fingerprint }}">{% endif %}
 <label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off"{% if not job.fingerprints %} required{% endif %}>
 <button class="primary">{{ "Continue" if job.fingerprints else "Adopt again" }}</button></form>{% endif %}
@@ -8413,10 +8413,10 @@ def make_app(control: Control):
         if j["action"] == "admin-login":
             return RedirectResponse("/controllers/accounts?job=" + jid, status_code=303)
         what = (", " if j["action"] == "wake" else " ").join(j["hosts"]) or "all machines"
-        said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
+        said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else "adopt" if j["action"] == "adopt-debian" else j["action"]
         if j["action"] == "card" and len(j["hosts"]) == 2:          # (the board's image, the machine with the card reader)
             what = "%s in %s" % tuple(j["hosts"])
-        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("card", "status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "remove-erase", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load", "remove-left") else "")
+        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("card", "status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "remove-erase", "adopt-debian", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load", "remove-left") else "")
         if j["action"] == "update" and j.get("network_update") is False:
             title = "Updating %s" % what
         say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
@@ -8436,7 +8436,7 @@ def make_app(control: Control):
                 adoption = login, address
                 say["failed"] = j["error"]
                 if j.get("fingerprints"):
-                    say["failed"] = adopt.asked_why(j.get("error") or "") + uimod.SSH_COMPARE
+                    say["failed"] = uimod.SSH_COMPARE + adopt.asked_why(j.get("error") or "")
         goes_on = retry and (j["action"] != "setup" or (j.get("ask") or {}).get("only"))     # (of any other setup Retry is the set-up alone)
         if not goes_on:
             say["stopped"] = "Stopped. What it changed until then stays."

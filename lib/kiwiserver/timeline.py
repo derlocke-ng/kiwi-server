@@ -55,7 +55,7 @@ FAILED = {"admin-login": "Admin login unchanged", "peer-remove": "VPN peer remov
           "handover": "Hand-over failed", "remove-erase": "Erase not finished", "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
           "firmware-now": "Firmware update failed", "netboot": "Reinstall failed", "card": "SD card not written"}
 # while it runs or waits (the control page's words since 2.200)
-DOING = {"admin-login": "Changing admin login", "peer-remove": "Removing a VPN peer from", "status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
+DOING = {"admin-login": "Changing admin login", "peer-remove": "Removing a VPN peer from", "status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names", "adopt": "Adopting",
         "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
         "update": "Updating the network", "self-update": "Updating the control node first",
         "vps-restart": "Restarting at its hosting provider:", "vps-snapshot": "Taking a server snapshot of",

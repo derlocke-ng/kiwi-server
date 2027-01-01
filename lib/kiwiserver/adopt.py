@@ -126,9 +126,10 @@ def fingerprints(names):
 
 
 def asked_why(said):
-    """ANOTHER_KEY or OTHER_KEY with a space after it, whichever the command's error or its names begin with; "" for neither."""
+    """ANOTHER_KEY or OTHER_KEY, whichever the command's error or its names begin with, with a space before it: it stands after
+    ui.SSH_COMPARE. "" for neither."""
     said = [said] if isinstance(said, str) else said
-    return next((w + " " for w in (ANOTHER_KEY, OTHER_KEY) if any(s.startswith(w) for s in said)), "")
+    return next((" " + w for w in (ANOTHER_KEY, OTHER_KEY) if any(s.startswith(w) for s in said)), "")
 
 
 def _question(keys, why=""):

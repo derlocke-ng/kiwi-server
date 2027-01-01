@@ -450,7 +450,7 @@ if sys.argv[1] == "adopt":
 """ % (os.path.join(ROOT, "lib"), key, fp) + KIWI]
         form = dict(name="lime", address="192.168.1.34", login="odroid", password=SECRET, kind="board", plain="yes")
         page = self.page("/machines/add?kind=board&way=debian")[1]
-        self.assertIn("ssh-keys", page)
+        self.assertIn('"title": "SSH host key"', page)      # (the form's own question, tests/drills/adopt-question.py clicks it)
         csrf = lambda body: re.search(r'name="csrf" value="([^"]+)"', body).group(1)
         st, where, _ = self.page("/machines/adopt", dict(form, csrf=csrf(page)))
         self.assertEqual(st, 303)
@@ -459,7 +459,7 @@ if sys.argv[1] == "adopt":
         self.assertEqual(job["error"], "Compare the SSH host key %s and send it again." % fp)
         self.assertEqual(job["fingerprints"], [fp + " (ED25519)"])
         body = self.page(where)[1]
-        for words in ("SSH host key", fp + " (ED25519)", "Compare it with the one on the machine.",
+        for words in ("Adopting lime", "SSH host key", fp + " (ED25519)", "Compare it with the one on the machine.",
                       "On the machine: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. A hosting provider shows it in its console.",
                       'name="fingerprint" value="%s"' % fp, "Continue"):
             self.assertIn(words, body)
@@ -470,13 +470,13 @@ if sys.argv[1] == "adopt":
         self.assertEqual(other["reason"], "host-key-new")
         self.assertIn("It shows another key now.", other["error"])
         changed = self.page("/jobs/" + out["job"])[1]
-        self.assertIn("It shows another key now. Compare it with the one on the machine.", changed)
+        self.assertIn("Compare it with the one on the machine. It shows another key now.", changed)
         self.assertNotIn(SECRET, changed)
         known = os.path.join(self.c.fleet_dir, "secrets", "known_hosts")
         with open(known, "a", encoding="utf-8") as f:
             f.write("192.168.1.34 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ\n")
         st, where, _ = self.page("/machines/adopt", dict(form, csrf=csrf(body)))
-        self.assertIn("Kiwi knew another key at this address. Compare it with the one on the machine.", self.page(where)[1])
+        self.assertIn("Compare it with the one on the machine. Kiwi knew another key at this address.", self.page(where)[1])
         st, where, _ = self.page("/machines/adopt", dict(form, csrf=csrf(body), fingerprint=fp))
         self.assertEqual(st, 303)
         self.assertEqual(self.c.job(where.split("/")[-1])["state"], "ok", self.call("GET", "/api" + where + "/log")[1]["text"])

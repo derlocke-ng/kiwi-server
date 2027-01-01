@@ -9,6 +9,7 @@ for something only Kiwi Server does), ctx.slot(name, part) draws what is not mov
 form's hidden token.
 """
 import html
+import json
 import os
 import re
 
@@ -1001,11 +1002,34 @@ document.addEventListener('submit',function(e){var i=[].filter.call(e.target.ele
 if(i){e.preventDefault();clearTimeout(wait);ask(i)}},true)})()</script>"""
 
 
-# Keep the password in the original entry while the job reads the key. A reload has only the job's empty form.
-ADOPT_JS = """<script>(function(){
+# The password stays in the form while the job reads the key, and the question stands over it (ALERT's dialog). Without the script, and after a
+# reload, the job's own page asks, with an empty password field.
+ADOPT_JS = """<script>(function(W){
 const f=document.currentScript.closest("form");
 if(!f)return;
+const make=(at,tag,text,more)=>{const e=Object.assign(document.createElement(tag),more||{});e.textContent=text;at.append(e);return e};
+function compare(state){
+  adwAsk([W.title,(W.compare+" "+state.error.split(W.cut)[0]).trim(),W.go],function(){
+    f.querySelector("[name=fingerprint]")?.remove();
+    f.append(Object.assign(document.createElement("input"),{type:"hidden",name:"fingerprint",value:picked}));
+    f.requestSubmit(f.querySelector(".adw-sbar [name=then]"));
+  });
+  const list=document.querySelector("#adw-alert .adw-alert-l"),value=x=>x.split(" ")[0];
+  let picked=value(state.fingerprints[0]);
+  list.hidden=false;
+  const shown=make(make(list,"div",""),"code",state.fingerprints[0]);
+  if(state.fingerprints.length>1){
+    const more=make(list,"details","");make(more,"summary",W.more);
+    state.fingerprints.forEach(function(x,i){
+      const row=make(more,"label","",{style:"display:flex;align-items:center;gap:8px;margin:0;padding:6px 0"});
+      row.append(Object.assign(document.createElement("input"),{type:"radio",name:"ssh-key",style:"margin:0",checked:!i,onchange(){picked=value(x);shown.textContent=x}}));
+      make(row,"span",x.replace(/^.*[(]|[)]$/g,""));
+    });
+  }
+  make(list,"div",W.where,{className:"adw-small"});
+}
 f.addEventListener("submit",async function(e){
+  if(!window.adwAsk)return;
   e.preventDefault();
   if(f.inert)return;
   f.inert=true;
@@ -1019,44 +1043,32 @@ f.addEventListener("submit",async function(e){
     const path=new URL(reply.url).pathname;
     if(!path.startsWith("/jobs/")){location.href=reply.url;return}
     job=path;
-    const link=document.createElement("a");
-    link.href=job;link.textContent="Open job";
-    status.append(" ",link);
+    make(status,"a","Open job",{href:job});
     for(;;){
       const state=await (await fetch("/api"+job,{cache:"no-store"})).json();
       if(state.state!="waiting"&&state.state!="running"){
         if(state.reason!="host-key-new"){location.href=job;return}
-        break;
+        status.remove();
+        f.inert=false;
+        return compare(state);
       }
       await new Promise(resolve=>setTimeout(resolve,1000));
     }
-    const page=new DOMParser().parseFromString(await (await fetch(job)).text(),"text/html");
-    const keys=page.getElementById("ssh-keys");
-    if(!keys){location.href=job;return}
-    const line=page.getElementById("say");
-    keys.append(line);
-    const bar=f.querySelector(".adw-sbar");
-    bar.querySelector("[name=then]").textContent="Continue";
-    const old=f.querySelector("#ssh-keys");
-    if(old)old.remove();
-    bar.before(keys);
-    status.remove();
-    f.inert=false;
-    keys.querySelector("input").focus();
   }catch(err){
     if(job){location.href=job;return}
     status.textContent="Kiwi could not check the SSH host key. Check Activity before trying again.";
     f.inert=false;
   }
 });
-})()</script>"""
+})(%s)</script>"""
 
 
 def sheet(p, ctx):
     """Groups of setting rows saved together (Access rules, Linked networks): one form, Save at its foot."""
     scripts = CONTROLLER_JS if p.get("controller") else ""
     if p.get("do", "").startswith("add-machine:debian:"):
-        scripts += ADOPT_JS
+        scripts += ADOPT_JS % json.dumps({"title": ui.SSH_HOST_KEY, "cut": ui.SSH_ASKED, "compare": ui.SSH_COMPARE, "where": ui.SSH_KEY_INFO,
+                                          "more": "Other key types", "go": "Continue"})
     if "new_account" in ui.typed_fields(p["parts"]):
         scripts += ACCOUNT_JS
     return form_of(p, ctx, lambda: str(draw(p["parts"], ctx)) + scripts, "adw-sheet adw-col")

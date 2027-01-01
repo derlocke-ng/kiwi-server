@@ -27,20 +27,30 @@ class BoardKey(server.StoreBase):
         remote.configure(self.known)
         self.image, self.own, self.other = self.key("image", "ecdsa"), self.key("own", "ed25519"), self.key("other", "ed25519")
         self.offers, self.asked = [self.image, self.own], []
+        self.real = subprocess.run
         self.enterContext(mock.patch.object(remote, "run", self.there))
+        self.enterContext(mock.patch.object(remote.subprocess, "run", self.ssh))
 
     def key(self, name, kind):
         path = os.path.join(self.tmp, name)
         subprocess.run(["ssh-keygen", "-q", "-t", kind, "-N", "", "-f", path], check=True)
         return " ".join(util.read_text(path + ".pub").split()[:2])
 
-    def there(self, tgt, script, data=None, runner=None, strict=False, **kwargs):
-        """The board: it takes a login only from somebody who knows one of the keys that it offers."""
-        self.asked.append((script, strict))
-        proof = remote._SETUP_KEYS.get(remote.address_of(tgt))
-        if strict and proof and not set(remote._keys_at("kiwi-setup", proof)) & set(self.offers):
-            raise util.KiwiError("Host key verification failed.")
+    def there(self, tgt, script, *_args, **_kwargs):
+        self.asked.append(script)
         return ("%s\n%s\n" % (self.image, self.own)).encode() if script == media._BOTH_KEYS else b""
+
+    def ssh(self, argv, **kwargs):
+        """The board: it lets somebody in only who knows one of the keys that it offers. Everything but ssh runs."""
+        if argv[0] != "ssh":
+            return self.real(argv, **kwargs)
+        said = [argv[i + 1].split("=", 1) for i, x in enumerate(argv) if x == "-o"]
+        opts = {k: v for k, v in reversed(said)}           # (ssh takes the first value of an option)
+        self.assertEqual([opts[k] for k in ("StrictHostKeyChecking", "GlobalKnownHostsFile", "KnownHostsCommand", "VerifyHostKeyDNS")],
+                         ["yes", "/dev/null", "none", "no"])
+        known = remote._keys_at(opts["HostKeyAlias"], opts["UserKnownHostsFile"])
+        self.asked.append("login")
+        return subprocess.CompletedProcess(argv, 0 if set(known) & set(self.offers) else 255, b"", b"")
 
     def record(self, *lines):
         util.write_text(self.known, "".join("%s %s\n" % line for line in lines))
@@ -50,9 +60,11 @@ class BoardKey(server.StoreBase):
 
     def test_every_way_to_the_board_knows_its_own_key(self):
         name = self.h.hostname
-        self.record((name, self.image), ("[%s]:2200" % self.lan, self.image), (self.vpn, self.image), (self.lease, self.image))
+        every = (name, "[%s]:22" % name, "[%s]:2200" % self.lan, self.vpn, self.lease, "[%s]:3022" % self.lease)
+        self.record(*[(at, self.image) for at in every])
+        self.tgt = "ssh://core@%s:3022" % self.lease
         self.trust()
-        for at in (name, "[%s]:2200" % self.lan, self.vpn, self.lease):
+        for at in every:
             self.assertEqual(remote._keys_at(at), [self.own], at)
         self.assertNotIn(self.image, util.read_text(self.known))
 
@@ -77,13 +89,18 @@ class BoardKey(server.StoreBase):
     def test_a_key_that_the_board_does_not_show_counts_for_nothing(self):
         self.record((self.lan, self.image))
         before, self.offers = util.read_text(self.known), [self.image]
-        with remote.setup_key(self.lease, [self.image]) as path:
-            with self.assertRaisesRegex(util.KiwiError, "Host key verification failed"):
-                self.trust()
-            self.assertEqual(remote._SETUP_KEYS[self.lease], path)          # a setup under way goes on with its own proof
-            self.assertEqual(remote._keys_at("kiwi-setup", path), [self.image])
+        with self.assertRaisesRegex(util.KiwiError, "did not show its own"):
+            self.trust()
         self.assertEqual(util.read_text(self.known), before)
-        self.assertNotIn(self.lease, remote._SETUP_KEYS)
+
+    def test_a_first_setup_is_left_alone(self):
+        self.record((self.lan, self.image))
+        before = util.read_text(self.known)
+        with remote.setup_key(self.lease, [self.image]):
+            self.trust()
+        self.assertEqual((util.read_text(self.known), self.asked), (before, []))
+        self.trust()
+        self.assertEqual(remote._keys_at(self.lan), [self.own])
 
     def test_a_board_whose_own_key_counts_already_is_not_asked(self):
         self.record((self.lan, self.own))
@@ -95,7 +112,7 @@ class BoardKey(server.StoreBase):
         self.record((self.lan, old))
         self.trust()
         self.assertEqual(remote._keys_at(self.lan), [old])
-        self.assertEqual([strict for _s, strict in self.asked], [False])
+        self.assertEqual(self.asked, [media._BOTH_KEYS])
 
     def test_the_image_key_from_another_controller_goes_again(self):
         self.record((self.lan, self.image))
@@ -122,6 +139,6 @@ class BoardKey(server.StoreBase):
         calls = []
         self.apply(lambda h, tgt, lock: calls.append((h.name, tgt, isinstance(lock, type(threading.Lock())))))
         self.assertEqual(calls, [("fig", self.tgt, True)])
-        for why in (util.KiwiError("The board stopped."), OSError("The disk is full.")):
+        for why in (util.KiwiError("The board stopped."), OSError("The disk is full."), ValueError("The file is not text.")):
             said = self.apply(mock.Mock(side_effect=why))
             self.assertTrue([s for s in said if "the SSH host key of its image still counts: %s" % why in s], said)

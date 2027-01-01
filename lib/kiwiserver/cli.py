@@ -7520,7 +7520,7 @@ def cmd_apply(args):
                 if hasattr(system.media, "trust_own_key"):
                     try:
                         system.media.trust_own_key(h, tgt, book)
-                    except (KiwiError, OSError) as e:       # (nothing changed: the next apply tries again)
+                    except (KiwiError, OSError, ValueError) as e:       # (nothing changed: the next apply tries again)
                         util.warn("%s: the SSH host key of its image still counts: %s" % (h.name, (str(e).splitlines() or [""])[-1][:200]))
             unlock.forget_images(h)
             if os.environ.get("KIWI_CONTROL_HOST") == h.name:

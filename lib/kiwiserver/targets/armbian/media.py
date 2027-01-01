@@ -101,21 +101,22 @@ cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
 
 def trust_own_key(host, tgt, lock):
     """The image's SSH host key was made on another computer and lay in an image file. Once the board has shown its own key at a login, only
-    that one counts for it. The board goes on offering both: a controller that still has the image's key on record reaches it as before."""
-    from ... import remote
-    if not remote.KNOWN_HOSTS or not os.path.isfile(remote.KNOWN_HOSTS):
+    that one counts for it. The board goes on offering both: a controller that still has the image's key on record reaches it as before.
+    Not in the middle of a first setup, which writes down the key it began with: the next apply does it."""
+    from ... import remote, util
+    if not remote.KNOWN_HOSTS or not os.path.isfile(remote.KNOWN_HOSTS) or remote.setup_opts(tgt):
         return
     others = {a for h in host.fleet.hosts.values() if h.name != host.name for a in remote.addresses(h)}
     at = remote.address_of(tgt)
     mine = [a for a in dict.fromkeys(remote.addresses(host) + [at]) if a not in others]
-    names = [n for a in mine for n in (a, "[%s]:%d" % (a, remote.ssh_port(host)))]
+    names = [n for a in mine for n in [a] + ["[%s]:%d" % (a, p) for p in {22, remote.ssh_port(host), remote.port_of(tgt)}]]
     known = {k for n in names for k in remote._keys_at(n)}
     if not any(k.startswith("ecdsa-sha2-nistp256 ") for k in known):       # (its kind: no board is asked for nothing)
         return
     both = remote.run(tgt, _BOTH_KEYS).decode(errors="replace").splitlines()
     if len(both) != 2 or both[0] not in known or not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+", both[1]):
         return
-    with remote.known_only_by(at, both[1]):
-        remote.run(tgt, "true", strict=True)
+    if not remote.proves(tgt, both[1]):
+        raise util.KiwiError("The board did not show its own SSH host key at a login.")
     with lock:
         remote.replace_key(names, *both)

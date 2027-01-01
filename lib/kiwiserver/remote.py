@@ -76,26 +76,14 @@ def setup_key(address, keys):
             del _SETUP_KEYS[address]
 
 
-@contextlib.contextmanager
-def known_only_by(address, key):
-    """In this block the machine at this address counts as known by this one key. A setup under way there has its own proof again afterwards."""
-    with tempfile.TemporaryDirectory(prefix="kiwi-key-") as work:
-        path, was = os.path.join(work, "known_hosts"), _SETUP_KEYS.get(address)
-        util.write_text(path, "kiwi-setup %s\n" % key, 0o600)
-        _SETUP_KEYS[address] = path
-        try:
-            yield
-        finally:
-            if was is None:
-                del _SETUP_KEYS[address]
-            else:
-                _SETUP_KEYS[address] = was
-
-
 def setup_opts(tgt):
     path = _SETUP_KEYS.get(address_of(tgt)) if tgt else None
     if not path:
         return []
+    return _only_known(path)
+
+
+def _only_known(path):
     return ["-o", "HostKeyAlias=kiwi-setup", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=%s" % path]
 
@@ -241,6 +229,19 @@ def _strict(opts):
     """Only a host key that is on record, or that the network's CA vouches for: no first contact. In front: ssh takes the first
     value of an option."""
     return ["-o", "StrictHostKeyChecking=yes"] + list(opts)
+
+
+def proves(tgt, key, timeout=30):
+    """Does a login there work when this is the only host key that counts? Nothing else may vouch for the machine, whatever this computer's
+    own ssh settings say."""
+    with tempfile.TemporaryDirectory(prefix="kiwi-key-") as work:
+        path = os.path.join(work, "known_hosts")
+        util.write_text(path, "kiwi-setup %s\n" % key, 0o600)
+        only = _only_known(path) + ["-o", "KnownHostsCommand=none", "-o", "VerifyHostKeyDNS=no"]       # (in front: ssh takes the first)
+        try:
+            return subprocess.run(["ssh"] + only + ssh_opts(tgt=tgt) + [tgt, "true"], capture_output=True, timeout=timeout).returncode == 0
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return False
 
 
 def run_ok(tgt, timeout=30):

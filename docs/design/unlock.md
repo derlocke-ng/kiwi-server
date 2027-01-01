@@ -445,9 +445,8 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
 - Not solved: a PC's Tang server that its settings no longer name stops answering for it at once, before the PC has its new binding; and
   with a LUKS header of 16 KB two required servers with the emergency key leave no room for a new binding, so the old one stays
   (seen together in the lab, 31 December 2026: the PC then asks for its LUKS password). Installs since 30 December have a larger header.
-  that is the Tang servers' folder. To bind the disk anew it needs the binding it has, also On demand: while a reporting PC is bound to
-  an older policy than its profile has, the control node lets its Tang servers answer for it for ten minutes, three times at most
-  for one policy, and no longer than until it is bound (`Control.pc_bind_tick`). Only a report of the PC itself begins that, signed with its key
+- To bind the disk anew Kiwi Agent needs the binding it has, also On demand: while a reporting PC is bound to an older policy than its
+  profile has, the control node lets its Tang servers answer for it for ten minutes, three times at most for one policy in one network, and no longer than until it is bound (`Control.pc_bind_tick`). Only a report of the PC itself begins that, signed with its key
   and not older than a minute: it runs and is unlocked. A rotation alone opens nothing for a laptop that is off.
 - A PC waits when its key was asked for in vain and it has not reported since (`clientagent.waits_for_unlock`). It says so where a
   machine does: Overview, its row, its page and Disk unlock, each with **Unlock disk**. *Unlock all* never opens a PC or laptop, since

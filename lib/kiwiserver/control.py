@@ -13545,13 +13545,13 @@ class Control:
                     ["unlock", self.fleet_path, name, "--lend", "--over"] if lent else None
             else:
                 # (the three are for one network: away from home it reaches none of its Tang servers, and used them up there)
-                want += "%s %s" % (more, facts.get("place") or "")
-                was, at, times = tried.get(name) or (want, -1e12, 0)
-                if was != want:
-                    at, times = -1e12, 0
+                if (tried.get(name) or [""])[0] != want + more:
+                    tried[name] = [want + more, {}]
+                places = tried[name][1]
+                at, times = places.get(facts.get("place") or "", (-1e12, 0))
                 argv = ["unlock", self.fleet_path, name, "--lend"] if times < self.PC_BIND_TRIES and now - at >= self.PC_BIND_AGAIN else None
                 if argv:
-                    tried[name] = (want, now, times + 1)
+                    places[facts.get("place") or ""] = (now, times + 1)
             if argv:
                 r = subprocess.run(list(self.kiwi) + argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir,
                                    env=dict(self._app_env(), KIWI_AGENT_REPORTS=self.reports_dir), timeout=180)

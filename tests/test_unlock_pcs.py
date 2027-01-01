@@ -421,6 +421,8 @@ class TestOnTheControlNode(FormsBase):
         row = {"name": "dev-1", "state": "on", "facts": {"bound_to": "0123456789ab"}}
         self.assertEqual(len(self.asked_for(f, row, 0, [(now, "hotel") for now in range(1000, 9000, 60)])), 3)
         self.assertEqual(len(self.asked_for(f, row, 0, [(now, "home") for now in range(9000, 17000, 60)])), 3)
+        # One that goes to and fro gets no more than that
+        self.assertEqual(self.asked_for(f, row, 0, [(now, ("home", "hotel")[now // 60 % 2]) for now in range(17040, 25000, 60)]), [])
 
     def test_a_rotation_that_was_cut_off_goes_on(self):
         """One Tang server had its new key, the other not yet, and the note was gone: the key before answered there for good (outside review)."""

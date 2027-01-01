@@ -807,7 +807,14 @@ public_load() {
     public_notice public=rules-refused
     return 1
 }
+public_retry() { # a rate limit that the kernel refused at the start: tried again in the chain itself, which stays empty until it stands
+    old=$left left=$(but public-limit)
+    if { public_rules && echo whole; } | load filter KIWI_PUBLIC; then echo "$start" > /run/kiwi-public; return 0; fi
+    "$ipt" -w 5 -F KIWI_PUBLIC; left=$old; return 1
+}
 public_gate() { # the chain anew in one step when the file changed; a load that is refused closes it until the next look
+    # (the watch's public_retry worked: this copy of the script knows it now too)
+    if is_left public-limit && [ "$(cat /run/kiwi-public 2>/dev/null)" = "$start" ]; then left=$(but public-limit) public_have=''; fi
     now=$(sha256sum 2>/dev/null < "$public_file") || now=missing
     [ "$now" != "${public_have:-}" ] || return 0
     if locked public_load; then public_have=$now public_shut=''
@@ -1237,8 +1244,11 @@ shut_down() { rules=$(closed) && { put filter $filter_chains || { sift; put filt
 features && read_groups && gone=$(cut_off) || exit 1
 tidy
 if [ "$again" = closed ]; then : > /run/kiwi-start && shut_down; exit; fi
-{% set defer_lookup = unlock_public and relay_names and (unlock_relay or local_rings) %}
-{% if (unlock_relay or local_rings) and not defer_lookup %}
+{% if unlock_relay or local_rings %}
+{% if unlock_public and relay_names %}
+# (the public gate closes before a name is waited for. The other rules stay until the closed ones are in)
+"$ipt" -w 5 -F KIWI_PUBLIC 2>/dev/null
+{% endif %}
 relay_look
 {% endif %}
 {% if federation %}
@@ -1256,10 +1266,6 @@ if ! shut_down; then
     echo "vpn-server: The firewall refused the closed rules." >&2
     exit 1
 fi
-{% if defer_lookup %}
-# Close the previous public gate before waiting for a home address.
-relay_look
-{% endif %}
 own_ways
 
 all_rules() {
@@ -1338,7 +1344,7 @@ if ! open_up; then
 fi
 {% if unlock_public %}
 if is_left public-limit; then
-    echo "vpn-server: The public Tang ports stay closed because the firewall refused their rate limit." >&2
+    echo "vpn-server: The public Tang ports stay closed because the firewall refused their rate limit. It is tried again every 30 seconds." >&2
 fi
 {% endif %}
 stands() {
@@ -1442,6 +1448,11 @@ watch() {
         if [ "$now" != "$have" ]; then locked change load_groups || echo "vpn-server: The group update failed. It will be retried."; fi
 {% if unlock_relay or local_rings %}
         [ $((n % 6)) != 0 ] || relay_gate
+{% endif %}
+{% if unlock_public %}
+        if [ $((n % 6)) = 0 ] && is_left public-limit && ! is_left public && locked public_retry 2>/dev/null; then
+            locked stands; echo "vpn-server: The firewall takes the rate limit of the public Tang ports now." >&2
+        fi
 {% endif %}
         if [ $((n % 12)) = 0 ]; then
             case " $left " in

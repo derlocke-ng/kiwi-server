@@ -47,6 +47,8 @@ services:
   {{ container_prefix }}-tang-{{ ring }}-public:
     image: {{ image }}
     container_name: {{ container_prefix }}-tang-{{ ring }}-public
+    # (a backup from before this part was there has no folder for it, and a restore takes it away)
+    x-kiwi-check: /usr/bin/mkdir -p {{ docker_dir }}/{{ container_prefix }}-tang/{{ ring }}-public
     entrypoint: ["/bin/sh"]
     command: ["/public.sh"]
     environment:

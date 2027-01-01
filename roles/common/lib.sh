@@ -5135,7 +5135,7 @@ ks_stack_pull() {
     KS_PULL_MISSING=()
     [[ ${#KS_STACK_IMAGES[@]} -gt 0 ]] || return 0
     # a name the stack no longer has is pulled by nobody any more: its line goes (ks_pull_over)
-    mapfile -t want < <(awk -v w=" ${KS_STACK_IMAGES[*]} " '$3 == "-" && !index(w, " " $1 " ") {print $1}' "$KS_PULLS" 2>/dev/null)
+    [[ ! -s $KS_PULLS ]] || mapfile -t want < <(awk -v w=" ${KS_STACK_IMAGES[*]} " '$3 == "-" && !index(w, " " $1 " ") {print $1}' "$KS_PULLS" 2>/dev/null)
     (( ! ${#want[@]} )) || ks_pulls_alone ks_pulls_write "${want[@]}" </dev/null || true
     want=()
     for img in "${KS_STACK_IMAGES[@]}"; do

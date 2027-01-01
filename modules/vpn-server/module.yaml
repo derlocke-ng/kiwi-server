@@ -93,12 +93,12 @@ backup:
 validate:
   # one public port for both would open the machines' Tang server to everybody: the rules know a forward by where it leads
   - when: >-
-      unlock_public | map('port_number') | select('none') | list or
-      unlock_public.values() | map('tang_destination') | selectattr(1, 'none') | list
+      unlock_public and (unlock_public | map('port_number') | select('none') | list or
+      unlock_public.values() | map('tang_destination') | selectattr(1, 'none') | list)
     error: "Choose ports from 1 to 65535 for both ends of each vpn-server.unlock_public forward."
-  - when: "unlock_public.values() | map('tang_destination') | select('in', unlock_relay.values() | map('tang_destination') | list) | list"
+  - when: "unlock_public and unlock_public.values() | map('tang_destination') | select('in', unlock_relay.values() | map('tang_destination') | list) | list"
     error: "Machines' Tang keys are never public. Use the tang.public destination for vpn-server.unlock_public."
-  - when: "unlock_public | map('port_number') | select('in', ((unlock_relay | list) + (local_rings.values() | list)) | map('port_number') | list) | list"
+  - when: "unlock_public and unlock_public | map('port_number') | select('in', ((unlock_relay | list) + (local_rings.values() | list)) | map('port_number') | list) | list"
     error: "A home ring already uses this vpn-server.unlock_public port. Use another public port."
   - when: "wg_subnet is not ipv4(true) or '/' not in wg_subnet"
     error: "Set wg_subnet to an IPv4 network with a prefix length."
@@ -196,7 +196,7 @@ settings:
     help: "Public port=VPN address:port of a Tang server, for machines that cannot reach it at boot any other way: an unlock.via of http://<this master>:<port>. Only the addresses the network's machines last connected from get through."
     default: {}
     key_pattern: '[0-9]+'
-    pattern: '[0-9]+(\.[0-9]+){3}:[0-9]+'
+    pattern: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}:[0-9]+'
   - key: unlock_public
     type: map
     group: Advanced
@@ -204,7 +204,7 @@ settings:
     help: "Public port=VPN address:port of a Tang server's public part (the tang app's `public`), for laptops away from home. Every address gets through, so it must never name a Tang server that has a machine's keys. kiwi-server fills it in."
     default: {}
     key_pattern: '[0-9]+'
-    pattern: '[0-9]+(\.[0-9]+){3}:[0-9]+'
+    pattern: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}:[0-9]+'
   - key: unlock_public_closed
     type: list
     group: Advanced

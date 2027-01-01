@@ -55,9 +55,9 @@ validate:
     error: "tang.public: not on a master, which holds no Tang keys. Use a Tang server at home; the master passes a port on to it (vpn-server.unlock_public)"
   - when: "public and rings | select('in', (public | join('-public ') ~ '-public').split()) | list"
     error: "tang.rings: NAME-public is the name of the public part of the Tang server NAME (tang.public). Rename that Tang server"
-  - when: "public.values() | map('port_number') | select('none') | list"
+  - when: "public and public.values() | map('port_number') | select('none') | list"
     error: "Choose a port from 1 to 65535 for tang.public."
-  - when: "public.values() | map('port_number') | select('in', rings.values() | map('port_number') | list) | list"
+  - when: "public and public.values() | map('port_number') | select('in', rings.values() | map('port_number') | list) | list"
     error: >-
       tang.public cannot use home port {{ public.values() | map('port_number') | select('in', rings.values() | map('port_number') | list) | first }}.
 

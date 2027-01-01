@@ -51,14 +51,13 @@ echo "$began $EPOCHREALTIME $h $rc" >> "$KIWI_DRILL_DIR/ssh.log"
 exit $rc
 """
 SUDO = '#!/bin/bash\nexec "$@"\n'
-# podman exec NAME CMD, kill --signal SIG NAME, ps: the master's VPN server container is run.sh's namespaces
+# podman exec NAME CMD, inspect -f {{.State.Pid}} NAME, ps: the master's VPN server container is run.sh's namespaces
 PODMAN = r"""#!/bin/bash
 pid=$(cat "$KIWI_DRILL_DIR/$KIWI_DRILL_MASTER.pid")
 case $1 in
   exec) shift; while [ "${1#-}" != "$1" ]; do shift; done; shift
         exec nsenter --net=/run/netns/"$KIWI_DRILL_MASTER" --mount=/proc/$pid/ns/mnt "$@" ;;
-  kill) shift; sig=TERM; while [ $# -gt 1 ]; do case $1 in --signal|-s) sig=$2; shift 2 ;; *) shift ;; esac; done
-        exec kill -s "$sig" "$pid" ;;
+  inspect) echo "$pid" ;;
   ps) echo km-vpn-server ;;
 esac
 exit 0
